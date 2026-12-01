@@ -32,3 +32,9 @@ RANGO_ORB_MIN_PCT = 0.25         # Rango ORB (%) mínimo para considerar apertur
 
 # Alineación Multi-Timeframe (5m / 15m / 1h)
 EXIGIR_ALINEACION_MTF = True     # Bloquea señales que van contra 15m y 1h
+
+# Ponderación del Score (cuando está desactivado, se usan 0.50 / 0.30 / 0.20)
+PONDERACION_PERSONALIZADA_ACTIVA = False
+PESO_ESTRATEGIAS = 0.50
+PESO_INDICADORES = 0.30
+PESO_FLUJO = 0.20

@@ -17,6 +17,10 @@ class MultiTimeframeIntradayAdvisor:
         rvol_min_ruptura: float = getattr(config, "RVOL_MIN_RUPTURA", 1.25),
         rango_orb_min_pct: float = getattr(config, "RANGO_ORB_MIN_PCT", 0.25),
         exigir_alineacion_mtf: bool = getattr(config, "EXIGIR_ALINEACION_MTF", True),
+        ponderacion_personalizada_activa: bool = getattr(config, "PONDERACION_PERSONALIZADA_ACTIVA", False),
+        peso_estrategias: float = getattr(config, "PESO_ESTRATEGIAS", 0.50),
+        peso_indicadores: float = getattr(config, "PESO_INDICADORES", 0.30),
+        peso_flujo: float = getattr(config, "PESO_FLUJO", 0.20),
     ):
         self.capital = float(capital)
         self.riesgo_pct = float(riesgo_pct)
@@ -27,6 +31,25 @@ class MultiTimeframeIntradayAdvisor:
         self.rvol_min_ruptura = float(rvol_min_ruptura)
         self.rango_orb_min_pct = float(rango_orb_min_pct)
         self.exigir_alineacion_mtf = bool(exigir_alineacion_mtf)
+        self.ponderacion_personalizada_activa = bool(ponderacion_personalizada_activa)
+        self.peso_estrategias = float(peso_estrategias)
+        self.peso_indicadores = float(peso_indicadores)
+        self.peso_flujo = float(peso_flujo)
+
+    def _obtener_pesos_efectivos(self) -> tuple[float, float, float]:
+        """Devuelve (w_est, w_ind, w_flujo) normalizados; usa 0.50 / 0.30 / 0.20 si está desactivado."""
+        if not self.ponderacion_personalizada_activa:
+            return 0.50, 0.30, 0.20
+
+        w_est = max(0.0, self.peso_estrategias)
+        w_ind = max(0.0, self.peso_indicadores)
+        w_flujo = max(0.0, self.peso_flujo)
+        suma = w_est + w_ind + w_flujo
+
+        if suma <= 0.0:
+            return 0.50, 0.30, 0.20
+
+        return w_est / suma, w_ind / suma, w_flujo / suma
 
     @staticmethod
     def _etiqueta_estrategia(voto: int) -> str:
@@ -403,6 +426,7 @@ class MultiTimeframeIntradayAdvisor:
         filas_ind = []
         filas_est = []
 
+        w_est, w_ind, w_flujo = self._obtener_pesos_efectivos()
         lista_tickers = tickers if tickers is not None else [k for k in datos_mtf.keys() if k != "SPY"]
         ret_spy = self._retorno_sesion_hoy(datos_mtf["SPY"][marco]) if ("SPY" in datos_mtf and marco in datos_mtf["SPY"]) else 0.0
 
@@ -434,9 +458,9 @@ class MultiTimeframeIntradayAdvisor:
             flujo_inst = 1 if flujo_continuo >= 0.25 else (-1 if flujo_continuo <= -0.25 else 0)
 
             score_ponderado = (
-                (0.50 * est["Est_Neto"])
-                + (0.30 * ind["Ind_Neto"])
-                + (0.20 * (flujo_continuo * 8.0))
+                (w_est * est["Est_Neto"])
+                + (w_ind * ind["Ind_Neto"])
+                + (w_flujo * (flujo_continuo * 8.0))
             )
             score_base = round(float(np.clip(score_ponderado, -8.0, 8.0)), 2)
             mult_mtf = self._calcular_multiplicador_mtf(score_base, mtf_info["Dirs_MTF"])
