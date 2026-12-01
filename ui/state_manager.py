@@ -12,12 +12,18 @@ class IntradayStateManager:
         return {
             "marco": "5m",
             "auto_refresh": True,
+            "horario_extendido": bool(getattr(config, "INCLUIR_HORARIO_EXTENDIDO", False)),
             "tickers": list(config.WATCHLIST),
             "capital": float(config.CAPITAL_CUENTA),
-            "riesgo_pct": float(config.RIESGO_POR_TRADE * 100),  # En % (ej. 0.5)
+            "riesgo_pct": float(config.RIESGO_POR_TRADE * 100),
             "ratio_rr": float(config.RATIO_BENEFICIO_RIESGO),
             "umbral_veredicto": float(config.UMBRAL_VEREDICTO),
             "periodo": str(config.PERIODO_HISTORIAL),
+            "filtros_combustible_activos": False,
+            "rvol_min_senal": float(getattr(config, "RVOL_MIN_SENAL", 1.10)),
+            "rvol_min_ruptura": float(getattr(config, "RVOL_MIN_RUPTURA", 1.25)),
+            "rango_orb_min_pct": float(getattr(config, "RANGO_ORB_MIN_PCT", 0.25)),
+            "exigir_alineacion_mtf": bool(getattr(config, "EXIGIR_ALINEACION_MTF", True)),
         }
 
     @classmethod
@@ -40,6 +46,8 @@ class IntradayStateManager:
                 cfg["marco"] = mapa["marco"]
             if "auto_refresh" in mapa:
                 cfg["auto_refresh"] = mapa["auto_refresh"].strip().lower() == "true"
+            if "horario_extendido" in mapa:
+                cfg["horario_extendido"] = mapa["horario_extendido"].strip().lower() == "true"
             if "tickers" in mapa:
                 raw_tk = mapa["tickers"].strip()
                 cfg["tickers"] = [t.strip().upper() for t in raw_tk.split(",") if t.strip()] if raw_tk else []
@@ -53,6 +61,16 @@ class IntradayStateManager:
                 cfg["umbral_veredicto"] = float(mapa["umbral_veredicto"])
             if "periodo" in mapa and mapa["periodo"] in ("5d", "10d", "1mo", "60d"):
                 cfg["periodo"] = mapa["periodo"]
+            if "filtros_combustible_activos" in mapa:
+                cfg["filtros_combustible_activos"] = mapa["filtros_combustible_activos"].strip().lower() == "true"
+            if "rvol_min_senal" in mapa:
+                cfg["rvol_min_senal"] = float(mapa["rvol_min_senal"])
+            if "rvol_min_ruptura" in mapa:
+                cfg["rvol_min_ruptura"] = float(mapa["rvol_min_ruptura"])
+            if "rango_orb_min_pct" in mapa:
+                cfg["rango_orb_min_pct"] = float(mapa["rango_orb_min_pct"])
+            if "exigir_alineacion_mtf" in mapa:
+                cfg["exigir_alineacion_mtf"] = mapa["exigir_alineacion_mtf"].strip().lower() == "true"
         except Exception:
             return cls._valores_por_defecto()
 
@@ -61,15 +79,24 @@ class IntradayStateManager:
     @staticmethod
     def guardar_configuracion(params: dict) -> None:
         """Guarda los parámetros actuales de la barra lateral en user_config.csv."""
+        riesgo_raw = float(params["riesgo_pct"])
+        riesgo_pct_guardar = round(riesgo_raw * 100, 4) if riesgo_raw <= 1.0 else round(riesgo_raw, 4)
+
         filas = [
             {"parametro": "marco", "valor": params["marco"]},
             {"parametro": "auto_refresh", "valor": str(bool(params["auto_refresh"]))},
+            {"parametro": "horario_extendido", "valor": str(bool(params.get("horario_extendido", False)))},
             {"parametro": "tickers", "valor": ",".join(params["tickers"])},
             {"parametro": "capital", "valor": str(float(params["capital"]))},
-            {"parametro": "riesgo_pct", "valor": str(round(float(params["riesgo_pct"]) * 100, 4))},
+            {"parametro": "riesgo_pct", "valor": str(riesgo_pct_guardar)},
             {"parametro": "ratio_rr", "valor": str(float(params["ratio_rr"]))},
             {"parametro": "umbral_veredicto", "valor": str(float(params["umbral_veredicto"]))},
             {"parametro": "periodo", "valor": str(params["periodo"])},
+            {"parametro": "filtros_combustible_activos", "valor": str(bool(params.get("filtros_combustible_activos", False)))},
+            {"parametro": "rvol_min_senal", "valor": str(float(params.get("rvol_min_senal", 1.10)))},
+            {"parametro": "rvol_min_ruptura", "valor": str(float(params.get("rvol_min_ruptura", 1.25)))},
+            {"parametro": "rango_orb_min_pct", "valor": str(float(params.get("rango_orb_min_pct", 0.25)))},
+            {"parametro": "exigir_alineacion_mtf", "valor": str(bool(params.get("exigir_alineacion_mtf", True)))},
         ]
         pd.DataFrame(filas).to_csv(config.ARCHIVO_CONFIG_CSV, index=False)
 

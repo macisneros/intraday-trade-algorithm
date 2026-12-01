@@ -12,10 +12,19 @@ from ui.charts_view import IntradayChartsView
 
 
 @st.cache_data(ttl=290, show_spinner="Descargando velas frescas desde yfinance...")
-def cargar_datos_cacheados(tickers_tuple: tuple[str, ...], periodo: str, bloque_5m: int):
+def cargar_datos_cacheados(
+    tickers_tuple: tuple[str, ...],
+    periodo: str,
+    bloque_5m: int,
+    horario_extendido: bool,
+):
     """bloque_5m cambia automáticamente cada 300 segundos para obligar a yfinance a descargar velas nuevas."""
     provider = YFinanceMultiTimeframeHandler()
-    return provider.descargar_watchlist_mtf(list(tickers_tuple), periodo=periodo)
+    return provider.descargar_watchlist_mtf(
+        list(tickers_tuple),
+        periodo=periodo,
+        incluir_extendido=horario_extendido,
+    )
 
 
 class IntradayDashboardApp:
@@ -45,18 +54,30 @@ class IntradayDashboardApp:
         tickers_sel = params["tickers"]
         auto_activo = params.get("auto_refresh", True)
 
-        if params["forzar_recarga"]:
+        if params.get("forzar_recarga", False):
             st.cache_data.clear()
 
+        horario_extendido = bool(params.get("horario_extendido", False))
         bloque_5m = int(time.time() // 300) if auto_activo else 0
-        datos_mtf = cargar_datos_cacheados(tuple(tickers_sel), params["periodo"], bloque_5m)
+        tickers_tuple = tuple(sorted({t.strip().upper() for t in tickers_sel if t.strip()}))
+
+        datos_mtf = cargar_datos_cacheados(
+            tickers_tuple=tickers_tuple,
+            periodo=params["periodo"],
+            bloque_5m=bloque_5m,
+            horario_extendido=horario_extendido,
+        )
 
         if not datos_mtf:
             st.error("No se pudieron descargar datos de yfinance. Intenta nuevamente en unos segundos.")
             return
 
         hora_ny = datetime.now(ZoneInfo("America/New_York")).strftime("%H:%M:%S EST")
-        ultima_vela_spy = datos_mtf["SPY"][marco_activo].index[-1].strftime("%H:%M") if "SPY" in datos_mtf else "-"
+        ultima_vela_spy = (
+            datos_mtf["SPY"][marco_activo].index[-1].strftime("%H:%M")
+            if ("SPY" in datos_mtf and marco_activo in datos_mtf["SPY"] and not datos_mtf["SPY"][marco_activo].empty)
+            else "-"
+        )
         estado_auto = "Activo (cada 5m)" if auto_activo else "Pausado"
         st.caption(
             f"🕒 Descarga yfinance: **{hora_ny}** | Última vela ({marco_activo}): **{ultima_vela_spy} NY** | Auto-refresco: **{estado_auto}**"
@@ -68,10 +89,19 @@ class IntradayDashboardApp:
             riesgo_pct=params["riesgo_pct"],
             ratio_rr=params["ratio_rr"],
             umbral_veredicto=params["umbral_veredicto"],
+            filtros_combustible_activos=params.get("filtros_combustible_activos", False),
+            rvol_min_senal=params["rvol_min_senal"],
+            rvol_min_ruptura=params["rvol_min_ruptura"],
+            rango_orb_min_pct=params["rango_orb_min_pct"],
+            exigir_alineacion_mtf=params["exigir_alineacion_mtf"],
         )
+
         cuadro_ind, cuadro_est = advisor.generar_tableros(datos_mtf, tickers_sel, marco=marco_activo)
 
-        # KPIs Superiores Rápidos
+        if cuadro_est.empty:
+            st.warning("No hay suficientes velas para evaluar los activos seleccionados en este marco temporal.")
+            return
+
         col1, col2, col3, col4 = st.columns(4)
         senales_activas = cuadro_est[~cuadro_est["Veredicto"].str.startswith("ESPERAR")]
         lider_rvol = scanner_df.iloc[0]["Ticker"] if not scanner_df.empty else "-"
@@ -82,7 +112,6 @@ class IntradayDashboardApp:
         col3.metric("Líder Actividad (RVOL)", f"{lider_rvol} ({rvol_top:.2f}x)")
         col4.metric("Riesgo por Operación", f"${params['capital'] * params['riesgo_pct']:,.2f}")
 
-        # Pestañas fijas para conservar la pestaña activa al cambiar marco
         tab1, tab2, tab3 = st.tabs([
             "1️⃣ Tablero de Decisión",
             "2️⃣ Escáner RVOL & Diagnóstico",
@@ -101,7 +130,19 @@ class IntradayDashboardApp:
                 st.plotly_chart(fig_heatmap_ind, width="stretch")
 
             st.markdown(f"#### Cuadro Detallado de Ejecución y Sizing ({marco_activo})")
-            cols_base = ["Ticker", "Est_Neto", "Ind_Neto", "Flujo_Inst", "Score_Total", "Acciones", "SL", "TP"]
+            cols_base = [
+                "Ticker",
+                "Est_Neto",
+                "Ind_Neto",
+                "Flujo_Inst",
+                "Alineacion_MTF",
+                "RVOL",
+                "Rango_ORB_%",
+                "Score_Total",
+                "Acciones",
+                "SL",
+                "TP",
+            ]
             df_ejecucion = cuadro_est[cols_base].copy()
 
             for col in ("SL", "TP"):
@@ -137,26 +178,35 @@ class IntradayDashboardApp:
 
         with tab3:
             st.subheader(f"Inspección Visual de Estructura Intradía ({marco_activo})")
-            ticker_chart = st.selectbox(
-                "Selecciona el Activo:",
-                options=list(datos_mtf.keys()),
-                key="ticker_grafico_activo",
-            )
+            opciones_grafico = [t for t in datos_mtf.keys() if marco_activo in datos_mtf[t] and not datos_mtf[t][marco_activo].empty]
+            if not opciones_grafico:
+                st.info(f"No hay datos disponibles para graficar en el marco {marco_activo}.")
+            else:
+                ticker_chart = st.selectbox(
+                    "Selecciona el Activo:",
+                    options=opciones_grafico,
+                    key="ticker_grafico_activo",
+                )
 
-            df_5m_hoy = datos_mtf[ticker_chart]["5m"]
-            ultima_fecha = df_5m_hoy["Fecha"].max()
-            orb_df = df_5m_hoy[df_5m_hoy["Fecha"] == ultima_fecha].between_time("09:30", "09:44")
-            orb_h = float(orb_df["High"].max()) if not orb_df.empty else None
-            orb_l = float(orb_df["Low"].min()) if not orb_df.empty else None
+                orb_h = None
+                orb_l = None
+                if "5m" in datos_mtf[ticker_chart] and not datos_mtf[ticker_chart]["5m"].empty:
+                    df_5m_hoy = datos_mtf[ticker_chart]["5m"]
+                    fechas_5m = df_5m_hoy["Fecha"] if "Fecha" in df_5m_hoy.columns else pd.Series(df_5m_hoy.index.date, index=df_5m_hoy.index)
+                    ultima_fecha = fechas_5m.max()
+                    orb_df = df_5m_hoy[fechas_5m == ultima_fecha].between_time("09:30", "09:44")
+                    if not orb_df.empty:
+                        orb_h = float(orb_df["High"].max())
+                        orb_l = float(orb_df["Low"].min())
 
-            fig_velas = IntradayChartsView.graficar_velas_mtf(
-                df=datos_mtf[ticker_chart][marco_activo],
-                ticker=ticker_chart,
-                marco=marco_activo,
-                orb_high=orb_h,
-                orb_low=orb_l,
-            )
-            st.plotly_chart(fig_velas, width="stretch")
+                fig_velas = IntradayChartsView.graficar_velas_mtf(
+                    df=datos_mtf[ticker_chart][marco_activo],
+                    ticker=ticker_chart,
+                    marco=marco_activo,
+                    orb_high=orb_h,
+                    orb_low=orb_l,
+                )
+                st.plotly_chart(fig_velas, width="stretch")
 
     def run(self):
         params = self.sidebar.render()
