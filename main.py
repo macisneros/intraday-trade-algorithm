@@ -42,7 +42,10 @@ def ejecutar_consola():
 
 
 def lanzar_ui():
-    ruta_app = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui", "app.py")
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    ruta_app = os.path.join(base_dir, "app.py")
+    if not os.path.exists(ruta_app):
+        ruta_app = os.path.join(base_dir, "ui", "app.py")
     print("🚀 Abriendo interfaz web interactiva en el navegador...")
     subprocess.run([sys.executable, "-m", "streamlit", "run", ruta_app])
 

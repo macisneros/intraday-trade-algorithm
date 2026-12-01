@@ -22,3 +22,13 @@ ARCHIVO_CONFIG_CSV = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "user_config.csv",
 )
+
+INCLUIR_HORARIO_EXTENDIDO = False
+
+# Filtros de combustible y confirmación de ruptura
+RVOL_MIN_SENAL = 1.10            # Volumen relativo mínimo en la vela actual
+RVOL_MIN_RUPTURA = 1.25          # Volumen relativo mínimo para validar ruptura (ORB / compresión)
+RANGO_ORB_MIN_PCT = 0.25         # Rango ORB (%) mínimo para considerar apertura con movimiento real
+
+# Alineación Multi-Timeframe (5m / 15m / 1h)
+EXIGIR_ALINEACION_MTF = True     # Bloquea señales que van contra 15m y 1h

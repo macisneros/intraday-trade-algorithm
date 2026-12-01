@@ -6,21 +6,38 @@ import yfinance as yf
 class YFinanceMultiTimeframeHandler:
     """Descarga velas de 5m desde yfinance, remuestrea a 15m/1h y calcula indicadores MTF."""
 
-    def __init__(self, tickers: list[str] | None = None, period: str = "5d"):
+    def __init__(
+        self,
+        tickers: list[str] | None = None,
+        period: str = "5d",
+        incluir_extendido: bool = False,
+    ):
         self.tickers = tickers or []
         self.period = period
+        self.incluir_extendido = incluir_extendido
 
-    def obtener_datos_mtf(self) -> dict[str, dict[str, pd.DataFrame]]:
-        return self.descargar_watchlist_mtf(self.tickers, periodo=self.period)
+    def obtener_datos_mtf(
+        self, incluir_extendido: bool | None = None
+    ) -> dict[str, dict[str, pd.DataFrame]]:
+        ext = self.incluir_extendido if incluir_extendido is None else incluir_extendido
+        return self.descargar_watchlist_mtf(
+            self.tickers,
+            periodo=self.period,
+            incluir_extendido=ext,
+        )
 
     def descargar_watchlist_mtf(
-        self, watchlist: list[str], periodo: str = "5d"
+        self,
+        watchlist: list[str],
+        periodo: str = "5d",
+        incluir_extendido: bool = False,
     ) -> dict[str, dict[str, pd.DataFrame]]:
         tickers_req = list(dict.fromkeys(watchlist + ["SPY"]))
         datos_mtf: dict[str, dict[str, pd.DataFrame]] = {}
 
         # Normalizamos periodos a valores estándar soportados por yfinance 5m
         periodo_yf = periodo if periodo in ("5d", "1mo", "60d") else "5d"
+        usar_prepost = bool(incluir_extendido)
 
         raw = pd.DataFrame()
         try:
@@ -30,7 +47,7 @@ class YFinanceMultiTimeframeHandler:
                 interval="5m",
                 group_by="ticker",
                 auto_adjust=True,
-                prepost=False,
+                prepost=usar_prepost,
                 progress=False,
                 threads=False,
             )
@@ -47,7 +64,7 @@ class YFinanceMultiTimeframeHandler:
                         period=periodo_yf,
                         interval="5m",
                         auto_adjust=True,
-                        prepost=False,
+                        prepost=usar_prepost,
                     )
                 except Exception:
                     continue
@@ -68,8 +85,13 @@ class YFinanceMultiTimeframeHandler:
             else:
                 df_5m.index = df_5m.index.tz_convert("America/New_York")
 
-            df_5m = df_5m.between_time("09:30", "15:59").copy()
-            if len(df_5m) < 15:
+            if usar_prepost:
+                df_5m = df_5m.between_time("04:00", "20:00").copy()
+            else:
+                df_5m = df_5m.between_time("09:30", "15:59").copy()
+
+            min_velas = 15 if usar_prepost else 25
+            if len(df_5m) < min_velas:
                 continue
 
             df_15m = self._remuestrear(df_5m, "15min")
