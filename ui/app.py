@@ -1,0 +1,180 @@
+from datetime import datetime
+import time
+from zoneinfo import ZoneInfo
+import pandas as pd
+import streamlit as st
+from market_data import YFinanceMultiTimeframeHandler
+from scanner import IntradayScanner
+from intraday_advisor import MultiTimeframeIntradayAdvisor
+from ui.state_manager import IntradayStateManager
+from ui.sidebar_view import IntradaySidebarView
+from ui.charts_view import IntradayChartsView
+
+
+@st.cache_data(ttl=290, show_spinner="Descargando velas frescas desde yfinance...")
+def cargar_datos_cacheados(tickers_tuple: tuple[str, ...], periodo: str, bloque_5m: int):
+    """bloque_5m cambia automáticamente cada 300 segundos para obligar a yfinance a descargar velas nuevas."""
+    provider = YFinanceMultiTimeframeHandler()
+    return provider.descargar_watchlist_mtf(list(tickers_tuple), periodo=periodo)
+
+
+class IntradayDashboardApp:
+    """Controlador principal de la interfaz web Streamlit para Day Trading."""
+
+    def __init__(self):
+        st.set_page_config(
+            page_title="Day Trading MTF Command Center",
+            page_icon="📈",
+            layout="wide",
+            initial_sidebar_state="expanded",
+        )
+        IntradayStateManager.inicializar()
+        self.sidebar = IntradaySidebarView()
+
+    @staticmethod
+    def _estilizar_veredicto(val: str) -> str:
+        txt = str(val).strip().upper()
+        if txt == "COMPRA":
+            return "background-color: #00c853; color: #000000; font-weight: 800;"
+        if txt == "VENTA":
+            return "background-color: #ff1744; color: #ffffff; font-weight: 800;"
+        return "background-color: #2f3542; color: #ced6e0; font-weight: 500;"
+
+    def _render_contenido_datos(self, params: dict):
+        marco_activo = params["marco"]
+        tickers_sel = params["tickers"]
+        auto_activo = params.get("auto_refresh", True)
+
+        if params["forzar_recarga"]:
+            st.cache_data.clear()
+
+        bloque_5m = int(time.time() // 300) if auto_activo else 0
+        datos_mtf = cargar_datos_cacheados(tuple(tickers_sel), params["periodo"], bloque_5m)
+
+        if not datos_mtf:
+            st.error("No se pudieron descargar datos de yfinance. Intenta nuevamente en unos segundos.")
+            return
+
+        hora_ny = datetime.now(ZoneInfo("America/New_York")).strftime("%H:%M:%S EST")
+        ultima_vela_spy = datos_mtf["SPY"][marco_activo].index[-1].strftime("%H:%M") if "SPY" in datos_mtf else "-"
+        estado_auto = "Activo (cada 5m)" if auto_activo else "Pausado"
+        st.caption(
+            f"🕒 Descarga yfinance: **{hora_ny}** | Última vela ({marco_activo}): **{ultima_vela_spy} NY** | Auto-refresco: **{estado_auto}**"
+        )
+
+        scanner_df = IntradayScanner.generar_ranking_actividad(datos_mtf)
+        advisor = MultiTimeframeIntradayAdvisor(
+            capital=params["capital"],
+            riesgo_pct=params["riesgo_pct"],
+            ratio_rr=params["ratio_rr"],
+            umbral_veredicto=params["umbral_veredicto"],
+        )
+        cuadro_ind, cuadro_est = advisor.generar_tableros(datos_mtf, tickers_sel, marco=marco_activo)
+
+        # KPIs Superiores Rápidos
+        col1, col2, col3, col4 = st.columns(4)
+        senales_activas = cuadro_est[~cuadro_est["Veredicto"].str.startswith("ESPERAR")]
+        lider_rvol = scanner_df.iloc[0]["Ticker"] if not scanner_df.empty else "-"
+        rvol_top = scanner_df.iloc[0]["RVOL_Apertura"] if not scanner_df.empty else 0.0
+
+        col1.metric("Marco Temporal", marco_activo)
+        col2.metric("Señales Accionables", f"{len(senales_activas)} / {len(cuadro_est)}")
+        col3.metric("Líder Actividad (RVOL)", f"{lider_rvol} ({rvol_top:.2f}x)")
+        col4.metric("Riesgo por Operación", f"${params['capital'] * params['riesgo_pct']:,.2f}")
+
+        # Pestañas fijas para conservar la pestaña activa al cambiar marco
+        tab1, tab2, tab3 = st.tabs([
+            "1️⃣ Tablero de Decisión",
+            "2️⃣ Escáner RVOL & Diagnóstico",
+            "3️⃣ Gráfico de Velas",
+        ])
+
+        with tab1:
+            st.subheader(f"Confluencia Integrada en {marco_activo}: Estrategias + Indicadores + Flujo")
+
+            col_hm1, col_hm2 = st.columns(2)
+            with col_hm1:
+                fig_heatmap_est = IntradayChartsView.graficar_matriz_consenso(cuadro_est, marco=marco_activo)
+                st.plotly_chart(fig_heatmap_est, width="stretch")
+            with col_hm2:
+                fig_heatmap_ind = IntradayChartsView.graficar_matriz_indicadores(cuadro_ind, marco=marco_activo)
+                st.plotly_chart(fig_heatmap_ind, width="stretch")
+
+            st.markdown(f"#### Cuadro Detallado de Ejecución y Sizing ({marco_activo})")
+            cols_base = ["Ticker", "Est_Neto", "Ind_Neto", "Flujo_Inst", "Score_Total", "Acciones", "SL", "TP"]
+            df_ejecucion = cuadro_est[cols_base].copy()
+
+            for col in ("SL", "TP"):
+                df_ejecucion[col] = df_ejecucion[col].apply(
+                    lambda v: f"${float(v):,.2f}" if pd.notna(v) else "-"
+                )
+
+            df_ejecucion["Riesgo_$"] = df_ejecucion["Acciones"].apply(
+                lambda a: f"${params['capital'] * params['riesgo_pct']:,.2f}" if a > 0 else "-"
+            )
+            df_ejecucion["Veredicto"] = cuadro_est["Veredicto"]
+
+            st.dataframe(
+                df_ejecucion.style.map(self._estilizar_veredicto, subset=["Veredicto"]),
+                width="stretch",
+                hide_index=True,
+            )
+
+        with tab2:
+            st.subheader("1. Escáner de Volúmenes y Flujo Institucional (Apertura y RVOL)")
+            st.dataframe(scanner_df, width="stretch", hide_index=True)
+
+            st.divider()
+
+            st.subheader(f"2. Diagnóstico Numérico Puro ({marco_activo})")
+            cols_numericas = [
+                "Ticker", "Marco", "Hora_NY", "Precio", "Volumen",
+                "VWAP", "EMA_9", "EMA_21", "SuperTrend",
+                "BB_%B", "RSI_Val", "ADX_Val", "CMF_Val",
+                "Alpha_%", "Ind_Neto"
+            ]
+            st.dataframe(cuadro_ind[cols_numericas], width="stretch", hide_index=True)
+
+        with tab3:
+            st.subheader(f"Inspección Visual de Estructura Intradía ({marco_activo})")
+            ticker_chart = st.selectbox(
+                "Selecciona el Activo:",
+                options=list(datos_mtf.keys()),
+                key="ticker_grafico_activo",
+            )
+
+            df_5m_hoy = datos_mtf[ticker_chart]["5m"]
+            ultima_fecha = df_5m_hoy["Fecha"].max()
+            orb_df = df_5m_hoy[df_5m_hoy["Fecha"] == ultima_fecha].between_time("09:30", "09:44")
+            orb_h = float(orb_df["High"].max()) if not orb_df.empty else None
+            orb_l = float(orb_df["Low"].min()) if not orb_df.empty else None
+
+            fig_velas = IntradayChartsView.graficar_velas_mtf(
+                df=datos_mtf[ticker_chart][marco_activo],
+                ticker=ticker_chart,
+                marco=marco_activo,
+                orb_high=orb_h,
+                orb_low=orb_l,
+            )
+            st.plotly_chart(fig_velas, width="stretch")
+
+    def run(self):
+        params = self.sidebar.render()
+        st.title(f"⚡ Mesa de Análisis Intradía — Marco Activo: {params['marco']}")
+
+        if not params["tickers"]:
+            st.warning("⚠️ Selecciona al menos un activo en la barra lateral para iniciar el análisis.")
+            st.stop()
+
+        intervalo = 300 if params.get("auto_refresh", True) else None
+
+        @st.fragment(run_every=intervalo)
+        def panel_en_vivo():
+            self._render_contenido_datos(params)
+
+        panel_en_vivo()
+
+
+if __name__ == "__main__":
+    app = IntradayDashboardApp()
+    app.run()
