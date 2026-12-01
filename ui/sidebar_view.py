@@ -128,6 +128,48 @@ class IntradaySidebarView:
                 help="Amplitud mínima del rango de apertura (09:30–09:44 NY) para evitar entradas en rangos estrechos.",
             )
 
+            st.divider()
+
+            ponderacion_personalizada_activa = st.checkbox(
+                "Personalizar ponderación del Score",
+                value=bool(cfg.get("ponderacion_personalizada_activa", False)),
+                help="Si está desactivado, usa la ponderación clásica: 0.50 Estrategias, 0.30 Indicadores y 0.20 Flujo.",
+            )
+
+            peso_estrategias = st.slider(
+                "Peso Estrategias (Est_Neto)",
+                min_value=0.0,
+                max_value=1.0,
+                value=float(cfg.get("peso_estrategias", 0.50)),
+                step=0.05,
+                disabled=not ponderacion_personalizada_activa,
+            )
+
+            peso_indicadores = st.slider(
+                "Peso Indicadores (Ind_Neto)",
+                min_value=0.0,
+                max_value=1.0,
+                value=float(cfg.get("peso_indicadores", 0.30)),
+                step=0.05,
+                disabled=not ponderacion_personalizada_activa,
+            )
+
+            peso_flujo = st.slider(
+                "Peso Flujo (CMF + Alpha)",
+                min_value=0.0,
+                max_value=1.0,
+                value=float(cfg.get("peso_flujo", 0.20)),
+                step=0.05,
+                disabled=not ponderacion_personalizada_activa,
+            )
+
+            if ponderacion_personalizada_activa:
+                suma_pesos = peso_estrategias + peso_indicadores + peso_flujo
+                if suma_pesos <= 0:
+                    st.caption("⚠️ La suma es 0.00; se usarán 0.50 / 0.30 / 0.20.")
+                elif abs(suma_pesos - 1.0) > 1e-6:
+                    st.caption(f"ℹ️ Suma actual: {suma_pesos:.2f} (se normaliza automáticamente a 1.00).")
+
         exigir_alineacion_mtf = st.sidebar.toggle(
             "🧭 Exigir Alineación MTF",
             value=bool(cfg.get("exigir_alineacion_mtf", True)),
@@ -158,6 +200,10 @@ class IntradaySidebarView:
             "rvol_min_senal": rvol_min_senal,
             "rvol_min_ruptura": rvol_min_ruptura,
             "rango_orb_min_pct": rango_orb_min_pct,
+            "ponderacion_personalizada_activa": ponderacion_personalizada_activa,
+            "peso_estrategias": peso_estrategias,
+            "peso_indicadores": peso_indicadores,
+            "peso_flujo": peso_flujo,
             "exigir_alineacion_mtf": exigir_alineacion_mtf,
             "periodo": periodo,
             "forzar_recarga": forzar_recarga,

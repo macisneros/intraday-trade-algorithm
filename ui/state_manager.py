@@ -23,6 +23,10 @@ class IntradayStateManager:
             "rvol_min_senal": float(getattr(config, "RVOL_MIN_SENAL", 1.10)),
             "rvol_min_ruptura": float(getattr(config, "RVOL_MIN_RUPTURA", 1.25)),
             "rango_orb_min_pct": float(getattr(config, "RANGO_ORB_MIN_PCT", 0.25)),
+            "ponderacion_personalizada_activa": bool(getattr(config, "PONDERACION_PERSONALIZADA_ACTIVA", False)),
+            "peso_estrategias": float(getattr(config, "PESO_ESTRATEGIAS", 0.50)),
+            "peso_indicadores": float(getattr(config, "PESO_INDICADORES", 0.30)),
+            "peso_flujo": float(getattr(config, "PESO_FLUJO", 0.20)),
             "exigir_alineacion_mtf": bool(getattr(config, "EXIGIR_ALINEACION_MTF", True)),
         }
 
@@ -69,6 +73,14 @@ class IntradayStateManager:
                 cfg["rvol_min_ruptura"] = float(mapa["rvol_min_ruptura"])
             if "rango_orb_min_pct" in mapa:
                 cfg["rango_orb_min_pct"] = float(mapa["rango_orb_min_pct"])
+            if "ponderacion_personalizada_activa" in mapa:
+                cfg["ponderacion_personalizada_activa"] = mapa["ponderacion_personalizada_activa"].strip().lower() == "true"
+            if "peso_estrategias" in mapa:
+                cfg["peso_estrategias"] = float(mapa["peso_estrategias"])
+            if "peso_indicadores" in mapa:
+                cfg["peso_indicadores"] = float(mapa["peso_indicadores"])
+            if "peso_flujo" in mapa:
+                cfg["peso_flujo"] = float(mapa["peso_flujo"])
             if "exigir_alineacion_mtf" in mapa:
                 cfg["exigir_alineacion_mtf"] = mapa["exigir_alineacion_mtf"].strip().lower() == "true"
         except Exception:
@@ -96,6 +108,10 @@ class IntradayStateManager:
             {"parametro": "rvol_min_senal", "valor": str(float(params.get("rvol_min_senal", 1.10)))},
             {"parametro": "rvol_min_ruptura", "valor": str(float(params.get("rvol_min_ruptura", 1.25)))},
             {"parametro": "rango_orb_min_pct", "valor": str(float(params.get("rango_orb_min_pct", 0.25)))},
+            {"parametro": "ponderacion_personalizada_activa", "valor": str(bool(params.get("ponderacion_personalizada_activa", False)))},
+            {"parametro": "peso_estrategias", "valor": str(float(params.get("peso_estrategias", 0.50)))},
+            {"parametro": "peso_indicadores", "valor": str(float(params.get("peso_indicadores", 0.30)))},
+            {"parametro": "peso_flujo", "valor": str(float(params.get("peso_flujo", 0.20)))},
             {"parametro": "exigir_alineacion_mtf", "valor": str(bool(params.get("exigir_alineacion_mtf", True)))},
         ]
         pd.DataFrame(filas).to_csv(config.ARCHIVO_CONFIG_CSV, index=False)

@@ -94,6 +94,10 @@ class IntradayDashboardApp:
             rvol_min_ruptura=params["rvol_min_ruptura"],
             rango_orb_min_pct=params["rango_orb_min_pct"],
             exigir_alineacion_mtf=params["exigir_alineacion_mtf"],
+            ponderacion_personalizada_activa=params.get("ponderacion_personalizada_activa", False),
+            peso_estrategias=params.get("peso_estrategias", 0.50),
+            peso_indicadores=params.get("peso_indicadores", 0.30),
+            peso_flujo=params.get("peso_flujo", 0.20),
         )
 
         cuadro_ind, cuadro_est = advisor.generar_tableros(datos_mtf, tickers_sel, marco=marco_activo)
