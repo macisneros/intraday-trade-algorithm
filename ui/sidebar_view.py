@@ -242,6 +242,11 @@ class IntradaySidebarView:
                 value=bool(vistas_cfg.get("metricas", True)),
                 key="vista_col_metricas",
             )
+            ocultar_cuadro_ejecucion = st.checkbox(
+                "Ocultar Cuadro Detallado de Ejecución y Sizing",
+                value=bool(vistas_cfg.get("ocultar_cuadro_ejecucion", False)),
+                key="vista_ocultar_cuadro_ejecucion",
+            )
 
             vistas_sel = {
                 "ticker": vista_ticker,
@@ -251,8 +256,10 @@ class IntradaySidebarView:
                 "volumen": vista_volumen,
                 "veredicto": vista_veredicto,
                 "metricas": vista_metricas,
+                "ocultar_cuadro_ejecucion": ocultar_cuadro_ejecucion,
             }
-            if not any(vistas_sel.values()):
+            cols_activas = [k for k, v in vistas_sel.items() if k != "ocultar_cuadro_ejecucion" and v]
+            if not cols_activas:
                 st.caption("Todavía no se han añadido vistas")
 
         with st.sidebar.expander("💰 Gestión de Riesgo (Sizing ATR)", expanded=False):

@@ -262,9 +262,11 @@ class IntradayDashboardApp:
                     "volumen": bool(st.session_state.get("vista_col_volumen", True)),
                     "veredicto": bool(st.session_state.get("vista_col_veredicto", True)),
                     "metricas": bool(st.session_state.get("vista_col_metricas", True)),
+                    "ocultar_cuadro_ejecucion": bool(st.session_state.get("vista_ocultar_cuadro_ejecucion", False)),
                 },
             )
             columnas_visibles = self._obtener_columnas_visibles(vistas_activas)
+            ocultar_ejecucion = bool(vistas_activas.get("ocultar_cuadro_ejecucion", False))
 
             tickers_disponibles = df_ejecucion["Ticker"].tolist()
             if "favoritos_ejecucion" not in st.session_state:
@@ -301,15 +303,16 @@ class IntradayDashboardApp:
                     config_num=config_num_ejecucion,
                 )
 
-            st.markdown(f"#### Cuadro Detallado de Ejecución y Sizing ({marco_activo})")
-            if not columnas_visibles:
-                st.info("Todavía no se han añadido vistas")
-            else:
-                self._render_tabla_estilizada(
-                    df=df_ejecucion,
-                    columnas_visibles=columnas_visibles,
-                    config_num=config_num_ejecucion,
-                )
+            if not ocultar_ejecucion:
+                st.markdown(f"#### Cuadro Detallado de Ejecución y Sizing ({marco_activo})")
+                if not columnas_visibles:
+                    st.info("Todavía no se han añadido vistas")
+                else:
+                    self._render_tabla_estilizada(
+                        df=df_ejecucion,
+                        columnas_visibles=columnas_visibles,
+                        config_num=config_num_ejecucion,
+                    )
 
         with tab2:
             st.subheader("1. Escáner de Volúmenes y Flujo Institucional (Apertura y RVOL)")
