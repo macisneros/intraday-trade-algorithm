@@ -1,9 +1,144 @@
+import pandas as pd
 import streamlit as st
 from ui.state_manager import IntradayStateManager
 
 
 class IntradaySidebarView:
     """Barra lateral con selector global de marco temporal, watchlist y parámetros de riesgo."""
+
+    ESCENAS_MACRO = {
+        "Día normal": ("NORMAL", "NEUTRAL", False),
+        "Mercado alcista (a favor de compras)": ("RIESGO_ON", "ALCISTA", False),
+        "Mercado defensivo / cautela": ("RIESGO_OFF", "BAJISTA", False),
+        "Pausa por noticia / dato": ("EVENTO_PROXIMO", "NEUTRAL", True),
+        "Personalizado": (None, None, None),
+    }
+
+    @classmethod
+    def _escena_desde_cfg(cls, cfg: dict) -> str:
+        escena_guardada = str(cfg.get("escena_macro", "")).strip()
+        if escena_guardada in cls.ESCENAS_MACRO:
+            return escena_guardada
+
+        modo = str(cfg.get("modo_macro", "NORMAL")).upper()
+        sesgo = str(cfg.get("sesgo_macro", "NEUTRAL")).upper()
+        bloqueo = bool(cfg.get("bloquear_evento_macro", False))
+
+        if modo == "NORMAL" and sesgo == "NEUTRAL" and not bloqueo:
+            return "Día normal"
+        if modo == "RIESGO_ON" and sesgo == "ALCISTA" and not bloqueo:
+            return "Mercado alcista (a favor de compras)"
+        if modo == "RIESGO_OFF" and sesgo == "BAJISTA" and not bloqueo:
+            return "Mercado defensivo / cautela"
+        if modo == "EVENTO_PROXIMO" and bloqueo:
+            return "Pausa por noticia / dato"
+        return "Personalizado"
+
+    @staticmethod
+    def _limpiar_texto_celda(series: pd.Series, default_val: str) -> pd.Series:
+        return (
+            series.fillna(default_val)
+            .astype(str)
+            .str.strip()
+            .replace(
+                {
+                    "": default_val,
+                    "None": default_val,
+                    "NONE": default_val,
+                    "nan": default_val,
+                    "NaN": default_val,
+                }
+            )
+        )
+
+    @classmethod
+    def _normalizar_df_eventos(cls, raw_eventos) -> pd.DataFrame:
+        cols = ["hora_ny", "evento", "impacto", "activos", "todo_el_dia", "activo"]
+        if isinstance(raw_eventos, pd.DataFrame):
+            df = raw_eventos.copy()
+        elif isinstance(raw_eventos, list):
+            df = pd.DataFrame(raw_eventos)
+        else:
+            df = pd.DataFrame()
+
+        if df.empty:
+            return pd.DataFrame(
+                [
+                    {
+                        "hora_ny": "08:30",
+                        "evento": "Dato Macro",
+                        "impacto": "ALTO",
+                        "activos": "TODOS",
+                        "todo_el_dia": False,
+                        "activo": False,
+                    }
+                ],
+                columns=cols,
+            )
+
+        if "activos" not in df.columns:
+            if "mercado" in df.columns:
+                df["activos"] = df["mercado"].apply(
+                    lambda v: "TODOS"
+                    if str(v).strip().upper() in ("", "NONE", "NAN", "ALL", "USD", "SPY", "QQQ", "EQUITIES", "MACRO")
+                    else str(v).strip().upper()
+                )
+            else:
+                df["activos"] = "TODOS"
+
+        for col, default_val in [
+            ("hora_ny", "08:30"),
+            ("evento", "Evento Macro"),
+            ("impacto", "ALTO"),
+            ("activos", "TODOS"),
+            ("todo_el_dia", False),
+            ("activo", False),
+        ]:
+            if col not in df.columns:
+                df[col] = default_val
+
+        hora_raw = cls._limpiar_texto_celda(df["hora_ny"], "")
+        evento_raw = cls._limpiar_texto_celda(df["evento"], "")
+        activos_raw = cls._limpiar_texto_celda(df["activos"], "")
+        es_fila_vacia = (hora_raw == "") & (evento_raw == "") & (activos_raw == "")
+        df = df[~es_fila_vacia].copy()
+
+        if df.empty:
+            return pd.DataFrame(
+                [
+                    {
+                        "hora_ny": "08:30",
+                        "evento": "Dato Macro",
+                        "impacto": "ALTO",
+                        "activos": "TODOS",
+                        "todo_el_dia": False,
+                        "activo": False,
+                    }
+                ],
+                columns=cols,
+            )
+
+        df["hora_ny"] = cls._limpiar_texto_celda(df["hora_ny"], "08:30")
+        df["evento"] = cls._limpiar_texto_celda(df["evento"], "Evento Macro")
+        df["impacto"] = (
+            cls._limpiar_texto_celda(df["impacto"], "ALTO")
+            .str.upper()
+            .where(lambda s: s.isin(["ALTO", "MEDIO", "BAJO"]), "ALTO")
+        )
+        df["activos"] = cls._limpiar_texto_celda(df["activos"], "TODOS").str.upper()
+        df["todo_el_dia"] = df["todo_el_dia"].fillna(False).astype(bool)
+        df["activo"] = df["activo"].fillna(False).astype(bool)
+        return df[cols].reset_index(drop=True)
+
+    @staticmethod
+    def _restablecer_estado_macro_normal() -> None:
+        cfg = st.session_state.get("cfg_inicial", {})
+        cfg["escena_macro"] = "Día normal"
+        cfg["modo_macro"] = "NORMAL"
+        cfg["sesgo_macro"] = "NEUTRAL"
+        cfg["pausa_inmediata_noticia"] = False
+        cfg["bloquear_evento_macro"] = False
+        st.session_state["cfg_inicial"] = cfg
 
     def render(self) -> dict:
         cfg = st.session_state["cfg_inicial"]
@@ -63,14 +198,14 @@ class IntradaySidebarView:
         )
 
         riesgo_pct = (
-            st.sidebar.slider(
-                "Riesgo Máximo por Trade (%)",
-                min_value=0.1,
-                max_value=3.0,
-                value=float(cfg["riesgo_pct"]),
-                step=0.1,
-            )
-            / 100.0
+                st.sidebar.slider(
+                    "Riesgo Máximo por Trade (%)",
+                    min_value=0.1,
+                    max_value=3.0,
+                    value=float(cfg["riesgo_pct"]),
+                    step=0.1,
+                )
+                / 100.0
         )
 
         ratio_rr = st.sidebar.slider(
@@ -84,11 +219,200 @@ class IntradaySidebarView:
         umbral_veredicto = st.sidebar.slider(
             "Umbral Score para Señal (±)",
             min_value=2.0,
-            max_value=7.5,
+            max_value=9.5,
             value=float(cfg["umbral_veredicto"]),
             step=0.1,
-            help="Puntaje ponderado mínimo (escala -8 a +8) para emitir COMPRA o VENTA.",
+            help="Puntaje ponderado mínimo (escala -10.0 a +10.0) para emitir COMPRA o VENTA.",
         )
+
+        st.sidebar.divider()
+        with st.sidebar.expander("🌐 Contexto Macro y Eventos", expanded=False):
+            opciones_escena = list(self.ESCENAS_MACRO.keys())
+            escena_def = self._escena_desde_cfg(cfg)
+            idx_escena = opciones_escena.index(escena_def) if escena_def in opciones_escena else 0
+
+            escena_macro = st.selectbox(
+                "Escena del Día",
+                options=opciones_escena,
+                index=idx_escena,
+                help="Elige un entorno rápido o 'Personalizado' para ajustar modo, sesgo y multiplicador a mano.",
+            )
+
+            modo_preset, sesgo_preset, bloqueo_preset = self.ESCENAS_MACRO[escena_macro]
+            es_personalizado = escena_macro == "Personalizado"
+
+            if es_personalizado:
+                opciones_modo_macro = ["NORMAL", "EVENTO_PROXIMO", "RIESGO_ON", "RIESGO_OFF"]
+                modo_cfg = str(cfg.get("modo_macro", "NORMAL")).upper()
+                idx_modo = opciones_modo_macro.index(modo_cfg) if modo_cfg in opciones_modo_macro else 0
+                modo_macro = st.selectbox(
+                    "Modo Macro",
+                    options=opciones_modo_macro,
+                    index=idx_modo,
+                )
+
+                opciones_sesgo_macro = ["NEUTRAL", "ALCISTA", "BAJISTA"]
+                sesgo_cfg = str(cfg.get("sesgo_macro", "NEUTRAL")).upper()
+                idx_sesgo = opciones_sesgo_macro.index(sesgo_cfg) if sesgo_cfg in opciones_sesgo_macro else 0
+                sesgo_macro = st.selectbox(
+                    "Sesgo Macro",
+                    options=opciones_sesgo_macro,
+                    index=idx_sesgo,
+                )
+            else:
+                modo_macro = modo_preset
+                sesgo_macro = sesgo_preset
+
+            pausa_inmediata_noticia = st.checkbox(
+                "Pausar entradas ahora mismo (por noticia)",
+                value=bool(cfg.get("pausa_inmediata_noticia", False)),
+                help="Frena señales de COMPRA/VENTA al instante sin tener que crear una fila en la tabla.",
+            )
+
+            alcance_pausa_opciones = ["Todos los activos", "Tickers específicos"]
+            alcance_cfg = str(cfg.get("alcance_pausa_noticia", "Todos los activos"))
+            idx_alcance = alcance_pausa_opciones.index(alcance_cfg) if alcance_cfg in alcance_pausa_opciones else 0
+
+            if pausa_inmediata_noticia:
+                alcance_pausa_noticia = st.radio(
+                    "Aplicar pausa a:",
+                    options=alcance_pausa_opciones,
+                    index=idx_alcance,
+                    horizontal=True,
+                )
+                if alcance_pausa_noticia == "Tickers específicos":
+                    tickers_pausa_noticia = st.text_input(
+                        "Tickers afectados por noticia",
+                        value=str(cfg.get("tickers_pausa_noticia", "")),
+                        placeholder="Ej: NVDA, AMD, SMCI",
+                    )
+                else:
+                    tickers_pausa_noticia = "TODOS"
+            else:
+                alcance_pausa_noticia = alcance_cfg
+                tickers_pausa_noticia = str(cfg.get("tickers_pausa_noticia", ""))
+
+            bloquear_evento_macro = st.checkbox(
+                "Bloquear entradas en ventana de evento",
+                value=bool(bloqueo_preset if not es_personalizado else cfg.get("bloquear_evento_macro", False)),
+                disabled=not es_personalizado and escena_macro != "Pausa por noticia / dato",
+                help="Si está activo, convierte COMPRA/VENTA en ESPERAR (EVENTO MACRO) dentro de la ventana del evento.",
+            )
+
+            ajustar_mult_manual = es_personalizado or (modo_macro == "EVENTO_PROXIMO")
+            mult_evento_macro = st.slider(
+                "Multiplicador Evento / Restricción",
+                min_value=0.25,
+                max_value=1.20,
+                value=float(cfg.get("mult_evento_macro", 0.65)),
+                step=0.05,
+                disabled=not ajustar_mult_manual,
+                help="Factor aplicado en ventana de evento o evento próximo (< 1.00 reduce el score).",
+            )
+
+            ventana_macro_min = st.number_input(
+                "Ventana Crítica Evento (± min)",
+                min_value=5,
+                max_value=60,
+                value=int(cfg.get("ventana_macro_min", 15)),
+                step=5,
+                help="Minutos antes y después de hora_ny para filas sin 'Todo el día' marcadas como Activa.",
+            )
+
+            df_eventos_base = self._normalizar_df_eventos(cfg.get("eventos_macro", []))
+            st.caption(
+                "💡 **¿Cómo funciona la tabla?** Solo actúan las filas con **Activa** marcada. "
+                "Si **Todo el día** está marcado, aplica durante toda la sesión a los tickers indicados; "
+                "si no, actúa dentro de **Ventana Crítica Evento (± min)** alrededor de **Hora NY**."
+            )
+            st.caption("Usa `TODOS` en **Activos** o escribe tickers separados por coma (ej. `NVDA, AMD`).")
+
+            eventos_editados = st.data_editor(
+                df_eventos_base,
+                num_rows="dynamic",
+                hide_index=True,
+                width='stretch',
+                column_config={
+                    "hora_ny": st.column_config.TextColumn(
+                        "Hora NY",
+                        help="Hora de referencia en horario de Nueva York (HH:MM, ej. 08:30).",
+                        width="small",
+                    ),
+                    "evento": st.column_config.TextColumn(
+                        "Evento",
+                        help="Nombre o etiqueta de referencia del evento o noticia.",
+                        width="medium",
+                    ),
+                    "impacto": st.column_config.SelectboxColumn(
+                        "Impacto",
+                        help="ALTO aplica ajuste completo; MEDIO modera ventana y ajuste; BAJO aplica un ajuste suave.",
+                        options=["ALTO", "MEDIO", "BAJO"],
+                        required=True,
+                        width="small",
+                    ),
+                    "activos": st.column_config.TextColumn(
+                        "Activos",
+                        help="Escribe TODOS para todo el radar o tickers separados por coma (ej. NVDA, TSLA).",
+                        width="medium",
+                    ),
+                    "todo_el_dia": st.column_config.CheckboxColumn(
+                        "Todo el día",
+                        help="Si está activo, el evento aplica toda la sesión para los activos indicados sin depender de la ventana horaria.",
+                        default=False,
+                        width="small",
+                    ),
+                    "activo": st.column_config.CheckboxColumn(
+                        "Activa",
+                        help="Marca esta casilla para que la fila entre en evaluación; si está desmarcada, se ignora.",
+                        default=False,
+                        width="small",
+                    ),
+                },
+                key="editor_eventos_macro",
+            )
+
+            if isinstance(eventos_editados, pd.DataFrame) and not eventos_editados.empty:
+                activas_mask = eventos_editados.get("activo", pd.Series(False, index=eventos_editados.index)).fillna(
+                    False).astype(bool)
+                todo_dia_mask = eventos_editados.get("todo_el_dia",
+                                                     pd.Series(False, index=eventos_editados.index)).fillna(
+                    False).astype(bool)
+                filas_activas = int(activas_mask.sum())
+                filas_todo_dia = int((activas_mask & todo_dia_mask).sum())
+            else:
+                filas_activas = 0
+                filas_todo_dia = 0
+
+            st.caption(
+                f"📌 Activas: **{filas_activas}** (todo el día: **{filas_todo_dia}**). "
+                "Guarda con **💾 Guardar Configuración** para conservar cambios."
+            )
+
+            if pausa_inmediata_noticia:
+                destino = (
+                    "todos los activos"
+                    if alcance_pausa_noticia == "Todos los activos"
+                    else (tickers_pausa_noticia.strip().upper() or "ningún ticker aún")
+                )
+                st.caption(f"🛑 Pausa activa sobre **{destino}** (multiplicador {mult_evento_macro:.2f}x).")
+            elif escena_macro == "Día normal":
+                st.caption("✅ Sin restricción macro global; solo aplican filas activas en la tabla.")
+            elif escena_macro == "Mercado alcista (a favor de compras)":
+                st.caption("📈 Favorece compras alineadas (1.10x) y modera señales opuestas (0.85x).")
+            elif escena_macro == "Mercado defensivo / cautela":
+                st.caption("🛡️ Enfoque defensivo: recorta señales contra sesgo (0.65x) y neutrales (0.80x).")
+            elif escena_macro == "Pausa por noticia / dato":
+                st.caption(f"⚠️ Modo cautela por noticia: factor {mult_evento_macro:.2f}x y bloqueo activo.")
+            else:
+                st.caption(
+                    f"🎛️ Modo **{modo_macro}** · Sesgo **{sesgo_macro}** · Factor evento **{mult_evento_macro:.2f}x**.")
+
+            st.button(
+                "↩️ Restablecer Normal",
+                width='stretch',
+                help="Vuelve a 'Día normal' y desactiva pausa inmediata y bloqueo de evento.",
+                on_click=self._restablecer_estado_macro_normal,
+            )
 
         st.sidebar.divider()
         with st.sidebar.expander("🔧 Ajustes Avanzados", expanded=False):
@@ -185,7 +509,7 @@ class IntradaySidebarView:
         )
 
         st.sidebar.divider()
-        forzar_recarga = st.sidebar.button("🔄 Actualizar Datos Ahora", type="primary", use_container_width=True)
+        forzar_recarga = st.sidebar.button("🔄 Actualizar Datos Ahora", type="primary", width='stretch')
 
         params = {
             "filtros_combustible_activos": filtros_combustible_activos,
@@ -197,6 +521,16 @@ class IntradaySidebarView:
             "riesgo_pct": riesgo_pct,
             "ratio_rr": ratio_rr,
             "umbral_veredicto": umbral_veredicto,
+            "escena_macro": escena_macro,
+            "modo_macro": modo_macro,
+            "sesgo_macro": sesgo_macro,
+            "pausa_inmediata_noticia": pausa_inmediata_noticia,
+            "alcance_pausa_noticia": alcance_pausa_noticia,
+            "tickers_pausa_noticia": tickers_pausa_noticia,
+            "mult_evento_macro": mult_evento_macro,
+            "ventana_macro_min": ventana_macro_min,
+            "bloquear_evento_macro": bloquear_evento_macro,
+            "eventos_macro": eventos_editados,
             "rvol_min_senal": rvol_min_senal,
             "rvol_min_ruptura": rvol_min_ruptura,
             "rango_orb_min_pct": rango_orb_min_pct,
@@ -208,7 +542,7 @@ class IntradaySidebarView:
             "periodo": periodo,
             "forzar_recarga": forzar_recarga,
         }
-        if st.sidebar.button("💾 Guardar Configuración", use_container_width=True):
+        if st.sidebar.button("💾 Guardar Configuración", width='stretch'):
             IntradayStateManager.guardar_configuracion(params)
             st.sidebar.success("✅ Configuración guardada")
 

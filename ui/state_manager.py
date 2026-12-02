@@ -1,3 +1,4 @@
+import json
 import os
 import pandas as pd
 import streamlit as st
@@ -28,6 +29,19 @@ class IntradayStateManager:
             "peso_indicadores": float(getattr(config, "PESO_INDICADORES", 0.30)),
             "peso_flujo": float(getattr(config, "PESO_FLUJO", 0.20)),
             "exigir_alineacion_mtf": bool(getattr(config, "EXIGIR_ALINEACION_MTF", True)),
+            "escena_macro": "Día normal",
+            "modo_macro": str(getattr(config, "MODO_MACRO", "NORMAL")),
+            "sesgo_macro": str(getattr(config, "SESGO_MACRO", "NEUTRAL")),
+            "pausa_inmediata_noticia": False,
+            "alcance_pausa_noticia": "Todos los activos",
+            "tickers_pausa_noticia": "",
+            "bloquear_evento_macro": bool(getattr(config, "BLOQUEAR_EVENTO_MACRO", False)),
+            "ventana_macro_min": int(getattr(config, "VENTANA_MACRO_MIN", 15)),
+            "mult_evento_macro": float(getattr(config, "MULT_EVENTO_MACRO", 0.65)),
+            "eventos_macro": [
+                {"hora_ny": "08:30", "evento": "Dato Macro 08:30", "impacto": "ALTO", "activos": "TODOS", "activo": False},
+                {"hora_ny": "10:00", "evento": "Dato Macro 10:00", "impacto": "ALTO", "activos": "TODOS", "activo": False},
+            ],
         }
 
     @classmethod
@@ -83,6 +97,28 @@ class IntradayStateManager:
                 cfg["peso_flujo"] = float(mapa["peso_flujo"])
             if "exigir_alineacion_mtf" in mapa:
                 cfg["exigir_alineacion_mtf"] = mapa["exigir_alineacion_mtf"].strip().lower() == "true"
+            if "escena_macro" in mapa and mapa["escena_macro"].strip():
+                cfg["escena_macro"] = mapa["escena_macro"].strip()
+            if "modo_macro" in mapa and mapa["modo_macro"].strip().upper() in ("NORMAL", "EVENTO_PROXIMO", "RIESGO_ON", "RIESGO_OFF"):
+                cfg["modo_macro"] = mapa["modo_macro"].strip().upper()
+            if "sesgo_macro" in mapa and mapa["sesgo_macro"].strip().upper() in ("NEUTRAL", "ALCISTA", "BAJISTA"):
+                cfg["sesgo_macro"] = mapa["sesgo_macro"].strip().upper()
+            if "pausa_inmediata_noticia" in mapa:
+                cfg["pausa_inmediata_noticia"] = mapa["pausa_inmediata_noticia"].strip().lower() == "true"
+            if "alcance_pausa_noticia" in mapa and mapa["alcance_pausa_noticia"].strip() in ("Todos los activos", "Tickers específicos"):
+                cfg["alcance_pausa_noticia"] = mapa["alcance_pausa_noticia"].strip()
+            if "tickers_pausa_noticia" in mapa:
+                cfg["tickers_pausa_noticia"] = mapa["tickers_pausa_noticia"].strip()
+            if "bloquear_evento_macro" in mapa:
+                cfg["bloquear_evento_macro"] = mapa["bloquear_evento_macro"].strip().lower() == "true"
+            if "ventana_macro_min" in mapa:
+                cfg["ventana_macro_min"] = int(float(mapa["ventana_macro_min"]))
+            if "mult_evento_macro" in mapa:
+                cfg["mult_evento_macro"] = float(mapa["mult_evento_macro"])
+            if "eventos_macro" in mapa and mapa["eventos_macro"].strip():
+                parsed_ev = json.loads(mapa["eventos_macro"])
+                if isinstance(parsed_ev, list):
+                    cfg["eventos_macro"] = parsed_ev
         except Exception:
             return cls._valores_por_defecto()
 
@@ -93,6 +129,14 @@ class IntradayStateManager:
         """Guarda los parámetros actuales de la barra lateral en user_config.csv."""
         riesgo_raw = float(params["riesgo_pct"])
         riesgo_pct_guardar = round(riesgo_raw * 100, 4) if riesgo_raw <= 1.0 else round(riesgo_raw, 4)
+
+        eventos_df = params.get("eventos_macro")
+        if isinstance(eventos_df, pd.DataFrame):
+            eventos_json = json.dumps(eventos_df.to_dict(orient="records"), ensure_ascii=False)
+        elif isinstance(eventos_df, list):
+            eventos_json = json.dumps(eventos_df, ensure_ascii=False)
+        else:
+            eventos_json = "[]"
 
         filas = [
             {"parametro": "marco", "valor": params["marco"]},
@@ -113,6 +157,16 @@ class IntradayStateManager:
             {"parametro": "peso_indicadores", "valor": str(float(params.get("peso_indicadores", 0.30)))},
             {"parametro": "peso_flujo", "valor": str(float(params.get("peso_flujo", 0.20)))},
             {"parametro": "exigir_alineacion_mtf", "valor": str(bool(params.get("exigir_alineacion_mtf", True)))},
+            {"parametro": "escena_macro", "valor": str(params.get("escena_macro", "Día normal"))},
+            {"parametro": "modo_macro", "valor": str(params.get("modo_macro", "NORMAL"))},
+            {"parametro": "sesgo_macro", "valor": str(params.get("sesgo_macro", "NEUTRAL"))},
+            {"parametro": "pausa_inmediata_noticia", "valor": str(bool(params.get("pausa_inmediata_noticia", False)))},
+            {"parametro": "alcance_pausa_noticia", "valor": str(params.get("alcance_pausa_noticia", "Todos los activos"))},
+            {"parametro": "tickers_pausa_noticia", "valor": str(params.get("tickers_pausa_noticia", ""))},
+            {"parametro": "bloquear_evento_macro", "valor": str(bool(params.get("bloquear_evento_macro", False)))},
+            {"parametro": "ventana_macro_min", "valor": str(int(params.get("ventana_macro_min", 15)))},
+            {"parametro": "mult_evento_macro", "valor": str(float(params.get("mult_evento_macro", 0.65)))},
+            {"parametro": "eventos_macro", "valor": eventos_json},
         ]
         pd.DataFrame(filas).to_csv(config.ARCHIVO_CONFIG_CSV, index=False)
 

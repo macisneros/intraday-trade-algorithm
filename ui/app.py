@@ -49,6 +49,20 @@ class IntradayDashboardApp:
             return "background-color: #ff1744; color: #ffffff; font-weight: 800;"
         return "background-color: #2f3542; color: #ced6e0; font-weight: 500;"
 
+    @staticmethod
+    def _estilizar_macro_mult(val) -> str:
+        if pd.isna(val):
+            return ""
+        try:
+            num = float(val)
+        except (TypeError, ValueError):
+            return ""
+        if num > 1.00:
+            return "color: #2e7d32; font-weight: 700;"
+        if num < 1.00:
+            return "color: #c62828; font-weight: 700;"
+        return ""
+
     def _render_contenido_datos(self, params: dict):
         marco_activo = params["marco"]
         tickers_sel = params["tickers"]
@@ -80,7 +94,7 @@ class IntradayDashboardApp:
         )
         estado_auto = "Activo (cada 5m)" if auto_activo else "Pausado"
         st.caption(
-            f"🕒 Descarga yfinance: **{hora_ny}** | Última vela ({marco_activo}): **{ultima_vela_spy} NY** | Auto-refresco: **{estado_auto}**"
+            f"🕒 Descarga yfinance: **{hora_ny}** | Última vela ({marco_activo}): **{ultima_vela_spy} NY** | Auto-refresco: **{estado_auto}** | Macro: **{params.get('modo_macro', 'NORMAL')} / {params.get('sesgo_macro', 'NEUTRAL')}**"
         )
 
         scanner_df = IntradayScanner.generar_ranking_actividad(datos_mtf)
@@ -98,6 +112,15 @@ class IntradayDashboardApp:
             peso_estrategias=params.get("peso_estrategias", 0.50),
             peso_indicadores=params.get("peso_indicadores", 0.30),
             peso_flujo=params.get("peso_flujo", 0.20),
+            modo_macro=params.get("modo_macro", "NORMAL"),
+            sesgo_macro=params.get("sesgo_macro", "NEUTRAL"),
+            bloquear_evento_macro=params.get("bloquear_evento_macro", False),
+            ventana_macro_min=params.get("ventana_macro_min", 15),
+            mult_evento_macro=params.get("mult_evento_macro", 0.65),
+            eventos_macro=params.get("eventos_macro"),
+            pausa_inmediata_noticia=params.get("pausa_inmediata_noticia", False),
+            alcance_pausa_noticia=params.get("alcance_pausa_noticia", "Todos los activos"),
+            tickers_pausa_noticia=params.get("tickers_pausa_noticia", ""),
         )
 
         cuadro_ind, cuadro_est = advisor.generar_tableros(datos_mtf, tickers_sel, marco=marco_activo)
@@ -148,6 +171,7 @@ class IntradayDashboardApp:
                 "TP",
             ]
             df_ejecucion = cuadro_est[cols_base].copy()
+            df_ejecucion.insert(5, "Macro mult", cuadro_est["Mult_Macro"].values)
 
             for col in ("SL", "TP"):
                 df_ejecucion[col] = df_ejecucion[col].apply(
@@ -159,15 +183,42 @@ class IntradayDashboardApp:
             )
             df_ejecucion["Veredicto"] = cuadro_est["Veredicto"]
 
+            config_num_ejecucion = {
+                "Macro mult": st.column_config.NumberColumn(format="%.2f"),
+                "RVOL": st.column_config.NumberColumn(format="%.2f"),
+                "Rango_ORB_%": st.column_config.NumberColumn(format="%.2f"),
+                "Score_Total": st.column_config.NumberColumn(format="%.2f"),
+            }
+
+            estilo_ejecucion = (
+                df_ejecucion.style
+                .map(self._estilizar_macro_mult, subset=["Macro mult"])
+                .map(self._estilizar_veredicto, subset=["Veredicto"])
+            )
+
             st.dataframe(
-                df_ejecucion.style.map(self._estilizar_veredicto, subset=["Veredicto"]),
+                estilo_ejecucion,
+                column_config=config_num_ejecucion,
                 width="stretch",
                 hide_index=True,
             )
 
         with tab2:
             st.subheader("1. Escáner de Volúmenes y Flujo Institucional (Apertura y RVOL)")
-            st.dataframe(scanner_df, width="stretch", hide_index=True)
+            config_num_scanner = {
+                "Precio": st.column_config.NumberColumn(format="%.2f"),
+                "Var_Dia_%": st.column_config.NumberColumn(format="%.2f"),
+                "RVOL_Apertura": st.column_config.NumberColumn(format="%.2f"),
+                "RVOL_Actual": st.column_config.NumberColumn(format="%.2f"),
+                "Rango_ORB_%": st.column_config.NumberColumn(format="%.2f"),
+                "Score_Actividad": st.column_config.NumberColumn(format="%.2f"),
+            }
+            st.dataframe(
+                scanner_df,
+                column_config=config_num_scanner,
+                width="stretch",
+                hide_index=True,
+            )
 
             st.divider()
 
@@ -178,7 +229,23 @@ class IntradayDashboardApp:
                 "BB_%B", "RSI_Val", "ADX_Val", "CMF_Val",
                 "Alpha_%", "Ind_Neto"
             ]
-            st.dataframe(cuadro_ind[cols_numericas], width="stretch", hide_index=True)
+            config_num_diag = {
+                "Precio": st.column_config.NumberColumn(format="%.2f"),
+                "VWAP": st.column_config.NumberColumn(format="%.2f"),
+                "EMA_9": st.column_config.NumberColumn(format="%.2f"),
+                "EMA_21": st.column_config.NumberColumn(format="%.2f"),
+                "BB_%B": st.column_config.NumberColumn(format="%.2f"),
+                "RSI_Val": st.column_config.NumberColumn(format="%.2f"),
+                "ADX_Val": st.column_config.NumberColumn(format="%.2f"),
+                "CMF_Val": st.column_config.NumberColumn(format="%.2f"),
+                "Alpha_%": st.column_config.NumberColumn(format="%.2f"),
+            }
+            st.dataframe(
+                cuadro_ind[cols_numericas],
+                column_config=config_num_diag,
+                width="stretch",
+                hide_index=True,
+            )
 
         with tab3:
             st.subheader(f"Inspección Visual de Estructura Intradía ({marco_activo})")

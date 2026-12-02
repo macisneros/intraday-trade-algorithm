@@ -15,7 +15,7 @@ FIN_OPENING_RANGE = time(9, 45)
 CAPITAL_CUENTA = 25000.0
 RIESGO_POR_TRADE = 0.005        # 0.5% de riesgo máximo ($125)
 RATIO_BENEFICIO_RIESGO = 2.0    # Objetivo 2R
-UMBRAL_VEREDICTO = 5.60         # Puntaje mínimo ponderado ([-8.0, +8.0]) para COMPRA / VENTA
+UMBRAL_VEREDICTO = 7        # Puntaje mínimo ponderado ([-10.0, +10.0]) para COMPRA / VENTA
 
 # Archivo local de persistencia de configuración
 ARCHIVO_CONFIG_CSV = os.path.join(

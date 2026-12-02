@@ -8,17 +8,15 @@ class IntradayChartsView:
 
     @staticmethod
     def graficar_matriz_consenso(df_est: pd.DataFrame, marco: str = "5m") -> go.Figure:
-        """Mapa de calor visual de las 8 estrategias no redundantes por activo."""
-        cols_estrategias = [
-            "E1_ORB",
-            "E2_VWAP",
-            "E3_ST",
-            "E4_SQZ",
-            "E5_ADX",
-            "E6_CMF",
-            "E7_VOL",
-            "E8_RS",
-        ]
+        """Mapa de calor visual de las estrategias no redundantes por activo."""
+        candidatas_est = ["E1_ORB", "E2_VWAP", "E3_ST", "E4_SQZ", "E5_VOL"]
+        cols_estrategias = [c for c in candidatas_est if c in df_est.columns]
+        if not cols_estrategias:
+            cols_estrategias = [
+                c for c in df_est.columns
+                if c.startswith("E") and len(c) > 1 and c[1].isdigit()
+            ]
+
         mapa_valores = {"LONG": 1, "NEUTRAL": 0, "SHORT": -1}
 
         z_matrix = df_est[cols_estrategias].replace(mapa_valores).to_numpy()
@@ -46,7 +44,7 @@ class IntradayChartsView:
         )
 
         fig.update_layout(
-            title=f"Matriz de Votos ({marco}) — 8 Estrategias Ortogonales",
+            title=f"Matriz de Votos ({marco}) — {len(cols_estrategias)} Estrategias Ortogonales",
             height=max(320, len(df_est) * 42 + 100),
             margin=dict(l=20, r=20, t=50, b=20),
             xaxis_side="top",
@@ -56,11 +54,15 @@ class IntradayChartsView:
 
     @staticmethod
     def graficar_matriz_indicadores(df_ind: pd.DataFrame, marco: str = "5m") -> go.Figure:
-        """Mapa de calor visual de los 8 indicadores no redundantes (I1 a I8)."""
-        cols_indicadores = [
-            "I1_VWAP", "I2_EMA", "I3_ST", "I4_ADX",
-            "I5_CMF", "I6_RSI", "I7_BB", "I8_ALP"
-        ]
+        """Mapa de calor visual de los indicadores técnicos ortogonales."""
+        candidatas_ind = ["I1_EMA", "I2_ADX", "I3_RSI", "I4_BB"]
+        cols_indicadores = [c for c in candidatas_ind if c in df_ind.columns]
+        if not cols_indicadores:
+            cols_indicadores = [
+                c for c in df_ind.columns
+                if c.startswith("I") and len(c) > 1 and c[1].isdigit()
+            ]
+
         mapa_valores = {"ALCISTA": 1, "NEUTRAL": 0, "BAJISTA": -1}
 
         z_matrix = df_ind[cols_indicadores].replace(mapa_valores).to_numpy()
@@ -88,7 +90,7 @@ class IntradayChartsView:
         )
 
         fig.update_layout(
-            title=f"Matriz de Salud ({marco}) — 8 Indicadores Técnicos",
+            title=f"Matriz de Salud ({marco}) — {len(cols_indicadores)} Indicadores Ortogonales",
             height=max(320, len(df_ind) * 42 + 100),
             margin=dict(l=20, r=20, t=50, b=20),
             xaxis_side="top",
@@ -104,7 +106,7 @@ class IntradayChartsView:
         orb_high: float | None = None,
         orb_low: float | None = None,
     ) -> go.Figure:
-        """Gráfico técnico completo con Velas, VWAP, EMAs, SuperTrend, Bandas, ORB, Volumen y Squeeze."""
+        """Gráfico técnico completo con Velas, VWAP, EMAs, SuperTrend, ORB, Volumen y Squeeze."""
         df_plot = df.tail(120).copy()
         fechas_str = df_plot.index.strftime("%m-%d %H:%M")
 
@@ -121,7 +123,6 @@ class IntradayChartsView:
             ),
         )
 
-        # Panel 1: Velas Japonesas
         fig.add_trace(
             go.Candlestick(
                 x=fechas_str,
@@ -137,7 +138,6 @@ class IntradayChartsView:
             col=1,
         )
 
-        # VWAP y EMAs
         fig.add_trace(
             go.Scatter(x=fechas_str, y=df_plot["VWAP"], name="VWAP", line=dict(color="#ff9800", width=2)),
             row=1,
@@ -154,7 +154,6 @@ class IntradayChartsView:
             col=1,
         )
 
-        # SuperTrend
         st_alcista = df_plot["SuperTrend"].where(df_plot["SuperTrend_Dir"] == 1)
         st_bajista = df_plot["SuperTrend"].where(df_plot["SuperTrend_Dir"] == -1)
         fig.add_trace(
@@ -168,12 +167,10 @@ class IntradayChartsView:
             col=1,
         )
 
-        # Niveles Opening Range Breakout (ORB)
         if orb_high is not None and orb_low is not None:
             fig.add_hline(y=orb_high, line_dash="dash", line_color="#4caf50", annotation_text="ORB High", row=1, col=1)
             fig.add_hline(y=orb_low, line_dash="dash", line_color="#f44336", annotation_text="ORB Low", row=1, col=1)
 
-        # Panel 2: Volumen
         colores_vol = [
             "#26a69a" if c >= o else "#ef5350"
             for c, o in zip(df_plot["Close"], df_plot["Open"])
@@ -184,7 +181,6 @@ class IntradayChartsView:
             col=1,
         )
 
-        # Panel 3: Squeeze Momentum
         colores_sqz = ["#00e676" if v >= 0 else "#ff5252" for v in df_plot["Squeeze_Mom"]]
         fig.add_trace(
             go.Bar(x=fechas_str, y=df_plot["Squeeze_Mom"], name="Squeeze Mom", marker_color=colores_sqz),

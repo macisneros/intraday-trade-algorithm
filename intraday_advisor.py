@@ -4,14 +4,14 @@ import config
 
 
 class MultiTimeframeIntradayAdvisor:
-    """Evalúa confluencia técnica bidireccional ponderada (rango estrictamente [-8.0, +8.0])."""
+    """Evalúa confluencia técnica bidireccional ponderada (rango estrictamente [-10.0, +10.0])."""
 
     def __init__(
         self,
         capital: float = 25000.0,
         riesgo_pct: float = 0.01,
         ratio_rr: float = 2.0,
-        umbral_veredicto: float = 5.60,
+        umbral_veredicto: float = 7.00,
         filtros_combustible_activos: bool = False,
         rvol_min_senal: float = getattr(config, "RVOL_MIN_SENAL", 1.10),
         rvol_min_ruptura: float = getattr(config, "RVOL_MIN_RUPTURA", 1.25),
@@ -265,12 +265,12 @@ class MultiTimeframeIntradayAdvisor:
         self,
         df_marco: pd.DataFrame,
         df_5m: pd.DataFrame,
-        alpha_pct: float,
         orb_high: float | None,
         orb_low: float | None,
         rango_orb_pct: float,
     ) -> dict:
-        cols_est = ("E1_ORB", "E2_VWAP", "E3_ST", "E4_SQZ", "E5_ADX", "E6_CMF", "E7_VOL", "E8_RS")
+        """5 estrategias ortogonales de acción del precio, estructura y volumen."""
+        cols_est = ("E1_ORB", "E2_VWAP", "E3_ST", "E4_SQZ", "E5_VOL")
         if df_marco is None or len(df_marco) < 25:
             return {**{k: "NEUTRAL" for k in cols_est}, "Est_Neto": 0}
 
@@ -278,14 +278,12 @@ class MultiTimeframeIntradayAdvisor:
         previa = df_marco.iloc[-2]
         apertura = float(ultima["Open"])
         cierre = float(ultima["Close"])
+        cierre_prev = float(previa["Close"])
         vwap = float(ultima["VWAP"])
         ema9 = float(ultima["EMA_9"])
         ema21 = float(ultima["EMA_21"])
         st_dir = int(ultima["ST_Dir"])
-        adx = float(ultima["ADX"])
-        adx_prev = float(previa["ADX"])
         rsi = float(ultima["RSI"])
-        cmf = float(ultima["CMF"])
         bb_pct = float(ultima["BB_PctB"])
         bbw = float(ultima["BB_Width"])
         bbw_med = float(df_marco["BB_Width"].tail(20).median())
@@ -294,28 +292,6 @@ class MultiTimeframeIntradayAdvisor:
             if (df_5m is not None and not df_5m.empty and "RVOL_Vela" in df_5m.columns)
             else float(ultima["RVOL_Vela"])
         )
-
-        e2_vwap = 0
-        if cierre > vwap and cierre >= apertura and ema9 > ema21:
-            e2_vwap = 1
-        elif cierre < vwap and cierre <= apertura and ema9 < ema21:
-            e2_vwap = -1
-
-        e3_st = 0
-        if st_dir == 1 and cierre > ema9 and ema9 > ema21:
-            e3_st = 1
-        elif st_dir == -1 and cierre < ema9 and ema9 < ema21:
-            e3_st = -1
-
-        e5_adx = 0
-        if adx > 20 and adx > adx_prev:
-            e5_adx = 1 if (cierre > ema21 and ema9 > ema21) else (-1 if (cierre < ema21 and ema9 < ema21) else 0)
-
-        e6_cmf = 1 if (cmf > 0.06 and cierre > float(previa["Close"])) else (
-            -1 if (cmf < -0.06 and cierre < float(previa["Close"])) else 0
-        )
-
-        e8_rs = 1 if (alpha_pct > 0.25 and cierre > vwap) else (-1 if (alpha_pct < -0.25 and cierre < vwap) else 0)
 
         umbral_ruptura_ok = (not self.filtros_combustible_activos) or (rvol_vela >= self.rvol_min_ruptura)
         orb_ok = (orb_high is not None and orb_low is not None) and (
@@ -329,6 +305,18 @@ class MultiTimeframeIntradayAdvisor:
             elif cierre < orb_low:
                 e1_orb = -1
 
+        e2_vwap = 0
+        if cierre > vwap and cierre >= apertura and ema9 >= ema21:
+            e2_vwap = 1
+        elif cierre < vwap and cierre <= apertura and ema9 <= ema21:
+            e2_vwap = -1
+
+        e3_st = 0
+        if st_dir == 1 and cierre > vwap:
+            e3_st = 1
+        elif st_dir == -1 and cierre < vwap:
+            e3_st = -1
+
         e4_sqz = 0
         if (float(previa["BB_Width"]) <= bbw_med or bbw > float(previa["BB_Width"])) and umbral_ruptura_ok:
             if bb_pct > 0.80 and rsi > 55:
@@ -336,28 +324,26 @@ class MultiTimeframeIntradayAdvisor:
             elif bb_pct < 0.20 and rsi < 45:
                 e4_sqz = -1
 
-        e7_vol = 0
+        e5_vol = 0
         if umbral_ruptura_ok:
-            if cierre > apertura and cierre > float(previa["Close"]):
-                e7_vol = 1
-            elif cierre < apertura and cierre < float(previa["Close"]):
-                e7_vol = -1
+            if cierre > apertura and cierre > cierre_prev:
+                e5_vol = 1
+            elif cierre < apertura and cierre < cierre_prev:
+                e5_vol = -1
 
-        est_neto = e1_orb + e2_vwap + e3_st + e4_sqz + e5_adx + e6_cmf + e7_vol + e8_rs
+        est_neto = e1_orb + e2_vwap + e3_st + e4_sqz + e5_vol
         return {
             "E1_ORB": self._etiqueta_estrategia(e1_orb),
             "E2_VWAP": self._etiqueta_estrategia(e2_vwap),
             "E3_ST": self._etiqueta_estrategia(e3_st),
             "E4_SQZ": self._etiqueta_estrategia(e4_sqz),
-            "E5_ADX": self._etiqueta_estrategia(e5_adx),
-            "E6_CMF": self._etiqueta_estrategia(e6_cmf),
-            "E7_VOL": self._etiqueta_estrategia(e7_vol),
-            "E8_RS": self._etiqueta_estrategia(e8_rs),
+            "E5_VOL": self._etiqueta_estrategia(e5_vol),
             "Est_Neto": est_neto,
         }
 
     @classmethod
-    def _evaluar_indicadores(cls, df_marco: pd.DataFrame, alpha_pct: float) -> dict:
+    def _evaluar_indicadores(cls, df_marco: pd.DataFrame) -> dict:
+        """4 indicadores ortogonales de estado/momentum."""
         if df_marco is None or len(df_marco) < 20:
             return {}
 
@@ -373,16 +359,12 @@ class MultiTimeframeIntradayAdvisor:
         bb_pct = float(ultima["BB_PctB"])
         rvol_val = float(ultima["RVOL_Vela"])
 
-        i1_vwap = 1 if cierre > vwap else -1
-        i2_ema = 1 if ema9 > ema21 else -1
-        i3_st = 1 if st_dir == 1 else -1
-        i4_adx = (1 if ema9 > ema21 else -1) if adx > 20 else 0
-        i5_cmf = 1 if cmf > 0.05 else (-1 if cmf < -0.05 else 0)
-        i6_rsi = 1 if rsi > 55 else (-1 if rsi < 45 else 0)
-        i7_bb = 1 if bb_pct > 0.6 else (-1 if bb_pct < 0.4 else 0)
-        i8_alp = 1 if alpha_pct > 0.25 else (-1 if alpha_pct < -0.25 else 0)
+        i1_ema = 1 if ema9 > ema21 else (-1 if ema9 < ema21 else 0)
+        i2_adx = (1 if ema9 > ema21 else -1) if adx > 20 else 0
+        i3_rsi = 1 if rsi > 55 else (-1 if rsi < 45 else 0)
+        i4_bb = 1 if bb_pct > 0.6 else (-1 if bb_pct < 0.4 else 0)
 
-        ind_neto = i1_vwap + i2_ema + i3_st + i4_adx + i5_cmf + i6_rsi + i7_bb + i8_alp
+        ind_neto = i1_ema + i2_adx + i3_rsi + i4_bb
 
         return {
             "Hora_NY": ultima.name.strftime("%H:%M"),
@@ -397,14 +379,10 @@ class MultiTimeframeIntradayAdvisor:
             "RSI_Val": round(rsi, 1),
             "ADX_Val": round(adx, 1),
             "CMF_Val": round(cmf, 3),
-            "I1_VWAP": cls._etiqueta_indicador(i1_vwap),
-            "I2_EMA": cls._etiqueta_indicador(i2_ema),
-            "I3_ST": cls._etiqueta_indicador(i3_st),
-            "I4_ADX": cls._etiqueta_indicador(i4_adx),
-            "I5_CMF": cls._etiqueta_indicador(i5_cmf),
-            "I6_RSI": cls._etiqueta_indicador(i6_rsi),
-            "I7_BB": cls._etiqueta_indicador(i7_bb),
-            "I8_ALP": cls._etiqueta_indicador(i8_alp),
+            "I1_EMA": cls._etiqueta_indicador(i1_ema),
+            "I2_ADX": cls._etiqueta_indicador(i2_adx),
+            "I3_RSI": cls._etiqueta_indicador(i3_rsi),
+            "I4_BB": cls._etiqueta_indicador(i4_bb),
             "Ind_Neto": ind_neto,
         }
 
@@ -426,6 +404,8 @@ class MultiTimeframeIntradayAdvisor:
         filas_ind = []
         filas_est = []
 
+        num_est = 5.0
+        num_ind = 4.0
         w_est, w_ind, w_flujo = self._obtener_pesos_efectivos()
         lista_tickers = tickers if tickers is not None else [k for k in datos_mtf.keys() if k != "SPY"]
         ret_spy = self._retorno_sesion_hoy(datos_mtf["SPY"][marco]) if ("SPY" in datos_mtf and marco in datos_mtf["SPY"]) else 0.0
@@ -449,8 +429,11 @@ class MultiTimeframeIntradayAdvisor:
             ret_tk = self._retorno_sesion_hoy(df_m)
             alpha_pct = round((ret_tk * 100) if ticker == "SPY" else ((ret_tk - ret_spy) * 100), 2)
 
-            ind = self._evaluar_indicadores(df_m, alpha_pct)
-            est = self._evaluar_estrategias(df_m, df_5m, alpha_pct, orb_h, orb_l, rango_orb_pct)
+            ind = self._evaluar_indicadores(df_m)
+            est = self._evaluar_estrategias(df_m, df_5m, orb_h, orb_l, rango_orb_pct)
+
+            est_escala_10 = float(np.clip((est["Est_Neto"] / num_est) * 10.0, -10.0, 10.0))
+            ind_escala_10 = float(np.clip((ind["Ind_Neto"] / num_ind) * 10.0, -10.0, 10.0))
 
             comp_cmf = float(np.clip(ind["CMF_Val"] / 0.12, -1.0, 1.0))
             comp_alp = float(np.clip(alpha_pct / 0.60, -1.0, 1.0))
@@ -458,14 +441,14 @@ class MultiTimeframeIntradayAdvisor:
             flujo_inst = 1 if flujo_continuo >= 0.25 else (-1 if flujo_continuo <= -0.25 else 0)
 
             score_ponderado = (
-                (w_est * est["Est_Neto"])
-                + (w_ind * ind["Ind_Neto"])
-                + (w_flujo * (flujo_continuo * 8.0))
+                (w_est * est_escala_10)
+                + (w_ind * ind_escala_10)
+                + (w_flujo * (flujo_continuo * 10.0))
             )
-            score_base = round(float(np.clip(score_ponderado, -8.0, 8.0)), 2)
+            score_base = round(float(np.clip(score_ponderado, -10.0, 10.0)), 2)
             mult_mtf = self._calcular_multiplicador_mtf(score_base, mtf_info["Dirs_MTF"])
             factor_mtf = mult_mtf if self.exigir_alineacion_mtf else 1.0
-            score_total = round(float(np.clip(score_base * factor_mtf, -8.0, 8.0)), 2)
+            score_total = round(float(np.clip(score_base * factor_mtf, -10.0, 10.0)), 2)
 
             rvol_actual = float(df_5m["RVOL_Vela"].iloc[-1]) if "RVOL_Vela" in df_5m.columns else float(ind["RVOL"])
 

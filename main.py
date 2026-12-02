@@ -37,7 +37,7 @@ def ejecutar_consola():
     print("\n=== CUADRO 2: DIAGNÓSTICO TÉCNICO MULTI-TIMEFRAME (5M / 15M / 1H) ===")
     print(cuadro_ind.to_string(index=False))
 
-    print("\n=== CUADRO 3: TABLERO DE DECISIÓN (8 ESTRATEGIAS NO REDUNDANTES) ===")
+    print("\n=== CUADRO 3: TABLERO DE DECISIÓN (ESTRATEGIAS ORTOGONALES) ===")
     print(cuadro_est.to_string(index=False))
 
 
