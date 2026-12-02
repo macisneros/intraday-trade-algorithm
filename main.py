@@ -263,45 +263,53 @@ class IntradayDashboardApp:
                     "veredicto": bool(st.session_state.get("vista_col_veredicto", True)),
                     "metricas": bool(st.session_state.get("vista_col_metricas", True)),
                     "ocultar_cuadro_ejecucion": bool(st.session_state.get("vista_ocultar_cuadro_ejecucion", False)),
+                    "ocultar_favoritos": bool(st.session_state.get("vista_ocultar_favoritos", False)),
                 },
             )
             columnas_visibles = self._obtener_columnas_visibles(vistas_activas)
             ocultar_ejecucion = bool(vistas_activas.get("ocultar_cuadro_ejecucion", False))
-
-            tickers_disponibles = df_ejecucion["Ticker"].tolist()
-            if "favoritos_ejecucion" not in st.session_state:
-                st.session_state["favoritos_ejecucion"] = []
-
-            favoritos_validos = [
-                t for t in st.session_state["favoritos_ejecucion"] if t in tickers_disponibles
-            ]
-            st.session_state["favoritos_ejecucion"] = favoritos_validos
-
-            st.markdown("#### ⭐ Favoritos")
-            favoritos_sel = st.multiselect(
-                "Selecciona activos para fijar en Favoritos:",
-                options=tickers_disponibles,
-                default=favoritos_validos,
-                key="multiselect_favoritos_ejecucion",
+            ocultar_favoritos = bool(
+                st.session_state.get(
+                    "vista_ocultar_favoritos",
+                    vistas_activas.get("ocultar_favoritos", False),
+                )
             )
-            st.session_state["favoritos_ejecucion"] = list(favoritos_sel)
 
-            if not columnas_visibles:
-                st.info("Todavía no se han añadido vistas")
-            elif not favoritos_sel:
-                st.info("Todavia no hay favoritos")
-            else:
-                df_favoritos = (
-                    df_ejecucion[df_ejecucion["Ticker"].isin(favoritos_sel)]
-                    .set_index("Ticker")
-                    .loc[favoritos_sel]
-                    .reset_index()
+            if not ocultar_favoritos:
+                tickers_disponibles = df_ejecucion["Ticker"].tolist()
+                if "favoritos_ejecucion" not in st.session_state:
+                    st.session_state["favoritos_ejecucion"] = []
+
+                favoritos_validos = [
+                    t for t in st.session_state["favoritos_ejecucion"] if t in tickers_disponibles
+                ]
+                st.session_state["favoritos_ejecucion"] = favoritos_validos
+
+                st.markdown("#### ⭐ Favoritos")
+                favoritos_sel = st.multiselect(
+                    "Selecciona activos para fijar en Favoritos:",
+                    options=tickers_disponibles,
+                    default=favoritos_validos,
+                    key="multiselect_favoritos_ejecucion",
                 )
-                self._render_tabla_estilizada(
-                    df=df_favoritos,
-                    columnas_visibles=columnas_visibles,
-                    config_num=config_num_ejecucion,
-                )
+                st.session_state["favoritos_ejecucion"] = list(favoritos_sel)
+
+                if not columnas_visibles:
+                    st.info("Todavía no se han añadido vistas")
+                elif not favoritos_sel:
+                    st.info("Todavia no hay favoritos")
+                else:
+                    df_favoritos = (
+                        df_ejecucion[df_ejecucion["Ticker"].isin(favoritos_sel)]
+                        .set_index("Ticker")
+                        .loc[favoritos_sel]
+                        .reset_index()
+                    )
+                    self._render_tabla_estilizada(
+                        df=df_favoritos,
+                        columnas_visibles=columnas_visibles,
+                        config_num=config_num_ejecucion,
+                    )
 
             if not ocultar_ejecucion:
                 st.markdown(f"#### Cuadro Detallado de Ejecución y Sizing ({marco_activo})")
