@@ -1,4 +1,3 @@
-import os
 import pandas as pd
 import streamlit as st
 from ui.state_manager import IntradayStateManager
@@ -218,6 +217,10 @@ class IntradaySidebarView:
                 "Ocultar Cuadro Detallado de Ejecución y Sizing",
                 key="vista_ocultar_cuadro_ejecucion",
             )
+            ocultar_favoritos = st.checkbox(
+                "Ocultar Sección de Favoritos",
+                key="vista_ocultar_favoritos",
+            )
 
             vistas_sel = {
                 "ticker": vista_ticker,
@@ -228,8 +231,13 @@ class IntradaySidebarView:
                 "veredicto": vista_veredicto,
                 "metricas": vista_metricas,
                 "ocultar_cuadro_ejecucion": ocultar_cuadro_ejecucion,
+                "ocultar_favoritos": ocultar_favoritos,
             }
-            cols_activas = [k for k, v in vistas_sel.items() if k != "ocultar_cuadro_ejecucion" and v]
+            cols_activas = [
+                k
+                for k, v in vistas_sel.items()
+                if k not in ("ocultar_cuadro_ejecucion", "ocultar_favoritos") and v
+            ]
             if not cols_activas:
                 st.caption("Todavía no se han añadido vistas")
 
@@ -407,8 +415,12 @@ class IntradaySidebarView:
             )
 
             if isinstance(eventos_editados, pd.DataFrame) and not eventos_editados.empty:
-                activas_mask = eventos_editados.get("activo", pd.Series(False, index=eventos_editados.index)).fillna(False).astype(bool)
-                todo_dia_mask = eventos_editados.get("todo_el_dia", pd.Series(False, index=eventos_editados.index)).fillna(False).astype(bool)
+                activas_mask = eventos_editados.get(
+                    "activo", pd.Series(False, index=eventos_editados.index)
+                ).fillna(False).astype(bool)
+                todo_dia_mask = eventos_editados.get(
+                    "todo_el_dia", pd.Series(False, index=eventos_editados.index)
+                ).fillna(False).astype(bool)
                 filas_activas = int(activas_mask.sum())
                 filas_todo_dia = int((activas_mask & todo_dia_mask).sum())
             else:
@@ -635,6 +647,12 @@ class IntradaySidebarView:
         if st.sidebar.button("💾 Guardar Configuración", width="stretch"):
             IntradayStateManager.guardar_configuracion(params)
             st.session_state["cfg_inicial"] = dict(params)
-            st.sidebar.success(f"✅ Configuración guardada")
+            st.sidebar.success("✅ Configuración guardada")
+
+        prev_ocultar_fav = st.session_state.get("_prev_vista_ocultar_favoritos", bool(ocultar_favoritos))
+        if bool(ocultar_favoritos) != bool(prev_ocultar_fav):
+            st.session_state["_prev_vista_ocultar_favoritos"] = bool(ocultar_favoritos)
+            st.rerun(scope="app")
+        st.session_state["_prev_vista_ocultar_favoritos"] = bool(ocultar_favoritos)
 
         return params

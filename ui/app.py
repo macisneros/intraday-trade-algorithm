@@ -213,44 +213,47 @@ class IntradayDashboardApp:
                 "Confluencia": st.column_config.NumberColumn(format="%.2f"),
             }
 
-            tickers_disponibles = df_ejecucion["Ticker"].tolist()
-            if "favoritos_ejecucion" not in st.session_state:
-                st.session_state["favoritos_ejecucion"] = []
+            ocultar_favoritos = bool(st.session_state.get("vista_ocultar_favoritos", False))
 
-            favoritos_validos = [
-                t for t in st.session_state["favoritos_ejecucion"] if t in tickers_disponibles
-            ]
-            st.session_state["favoritos_ejecucion"] = favoritos_validos
+            if not ocultar_favoritos:
+                tickers_disponibles = df_ejecucion["Ticker"].tolist()
+                if "favoritos_ejecucion" not in st.session_state:
+                    st.session_state["favoritos_ejecucion"] = []
 
-            st.markdown("#### ⭐ Favoritos")
-            favoritos_sel = st.multiselect(
-                "Selecciona activos para fijar en Favoritos:",
-                options=tickers_disponibles,
-                default=favoritos_validos,
-                key="multiselect_favoritos_ejecucion",
-            )
-            st.session_state["favoritos_ejecucion"] = list(favoritos_sel)
+                favoritos_validos = [
+                    t for t in st.session_state["favoritos_ejecucion"] if t in tickers_disponibles
+                ]
+                st.session_state["favoritos_ejecucion"] = favoritos_validos
 
-            if not favoritos_sel:
-                st.info("Todavia no hay favoritos")
-            else:
-                df_favoritos = (
-                    df_ejecucion[df_ejecucion["Ticker"].isin(favoritos_sel)]
-                    .set_index("Ticker")
-                    .loc[favoritos_sel]
-                    .reset_index()
+                st.markdown("#### ⭐ Favoritos")
+                favoritos_sel = st.multiselect(
+                    "Selecciona activos para fijar en Favoritos:",
+                    options=tickers_disponibles,
+                    default=favoritos_validos,
+                    key="multiselect_favoritos_ejecucion",
                 )
-                estilo_favoritos = (
-                    df_favoritos.style
-                    .map(self._estilizar_macro_mult, subset=["Contexto"])
-                    .map(self._estilizar_veredicto, subset=["Veredicto"])
-                )
-                st.dataframe(
-                    estilo_favoritos,
-                    column_config=config_num_ejecucion,
-                    width="stretch",
-                    hide_index=True,
-                )
+                st.session_state["favoritos_ejecucion"] = list(favoritos_sel)
+
+                if not favoritos_sel:
+                    st.info("Todavia no hay favoritos")
+                else:
+                    df_favoritos = (
+                        df_ejecucion[df_ejecucion["Ticker"].isin(favoritos_sel)]
+                        .set_index("Ticker")
+                        .loc[favoritos_sel]
+                        .reset_index()
+                    )
+                    estilo_favoritos = (
+                        df_favoritos.style
+                        .map(self._estilizar_macro_mult, subset=["Contexto"])
+                        .map(self._estilizar_veredicto, subset=["Veredicto"])
+                    )
+                    st.dataframe(
+                        estilo_favoritos,
+                        column_config=config_num_ejecucion,
+                        width="stretch",
+                        hide_index=True,
+                    )
 
             st.markdown(f"#### Cuadro Detallado de Ejecución y Sizing ({marco_activo})")
             estilo_ejecucion = (

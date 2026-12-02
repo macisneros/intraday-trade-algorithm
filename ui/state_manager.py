@@ -81,6 +81,7 @@ class IntradayStateManager:
                 "veredicto": True,
                 "metricas": True,
                 "ocultar_cuadro_ejecucion": False,
+                "ocultar_favoritos": False,
             },
             "capital": float(config.CAPITAL_CUENTA),
             "riesgo_pct": float(config.RIESGO_POR_TRADE * 100),
@@ -146,6 +147,10 @@ class IntradayStateManager:
                 parsed_vistas = json.loads(mapa["vistas"])
                 if isinstance(parsed_vistas, dict):
                     cfg["vistas"] = {**cfg["vistas"], **parsed_vistas}
+            if "ocultar_favoritos" in mapa:
+                cfg["vistas"]["ocultar_favoritos"] = cls._parsear_bool(
+                    mapa["ocultar_favoritos"], cfg["vistas"].get("ocultar_favoritos", False)
+                )
             if "capital" in mapa and mapa["capital"]:
                 cfg["capital"] = float(mapa["capital"])
             if "riesgo_pct" in mapa and mapa["riesgo_pct"]:
@@ -240,7 +245,10 @@ class IntradayStateManager:
             eventos_json = "[]"
 
         vistas_raw = params.get("vistas", {})
-        vistas_json = json.dumps(vistas_raw if isinstance(vistas_raw, dict) else {}, ensure_ascii=False)
+        vistas_dict = dict(vistas_raw) if isinstance(vistas_raw, dict) else {}
+        ocultar_fav = bool(vistas_dict.get("ocultar_favoritos", False))
+        vistas_dict["ocultar_favoritos"] = ocultar_fav
+        vistas_json = json.dumps(vistas_dict, ensure_ascii=False)
 
         marcos_mtf = cls._parsear_marcos_consenso(
             params.get("marcos_consenso_mtf", ["5m", "15m", "1h"])
@@ -252,6 +260,7 @@ class IntradayStateManager:
             {"parametro": "horario_extendido", "valor": str(bool(params.get("horario_extendido", False)))},
             {"parametro": "tickers", "valor": ",".join(params["tickers"])},
             {"parametro": "vistas", "valor": vistas_json},
+            {"parametro": "ocultar_favoritos", "valor": str(ocultar_fav)},
             {"parametro": "capital", "valor": str(float(params["capital"]))},
             {"parametro": "riesgo_pct", "valor": str(riesgo_pct_guardar)},
             {"parametro": "ratio_rr", "valor": str(float(params["ratio_rr"]))},
@@ -301,6 +310,7 @@ class IntradayStateManager:
         st.session_state["vista_col_veredicto"] = bool(vistas.get("veredicto", True))
         st.session_state["vista_col_metricas"] = bool(vistas.get("metricas", True))
         st.session_state["vista_ocultar_cuadro_ejecucion"] = bool(vistas.get("ocultar_cuadro_ejecucion", False))
+        st.session_state["vista_ocultar_favoritos"] = bool(vistas.get("ocultar_favoritos", False))
 
         st.session_state["chk_umbral_confluencia"] = bool(cfg.get("umbral_confluencia_habilitado", False))
         st.session_state["slider_umbral_confluencia"] = float(cfg.get("umbral_veredicto", 7.0))
