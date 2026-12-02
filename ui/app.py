@@ -108,6 +108,8 @@ class IntradayDashboardApp:
             rvol_min_ruptura=params["rvol_min_ruptura"],
             rango_orb_min_pct=params["rango_orb_min_pct"],
             exigir_alineacion_mtf=params["exigir_alineacion_mtf"],
+            marcos_consenso_mtf=params.get("marcos_consenso_mtf", ["5m", "15m", "1h"]),
+            consenso_mtf_estricto=params.get("consenso_mtf_estricto", True),
             ponderacion_personalizada_activa=params.get("ponderacion_personalizada_activa", False),
             peso_estrategias=params.get("peso_estrategias", 0.50),
             peso_indicadores=params.get("peso_indicadores", 0.30),

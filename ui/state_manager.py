@@ -9,6 +9,28 @@ class IntradayStateManager:
     """Gestiona el estado de sesión y persistencia en CSV de la configuración del usuario."""
 
     @staticmethod
+    def _parsear_marcos_consenso(raw_val) -> list[str]:
+        validos = ["5m", "15m", "1h"]
+        if isinstance(raw_val, (list, tuple, set)):
+            res = [m for m in validos if m in raw_val]
+            return res if res else list(validos)
+        if isinstance(raw_val, str) and raw_val.strip():
+            txt = raw_val.strip()
+            try:
+                parsed = json.loads(txt)
+                if isinstance(parsed, list):
+                    res = [m for m in validos if m in parsed]
+                    if res:
+                        return res
+            except Exception:
+                pass
+            tokens = [t.strip() for t in txt.replace(";", ",").split(",") if t.strip()]
+            res = [m for m in validos if m in set(tokens)]
+            if res:
+                return res
+        return list(validos)
+
+    @staticmethod
     def _valores_por_defecto() -> dict:
         return {
             "marco": "5m",
@@ -29,6 +51,8 @@ class IntradayStateManager:
             "peso_indicadores": float(getattr(config, "PESO_INDICADORES", 0.30)),
             "peso_flujo": float(getattr(config, "PESO_FLUJO", 0.20)),
             "exigir_alineacion_mtf": bool(getattr(config, "EXIGIR_ALINEACION_MTF", True)),
+            "marcos_consenso_mtf": list(getattr(config, "MARCOS_CONSENSO_MTF", ["5m", "15m", "1h"])),
+            "consenso_mtf_estricto": bool(getattr(config, "CONSENSO_MTF_ESTRICTO", True)),
             "escena_macro": "Día normal",
             "modo_macro": str(getattr(config, "MODO_MACRO", "NORMAL")),
             "sesgo_macro": str(getattr(config, "SESGO_MACRO", "NEUTRAL")),
@@ -97,6 +121,10 @@ class IntradayStateManager:
                 cfg["peso_flujo"] = float(mapa["peso_flujo"])
             if "exigir_alineacion_mtf" in mapa:
                 cfg["exigir_alineacion_mtf"] = mapa["exigir_alineacion_mtf"].strip().lower() == "true"
+            if "marcos_consenso_mtf" in mapa:
+                cfg["marcos_consenso_mtf"] = cls._parsear_marcos_consenso(mapa["marcos_consenso_mtf"])
+            if "consenso_mtf_estricto" in mapa:
+                cfg["consenso_mtf_estricto"] = mapa["consenso_mtf_estricto"].strip().lower() == "true"
             if "escena_macro" in mapa and mapa["escena_macro"].strip():
                 cfg["escena_macro"] = mapa["escena_macro"].strip()
             if "modo_macro" in mapa and mapa["modo_macro"].strip().upper() in ("NORMAL", "EVENTO_PROXIMO", "RIESGO_ON", "RIESGO_OFF"):
@@ -124,8 +152,8 @@ class IntradayStateManager:
 
         return cfg
 
-    @staticmethod
-    def guardar_configuracion(params: dict) -> None:
+    @classmethod
+    def guardar_configuracion(cls, params: dict) -> None:
         """Guarda los parámetros actuales de la barra lateral en user_config.csv."""
         riesgo_raw = float(params["riesgo_pct"])
         riesgo_pct_guardar = round(riesgo_raw * 100, 4) if riesgo_raw <= 1.0 else round(riesgo_raw, 4)
@@ -137,6 +165,10 @@ class IntradayStateManager:
             eventos_json = json.dumps(eventos_df, ensure_ascii=False)
         else:
             eventos_json = "[]"
+
+        marcos_mtf = cls._parsear_marcos_consenso(
+            params.get("marcos_consenso_mtf", ["5m", "15m", "1h"])
+        )
 
         filas = [
             {"parametro": "marco", "valor": params["marco"]},
@@ -157,6 +189,8 @@ class IntradayStateManager:
             {"parametro": "peso_indicadores", "valor": str(float(params.get("peso_indicadores", 0.30)))},
             {"parametro": "peso_flujo", "valor": str(float(params.get("peso_flujo", 0.20)))},
             {"parametro": "exigir_alineacion_mtf", "valor": str(bool(params.get("exigir_alineacion_mtf", True)))},
+            {"parametro": "marcos_consenso_mtf", "valor": ",".join(marcos_mtf)},
+            {"parametro": "consenso_mtf_estricto", "valor": str(bool(params.get("consenso_mtf_estricto", True)))},
             {"parametro": "escena_macro", "valor": str(params.get("escena_macro", "Día normal"))},
             {"parametro": "modo_macro", "valor": str(params.get("modo_macro", "NORMAL"))},
             {"parametro": "sesgo_macro", "valor": str(params.get("sesgo_macro", "NEUTRAL"))},

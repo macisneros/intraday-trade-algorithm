@@ -198,14 +198,14 @@ class IntradaySidebarView:
         )
 
         riesgo_pct = (
-                st.sidebar.slider(
-                    "Riesgo Máximo por Trade (%)",
-                    min_value=0.1,
-                    max_value=3.0,
-                    value=float(cfg["riesgo_pct"]),
-                    step=0.1,
-                )
-                / 100.0
+            st.sidebar.slider(
+                "Riesgo Máximo por Trade (%)",
+                min_value=0.1,
+                max_value=3.0,
+                value=float(cfg["riesgo_pct"]),
+                step=0.1,
+            )
+            / 100.0
         )
 
         ratio_rr = st.sidebar.slider(
@@ -331,7 +331,7 @@ class IntradaySidebarView:
                 df_eventos_base,
                 num_rows="dynamic",
                 hide_index=True,
-                width='stretch',
+                width="stretch",
                 column_config={
                     "hora_ny": st.column_config.TextColumn(
                         "Hora NY",
@@ -372,11 +372,8 @@ class IntradaySidebarView:
             )
 
             if isinstance(eventos_editados, pd.DataFrame) and not eventos_editados.empty:
-                activas_mask = eventos_editados.get("activo", pd.Series(False, index=eventos_editados.index)).fillna(
-                    False).astype(bool)
-                todo_dia_mask = eventos_editados.get("todo_el_dia",
-                                                     pd.Series(False, index=eventos_editados.index)).fillna(
-                    False).astype(bool)
+                activas_mask = eventos_editados.get("activo", pd.Series(False, index=eventos_editados.index)).fillna(False).astype(bool)
+                todo_dia_mask = eventos_editados.get("todo_el_dia", pd.Series(False, index=eventos_editados.index)).fillna(False).astype(bool)
                 filas_activas = int(activas_mask.sum())
                 filas_todo_dia = int((activas_mask & todo_dia_mask).sum())
             else:
@@ -405,11 +402,12 @@ class IntradaySidebarView:
                 st.caption(f"⚠️ Modo cautela por noticia: factor {mult_evento_macro:.2f}x y bloqueo activo.")
             else:
                 st.caption(
-                    f"🎛️ Modo **{modo_macro}** · Sesgo **{sesgo_macro}** · Factor evento **{mult_evento_macro:.2f}x**.")
+                    f"🎛️ Modo **{modo_macro}** · Sesgo **{sesgo_macro}** · Factor evento **{mult_evento_macro:.2f}x**."
+                )
 
             st.button(
                 "↩️ Restablecer Normal",
-                width='stretch',
+                width="stretch",
                 help="Vuelve a 'Día normal' y desactiva pausa inmediata y bloqueo de evento.",
                 on_click=self._restablecer_estado_macro_normal,
             )
@@ -497,8 +495,40 @@ class IntradaySidebarView:
         exigir_alineacion_mtf = st.sidebar.toggle(
             "🧭 Exigir Alineación MTF",
             value=bool(cfg.get("exigir_alineacion_mtf", True)),
-            help="Bloquea señales que vayan en contra de la dirección de los otros marcos temporales.",
+            help="Bloquea señales que no cumplan el consenso en los marcos temporales elegidos.",
         )
+
+        marcos_cfg = IntradayStateManager._parsear_marcos_consenso(
+            cfg.get("marcos_consenso_mtf", ["5m", "15m", "1h"])
+        )
+        if exigir_alineacion_mtf:
+            st.sidebar.caption("Marcos para el consenso:")
+            c5, c15, c1h = st.sidebar.columns(3)
+            m_5m = c5.checkbox("5m", value=("5m" in marcos_cfg), key="mtf_chk_5m")
+            m_15m = c15.checkbox("15m", value=("15m" in marcos_cfg), key="mtf_chk_15m")
+            m_1h = c1h.checkbox("1h", value=("1h" in marcos_cfg), key="mtf_chk_1h")
+
+            marcos_consenso_mtf = [
+                m for m, chk in [("5m", m_5m), ("15m", m_15m), ("1h", m_1h)] if chk
+            ]
+            if not marcos_consenso_mtf:
+                st.sidebar.warning("Selecciona al menos 1 marco; se usará 5m por defecto.")
+                marcos_consenso_mtf = ["5m"]
+
+            consenso_mtf_estricto = (
+                st.sidebar.radio(
+                    "Regla de consenso:",
+                    options=["100% alineados", "Mayoría (>50%)"],
+                    index=0 if bool(cfg.get("consenso_mtf_estricto", True)) else 1,
+                    horizontal=True,
+                )
+                == "100% alineados"
+            )
+            cfg["marcos_consenso_mtf"] = list(marcos_consenso_mtf)
+            cfg["consenso_mtf_estricto"] = consenso_mtf_estricto
+        else:
+            marcos_consenso_mtf = list(marcos_cfg)
+            consenso_mtf_estricto = bool(cfg.get("consenso_mtf_estricto", True))
 
         opciones_periodo = ["5d", "10d", "1mo", "60d"]
         idx_periodo = opciones_periodo.index(cfg["periodo"]) if cfg["periodo"] in opciones_periodo else 1
@@ -509,7 +539,7 @@ class IntradaySidebarView:
         )
 
         st.sidebar.divider()
-        forzar_recarga = st.sidebar.button("🔄 Actualizar Datos Ahora", type="primary", width='stretch')
+        forzar_recarga = st.sidebar.button("🔄 Actualizar Datos Ahora", type="primary", width="stretch")
 
         params = {
             "filtros_combustible_activos": filtros_combustible_activos,
@@ -539,10 +569,12 @@ class IntradaySidebarView:
             "peso_indicadores": peso_indicadores,
             "peso_flujo": peso_flujo,
             "exigir_alineacion_mtf": exigir_alineacion_mtf,
+            "marcos_consenso_mtf": marcos_consenso_mtf,
+            "consenso_mtf_estricto": consenso_mtf_estricto,
             "periodo": periodo,
             "forzar_recarga": forzar_recarga,
         }
-        if st.sidebar.button("💾 Guardar Configuración", width='stretch'):
+        if st.sidebar.button("💾 Guardar Configuración", width="stretch"):
             IntradayStateManager.guardar_configuracion(params)
             st.sidebar.success("✅ Configuración guardada")
 
