@@ -214,11 +214,11 @@ class IntradaySidebarView:
             vista_veredicto = st.checkbox("Veredicto", key="vista_col_veredicto")
             vista_metricas = st.checkbox("Métricas", key="vista_col_metricas")
             ocultar_cuadro_ejecucion = st.checkbox(
-                "Mostrar Cuadro Detallado de Ejecución y Sizing",
+                "Ocultar Cuadro Detallado de Ejecución y Sizing",
                 key="vista_ocultar_cuadro_ejecucion",
             )
             ocultar_favoritos = st.checkbox(
-                "Mostrar Sección de Favoritos",
+                "Ocultar Sección de Favoritos",
                 key="vista_ocultar_favoritos",
             )
 
