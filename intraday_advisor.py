@@ -7,7 +7,9 @@ import config
 class MultiTimeframeIntradayAdvisor:
     """Evalúa confluencia técnica bidireccional ponderada (rango estrictamente [-10.0, +10.0])."""
 
-    MARCOS_VALIDOS = ("5m", "15m", "1h")
+    MARCOS_INTRADIA = ("5m", "15m", "1h")
+    MARCOS_SWING = ("4h", "1D", "1W")
+    MARCOS_VALIDOS = ("5m", "15m", "1h", "4h", "1D", "1W")
 
     def __init__(
         self,
@@ -64,16 +66,18 @@ class MultiTimeframeIntradayAdvisor:
         self.tickers_pausa_noticia = str(tickers_pausa_noticia).strip().upper()
 
     @classmethod
+    def estilo_de_marco(cls, marco: str) -> str:
+        return "Swing Trading" if str(marco) in cls.MARCOS_SWING else "Day Trading"
+
+    @classmethod
     def _normalizar_marcos_consenso(
         cls, marcos: list[str] | tuple[str, ...] | None
     ) -> list[str]:
-        if not marcos:
-            return list(cls.MARCOS_VALIDOS)
-        limpios = [m for m in cls.MARCOS_VALIDOS if m in set(marcos)]
-        return limpios if limpios else list(cls.MARCOS_VALIDOS)
+        if marcos is None:
+            return list(cls.MARCOS_INTRADIA)
+        return [m for m in cls.MARCOS_VALIDOS if m in set(marcos)]
 
     def _obtener_pesos_efectivos(self) -> tuple[float, float, float]:
-        """Devuelve (w_est, w_ind, w_flujo) normalizados; usa 0.50 / 0.30 / 0.20 si está desactivado."""
         if not self.ponderacion_personalizada_activa:
             return 0.50, 0.30, 0.20
 
@@ -97,7 +101,6 @@ class MultiTimeframeIntradayAdvisor:
 
     @staticmethod
     def _asegurar_indicadores(df: pd.DataFrame) -> pd.DataFrame:
-        """Garantiza que todas las columnas técnicas existan y estén calculadas."""
         data = df.copy()
         close = data["Close"].astype(float)
         high = data["High"].astype(float)
@@ -121,8 +124,8 @@ class MultiTimeframeIntradayAdvisor:
                 data["RSI"] = data["RSI_14"].astype(float)
             else:
                 delta = close.diff()
-                gain = delta.clip(lower=0.0).ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
-                loss = (-delta.clip(upper=0.0)).ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
+                gain = delta.clip(lower=0.0).ewm(alpha=1 / 14, min_periods=3, adjust=False).mean()
+                loss = (-delta.clip(upper=0.0)).ewm(alpha=1 / 14, min_periods=3, adjust=False).mean()
                 rs = gain / loss.replace(0, np.nan)
                 data["RSI"] = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
 
@@ -131,7 +134,7 @@ class MultiTimeframeIntradayAdvisor:
             [(high - low), (high - prev_close).abs(), (low - prev_close).abs()],
             axis=1,
         ).max(axis=1)
-        atr14 = tr.ewm(alpha=1 / 14, min_periods=14, adjust=False).mean().bfill()
+        atr14 = tr.ewm(alpha=1 / 14, min_periods=2, adjust=False).mean().bfill()
         if "ATR" not in data.columns or data["ATR"].isna().all():
             if "ATR_14" in data.columns and not data["ATR_14"].isna().all():
                 data["ATR"] = data["ATR_14"].astype(float)
@@ -158,10 +161,10 @@ class MultiTimeframeIntradayAdvisor:
                 rango = (high - low).replace(0, np.nan)
                 mf_mult = ((close - low) - (high - close)) / rango
                 mf_vol = mf_mult.fillna(0.0) * vol
-                data["CMF"] = (mf_vol.rolling(20, min_periods=5).sum() / vol.rolling(20, min_periods=5).sum().replace(0, np.nan)).fillna(0.0)
+                data["CMF"] = (mf_vol.rolling(20, min_periods=2).sum() / vol.rolling(20, min_periods=2).sum().replace(0, np.nan)).fillna(0.0)
 
-        sma20 = close.rolling(20, min_periods=5).mean()
-        std20 = close.rolling(20, min_periods=5).std().fillna(0.0)
+        sma20 = close.rolling(20, min_periods=3).mean()
+        std20 = close.rolling(20, min_periods=3).std().fillna(0.0)
         bb_u = sma20 + 2.0 * std20
         bb_l = sma20 - 2.0 * std20
         if "BB_PctB" not in data.columns or data["BB_PctB"].isna().all():
@@ -170,20 +173,20 @@ class MultiTimeframeIntradayAdvisor:
 
         if "Squeeze_Mom" not in data.columns or data["Squeeze_Mom"].isna().all():
             kc_mid = close.ewm(span=20, adjust=False).mean()
-            highest_20 = high.rolling(20, min_periods=5).max()
-            lowest_20 = low.rolling(20, min_periods=5).min()
+            highest_20 = high.rolling(20, min_periods=3).max()
+            lowest_20 = low.rolling(20, min_periods=3).min()
             donchian_mid = (highest_20 + lowest_20) / 2.0
             data["Squeeze_Mom"] = (close - (donchian_mid + kc_mid) / 2.0).fillna(0.0)
 
         if "RVOL" not in data.columns or data["RVOL"].isna().all():
-            data["RVOL"] = (vol / vol.rolling(20, min_periods=5).mean().replace(0, np.nan)).fillna(1.0)
+            data["RVOL"] = (vol / vol.rolling(20, min_periods=2).mean().replace(0, np.nan)).fillna(1.0)
         data["RVOL_Vela"] = data["RVOL"].astype(float)
 
         if "ST_Dir" not in data.columns:
             if "SuperTrend_Dir" in data.columns:
                 data["ST_Dir"] = data["SuperTrend_Dir"].astype(int)
             else:
-                atr10 = tr.ewm(alpha=1 / 10, min_periods=10, adjust=False).mean().bfill()
+                atr10 = tr.ewm(alpha=1 / 10, min_periods=2, adjust=False).mean().bfill()
                 hl2 = (high + low) / 2.0
                 upper = (hl2 + 3.0 * atr10).to_numpy(copy=True)
                 lower = (hl2 - 3.0 * atr10).to_numpy(copy=True)
@@ -204,7 +207,6 @@ class MultiTimeframeIntradayAdvisor:
 
     @staticmethod
     def _metricas_orb_5m(df_5m: pd.DataFrame) -> tuple[float | None, float | None, float]:
-        """Retorna (orb_high, orb_low, rango_orb_pct) de la última sesión en 5m."""
         if df_5m is None or df_5m.empty:
             return None, None, 0.0
         fechas_5m = df_5m["Fecha"] if "Fecha" in df_5m.columns else pd.Series(df_5m.index.date, index=df_5m.index)
@@ -221,7 +223,6 @@ class MultiTimeframeIntradayAdvisor:
 
     @staticmethod
     def _dir_marco(df_marco: pd.DataFrame | None) -> int:
-        """Devuelve +1 (alcista), -1 (bajista) o 0 (sin señal clara) para un marco."""
         if df_marco is None or df_marco.empty:
             return 0
         ultima = df_marco.iloc[-1]
@@ -237,47 +238,75 @@ class MultiTimeframeIntradayAdvisor:
             return -1
         return 0
 
+    @classmethod
+    def _resumen_grupo_mtf(
+        cls,
+        dirs_por_marco: dict[str, int],
+        marcos_grupo_habilitados: list[str],
+    ) -> str:
+        total_m = len(marcos_grupo_habilitados)
+        if total_m == 0:
+            return "-"
+        dirs_sel = [dirs_por_marco.get(m, 0) for m in marcos_grupo_habilitados]
+        coincidencias_long = sum(1 for d in dirs_sel if d == 1)
+        coincidencias_short = sum(1 for d in dirs_sel if d == -1)
+
+        if coincidencias_long > coincidencias_short and coincidencias_long > 0:
+            return f"{coincidencias_long}/{total_m} LONG"
+        if coincidencias_short > coincidencias_long and coincidencias_short > 0:
+            return f"{coincidencias_short}/{total_m} SHORT"
+        return f"0/{total_m} MIXTO"
+
     def _evaluar_alineacion_mtf(
         self,
-        df_5m: pd.DataFrame,
-        df_15m: pd.DataFrame | None,
-        df_1h: pd.DataFrame | None,
+        dfs_por_marco: dict[str, pd.DataFrame | None],
         marcos_elegidos: list[str] | None = None,
     ) -> dict:
-        dirs_por_marco = {
-            "5m": self._dir_marco(df_5m),
-            "15m": self._dir_marco(df_15m),
-            "1h": self._dir_marco(df_1h),
-        }
+        dirs_por_marco = {m: self._dir_marco(dfs_por_marco.get(m)) for m in self.MARCOS_VALIDOS}
         activos = self._normalizar_marcos_consenso(
             marcos_elegidos if marcos_elegidos is not None else self.marcos_consenso_mtf
         )
+
+        corto_habilitados = [m for m in self.MARCOS_INTRADIA if m in activos]
+        largo_habilitados = [m for m in self.MARCOS_SWING if m in activos]
+
+        mtf_corto = self._resumen_grupo_mtf(dirs_por_marco, corto_habilitados)
+        mtf_largo = self._resumen_grupo_mtf(dirs_por_marco, largo_habilitados)
+
         total_m = len(activos)
         dirs_sel = [dirs_por_marco[m] for m in activos]
 
         coincidencias_long = sum(1 for d in dirs_sel if d == 1)
         coincidencias_short = sum(1 for d in dirs_sel if d == -1)
 
-        if coincidencias_long > coincidencias_short and coincidencias_long > 0:
-            texto = f"{coincidencias_long}/{total_m} LONG"
-            dir_dominante = 1
-        elif coincidencias_short > coincidencias_long and coincidencias_short > 0:
-            texto = f"{coincidencias_short}/{total_m} SHORT"
-            dir_dominante = -1
-        else:
-            texto = f"0/{total_m} MIXTO"
+        if total_m == 0:
+            texto = "-"
             dir_dominante = 0
-
-        if self.consenso_mtf_estricto:
-            acuerdo_long = (coincidencias_long == total_m) and (coincidencias_short == 0)
-            acuerdo_short = (coincidencias_short == total_m) and (coincidencias_long == 0)
+            acuerdo_long = False
+            acuerdo_short = False
         else:
-            min_mayoria = (total_m // 2) + 1
-            acuerdo_long = (coincidencias_long >= min_mayoria) and (coincidencias_long > coincidencias_short)
-            acuerdo_short = (coincidencias_short >= min_mayoria) and (coincidencias_short > coincidencias_long)
+            if coincidencias_long > coincidencias_short and coincidencias_long > 0:
+                texto = f"{coincidencias_long}/{total_m} LONG"
+                dir_dominante = 1
+            elif coincidencias_short > coincidencias_long and coincidencias_short > 0:
+                texto = f"{coincidencias_short}/{total_m} SHORT"
+                dir_dominante = -1
+            else:
+                texto = f"0/{total_m} MIXTO"
+                dir_dominante = 0
+
+            if self.consenso_mtf_estricto:
+                acuerdo_long = (coincidencias_long == total_m) and (coincidencias_short == 0)
+                acuerdo_short = (coincidencias_short == total_m) and (coincidencias_long == 0)
+            else:
+                min_mayoria = (total_m // 2) + 1
+                acuerdo_long = (coincidencias_long >= min_mayoria) and (coincidencias_long > coincidencias_short)
+                acuerdo_short = (coincidencias_short >= min_mayoria) and (coincidencias_short > coincidencias_long)
 
         return {
             "Alineacion_MTF": texto,
+            "MTF_Corto": mtf_corto,
+            "MTF_Largo": mtf_largo,
             "Marcos_MTF": activos,
             "Dirs_MTF_Map": dirs_por_marco,
             "Dirs_MTF": tuple(dirs_sel),
@@ -288,7 +317,8 @@ class MultiTimeframeIntradayAdvisor:
 
     @staticmethod
     def _calcular_multiplicador_mtf(score_base: float, dirs_mtf: tuple[int, ...]) -> float:
-        """Calcula multiplicador acotado [0.65, 1.20] según coherencia en los marcos elegidos."""
+        if not dirs_mtf:
+            return 1.0
         if score_base > 0:
             dir_score = 1
         elif score_base < 0:
@@ -315,7 +345,6 @@ class MultiTimeframeIntradayAdvisor:
 
     @staticmethod
     def _parsear_minutos_hora(hora_str: str) -> int | None:
-        """Convierte 'HH:MM' en minutos desde las 00:00."""
         if not hora_str or not isinstance(hora_str, str):
             return None
         txt = hora_str.strip()
@@ -375,7 +404,6 @@ class MultiTimeframeIntradayAdvisor:
         return bool(valor)
 
     def _en_ventana_evento_macro(self, hora_ny_str: str, ticker: str) -> tuple[bool, str, float]:
-        """Verifica si aplica un evento activo (por 'Todo el día' o por ventana horaria) y devuelve (activa, detalle, mult_ev)."""
         if self.eventos_macro is None:
             return False, "", 1.0
 
@@ -436,7 +464,6 @@ class MultiTimeframeIntradayAdvisor:
         hora_ny_str: str,
         ticker: str,
     ) -> tuple[float, bool, str]:
-        """Calcula (mult_macro, en_ventana_critica, etiqueta_macro)."""
         pausa_tk = self._pausa_activa_para_ticker(ticker)
         en_ventana, detalle_ev, mult_ev = self._en_ventana_evento_macro(hora_ny_str, ticker)
 
@@ -485,14 +512,15 @@ class MultiTimeframeIntradayAdvisor:
     def _evaluar_estrategias(
         self,
         df_marco: pd.DataFrame,
-        df_5m: pd.DataFrame,
+        df_5m: pd.DataFrame | None,
         orb_high: float | None,
         orb_low: float | None,
         rango_orb_pct: float,
+        es_swing: bool = False,
     ) -> dict:
-        """5 estrategias ortogonales de acción del precio, estructura y volumen."""
         cols_est = ("E1_ORB", "E2_VWAP", "E3_ST", "E4_SQZ", "E5_VOL")
-        if df_marco is None or len(df_marco) < 25:
+        min_velas_est = 4 if es_swing else 12
+        if df_marco is None or len(df_marco) < min_velas_est:
             return {**{k: "NEUTRAL" for k in cols_est}, "Est_Neto": 0}
 
         ultima = df_marco.iloc[-1]
@@ -510,27 +538,38 @@ class MultiTimeframeIntradayAdvisor:
         bbw_med = float(df_marco["BB_Width"].tail(20).median())
         rvol_vela = (
             float(df_5m["RVOL_Vela"].iloc[-1])
-            if (df_5m is not None and not df_5m.empty and "RVOL_Vela" in df_5m.columns)
+            if (not es_swing and df_5m is not None and not df_5m.empty and "RVOL_Vela" in df_5m.columns)
             else float(ultima["RVOL_Vela"])
         )
 
         umbral_ruptura_ok = (not self.filtros_combustible_activos) or (rvol_vela >= self.rvol_min_ruptura)
-        orb_ok = (orb_high is not None and orb_low is not None) and (
-            (not self.filtros_combustible_activos) or (rango_orb_pct >= self.rango_orb_min_pct)
-        )
 
-        e1_orb = 0
-        if orb_ok and umbral_ruptura_ok:
-            if cierre > orb_high:
-                e1_orb = 1
-            elif cierre < orb_low:
-                e1_orb = -1
+        if es_swing:
+            ventana_canal = min(20, len(df_marco) - 1)
+            max_canal = float(df_marco["High"].iloc[-ventana_canal - 1 : -1].max()) if ventana_canal > 0 else float(previa["High"])
+            min_canal = float(df_marco["Low"].iloc[-ventana_canal - 1 : -1].min()) if ventana_canal > 0 else float(previa["Low"])
+            e1_ruptura = 0
+            if umbral_ruptura_ok:
+                if cierre > max_canal:
+                    e1_ruptura = 1
+                elif cierre < min_canal:
+                    e1_ruptura = -1
+        else:
+            orb_ok = (orb_high is not None and orb_low is not None) and (
+                (not self.filtros_combustible_activos) or (rango_orb_pct >= self.rango_orb_min_pct)
+            )
+            e1_ruptura = 0
+            if orb_ok and umbral_ruptura_ok:
+                if cierre > orb_high:
+                    e1_ruptura = 1
+                elif cierre < orb_low:
+                    e1_ruptura = -1
 
-        e2_vwap = 0
+        e2_tend = 0
         if cierre > vwap and cierre >= apertura and ema9 >= ema21:
-            e2_vwap = 1
+            e2_tend = 1
         elif cierre < vwap and cierre <= apertura and ema9 <= ema21:
-            e2_vwap = -1
+            e2_tend = -1
 
         e3_st = 0
         if st_dir == 1 and cierre > vwap:
@@ -552,10 +591,10 @@ class MultiTimeframeIntradayAdvisor:
             elif cierre < apertura and cierre < cierre_prev:
                 e5_vol = -1
 
-        est_neto = e1_orb + e2_vwap + e3_st + e4_sqz + e5_vol
+        est_neto = e1_ruptura + e2_tend + e3_st + e4_sqz + e5_vol
         return {
-            "E1_ORB": self._etiqueta_estrategia(e1_orb),
-            "E2_VWAP": self._etiqueta_estrategia(e2_vwap),
+            "E1_ORB": self._etiqueta_estrategia(e1_ruptura),
+            "E2_VWAP": self._etiqueta_estrategia(e2_tend),
             "E3_ST": self._etiqueta_estrategia(e3_st),
             "E4_SQZ": self._etiqueta_estrategia(e4_sqz),
             "E5_VOL": self._etiqueta_estrategia(e5_vol),
@@ -563,9 +602,8 @@ class MultiTimeframeIntradayAdvisor:
         }
 
     @classmethod
-    def _evaluar_indicadores(cls, df_marco: pd.DataFrame) -> dict:
-        """4 indicadores ortogonales de estado/momentum."""
-        if df_marco is None or len(df_marco) < 20:
+    def _evaluar_indicadores(cls, df_marco: pd.DataFrame, es_swing: bool = False) -> dict:
+        if df_marco is None or len(df_marco) < 3:
             return {}
 
         ultima = df_marco.iloc[-1]
@@ -586,9 +624,10 @@ class MultiTimeframeIntradayAdvisor:
         i4_bb = 1 if bb_pct > 0.6 else (-1 if bb_pct < 0.4 else 0)
 
         ind_neto = i1_ema + i2_adx + i3_rsi + i4_bb
+        etiqueta_tiempo = ultima.name.strftime("%Y-%m-%d") if es_swing else ultima.name.strftime("%H:%M")
 
         return {
-            "Hora_NY": ultima.name.strftime("%H:%M"),
+            "Hora_NY": etiqueta_tiempo,
             "Precio": round(cierre, 2),
             "Volumen": int(ultima["Volume"]),
             "RVOL": round(rvol_val, 2),
@@ -608,9 +647,16 @@ class MultiTimeframeIntradayAdvisor:
         }
 
     @staticmethod
-    def _retorno_sesion_hoy(df_marco: pd.DataFrame) -> float:
+    def _retorno_sesion_hoy(df_marco: pd.DataFrame, es_swing: bool = False) -> float:
         if df_marco is None or df_marco.empty:
             return 0.0
+        if es_swing:
+            if len(df_marco) < 2:
+                return 0.0
+            base = float(df_marco["Close"].iloc[-2])
+            actual = float(df_marco["Close"].iloc[-1])
+            return ((actual / base) - 1.0) if base > 0 else 0.0
+
         fechas = df_marco["Fecha"] if "Fecha" in df_marco.columns else pd.Series(df_marco.index.date, index=df_marco.index)
         hoy = df_marco[fechas == fechas.max()]
         if len(hoy) < 1:
@@ -625,37 +671,50 @@ class MultiTimeframeIntradayAdvisor:
         filas_ind = []
         filas_est = []
 
+        es_swing = self.estilo_de_marco(marco) == "Swing Trading"
+        min_velas_marco = 4 if marco == "4h" else (3 if marco == "1W" else 10)
+
         num_est = 5.0
         num_ind = 4.0
         w_est, w_ind, w_flujo = self._obtener_pesos_efectivos()
         lista_tickers = tickers if tickers is not None else [k for k in datos_mtf.keys() if k != "SPY"]
-        ret_spy = self._retorno_sesion_hoy(datos_mtf["SPY"][marco]) if ("SPY" in datos_mtf and marco in datos_mtf["SPY"]) else 0.0
+        ret_spy = (
+            self._retorno_sesion_hoy(datos_mtf["SPY"][marco], es_swing=es_swing)
+            if ("SPY" in datos_mtf and marco in datos_mtf["SPY"] and not datos_mtf["SPY"][marco].empty)
+            else 0.0
+        )
 
         for ticker in lista_tickers:
             if ticker not in datos_mtf or marco not in datos_mtf[ticker]:
                 continue
 
             df_raw = datos_mtf[ticker][marco]
-            if df_raw.empty or len(df_raw) < 20:
+            if df_raw is None or df_raw.empty or len(df_raw) < min_velas_marco:
                 continue
 
             df_m = self._asegurar_indicadores(df_raw)
-            df_5m = self._asegurar_indicadores(datos_mtf[ticker]["5m"]) if "5m" in datos_mtf[ticker] else df_m
-            df_15m = self._asegurar_indicadores(datos_mtf[ticker]["15m"]) if ("15m" in datos_mtf[ticker] and not datos_mtf[ticker]["15m"].empty) else None
-            df_1h = self._asegurar_indicadores(datos_mtf[ticker]["1h"]) if ("1h" in datos_mtf[ticker] and not datos_mtf[ticker]["1h"].empty) else None
+            dfs_prep: dict[str, pd.DataFrame | None] = {}
+            for m in self.MARCOS_VALIDOS:
+                if m in datos_mtf[ticker] and datos_mtf[ticker][m] is not None and not datos_mtf[ticker][m].empty:
+                    dfs_prep[m] = self._asegurar_indicadores(datos_mtf[ticker][m])
+                else:
+                    dfs_prep[m] = None
 
+            df_5m = dfs_prep.get("5m") if dfs_prep.get("5m") is not None else df_m
             orb_h, orb_l, rango_orb_pct = self._metricas_orb_5m(df_5m)
 
             marcos_a_evaluar = (
                 self.marcos_consenso_mtf if self.exigir_alineacion_mtf else list(self.MARCOS_VALIDOS)
             )
-            mtf_info = self._evaluar_alineacion_mtf(df_5m, df_15m, df_1h, marcos_a_evaluar)
+            mtf_info = self._evaluar_alineacion_mtf(dfs_prep, marcos_a_evaluar)
 
-            ret_tk = self._retorno_sesion_hoy(df_m)
+            ret_tk = self._retorno_sesion_hoy(df_m, es_swing=es_swing)
             alpha_pct = round((ret_tk * 100) if ticker == "SPY" else ((ret_tk - ret_spy) * 100), 2)
 
-            ind = self._evaluar_indicadores(df_m)
-            est = self._evaluar_estrategias(df_m, df_5m, orb_h, orb_l, rango_orb_pct)
+            ind = self._evaluar_indicadores(df_m, es_swing=es_swing)
+            if not ind:
+                continue
+            est = self._evaluar_estrategias(df_m, df_5m, orb_h, orb_l, rango_orb_pct, es_swing=es_swing)
 
             est_escala_10 = float(np.clip((est["Est_Neto"] / num_est) * 10.0, -10.0, 10.0))
             ind_escala_10 = float(np.clip((ind["Ind_Neto"] / num_ind) * 10.0, -10.0, 10.0))
@@ -674,26 +733,35 @@ class MultiTimeframeIntradayAdvisor:
             mult_mtf = self._calcular_multiplicador_mtf(score_base, mtf_info["Dirs_MTF"])
             factor_mtf = mult_mtf if self.exigir_alineacion_mtf else 1.0
 
+            hora_ref = "09:30" if es_swing else ind["Hora_NY"]
             mult_macro, en_ventana_macro, etiqueta_macro = self._calcular_multiplicador_macro(
                 score_base=score_base,
-                hora_ny_str=ind["Hora_NY"],
+                hora_ny_str=hora_ref,
                 ticker=ticker,
             )
             score_total = round(float(np.clip(score_base * factor_mtf * mult_macro, -10.0, 10.0)), 2)
 
-            rvol_actual = float(df_5m["RVOL_Vela"].iloc[-1]) if "RVOL_Vela" in df_5m.columns else float(ind["RVOL"])
+            rvol_actual = (
+                float(ind["RVOL"])
+                if es_swing
+                else (float(df_5m["RVOL_Vela"].iloc[-1]) if "RVOL_Vela" in df_5m.columns else float(ind["RVOL"]))
+            )
 
-            if self.filtros_combustible_activos:
+            if self.filtros_combustible_activos and not es_swing:
                 rvol_insuficiente = rvol_actual < self.rvol_min_senal
                 orb_estrecho = (orb_h is not None) and (rango_orb_pct < self.rango_orb_min_pct)
                 falta_combustible = rvol_insuficiente or orb_estrecho
+            elif self.filtros_combustible_activos and es_swing:
+                falta_combustible = rvol_actual < self.rvol_min_senal
             else:
                 falta_combustible = False
 
             precio = float(df_m["Close"].iloc[-1])
             atr = float(df_m["ATR"].iloc[-1])
             riesgo_usd = self.capital * self.riesgo_pct
-            stop_dist = max(atr * 1.5, precio * 0.002)
+            stop_mult = 2.0 if es_swing else 1.5
+            min_stop_pct = 0.015 if es_swing else 0.002
+            stop_dist = max(atr * stop_mult, precio * min_stop_pct)
 
             candidato = None
             if score_total >= self.umbral_veredicto:
@@ -718,7 +786,7 @@ class MultiTimeframeIntradayAdvisor:
 
             if candidato in ("COMPRA", "VENTA") and not falta_combustible and acuerdo_ok and not bloqueo_macro_activo:
                 veredicto = candidato
-                acciones = int(riesgo_usd // stop_dist)
+                acciones = int(riesgo_usd // stop_dist) if stop_dist > 0 else 0
                 if candidato == "COMPRA":
                     sl = round(precio - stop_dist, 2)
                     tp = round(precio + stop_dist * self.ratio_rr, 2)
@@ -742,6 +810,8 @@ class MultiTimeframeIntradayAdvisor:
                 "Ticker": ticker,
                 "Marco": marco,
                 "Alineacion_MTF": mtf_info["Alineacion_MTF"],
+                "MTF_Corto": mtf_info["MTF_Corto"],
+                "MTF_Largo": mtf_info["MTF_Largo"],
                 **ind,
                 "Alpha_%": alpha_pct,
             })
@@ -750,6 +820,8 @@ class MultiTimeframeIntradayAdvisor:
                 "Ticker": ticker,
                 "Marco": marco,
                 "Alineacion_MTF": mtf_info["Alineacion_MTF"],
+                "MTF_Corto": mtf_info["MTF_Corto"],
+                "MTF_Largo": mtf_info["MTF_Largo"],
                 "Mult_MTF": mult_mtf,
                 "Contexto_Macro": etiqueta_macro,
                 "Mult_Macro": mult_macro,
