@@ -6,6 +6,10 @@ from ui.state_manager import IntradayStateManager
 class IntradaySidebarView:
     """Barra lateral con selector global de marco temporal, watchlist y parámetros de riesgo."""
 
+    MARCOS_INTRADIA = ["5m", "15m", "1h"]
+    MARCOS_SWING = ["4h", "1D", "1W"]
+    OPCIONES_MARCO = MARCOS_INTRADIA + MARCOS_SWING
+
     ESCENAS_MACRO = {
         "Día normal": ("NORMAL", "NEUTRAL", False),
         "Mercado alcista (a favor de compras)": ("RIESGO_ON", "ALCISTA", False),
@@ -13,6 +17,10 @@ class IntradaySidebarView:
         "Pausa por noticia / dato": ("EVENTO_PROXIMO", "NEUTRAL", True),
         "Personalizado": (None, None, None),
     }
+
+    @classmethod
+    def _estilo_activo(cls, marco: str) -> str:
+        return "Swing Trading" if marco in cls.MARCOS_SWING else "Day Trading"
 
     @classmethod
     def _escena_desde_cfg(cls, cfg: dict) -> str:
@@ -142,21 +150,38 @@ class IntradaySidebarView:
 
     def render(self) -> dict:
         cfg = st.session_state["cfg_inicial"]
-        st.sidebar.header("⚙️ Configuración Intradía")
+        vistas_cfg = cfg.get("vistas", {}) if isinstance(cfg.get("vistas"), dict) else {}
+        st.sidebar.header("⚙️ Configuración")
 
-        opciones_marco = ["5m", "15m", "1h"]
-        idx_marco = opciones_marco.index(cfg["marco"]) if cfg["marco"] in opciones_marco else 0
+        idx_marco = self.OPCIONES_MARCO.index(cfg["marco"]) if cfg["marco"] in self.OPCIONES_MARCO else 0
         marco_global = st.sidebar.radio(
-            "⏱️ Marco Temporal Global (Todas las pestañas):",
-            options=opciones_marco,
+            "⏱️ Marco Temporal Global:",
+            options=self.OPCIONES_MARCO,
             index=idx_marco,
             horizontal=True,
+            help="Recomendados para Day Trading: 5m, 15m, 1h. Recomendados para Swing Trading: 4h, 1D, 1W.",
         )
 
+        estilo_actual = self._estilo_activo(marco_global)
+
         auto_refresh = st.sidebar.toggle(
-            "🔁 Auto-actualizar yfinance cada 5 min",
+            "🔁 Actualizar automaticamente",
             value=bool(cfg["auto_refresh"]),
-            help="Descarga velas frescas desde yfinance automáticamente cada 5 minutos.",
+            help="Descarga velas frescas automáticamente cada 5 minutos.",
+        )
+
+        horario_extendido = st.sidebar.toggle(
+            "🌙 Incluir Horario Extendido (Pre / After)",
+            value=bool(cfg.get("horario_extendido", False)),
+            help="Activa datos de pre-mercado y after-hours (04:00–20:00 NY) en lugar de solo sesión regular (09:30–15:59 NY).",
+        )
+
+        opciones_periodo = ["5d", "10d", "1mo", "60d"]
+        idx_periodo = opciones_periodo.index(cfg["periodo"]) if cfg["periodo"] in opciones_periodo else 1
+        periodo = st.sidebar.selectbox(
+            "Historial Intradía (5m)",
+            options=opciones_periodo,
+            index=idx_periodo,
         )
 
         st.sidebar.divider()
@@ -181,51 +206,83 @@ class IntradaySidebarView:
         )
 
         st.sidebar.divider()
-        st.sidebar.subheader("💰 Gestión de Riesgo (Sizing ATR)")
-
-        capital = st.sidebar.number_input(
-            "Capital de Cuenta ($)",
-            min_value=1000.0,
-            max_value=5000000.0,
-            value=float(cfg["capital"]),
-            step=1000.0,
-        )
-
-        horario_extendido = st.sidebar.toggle(
-            "🌙 Incluir Horario Extendido (Pre / After)",
-            value=bool(cfg.get("horario_extendido", False)),
-            help="Activa datos de pre-mercado y after-hours (04:00–20:00 NY) en lugar de solo sesión regular (09:30–15:59 NY).",
-        )
-
-        riesgo_pct = (
-            st.sidebar.slider(
-                "Riesgo Máximo por Trade (%)",
-                min_value=0.1,
-                max_value=3.0,
-                value=float(cfg["riesgo_pct"]),
-                step=0.1,
+        with st.sidebar.expander("👁️ Vistas", expanded=False):
+            vista_ticker = st.checkbox(
+                "Ticker",
+                value=bool(vistas_cfg.get("ticker", True)),
+                key="vista_col_ticker",
             )
-            / 100.0
-        )
+            vista_contexto = st.checkbox(
+                "Contexto",
+                value=bool(vistas_cfg.get("contexto", True)),
+                key="vista_col_contexto",
+            )
+            vista_mtf = st.checkbox(
+                "MTF",
+                value=bool(vistas_cfg.get("mtf", True)),
+                key="vista_col_mtf",
+            )
+            vista_gestion_riesgo = st.checkbox(
+                "Gestión de riesgo",
+                value=bool(vistas_cfg.get("gestion_riesgo", True)),
+                key="vista_col_gestion_riesgo",
+            )
+            vista_volumen = st.checkbox(
+                "Volumen",
+                value=bool(vistas_cfg.get("volumen", True)),
+                key="vista_col_volumen",
+            )
+            vista_veredicto = st.checkbox(
+                "Veredicto",
+                value=bool(vistas_cfg.get("veredicto", True)),
+                key="vista_col_veredicto",
+            )
+            vista_metricas = st.checkbox(
+                "Métricas",
+                value=bool(vistas_cfg.get("metricas", True)),
+                key="vista_col_metricas",
+            )
 
-        ratio_rr = st.sidebar.slider(
-            "Ratio Beneficio / Riesgo (Take Profit)",
-            min_value=1.0,
-            max_value=5.0,
-            value=float(cfg["ratio_rr"]),
-            step=0.25,
-        )
+            vistas_sel = {
+                "ticker": vista_ticker,
+                "contexto": vista_contexto,
+                "mtf": vista_mtf,
+                "gestion_riesgo": vista_gestion_riesgo,
+                "volumen": vista_volumen,
+                "veredicto": vista_veredicto,
+                "metricas": vista_metricas,
+            }
+            if not any(vistas_sel.values()):
+                st.caption("Todavía no se han añadido vistas")
 
-        umbral_veredicto = st.sidebar.slider(
-            "Umbral confluencia para Señal (±)",
-            min_value=2.0,
-            max_value=9.5,
-            value=float(cfg["umbral_veredicto"]),
-            step=0.1,
-            help="Puntaje ponderado mínimo (escala -10.0 a +10.0) para emitir COMPRA o VENTA.",
-        )
+        with st.sidebar.expander("💰 Gestión de Riesgo (Sizing ATR)", expanded=False):
+            capital = st.number_input(
+                "Capital de Cuenta ($)",
+                min_value=1000.0,
+                max_value=5000000.0,
+                value=float(cfg["capital"]),
+                step=1000.0,
+            )
 
-        st.sidebar.divider()
+            riesgo_pct = (
+                st.slider(
+                    "Riesgo Máximo por Trade (%)",
+                    min_value=0.1,
+                    max_value=3.0,
+                    value=float(cfg["riesgo_pct"]),
+                    step=0.1,
+                )
+                / 100.0
+            )
+
+            ratio_rr = st.slider(
+                "Ratio Beneficio / Riesgo (Take Profit)",
+                min_value=1.0,
+                max_value=5.0,
+                value=float(cfg["ratio_rr"]),
+                step=0.25,
+            )
+
         with st.sidebar.expander("🌐 Contexto Macro y Eventos", expanded=False):
             opciones_escena = list(self.ESCENAS_MACRO.keys())
             escena_def = self._escena_desde_cfg(cfg)
@@ -412,11 +469,33 @@ class IntradaySidebarView:
                 on_click=self._restablecer_estado_macro_normal,
             )
 
-        st.sidebar.divider()
         with st.sidebar.expander("🔧 Ajustes Avanzados", expanded=False):
+            umbral_habilitado = st.checkbox(
+                "Personalizar umbral de confluencia",
+                value=bool(cfg.get("umbral_confluencia_habilitado", False)),
+                key="chk_umbral_confluencia",
+                help="Si está desactivado, se usa el umbral por defecto de 7.0.",
+            )
+
+            umbral_veredicto = st.slider(
+                "Umbral confluencia para Señal (±)",
+                min_value=2.0,
+                max_value=9.5,
+                value=float(cfg.get("umbral_veredicto", 7.0)) if umbral_habilitado else 7.0,
+                step=0.1,
+                key="slider_umbral_confluencia",
+                disabled=not umbral_habilitado,
+                help="Puntaje ponderado mínimo (escala -10.0 a +10.0) para emitir COMPRA o VENTA. Por defecto: 7.0.",
+            )
+            if not umbral_habilitado:
+                umbral_veredicto = 7.0
+
+            st.divider()
+
             filtros_combustible_activos = st.checkbox(
                 "Activar filtros de combustible y ruptura",
                 value=bool(cfg.get("filtros_combustible_activos", False)),
+                key="chk_filtros_combustible",
                 help="Si está desactivado, no se bloquea por RVOL/ORB ni se exige RVOL mínimo en rupturas.",
             )
 
@@ -426,8 +505,9 @@ class IntradaySidebarView:
                 max_value=3.00,
                 value=float(cfg.get("rvol_min_senal", 1.10)),
                 step=0.05,
+                key="slider_rvol_senal",
                 disabled=not filtros_combustible_activos,
-                help="Volumen relativo mínimo en 5m para permitir COMPRA o VENTA.",
+                help="Volumen relativo mínimo para permitir COMPRA o VENTA.",
             )
 
             rvol_min_ruptura = st.slider(
@@ -436,8 +516,9 @@ class IntradaySidebarView:
                 max_value=4.00,
                 value=float(cfg.get("rvol_min_ruptura", 1.25)),
                 step=0.05,
+                key="slider_rvol_ruptura",
                 disabled=not filtros_combustible_activos,
-                help="Volumen relativo mínimo exigido para validar rupturas (ORB, compresión y volumen).",
+                help="Volumen relativo mínimo exigido para validar rupturas.",
             )
 
             rango_orb_min_pct = st.slider(
@@ -446,8 +527,9 @@ class IntradaySidebarView:
                 max_value=1.50,
                 value=float(cfg.get("rango_orb_min_pct", 0.25)),
                 step=0.05,
+                key="slider_rango_orb",
                 disabled=not filtros_combustible_activos,
-                help="Amplitud mínima del rango de apertura (09:30–09:44 NY) para evitar entradas en rangos estrechos.",
+                help="Amplitud mínima del rango de apertura (09:30–09:44 NY) en Day Trading.",
             )
 
             st.divider()
@@ -455,6 +537,7 @@ class IntradaySidebarView:
             ponderacion_personalizada_activa = st.checkbox(
                 "Personalizar ponderación del Score",
                 value=bool(cfg.get("ponderacion_personalizada_activa", False)),
+                key="chk_ponderacion_score",
                 help="Si está desactivado, usa la ponderación clásica: 0.50 Estrategias, 0.30 Indicadores y 0.20 Flujo.",
             )
 
@@ -464,6 +547,7 @@ class IntradaySidebarView:
                 max_value=1.0,
                 value=float(cfg.get("peso_estrategias", 0.50)),
                 step=0.05,
+                key="slider_peso_est",
                 disabled=not ponderacion_personalizada_activa,
             )
 
@@ -473,6 +557,7 @@ class IntradaySidebarView:
                 max_value=1.0,
                 value=float(cfg.get("peso_indicadores", 0.30)),
                 step=0.05,
+                key="slider_peso_ind",
                 disabled=not ponderacion_personalizada_activa,
             )
 
@@ -482,6 +567,7 @@ class IntradaySidebarView:
                 max_value=1.0,
                 value=float(cfg.get("peso_flujo", 0.20)),
                 step=0.05,
+                key="slider_peso_flujo",
                 disabled=not ponderacion_personalizada_activa,
             )
 
@@ -492,51 +578,56 @@ class IntradaySidebarView:
                 elif abs(suma_pesos - 1.0) > 1e-6:
                     st.caption(f"ℹ️ Suma actual: {suma_pesos:.2f} (se normaliza automáticamente a 1.00).")
 
-        exigir_alineacion_mtf = st.sidebar.toggle(
-            "🧭 Exigir Alineación MTF",
-            value=bool(cfg.get("exigir_alineacion_mtf", True)),
-            help="Bloquea señales que no cumplan el consenso en los marcos temporales elegidos.",
-        )
+            st.divider()
 
-        marcos_cfg = IntradayStateManager._parsear_marcos_consenso(
-            cfg.get("marcos_consenso_mtf", ["5m", "15m", "1h"])
-        )
-        if exigir_alineacion_mtf:
-            st.sidebar.caption("Marcos para el consenso:")
-            c5, c15, c1h = st.sidebar.columns(3)
-            m_5m = c5.checkbox("5m", value=("5m" in marcos_cfg), key="mtf_chk_5m")
-            m_15m = c15.checkbox("15m", value=("15m" in marcos_cfg), key="mtf_chk_15m")
-            m_1h = c1h.checkbox("1h", value=("1h" in marcos_cfg), key="mtf_chk_1h")
+            exigir_alineacion_mtf = st.checkbox(
+                "Exigir Alineación MTF",
+                value=bool(cfg.get("exigir_alineacion_mtf", True)),
+                key="chk_exigir_mtf",
+                help="Bloquea señales que no cumplan el consenso en los marcos temporales elegidos.",
+            )
+
+            marcos_cfg = IntradayStateManager._parsear_marcos_consenso(
+                cfg.get("marcos_consenso_mtf", ["5m", "15m", "1h"])
+            )
+            st.caption("Marcos para el consenso:")
+            c_d1, c_d2, c_d3 = st.columns(3)
+            m_5m = c_d1.checkbox("5m", value=("5m" in marcos_cfg), key="mtf_chk_5m", disabled=not exigir_alineacion_mtf)
+            m_15m = c_d2.checkbox("15m", value=("15m" in marcos_cfg), key="mtf_chk_15m", disabled=not exigir_alineacion_mtf)
+            m_1h = c_d3.checkbox("1h", value=("1h" in marcos_cfg), key="mtf_chk_1h", disabled=not exigir_alineacion_mtf)
+
+            c_s1, c_s2, c_s3 = st.columns(3)
+            m_4h = c_s1.checkbox("4h", value=("4h" in marcos_cfg), key="mtf_chk_4h", disabled=not exigir_alineacion_mtf)
+            m_1d = c_s2.checkbox("1D", value=("1D" in marcos_cfg), key="mtf_chk_1D", disabled=not exigir_alineacion_mtf)
+            m_1w = c_s3.checkbox("1W", value=("1W" in marcos_cfg), key="mtf_chk_1W", disabled=not exigir_alineacion_mtf)
 
             marcos_consenso_mtf = [
-                m for m, chk in [("5m", m_5m), ("15m", m_15m), ("1h", m_1h)] if chk
+                m
+                for m, chk in [
+                    ("5m", m_5m),
+                    ("15m", m_15m),
+                    ("1h", m_1h),
+                    ("4h", m_4h),
+                    ("1D", m_1d),
+                    ("1W", m_1w),
+                ]
+                if chk
             ]
             if not marcos_consenso_mtf:
-                st.sidebar.warning("Selecciona al menos 1 marco; se usará 5m por defecto.")
-                marcos_consenso_mtf = ["5m"]
+                st.caption("ℹ️ Ningún marco seleccionado en consenso.")
 
             consenso_mtf_estricto = (
-                st.sidebar.radio(
+                st.radio(
                     "Regla de consenso:",
                     options=["100% alineados", "Mayoría (>50%)"],
                     index=0 if bool(cfg.get("consenso_mtf_estricto", True)) else 1,
                     horizontal=True,
+                    disabled=not exigir_alineacion_mtf,
                 )
                 == "100% alineados"
             )
             cfg["marcos_consenso_mtf"] = list(marcos_consenso_mtf)
             cfg["consenso_mtf_estricto"] = consenso_mtf_estricto
-        else:
-            marcos_consenso_mtf = list(marcos_cfg)
-            consenso_mtf_estricto = bool(cfg.get("consenso_mtf_estricto", True))
-
-        opciones_periodo = ["5d", "10d", "1mo", "60d"]
-        idx_periodo = opciones_periodo.index(cfg["periodo"]) if cfg["periodo"] in opciones_periodo else 1
-        periodo = st.sidebar.selectbox(
-            "Historial Intradía (yfinance 5m)",
-            options=opciones_periodo,
-            index=idx_periodo,
-        )
 
         st.sidebar.divider()
         forzar_recarga = st.sidebar.button("🔄 Actualizar Datos Ahora", type="primary", width="stretch")
@@ -544,12 +635,15 @@ class IntradaySidebarView:
         params = {
             "filtros_combustible_activos": filtros_combustible_activos,
             "marco": marco_global,
+            "estilo_marco": estilo_actual,
             "auto_refresh": auto_refresh,
             "horario_extendido": horario_extendido,
             "tickers": tickers_sel,
+            "vistas": vistas_sel,
             "capital": capital,
             "riesgo_pct": riesgo_pct,
             "ratio_rr": ratio_rr,
+            "umbral_confluencia_habilitado": umbral_habilitado,
             "umbral_veredicto": umbral_veredicto,
             "escena_macro": escena_macro,
             "modo_macro": modo_macro,

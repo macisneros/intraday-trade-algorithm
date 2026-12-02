@@ -8,12 +8,14 @@ import config
 class IntradayStateManager:
     """Gestiona el estado de sesión y persistencia en CSV de la configuración del usuario."""
 
-    @staticmethod
-    def _parsear_marcos_consenso(raw_val) -> list[str]:
-        validos = ["5m", "15m", "1h"]
+    MARCOS_VALIDOS = ["5m", "15m", "1h", "4h", "1D", "1W"]
+
+    @classmethod
+    def _parsear_marcos_consenso(cls, raw_val) -> list[str]:
+        validos = cls.MARCOS_VALIDOS
         if isinstance(raw_val, (list, tuple, set)):
             res = [m for m in validos if m in raw_val]
-            return res if res else list(validos)
+            return res if res else ["5m", "15m", "1h"]
         if isinstance(raw_val, str) and raw_val.strip():
             txt = raw_val.strip()
             try:
@@ -28,7 +30,7 @@ class IntradayStateManager:
             res = [m for m in validos if m in set(tokens)]
             if res:
                 return res
-        return list(validos)
+        return ["5m", "15m", "1h"]
 
     @staticmethod
     def _valores_por_defecto() -> dict:
@@ -70,7 +72,6 @@ class IntradayStateManager:
 
     @classmethod
     def cargar_configuracion(cls) -> dict:
-        """Lee user_config.csv si existe; de lo contrario retorna valores por defecto."""
         cfg = cls._valores_por_defecto()
         ruta_csv = config.ARCHIVO_CONFIG_CSV
 
@@ -84,7 +85,7 @@ class IntradayStateManager:
 
             mapa = dict(zip(df["parametro"].astype(str), df["valor"].astype(str)))
 
-            if "marco" in mapa and mapa["marco"] in ("5m", "15m", "1h"):
+            if "marco" in mapa and mapa["marco"] in cls.MARCOS_VALIDOS:
                 cfg["marco"] = mapa["marco"]
             if "auto_refresh" in mapa:
                 cfg["auto_refresh"] = mapa["auto_refresh"].strip().lower() == "true"
@@ -154,7 +155,6 @@ class IntradayStateManager:
 
     @classmethod
     def guardar_configuracion(cls, params: dict) -> None:
-        """Guarda los parámetros actuales de la barra lateral en user_config.csv."""
         riesgo_raw = float(params["riesgo_pct"])
         riesgo_pct_guardar = round(riesgo_raw * 100, 4) if riesgo_raw <= 1.0 else round(riesgo_raw, 4)
 
@@ -206,7 +206,6 @@ class IntradayStateManager:
 
     @classmethod
     def inicializar(cls) -> None:
-        """Inicializa st.session_state una sola vez usando el CSV guardado o los valores por defecto."""
         if "config_cargada" not in st.session_state:
             cfg = cls.cargar_configuracion()
             st.session_state["cfg_inicial"] = cfg
@@ -218,7 +217,6 @@ class IntradayStateManager:
 
     @staticmethod
     def procesar_enter_ticker() -> None:
-        """Agrega los tickers escritos al presionar Enter, los deja activos y limpia la caja."""
         texto_entrada = st.session_state.get("input_nuevo_ticker", "")
         if not texto_entrada.strip():
             return
@@ -244,7 +242,6 @@ class IntradayStateManager:
 
     @staticmethod
     def sincronizar_borrado_etiquetas() -> None:
-        """Elimina por completo cualquier etiqueta desmarcada al hacerle clic."""
         key_actual = f"tickers_pills_{st.session_state.get('pills_version', 0)}"
         seleccionados = list(st.session_state.get(key_actual, []))
         actuales = list(st.session_state.get("opciones_tickers", []))

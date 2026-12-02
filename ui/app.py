@@ -11,7 +11,7 @@ from ui.sidebar_view import IntradaySidebarView
 from ui.charts_view import IntradayChartsView
 
 
-@st.cache_data(ttl=290, show_spinner="Descargando velas frescas desde yfinance...")
+@st.cache_data(ttl=290, show_spinner="Descargando velas...")
 def cargar_datos_cacheados(
     tickers_tuple: tuple[str, ...],
     periodo: str,
@@ -28,17 +28,23 @@ def cargar_datos_cacheados(
 
 
 class IntradayDashboardApp:
-    """Controlador principal de la interfaz web Streamlit para Day Trading."""
+    """Controlador principal de la interfaz web Streamlit para Day Trading y Swing Trading."""
+
+    MARCOS_SWING = {"4h", "1D", "1W"}
 
     def __init__(self):
         st.set_page_config(
-            page_title="Day Trading MTF Command Center",
+            page_title="Trading MTF Command Center",
             page_icon="📈",
             layout="wide",
             initial_sidebar_state="expanded",
         )
         IntradayStateManager.inicializar()
         self.sidebar = IntradaySidebarView()
+
+    @classmethod
+    def _estilo_de_marco(cls, marco: str) -> str:
+        return "Swing Trading" if str(marco) in cls.MARCOS_SWING else "Day Trading"
 
     @staticmethod
     def _estilizar_veredicto(val: str) -> str:
@@ -65,6 +71,8 @@ class IntradayDashboardApp:
 
     def _render_contenido_datos(self, params: dict):
         marco_activo = params["marco"]
+        estilo_activo = self._estilo_de_marco(marco_activo)
+        es_swing = estilo_activo == "Swing Trading"
         tickers_sel = params["tickers"]
         auto_activo = params.get("auto_refresh", True)
 
@@ -83,21 +91,31 @@ class IntradayDashboardApp:
         )
 
         if not datos_mtf:
-            st.error("No se pudieron descargar datos de yfinance. Intenta nuevamente en unos segundos.")
+            st.error("No se pudieron descargar datos. Intenta nuevamente en unos segundos.")
             return
 
         hora_ny = datetime.now(ZoneInfo("America/New_York")).strftime("%H:%M:%S EST")
-        ultima_vela_spy = (
-            datos_mtf["SPY"][marco_activo].index[-1].strftime("%H:%M")
-            if ("SPY" in datos_mtf and marco_activo in datos_mtf["SPY"] and not datos_mtf["SPY"][marco_activo].empty)
-            else "-"
-        )
+        if "SPY" in datos_mtf and marco_activo in datos_mtf["SPY"] and not datos_mtf["SPY"][marco_activo].empty:
+            idx_spy = datos_mtf["SPY"][marco_activo].index[-1]
+            ultima_vela_spy = idx_spy.strftime("%Y-%m-%d") if marco_activo in ("1D", "1W") else idx_spy.strftime("%H:%M NY")
+        else:
+            ultima_vela_spy = "-"
+
         estado_auto = "Activo (cada 5m)" if auto_activo else "Pausado"
         st.caption(
-            f"🕒 Descarga yfinance: **{hora_ny}** | Última vela ({marco_activo}): **{ultima_vela_spy} NY** | Auto-refresco: **{estado_auto}** | Macro: **{params.get('modo_macro', 'NORMAL')} / {params.get('sesgo_macro', 'NEUTRAL')}**"
+            f"🕒 Descarga: **{hora_ny}** | Última vela ({marco_activo}): **{ultima_vela_spy}** | "
+            f"Auto-refresco: **{estado_auto}** | Macro: **{params.get('modo_macro', 'NORMAL')} / {params.get('sesgo_macro', 'NEUTRAL')}**"
         )
 
         scanner_df = IntradayScanner.generar_ranking_actividad(datos_mtf)
+
+        ponderacion_activa = bool(
+            st.session_state.get("chk_ponderacion_score", params.get("ponderacion_personalizada_activa", False))
+        )
+        peso_est = float(st.session_state.get("slider_peso_est", params.get("peso_estrategias", 0.50)))
+        peso_ind = float(st.session_state.get("slider_peso_ind", params.get("peso_indicadores", 0.30)))
+        peso_flujo = float(st.session_state.get("slider_peso_flujo", params.get("peso_flujo", 0.20)))
+
         advisor = MultiTimeframeIntradayAdvisor(
             capital=params["capital"],
             riesgo_pct=params["riesgo_pct"],
@@ -110,10 +128,10 @@ class IntradayDashboardApp:
             exigir_alineacion_mtf=params["exigir_alineacion_mtf"],
             marcos_consenso_mtf=params.get("marcos_consenso_mtf", ["5m", "15m", "1h"]),
             consenso_mtf_estricto=params.get("consenso_mtf_estricto", True),
-            ponderacion_personalizada_activa=params.get("ponderacion_personalizada_activa", False),
-            peso_estrategias=params.get("peso_estrategias", 0.50),
-            peso_indicadores=params.get("peso_indicadores", 0.30),
-            peso_flujo=params.get("peso_flujo", 0.20),
+            ponderacion_personalizada_activa=ponderacion_activa,
+            peso_estrategias=peso_est,
+            peso_indicadores=peso_ind,
+            peso_flujo=peso_flujo,
             modo_macro=params.get("modo_macro", "NORMAL"),
             sesgo_macro=params.get("sesgo_macro", "NEUTRAL"),
             bloquear_evento_macro=params.get("bloquear_evento_macro", False),
@@ -158,13 +176,13 @@ class IntradayDashboardApp:
                 fig_heatmap_ind = IntradayChartsView.graficar_matriz_indicadores(cuadro_ind, marco=marco_activo)
                 st.plotly_chart(fig_heatmap_ind, width="stretch")
 
-            st.markdown(f"#### Cuadro Detallado de Ejecución y Sizing ({marco_activo})")
             cols_base = [
                 "Ticker",
                 "Est_Neto",
                 "Ind_Neto",
                 "Flujo_Inst",
-                "Alineacion_MTF",
+                "MTF_Corto",
+                "MTF_Largo",
                 "RVOL",
                 "Rango_ORB_%",
                 "Score_Total",
@@ -173,7 +191,7 @@ class IntradayDashboardApp:
                 "TP",
             ]
             df_ejecucion = cuadro_est[cols_base].copy()
-            df_ejecucion.insert(5, "Contexto", cuadro_est["Mult_Macro"].values)
+            df_ejecucion.insert(6, "Contexto", cuadro_est["Mult_Macro"].values)
             df_ejecucion = df_ejecucion.rename(columns={"Score_Total": "Confluencia"})
 
             for col in ("SL", "TP"):
@@ -187,12 +205,54 @@ class IntradayDashboardApp:
             df_ejecucion["Veredicto"] = cuadro_est["Veredicto"]
 
             config_num_ejecucion = {
+                "MTF_Corto": st.column_config.TextColumn("MTF Corto"),
+                "MTF_Largo": st.column_config.TextColumn("MTF Largo"),
                 "Contexto": st.column_config.NumberColumn(format="%.2f"),
                 "RVOL": st.column_config.NumberColumn(format="%.2f"),
                 "Rango_ORB_%": st.column_config.NumberColumn(format="%.2f"),
                 "Confluencia": st.column_config.NumberColumn(format="%.2f"),
             }
 
+            tickers_disponibles = df_ejecucion["Ticker"].tolist()
+            if "favoritos_ejecucion" not in st.session_state:
+                st.session_state["favoritos_ejecucion"] = []
+
+            favoritos_validos = [
+                t for t in st.session_state["favoritos_ejecucion"] if t in tickers_disponibles
+            ]
+            st.session_state["favoritos_ejecucion"] = favoritos_validos
+
+            st.markdown("#### ⭐ Favoritos")
+            favoritos_sel = st.multiselect(
+                "Selecciona activos para fijar en Favoritos:",
+                options=tickers_disponibles,
+                default=favoritos_validos,
+                key="multiselect_favoritos_ejecucion",
+            )
+            st.session_state["favoritos_ejecucion"] = list(favoritos_sel)
+
+            if not favoritos_sel:
+                st.info("Todavia no hay favoritos")
+            else:
+                df_favoritos = (
+                    df_ejecucion[df_ejecucion["Ticker"].isin(favoritos_sel)]
+                    .set_index("Ticker")
+                    .loc[favoritos_sel]
+                    .reset_index()
+                )
+                estilo_favoritos = (
+                    df_favoritos.style
+                    .map(self._estilizar_macro_mult, subset=["Contexto"])
+                    .map(self._estilizar_veredicto, subset=["Veredicto"])
+                )
+                st.dataframe(
+                    estilo_favoritos,
+                    column_config=config_num_ejecucion,
+                    width="stretch",
+                    hide_index=True,
+                )
+
+            st.markdown(f"#### Cuadro Detallado de Ejecución y Sizing ({marco_activo})")
             estilo_ejecucion = (
                 df_ejecucion.style
                 .map(self._estilizar_macro_mult, subset=["Contexto"])
@@ -251,7 +311,7 @@ class IntradayDashboardApp:
             )
 
         with tab3:
-            st.subheader(f"Inspección Visual de Estructura Intradía ({marco_activo})")
+            st.subheader(f"Inspección Visual de Estructura ({marco_activo})")
             opciones_grafico = [t for t in datos_mtf.keys() if marco_activo in datos_mtf[t] and not datos_mtf[t][marco_activo].empty]
             if not opciones_grafico:
                 st.info(f"No hay datos disponibles para graficar en el marco {marco_activo}.")
@@ -264,7 +324,7 @@ class IntradayDashboardApp:
 
                 orb_h = None
                 orb_l = None
-                if "5m" in datos_mtf[ticker_chart] and not datos_mtf[ticker_chart]["5m"].empty:
+                if not es_swing and "5m" in datos_mtf[ticker_chart] and not datos_mtf[ticker_chart]["5m"].empty:
                     df_5m_hoy = datos_mtf[ticker_chart]["5m"]
                     fechas_5m = df_5m_hoy["Fecha"] if "Fecha" in df_5m_hoy.columns else pd.Series(df_5m_hoy.index.date, index=df_5m_hoy.index)
                     ultima_fecha = fechas_5m.max()
@@ -284,7 +344,7 @@ class IntradayDashboardApp:
 
     def run(self):
         params = self.sidebar.render()
-        st.title(f"⚡ Mesa de Análisis Intradía — Marco Activo: {params['marco']}")
+        st.title(f"⚡ Mesa de Análisis — Marco Activo: {params['marco']}")
 
         if not params["tickers"]:
             st.warning("⚠️ Selecciona al menos un activo en la barra lateral para iniciar el análisis.")
