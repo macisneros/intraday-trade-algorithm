@@ -1,3 +1,4 @@
+from datetime import datetime
 import numpy as np
 import pandas as pd
 import config
@@ -21,6 +22,15 @@ class MultiTimeframeIntradayAdvisor:
         peso_estrategias: float = getattr(config, "PESO_ESTRATEGIAS", 0.50),
         peso_indicadores: float = getattr(config, "PESO_INDICADORES", 0.30),
         peso_flujo: float = getattr(config, "PESO_FLUJO", 0.20),
+        modo_macro: str = getattr(config, "MODO_MACRO", "NORMAL"),
+        sesgo_macro: str = getattr(config, "SESGO_MACRO", "NEUTRAL"),
+        bloquear_evento_macro: bool = getattr(config, "BLOQUEAR_EVENTO_MACRO", False),
+        ventana_macro_min: int = getattr(config, "VENTANA_MACRO_MIN", 15),
+        mult_evento_macro: float = getattr(config, "MULT_EVENTO_MACRO", 0.65),
+        eventos_macro: list[dict] | pd.DataFrame | None = None,
+        pausa_inmediata_noticia: bool = False,
+        alcance_pausa_noticia: str = "Todos los activos",
+        tickers_pausa_noticia: str = "",
     ):
         self.capital = float(capital)
         self.riesgo_pct = float(riesgo_pct)
@@ -35,6 +45,15 @@ class MultiTimeframeIntradayAdvisor:
         self.peso_estrategias = float(peso_estrategias)
         self.peso_indicadores = float(peso_indicadores)
         self.peso_flujo = float(peso_flujo)
+        self.modo_macro = str(modo_macro).strip().upper()
+        self.sesgo_macro = str(sesgo_macro).strip().upper()
+        self.bloquear_evento_macro = bool(bloquear_evento_macro)
+        self.ventana_macro_min = max(1, int(ventana_macro_min))
+        self.mult_evento_macro = float(np.clip(mult_evento_macro, 0.25, 1.25))
+        self.eventos_macro = eventos_macro
+        self.pausa_inmediata_noticia = bool(pausa_inmediata_noticia)
+        self.alcance_pausa_noticia = str(alcance_pausa_noticia).strip()
+        self.tickers_pausa_noticia = str(tickers_pausa_noticia).strip().upper()
 
     def _obtener_pesos_efectivos(self) -> tuple[float, float, float]:
         """Devuelve (w_est, w_ind, w_flujo) normalizados; usa 0.50 / 0.30 / 0.20 si está desactivado."""
@@ -261,6 +280,175 @@ class MultiTimeframeIntradayAdvisor:
 
         return round(float(np.clip(mult, 0.65, 1.20)), 2)
 
+    @staticmethod
+    def _parsear_minutos_hora(hora_str: str) -> int | None:
+        """Convierte 'HH:MM' en minutos desde las 00:00."""
+        if not hora_str or not isinstance(hora_str, str):
+            return None
+        txt = hora_str.strip()
+        for fmt in ("%H:%M", "%H:%M:%S"):
+            try:
+                dt = datetime.strptime(txt, fmt)
+                return dt.hour * 60 + dt.minute
+            except ValueError:
+                continue
+        return None
+
+    @staticmethod
+    def _extraer_activos_evento(ev: dict) -> set[str]:
+        raw = ev.get("activos")
+        if raw is None or pd.isna(raw) or str(raw).strip() == "":
+            raw = ev.get("mercado", "")
+        if raw is None or pd.isna(raw):
+            return set()
+        tokens = [
+            t.strip().upper()
+            for t in str(raw).replace(";", ",").split(",")
+            if t.strip()
+        ]
+        return set(tokens)
+
+    def _pausa_activa_para_ticker(self, ticker: str) -> bool:
+        if not self.pausa_inmediata_noticia:
+            return False
+        if self.alcance_pausa_noticia == "Todos los activos" or self.tickers_pausa_noticia in ("", "TODOS", "ALL"):
+            return True
+        objetivos = {
+            t.strip().upper()
+            for t in self.tickers_pausa_noticia.replace(";", ",").split(",")
+            if t.strip()
+        }
+        return ticker.strip().upper() in objetivos
+
+    def _multiplicador_por_impacto(self, impacto: str) -> float:
+        base = float(np.clip(self.mult_evento_macro, 0.25, 1.25))
+        imp = str(impacto).strip().upper()
+        if imp == "ALTO":
+            factor = base
+        elif imp == "MEDIO":
+            factor = 1.0 + (base - 1.0) * 0.5
+        elif imp == "BAJO":
+            factor = 1.0 + (base - 1.0) * 0.25
+        else:
+            factor = 1.0
+        return round(float(np.clip(factor, 0.25, 1.25)), 2)
+
+    @staticmethod
+    def _es_booleano_verdadero(valor) -> bool:
+        if isinstance(valor, str):
+            return valor.strip().lower() in ("true", "1", "yes", "si", "sí")
+        if valor is None or pd.isna(valor):
+            return False
+        return bool(valor)
+
+    def _en_ventana_evento_macro(self, hora_ny_str: str, ticker: str) -> tuple[bool, str, float]:
+        """Verifica si aplica un evento activo (por 'Todo el día' o por ventana horaria) y devuelve (activa, detalle, mult_ev)."""
+        if self.eventos_macro is None:
+            return False, "", 1.0
+
+        if isinstance(self.eventos_macro, pd.DataFrame):
+            if self.eventos_macro.empty:
+                return False, "", 1.0
+            registros = self.eventos_macro.to_dict(orient="records")
+        else:
+            registros = list(self.eventos_macro)
+
+        min_actual = self._parsear_minutos_hora(hora_ny_str)
+        tk_up = ticker.strip().upper()
+
+        for ev in registros:
+            if not isinstance(ev, dict):
+                continue
+            if not self._es_booleano_verdadero(ev.get("activo", False)):
+                continue
+
+            impacto = str(ev.get("impacto", "ALTO")).strip().upper()
+            if impacto not in ("ALTO", "MEDIO", "BAJO"):
+                continue
+
+            activos_ev = self._extraer_activos_evento(ev)
+            if not activos_ev:
+                continue
+            if "TODOS" not in activos_ev and "ALL" not in activos_ev and tk_up not in activos_ev:
+                continue
+
+            nombre = str(ev.get("evento", "Evento Macro")).strip() or "Evento Macro"
+            mult_ev = self._multiplicador_por_impacto(impacto)
+
+            if self._es_booleano_verdadero(ev.get("todo_el_dia", False)):
+                return True, f"{nombre} ({impacto}, TODO EL DÍA)", mult_ev
+
+            if min_actual is None:
+                continue
+
+            min_ev = self._parsear_minutos_hora(str(ev.get("hora_ny", "")))
+            if min_ev is None:
+                continue
+
+            if impacto == "ALTO":
+                ventana = self.ventana_macro_min
+            elif impacto == "MEDIO":
+                ventana = max(5, self.ventana_macro_min // 2)
+            else:
+                ventana = max(5, self.ventana_macro_min // 3)
+
+            if abs(min_actual - min_ev) <= ventana:
+                return True, f"{nombre} ({impacto})", mult_ev
+
+        return False, "", 1.0
+
+    def _calcular_multiplicador_macro(
+        self,
+        score_base: float,
+        hora_ny_str: str,
+        ticker: str,
+    ) -> tuple[float, bool, str]:
+        """Calcula (mult_macro, en_ventana_critica, etiqueta_macro)."""
+        pausa_tk = self._pausa_activa_para_ticker(ticker)
+        en_ventana, detalle_ev, mult_ev = self._en_ventana_evento_macro(hora_ny_str, ticker)
+
+        if pausa_tk:
+            return round(float(np.clip(self.mult_evento_macro, 0.25, 1.25)), 2), True, "PAUSA NOTICIA"
+
+        if en_ventana:
+            return mult_ev, True, detalle_ev
+
+        if score_base > 0:
+            dir_score = 1
+        elif score_base < 0:
+            dir_score = -1
+        else:
+            return 1.0, False, self.modo_macro
+
+        sesgo_map = {"ALCISTA": 1, "LONG": 1, "BAJISTA": -1, "SHORT": -1}
+        dir_sesgo = sesgo_map.get(self.sesgo_macro, 0)
+
+        if self.modo_macro == "EVENTO_PROXIMO":
+            mult = self.mult_evento_macro
+        elif self.modo_macro == "RIESGO_ON":
+            if dir_sesgo == dir_score and dir_sesgo != 0:
+                mult = 1.10
+            elif dir_sesgo == -dir_score and dir_sesgo != 0:
+                mult = 0.85
+            else:
+                mult = 1.00
+        elif self.modo_macro == "RIESGO_OFF":
+            if dir_sesgo == -dir_score and dir_sesgo != 0:
+                mult = 0.65
+            elif dir_sesgo == dir_score and dir_sesgo != 0:
+                mult = 0.90
+            else:
+                mult = 0.80
+        else:
+            if dir_sesgo == dir_score and dir_sesgo != 0:
+                mult = 1.05
+            elif dir_sesgo == -dir_score and dir_sesgo != 0:
+                mult = 0.90
+            else:
+                mult = 1.00
+
+        return round(float(np.clip(mult, 0.25, 1.25)), 2), False, self.modo_macro
+
     def _evaluar_estrategias(
         self,
         df_marco: pd.DataFrame,
@@ -448,7 +636,13 @@ class MultiTimeframeIntradayAdvisor:
             score_base = round(float(np.clip(score_ponderado, -10.0, 10.0)), 2)
             mult_mtf = self._calcular_multiplicador_mtf(score_base, mtf_info["Dirs_MTF"])
             factor_mtf = mult_mtf if self.exigir_alineacion_mtf else 1.0
-            score_total = round(float(np.clip(score_base * factor_mtf, -10.0, 10.0)), 2)
+
+            mult_macro, en_ventana_macro, etiqueta_macro = self._calcular_multiplicador_macro(
+                score_base=score_base,
+                hora_ny_str=ind["Hora_NY"],
+                ticker=ticker,
+            )
+            score_total = round(float(np.clip(score_base * factor_mtf * mult_macro, -10.0, 10.0)), 2)
 
             rvol_actual = float(df_5m["RVOL_Vela"].iloc[-1]) if "RVOL_Vela" in df_5m.columns else float(ind["RVOL"])
 
@@ -477,7 +671,15 @@ class MultiTimeframeIntradayAdvisor:
                 elif candidato == "VENTA":
                     acuerdo_ok = mtf_info["Acuerdo_Short"]
 
-            if candidato in ("COMPRA", "VENTA") and not falta_combustible and acuerdo_ok:
+            bloqueo_macro_activo = candidato in ("COMPRA", "VENTA") and (
+                (self.pausa_inmediata_noticia and self._pausa_activa_para_ticker(ticker))
+                or (
+                    self.bloquear_evento_macro
+                    and (en_ventana_macro or self.modo_macro == "EVENTO_PROXIMO")
+                )
+            )
+
+            if candidato in ("COMPRA", "VENTA") and not falta_combustible and acuerdo_ok and not bloqueo_macro_activo:
                 veredicto = candidato
                 acciones = int(riesgo_usd // stop_dist)
                 if candidato == "COMPRA":
@@ -487,7 +689,9 @@ class MultiTimeframeIntradayAdvisor:
                     sl = round(precio + stop_dist, 2)
                     tp = round(precio - stop_dist * self.ratio_rr, 2)
             else:
-                if candidato in ("COMPRA", "VENTA") and falta_combustible:
+                if candidato in ("COMPRA", "VENTA") and bloqueo_macro_activo:
+                    veredicto = "ESPERAR (EVENTO MACRO)"
+                elif candidato in ("COMPRA", "VENTA") and falta_combustible:
                     veredicto = "ESPERAR (SIN RVOL/ORB)"
                 elif candidato in ("COMPRA", "VENTA") and not acuerdo_ok:
                     veredicto = "ESPERAR (CONTRA MTF)"
@@ -510,6 +714,8 @@ class MultiTimeframeIntradayAdvisor:
                 "Marco": marco,
                 "Alineacion_MTF": mtf_info["Alineacion_MTF"],
                 "Mult_MTF": mult_mtf,
+                "Contexto_Macro": etiqueta_macro,
+                "Mult_Macro": mult_macro,
                 "RVOL": round(rvol_actual, 2),
                 "Rango_ORB_%": round(rango_orb_pct, 2),
                 **est,

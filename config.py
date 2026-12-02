@@ -15,7 +15,7 @@ FIN_OPENING_RANGE = time(9, 45)
 CAPITAL_CUENTA = 25000.0
 RIESGO_POR_TRADE = 0.005        # 0.5% de riesgo máximo ($125)
 RATIO_BENEFICIO_RIESGO = 2.0    # Objetivo 2R
-UMBRAL_VEREDICTO = 7        # Puntaje mínimo ponderado ([-10.0, +10.0]) para COMPRA / VENTA
+UMBRAL_VEREDICTO = 7.0          # Puntaje mínimo ponderado ([-10.0, +10.0]) para COMPRA / VENTA
 
 # Archivo local de persistencia de configuración
 ARCHIVO_CONFIG_CSV = os.path.join(
@@ -38,3 +38,10 @@ PONDERACION_PERSONALIZADA_ACTIVA = False
 PESO_ESTRATEGIAS = 0.50
 PESO_INDICADORES = 0.30
 PESO_FLUJO = 0.20
+
+# Contexto Macro y Eventos Económicos
+MODO_MACRO = "NORMAL"            # "NORMAL", "EVENTO_PROXIMO", "RIESGO_ON", "RIESGO_OFF"
+SESGO_MACRO = "NEUTRAL"          # "NEUTRAL", "ALCISTA", "BAJISTA"
+BLOQUEAR_EVENTO_MACRO = False    # Si True, marca ESPERAR en ventanas de evento de alto impacto
+VENTANA_MACRO_MIN = 15           # Minutos antes/después del evento para considerar ventana crítica
+MULT_EVENTO_MACRO = 0.65         # Multiplicador cuando hay evento próximo o dentro de ventana crítica
