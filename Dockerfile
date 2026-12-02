@@ -29,5 +29,5 @@ EXPOSE 8502
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD curl --fail http://localhost:8502/_stcore/health || exit 1
 
-# Ejecuta Streamlit directamente en el puerto 8502
-CMD ["streamlit", "run", "ui/app.py", "--server.port=8502", "--server.address=0.0.0.0"]
+# Ejecuta main.py dentro del contenedor en el puerto 8502
+CMD ["streamlit", "run", "/app/main.py", "--server.port=8502", "--server.address=0.0.0.0"]
