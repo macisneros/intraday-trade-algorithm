@@ -608,6 +608,8 @@ class IntradaySidebarView:
         st.sidebar.divider()
         forzar_recarga = st.sidebar.button("🔄 Actualizar Datos Ahora", type="primary", width="stretch")
 
+        favoritos_actuales = list(st.session_state.get("favoritos_ejecucion", []))
+
         params = {
             "filtros_combustible_activos": filtros_combustible_activos,
             "marco": marco_global,
@@ -615,6 +617,7 @@ class IntradaySidebarView:
             "auto_refresh": auto_refresh,
             "horario_extendido": horario_extendido,
             "tickers": tickers_sel,
+            "favoritos_ejecucion": favoritos_actuales,
             "vistas": vistas_sel,
             "capital": capital,
             "riesgo_pct": riesgo_pct,
@@ -645,8 +648,12 @@ class IntradaySidebarView:
             "forzar_recarga": forzar_recarga,
         }
         if st.sidebar.button("💾 Guardar Configuración", width="stretch"):
-            IntradayStateManager.guardar_configuracion(params)
-            st.session_state["cfg_inicial"] = dict(params)
+            params_a_guardar = dict(params)
+            params_a_guardar["favoritos_ejecucion"] = list(
+                st.session_state.get("favoritos_ejecucion", [])
+            )
+            IntradayStateManager.guardar_configuracion(params_a_guardar)
+            st.session_state["cfg_inicial"] = dict(params_a_guardar)
             st.sidebar.success("✅ Configuración guardada")
 
         prev_ocultar_fav = st.session_state.get("_prev_vista_ocultar_favoritos", bool(ocultar_favoritos))

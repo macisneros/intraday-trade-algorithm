@@ -225,6 +225,13 @@ class IntradayDashboardApp:
                 ]
                 st.session_state["favoritos_ejecucion"] = favoritos_validos
 
+                if "multiselect_favoritos_ejecucion" in st.session_state:
+                    st.session_state["multiselect_favoritos_ejecucion"] = [
+                        t
+                        for t in st.session_state["multiselect_favoritos_ejecucion"]
+                        if t in tickers_disponibles
+                    ]
+
                 st.markdown("#### ⭐ Favoritos")
                 favoritos_sel = st.multiselect(
                     "Selecciona activos para fijar en Favoritos:",
@@ -233,6 +240,7 @@ class IntradayDashboardApp:
                     key="multiselect_favoritos_ejecucion",
                 )
                 st.session_state["favoritos_ejecucion"] = list(favoritos_sel)
+                st.session_state["cfg_inicial"]["favoritos_ejecucion"] = list(favoritos_sel)
 
                 if not favoritos_sel:
                     st.info("Todavia no hay favoritos")

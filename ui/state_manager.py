@@ -43,6 +43,28 @@ class IntradayStateManager:
             return False
         return default
 
+    @staticmethod
+    def _parsear_lista_tickers(raw_val) -> list[str]:
+        if isinstance(raw_val, (list, tuple, set)):
+            tokens = [str(t).strip().upper() for t in raw_val if str(t).strip()]
+            return list(dict.fromkeys(tokens))
+        if isinstance(raw_val, str) and raw_val.strip():
+            txt = raw_val.strip()
+            try:
+                parsed = json.loads(txt)
+                if isinstance(parsed, list):
+                    tokens = [str(t).strip().upper() for t in parsed if str(t).strip()]
+                    return list(dict.fromkeys(tokens))
+            except Exception:
+                pass
+            tokens = [
+                t.strip().upper()
+                for t in txt.replace(";", ",").split(",")
+                if t.strip()
+            ]
+            return list(dict.fromkeys(tokens))
+        return []
+
     @classmethod
     def _parsear_marcos_consenso(cls, raw_val) -> list[str]:
         validos = cls.MARCOS_VALIDOS
@@ -72,6 +94,7 @@ class IntradayStateManager:
             "auto_refresh": True,
             "horario_extendido": bool(getattr(config, "INCLUIR_HORARIO_EXTENDIDO", False)),
             "tickers": list(config.WATCHLIST),
+            "favoritos_ejecucion": [],
             "vistas": {
                 "ticker": True,
                 "contexto": True,
@@ -141,8 +164,11 @@ class IntradayStateManager:
             if "horario_extendido" in mapa:
                 cfg["horario_extendido"] = cls._parsear_bool(mapa["horario_extendido"], cfg["horario_extendido"])
             if "tickers" in mapa:
-                raw_tk = mapa["tickers"].strip()
-                cfg["tickers"] = [t.strip().upper() for t in raw_tk.split(",") if t.strip()] if raw_tk else []
+                cfg["tickers"] = cls._parsear_lista_tickers(mapa["tickers"])
+            if "favoritos_ejecucion" in mapa:
+                cfg["favoritos_ejecucion"] = cls._parsear_lista_tickers(mapa["favoritos_ejecucion"])
+            elif "favoritos" in mapa:
+                cfg["favoritos_ejecucion"] = cls._parsear_lista_tickers(mapa["favoritos"])
             if "vistas" in mapa and mapa["vistas"]:
                 parsed_vistas = json.loads(mapa["vistas"])
                 if isinstance(parsed_vistas, dict):
@@ -254,11 +280,17 @@ class IntradayStateManager:
             params.get("marcos_consenso_mtf", ["5m", "15m", "1h"])
         )
 
+        favoritos_raw = params.get("favoritos_ejecucion")
+        if favoritos_raw is None:
+            favoritos_raw = st.session_state.get("favoritos_ejecucion", [])
+        favoritos_guardar = cls._parsear_lista_tickers(favoritos_raw)
+
         filas = [
             {"parametro": "marco", "valor": params["marco"]},
             {"parametro": "auto_refresh", "valor": str(bool(params["auto_refresh"]))},
             {"parametro": "horario_extendido", "valor": str(bool(params.get("horario_extendido", False)))},
             {"parametro": "tickers", "valor": ",".join(params["tickers"])},
+            {"parametro": "favoritos_ejecucion", "valor": ",".join(favoritos_guardar)},
             {"parametro": "vistas", "valor": vistas_json},
             {"parametro": "ocultar_favoritos", "valor": str(ocultar_fav)},
             {"parametro": "capital", "valor": str(float(params["capital"]))},
@@ -300,6 +332,10 @@ class IntradayStateManager:
         st.session_state["opciones_tickers"] = list(cfg["tickers"])
         st.session_state["input_nuevo_ticker"] = ""
         st.session_state["pills_version"] = st.session_state.get("pills_version", 0) + 1
+
+        favoritos_cargados = cls._parsear_lista_tickers(cfg.get("favoritos_ejecucion", []))
+        st.session_state["favoritos_ejecucion"] = list(favoritos_cargados)
+        st.session_state["multiselect_favoritos_ejecucion"] = list(favoritos_cargados)
 
         vistas = cfg.get("vistas", {}) if isinstance(cfg.get("vistas"), dict) else {}
         st.session_state["vista_col_ticker"] = bool(vistas.get("ticker", True))
