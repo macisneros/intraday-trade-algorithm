@@ -217,7 +217,7 @@ class IntradaySidebarView:
         )
 
         umbral_veredicto = st.sidebar.slider(
-            "Umbral Score para Señal (±)",
+            "Umbral confluencia para Señal (±)",
             min_value=2.0,
             max_value=9.5,
             value=float(cfg["umbral_veredicto"]),

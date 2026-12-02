@@ -171,7 +171,8 @@ class IntradayDashboardApp:
                 "TP",
             ]
             df_ejecucion = cuadro_est[cols_base].copy()
-            df_ejecucion.insert(5, "Macro mult", cuadro_est["Mult_Macro"].values)
+            df_ejecucion.insert(5, "Contexto", cuadro_est["Mult_Macro"].values)
+            df_ejecucion = df_ejecucion.rename(columns={"Score_Total": "Confluencia"})
 
             for col in ("SL", "TP"):
                 df_ejecucion[col] = df_ejecucion[col].apply(
@@ -184,15 +185,15 @@ class IntradayDashboardApp:
             df_ejecucion["Veredicto"] = cuadro_est["Veredicto"]
 
             config_num_ejecucion = {
-                "Macro mult": st.column_config.NumberColumn(format="%.2f"),
+                "Contexto": st.column_config.NumberColumn(format="%.2f"),
                 "RVOL": st.column_config.NumberColumn(format="%.2f"),
                 "Rango_ORB_%": st.column_config.NumberColumn(format="%.2f"),
-                "Score_Total": st.column_config.NumberColumn(format="%.2f"),
+                "Confluencia": st.column_config.NumberColumn(format="%.2f"),
             }
 
             estilo_ejecucion = (
                 df_ejecucion.style
-                .map(self._estilizar_macro_mult, subset=["Macro mult"])
+                .map(self._estilizar_macro_mult, subset=["Contexto"])
                 .map(self._estilizar_veredicto, subset=["Veredicto"])
             )
 
