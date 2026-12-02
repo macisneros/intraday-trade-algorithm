@@ -11,6 +11,39 @@ class IntradayStateManager:
     MARCOS_VALIDOS = ["5m", "15m", "1h", "4h", "1D", "1W"]
 
     @classmethod
+    def _ruta_csv(cls) -> str:
+        env_ruta = os.environ.get("TRADING_CONFIG_CSV", "").strip()
+        if env_ruta:
+            return os.path.abspath(env_ruta)
+
+        ruta_cfg = getattr(config, "ARCHIVO_CONFIG_CSV", "")
+        if ruta_cfg:
+            if os.path.isabs(ruta_cfg):
+                return os.path.abspath(ruta_cfg)
+            base_dir = os.path.dirname(os.path.abspath(__file__))
+            if os.path.basename(base_dir) == "ui":
+                base_dir = os.path.dirname(base_dir)
+            return os.path.abspath(os.path.join(base_dir, ruta_cfg))
+
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        if os.path.basename(base_dir) == "ui":
+            base_dir = os.path.dirname(base_dir)
+        return os.path.abspath(os.path.join(base_dir, "user_config.csv"))
+
+    @staticmethod
+    def _parsear_bool(raw_val, default: bool = False) -> bool:
+        if isinstance(raw_val, bool):
+            return raw_val
+        if raw_val is None or (isinstance(raw_val, float) and pd.isna(raw_val)):
+            return default
+        txt = str(raw_val).strip().lower()
+        if txt in ("true", "1", "yes", "si", "sí"):
+            return True
+        if txt in ("false", "0", "no"):
+            return False
+        return default
+
+    @classmethod
     def _parsear_marcos_consenso(cls, raw_val) -> list[str]:
         validos = cls.MARCOS_VALIDOS
         if isinstance(raw_val, (list, tuple, set)):
@@ -39,9 +72,20 @@ class IntradayStateManager:
             "auto_refresh": True,
             "horario_extendido": bool(getattr(config, "INCLUIR_HORARIO_EXTENDIDO", False)),
             "tickers": list(config.WATCHLIST),
+            "vistas": {
+                "ticker": True,
+                "contexto": True,
+                "mtf": True,
+                "gestion_riesgo": True,
+                "volumen": True,
+                "veredicto": True,
+                "metricas": True,
+                "ocultar_cuadro_ejecucion": False,
+            },
             "capital": float(config.CAPITAL_CUENTA),
             "riesgo_pct": float(config.RIESGO_POR_TRADE * 100),
             "ratio_rr": float(config.RATIO_BENEFICIO_RIESGO),
+            "umbral_confluencia_habilitado": False,
             "umbral_veredicto": float(config.UMBRAL_VEREDICTO),
             "periodo": str(config.PERIODO_HISTORIAL),
             "filtros_combustible_activos": False,
@@ -73,78 +117,102 @@ class IntradayStateManager:
     @classmethod
     def cargar_configuracion(cls) -> dict:
         cfg = cls._valores_por_defecto()
-        ruta_csv = config.ARCHIVO_CONFIG_CSV
+        ruta_csv = cls._ruta_csv()
 
         if not os.path.exists(ruta_csv):
             return cfg
 
         try:
-            df = pd.read_csv(ruta_csv)
+            df = pd.read_csv(ruta_csv, dtype=str, keep_default_na=False)
             if df.empty or "parametro" not in df.columns or "valor" not in df.columns:
                 return cfg
 
-            mapa = dict(zip(df["parametro"].astype(str), df["valor"].astype(str)))
+            mapa = {
+                str(k).strip(): str(v).strip()
+                for k, v in zip(df["parametro"], df["valor"])
+                if str(k).strip()
+            }
 
             if "marco" in mapa and mapa["marco"] in cls.MARCOS_VALIDOS:
                 cfg["marco"] = mapa["marco"]
             if "auto_refresh" in mapa:
-                cfg["auto_refresh"] = mapa["auto_refresh"].strip().lower() == "true"
+                cfg["auto_refresh"] = cls._parsear_bool(mapa["auto_refresh"], cfg["auto_refresh"])
             if "horario_extendido" in mapa:
-                cfg["horario_extendido"] = mapa["horario_extendido"].strip().lower() == "true"
+                cfg["horario_extendido"] = cls._parsear_bool(mapa["horario_extendido"], cfg["horario_extendido"])
             if "tickers" in mapa:
                 raw_tk = mapa["tickers"].strip()
                 cfg["tickers"] = [t.strip().upper() for t in raw_tk.split(",") if t.strip()] if raw_tk else []
-            if "capital" in mapa:
+            if "vistas" in mapa and mapa["vistas"]:
+                parsed_vistas = json.loads(mapa["vistas"])
+                if isinstance(parsed_vistas, dict):
+                    cfg["vistas"] = {**cfg["vistas"], **parsed_vistas}
+            if "capital" in mapa and mapa["capital"]:
                 cfg["capital"] = float(mapa["capital"])
-            if "riesgo_pct" in mapa:
+            if "riesgo_pct" in mapa and mapa["riesgo_pct"]:
                 cfg["riesgo_pct"] = float(mapa["riesgo_pct"])
-            if "ratio_rr" in mapa:
+            if "ratio_rr" in mapa and mapa["ratio_rr"]:
                 cfg["ratio_rr"] = float(mapa["ratio_rr"])
-            if "umbral_veredicto" in mapa:
+            if "umbral_confluencia_habilitado" in mapa:
+                cfg["umbral_confluencia_habilitado"] = cls._parsear_bool(
+                    mapa["umbral_confluencia_habilitado"], cfg["umbral_confluencia_habilitado"]
+                )
+            if "umbral_veredicto" in mapa and mapa["umbral_veredicto"]:
                 cfg["umbral_veredicto"] = float(mapa["umbral_veredicto"])
             if "periodo" in mapa and mapa["periodo"] in ("5d", "10d", "1mo", "60d"):
                 cfg["periodo"] = mapa["periodo"]
             if "filtros_combustible_activos" in mapa:
-                cfg["filtros_combustible_activos"] = mapa["filtros_combustible_activos"].strip().lower() == "true"
-            if "rvol_min_senal" in mapa:
+                cfg["filtros_combustible_activos"] = cls._parsear_bool(
+                    mapa["filtros_combustible_activos"], cfg["filtros_combustible_activos"]
+                )
+            if "rvol_min_senal" in mapa and mapa["rvol_min_senal"]:
                 cfg["rvol_min_senal"] = float(mapa["rvol_min_senal"])
-            if "rvol_min_ruptura" in mapa:
+            if "rvol_min_ruptura" in mapa and mapa["rvol_min_ruptura"]:
                 cfg["rvol_min_ruptura"] = float(mapa["rvol_min_ruptura"])
-            if "rango_orb_min_pct" in mapa:
+            if "rango_orb_min_pct" in mapa and mapa["rango_orb_min_pct"]:
                 cfg["rango_orb_min_pct"] = float(mapa["rango_orb_min_pct"])
             if "ponderacion_personalizada_activa" in mapa:
-                cfg["ponderacion_personalizada_activa"] = mapa["ponderacion_personalizada_activa"].strip().lower() == "true"
-            if "peso_estrategias" in mapa:
+                cfg["ponderacion_personalizada_activa"] = cls._parsear_bool(
+                    mapa["ponderacion_personalizada_activa"], cfg["ponderacion_personalizada_activa"]
+                )
+            if "peso_estrategias" in mapa and mapa["peso_estrategias"]:
                 cfg["peso_estrategias"] = float(mapa["peso_estrategias"])
-            if "peso_indicadores" in mapa:
+            if "peso_indicadores" in mapa and mapa["peso_indicadores"]:
                 cfg["peso_indicadores"] = float(mapa["peso_indicadores"])
-            if "peso_flujo" in mapa:
+            if "peso_flujo" in mapa and mapa["peso_flujo"]:
                 cfg["peso_flujo"] = float(mapa["peso_flujo"])
             if "exigir_alineacion_mtf" in mapa:
-                cfg["exigir_alineacion_mtf"] = mapa["exigir_alineacion_mtf"].strip().lower() == "true"
+                cfg["exigir_alineacion_mtf"] = cls._parsear_bool(
+                    mapa["exigir_alineacion_mtf"], cfg["exigir_alineacion_mtf"]
+                )
             if "marcos_consenso_mtf" in mapa:
                 cfg["marcos_consenso_mtf"] = cls._parsear_marcos_consenso(mapa["marcos_consenso_mtf"])
             if "consenso_mtf_estricto" in mapa:
-                cfg["consenso_mtf_estricto"] = mapa["consenso_mtf_estricto"].strip().lower() == "true"
-            if "escena_macro" in mapa and mapa["escena_macro"].strip():
-                cfg["escena_macro"] = mapa["escena_macro"].strip()
-            if "modo_macro" in mapa and mapa["modo_macro"].strip().upper() in ("NORMAL", "EVENTO_PROXIMO", "RIESGO_ON", "RIESGO_OFF"):
-                cfg["modo_macro"] = mapa["modo_macro"].strip().upper()
-            if "sesgo_macro" in mapa and mapa["sesgo_macro"].strip().upper() in ("NEUTRAL", "ALCISTA", "BAJISTA"):
-                cfg["sesgo_macro"] = mapa["sesgo_macro"].strip().upper()
+                cfg["consenso_mtf_estricto"] = cls._parsear_bool(
+                    mapa["consenso_mtf_estricto"], cfg["consenso_mtf_estricto"]
+                )
+            if "escena_macro" in mapa and mapa["escena_macro"]:
+                cfg["escena_macro"] = mapa["escena_macro"]
+            if "modo_macro" in mapa and mapa["modo_macro"].upper() in ("NORMAL", "EVENTO_PROXIMO", "RIESGO_ON", "RIESGO_OFF"):
+                cfg["modo_macro"] = mapa["modo_macro"].upper()
+            if "sesgo_macro" in mapa and mapa["sesgo_macro"].upper() in ("NEUTRAL", "ALCISTA", "BAJISTA"):
+                cfg["sesgo_macro"] = mapa["sesgo_macro"].upper()
             if "pausa_inmediata_noticia" in mapa:
-                cfg["pausa_inmediata_noticia"] = mapa["pausa_inmediata_noticia"].strip().lower() == "true"
-            if "alcance_pausa_noticia" in mapa and mapa["alcance_pausa_noticia"].strip() in ("Todos los activos", "Tickers específicos"):
-                cfg["alcance_pausa_noticia"] = mapa["alcance_pausa_noticia"].strip()
+                cfg["pausa_inmediata_noticia"] = cls._parsear_bool(
+                    mapa["pausa_inmediata_noticia"], cfg["pausa_inmediata_noticia"]
+                )
+            if "alcance_pausa_noticia" in mapa and mapa["alcance_pausa_noticia"] in ("Todos los activos", "Tickers específicos"):
+                cfg["alcance_pausa_noticia"] = mapa["alcance_pausa_noticia"]
             if "tickers_pausa_noticia" in mapa:
-                cfg["tickers_pausa_noticia"] = mapa["tickers_pausa_noticia"].strip()
+                cfg["tickers_pausa_noticia"] = mapa["tickers_pausa_noticia"]
             if "bloquear_evento_macro" in mapa:
-                cfg["bloquear_evento_macro"] = mapa["bloquear_evento_macro"].strip().lower() == "true"
-            if "ventana_macro_min" in mapa:
+                cfg["bloquear_evento_macro"] = cls._parsear_bool(
+                    mapa["bloquear_evento_macro"], cfg["bloquear_evento_macro"]
+                )
+            if "ventana_macro_min" in mapa and mapa["ventana_macro_min"]:
                 cfg["ventana_macro_min"] = int(float(mapa["ventana_macro_min"]))
-            if "mult_evento_macro" in mapa:
+            if "mult_evento_macro" in mapa and mapa["mult_evento_macro"]:
                 cfg["mult_evento_macro"] = float(mapa["mult_evento_macro"])
-            if "eventos_macro" in mapa and mapa["eventos_macro"].strip():
+            if "eventos_macro" in mapa and mapa["eventos_macro"]:
                 parsed_ev = json.loads(mapa["eventos_macro"])
                 if isinstance(parsed_ev, list):
                     cfg["eventos_macro"] = parsed_ev
@@ -154,7 +222,12 @@ class IntradayStateManager:
         return cfg
 
     @classmethod
-    def guardar_configuracion(cls, params: dict) -> None:
+    def guardar_configuracion(cls, params: dict) -> str:
+        ruta_csv = cls._ruta_csv()
+        carpeta = os.path.dirname(ruta_csv)
+        if carpeta:
+            os.makedirs(carpeta, exist_ok=True)
+
         riesgo_raw = float(params["riesgo_pct"])
         riesgo_pct_guardar = round(riesgo_raw * 100, 4) if riesgo_raw <= 1.0 else round(riesgo_raw, 4)
 
@@ -166,6 +239,9 @@ class IntradayStateManager:
         else:
             eventos_json = "[]"
 
+        vistas_raw = params.get("vistas", {})
+        vistas_json = json.dumps(vistas_raw if isinstance(vistas_raw, dict) else {}, ensure_ascii=False)
+
         marcos_mtf = cls._parsear_marcos_consenso(
             params.get("marcos_consenso_mtf", ["5m", "15m", "1h"])
         )
@@ -175,9 +251,11 @@ class IntradayStateManager:
             {"parametro": "auto_refresh", "valor": str(bool(params["auto_refresh"]))},
             {"parametro": "horario_extendido", "valor": str(bool(params.get("horario_extendido", False)))},
             {"parametro": "tickers", "valor": ",".join(params["tickers"])},
+            {"parametro": "vistas", "valor": vistas_json},
             {"parametro": "capital", "valor": str(float(params["capital"]))},
             {"parametro": "riesgo_pct", "valor": str(riesgo_pct_guardar)},
             {"parametro": "ratio_rr", "valor": str(float(params["ratio_rr"]))},
+            {"parametro": "umbral_confluencia_habilitado", "valor": str(bool(params.get("umbral_confluencia_habilitado", False)))},
             {"parametro": "umbral_veredicto", "valor": str(float(params["umbral_veredicto"]))},
             {"parametro": "periodo", "valor": str(params["periodo"])},
             {"parametro": "filtros_combustible_activos", "valor": str(bool(params.get("filtros_combustible_activos", False)))},
@@ -202,16 +280,52 @@ class IntradayStateManager:
             {"parametro": "mult_evento_macro", "valor": str(float(params.get("mult_evento_macro", 0.65)))},
             {"parametro": "eventos_macro", "valor": eventos_json},
         ]
-        pd.DataFrame(filas).to_csv(config.ARCHIVO_CONFIG_CSV, index=False)
+        pd.DataFrame(filas).to_csv(ruta_csv, index=False)
+        return ruta_csv
+
+    @classmethod
+    def aplicar_config_a_session_state(cls, cfg: dict) -> None:
+        """Sincroniza st.session_state de forma explícita con la configuración cargada."""
+        st.session_state["cfg_inicial"] = cfg
+        st.session_state["tickers_intradia"] = list(cfg["tickers"])
+        st.session_state["opciones_tickers"] = list(cfg["tickers"])
+        st.session_state["input_nuevo_ticker"] = ""
+        st.session_state["pills_version"] = st.session_state.get("pills_version", 0) + 1
+
+        vistas = cfg.get("vistas", {}) if isinstance(cfg.get("vistas"), dict) else {}
+        st.session_state["vista_col_ticker"] = bool(vistas.get("ticker", True))
+        st.session_state["vista_col_contexto"] = bool(vistas.get("contexto", True))
+        st.session_state["vista_col_mtf"] = bool(vistas.get("mtf", True))
+        st.session_state["vista_col_gestion_riesgo"] = bool(vistas.get("gestion_riesgo", True))
+        st.session_state["vista_col_volumen"] = bool(vistas.get("volumen", True))
+        st.session_state["vista_col_veredicto"] = bool(vistas.get("veredicto", True))
+        st.session_state["vista_col_metricas"] = bool(vistas.get("metricas", True))
+        st.session_state["vista_ocultar_cuadro_ejecucion"] = bool(vistas.get("ocultar_cuadro_ejecucion", False))
+
+        st.session_state["chk_umbral_confluencia"] = bool(cfg.get("umbral_confluencia_habilitado", False))
+        st.session_state["slider_umbral_confluencia"] = float(cfg.get("umbral_veredicto", 7.0))
+
+        st.session_state["chk_filtros_combustible"] = bool(cfg.get("filtros_combustible_activos", False))
+        st.session_state["slider_rvol_senal"] = float(cfg.get("rvol_min_senal", 1.10))
+        st.session_state["slider_rvol_ruptura"] = float(cfg.get("rvol_min_ruptura", 1.25))
+        st.session_state["slider_rango_orb"] = float(cfg.get("rango_orb_min_pct", 0.25))
+
+        st.session_state["chk_ponderacion_score"] = bool(cfg.get("ponderacion_personalizada_activa", False))
+        st.session_state["slider_peso_est"] = float(cfg.get("peso_estrategias", 0.50))
+        st.session_state["slider_peso_ind"] = float(cfg.get("peso_indicadores", 0.30))
+        st.session_state["slider_peso_flujo"] = float(cfg.get("peso_flujo", 0.20))
+
+        exigir_mtf = bool(cfg.get("exigir_alineacion_mtf", True))
+        st.session_state["chk_exigir_mtf"] = exigir_mtf
+        marcos_mtf = cls._parsear_marcos_consenso(cfg.get("marcos_consenso_mtf", ["5m", "15m", "1h"]))
+        for m in cls.MARCOS_VALIDOS:
+            st.session_state[f"mtf_chk_{m}"] = m in marcos_mtf
 
     @classmethod
     def inicializar(cls) -> None:
         if "config_cargada" not in st.session_state:
             cfg = cls.cargar_configuracion()
-            st.session_state["cfg_inicial"] = cfg
-            st.session_state["tickers_intradia"] = list(cfg["tickers"])
-            st.session_state["opciones_tickers"] = list(cfg["tickers"])
-            st.session_state["input_nuevo_ticker"] = ""
+            cls.aplicar_config_a_session_state(cfg)
             st.session_state["pills_version"] = 0
             st.session_state["config_cargada"] = True
 

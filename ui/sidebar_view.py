@@ -1,3 +1,4 @@
+import os
 import pandas as pd
 import streamlit as st
 from ui.state_manager import IntradayStateManager
@@ -150,7 +151,6 @@ class IntradaySidebarView:
 
     def render(self) -> dict:
         cfg = st.session_state["cfg_inicial"]
-        vistas_cfg = cfg.get("vistas", {}) if isinstance(cfg.get("vistas"), dict) else {}
         st.sidebar.header("⚙️ Configuración")
 
         idx_marco = self.OPCIONES_MARCO.index(cfg["marco"]) if cfg["marco"] in self.OPCIONES_MARCO else 0
@@ -207,44 +207,15 @@ class IntradaySidebarView:
 
         st.sidebar.divider()
         with st.sidebar.expander("👁️ Vistas", expanded=False):
-            vista_ticker = st.checkbox(
-                "Ticker",
-                value=bool(vistas_cfg.get("ticker", True)),
-                key="vista_col_ticker",
-            )
-            vista_contexto = st.checkbox(
-                "Contexto",
-                value=bool(vistas_cfg.get("contexto", True)),
-                key="vista_col_contexto",
-            )
-            vista_mtf = st.checkbox(
-                "MTF",
-                value=bool(vistas_cfg.get("mtf", True)),
-                key="vista_col_mtf",
-            )
-            vista_gestion_riesgo = st.checkbox(
-                "Gestión de riesgo",
-                value=bool(vistas_cfg.get("gestion_riesgo", True)),
-                key="vista_col_gestion_riesgo",
-            )
-            vista_volumen = st.checkbox(
-                "Volumen",
-                value=bool(vistas_cfg.get("volumen", True)),
-                key="vista_col_volumen",
-            )
-            vista_veredicto = st.checkbox(
-                "Veredicto",
-                value=bool(vistas_cfg.get("veredicto", True)),
-                key="vista_col_veredicto",
-            )
-            vista_metricas = st.checkbox(
-                "Métricas",
-                value=bool(vistas_cfg.get("metricas", True)),
-                key="vista_col_metricas",
-            )
+            vista_ticker = st.checkbox("Ticker", key="vista_col_ticker")
+            vista_contexto = st.checkbox("Contexto", key="vista_col_contexto")
+            vista_mtf = st.checkbox("MTF", key="vista_col_mtf")
+            vista_gestion_riesgo = st.checkbox("Gestión de riesgo", key="vista_col_gestion_riesgo")
+            vista_volumen = st.checkbox("Volumen", key="vista_col_volumen")
+            vista_veredicto = st.checkbox("Veredicto", key="vista_col_veredicto")
+            vista_metricas = st.checkbox("Métricas", key="vista_col_metricas")
             ocultar_cuadro_ejecucion = st.checkbox(
                 "Ocultar Cuadro Detallado de Ejecución y Sizing",
-                value=bool(vistas_cfg.get("ocultar_cuadro_ejecucion", False)),
                 key="vista_ocultar_cuadro_ejecucion",
             )
 
@@ -479,7 +450,6 @@ class IntradaySidebarView:
         with st.sidebar.expander("🔧 Ajustes Avanzados", expanded=False):
             umbral_habilitado = st.checkbox(
                 "Personalizar umbral de confluencia",
-                value=bool(cfg.get("umbral_confluencia_habilitado", False)),
                 key="chk_umbral_confluencia",
                 help="Si está desactivado, se usa el umbral por defecto de 7.0.",
             )
@@ -488,7 +458,6 @@ class IntradaySidebarView:
                 "Umbral confluencia para Señal (±)",
                 min_value=2.0,
                 max_value=9.5,
-                value=float(cfg.get("umbral_veredicto", 7.0)) if umbral_habilitado else 7.0,
                 step=0.1,
                 key="slider_umbral_confluencia",
                 disabled=not umbral_habilitado,
@@ -501,7 +470,6 @@ class IntradaySidebarView:
 
             filtros_combustible_activos = st.checkbox(
                 "Activar filtros de combustible y ruptura",
-                value=bool(cfg.get("filtros_combustible_activos", False)),
                 key="chk_filtros_combustible",
                 help="Si está desactivado, no se bloquea por RVOL/ORB ni se exige RVOL mínimo en rupturas.",
             )
@@ -510,7 +478,6 @@ class IntradaySidebarView:
                 "RVOL Mínimo para Señal",
                 min_value=0.50,
                 max_value=3.00,
-                value=float(cfg.get("rvol_min_senal", 1.10)),
                 step=0.05,
                 key="slider_rvol_senal",
                 disabled=not filtros_combustible_activos,
@@ -521,7 +488,6 @@ class IntradaySidebarView:
                 "RVOL Mínimo para Ruptura",
                 min_value=0.80,
                 max_value=4.00,
-                value=float(cfg.get("rvol_min_ruptura", 1.25)),
                 step=0.05,
                 key="slider_rvol_ruptura",
                 disabled=not filtros_combustible_activos,
@@ -532,7 +498,6 @@ class IntradaySidebarView:
                 "Rango ORB Mínimo (%)",
                 min_value=0.05,
                 max_value=1.50,
-                value=float(cfg.get("rango_orb_min_pct", 0.25)),
                 step=0.05,
                 key="slider_rango_orb",
                 disabled=not filtros_combustible_activos,
@@ -543,7 +508,6 @@ class IntradaySidebarView:
 
             ponderacion_personalizada_activa = st.checkbox(
                 "Personalizar ponderación del Score",
-                value=bool(cfg.get("ponderacion_personalizada_activa", False)),
                 key="chk_ponderacion_score",
                 help="Si está desactivado, usa la ponderación clásica: 0.50 Estrategias, 0.30 Indicadores y 0.20 Flujo.",
             )
@@ -552,7 +516,6 @@ class IntradaySidebarView:
                 "Peso Estrategias (Est_Neto)",
                 min_value=0.0,
                 max_value=1.0,
-                value=float(cfg.get("peso_estrategias", 0.50)),
                 step=0.05,
                 key="slider_peso_est",
                 disabled=not ponderacion_personalizada_activa,
@@ -562,7 +525,6 @@ class IntradaySidebarView:
                 "Peso Indicadores (Ind_Neto)",
                 min_value=0.0,
                 max_value=1.0,
-                value=float(cfg.get("peso_indicadores", 0.30)),
                 step=0.05,
                 key="slider_peso_ind",
                 disabled=not ponderacion_personalizada_activa,
@@ -572,7 +534,6 @@ class IntradaySidebarView:
                 "Peso Flujo (CMF + Alpha)",
                 min_value=0.0,
                 max_value=1.0,
-                value=float(cfg.get("peso_flujo", 0.20)),
                 step=0.05,
                 key="slider_peso_flujo",
                 disabled=not ponderacion_personalizada_activa,
@@ -589,24 +550,20 @@ class IntradaySidebarView:
 
             exigir_alineacion_mtf = st.checkbox(
                 "Exigir Alineación MTF",
-                value=bool(cfg.get("exigir_alineacion_mtf", True)),
                 key="chk_exigir_mtf",
                 help="Bloquea señales que no cumplan el consenso en los marcos temporales elegidos.",
             )
 
-            marcos_cfg = IntradayStateManager._parsear_marcos_consenso(
-                cfg.get("marcos_consenso_mtf", ["5m", "15m", "1h"])
-            )
             st.caption("Marcos para el consenso:")
             c_d1, c_d2, c_d3 = st.columns(3)
-            m_5m = c_d1.checkbox("5m", value=("5m" in marcos_cfg), key="mtf_chk_5m", disabled=not exigir_alineacion_mtf)
-            m_15m = c_d2.checkbox("15m", value=("15m" in marcos_cfg), key="mtf_chk_15m", disabled=not exigir_alineacion_mtf)
-            m_1h = c_d3.checkbox("1h", value=("1h" in marcos_cfg), key="mtf_chk_1h", disabled=not exigir_alineacion_mtf)
+            m_5m = c_d1.checkbox("5m", key="mtf_chk_5m", disabled=not exigir_alineacion_mtf)
+            m_15m = c_d2.checkbox("15m", key="mtf_chk_15m", disabled=not exigir_alineacion_mtf)
+            m_1h = c_d3.checkbox("1h", key="mtf_chk_1h", disabled=not exigir_alineacion_mtf)
 
             c_s1, c_s2, c_s3 = st.columns(3)
-            m_4h = c_s1.checkbox("4h", value=("4h" in marcos_cfg), key="mtf_chk_4h", disabled=not exigir_alineacion_mtf)
-            m_1d = c_s2.checkbox("1D", value=("1D" in marcos_cfg), key="mtf_chk_1D", disabled=not exigir_alineacion_mtf)
-            m_1w = c_s3.checkbox("1W", value=("1W" in marcos_cfg), key="mtf_chk_1W", disabled=not exigir_alineacion_mtf)
+            m_4h = c_s1.checkbox("4h", key="mtf_chk_4h", disabled=not exigir_alineacion_mtf)
+            m_1d = c_s2.checkbox("1D", key="mtf_chk_1D", disabled=not exigir_alineacion_mtf)
+            m_1w = c_s3.checkbox("1W", key="mtf_chk_1W", disabled=not exigir_alineacion_mtf)
 
             marcos_consenso_mtf = [
                 m
@@ -677,6 +634,7 @@ class IntradaySidebarView:
         }
         if st.sidebar.button("💾 Guardar Configuración", width="stretch"):
             IntradayStateManager.guardar_configuracion(params)
-            st.sidebar.success("✅ Configuración guardada")
+            st.session_state["cfg_inicial"] = dict(params)
+            st.sidebar.success(f"✅ Configuración guardada")
 
         return params

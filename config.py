@@ -1,6 +1,8 @@
 from datetime import time
 import os
 
+from pandas.io.formats import console
+
 # Universo líquido para Day Trading
 WATCHLIST = ["NVDA", "TSLA", "AMD", "AAPL", "MSFT", "META", "AMZN", "QQQ", "SPY"]
 
