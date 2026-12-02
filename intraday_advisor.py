@@ -7,6 +7,8 @@ import config
 class MultiTimeframeIntradayAdvisor:
     """Evalúa confluencia técnica bidireccional ponderada (rango estrictamente [-10.0, +10.0])."""
 
+    MARCOS_VALIDOS = ("5m", "15m", "1h")
+
     def __init__(
         self,
         capital: float = 25000.0,
@@ -18,6 +20,10 @@ class MultiTimeframeIntradayAdvisor:
         rvol_min_ruptura: float = getattr(config, "RVOL_MIN_RUPTURA", 1.25),
         rango_orb_min_pct: float = getattr(config, "RANGO_ORB_MIN_PCT", 0.25),
         exigir_alineacion_mtf: bool = getattr(config, "EXIGIR_ALINEACION_MTF", True),
+        marcos_consenso_mtf: list[str] | tuple[str, ...] | None = getattr(
+            config, "MARCOS_CONSENSO_MTF", ["5m", "15m", "1h"]
+        ),
+        consenso_mtf_estricto: bool = getattr(config, "CONSENSO_MTF_ESTRICTO", True),
         ponderacion_personalizada_activa: bool = getattr(config, "PONDERACION_PERSONALIZADA_ACTIVA", False),
         peso_estrategias: float = getattr(config, "PESO_ESTRATEGIAS", 0.50),
         peso_indicadores: float = getattr(config, "PESO_INDICADORES", 0.30),
@@ -41,6 +47,8 @@ class MultiTimeframeIntradayAdvisor:
         self.rvol_min_ruptura = float(rvol_min_ruptura)
         self.rango_orb_min_pct = float(rango_orb_min_pct)
         self.exigir_alineacion_mtf = bool(exigir_alineacion_mtf)
+        self.marcos_consenso_mtf = self._normalizar_marcos_consenso(marcos_consenso_mtf)
+        self.consenso_mtf_estricto = bool(consenso_mtf_estricto)
         self.ponderacion_personalizada_activa = bool(ponderacion_personalizada_activa)
         self.peso_estrategias = float(peso_estrategias)
         self.peso_indicadores = float(peso_indicadores)
@@ -54,6 +62,15 @@ class MultiTimeframeIntradayAdvisor:
         self.pausa_inmediata_noticia = bool(pausa_inmediata_noticia)
         self.alcance_pausa_noticia = str(alcance_pausa_noticia).strip()
         self.tickers_pausa_noticia = str(tickers_pausa_noticia).strip().upper()
+
+    @classmethod
+    def _normalizar_marcos_consenso(
+        cls, marcos: list[str] | tuple[str, ...] | None
+    ) -> list[str]:
+        if not marcos:
+            return list(cls.MARCOS_VALIDOS)
+        limpios = [m for m in cls.MARCOS_VALIDOS if m in set(marcos)]
+        return limpios if limpios else list(cls.MARCOS_VALIDOS)
 
     def _obtener_pesos_efectivos(self) -> tuple[float, float, float]:
         """Devuelve (w_est, w_ind, w_flujo) normalizados; usa 0.50 / 0.30 / 0.20 si está desactivado."""
@@ -225,38 +242,53 @@ class MultiTimeframeIntradayAdvisor:
         df_5m: pd.DataFrame,
         df_15m: pd.DataFrame | None,
         df_1h: pd.DataFrame | None,
+        marcos_elegidos: list[str] | None = None,
     ) -> dict:
-        d5 = self._dir_marco(df_5m)
-        d15 = self._dir_marco(df_15m)
-        d1h = self._dir_marco(df_1h)
+        dirs_por_marco = {
+            "5m": self._dir_marco(df_5m),
+            "15m": self._dir_marco(df_15m),
+            "1h": self._dir_marco(df_1h),
+        }
+        activos = self._normalizar_marcos_consenso(
+            marcos_elegidos if marcos_elegidos is not None else self.marcos_consenso_mtf
+        )
+        total_m = len(activos)
+        dirs_sel = [dirs_por_marco[m] for m in activos]
 
-        coincidencias_long = sum(1 for d in (d5, d15, d1h) if d == 1)
-        coincidencias_short = sum(1 for d in (d5, d15, d1h) if d == -1)
+        coincidencias_long = sum(1 for d in dirs_sel if d == 1)
+        coincidencias_short = sum(1 for d in dirs_sel if d == -1)
 
-        if coincidencias_long >= coincidencias_short and coincidencias_long > 0:
-            texto = f"{coincidencias_long}/3 LONG"
+        if coincidencias_long > coincidencias_short and coincidencias_long > 0:
+            texto = f"{coincidencias_long}/{total_m} LONG"
             dir_dominante = 1
         elif coincidencias_short > coincidencias_long and coincidencias_short > 0:
-            texto = f"{coincidencias_short}/3 SHORT"
+            texto = f"{coincidencias_short}/{total_m} SHORT"
             dir_dominante = -1
         else:
-            texto = "0/3 MIXTO"
+            texto = f"0/{total_m} MIXTO"
             dir_dominante = 0
 
-        acuerdo_marcos_altos_long = (d15 >= 0 and d1h >= 0) and (d15 == 1 or d1h == 1)
-        acuerdo_marcos_altos_short = (d15 <= 0 and d1h <= 0) and (d15 == -1 or d1h == -1)
+        if self.consenso_mtf_estricto:
+            acuerdo_long = (coincidencias_long == total_m) and (coincidencias_short == 0)
+            acuerdo_short = (coincidencias_short == total_m) and (coincidencias_long == 0)
+        else:
+            min_mayoria = (total_m // 2) + 1
+            acuerdo_long = (coincidencias_long >= min_mayoria) and (coincidencias_long > coincidencias_short)
+            acuerdo_short = (coincidencias_short >= min_mayoria) and (coincidencias_short > coincidencias_long)
 
         return {
             "Alineacion_MTF": texto,
-            "Dirs_MTF": (d5, d15, d1h),
+            "Marcos_MTF": activos,
+            "Dirs_MTF_Map": dirs_por_marco,
+            "Dirs_MTF": tuple(dirs_sel),
             "Dir_MTF": dir_dominante,
-            "Acuerdo_Long": acuerdo_marcos_altos_long,
-            "Acuerdo_Short": acuerdo_marcos_altos_short,
+            "Acuerdo_Long": acuerdo_long,
+            "Acuerdo_Short": acuerdo_short,
         }
 
     @staticmethod
-    def _calcular_multiplicador_mtf(score_base: float, dirs_mtf: tuple[int, int, int]) -> float:
-        """Calcula multiplicador acotado [0.65, 1.20] según coherencia con la dirección del score."""
+    def _calcular_multiplicador_mtf(score_base: float, dirs_mtf: tuple[int, ...]) -> float:
+        """Calcula multiplicador acotado [0.65, 1.20] según coherencia en los marcos elegidos."""
         if score_base > 0:
             dir_score = 1
         elif score_base < 0:
@@ -264,16 +296,17 @@ class MultiTimeframeIntradayAdvisor:
         else:
             return 1.0
 
+        total_m = max(1, len(dirs_mtf))
         a_favor = sum(1 for d in dirs_mtf if d == dir_score)
         en_contra = sum(1 for d in dirs_mtf if d == -dir_score)
 
-        if a_favor == 3:
+        if a_favor == total_m and en_contra == 0:
             mult = 1.20
-        elif a_favor == 2 and en_contra == 0:
+        elif a_favor > en_contra and en_contra == 0:
             mult = 1.10
-        elif en_contra >= 2:
+        elif en_contra > a_favor:
             mult = 0.65
-        elif en_contra == 1:
+        elif en_contra > 0:
             mult = 0.85
         else:
             mult = 1.0
@@ -612,7 +645,11 @@ class MultiTimeframeIntradayAdvisor:
             df_1h = self._asegurar_indicadores(datos_mtf[ticker]["1h"]) if ("1h" in datos_mtf[ticker] and not datos_mtf[ticker]["1h"].empty) else None
 
             orb_h, orb_l, rango_orb_pct = self._metricas_orb_5m(df_5m)
-            mtf_info = self._evaluar_alineacion_mtf(df_5m, df_15m, df_1h)
+
+            marcos_a_evaluar = (
+                self.marcos_consenso_mtf if self.exigir_alineacion_mtf else list(self.MARCOS_VALIDOS)
+            )
+            mtf_info = self._evaluar_alineacion_mtf(df_5m, df_15m, df_1h, marcos_a_evaluar)
 
             ret_tk = self._retorno_sesion_hoy(df_m)
             alpha_pct = round((ret_tk * 100) if ticker == "SPY" else ((ret_tk - ret_spy) * 100), 2)

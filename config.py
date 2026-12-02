@@ -31,7 +31,9 @@ RVOL_MIN_RUPTURA = 1.25          # Volumen relativo mínimo para validar ruptura
 RANGO_ORB_MIN_PCT = 0.25         # Rango ORB (%) mínimo para considerar apertura con movimiento real
 
 # Alineación Multi-Timeframe (5m / 15m / 1h)
-EXIGIR_ALINEACION_MTF = True     # Bloquea señales que van contra 15m y 1h
+EXIGIR_ALINEACION_MTF = True                 # Bloquea señales que no cumplen el consenso elegido
+MARCOS_CONSENSO_MTF = ["5m", "15m", "1h"]    # Subconjunto libre de marcos para evaluar consenso
+CONSENSO_MTF_ESTRICTO = True                 # True = 100% de los marcos elegidos alineados; False = mayoría (>50%)
 
 # Ponderación del Score (cuando está desactivado, se usan 0.50 / 0.30 / 0.20)
 PONDERACION_PERSONALIZADA_ACTIVA = False
