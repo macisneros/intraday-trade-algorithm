@@ -7,3 +7,5 @@ __pycache__/
 .gitignore
 .DS_Store
 *.log
+.ntfy_historial.json
+user_config.csv
