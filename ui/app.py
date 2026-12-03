@@ -4,6 +4,7 @@ from pathlib import Path
 import time
 from zoneinfo import ZoneInfo
 import numpy as np
+import base64
 import pandas as pd
 import requests
 import streamlit as st
@@ -15,8 +16,19 @@ from ui.sidebar_view import IntradaySidebarView
 from ui.charts_view import IntradayChartsView
 
 
+def _codificar_header_ntfy(valor: str) -> str:
+    """Codifica títulos con emojis/Unicode en RFC 2047 UTF-8 para evitar UnicodeEncodeError en latin-1."""
+    texto = str(valor or "")
+    try:
+        texto.encode("latin-1")
+        return texto
+    except UnicodeEncodeError:
+        b64 = base64.b64encode(texto.encode("utf-8")).decode("ascii")
+        return f"=?utf-8?B?{b64}?="
+
+
 class NtfyNotifier:
-    """Envía alertas de señales filtradas por 1D a un tema de ntfy evitando duplicados."""
+    """Envía alertas de señales y alertas de precio (1x) a un tema de ntfy evitando duplicados."""
 
     ALCANCES_VALIDOS = ("General", "Solo favoritos", "Activos específicos")
     TIPOS_SENAL_VALIDOS = ("Ambas", "Solo COMPRA", "Solo VENTA")
@@ -31,6 +43,7 @@ class NtfyNotifier:
         tipo_senal: str = "Ambas",
         reglas_tickers: dict[str, str] | None = None,
         ruta_historial: str = ".ntfy_historial.json",
+        ruta_historial_alertas: str = ".ntfy_alertas_precio_historial.json",
     ):
         self.tema = (tema or "").strip()
         self.base_url = base_url.rstrip("/")
@@ -59,21 +72,22 @@ class NtfyNotifier:
                     self.reglas_tickers[tk] = reg
                     self.tickers_especificos.add(tk)
         self.ruta_historial = Path(ruta_historial)
+        self.ruta_historial_alertas = Path(ruta_historial_alertas)
 
     @property
     def esta_configurado(self) -> bool:
         return bool(self.tema)
 
-    def _cargar_historial(self, estado_key: str) -> dict:
+    def _cargar_historial_archivo(self, ruta: Path, estado_key: str) -> dict:
         if estado_key in st.session_state and isinstance(
             st.session_state[estado_key], dict
         ):
             return st.session_state[estado_key]
 
         data = {}
-        if self.ruta_historial.exists():
+        if ruta.exists():
             try:
-                raw = json.loads(self.ruta_historial.read_text(encoding="utf-8"))
+                raw = json.loads(ruta.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
                     data = raw
             except Exception:
@@ -82,14 +96,20 @@ class NtfyNotifier:
         st.session_state[estado_key] = data
         return data
 
-    def _guardar_historial(self, historial: dict) -> None:
+    def _guardar_historial_archivo(self, ruta: Path, historial: dict) -> None:
         try:
-            self.ruta_historial.write_text(
+            ruta.write_text(
                 json.dumps(historial, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
         except Exception:
             pass
+
+    def _cargar_historial(self, estado_key: str) -> dict:
+        return self._cargar_historial_archivo(self.ruta_historial, estado_key)
+
+    def _guardar_historial(self, historial: dict) -> None:
+        self._guardar_historial_archivo(self.ruta_historial, historial)
 
     def _permitido_por_alcance(self, ticker: str) -> bool:
         if self.alcance == "Solo favoritos":
@@ -112,26 +132,217 @@ class NtfyNotifier:
         return veredicto in ("COMPRA", "VENTA")
 
     def enviar(
-        self, mensaje: str, titulo: str = "Alerta Trading", prioridad: str = "default"
+        self,
+        mensaje: str,
+        titulo: str = "Alerta Trading",
+        prioridad: str = "default",
+        tags: str | None = None,
     ) -> bool:
-        if not self.esta_configurado or not mensaje:
+        if not mensaje:
+            st.session_state["ntfy_ultimo_diagnostico"] = "Mensaje vacío"
+            return False
+
+        if not self.esta_configurado:
+            st.session_state["ntfy_ultimo_diagnostico"] = (
+                "Sin tema configurado (revisa ntfy_tema o NTFY_TOPIC)"
+            )
             return False
 
         url = f"{self.base_url}/{self.tema}"
         headers = {
-            "Title": titulo,
+            "Title": _codificar_header_ntfy(titulo),
             "Priority": prioridad,
         }
+        if tags:
+            headers["Tags"] = _codificar_header_ntfy(tags)
         try:
             resp = requests.post(
                 url,
                 data=mensaje.encode("utf-8"),
                 headers=headers,
-                timeout=5,
+                timeout=8,
             )
-            return 200 <= resp.status_code < 300
-        except Exception:
+            ok = 200 <= resp.status_code < 300
+            st.session_state["ntfy_ultimo_diagnostico"] = (
+                f"HTTP {resp.status_code} -> {url}"
+            )
+            return ok
+        except Exception as exc:
+            st.session_state["ntfy_ultimo_diagnostico"] = f"Error red ntfy: {exc}"
             return False
+
+    @staticmethod
+    def _obtener_precio_actual(
+        ticker: str,
+        marco: str,
+        datos_mtf: dict | None = None,
+        cuadro_ind: pd.DataFrame | None = None,
+    ) -> float | None:
+        if isinstance(cuadro_ind, pd.DataFrame) and not cuadro_ind.empty:
+            if "Ticker" in cuadro_ind.columns and "Precio" in cuadro_ind.columns:
+                sub = cuadro_ind[
+                    cuadro_ind["Ticker"].astype(str).str.strip().str.upper() == ticker
+                ]
+                if not sub.empty:
+                    try:
+                        val = float(sub.iloc[-1]["Precio"])
+                        if pd.notna(val) and val > 0:
+                            return val
+                    except (TypeError, ValueError):
+                        pass
+
+        if isinstance(datos_mtf, dict):
+            info_tk = datos_mtf.get(ticker)
+            if isinstance(info_tk, dict):
+                orden_marcos = [marco, "5m", "15m", "1h", "4h", "1D", "1W"]
+                for m in orden_marcos:
+                    df_m = info_tk.get(m)
+                    if (
+                        isinstance(df_m, pd.DataFrame)
+                        and not df_m.empty
+                        and "Close" in df_m.columns
+                    ):
+                        try:
+                            val = float(df_m["Close"].dropna().iloc[-1])
+                            if pd.notna(val) and val > 0:
+                                return val
+                        except (TypeError, ValueError, IndexError):
+                            pass
+
+        return None
+
+    @staticmethod
+    def _persistir_estado_alertas(
+        aun_activas: list[dict],
+        disparadas: list[dict],
+        params_guardar: dict | None = None,
+    ) -> None:
+        st.session_state["alertas_precio_activas"] = aun_activas
+        st.session_state["alertas_precio_disparadas"] = disparadas
+        if not isinstance(params_guardar, dict):
+            return
+
+        actualizado = dict(params_guardar)
+        actualizado["alertas_precio_activas"] = list(aun_activas)
+        actualizado["alertas_precio_disparadas"] = list(disparadas)
+        st.session_state["cfg_inicial"] = dict(actualizado)
+
+        try:
+            from ui.state_manager import IntradayStateManager
+
+            IntradayStateManager.guardar_configuracion(actualizado)
+        except Exception as exc:
+            st.session_state["ntfy_ultimo_diagnostico"] = (
+                f"Aviso al guardar estado: {exc}"
+            )
+
+    def procesar_alertas_precio(
+        self,
+        marco: str,
+        datos_mtf: dict | None = None,
+        cuadro_ind: pd.DataFrame | None = None,
+        params_guardar: dict | None = None,
+    ) -> int:
+        activas = list(st.session_state.get("alertas_precio_activas", []))
+        if not activas:
+            return 0
+
+        editando_id = st.session_state.get("alerta_editando_id")
+        pausadas_ids = set(st.session_state.get("alertas_pausadas_ids", []))
+        disparadas = list(st.session_state.get("alertas_precio_disparadas", []))
+        historial_alertas = self._cargar_historial_archivo(
+            self.ruta_historial_alertas, "ntfy_historial_alertas_precio"
+        )
+
+        aun_activas: list[dict] = []
+        hubo_cambios_estado = False
+        hubo_cambios_hist = False
+        enviados = 0
+        ahora_ny = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d %H:%M NY")
+
+        for alerta in activas:
+            aid = str(alerta.get("id", "")).strip()
+            ticker = str(alerta.get("ticker", "")).strip().upper()
+            condicion = str(alerta.get("condicion", ">=")).strip()
+            try:
+                precio_obj = float(alerta.get("precio_objetivo", 0.0))
+            except (TypeError, ValueError):
+                continue
+
+            if not ticker or precio_obj <= 0 or condicion not in (">=", "<="):
+                continue
+
+            if (editando_id and aid == editando_id) or (aid in pausadas_ids):
+                aun_activas.append(alerta)
+                continue
+
+            precio_actual = self._obtener_precio_actual(
+                ticker=ticker,
+                marco=marco,
+                datos_mtf=datos_mtf,
+                cuadro_ind=cuadro_ind,
+            )
+            if precio_actual is None:
+                aun_activas.append(alerta)
+                continue
+
+            cumplida = (
+                (precio_actual >= precio_obj)
+                if condicion == ">="
+                else (precio_actual <= precio_obj)
+            )
+
+            firma_disparo = f"{aid}:{ticker}:{condicion}:{precio_obj:.4f}"
+            ya_notificada_esta_firma = historial_alertas.get(aid) == firma_disparo
+
+            if cumplida and not ya_notificada_esta_firma:
+                if self.esta_configurado:
+                    mensaje_alerta = (
+                        f"🎯 PRECIO OBJETIVO ALCANZADO ({ticker})\n"
+                        f"Condición: {condicion} ${precio_obj:,.2f}\n"
+                        f"Precio actual: ${precio_actual:,.2f} [{marco}]\n"
+                        f"Hora NY: {ahora_ny}"
+                    )
+                    notifico_ok = self.enviar(
+                        mensaje=mensaje_alerta,
+                        titulo=f"⚡ Alerta Precio · {ticker}",
+                        prioridad="high",
+                        tags="bell,dart",
+                    )
+                    if notifico_ok:
+                        enviados += 1
+                        historial_alertas[aid] = firma_disparo
+                        hubo_cambios_hist = True
+                        disparadas.append(
+                            {
+                                **alerta,
+                                "disparada_en": ahora_ny,
+                                "precio_disparo": round(float(precio_actual), 4),
+                            }
+                        )
+                        hubo_cambios_estado = True
+                    else:
+                        aun_activas.append(alerta)
+                else:
+                    st.session_state["ntfy_ultimo_diagnostico"] = (
+                        "Sin tema configurado: alerta no enviada a ntfy"
+                    )
+                    aun_activas.append(alerta)
+            else:
+                aun_activas.append(alerta)
+
+        if hubo_cambios_hist:
+            st.session_state["ntfy_historial_alertas_precio"] = historial_alertas
+            self._guardar_historial_archivo(self.ruta_historial_alertas, historial_alertas)
+
+        if hubo_cambios_estado:
+            self._persistir_estado_alertas(
+                aun_activas=aun_activas,
+                disparadas=disparadas,
+                params_guardar=params_guardar,
+            )
+
+        return enviados
 
     def procesar_cuadro(
         self,
@@ -220,7 +431,11 @@ class NtfyNotifier:
                     f"{veredicto} en {ticker} ({marco})\n"
                     f"Confluencia: {confluencia_txt} | RVOL: {rvol_txt}"
                 )
-                if self.enviar(mensaje=texto, titulo=f"Warren Strategy · {ticker}"):
+                if self.enviar(
+                    mensaje=texto,
+                    titulo=f"Warren Strategy · {ticker}",
+                    tags="chart_with_downwards_trend" if veredicto == "VENTA" else "rocket",
+                ):
                     enviados += 1
                     historial[clave_estado] = {
                         "veredicto": veredicto,
@@ -241,7 +456,6 @@ class NtfyNotifier:
             self._guardar_historial(historial)
 
         return enviados
-
 
 def _obtener_df_1d(datos_mtf: dict, ticker: str) -> pd.DataFrame | None:
     """Obtiene el DataFrame diario (1D) del ticker desde datos_mtf o lo descarga de yfinance."""
@@ -272,10 +486,10 @@ def _obtener_df_1d(datos_mtf: dict, ticker: str) -> pd.DataFrame | None:
 
 @st.cache_data(ttl=290, show_spinner="Descargando velas...")
 def cargar_datos_cacheados(
-    tickers_tuple: tuple[str, ...],
-    periodo: str,
-    bloque_5m: int,
-    horario_extendido: bool,
+        tickers_tuple: tuple[str, ...],
+        periodo: str,
+        bloque_5m: int,
+        horario_extendido: bool,
 ):
     """bloque_5m cambia automáticamente cada 300 segundos para obligar a yfinance a descargar velas nuevas."""
     provider = YFinanceMultiTimeframeHandler()
@@ -350,10 +564,10 @@ class IntradayDashboardApp:
         return cols
 
     def _render_tabla_estilizada(
-        self,
-        df: pd.DataFrame,
-        columnas_visibles: list[str],
-        config_num: dict,
+            self,
+            df: pd.DataFrame,
+            columnas_visibles: list[str],
+            config_num: dict,
     ):
         cols_presentes = [c for c in columnas_visibles if c in df.columns]
         df_filtrado = df[cols_presentes].copy()
@@ -397,9 +611,9 @@ class IntradayDashboardApp:
 
         hora_ny = datetime.now(ZoneInfo("America/New_York")).strftime("%H:%M:%S EST")
         if (
-            "SPY" in datos_mtf
-            and marco_activo in datos_mtf["SPY"]
-            and not datos_mtf["SPY"][marco_activo].empty
+                "SPY" in datos_mtf
+                and marco_activo in datos_mtf["SPY"]
+                and not datos_mtf["SPY"][marco_activo].empty
         ):
             idx_spy = datos_mtf["SPY"][marco_activo].index[-1]
             ultima_vela_spy = (
@@ -480,6 +694,9 @@ class IntradayDashboardApp:
             datos_mtf, tickers_sel, marco=marco_activo
         )
 
+        st.session_state["ultimo_datos_mtf"] = datos_mtf
+        st.session_state["ultimo_cuadro_ind"] = cuadro_ind
+
         if cuadro_est.empty:
             st.warning(
                 "No hay suficientes velas para evaluar los activos seleccionados en este marco temporal."
@@ -500,15 +717,15 @@ class IntradayDashboardApp:
 
                 if busqueda_1d_activa:
                     if modo_1d_sel == "Solo compras" and ver_actual in (
-                        "VENTA",
-                        "SHORT",
-                        "SELL",
+                            "VENTA",
+                            "SHORT",
+                            "SELL",
                     ):
                         senal_filtrada = "NEUTRAL"
                     elif modo_1d_sel == "Solo ventas" and ver_actual in (
-                        "COMPRA",
-                        "LONG",
-                        "BUY",
+                            "COMPRA",
+                            "LONG",
+                            "BUY",
                     ):
                         senal_filtrada = "NEUTRAL"
 
@@ -540,6 +757,19 @@ class IntradayDashboardApp:
             reglas_tickers=ntfy_reglas_tickers,
         )
 
+        alertas_disparadas_ahora = notificador.procesar_alertas_precio(
+            marco=marco_activo,
+            datos_mtf=datos_mtf,
+            cuadro_ind=cuadro_ind,
+            params_guardar=params,
+        )
+
+        if alertas_disparadas_ahora > 0:
+            try:
+                st.rerun(scope="app")
+            except TypeError:
+                st.rerun()
+
         if ntfy_activo:
             notificador.procesar_cuadro(
                 cuadro_est,
@@ -551,7 +781,7 @@ class IntradayDashboardApp:
         senales_activas = cuadro_est[
             ~cuadro_est["Veredicto"].str.startswith("ESPERAR")
             & (cuadro_est["Veredicto"] != "NEUTRAL")
-        ]
+            ]
         lider_rvol = scanner_df.iloc[0]["Ticker"] if not scanner_df.empty else "-"
         rvol_top = scanner_df.iloc[0]["RVOL_Apertura"] if not scanner_df.empty else 0.0
 
@@ -816,9 +1046,9 @@ class IntradayDashboardApp:
                 orb_h = None
                 orb_l = None
                 if (
-                    not es_swing
-                    and "5m" in datos_mtf[ticker_chart]
-                    and not datos_mtf[ticker_chart]["5m"].empty
+                        not es_swing
+                        and "5m" in datos_mtf[ticker_chart]
+                        and not datos_mtf[ticker_chart]["5m"].empty
                 ):
                     df_5m_hoy = datos_mtf[ticker_chart]["5m"]
                     fechas_5m = (

@@ -11,6 +11,7 @@ class IntradayStateManager:
     MARCOS_VALIDOS = ["5m", "15m", "1h", "4h", "1D", "1W"]
     ALCANCES_NTFY_VALIDOS = ["General", "Solo favoritos", "Activos específicos"]
     TIPOS_SENAL_NTFY_VALIDOS = ["Ambas", "Solo COMPRA", "Solo VENTA"]
+    CONDICIONES_ALERTA_VALIDAS = [">=", "<="]
 
     @classmethod
     def _ruta_csv(cls) -> str:
@@ -89,6 +90,48 @@ class IntradayStateManager:
         return limpio
 
     @classmethod
+    def _parsear_lista_alertas(cls, raw_val) -> list[dict]:
+        if isinstance(raw_val, list):
+            items = raw_val
+        elif isinstance(raw_val, str) and raw_val.strip():
+            try:
+                parsed = json.loads(raw_val.strip())
+                items = parsed if isinstance(parsed, list) else []
+            except Exception:
+                items = []
+        else:
+            items = []
+
+        limpias: list[dict] = []
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            tk = str(item.get("ticker", "")).strip().upper()
+            cond = str(item.get("condicion", ">=")).strip()
+            if cond not in cls.CONDICIONES_ALERTA_VALIDAS:
+                cond = ">="
+            try:
+                precio_obj = float(item.get("precio_objetivo", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if not tk or precio_obj <= 0:
+                continue
+
+            alerta_id = str(item.get("id") or f"alerta_{idx}_{tk}_{cond}_{precio_obj}").strip()
+            limpias.append(
+                {
+                    "id": alerta_id,
+                    "ticker": tk,
+                    "condicion": cond,
+                    "precio_objetivo": round(precio_obj, 4),
+                    "creada_en": str(item.get("creada_en", "")).strip(),
+                    "disparada_en": str(item.get("disparada_en", "")).strip(),
+                    "precio_disparo": item.get("precio_disparo"),
+                }
+            )
+        return limpias
+
+    @classmethod
     def _parsear_marcos_consenso(cls, raw_val) -> list[str]:
         validos = cls.MARCOS_VALIDOS
         if isinstance(raw_val, (list, tuple, set)):
@@ -155,6 +198,8 @@ class IntradayStateManager:
             "ntfy_tipo_senal": "Ambas",
             "ntfy_tickers_especificos": [],
             "ntfy_reglas_tickers": {},
+            "alertas_precio_activas": [],
+            "alertas_precio_disparadas": [],
             "escena_macro": "Día normal",
             "modo_macro": str(getattr(config, "MODO_MACRO", "NORMAL")),
             "sesgo_macro": str(getattr(config, "SESGO_MACRO", "NEUTRAL")),
@@ -273,6 +318,14 @@ class IntradayStateManager:
                 cfg["ntfy_reglas_tickers"] = cls._parsear_reglas_ntfy_tickers(
                     mapa["ntfy_reglas_tickers"]
                 )
+            if "alertas_precio_activas" in mapa:
+                cfg["alertas_precio_activas"] = cls._parsear_lista_alertas(
+                    mapa["alertas_precio_activas"]
+                )
+            if "alertas_precio_disparadas" in mapa:
+                cfg["alertas_precio_disparadas"] = cls._parsear_lista_alertas(
+                    mapa["alertas_precio_disparadas"]
+                )
             if "escena_macro" in mapa and mapa["escena_macro"]:
                 cfg["escena_macro"] = mapa["escena_macro"]
             if "modo_macro" in mapa and mapa["modo_macro"].upper() in ("NORMAL", "EVENTO_PROXIMO", "RIESGO_ON", "RIESGO_OFF"):
@@ -357,6 +410,16 @@ class IntradayStateManager:
         if not ntfy_tickers_guardar and ntfy_reglas_guardar:
             ntfy_tickers_guardar = list(ntfy_reglas_guardar.keys())
 
+        alertas_activas_raw = params.get("alertas_precio_activas")
+        if alertas_activas_raw is None:
+            alertas_activas_raw = st.session_state.get("alertas_precio_activas", [])
+        alertas_activas_guardar = cls._parsear_lista_alertas(alertas_activas_raw)
+
+        alertas_disparadas_raw = params.get("alertas_precio_disparadas")
+        if alertas_disparadas_raw is None:
+            alertas_disparadas_raw = st.session_state.get("alertas_precio_disparadas", [])
+        alertas_disparadas_guardar = cls._parsear_lista_alertas(alertas_disparadas_raw)
+
         ntfy_alcance_val = str(params.get("ntfy_alcance", "General")).strip()
         if ntfy_alcance_val not in cls.ALCANCES_NTFY_VALIDOS:
             ntfy_alcance_val = "Solo favoritos" if bool(params.get("ntfy_solo_favoritos", False)) else "General"
@@ -411,6 +474,14 @@ class IntradayStateManager:
             {
                 "parametro": "ntfy_reglas_tickers",
                 "valor": json.dumps(ntfy_reglas_guardar, ensure_ascii=False),
+            },
+            {
+                "parametro": "alertas_precio_activas",
+                "valor": json.dumps(alertas_activas_guardar, ensure_ascii=False),
+            },
+            {
+                "parametro": "alertas_precio_disparadas",
+                "valor": json.dumps(alertas_disparadas_guardar, ensure_ascii=False),
             },
             {"parametro": "escena_macro", "valor": str(params.get("escena_macro", "Día normal"))},
             {"parametro": "modo_macro", "valor": str(params.get("modo_macro", "NORMAL"))},
@@ -515,6 +586,14 @@ class IntradayStateManager:
         st.session_state["_ntfy_compra_sel"] = list(st.session_state["ntfy_solo_compra_tickers"])
         st.session_state["_ntfy_venta_sel"] = list(st.session_state["ntfy_solo_venta_tickers"])
         st.session_state["_ntfy_ambas_sel"] = list(st.session_state["ntfy_ambas_tickers"])
+
+        st.session_state["alertas_precio_activas"] = cls._parsear_lista_alertas(
+            cfg.get("alertas_precio_activas", [])
+        )
+        st.session_state["alertas_precio_disparadas"] = cls._parsear_lista_alertas(
+            cfg.get("alertas_precio_disparadas", [])
+        )
+        st.session_state["alerta_editando_id"] = None
 
     @classmethod
     def inicializar(cls) -> None:
