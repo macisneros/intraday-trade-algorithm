@@ -9,6 +9,8 @@ class IntradayStateManager:
     """Gestiona el estado de sesión y persistencia en CSV de la configuración del usuario."""
 
     MARCOS_VALIDOS = ["5m", "15m", "1h", "4h", "1D", "1W"]
+    ALCANCES_NTFY_VALIDOS = ["General", "Solo favoritos", "Activos específicos"]
+    TIPOS_SENAL_NTFY_VALIDOS = ["Ambas", "Solo COMPRA", "Solo VENTA"]
 
     @classmethod
     def _ruta_csv(cls) -> str:
@@ -66,6 +68,27 @@ class IntradayStateManager:
         return []
 
     @classmethod
+    def _parsear_reglas_ntfy_tickers(cls, raw_val) -> dict[str, str]:
+        if isinstance(raw_val, dict):
+            data = raw_val
+        elif isinstance(raw_val, str) and raw_val.strip():
+            try:
+                parsed = json.loads(raw_val.strip())
+                data = parsed if isinstance(parsed, dict) else {}
+            except Exception:
+                data = {}
+        else:
+            data = {}
+
+        limpio: dict[str, str] = {}
+        for k, v in data.items():
+            tk = str(k).strip().upper()
+            regla = str(v).strip()
+            if tk and regla in cls.TIPOS_SENAL_NTFY_VALIDOS:
+                limpio[tk] = regla
+        return limpio
+
+    @classmethod
     def _parsear_marcos_consenso(cls, raw_val) -> list[str]:
         validos = cls.MARCOS_VALIDOS
         if isinstance(raw_val, (list, tuple, set)):
@@ -113,6 +136,8 @@ class IntradayStateManager:
             "umbral_veredicto": float(config.UMBRAL_VEREDICTO),
             "periodo": str(config.PERIODO_HISTORIAL),
             "filtros_combustible_activos": False,
+            "busqueda_direccional_1d": bool(getattr(config, "BUSQUEDA_DIRECCIONAL_1D", False)),
+            "modo_busqueda_1d": str(getattr(config, "MODO_BUSQUEDA_1D", "Solo compras")),
             "rvol_min_senal": float(getattr(config, "RVOL_MIN_SENAL", 1.10)),
             "rvol_min_ruptura": float(getattr(config, "RVOL_MIN_RUPTURA", 1.25)),
             "rango_orb_min_pct": float(getattr(config, "RANGO_ORB_MIN_PCT", 0.25)),
@@ -123,6 +148,13 @@ class IntradayStateManager:
             "exigir_alineacion_mtf": bool(getattr(config, "EXIGIR_ALINEACION_MTF", True)),
             "marcos_consenso_mtf": list(getattr(config, "MARCOS_CONSENSO_MTF", ["5m", "15m", "1h"])),
             "consenso_mtf_estricto": bool(getattr(config, "CONSENSO_MTF_ESTRICTO", True)),
+            "ntfy_activo": True,
+            "ntfy_tema": str(getattr(config, "NTFY_TOPIC", "")),
+            "ntfy_alcance": "General",
+            "ntfy_solo_favoritos": False,
+            "ntfy_tipo_senal": "Ambas",
+            "ntfy_tickers_especificos": [],
+            "ntfy_reglas_tickers": {},
             "escena_macro": "Día normal",
             "modo_macro": str(getattr(config, "MODO_MACRO", "NORMAL")),
             "sesgo_macro": str(getattr(config, "SESGO_MACRO", "NEUTRAL")),
@@ -221,6 +253,26 @@ class IntradayStateManager:
                 cfg["consenso_mtf_estricto"] = cls._parsear_bool(
                     mapa["consenso_mtf_estricto"], cfg["consenso_mtf_estricto"]
                 )
+            if "ntfy_activo" in mapa:
+                cfg["ntfy_activo"] = cls._parsear_bool(mapa["ntfy_activo"], cfg["ntfy_activo"])
+            if "ntfy_tema" in mapa:
+                cfg["ntfy_tema"] = mapa["ntfy_tema"]
+            if "ntfy_alcance" in mapa and mapa["ntfy_alcance"] in cls.ALCANCES_NTFY_VALIDOS:
+                cfg["ntfy_alcance"] = mapa["ntfy_alcance"]
+            if "ntfy_solo_favoritos" in mapa:
+                cfg["ntfy_solo_favoritos"] = cls._parsear_bool(
+                    mapa["ntfy_solo_favoritos"], cfg["ntfy_solo_favoritos"]
+                )
+            if "ntfy_tipo_senal" in mapa and mapa["ntfy_tipo_senal"] in cls.TIPOS_SENAL_NTFY_VALIDOS:
+                cfg["ntfy_tipo_senal"] = mapa["ntfy_tipo_senal"]
+            if "ntfy_tickers_especificos" in mapa:
+                cfg["ntfy_tickers_especificos"] = cls._parsear_lista_tickers(
+                    mapa["ntfy_tickers_especificos"]
+                )
+            if "ntfy_reglas_tickers" in mapa:
+                cfg["ntfy_reglas_tickers"] = cls._parsear_reglas_ntfy_tickers(
+                    mapa["ntfy_reglas_tickers"]
+                )
             if "escena_macro" in mapa and mapa["escena_macro"]:
                 cfg["escena_macro"] = mapa["escena_macro"]
             if "modo_macro" in mapa and mapa["modo_macro"].upper() in ("NORMAL", "EVENTO_PROXIMO", "RIESGO_ON", "RIESGO_OFF"):
@@ -243,6 +295,14 @@ class IntradayStateManager:
                 cfg["ventana_macro_min"] = int(float(mapa["ventana_macro_min"]))
             if "mult_evento_macro" in mapa and mapa["mult_evento_macro"]:
                 cfg["mult_evento_macro"] = float(mapa["mult_evento_macro"])
+            if "busqueda_direccional_1d" in mapa:
+                cfg["busqueda_direccional_1d"] = (
+                    str(mapa["busqueda_direccional_1d"]).strip().lower() == "true"
+                )
+            if "modo_busqueda_1d" in mapa:
+                modo_csv = str(mapa["modo_busqueda_1d"]).strip()
+                if modo_csv in ("Solo compras", "Solo ventas"):
+                    cfg["modo_busqueda_1d"] = modo_csv
             if "eventos_macro" in mapa and mapa["eventos_macro"]:
                 parsed_ev = json.loads(mapa["eventos_macro"])
                 if isinstance(parsed_ev, list):
@@ -285,7 +345,39 @@ class IntradayStateManager:
             favoritos_raw = st.session_state.get("favoritos_ejecucion", [])
         favoritos_guardar = cls._parsear_lista_tickers(favoritos_raw)
 
+        ntfy_reglas_raw = params.get("ntfy_reglas_tickers")
+        if ntfy_reglas_raw is None:
+            ntfy_reglas_raw = st.session_state.get("ntfy_reglas_tickers", {})
+        ntfy_reglas_guardar = cls._parsear_reglas_ntfy_tickers(ntfy_reglas_raw)
+
+        ntfy_tickers_raw = params.get("ntfy_tickers_especificos")
+        if ntfy_tickers_raw is None:
+            ntfy_tickers_raw = list(ntfy_reglas_guardar.keys())
+        ntfy_tickers_guardar = cls._parsear_lista_tickers(ntfy_tickers_raw)
+        if not ntfy_tickers_guardar and ntfy_reglas_guardar:
+            ntfy_tickers_guardar = list(ntfy_reglas_guardar.keys())
+
+        ntfy_alcance_val = str(params.get("ntfy_alcance", "General")).strip()
+        if ntfy_alcance_val not in cls.ALCANCES_NTFY_VALIDOS:
+            ntfy_alcance_val = "Solo favoritos" if bool(params.get("ntfy_solo_favoritos", False)) else "General"
+
+        ntfy_tipo_senal_val = str(params.get("ntfy_tipo_senal", "Ambas")).strip()
+        if ntfy_tipo_senal_val not in cls.TIPOS_SENAL_NTFY_VALIDOS:
+            ntfy_tipo_senal_val = "Ambas"
+
         filas = [
+            {
+                "parametro": "busqueda_direccional_1d",
+                "valor": str(bool(params.get("busqueda_direccional_1d", False))),
+            },
+            {
+                "parametro": "modo_busqueda_1d",
+                "valor": str(
+                    params.get("modo_busqueda_1d", "Solo compras")
+                    if params.get("modo_busqueda_1d") in ("Solo compras", "Solo ventas")
+                    else "Solo compras"
+                ),
+            },
             {"parametro": "marco", "valor": params["marco"]},
             {"parametro": "auto_refresh", "valor": str(bool(params["auto_refresh"]))},
             {"parametro": "horario_extendido", "valor": str(bool(params.get("horario_extendido", False)))},
@@ -310,6 +402,16 @@ class IntradayStateManager:
             {"parametro": "exigir_alineacion_mtf", "valor": str(bool(params.get("exigir_alineacion_mtf", True)))},
             {"parametro": "marcos_consenso_mtf", "valor": ",".join(marcos_mtf)},
             {"parametro": "consenso_mtf_estricto", "valor": str(bool(params.get("consenso_mtf_estricto", True)))},
+            {"parametro": "ntfy_activo", "valor": str(bool(params.get("ntfy_activo", True)))},
+            {"parametro": "ntfy_tema", "valor": str(params.get("ntfy_tema", "")).strip()},
+            {"parametro": "ntfy_alcance", "valor": ntfy_alcance_val},
+            {"parametro": "ntfy_solo_favoritos", "valor": str(bool(ntfy_alcance_val == "Solo favoritos"))},
+            {"parametro": "ntfy_tipo_senal", "valor": ntfy_tipo_senal_val},
+            {"parametro": "ntfy_tickers_especificos", "valor": ",".join(ntfy_tickers_guardar)},
+            {
+                "parametro": "ntfy_reglas_tickers",
+                "valor": json.dumps(ntfy_reglas_guardar, ensure_ascii=False),
+            },
             {"parametro": "escena_macro", "valor": str(params.get("escena_macro", "Día normal"))},
             {"parametro": "modo_macro", "valor": str(params.get("modo_macro", "NORMAL"))},
             {"parametro": "sesgo_macro", "valor": str(params.get("sesgo_macro", "NEUTRAL"))},
@@ -366,12 +468,53 @@ class IntradayStateManager:
         st.session_state["slider_peso_est"] = float(cfg.get("peso_estrategias", 0.50))
         st.session_state["slider_peso_ind"] = float(cfg.get("peso_indicadores", 0.30))
         st.session_state["slider_peso_flujo"] = float(cfg.get("peso_flujo", 0.20))
+        st.session_state["busqueda_direccional_1d_cb"] = bool(cfg.get("busqueda_direccional_1d", False))
+        modo_cfg = str(cfg.get("modo_busqueda_1d", "Solo compras")).strip()
+        st.session_state["modo_busqueda_1d_radio"] = (
+            modo_cfg if modo_cfg in ("Solo compras", "Solo ventas") else "Solo compras"
+        )
 
         exigir_mtf = bool(cfg.get("exigir_alineacion_mtf", True))
         st.session_state["chk_exigir_mtf"] = exigir_mtf
         marcos_mtf = cls._parsear_marcos_consenso(cfg.get("marcos_consenso_mtf", ["5m", "15m", "1h"]))
         for m in cls.MARCOS_VALIDOS:
             st.session_state[f"mtf_chk_{m}"] = m in marcos_mtf
+
+        st.session_state["ntfy_activo"] = bool(cfg.get("ntfy_activo", True))
+        st.session_state["ntfy_tema"] = str(cfg.get("ntfy_tema", ""))
+        alcance_cfg = str(cfg.get("ntfy_alcance", "General")).strip()
+        if alcance_cfg not in cls.ALCANCES_NTFY_VALIDOS:
+            alcance_cfg = "Solo favoritos" if bool(cfg.get("ntfy_solo_favoritos", False)) else "General"
+        st.session_state["ntfy_alcance_radio"] = alcance_cfg
+
+        tipo_senal_cfg = str(cfg.get("ntfy_tipo_senal", "Ambas")).strip()
+        st.session_state["ntfy_tipo_senal_radio"] = (
+            tipo_senal_cfg if tipo_senal_cfg in cls.TIPOS_SENAL_NTFY_VALIDOS else "Ambas"
+        )
+
+        reglas_cargadas = cls._parsear_reglas_ntfy_tickers(cfg.get("ntfy_reglas_tickers", {}))
+        tickers_esp_cargados = cls._parsear_lista_tickers(cfg.get("ntfy_tickers_especificos", []))
+        if not tickers_esp_cargados and reglas_cargadas:
+            tickers_esp_cargados = list(reglas_cargadas.keys())
+
+        reglas_sincronizadas = {
+            tk: reglas_cargadas.get(tk, "Ambas") for tk in tickers_esp_cargados
+        }
+        st.session_state["ntfy_tickers_especificos"] = list(tickers_esp_cargados)
+        st.session_state["ntfy_reglas_tickers"] = reglas_sincronizadas
+        st.session_state["ntfy_solo_compra_tickers"] = [
+            tk for tk in tickers_esp_cargados if reglas_sincronizadas.get(tk) == "Solo COMPRA"
+        ]
+        st.session_state["ntfy_solo_venta_tickers"] = [
+            tk for tk in tickers_esp_cargados if reglas_sincronizadas.get(tk) == "Solo VENTA"
+        ]
+        st.session_state["ntfy_ambas_tickers"] = [
+            tk for tk in tickers_esp_cargados if reglas_sincronizadas.get(tk) == "Ambas"
+        ]
+        st.session_state["ntfy_aviso_duplicado"] = ""
+        st.session_state["_ntfy_compra_sel"] = list(st.session_state["ntfy_solo_compra_tickers"])
+        st.session_state["_ntfy_venta_sel"] = list(st.session_state["ntfy_solo_venta_tickers"])
+        st.session_state["_ntfy_ambas_sel"] = list(st.session_state["ntfy_ambas_tickers"])
 
     @classmethod
     def inicializar(cls) -> None:

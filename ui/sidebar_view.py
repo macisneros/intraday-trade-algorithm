@@ -157,6 +157,71 @@ class IntradaySidebarView:
         st.session_state["macro_pausa_chk"] = False
         st.session_state["macro_bloqueo_chk"] = False
 
+    @staticmethod
+    def _on_cambio_caja_ntfy(caja_modificada: str) -> None:
+        """Valida exclusividad mutua en callbacks (antes de instanciar widgets)."""
+        prev_compra = list(st.session_state.get("_ntfy_compra_sel", []))
+        prev_venta = list(st.session_state.get("_ntfy_venta_sel", []))
+        prev_ambas = list(st.session_state.get("_ntfy_ambas_sel", []))
+
+        cur_compra = list(st.session_state.get("ui_ntfy_solo_compra", prev_compra))
+        cur_venta = list(st.session_state.get("ui_ntfy_solo_venta", prev_venta))
+        cur_ambas = list(st.session_state.get("ui_ntfy_ambas", prev_ambas))
+
+        bloqueados: list[str] = []
+
+        if caja_modificada == "compra":
+            nuevos = [tk for tk in cur_compra if tk not in set(prev_compra)]
+            for tk in nuevos:
+                if tk in cur_venta or tk in cur_ambas:
+                    bloqueados.append(tk)
+            cur_compra = [
+                tk for tk in cur_compra
+                if not (tk in nuevos and (tk in prev_venta or tk in prev_ambas))
+            ]
+        elif caja_modificada == "venta":
+            nuevos = [tk for tk in cur_venta if tk not in set(prev_venta)]
+            for tk in nuevos:
+                if tk in cur_compra or tk in cur_ambas:
+                    bloqueados.append(tk)
+            cur_venta = [
+                tk for tk in cur_venta
+                if not (tk in nuevos and (tk in prev_compra or tk in prev_ambas))
+            ]
+        elif caja_modificada == "ambas":
+            nuevos = [tk for tk in cur_ambas if tk not in set(prev_ambas)]
+            for tk in nuevos:
+                if tk in cur_compra or tk in cur_venta:
+                    bloqueados.append(tk)
+            cur_ambas = [
+                tk for tk in cur_ambas
+                if not (tk in nuevos and (tk in prev_compra or tk in prev_venta))
+            ]
+
+        final_compra = list(dict.fromkeys(cur_compra))
+        usados = set(final_compra)
+        final_venta = [tk for tk in dict.fromkeys(cur_venta) if tk not in usados]
+        usados.update(final_venta)
+        final_ambas = [tk for tk in dict.fromkeys(cur_ambas) if tk not in usados]
+
+        st.session_state["_ntfy_compra_sel"] = final_compra
+        st.session_state["_ntfy_venta_sel"] = final_venta
+        st.session_state["_ntfy_ambas_sel"] = final_ambas
+
+        st.session_state["ntfy_solo_compra_tickers"] = list(final_compra)
+        st.session_state["ntfy_solo_venta_tickers"] = list(final_venta)
+        st.session_state["ntfy_ambas_tickers"] = list(final_ambas)
+
+        if bloqueados:
+            unicos = list(dict.fromkeys(bloqueados))
+            st.session_state["ntfy_aviso_duplicado"] = (
+                "⚠️ Ya asignado en otra caja: "
+                + ", ".join(unicos)
+                + ". Quítalo primero de la otra caja para moverlo."
+            )
+        else:
+            st.session_state["ntfy_aviso_duplicado"] = ""
+
     def render(self) -> dict:
         cfg = st.session_state["cfg_inicial"]
         st.sidebar.header("⚙️ Configuración")
@@ -635,6 +700,175 @@ class IntradaySidebarView:
             cfg["marcos_consenso_mtf"] = list(marcos_consenso_mtf)
             cfg["consenso_mtf_estricto"] = consenso_mtf_estricto
 
+            st.divider()
+
+            if "busqueda_direccional_1d_cb" not in st.session_state:
+                st.session_state["busqueda_direccional_1d_cb"] = bool(cfg.get("busqueda_direccional_1d", False))
+
+            busqueda_direccional_1d = st.checkbox(
+                "Busqueda de...",
+                key="busqueda_direccional_1d_cb",
+                help=(
+                    "Filtra operaciones según la tendencia en 1D. "
+                    "En 'Solo compras', bloquea ventas si 1D es bajista o no tiene tendencia clara; "
+                    "en 'Solo ventas', bloquea compras si 1D es alcista o no tiene tendencia clara."
+                ),
+            )
+
+            modo_actual = cfg.get("modo_busqueda_1d", "Solo compras")
+            if "modo_busqueda_1d_radio" not in st.session_state:
+                st.session_state["modo_busqueda_1d_radio"] = (
+                    modo_actual if modo_actual in ("Solo compras", "Solo ventas") else "Solo compras"
+                )
+
+            modo_busqueda_1d = st.radio(
+                "Dirección permitida en 1D",
+                options=["Solo compras", "Solo ventas"],
+                disabled=not busqueda_direccional_1d,
+                key="modo_busqueda_1d_radio",
+            )
+
+        tema_default = str(st.secrets.get("NTFY_TOPIC", ""))
+        ntfy_tema = str(cfg.get("ntfy_tema") or tema_default).strip()
+
+        if "ntfy_activo" not in st.session_state:
+            st.session_state["ntfy_activo"] = bool(cfg.get("ntfy_activo", True))
+
+        alcance_ntfy_opciones = ["General", "Solo favoritos", "Activos específicos"]
+        if "ntfy_alcance_radio" not in st.session_state:
+            alcance_guardado = str(cfg.get("ntfy_alcance", "")).strip()
+            if alcance_guardado in alcance_ntfy_opciones:
+                alcance_ini = alcance_guardado
+            elif bool(cfg.get("ntfy_solo_favoritos", False)):
+                alcance_ini = "Solo favoritos"
+            else:
+                alcance_ini = "General"
+            st.session_state["ntfy_alcance_radio"] = alcance_ini
+
+        tipos_senal_opciones = ["Ambas", "Solo COMPRA", "Solo VENTA"]
+        if "ntfy_tipo_senal_radio" not in st.session_state:
+            tipo_guardado = str(cfg.get("ntfy_tipo_senal", "Ambas")).strip()
+            st.session_state["ntfy_tipo_senal_radio"] = (
+                tipo_guardado if tipo_guardado in tipos_senal_opciones else "Ambas"
+            )
+
+        todos_los_activos = list(
+            dict.fromkeys(
+                [str(t).strip().upper() for t in st.session_state.get("opciones_tickers", []) if str(t).strip()]
+                + [str(t).strip().upper() for t in tickers_sel if str(t).strip()]
+                + [str(t).strip().upper() for t in cfg.get("ntfy_tickers_especificos", []) if str(t).strip()]
+                + [str(t).strip().upper() for t in cfg.get("ntfy_reglas_tickers", {}).keys() if str(t).strip()]
+            )
+        )
+        set_disponibles = set(todos_los_activos)
+
+        reglas_previas = (
+            dict(st.session_state["ntfy_reglas_tickers"])
+            if isinstance(st.session_state.get("ntfy_reglas_tickers"), dict)
+            else dict(cfg.get("ntfy_reglas_tickers", {}))
+        )
+        tickers_previos = [
+            str(t).strip().upper()
+            for t in st.session_state.get("ntfy_tickers_especificos", cfg.get("ntfy_tickers_especificos", []))
+            if str(t).strip() and str(t).strip().upper() in set_disponibles
+        ]
+
+        if "_ntfy_compra_sel" not in st.session_state:
+            st.session_state["_ntfy_compra_sel"] = [
+                tk for tk in st.session_state.get("ntfy_solo_compra_tickers", tickers_previos)
+                if tk in set_disponibles and reglas_previas.get(tk, "Solo COMPRA") == "Solo COMPRA"
+            ]
+        if "_ntfy_venta_sel" not in st.session_state:
+            st.session_state["_ntfy_venta_sel"] = [
+                tk for tk in st.session_state.get("ntfy_solo_venta_tickers", tickers_previos)
+                if tk in set_disponibles and reglas_previas.get(tk) == "Solo VENTA"
+            ]
+        if "_ntfy_ambas_sel" not in st.session_state:
+            st.session_state["_ntfy_ambas_sel"] = [
+                tk for tk in st.session_state.get("ntfy_ambas_tickers", tickers_previos)
+                if tk in set_disponibles and reglas_previas.get(tk) == "Ambas"
+            ]
+
+        st.session_state["_ntfy_compra_sel"] = [
+            tk for tk in st.session_state["_ntfy_compra_sel"] if tk in set_disponibles
+        ]
+        st.session_state["_ntfy_venta_sel"] = [
+            tk for tk in st.session_state["_ntfy_venta_sel"] if tk in set_disponibles
+        ]
+        st.session_state["_ntfy_ambas_sel"] = [
+            tk for tk in st.session_state["_ntfy_ambas_sel"] if tk in set_disponibles
+        ]
+
+        st.session_state.setdefault("ntfy_aviso_duplicado", "")
+
+        with st.sidebar.expander("🔔 Notificaciones", expanded=False):
+            ntfy_activo = st.checkbox(
+                "Activar notificaciones (ntfy)",
+                key="ntfy_activo",
+                help="Envía alertas cuando una señal pase a COMPRA o VENTA según tus filtros.",
+            )
+            ntfy_alcance = st.radio(
+                "Enviar notificaciones a:",
+                options=alcance_ntfy_opciones,
+                key="ntfy_alcance_radio",
+            )
+
+            ntfy_tipo_senal = str(st.session_state.get("ntfy_tipo_senal_radio", "Ambas"))
+            ntfy_tickers_esp: list[str] = []
+            ntfy_reglas_tickers: dict[str, str] = {}
+
+            if ntfy_alcance == "Activos específicos":
+                st.multiselect(
+                    "Solo COMPRA:",
+                    options=todos_los_activos,
+                    default=list(st.session_state["_ntfy_compra_sel"]),
+                    key="ui_ntfy_solo_compra",
+                    on_change=self._on_cambio_caja_ntfy,
+                    args=("compra",),
+                )
+                st.multiselect(
+                    "Solo VENTA:",
+                    options=todos_los_activos,
+                    default=list(st.session_state["_ntfy_venta_sel"]),
+                    key="ui_ntfy_solo_venta",
+                    on_change=self._on_cambio_caja_ntfy,
+                    args=("venta",),
+                )
+                st.multiselect(
+                    "Ambas:",
+                    options=todos_los_activos,
+                    default=list(st.session_state["_ntfy_ambas_sel"]),
+                    key="ui_ntfy_ambas",
+                    on_change=self._on_cambio_caja_ntfy,
+                    args=("ambas",),
+                )
+
+                aviso_actual = st.session_state.get("ntfy_aviso_duplicado", "")
+                if aviso_actual:
+                    st.warning(aviso_actual)
+
+                for tk in st.session_state["_ntfy_compra_sel"]:
+                    ntfy_reglas_tickers[tk] = "Solo COMPRA"
+                for tk in st.session_state["_ntfy_venta_sel"]:
+                    ntfy_reglas_tickers[tk] = "Solo VENTA"
+                for tk in st.session_state["_ntfy_ambas_sel"]:
+                    ntfy_reglas_tickers[tk] = "Ambas"
+
+                ntfy_tickers_esp = list(ntfy_reglas_tickers.keys())
+                st.session_state["ntfy_solo_compra_tickers"] = list(st.session_state["_ntfy_compra_sel"])
+                st.session_state["ntfy_solo_venta_tickers"] = list(st.session_state["_ntfy_venta_sel"])
+                st.session_state["ntfy_ambas_tickers"] = list(st.session_state["_ntfy_ambas_sel"])
+                st.session_state["ntfy_tickers_especificos"] = ntfy_tickers_esp
+            else:
+                st.session_state["ntfy_aviso_duplicado"] = ""
+                ntfy_tipo_senal = st.radio(
+                    "Tipo de señal a notificar:",
+                    options=tipos_senal_opciones,
+                    key="ntfy_tipo_senal_radio",
+                )
+
+            st.session_state["ntfy_reglas_tickers"] = ntfy_reglas_tickers
+
         st.sidebar.divider()
         forzar_recarga = st.sidebar.button("🔄 Actualizar Datos Ahora", type="primary", width="stretch")
 
@@ -644,6 +878,8 @@ class IntradaySidebarView:
             "filtros_combustible_activos": filtros_combustible_activos,
             "marco": marco_global,
             "estilo_marco": estilo_actual,
+            "busqueda_direccional_1d": bool(busqueda_direccional_1d),
+            "modo_busqueda_1d": str(modo_busqueda_1d),
             "auto_refresh": auto_refresh,
             "horario_extendido": horario_extendido,
             "tickers": tickers_sel,
@@ -674,6 +910,13 @@ class IntradaySidebarView:
             "exigir_alineacion_mtf": exigir_alineacion_mtf,
             "marcos_consenso_mtf": marcos_consenso_mtf,
             "consenso_mtf_estricto": consenso_mtf_estricto,
+            "ntfy_activo": bool(ntfy_activo),
+            "ntfy_tema": str(ntfy_tema or "").strip(),
+            "ntfy_alcance": str(ntfy_alcance),
+            "ntfy_solo_favoritos": bool(ntfy_alcance == "Solo favoritos"),
+            "ntfy_tipo_senal": str(ntfy_tipo_senal),
+            "ntfy_tickers_especificos": list(st.session_state.get("ntfy_tickers_especificos", [])),
+            "ntfy_reglas_tickers": dict(st.session_state.get("ntfy_reglas_tickers", {})),
             "periodo": periodo,
             "forzar_recarga": forzar_recarga,
         }
@@ -681,6 +924,12 @@ class IntradaySidebarView:
             params_a_guardar = dict(params)
             params_a_guardar["favoritos_ejecucion"] = list(
                 st.session_state.get("favoritos_ejecucion", [])
+            )
+            params_a_guardar["ntfy_tickers_especificos"] = list(
+                st.session_state.get("ntfy_tickers_especificos", [])
+            )
+            params_a_guardar["ntfy_reglas_tickers"] = dict(
+                st.session_state.get("ntfy_reglas_tickers", {})
             )
             IntradayStateManager.guardar_configuracion(params_a_guardar)
             st.session_state["cfg_inicial"] = dict(params_a_guardar)

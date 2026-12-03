@@ -1,7 +1,11 @@
 from datetime import datetime
+import json
+from pathlib import Path
 import time
 from zoneinfo import ZoneInfo
+import numpy as np
 import pandas as pd
+import requests
 import streamlit as st
 from market_data import YFinanceMultiTimeframeHandler
 from scanner import IntradayScanner
@@ -9,6 +13,261 @@ from intraday_advisor import MultiTimeframeIntradayAdvisor
 from ui.state_manager import IntradayStateManager
 from ui.sidebar_view import IntradaySidebarView
 from ui.charts_view import IntradayChartsView
+
+
+class NtfyNotifier:
+    """Envía alertas de señales filtradas por 1D a un tema de ntfy evitando duplicados."""
+
+    ALCANCES_VALIDOS = ("General", "Solo favoritos", "Activos específicos")
+    TIPOS_SENAL_VALIDOS = ("Ambas", "Solo COMPRA", "Solo VENTA")
+
+    def __init__(
+        self,
+        tema: str,
+        base_url: str = "https://ntfy.sh",
+        alcance: str = "General",
+        favoritos: set[str] | list[str] | None = None,
+        tickers_especificos: set[str] | list[str] | None = None,
+        tipo_senal: str = "Ambas",
+        reglas_tickers: dict[str, str] | None = None,
+        ruta_historial: str = ".ntfy_historial.json",
+    ):
+        self.tema = (tema or "").strip()
+        self.base_url = base_url.rstrip("/")
+        alcance_limpio = (alcance or "General").strip()
+        self.alcance = (
+            alcance_limpio if alcance_limpio in self.ALCANCES_VALIDOS else "General"
+        )
+        self.favoritos = {
+            str(t).strip().upper() for t in (favoritos or []) if str(t).strip()
+        }
+        self.tickers_especificos = {
+            str(t).strip().upper()
+            for t in (tickers_especificos or [])
+            if str(t).strip()
+        }
+        tipo_limpio = (tipo_senal or "Ambas").strip()
+        self.tipo_senal = (
+            tipo_limpio if tipo_limpio in self.TIPOS_SENAL_VALIDOS else "Ambas"
+        )
+        self.reglas_tickers: dict[str, str] = {}
+        if isinstance(reglas_tickers, dict):
+            for k, v in reglas_tickers.items():
+                tk = str(k).strip().upper()
+                reg = str(v).strip()
+                if tk and reg in self.TIPOS_SENAL_VALIDOS:
+                    self.reglas_tickers[tk] = reg
+                    self.tickers_especificos.add(tk)
+        self.ruta_historial = Path(ruta_historial)
+
+    @property
+    def esta_configurado(self) -> bool:
+        return bool(self.tema)
+
+    def _cargar_historial(self, estado_key: str) -> dict:
+        if estado_key in st.session_state and isinstance(
+            st.session_state[estado_key], dict
+        ):
+            return st.session_state[estado_key]
+
+        data = {}
+        if self.ruta_historial.exists():
+            try:
+                raw = json.loads(self.ruta_historial.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    data = raw
+            except Exception:
+                data = {}
+
+        st.session_state[estado_key] = data
+        return data
+
+    def _guardar_historial(self, historial: dict) -> None:
+        try:
+            self.ruta_historial.write_text(
+                json.dumps(historial, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def _permitido_por_alcance(self, ticker: str) -> bool:
+        if self.alcance == "Solo favoritos":
+            return ticker in self.favoritos
+        if self.alcance == "Activos específicos":
+            return ticker in self.tickers_especificos
+        return True
+
+    def _tipo_senal_permitido_para_ticker(self, ticker: str) -> str:
+        if self.alcance == "Activos específicos":
+            return self.reglas_tickers.get(ticker, "Ambas")
+        return self.tipo_senal
+
+    def _senal_permitida(self, ticker: str, veredicto: str) -> bool:
+        regla = self._tipo_senal_permitido_para_ticker(ticker)
+        if regla == "Solo COMPRA":
+            return veredicto == "COMPRA"
+        if regla == "Solo VENTA":
+            return veredicto == "VENTA"
+        return veredicto in ("COMPRA", "VENTA")
+
+    def enviar(
+        self, mensaje: str, titulo: str = "Alerta Trading", prioridad: str = "default"
+    ) -> bool:
+        if not self.esta_configurado or not mensaje:
+            return False
+
+        url = f"{self.base_url}/{self.tema}"
+        headers = {
+            "Title": titulo,
+            "Priority": prioridad,
+        }
+        try:
+            resp = requests.post(
+                url,
+                data=mensaje.encode("utf-8"),
+                headers=headers,
+                timeout=5,
+            )
+            return 200 <= resp.status_code < 300
+        except Exception:
+            return False
+
+    def procesar_cuadro(
+        self,
+        cuadro_est,
+        marco: str,
+        datos_mtf: dict | None = None,
+        estado_key: str = "ntfy_ultimo_veredicto",
+    ) -> int:
+        if not self.esta_configurado or cuadro_est is None or cuadro_est.empty:
+            return 0
+
+        historial = self._cargar_historial(estado_key)
+        enviados = 0
+        hubo_cambios = False
+
+        for _, fila in cuadro_est.iterrows():
+            ticker = str(fila.get("Ticker", "")).strip().upper()
+            veredicto = str(fila.get("Veredicto", "")).strip().upper()
+            if not ticker:
+                continue
+
+            clave_estado = f"{marco}:{ticker}"
+            registro_previo = historial.get(clave_estado, {})
+            if isinstance(registro_previo, str):
+                registro_previo = {"veredicto": registro_previo, "ultima_vela": ""}
+
+            previo_veredicto = str(registro_previo.get("veredicto", "")).strip().upper()
+            previa_vela = str(registro_previo.get("ultima_vela", "")).strip()
+
+            vela_actual = ""
+            if isinstance(datos_mtf, dict):
+                df_m = datos_mtf.get(ticker, {}).get(marco)
+                if isinstance(df_m, pd.DataFrame) and not df_m.empty:
+                    vela_actual = str(df_m.index[-1])
+
+            if not self._permitido_por_alcance(ticker):
+                if previo_veredicto != veredicto or (
+                    vela_actual and vela_actual != previa_vela
+                ):
+                    historial[clave_estado] = {
+                        "veredicto": veredicto,
+                        "ultima_vela": vela_actual,
+                    }
+                    hubo_cambios = True
+                continue
+
+            misma_vela_misma_senal = (
+                veredicto in ("COMPRA", "VENTA")
+                and veredicto == previo_veredicto
+                and bool(vela_actual)
+                and vela_actual == previa_vela
+            )
+
+            if (
+                veredicto in ("COMPRA", "VENTA")
+                and veredicto != previo_veredicto
+                and not misma_vela_misma_senal
+            ):
+                if not self._senal_permitida(ticker, veredicto):
+                    historial[clave_estado] = {
+                        "veredicto": veredicto,
+                        "ultima_vela": vela_actual,
+                    }
+                    hubo_cambios = True
+                    continue
+
+                confluencia_raw = fila.get("Score_Total", fila.get("Confluencia", "-"))
+                try:
+                    confluencia_txt = (
+                        f"{float(confluencia_raw):+.2f}"
+                        if pd.notna(confluencia_raw)
+                        else "-"
+                    )
+                except (TypeError, ValueError):
+                    confluencia_txt = str(confluencia_raw)
+
+                rvol_raw = fila.get("RVOL", "-")
+                try:
+                    rvol_txt = (
+                        f"{float(rvol_raw):.2f}x" if pd.notna(rvol_raw) else "-"
+                    )
+                except (TypeError, ValueError):
+                    rvol_txt = str(rvol_raw)
+
+                texto = (
+                    f"{veredicto} en {ticker} ({marco})\n"
+                    f"Confluencia: {confluencia_txt} | RVOL: {rvol_txt}"
+                )
+                if self.enviar(mensaje=texto, titulo=f"Warren Strategy · {ticker}"):
+                    enviados += 1
+                    historial[clave_estado] = {
+                        "veredicto": veredicto,
+                        "ultima_vela": vela_actual,
+                    }
+                    hubo_cambios = True
+            elif previo_veredicto != veredicto or (
+                vela_actual and vela_actual != previa_vela
+            ):
+                historial[clave_estado] = {
+                    "veredicto": veredicto,
+                    "ultima_vela": vela_actual,
+                }
+                hubo_cambios = True
+
+        if hubo_cambios:
+            st.session_state[estado_key] = historial
+            self._guardar_historial(historial)
+
+        return enviados
+
+
+def _obtener_df_1d(datos_mtf: dict, ticker: str) -> pd.DataFrame | None:
+    """Obtiene el DataFrame diario (1D) del ticker desde datos_mtf o lo descarga de yfinance."""
+    info_ticker = datos_mtf.get(ticker) if isinstance(datos_mtf, dict) else None
+    if isinstance(info_ticker, dict):
+        for clave in ("1D", "1d", "D", "daily"):
+            df_d = info_ticker.get(clave)
+            if isinstance(df_d, pd.DataFrame) and not df_d.empty:
+                return df_d
+
+    try:
+        import yfinance as yf
+
+        df_yf = yf.download(
+            ticker, period="3mo", interval="1d", progress=False, auto_adjust=False
+        )
+        if isinstance(df_yf, pd.DataFrame) and not df_yf.empty:
+            if isinstance(df_yf.columns, pd.MultiIndex):
+                df_yf.columns = df_yf.columns.get_level_values(0)
+            cols_ok = {"Open", "High", "Low", "Close", "Volume"}
+            if cols_ok.issubset(df_yf.columns):
+                return df_yf[["Open", "High", "Low", "Close", "Volume"]].dropna(how="all")
+    except Exception:
+        pass
+
+    return None
 
 
 @st.cache_data(ttl=290, show_spinner="Descargando velas...")
@@ -137,9 +396,17 @@ class IntradayDashboardApp:
             return
 
         hora_ny = datetime.now(ZoneInfo("America/New_York")).strftime("%H:%M:%S EST")
-        if "SPY" in datos_mtf and marco_activo in datos_mtf["SPY"] and not datos_mtf["SPY"][marco_activo].empty:
+        if (
+            "SPY" in datos_mtf
+            and marco_activo in datos_mtf["SPY"]
+            and not datos_mtf["SPY"][marco_activo].empty
+        ):
             idx_spy = datos_mtf["SPY"][marco_activo].index[-1]
-            ultima_vela_spy = idx_spy.strftime("%Y-%m-%d") if marco_activo in ("1D", "1W") else idx_spy.strftime("%H:%M NY")
+            ultima_vela_spy = (
+                idx_spy.strftime("%Y-%m-%d")
+                if marco_activo in ("1D", "1W")
+                else idx_spy.strftime("%H:%M NY")
+            )
         else:
             ultima_vela_spy = "-"
 
@@ -151,10 +418,34 @@ class IntradayDashboardApp:
 
         scanner_df = IntradayScanner.generar_ranking_actividad(datos_mtf)
 
-        ponderacion_activa = bool(st.session_state.get("chk_ponderacion_score", params.get("ponderacion_personalizada_activa", False)))
-        peso_est = float(st.session_state.get("slider_peso_est", params.get("peso_estrategias", 0.50)))
-        peso_ind = float(st.session_state.get("slider_peso_ind", params.get("peso_indicadores", 0.30)))
-        peso_flujo = float(st.session_state.get("slider_peso_flujo", params.get("peso_flujo", 0.20)))
+        ponderacion_activa = bool(
+            st.session_state.get(
+                "chk_ponderacion_score",
+                params.get("ponderacion_personalizada_activa", False),
+            )
+        )
+        peso_est = float(
+            st.session_state.get("slider_peso_est", params.get("peso_estrategias", 0.50))
+        )
+        peso_ind = float(
+            st.session_state.get("slider_peso_ind", params.get("peso_indicadores", 0.30))
+        )
+        peso_flujo = float(
+            st.session_state.get("slider_peso_flujo", params.get("peso_flujo", 0.20))
+        )
+
+        busqueda_1d_activa = bool(
+            st.session_state.get(
+                "busqueda_direccional_1d_cb",
+                params.get("busqueda_direccional_1d", False),
+            )
+        )
+        modo_1d_sel = str(
+            st.session_state.get(
+                "modo_busqueda_1d_radio",
+                params.get("modo_busqueda_1d", "Solo compras"),
+            )
+        )
 
         advisor = MultiTimeframeIntradayAdvisor(
             capital=params["capital"],
@@ -181,23 +472,95 @@ class IntradayDashboardApp:
             pausa_inmediata_noticia=params.get("pausa_inmediata_noticia", False),
             alcance_pausa_noticia=params.get("alcance_pausa_noticia", "Todos los activos"),
             tickers_pausa_noticia=params.get("tickers_pausa_noticia", ""),
+            busqueda_direccional_1d=busqueda_1d_activa,
+            modo_busqueda_1d=modo_1d_sel,
         )
 
-        cuadro_ind, cuadro_est = advisor.generar_tableros(datos_mtf, tickers_sel, marco=marco_activo)
+        cuadro_ind, cuadro_est = advisor.generar_tableros(
+            datos_mtf, tickers_sel, marco=marco_activo
+        )
 
         if cuadro_est.empty:
-            st.warning("No hay suficientes velas para evaluar los activos seleccionados en este marco temporal.")
+            st.warning(
+                "No hay suficientes velas para evaluar los activos seleccionados en este marco temporal."
+            )
             return
 
+        if "Ticker" in cuadro_est.columns and "Veredicto" in cuadro_est.columns:
+            for idx, fila in cuadro_est.iterrows():
+                ticker_act = fila["Ticker"]
+                ver_actual = str(fila["Veredicto"]).strip().upper()
+                df_1d = _obtener_df_1d(datos_mtf, ticker_act)
+
+                senal_filtrada = fila["Veredicto"]
+                if hasattr(advisor, "aplicar_filtro_1d_a_senal"):
+                    senal_filtrada, _ = advisor.aplicar_filtro_1d_a_senal(
+                        fila["Veredicto"], df_1d
+                    )
+
+                if busqueda_1d_activa:
+                    if modo_1d_sel == "Solo compras" and ver_actual in (
+                        "VENTA",
+                        "SHORT",
+                        "SELL",
+                    ):
+                        senal_filtrada = "NEUTRAL"
+                    elif modo_1d_sel == "Solo ventas" and ver_actual in (
+                        "COMPRA",
+                        "LONG",
+                        "BUY",
+                    ):
+                        senal_filtrada = "NEUTRAL"
+
+                if str(senal_filtrada) != str(fila["Veredicto"]):
+                    cuadro_est.at[idx, "Veredicto"] = senal_filtrada
+                    if "Acciones" in cuadro_est.columns:
+                        cuadro_est.at[idx, "Acciones"] = 0
+                    if "SL" in cuadro_est.columns:
+                        cuadro_est.at[idx, "SL"] = np.nan
+                    if "TP" in cuadro_est.columns:
+                        cuadro_est.at[idx, "TP"] = np.nan
+
+        ntfy_activo = bool(params.get("ntfy_activo", True))
+        tema_ntfy = str(
+            params.get("ntfy_tema") or st.secrets.get("NTFY_TOPIC", "")
+        ).strip()
+        ntfy_alcance = str(params.get("ntfy_alcance", "General"))
+        ntfy_tipo_senal = str(params.get("ntfy_tipo_senal", "Ambas"))
+        ntfy_tickers_esp = params.get("ntfy_tickers_especificos", [])
+        ntfy_reglas_tickers = params.get("ntfy_reglas_tickers", {})
+        favoritos_actuales = st.session_state.get("favoritos_ejecucion", [])
+
+        notificador = NtfyNotifier(
+            tema=tema_ntfy,
+            alcance=ntfy_alcance,
+            favoritos=favoritos_actuales,
+            tickers_especificos=ntfy_tickers_esp,
+            tipo_senal=ntfy_tipo_senal,
+            reglas_tickers=ntfy_reglas_tickers,
+        )
+
+        if ntfy_activo:
+            notificador.procesar_cuadro(
+                cuadro_est,
+                marco=marco_activo,
+                datos_mtf=datos_mtf,
+            )
+
         col1, col2, col3, col4 = st.columns(4)
-        senales_activas = cuadro_est[~cuadro_est["Veredicto"].str.startswith("ESPERAR")]
+        senales_activas = cuadro_est[
+            ~cuadro_est["Veredicto"].str.startswith("ESPERAR")
+            & (cuadro_est["Veredicto"] != "NEUTRAL")
+        ]
         lider_rvol = scanner_df.iloc[0]["Ticker"] if not scanner_df.empty else "-"
         rvol_top = scanner_df.iloc[0]["RVOL_Apertura"] if not scanner_df.empty else 0.0
 
         col1.metric("Marco Temporal", marco_activo)
         col2.metric("Señales Accionables", f"{len(senales_activas)} / {len(cuadro_est)}")
         col3.metric("Líder Actividad (RVOL)", f"{lider_rvol} ({rvol_top:.2f}x)")
-        col4.metric("Riesgo por Operación", f"${params['capital'] * params['riesgo_pct']:,.2f}")
+        col4.metric(
+            "Riesgo por Operación", f"${params['capital'] * params['riesgo_pct']:,.2f}"
+        )
 
         tab1, tab2, tab3 = st.tabs([
             "1️⃣ Tablero de Decisión",
@@ -206,14 +569,20 @@ class IntradayDashboardApp:
         ])
 
         with tab1:
-            st.subheader(f"Confluencia Integrada en {marco_activo}: Estrategias + Indicadores + Flujo")
+            st.subheader(
+                f"Confluencia Integrada en {marco_activo}: Estrategias + Indicadores + Flujo"
+            )
 
             col_hm1, col_hm2 = st.columns(2)
             with col_hm1:
-                fig_heatmap_est = IntradayChartsView.graficar_matriz_consenso(cuadro_est, marco=marco_activo)
+                fig_heatmap_est = IntradayChartsView.graficar_matriz_consenso(
+                    cuadro_est, marco=marco_activo
+                )
                 st.plotly_chart(fig_heatmap_est, width="stretch")
             with col_hm2:
-                fig_heatmap_ind = IntradayChartsView.graficar_matriz_indicadores(cuadro_ind, marco=marco_activo)
+                fig_heatmap_ind = IntradayChartsView.graficar_matriz_indicadores(
+                    cuadro_ind, marco=marco_activo
+                )
                 st.plotly_chart(fig_heatmap_ind, width="stretch")
 
             cols_base = [
@@ -262,7 +631,9 @@ class IntradayDashboardApp:
                 )
 
             df_ejecucion["Riesgo_$"] = df_ejecucion["Acciones"].apply(
-                lambda a: f"${params['capital'] * params['riesgo_pct']:,.2f}" if a > 0 else "-"
+                lambda a: (
+                    f"${params['capital'] * params['riesgo_pct']:,.2f}" if a > 0 else "-"
+                )
             )
             df_ejecucion["Veredicto"] = cuadro_est["Veredicto"]
             df_ejecucion["Sesgo"] = (
@@ -290,12 +661,18 @@ class IntradayDashboardApp:
                     "ticker": bool(st.session_state.get("vista_col_ticker", True)),
                     "contexto": bool(st.session_state.get("vista_col_contexto", True)),
                     "mtf": bool(st.session_state.get("vista_col_mtf", True)),
-                    "gestion_riesgo": bool(st.session_state.get("vista_col_gestion_riesgo", True)),
+                    "gestion_riesgo": bool(
+                        st.session_state.get("vista_col_gestion_riesgo", True)
+                    ),
                     "volumen": bool(st.session_state.get("vista_col_volumen", True)),
                     "veredicto": bool(st.session_state.get("vista_col_veredicto", True)),
                     "metricas": bool(st.session_state.get("vista_col_metricas", True)),
-                    "ocultar_cuadro_ejecucion": bool(st.session_state.get("vista_ocultar_cuadro_ejecucion", False)),
-                    "ocultar_favoritos": bool(st.session_state.get("vista_ocultar_favoritos", False)),
+                    "ocultar_cuadro_ejecucion": bool(
+                        st.session_state.get("vista_ocultar_cuadro_ejecucion", False)
+                    ),
+                    "ocultar_favoritos": bool(
+                        st.session_state.get("vista_ocultar_favoritos", False)
+                    ),
                 },
             )
             columnas_visibles = self._obtener_columnas_visibles(vistas_activas)
@@ -314,12 +691,16 @@ class IntradayDashboardApp:
                     st.session_state["favoritos_ejecucion"] = []
 
                 favoritos_validos = [
-                    t for t in st.session_state["favoritos_ejecucion"] if t in tickers_disponibles
+                    t
+                    for t in st.session_state["favoritos_ejecucion"]
+                    if t in tickers_disponibles
                 ]
                 st.session_state["favoritos_ejecucion"] = favoritos_validos
                 st.session_state["multiselect_favoritos_ejecucion"] = [
                     t
-                    for t in st.session_state.get("multiselect_favoritos_ejecucion", favoritos_validos)
+                    for t in st.session_state.get(
+                        "multiselect_favoritos_ejecucion", favoritos_validos
+                    )
                     if t in tickers_disponibles
                 ]
 
@@ -380,10 +761,21 @@ class IntradayDashboardApp:
 
             st.subheader(f"2. Diagnóstico Numérico Puro ({marco_activo})")
             cols_numericas = [
-                "Ticker", "Marco", "Hora_NY", "Precio", "Volumen",
-                "VWAP", "EMA_9", "EMA_21", "SuperTrend",
-                "BB_%B", "RSI_Val", "ADX_Val", "CMF_Val",
-                "Alpha_%", "Ind_Neto"
+                "Ticker",
+                "Marco",
+                "Hora_NY",
+                "Precio",
+                "Volumen",
+                "VWAP",
+                "EMA_9",
+                "EMA_21",
+                "SuperTrend",
+                "BB_%B",
+                "RSI_Val",
+                "ADX_Val",
+                "CMF_Val",
+                "Alpha_%",
+                "Ind_Neto",
             ]
             config_num_diag = {
                 "Precio": st.column_config.NumberColumn(format="%.2f"),
@@ -405,9 +797,15 @@ class IntradayDashboardApp:
 
         with tab3:
             st.subheader(f"Inspección Visual de Estructura ({marco_activo})")
-            opciones_grafico = [t for t in datos_mtf.keys() if marco_activo in datos_mtf[t] and not datos_mtf[t][marco_activo].empty]
+            opciones_grafico = [
+                t
+                for t in datos_mtf.keys()
+                if marco_activo in datos_mtf[t] and not datos_mtf[t][marco_activo].empty
+            ]
             if not opciones_grafico:
-                st.info(f"No hay datos disponibles para graficar en el marco {marco_activo}.")
+                st.info(
+                    f"No hay datos disponibles para graficar en el marco {marco_activo}."
+                )
             else:
                 ticker_chart = st.selectbox(
                     "Selecciona el Activo:",
@@ -417,11 +815,21 @@ class IntradayDashboardApp:
 
                 orb_h = None
                 orb_l = None
-                if not es_swing and "5m" in datos_mtf[ticker_chart] and not datos_mtf[ticker_chart]["5m"].empty:
+                if (
+                    not es_swing
+                    and "5m" in datos_mtf[ticker_chart]
+                    and not datos_mtf[ticker_chart]["5m"].empty
+                ):
                     df_5m_hoy = datos_mtf[ticker_chart]["5m"]
-                    fechas_5m = df_5m_hoy["Fecha"] if "Fecha" in df_5m_hoy.columns else pd.Series(df_5m_hoy.index.date, index=df_5m_hoy.index)
+                    fechas_5m = (
+                        df_5m_hoy["Fecha"]
+                        if "Fecha" in df_5m_hoy.columns
+                        else pd.Series(df_5m_hoy.index.date, index=df_5m_hoy.index)
+                    )
                     ultima_fecha = fechas_5m.max()
-                    orb_df = df_5m_hoy[fechas_5m == ultima_fecha].between_time("09:30", "09:44")
+                    orb_df = df_5m_hoy[fechas_5m == ultima_fecha].between_time(
+                        "09:30", "09:44"
+                    )
                     if not orb_df.empty:
                         orb_h = float(orb_df["High"].max())
                         orb_l = float(orb_df["Low"].min())
@@ -440,7 +848,9 @@ class IntradayDashboardApp:
         st.title(f"⚡ Mesa de Análisis — Marco Activo: {params['marco']}")
 
         if not params["tickers"]:
-            st.warning("⚠️ Selecciona al menos un activo en la barra lateral para iniciar el análisis.")
+            st.warning(
+                "⚠️ Selecciona al menos un activo en la barra lateral para iniciar el análisis."
+            )
             st.stop()
 
         intervalo = 300 if params.get("auto_refresh", True) else None

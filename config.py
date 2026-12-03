@@ -49,3 +49,6 @@ SESGO_MACRO = "NEUTRAL"          # "NEUTRAL", "ALCISTA", "BAJISTA"
 BLOQUEAR_EVENTO_MACRO = False    # Si True, marca ESPERAR en ventanas de evento de alto impacto
 VENTANA_MACRO_MIN = 15           # Minutos antes/después del evento para considerar ventana crítica
 MULT_EVENTO_MACRO = 0.65         # Multiplicador cuando hay evento próximo o dentro de ventana crítica
+
+BUSQUEDA_DIRECCIONAL_1D = False
+MODO_BUSQUEDA_1D = "Solo compras"  # Opciones: "Solo compras", "Solo ventas"
