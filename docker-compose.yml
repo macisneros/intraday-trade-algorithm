@@ -4,6 +4,4 @@ services:
     container_name: day-trading-advisor
     ports:
       - "8502:8502"
-    volumes:
-      - ./user_config.csv:/app/user_config.csv
     restart: unless-stopped
