@@ -30,4 +30,4 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD curl --fail http://localhost:8502/_stcore/health || exit 1
 
 # Ejecuta main.py dentro del contenedor en el puerto 8502
-CMD ["streamlit", "run", "/app/main.py", "--server.port=8502", "--server.address=0.0.0.0"]
+CMD ["python", "/app/main.py", "--ui", "--server.port=8502", "--server.address=0.0.0.0"]

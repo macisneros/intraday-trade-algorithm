@@ -75,7 +75,7 @@ class IntradayDashboardApp:
         if vistas.get("ticker", True):
             cols.append("Ticker")
         if vistas.get("metricas", True):
-            cols.extend(["Est_Neto", "Ind_Neto", "Flujo_Inst"])
+            cols.extend(["Est_Neto", "Ind_Neto", "Flujo_Inst", "Sesgo"])
         if vistas.get("mtf", True):
             cols.extend(["MTF_Corto", "MTF_Largo"])
         if vistas.get("contexto", True):
@@ -110,57 +110,6 @@ class IntradayDashboardApp:
             width="stretch",
             hide_index=True,
         )
-
-    @staticmethod
-    def _render_detalle_ticker_seleccionado(fila_est: pd.Series, marco_activo: str) -> None:
-        """Cuadro de detalle / ejecución del ticker seleccionado con métrica + barras st.progress."""
-        ticker = str(fila_est["Ticker"])
-        veredicto = str(fila_est["Veredicto"])
-        score_base = float(fila_est.get("Score_Base", 0.0))
-        score_total = float(fila_est.get("Score_Total", 0.0))
-        acciones = int(fila_est.get("Acciones", 0))
-        sl_txt = str(fila_est.get("SL", "-"))
-        tp_txt = str(fila_est.get("TP", "-"))
-        riesgo_txt = str(fila_est.get("Riesgo_$", "-"))
-
-        est_aporte = float(fila_est.get("Est_Aporte", 0.0))
-        ind_aporte = float(fila_est.get("Ind_Aporte", 0.0))
-        flujo_aporte = float(fila_est.get("Flujo_Aporte", 0.0))
-
-        pct_est = float(fila_est.get("Pct_Est", 0.0))
-        pct_ind = float(fila_est.get("Pct_Ind", 0.0))
-        pct_flujo = float(fila_est.get("Pct_Flujo", 0.0))
-
-        if (pct_est + pct_ind + pct_flujo) <= 1e-9:
-            info = MultiTimeframeIntradayAdvisor.construir_desglose_bloques(
-                est_aporte, ind_aporte, flujo_aporte
-            )
-            pct_est = info["pct_estrategias"]
-            pct_ind = info["pct_indicadores"]
-            pct_flujo = info["pct_flujo"]
-
-        st.markdown(f"#### 🎯 Detalle y Ejecución — **{ticker}** ({marco_activo})")
-
-        m1, m2, m3, m4, m5 = st.columns(5)
-        m1.metric("Veredicto", veredicto)
-        m2.metric("Score Base", f"{score_base:+.2f}")
-        m3.metric("Confluencia Total", f"{score_total:+.2f}")
-        m4.metric("Acciones (Riesgo)", f"{acciones} ({riesgo_txt})")
-        m5.metric("SL / TP", f"{sl_txt} / {tp_txt}")
-
-        st.caption("Dominio del Score Base por bloque (aporte ponderado y % de participación):")
-        bloques = [
-            ("Estrategias", est_aporte, pct_est),
-            ("Indicadores", ind_aporte, pct_ind),
-            ("Flujo", flujo_aporte, pct_flujo),
-        ]
-
-        b_cols = st.columns(3)
-        for col_ui, (nombre, valor, pct) in zip(b_cols, bloques):
-            signo = "+" if valor > 0 else ""
-            with col_ui:
-                st.markdown(f"**{nombre}:** `{signo}{valor:.2f}` *({pct:.1f}% del score base)*")
-                st.progress(min(max(pct / 100.0, 0.0), 1.0))
 
     def _render_contenido_datos(self, params: dict):
         marco_activo = params["marco"]
@@ -316,6 +265,11 @@ class IntradayDashboardApp:
                 lambda a: f"${params['capital'] * params['riesgo_pct']:,.2f}" if a > 0 else "-"
             )
             df_ejecucion["Veredicto"] = cuadro_est["Veredicto"]
+            df_ejecucion["Sesgo"] = (
+                cuadro_est["Sesgo"]
+                if "Sesgo" in cuadro_est.columns
+                else pd.Series("0.0%", index=cuadro_est.index)
+            )
 
             config_num_ejecucion = {
                 "Est_Neto": st.column_config.TextColumn("Est_Neto"),
@@ -327,6 +281,7 @@ class IntradayDashboardApp:
                 "RVOL": st.column_config.NumberColumn(format="%.2f"),
                 "Rango_ORB_%": st.column_config.NumberColumn(format="%.2f"),
                 "Confluencia": st.column_config.NumberColumn(format="%.2f"),
+                "Sesgo": st.column_config.TextColumn("Sesgo"),
             }
 
             vistas_activas = params.get(
@@ -362,12 +317,16 @@ class IntradayDashboardApp:
                     t for t in st.session_state["favoritos_ejecucion"] if t in tickers_disponibles
                 ]
                 st.session_state["favoritos_ejecucion"] = favoritos_validos
+                st.session_state["multiselect_favoritos_ejecucion"] = [
+                    t
+                    for t in st.session_state.get("multiselect_favoritos_ejecucion", favoritos_validos)
+                    if t in tickers_disponibles
+                ]
 
                 st.markdown("#### ⭐ Favoritos")
                 favoritos_sel = st.multiselect(
                     "Selecciona activos para fijar en Favoritos:",
                     options=tickers_disponibles,
-                    default=favoritos_validos,
                     key="multiselect_favoritos_ejecucion",
                 )
                 st.session_state["favoritos_ejecucion"] = list(favoritos_sel)
@@ -399,19 +358,6 @@ class IntradayDashboardApp:
                         columnas_visibles=columnas_visibles,
                         config_num=config_num_ejecucion,
                     )
-
-            st.divider()
-            ticker_detalle = st.selectbox(
-                "Inspeccionar ticker en detalle (Estrategias / Indicadores / Flujo):",
-                options=tickers_disponibles,
-                key="ticker_detalle_ejecucion",
-            )
-            fila_est_sel = cuadro_est[cuadro_est["Ticker"] == ticker_detalle].iloc[0].copy()
-            fila_ejec_sel = df_ejecucion[df_ejecucion["Ticker"] == ticker_detalle].iloc[0]
-            fila_est_sel["SL"] = fila_ejec_sel["SL"]
-            fila_est_sel["TP"] = fila_ejec_sel["TP"]
-            fila_est_sel["Riesgo_$"] = fila_ejec_sel["Riesgo_$"]
-            self._render_detalle_ticker_seleccionado(fila_est_sel, marco_activo=marco_activo)
 
         with tab2:
             st.subheader("1. Escáner de Volúmenes y Flujo Institucional (Apertura y RVOL)")

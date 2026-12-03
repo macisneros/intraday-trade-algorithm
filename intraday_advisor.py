@@ -93,7 +93,7 @@ class MultiTimeframeIntradayAdvisor:
 
     @staticmethod
     def construir_desglose_bloques(est_val: float, ind_val: float, flujo_val: float) -> dict:
-        """Calcula porcentajes (suma 100%) y una sola columna en vertical con los 3 porcentajes."""
+        """Calcula porcentajes (suma 100%) y una sola columna compacta con los 3 porcentajes."""
         e = float(est_val)
         i = float(ind_val)
         f = float(flujo_val)
@@ -106,7 +106,7 @@ class MultiTimeframeIntradayAdvisor:
             p_ind = (abs(i) / total_abs) * 100.0
             p_flujo = (abs(f) / total_abs) * 100.0
 
-        resumen = f"Est: {p_est:.1f}%\nInd: {p_ind:.1f}%\nFlujo: {p_flujo:.1f}%"
+        resumen = f"Est: {p_est:.1f}% | Ind: {p_ind:.1f}% | Flujo: {p_flujo:.1f}%"
 
         return {
             "pct_estrategias": round(p_est, 1),
@@ -114,6 +114,18 @@ class MultiTimeframeIntradayAdvisor:
             "pct_flujo": round(p_flujo, 1),
             "desglose_texto": resumen,
         }
+
+    @staticmethod
+    def _calcular_pct_sesgo_sin_tope(score_base: float, factor_mtf: float, mult_macro: float) -> str:
+        """Porcentaje de variación del entorno (MTF + Contexto) antes del clip en [-10, +10]."""
+        base = float(score_base or 0.0)
+        if abs(base) <= 1e-9:
+            return "0.0%"
+        factor_conjunto = float(factor_mtf or 1.0) * float(mult_macro or 1.0)
+        pct = (factor_conjunto - 1.0) * 100.0
+        if abs(pct) < 1e-9:
+            return "0.0%"
+        return f"{pct:+.1f}%"
 
     @staticmethod
     def _etiqueta_estrategia(voto: int) -> str:
@@ -765,6 +777,7 @@ class MultiTimeframeIntradayAdvisor:
                 hora_ny_str=hora_ref,
                 ticker=ticker,
             )
+            sesgo_pct = self._calcular_pct_sesgo_sin_tope(score_base, factor_mtf, mult_macro)
             score_total = round(float(np.clip(score_base * factor_mtf * mult_macro, -10.0, 10.0)), 2)
 
             rvol_actual = (
@@ -865,6 +878,7 @@ class MultiTimeframeIntradayAdvisor:
                 "Desglose_Base": desglose_info["desglose_texto"],
                 "Score_Base": score_base,
                 "Score_Total": score_total,
+                "Sesgo": sesgo_pct,
                 "Acciones": acciones,
                 "SL": sl,
                 "TP": tp,
