@@ -92,6 +92,30 @@ class MultiTimeframeIntradayAdvisor:
         return w_est / suma, w_ind / suma, w_flujo / suma
 
     @staticmethod
+    def construir_desglose_bloques(est_val: float, ind_val: float, flujo_val: float) -> dict:
+        """Calcula porcentajes (suma 100%) y una sola columna en vertical con los 3 porcentajes."""
+        e = float(est_val)
+        i = float(ind_val)
+        f = float(flujo_val)
+
+        total_abs = abs(e) + abs(i) + abs(f)
+        if total_abs <= 1e-9:
+            p_est = p_ind = p_flujo = 0.0
+        else:
+            p_est = (abs(e) / total_abs) * 100.0
+            p_ind = (abs(i) / total_abs) * 100.0
+            p_flujo = (abs(f) / total_abs) * 100.0
+
+        resumen = f"Est: {p_est:.1f}%\nInd: {p_ind:.1f}%\nFlujo: {p_flujo:.1f}%"
+
+        return {
+            "pct_estrategias": round(p_est, 1),
+            "pct_indicadores": round(p_ind, 1),
+            "pct_flujo": round(p_flujo, 1),
+            "desglose_texto": resumen,
+        }
+
+    @staticmethod
     def _etiqueta_estrategia(voto: int) -> str:
         return "LONG" if voto > 0 else ("SHORT" if voto < 0 else "NEUTRAL")
 
@@ -724,11 +748,13 @@ class MultiTimeframeIntradayAdvisor:
             flujo_continuo = 0.60 * comp_cmf + 0.40 * comp_alp
             flujo_inst = 1 if flujo_continuo >= 0.25 else (-1 if flujo_continuo <= -0.25 else 0)
 
-            score_ponderado = (
-                (w_est * est_escala_10)
-                + (w_ind * ind_escala_10)
-                + (w_flujo * (flujo_continuo * 10.0))
-            )
+            est_aporte = round(w_est * est_escala_10, 2)
+            ind_aporte = round(w_ind * ind_escala_10, 2)
+            flujo_aporte = round(w_flujo * (flujo_continuo * 10.0), 2)
+
+            desglose_info = self.construir_desglose_bloques(est_aporte, ind_aporte, flujo_aporte)
+
+            score_ponderado = est_aporte + ind_aporte + flujo_aporte
             score_base = round(float(np.clip(score_ponderado, -10.0, 10.0)), 2)
             mult_mtf = self._calcular_multiplicador_mtf(score_base, mtf_info["Dirs_MTF"])
             factor_mtf = mult_mtf if self.exigir_alineacion_mtf else 1.0
@@ -830,6 +856,13 @@ class MultiTimeframeIntradayAdvisor:
                 **est,
                 "Ind_Neto": ind["Ind_Neto"],
                 "Flujo_Inst": flujo_inst,
+                "Est_Aporte": est_aporte,
+                "Ind_Aporte": ind_aporte,
+                "Flujo_Aporte": flujo_aporte,
+                "Pct_Est": desglose_info["pct_estrategias"],
+                "Pct_Ind": desglose_info["pct_indicadores"],
+                "Pct_Flujo": desglose_info["pct_flujo"],
+                "Desglose_Base": desglose_info["desglose_texto"],
                 "Score_Base": score_base,
                 "Score_Total": score_total,
                 "Acciones": acciones,

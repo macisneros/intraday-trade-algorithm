@@ -34,7 +34,7 @@ class IntradayDashboardApp:
 
     def __init__(self):
         st.set_page_config(
-            page_title="Trading MTF Command Center",
+            page_title="Warren Strategy",
             page_icon="📈",
             layout="wide",
             initial_sidebar_state="expanded",
@@ -96,7 +96,8 @@ class IntradayDashboardApp:
         columnas_visibles: list[str],
         config_num: dict,
     ):
-        df_filtrado = df[columnas_visibles].copy()
+        cols_presentes = [c for c in columnas_visibles if c in df.columns]
+        df_filtrado = df[cols_presentes].copy()
         estilo = df_filtrado.style
         if "Contexto" in df_filtrado.columns:
             estilo = estilo.map(self._estilizar_macro_mult, subset=["Contexto"])
@@ -230,7 +231,29 @@ class IntradayDashboardApp:
                 "TP",
             ]
             df_ejecucion = cuadro_est[cols_base].copy()
-            df_ejecucion.insert(6, "Contexto", cuadro_est["Mult_Macro"].values)
+
+            pares_aporte = [
+                ("Est_Neto", "Pct_Est", False),
+                ("Ind_Neto", "Pct_Ind", False),
+                ("Flujo_Inst", "Pct_Flujo", False),
+            ]
+            for col_val, col_pct, es_decimal in pares_aporte:
+                pcts = (
+                    cuadro_est[col_pct]
+                    if col_pct in cuadro_est.columns
+                    else pd.Series(0.0, index=cuadro_est.index)
+                )
+                df_ejecucion[col_val] = [
+                    (
+                        f"{float(val):.2f} ({float(pct):.1f}%)"
+                        if es_decimal
+                        else f"{int(round(float(val)))} ({float(pct):.1f}%)"
+                    )
+                    for val, pct in zip(df_ejecucion[col_val], pcts)
+                ]
+
+            idx_contexto = df_ejecucion.columns.get_loc("MTF_Corto")
+            df_ejecucion.insert(idx_contexto, "Contexto", cuadro_est["Mult_Macro"].values)
             df_ejecucion = df_ejecucion.rename(columns={"Score_Total": "Confluencia"})
 
             for col in ("SL", "TP"):
@@ -244,6 +267,9 @@ class IntradayDashboardApp:
             df_ejecucion["Veredicto"] = cuadro_est["Veredicto"]
 
             config_num_ejecucion = {
+                "Est_Neto": st.column_config.TextColumn("Est_Neto"),
+                "Ind_Neto": st.column_config.TextColumn("Ind_Neto"),
+                "Flujo_Inst": st.column_config.TextColumn("Flujo_Inst"),
                 "MTF_Corto": st.column_config.TextColumn("MTF Corto"),
                 "MTF_Largo": st.column_config.TextColumn("MTF Largo"),
                 "Contexto": st.column_config.NumberColumn(format="%.2f"),

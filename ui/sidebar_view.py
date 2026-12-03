@@ -140,13 +140,22 @@ class IntradaySidebarView:
 
     @staticmethod
     def _restablecer_estado_macro_normal() -> None:
-        cfg = st.session_state.get("cfg_inicial", {})
-        cfg["escena_macro"] = "Día normal"
-        cfg["modo_macro"] = "NORMAL"
-        cfg["sesgo_macro"] = "NEUTRAL"
-        cfg["pausa_inmediata_noticia"] = False
-        cfg["bloquear_evento_macro"] = False
+        cfg = st.session_state.setdefault("cfg_inicial", {})
+        valores = {
+            "escena_macro": "Día normal",
+            "modo_macro": "NORMAL",
+            "sesgo_macro": "NEUTRAL",
+            "pausa_inmediata_noticia": False,
+            "bloquear_evento_macro": False,
+        }
+        cfg.update(valores)
         st.session_state["cfg_inicial"] = cfg
+
+        st.session_state["macro_escena_select"] = "Día normal"
+        st.session_state["macro_modo_select"] = "NORMAL"
+        st.session_state["macro_sesgo_select"] = "NEUTRAL"
+        st.session_state["macro_pausa_chk"] = False
+        st.session_state["macro_bloqueo_chk"] = False
 
     def render(self) -> dict:
         cfg = st.session_state["cfg_inicial"]
@@ -271,13 +280,16 @@ class IntradaySidebarView:
 
         with st.sidebar.expander("🌐 Contexto Macro y Eventos", expanded=False):
             opciones_escena = list(self.ESCENAS_MACRO.keys())
-            escena_def = self._escena_desde_cfg(cfg)
-            idx_escena = opciones_escena.index(escena_def) if escena_def in opciones_escena else 0
+            if "macro_escena_select" not in st.session_state:
+                escena_def = self._escena_desde_cfg(cfg)
+                st.session_state["macro_escena_select"] = (
+                    escena_def if escena_def in opciones_escena else "Día normal"
+                )
 
             escena_macro = st.selectbox(
                 "Escena del Día",
                 options=opciones_escena,
-                index=idx_escena,
+                key="macro_escena_select",
                 help="Elige un entorno rápido o 'Personalizado' para ajustar modo, sesgo y multiplicador a mano.",
             )
 
@@ -286,29 +298,40 @@ class IntradaySidebarView:
 
             if es_personalizado:
                 opciones_modo_macro = ["NORMAL", "EVENTO_PROXIMO", "RIESGO_ON", "RIESGO_OFF"]
-                modo_cfg = str(cfg.get("modo_macro", "NORMAL")).upper()
-                idx_modo = opciones_modo_macro.index(modo_cfg) if modo_cfg in opciones_modo_macro else 0
+                if "macro_modo_select" not in st.session_state:
+                    modo_cfg = str(cfg.get("modo_macro", "NORMAL")).upper()
+                    st.session_state["macro_modo_select"] = (
+                        modo_cfg if modo_cfg in opciones_modo_macro else "NORMAL"
+                    )
                 modo_macro = st.selectbox(
                     "Modo Macro",
                     options=opciones_modo_macro,
-                    index=idx_modo,
+                    key="macro_modo_select",
                 )
 
                 opciones_sesgo_macro = ["NEUTRAL", "ALCISTA", "BAJISTA"]
-                sesgo_cfg = str(cfg.get("sesgo_macro", "NEUTRAL")).upper()
-                idx_sesgo = opciones_sesgo_macro.index(sesgo_cfg) if sesgo_cfg in opciones_sesgo_macro else 0
+                if "macro_sesgo_select" not in st.session_state:
+                    sesgo_cfg = str(cfg.get("sesgo_macro", "NEUTRAL")).upper()
+                    st.session_state["macro_sesgo_select"] = (
+                        sesgo_cfg if sesgo_cfg in opciones_sesgo_macro else "NEUTRAL"
+                    )
                 sesgo_macro = st.selectbox(
                     "Sesgo Macro",
                     options=opciones_sesgo_macro,
-                    index=idx_sesgo,
+                    key="macro_sesgo_select",
                 )
             else:
                 modo_macro = modo_preset
                 sesgo_macro = sesgo_preset
+                st.session_state["macro_modo_select"] = modo_macro
+                st.session_state["macro_sesgo_select"] = sesgo_macro
+
+            if "macro_pausa_chk" not in st.session_state:
+                st.session_state["macro_pausa_chk"] = bool(cfg.get("pausa_inmediata_noticia", False))
 
             pausa_inmediata_noticia = st.checkbox(
                 "Pausar entradas ahora mismo (por noticia)",
-                value=bool(cfg.get("pausa_inmediata_noticia", False)),
+                key="macro_pausa_chk",
                 help="Frena señales de COMPRA/VENTA al instante sin tener que crear una fila en la tabla.",
             )
 
@@ -335,9 +358,16 @@ class IntradaySidebarView:
                 alcance_pausa_noticia = alcance_cfg
                 tickers_pausa_noticia = str(cfg.get("tickers_pausa_noticia", ""))
 
+            if "macro_bloqueo_chk" not in st.session_state:
+                st.session_state["macro_bloqueo_chk"] = bool(
+                    bloqueo_preset if not es_personalizado else cfg.get("bloquear_evento_macro", False)
+                )
+            elif not es_personalizado:
+                st.session_state["macro_bloqueo_chk"] = bool(bloqueo_preset)
+
             bloquear_evento_macro = st.checkbox(
                 "Bloquear entradas en ventana de evento",
-                value=bool(bloqueo_preset if not es_personalizado else cfg.get("bloquear_evento_macro", False)),
+                key="macro_bloqueo_chk",
                 disabled=not es_personalizado and escena_macro != "Pausa por noticia / dato",
                 help="Si está activo, convierte COMPRA/VENTA en ESPERAR (EVENTO MACRO) dentro de la ventana del evento.",
             )

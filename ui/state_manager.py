@@ -348,6 +348,12 @@ class IntradayStateManager:
         st.session_state["vista_ocultar_cuadro_ejecucion"] = bool(vistas.get("ocultar_cuadro_ejecucion", False))
         st.session_state["vista_ocultar_favoritos"] = bool(vistas.get("ocultar_favoritos", False))
 
+        st.session_state["macro_escena_select"] = str(cfg.get("escena_macro", "Día normal"))
+        st.session_state["macro_modo_select"] = str(cfg.get("modo_macro", "NORMAL")).upper()
+        st.session_state["macro_sesgo_select"] = str(cfg.get("sesgo_macro", "NEUTRAL")).upper()
+        st.session_state["macro_pausa_chk"] = bool(cfg.get("pausa_inmediata_noticia", False))
+        st.session_state["macro_bloqueo_chk"] = bool(cfg.get("bloquear_evento_macro", False))
+
         st.session_state["chk_umbral_confluencia"] = bool(cfg.get("umbral_confluencia_habilitado", False))
         st.session_state["slider_umbral_confluencia"] = float(cfg.get("umbral_veredicto", 7.0))
 
