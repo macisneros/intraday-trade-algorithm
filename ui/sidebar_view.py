@@ -315,7 +315,7 @@ class IntradaySidebarView:
             if not cols_activas:
                 st.caption("Todavía no se han añadido vistas")
 
-        with st.sidebar.expander("💰 Gestión de Riesgo (Sizing ATR)", expanded=False):
+        with st.sidebar.expander("💰 Gestión de Riesgo", expanded=False):
             capital = st.number_input(
                 "Capital de Cuenta ($)",
                 min_value=1000.0,
@@ -803,7 +803,7 @@ class IntradaySidebarView:
 
         with st.sidebar.expander("🔔 Notificaciones", expanded=False):
             ntfy_activo = st.checkbox(
-                "Activar notificaciones (ntfy)",
+                "Activar notificaciones",
                 key="ntfy_activo",
                 help="Envía alertas cuando una señal pase a COMPRA o VENTA según tus filtros.",
             )
