@@ -11,6 +11,18 @@ from ui.sidebar_helpers import (
 )
 
 
+def _normalizar_riesgo_pct_ui(raw_riesgo) -> float:
+    """Convierte riesgo_pct a escala UI en porcentaje [0.1, 15.0]."""
+    try:
+        val = float(raw_riesgo)
+    except (TypeError, ValueError):
+        val = 0.5
+    if np.isnan(val) or np.isinf(val):
+        val = 0.5
+    valor_pct = val * 100.0 if val <= 0.15 else val
+    return round(float(np.clip(valor_pct, 0.1, 15.0)), 2)
+
+
 def render_gestion_riesgo(cfg: dict) -> dict:
     with st.sidebar.expander("💼 Gestión de Riesgo", expanded=False):
         capital = st.number_input(
@@ -20,16 +32,28 @@ def render_gestion_riesgo(cfg: dict) -> dict:
             value=float(cfg.get("capital", 25000.0)),
             step=500.0,
         )
-        riesgo_pct = (
-                st.slider(
-                    "Riesgo Máximo por Operación (%)",
-                    min_value=0.1,
-                    max_value=15.0,
-                    value=float(np.clip(cfg.get("riesgo_pct", 0.01) * 100.0, 0.1, 15.0)),
-                    step=0.1,
-                )
-                / 100.0
+
+        if "slider_riesgo_pct" not in st.session_state:
+            st.session_state["slider_riesgo_pct"] = _normalizar_riesgo_pct_ui(
+                cfg.get("riesgo_pct", 0.5)
+            )
+        else:
+            st.session_state["slider_riesgo_pct"] = _normalizar_riesgo_pct_ui(
+                st.session_state["slider_riesgo_pct"]
+            )
+
+        riesgo_pct_ui = st.slider(
+            "Riesgo Máximo por Operación (%)",
+            min_value=0.1,
+            max_value=15.0,
+            step=0.1,
+            key="slider_riesgo_pct",
         )
+        riesgo_pct = float(riesgo_pct_ui) / 100.0
+
+        cfg["riesgo_pct"] = riesgo_pct
+        st.session_state["cfg_inicial"] = cfg
+
         ratio_rr = st.number_input(
             "Ratio Riesgo / Beneficio (R:R)",
             min_value=0.5,

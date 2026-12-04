@@ -23,9 +23,9 @@ def render_config_y_radar(cfg: dict) -> dict:
     )
 
     horario_extendido = st.sidebar.toggle(
-        "🌙 Incluir Horario Extendido (Pre / After)",
+        "🌙 Incluir Horario Extendido (Pre / Post)",
         value=bool(cfg.get("horario_extendido", False)),
-        help="Activa datos de pre-mercado y after-hours (04:00–20:00 NY) en lugar de solo sesión regular (09:30–15:59 NY).",
+        help="Activa datos de pre-mercado y post-mercado (04:00–20:00 NY) en lugar de solo sesión regular (09:30–15:59 NY).",
     )
 
     opciones_periodo = ["5d", "10d", "1mo", "60d"]

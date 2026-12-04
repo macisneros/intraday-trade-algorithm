@@ -1,5 +1,6 @@
 import json
 import os
+import numpy as np
 import pandas as pd
 import streamlit as st
 import config
@@ -156,7 +157,21 @@ class IntradayStateManager:
         return ["5m", "15m", "1h"]
 
     @staticmethod
+    def _a_porcentaje_riesgo_ui(raw_val, default_pct: float = 0.5) -> float:
+        try:
+            val = float(raw_val)
+        except (TypeError, ValueError):
+            val = default_pct
+        if np.isnan(val) or np.isinf(val):
+            val = default_pct
+        pct = val * 100.0 if val <= 0.15 else val
+        return round(float(np.clip(pct, 0.1, 15.0)), 2)
+
+    @staticmethod
     def _valores_por_defecto() -> dict:
+        riesgo_def_pct = round(
+            float(np.clip(float(config.RIESGO_POR_TRADE) * 100.0, 0.1, 15.0)), 2
+        )
         return {
             "marco": "5m",
             "auto_refresh": True,
@@ -182,7 +197,7 @@ class IntradayStateManager:
                 "ocultar_favoritos": False,
             },
             "capital": float(config.CAPITAL_CUENTA),
-            "riesgo_pct": float(config.RIESGO_POR_TRADE * 100),
+            "riesgo_pct": float(riesgo_def_pct),
             "ratio_rr": float(config.RATIO_BENEFICIO_RIESGO),
             "umbral_confluencia_habilitado": False,
             "umbral_veredicto": float(config.UMBRAL_VEREDICTO),
@@ -290,7 +305,7 @@ class IntradayStateManager:
             if "capital" in mapa and mapa["capital"]:
                 cfg["capital"] = float(mapa["capital"])
             if "riesgo_pct" in mapa and mapa["riesgo_pct"]:
-                cfg["riesgo_pct"] = float(mapa["riesgo_pct"])
+                cfg["riesgo_pct"] = cls._a_porcentaje_riesgo_ui(mapa["riesgo_pct"], cfg["riesgo_pct"])
             if "ratio_rr" in mapa and mapa["ratio_rr"]:
                 cfg["ratio_rr"] = float(mapa["ratio_rr"])
             if "umbral_confluencia_habilitado" in mapa:
@@ -406,7 +421,7 @@ class IntradayStateManager:
             os.makedirs(carpeta, exist_ok=True)
 
         riesgo_raw = float(params["riesgo_pct"])
-        riesgo_pct_guardar = round(riesgo_raw * 100, 4) if riesgo_raw <= 1.0 else round(riesgo_raw, 4)
+        riesgo_pct_guardar = round(riesgo_raw * 100.0, 4) if riesgo_raw <= 0.15 else round(riesgo_raw, 4)
 
         eventos_df = params.get("eventos_macro")
         if isinstance(eventos_df, pd.DataFrame):
@@ -594,6 +609,9 @@ class IntradayStateManager:
     def aplicar_config_a_session_state(cls, cfg: dict) -> None:
         """Sincroniza st.session_state de forma explícita con la configuración cargada."""
         st.session_state["cfg_inicial"] = cfg
+        st.session_state["slider_riesgo_pct"] = cls._a_porcentaje_riesgo_ui(
+            cfg.get("riesgo_pct", 0.5)
+        )
         st.session_state["tickers_intradia"] = list(cfg["tickers"])
         st.session_state["opciones_tickers"] = list(cfg["tickers"])
         st.session_state["input_nuevo_ticker"] = ""

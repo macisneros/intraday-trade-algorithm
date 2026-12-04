@@ -51,7 +51,7 @@ class IntradayChartsView:
         )
 
         fig.update_layout(
-            title=f"Matriz de Votos ({marco} · {estilo}) — {len(cols_estrategias)} Estrategias",
+            title=f"Matriz de Votos de Estrategias",
             height=max(320, len(df_est) * 42 + 100),
             margin=dict(l=20, r=20, t=50, b=20),
             xaxis_side="top",
@@ -98,7 +98,7 @@ class IntradayChartsView:
         )
 
         fig.update_layout(
-            title=f"Matriz de Salud ({marco} · {estilo}) — {len(cols_indicadores)} Indicadores",
+            title=f"Matriz de Salud de Indicadores",
             height=max(320, len(df_ind) * 42 + 100),
             margin=dict(l=20, r=20, t=50, b=20),
             xaxis_side="top",

@@ -517,6 +517,25 @@ class IntradayDashboardApp:
             page_icon="📈",
             layout="wide",
             initial_sidebar_state="expanded",
+            menu_items={
+                "Get Help": None,
+                "Report a bug": None,
+                "About": None,
+            },
+        )
+        st.markdown(
+            """
+            <style>
+            [data-testid="stDeployButton"],
+            .stDeployButton,
+            [data-testid="stToolbarActionButton"],
+            [data-testid="stMainMenu"] {
+                display: none !important;
+                visibility: hidden !important;
+            }
+            </style>
+            """,
+            unsafe_allow_html=True,
         )
         IntradayStateManager.inicializar()
         self.sidebar = IntradaySidebarView()
@@ -632,7 +651,7 @@ class IntradayDashboardApp:
 
         estado_auto = "Activo (cada 5m)" if auto_activo else "Pausado"
         st.caption(
-            f"🕒 Descarga: **{hora_ny}** | Última vela ({marco_activo}): **{ultima_vela_spy}** | "
+            f"🕒 Descarga: **{hora_ny}** | Última vela: **{ultima_vela_spy}** | "
             f"Auto-refresco: **{estado_auto}** | Macro: **{params.get('modo_macro', 'NORMAL')} / {params.get('sesgo_macro', 'NEUTRAL')}**"
         )
 
@@ -791,18 +810,23 @@ class IntradayDashboardApp:
                 datos_mtf=datos_mtf,
             )
 
-        col1, col2, col3, col4 = st.columns(4)
-        senales_activas = cuadro_est[
-            ~cuadro_est["Veredicto"].str.startswith("ESPERAR")
-            & (cuadro_est["Veredicto"] != "NEUTRAL")
-        ]
+        veredictos_norm = (
+            cuadro_est["Veredicto"].astype(str).str.strip().str.upper()
+            if "Veredicto" in cuadro_est.columns
+            else pd.Series(dtype=str)
+        )
+        compras_accionables = cuadro_est[veredictos_norm.isin({"COMPRA", "LONG", "BUY"})]
+        ventas_accionables = cuadro_est[veredictos_norm.isin({"VENTA", "SHORT", "SELL"})]
+
         lider_rvol = scanner_df.iloc[0]["Ticker"] if not scanner_df.empty else "-"
         rvol_top = scanner_df.iloc[0]["RVOL_Apertura"] if not scanner_df.empty else 0.0
 
+        col1, col2, col3, col4, col5 = st.columns(5)
         col1.metric("Marco Temporal", marco_activo)
-        col2.metric("Señales Accionables", f"{len(senales_activas)} / {len(cuadro_est)}")
-        col3.metric("Líder Actividad (RVOL)", f"{lider_rvol} ({rvol_top:.2f}x)")
-        col4.metric(
+        col2.metric("Compras Accionables", f"{len(compras_accionables)}")
+        col3.metric("Ventas Accionables", f"{len(ventas_accionables)}")
+        col4.metric("Líder Actividad (RVOL)", f"{lider_rvol} ({rvol_top:.2f}x)")
+        col5.metric(
             "Riesgo por Operación", f"${params['capital'] * params['riesgo_pct']:,.2f}"
         )
 
@@ -813,10 +837,6 @@ class IntradayDashboardApp:
         ])
 
         with tab1:
-            st.subheader(
-                f"Confluencia Integrada en {marco_activo}: Estrategias + Indicadores + Flujo"
-            )
-
             cols_base = [
                 "Ticker",
                 "Est_Neto",
@@ -1084,7 +1104,7 @@ class IntradayDashboardApp:
 
             if not ocultar_ejecucion:
                 st.markdown(
-                    f"#### Cuadro Detallado de Ejecución y Sizing ({marco_activo})"
+                    f"#### Cuadro Detallado de Ejecución y Sizing"
                 )
                 if not columnas_visibles:
                     st.info("Todavía no se han añadido vistas")
@@ -1114,7 +1134,7 @@ class IntradayDashboardApp:
 
             st.divider()
 
-            st.subheader(f"2. Diagnóstico Numérico Puro ({marco_activo})")
+            st.subheader(f"2. Diagnóstico Numérico Puro")
             cols_numericas = [
                 "Ticker",
                 "Marco",
@@ -1151,7 +1171,7 @@ class IntradayDashboardApp:
             )
 
         with tab3:
-            st.subheader(f"Inspección Visual de Estructura ({marco_activo})")
+            st.subheader(f"Inspección Visual de Estructura")
             opciones_grafico = [
                 t
                 for t in datos_mtf.keys()
@@ -1200,7 +1220,7 @@ class IntradayDashboardApp:
 
     def run(self):
         params = self.sidebar.render()
-        st.title(f"⚡ Mesa de Análisis — Marco Activo: {params['marco']}")
+        st.title(f"⚡ Mesa de Análisis")
 
         if not params["tickers"]:
             st.warning(
