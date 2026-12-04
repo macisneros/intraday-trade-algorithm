@@ -289,62 +289,91 @@ def render_controles_filtro_filas_tablas(
     }
 
 
-def render_controles_filtro_estados_heatmaps(cfg: dict | None = None) -> dict:
-    """Renderiza en el sidebar el filtro habilitable por estado/dirección de fila completa para mapas de calor."""
-    cfg_actual = cfg if isinstance(cfg, dict) else st.session_state.get("cfg_inicial", {})
-    cache_previo = st.session_state.get("_hm_filtro_estados_cache", {})
+def render_controles_filtro_estados_heatmaps(cfg: dict) -> dict[str, bool]:
+    if "_hm_ultima_seleccion_estados" not in st.session_state:
+        st.session_state["_hm_ultima_seleccion_estados"] = {
+            "long_alcista": bool(cfg.get("hm_chk_long_alcista", True)),
+            "neutral": bool(cfg.get("hm_chk_neutral", True)),
+            "short_bajista": bool(cfg.get("hm_chk_short_bajista", True)),
+        }
 
-    defaults = {
-        "hm_filtro_estados_activo": False,
-        "hm_chk_long_alcista": True,
-        "hm_chk_neutral": True,
-        "hm_chk_short_bajista": True,
-    }
+    if "hm_filtro_estados_activo" not in st.session_state:
+        st.session_state["hm_filtro_estados_activo"] = bool(
+            cfg.get("hm_filtro_estados_activo", False)
+        )
 
-    for clave, def_val in defaults.items():
-        if clave not in st.session_state:
-            if clave in cfg_actual:
-                st.session_state[clave] = bool(cfg_actual[clave])
-            elif isinstance(cache_previo, dict) and clave in cache_previo:
-                st.session_state[clave] = bool(cache_previo[clave])
-            else:
-                st.session_state[clave] = def_val
+    ultima = st.session_state["_hm_ultima_seleccion_estados"]
+    for k_widget, k_sel in (
+        ("hm_chk_long_alcista", "long_alcista"),
+        ("hm_chk_neutral", "neutral"),
+        ("hm_chk_short_bajista", "short_bajista"),
+    ):
+        if k_widget not in st.session_state:
+            st.session_state[k_widget] = bool(ultima.get(k_sel, True))
 
-    activo = st.checkbox(
-        "Filtrar por estado / dirección",
-        key="hm_filtro_estados_activo",
-        on_change=_sincronizar_filtro_estados_hm_a_cfg,
+    def _sincronizar_ultima_seleccion() -> None:
+        st.session_state["_hm_ultima_seleccion_estados"] = {
+            "long_alcista": bool(st.session_state.get("hm_chk_long_alcista", False)),
+            "neutral": bool(st.session_state.get("hm_chk_neutral", False)),
+            "short_bajista": bool(st.session_state.get("hm_chk_short_bajista", False)),
+        }
+        _sincronizar_filtro_estados_hm_a_cfg()
+
+    def _al_cambiar_filtro_principal() -> None:
+        if bool(st.session_state.get("hm_filtro_estados_activo", False)):
+            sel = st.session_state.get("_hm_ultima_seleccion_estados", {})
+            st.session_state["hm_chk_long_alcista"] = bool(sel.get("long_alcista", True))
+            st.session_state["hm_chk_neutral"] = bool(sel.get("neutral", True))
+            st.session_state["hm_chk_short_bajista"] = bool(sel.get("short_bajista", True))
+        _sincronizar_filtro_estados_hm_a_cfg()
+
+    activo = bool(
+        st.checkbox(
+            "Filtrar por estado / dirección",
+            key="hm_filtro_estados_activo",
+            on_change=_al_cambiar_filtro_principal,
+        )
     )
 
-    long_alcista = False
-    neutral = False
-    short_bajista = False
+    if not activo:
+        return {
+            "activo": False,
+            "long_alcista": bool(st.session_state["_hm_ultima_seleccion_estados"]["long_alcista"]),
+            "neutral": bool(st.session_state["_hm_ultima_seleccion_estados"]["neutral"]),
+            "short_bajista": bool(st.session_state["_hm_ultima_seleccion_estados"]["short_bajista"]),
+        }
 
-    if activo:
-        _, col_sangria = st.columns([0.10, 0.90])
-        with col_sangria:
-            long_alcista = st.checkbox(
+    _, col_sub = st.columns([0.12, 0.88])
+    with col_sub:
+        long_alcista = bool(
+            st.checkbox(
                 "LONG / ALCISTA",
                 key="hm_chk_long_alcista",
-                on_change=_sincronizar_filtro_estados_hm_a_cfg,
+                on_change=_sincronizar_ultima_seleccion,
             )
-            neutral = st.checkbox(
+        )
+        neutral = bool(
+            st.checkbox(
                 "NEUTRAL",
                 key="hm_chk_neutral",
-                on_change=_sincronizar_filtro_estados_hm_a_cfg,
+                on_change=_sincronizar_ultima_seleccion,
             )
-            short_bajista = st.checkbox(
+        )
+        short_bajista = bool(
+            st.checkbox(
                 "SHORT / BAJISTA",
                 key="hm_chk_short_bajista",
-                on_change=_sincronizar_filtro_estados_hm_a_cfg,
+                on_change=_sincronizar_ultima_seleccion,
             )
+        )
 
-    _sincronizar_filtro_estados_hm_a_cfg()
+    _sincronizar_ultima_seleccion()
+
     return {
-        "hm_filtro_estados_activo": bool(activo),
-        "hm_chk_long_alcista": bool(long_alcista),
-        "hm_chk_short_bajista": bool(short_bajista),
-        "hm_chk_neutral": bool(neutral),
+        "activo": True,
+        "long_alcista": long_alcista,
+        "neutral": neutral,
+        "short_bajista": short_bajista,
     }
 
 
@@ -472,46 +501,30 @@ def filtrar_heatmaps_conjuntos_por_estados(
     col_ticker: str = "Ticker",
     excluir_cols: set[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Une internamente las columnas de ambos mapas de calor para filtrar por fila completa sin cambiar su vista."""
     base_est = pd.DataFrame() if df_est is None else df_est.copy()
     base_ind = pd.DataFrame() if df_ind is None else df_ind.copy()
 
     if not activo:
         return base_est, base_ind
 
-    if base_est.empty or base_ind.empty:
+    if base_est.empty or base_ind.empty or col_ticker not in base_est.columns or col_ticker not in base_ind.columns:
         return base_est.iloc[0:0].copy(), base_ind.iloc[0:0].copy()
 
-    if col_ticker not in base_est.columns or col_ticker not in base_ind.columns:
-        return (
-            filtrar_df_por_estados_fila(
-                base_est, activo, long_alcista, short_bajista, neutral, excluir_cols
-            ),
-            filtrar_df_por_estados_fila(
-                base_ind, activo, long_alcista, short_bajista, neutral, excluir_cols
-            ),
-        )
-
-    ignorar = {
-        str(c).strip().upper()
-        for c in (excluir_cols or {"TICKER", "MARCO", "HORA_NY"})
-    }
-
-    est_work = base_est.copy()
-    ind_work = base_ind.copy()
-    est_work["_tk_join"] = est_work[col_ticker].astype(str).str.strip().str.upper()
-    ind_work["_tk_join"] = ind_work[col_ticker].astype(str).str.strip().str.upper()
-
     cols_est = [
-        c
-        for c in est_work.columns
-        if c != "_tk_join" and str(c).strip().upper() not in ignorar
+        c for c in base_est.columns
+        if c in ("E1_ORB", "E2_VWAP", "E3_ST", "E4_SQZ", "E5_VOL")
+        or (str(c).startswith("E") and len(str(c)) > 1 and str(c)[1].isdigit())
     ]
     cols_ind = [
-        c
-        for c in ind_work.columns
-        if c not in (col_ticker, "_tk_join") and str(c).strip().upper() not in ignorar
+        c for c in base_ind.columns
+        if c in ("I1_EMA", "I2_ADX", "I3_RSI", "I4_BB")
+        or (str(c).startswith("I") and len(str(c)) > 1 and str(c)[1].isdigit())
     ]
+
+    est_work = base_est[[col_ticker] + cols_est].copy()
+    ind_work = base_ind[[col_ticker] + cols_ind].copy()
+    est_work["_tk_join"] = est_work[col_ticker].astype(str).str.strip().str.upper()
+    ind_work["_tk_join"] = ind_work[col_ticker].astype(str).str.strip().str.upper()
 
     df_combinado = pd.merge(
         est_work[["_tk_join"] + cols_est],
@@ -530,15 +543,14 @@ def filtrar_heatmaps_conjuntos_por_estados(
     )
 
     tickers_validos = set(cumple_df["_tk_join"].tolist()) if not cumple_df.empty else set()
-
     est_filtrado = (
-        est_work[est_work["_tk_join"].isin(tickers_validos)]
-        .drop(columns=["_tk_join"])
+        base_est[base_est[col_ticker].astype(str).str.strip().str.upper().isin(tickers_validos)]
+        .copy()
         .reset_index(drop=True)
     )
     ind_filtrado = (
-        ind_work[ind_work["_tk_join"].isin(tickers_validos)]
-        .drop(columns=["_tk_join"])
+        base_ind[base_ind[col_ticker].astype(str).str.strip().str.upper().isin(tickers_validos)]
+        .copy()
         .reset_index(drop=True)
     )
     return est_filtrado, ind_filtrado

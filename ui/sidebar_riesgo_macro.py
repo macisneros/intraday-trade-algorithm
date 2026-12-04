@@ -1,3 +1,4 @@
+import numpy as np
 import streamlit as st
 from ui.sidebar_helpers import (
     ESCENAS_MACRO,
@@ -20,14 +21,14 @@ def render_gestion_riesgo(cfg: dict) -> dict:
             step=500.0,
         )
         riesgo_pct = (
-            st.slider(
-                "Riesgo Máximo por Operación (%)",
-                min_value=0.1,
-                max_value=5.0,
-                value=float(cfg.get("riesgo_pct", 0.01) * 100.0),
-                step=0.1,
-            )
-            / 100.0
+                st.slider(
+                    "Riesgo Máximo por Operación (%)",
+                    min_value=0.1,
+                    max_value=15.0,
+                    value=float(np.clip(cfg.get("riesgo_pct", 0.01) * 100.0, 0.1, 15.0)),
+                    step=0.1,
+                )
+                / 100.0
         )
         ratio_rr = st.number_input(
             "Ratio Riesgo / Beneficio (R:R)",
@@ -134,7 +135,7 @@ def render_contexto_macro(cfg: dict) -> dict:
             options=["Todos los activos", "Solo activos indicados"],
             index=0
             if cfg.get("alcance_pausa_noticia", "Todos los activos")
-            == "Todos los activos"
+               == "Todos los activos"
             else 1,
             help="Elige si frena todo el panel o solo los tickers que escribas abajo.",
         )
@@ -331,15 +332,15 @@ def render_ajustes_avanzados(cfg: dict, activos_disponibles: list[str] | None = 
         ]
 
         consenso_mtf_estricto = (
-            st.radio(
-                "Regla de consenso:",
-                options=["100% alineados", "Mayoría (>50%)"],
-                index=0 if bool(cfg.get("consenso_mtf_estricto", True)) else 1,
-                horizontal=True,
-                disabled=not exigir_alineacion_mtf,
-                key="mtf_regla_consenso_radio",
-            )
-            == "100% alineados"
+                st.radio(
+                    "Regla de consenso:",
+                    options=["100% alineados", "Mayoría (>50%)"],
+                    index=0 if bool(cfg.get("consenso_mtf_estricto", True)) else 1,
+                    horizontal=True,
+                    disabled=not exigir_alineacion_mtf,
+                    key="mtf_regla_consenso_radio",
+                )
+                == "100% alineados"
         )
 
         st.markdown("**Ponderación de Confluencia (Score Total)**")
