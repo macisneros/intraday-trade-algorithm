@@ -3,6 +3,7 @@ import os
 import pandas as pd
 import streamlit as st
 import config
+from ui.sidebar_helpers import normalizar_subconjuntos_hm
 
 
 class IntradayStateManager:
@@ -168,6 +169,7 @@ class IntradayStateManager:
             "hm_chk_long_alcista": True,
             "hm_chk_neutral": True,
             "hm_chk_short_bajista": True,
+            "hm_subconjuntos_estados": [],
             "vistas": {
                 "ticker": True,
                 "contexto": True,
@@ -272,6 +274,10 @@ class IntradayStateManager:
             if "hm_chk_short_bajista" in mapa:
                 cfg["hm_chk_short_bajista"] = cls._parsear_bool(
                     mapa["hm_chk_short_bajista"], cfg["hm_chk_short_bajista"]
+                )
+            if "hm_subconjuntos_estados" in mapa:
+                cfg["hm_subconjuntos_estados"] = normalizar_subconjuntos_hm(
+                    mapa["hm_subconjuntos_estados"]
                 )
             if "vistas" in mapa and mapa["vistas"]:
                 parsed_vistas = json.loads(mapa["vistas"])
@@ -469,6 +475,11 @@ class IntradayStateManager:
             ),
             True,
         )
+        hm_subconjuntos_raw = params.get(
+            "hm_subconjuntos_estados",
+            params.get("subconjuntos", st.session_state.get("hm_subconjuntos_estados", [])),
+        )
+        hm_subconjuntos_guardar = normalizar_subconjuntos_hm(hm_subconjuntos_raw)
 
         ntfy_reglas_raw = params.get("ntfy_reglas_tickers")
         if ntfy_reglas_raw is None:
@@ -524,6 +535,10 @@ class IntradayStateManager:
             {"parametro": "hm_chk_long_alcista", "valor": str(hm_long_guardar)},
             {"parametro": "hm_chk_neutral", "valor": str(hm_neutral_guardar)},
             {"parametro": "hm_chk_short_bajista", "valor": str(hm_short_guardar)},
+            {
+                "parametro": "hm_subconjuntos_estados",
+                "valor": json.dumps(hm_subconjuntos_guardar, ensure_ascii=False),
+            },
             {"parametro": "vistas", "valor": vistas_json},
             {"parametro": "ocultar_favoritos", "valor": str(ocultar_fav)},
             {"parametro": "capital", "valor": str(float(params["capital"]))},
@@ -608,6 +623,19 @@ class IntradayStateManager:
         st.session_state["hm_chk_short_bajista"] = bool(
             cfg.get("hm_chk_short_bajista", True)
         )
+        sub_cargados = normalizar_subconjuntos_hm(cfg.get("hm_subconjuntos_estados", []))
+        if not sub_cargados and bool(cfg.get("hm_filtro_estados_activo", False)):
+            from ui.sidebar_helpers import normalizar_subconjunto_estados
+
+            sub_ini = normalizar_subconjunto_estados(
+                long_alcista=bool(cfg.get("hm_chk_long_alcista", True)),
+                neutral=bool(cfg.get("hm_chk_neutral", True)),
+                short_bajista=bool(cfg.get("hm_chk_short_bajista", True)),
+            )
+            if sub_ini:
+                sub_cargados = [sub_ini]
+        st.session_state["hm_subconjuntos_estados"] = sub_cargados
+        st.session_state["hm_aviso_subconjunto"] = ""
 
         vistas = cfg.get("vistas", {}) if isinstance(cfg.get("vistas"), dict) else {}
         st.session_state["vista_col_ticker"] = bool(vistas.get("ticker", True))

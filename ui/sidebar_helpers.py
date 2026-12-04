@@ -1,4 +1,5 @@
 from datetime import datetime
+import json
 from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
@@ -12,12 +13,20 @@ OPCIONES_FILTRO_FILAS = ["Todos los activos", "Solo favoritos", "Activos en espe
 ESTADOS_LONG_ALCISTA = {"LONG", "ALCISTA"}
 ESTADOS_SHORT_BAJISTA = {"SHORT", "BAJISTA"}
 ESTADOS_NEUTRAL = {"NEUTRAL"}
+ESTADOS_VALIDOS_HM = {"LONG_ALCISTA", "SHORT_BAJISTA", "NEUTRAL"}
+ORDEN_ESTADOS_HM = ("LONG_ALCISTA", "NEUTRAL", "SHORT_BAJISTA")
+ETIQUETAS_ESTADOS_HM = {
+    "LONG_ALCISTA": "LONG / ALCISTA",
+    "NEUTRAL": "NEUTRAL",
+    "SHORT_BAJISTA": "SHORT / BAJISTA",
+}
 
 CLAVES_FILTRO_ESTADOS_HM = (
     "hm_filtro_estados_activo",
     "hm_chk_long_alcista",
     "hm_chk_neutral",
     "hm_chk_short_bajista",
+    "hm_subconjuntos_estados",
 )
 
 ESCENAS_MACRO = {
@@ -183,6 +192,72 @@ def recolectar_activos_disponibles(tickers_sel: list[str], cfg: dict) -> list[st
     )
 
 
+def normalizar_subconjunto_estados(
+    long_alcista: bool = False,
+    neutral: bool = False,
+    short_bajista: bool = False,
+) -> list[str]:
+    """Devuelve el subconjunto ordenado de estados marcados."""
+    estados: list[str] = []
+    if long_alcista:
+        estados.append("LONG_ALCISTA")
+    if neutral:
+        estados.append("NEUTRAL")
+    if short_bajista:
+        estados.append("SHORT_BAJISTA")
+    return estados
+
+
+def normalizar_subconjuntos_hm(raw_subconjuntos) -> list[list[str]]:
+    """Normaliza una lista de subconjuntos evitando duplicados exactos y respetando el orden canónico."""
+    datos = raw_subconjuntos
+    if isinstance(datos, str) and datos.strip():
+        try:
+            datos = json.loads(datos.strip())
+        except Exception:
+            datos = []
+
+    if not isinstance(datos, (list, tuple)):
+        return []
+
+    resultado: list[list[str]] = []
+    vistos: set[tuple[str, ...]] = set()
+
+    for item in datos:
+        if isinstance(item, dict):
+            candidatos = [
+                k
+                for k, v in item.items()
+                if str(k).strip().upper() in ESTADOS_VALIDOS_HM and bool(v)
+            ]
+        elif isinstance(item, (list, tuple, set)):
+            candidatos = [str(x).strip().upper() for x in item if str(x).strip()]
+        else:
+            candidatos = []
+
+        set_est = {c for c in candidatos if c in ESTADOS_VALIDOS_HM}
+        if not set_est:
+            continue
+
+        ordenado = [est for est in ORDEN_ESTADOS_HM if est in set_est]
+        clave = tuple(ordenado)
+        if clave not in vistos:
+            vistos.add(clave)
+            resultado.append(ordenado)
+
+    return resultado
+
+
+def formatear_subconjunto_estados(estados: list[str] | set[str] | tuple[str, ...]) -> str:
+    set_est = {str(e).strip().upper() for e in (estados or []) if str(e).strip()}
+    partes = [
+        ETIQUETAS_ESTADOS_HM[est]
+        for est in ORDEN_ESTADOS_HM
+        if est in set_est
+    ]
+    return " + ".join(partes)
+
+
 def _sincronizar_filtro_filas_a_cfg() -> None:
     cfg = st.session_state.setdefault("cfg_inicial", {})
     modo = str(st.session_state.get("filtro_filas_modo", "Todos los activos")).strip()
@@ -199,6 +274,11 @@ def _sincronizar_filtro_filas_a_cfg() -> None:
 
 
 def _sincronizar_filtro_estados_hm_a_cfg() -> None:
+    subconjuntos = normalizar_subconjuntos_hm(
+        st.session_state.get("hm_subconjuntos_estados", [])
+    )
+    st.session_state["hm_subconjuntos_estados"] = subconjuntos
+
     estado_actual = {
         "hm_filtro_estados_activo": bool(
             st.session_state.get("hm_filtro_estados_activo", False)
@@ -212,6 +292,7 @@ def _sincronizar_filtro_estados_hm_a_cfg() -> None:
         "hm_chk_short_bajista": bool(
             st.session_state.get("hm_chk_short_bajista", True)
         ),
+        "hm_subconjuntos_estados": [list(s) for s in subconjuntos],
     }
     st.session_state["_hm_filtro_estados_cache"] = dict(estado_actual)
 
@@ -289,7 +370,7 @@ def render_controles_filtro_filas_tablas(
     }
 
 
-def render_controles_filtro_estados_heatmaps(cfg: dict) -> dict[str, bool]:
+def render_controles_filtro_estados_heatmaps(cfg: dict) -> dict:
     if "_hm_ultima_seleccion_estados" not in st.session_state:
         st.session_state["_hm_ultima_seleccion_estados"] = {
             "long_alcista": bool(cfg.get("hm_chk_long_alcista", True)),
@@ -301,6 +382,24 @@ def render_controles_filtro_estados_heatmaps(cfg: dict) -> dict[str, bool]:
         st.session_state["hm_filtro_estados_activo"] = bool(
             cfg.get("hm_filtro_estados_activo", False)
         )
+
+    if "hm_subconjuntos_estados" not in st.session_state:
+        sub_cfg = normalizar_subconjuntos_hm(cfg.get("hm_subconjuntos_estados", []))
+        if not sub_cfg and bool(cfg.get("hm_filtro_estados_activo", False)):
+            sub_ini = normalizar_subconjunto_estados(
+                long_alcista=bool(cfg.get("hm_chk_long_alcista", True)),
+                neutral=bool(cfg.get("hm_chk_neutral", True)),
+                short_bajista=bool(cfg.get("hm_chk_short_bajista", True)),
+            )
+            if sub_ini:
+                sub_cfg = [sub_ini]
+        st.session_state["hm_subconjuntos_estados"] = sub_cfg
+    else:
+        st.session_state["hm_subconjuntos_estados"] = normalizar_subconjuntos_hm(
+            st.session_state["hm_subconjuntos_estados"]
+        )
+
+    st.session_state.setdefault("hm_aviso_subconjunto", "")
 
     ultima = st.session_state["_hm_ultima_seleccion_estados"]
     for k_widget, k_sel in (
@@ -317,6 +416,7 @@ def render_controles_filtro_estados_heatmaps(cfg: dict) -> dict[str, bool]:
             "neutral": bool(st.session_state.get("hm_chk_neutral", False)),
             "short_bajista": bool(st.session_state.get("hm_chk_short_bajista", False)),
         }
+        st.session_state["hm_aviso_subconjunto"] = ""
         _sincronizar_filtro_estados_hm_a_cfg()
 
     def _al_cambiar_filtro_principal() -> None:
@@ -325,6 +425,7 @@ def render_controles_filtro_estados_heatmaps(cfg: dict) -> dict[str, bool]:
             st.session_state["hm_chk_long_alcista"] = bool(sel.get("long_alcista", True))
             st.session_state["hm_chk_neutral"] = bool(sel.get("neutral", True))
             st.session_state["hm_chk_short_bajista"] = bool(sel.get("short_bajista", True))
+        st.session_state["hm_aviso_subconjunto"] = ""
         _sincronizar_filtro_estados_hm_a_cfg()
 
     activo = bool(
@@ -335,12 +436,17 @@ def render_controles_filtro_estados_heatmaps(cfg: dict) -> dict[str, bool]:
         )
     )
 
+    subconjuntos_actuales = normalizar_subconjuntos_hm(
+        st.session_state.get("hm_subconjuntos_estados", [])
+    )
+
     if not activo:
         return {
             "activo": False,
             "long_alcista": bool(st.session_state["_hm_ultima_seleccion_estados"]["long_alcista"]),
             "neutral": bool(st.session_state["_hm_ultima_seleccion_estados"]["neutral"]),
             "short_bajista": bool(st.session_state["_hm_ultima_seleccion_estados"]["short_bajista"]),
+            "subconjuntos": subconjuntos_actuales,
         }
 
     _, col_sub = st.columns([0.12, 0.88])
@@ -367,6 +473,64 @@ def render_controles_filtro_estados_heatmaps(cfg: dict) -> dict[str, bool]:
             )
         )
 
+        sub_seleccionado = normalizar_subconjunto_estados(
+            long_alcista=long_alcista,
+            neutral=neutral,
+            short_bajista=short_bajista,
+        )
+        texto_seleccion = formatear_subconjunto_estados(sub_seleccionado) or "Ninguno"
+        st.caption(f"Subconjunto seleccionado: **{texto_seleccion}**")
+
+        if st.button(
+            "➕ Agregar subconjunto",
+            key="btn_agregar_subconjunto_hm",
+            use_container_width=True,
+        ):
+            if not sub_seleccionado:
+                st.session_state["hm_aviso_subconjunto"] = (
+                    "⚠️ Marca al menos un estado antes de agregar el subconjunto."
+                )
+            elif sub_seleccionado in subconjuntos_actuales:
+                st.session_state["hm_aviso_subconjunto"] = (
+                    f"ℹ️ El subconjunto **{texto_seleccion}** ya está cargado."
+                )
+            else:
+                subconjuntos_actuales.append(sub_seleccionado)
+                st.session_state["hm_subconjuntos_estados"] = subconjuntos_actuales
+                st.session_state["hm_aviso_subconjunto"] = ""
+                _sincronizar_filtro_estados_hm_a_cfg()
+            st.rerun()
+
+        aviso_sub = str(st.session_state.get("hm_aviso_subconjunto", "")).strip()
+        if aviso_sub:
+            st.warning(aviso_sub)
+
+        st.markdown("**Subconjuntos cargados:**")
+        if not subconjuntos_actuales:
+            st.caption("Sin subconjuntos cargados (no se mostrarán filas hasta agregar al menos uno).")
+        else:
+            for idx, sub in enumerate(list(subconjuntos_actuales)):
+                c_lbl, c_rem = st.columns([4.2, 0.8])
+                c_lbl.markdown(f"• **{formatear_subconjunto_estados(sub)}**")
+                if c_rem.button("✖", key=f"quitar_subconjunto_hm_{idx}", help="Quitar subconjunto"):
+                    actualizados = [
+                        s for i, s in enumerate(subconjuntos_actuales) if i != idx
+                    ]
+                    st.session_state["hm_subconjuntos_estados"] = actualizados
+                    st.session_state["hm_aviso_subconjunto"] = ""
+                    _sincronizar_filtro_estados_hm_a_cfg()
+                    st.rerun()
+
+            if st.button(
+                "🗑️ Limpiar subconjuntos",
+                key="btn_limpiar_subconjuntos_hm",
+                use_container_width=True,
+            ):
+                st.session_state["hm_subconjuntos_estados"] = []
+                st.session_state["hm_aviso_subconjunto"] = ""
+                _sincronizar_filtro_estados_hm_a_cfg()
+                st.rerun()
+
     _sincronizar_ultima_seleccion()
 
     return {
@@ -374,6 +538,9 @@ def render_controles_filtro_estados_heatmaps(cfg: dict) -> dict[str, bool]:
         "long_alcista": long_alcista,
         "neutral": neutral,
         "short_bajista": short_bajista,
+        "subconjuntos": normalizar_subconjuntos_hm(
+            st.session_state.get("hm_subconjuntos_estados", [])
+        ),
     }
 
 
@@ -429,6 +596,7 @@ def filtrar_df_por_estados_fila(
     long_alcista: bool = False,
     short_bajista: bool = False,
     neutral: bool = False,
+    subconjuntos: list[set[str] | list[str] | tuple[str, ...]] | None = None,
     excluir_cols: set[str] | None = None,
 ) -> pd.DataFrame:
     if df is None or df.empty:
@@ -437,15 +605,24 @@ def filtrar_df_por_estados_fila(
     if not activo:
         return df.copy()
 
-    categorias_marcadas: set[str] = set()
-    if long_alcista:
-        categorias_marcadas.add("LONG_ALCISTA")
-    if short_bajista:
-        categorias_marcadas.add("SHORT_BAJISTA")
-    if neutral:
-        categorias_marcadas.add("NEUTRAL")
+    subconjuntos_objetivo: list[set[str]] = []
+    if subconjuntos is not None:
+        for sub in normalizar_subconjuntos_hm(subconjuntos):
+            set_sub = set(sub)
+            if set_sub and set_sub not in subconjuntos_objetivo:
+                subconjuntos_objetivo.append(set_sub)
+    else:
+        sub_actual: set[str] = set()
+        if long_alcista:
+            sub_actual.add("LONG_ALCISTA")
+        if short_bajista:
+            sub_actual.add("SHORT_BAJISTA")
+        if neutral:
+            sub_actual.add("NEUTRAL")
+        if sub_actual:
+            subconjuntos_objetivo.append(sub_actual)
 
-    if not categorias_marcadas:
+    if not subconjuntos_objetivo:
         return df.iloc[0:0].copy()
 
     ignorar = {
@@ -485,7 +662,7 @@ def filtrar_df_por_estados_fila(
             cats_fila.update(_categorizar_valor(row[col]))
         if not cats_fila:
             return False
-        return cats_fila == categorias_marcadas
+        return any(cats_fila == sub_exacto for sub_exacto in subconjuntos_objetivo)
 
     mascara = df.apply(_fila_cumple, axis=1)
     return df[mascara].copy().reset_index(drop=True)
@@ -498,6 +675,7 @@ def filtrar_heatmaps_conjuntos_por_estados(
     long_alcista: bool = False,
     short_bajista: bool = False,
     neutral: bool = False,
+    subconjuntos: list[set[str] | list[str] | tuple[str, ...]] | None = None,
     col_ticker: str = "Ticker",
     excluir_cols: set[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -539,6 +717,7 @@ def filtrar_heatmaps_conjuntos_por_estados(
         long_alcista=long_alcista,
         short_bajista=short_bajista,
         neutral=neutral,
+        subconjuntos=subconjuntos,
         excluir_cols={"_tk_join"},
     )
 

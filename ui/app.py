@@ -14,6 +14,7 @@ from intraday_advisor import MultiTimeframeIntradayAdvisor
 from ui.sidebar_helpers import (
     filtrar_df_por_ticker,
     filtrar_heatmaps_conjuntos_por_estados,
+    normalizar_subconjuntos_hm,
 )
 from ui.state_manager import IntradayStateManager
 from ui.sidebar_view import IntradaySidebarView
@@ -1000,6 +1001,12 @@ class IntradayDashboardApp:
                     params.get("hm_chk_neutral", True),
                 )
             )
+            subconjuntos_activos = normalizar_subconjuntos_hm(
+                st.session_state.get(
+                    "hm_subconjuntos_estados",
+                    params.get("hm_subconjuntos_estados", []),
+                )
+            )
 
             aviso_heatmap = ""
             if modo_filtro == "Solo favoritos" and not favoritos_sel:
@@ -1025,14 +1032,13 @@ class IntradayDashboardApp:
                 long_alcista=chk_long_alcista,
                 short_bajista=chk_short_bajista,
                 neutral=chk_neutral,
+                subconjuntos=subconjuntos_activos,
             )
 
             if not aviso_heatmap and (est_hm_final.empty or ind_hm_final.empty):
-                if habilitar_filtro_estados and not (
-                    chk_long_alcista or chk_short_bajista or chk_neutral
-                ):
+                if habilitar_filtro_estados and not subconjuntos_activos:
                     aviso_heatmap = (
-                        "Activa al menos una opción (LONG/ALCISTA, SHORT/BAJISTA o NEUTRAL) en el sidebar para mostrar filas."
+                        "Agrega al menos un subconjunto de estados en el sidebar para mostrar filas."
                     )
                 else:
                     aviso_heatmap = (

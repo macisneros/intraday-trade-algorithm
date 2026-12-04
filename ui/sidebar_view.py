@@ -1,7 +1,7 @@
 import streamlit as st
 from ui.sidebar_alertas_ntfy import render_notificaciones, render_seccion_alertas
 from ui.sidebar_general import render_config_y_radar, render_vistas
-from ui.sidebar_helpers import recolectar_activos_disponibles
+from ui.sidebar_helpers import normalizar_subconjuntos_hm, recolectar_activos_disponibles
 from ui.sidebar_riesgo_macro import (
     render_ajustes_avanzados,
     render_contexto_macro,
@@ -77,6 +77,9 @@ class IntradaySidebarView:
             )
             params_a_guardar["hm_chk_short_bajista"] = bool(
                 st.session_state.get("hm_chk_short_bajista", True)
+            )
+            params_a_guardar["hm_subconjuntos_estados"] = normalizar_subconjuntos_hm(
+                st.session_state.get("hm_subconjuntos_estados", [])
             )
             IntradayStateManager.guardar_configuracion(params_a_guardar)
             st.session_state["cfg_inicial"] = dict(params_a_guardar)
