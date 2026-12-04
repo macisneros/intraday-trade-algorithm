@@ -262,7 +262,7 @@ def render_controles_filtro_filas_tablas(
         t for t in st.session_state["filtro_filas_especificos"] if t in set_disp
     ]
 
-    st.markdown("**Filtrar mapa de calor:**")
+    st.markdown("**Filtrar filas de tablas:**")
     modo = st.radio(
         "Mostrar filas de:",
         options=OPCIONES_FILTRO_FILAS,
@@ -311,7 +311,7 @@ def render_controles_filtro_estados_heatmaps(cfg: dict | None = None) -> dict:
                 st.session_state[clave] = def_val
 
     activo = st.checkbox(
-        "Filtrar por direccion/estado",
+        "Filtrar mapas de calor por estado / dirección (fila completa)",
         key="hm_filtro_estados_activo",
         on_change=_sincronizar_filtro_estados_hm_a_cfg,
     )
@@ -408,15 +408,15 @@ def filtrar_df_por_estados_fila(
     if not activo:
         return df.copy()
 
-    permitidos: set[str] = set()
+    categorias_marcadas: set[str] = set()
     if long_alcista:
-        permitidos |= ESTADOS_LONG_ALCISTA
+        categorias_marcadas.add("LONG_ALCISTA")
     if short_bajista:
-        permitidos |= ESTADOS_SHORT_BAJISTA
+        categorias_marcadas.add("SHORT_BAJISTA")
     if neutral:
-        permitidos |= ESTADOS_NEUTRAL
+        categorias_marcadas.add("NEUTRAL")
 
-    if not permitidos:
+    if not categorias_marcadas:
         return df.iloc[0:0].copy()
 
     ignorar = {
@@ -429,22 +429,116 @@ def filtrar_df_por_estados_fila(
     if not cols_evaluar:
         return df.iloc[0:0].copy()
 
-    todos_conocidos = ESTADOS_LONG_ALCISTA | ESTADOS_SHORT_BAJISTA | ESTADOS_NEUTRAL
+    def _categorizar_valor(valor) -> list[str]:
+        if valor is None or (isinstance(valor, float) and pd.isna(valor)):
+            return []
+        txt = str(valor).strip().upper()
+        if not txt or txt in ("-", "N/A", "NONE", "NAN"):
+            return []
+        tokens = [
+            tok.strip()
+            for tok in txt.replace(",", "/").replace("|", "/").split("/")
+            if tok.strip()
+        ]
+        cats: list[str] = []
+        for tok in tokens:
+            if tok in ESTADOS_LONG_ALCISTA:
+                cats.append("LONG_ALCISTA")
+            elif tok in ESTADOS_SHORT_BAJISTA:
+                cats.append("SHORT_BAJISTA")
+            elif tok in ESTADOS_NEUTRAL:
+                cats.append("NEUTRAL")
+        return cats
 
     def _fila_cumple(row: pd.Series) -> bool:
+        cats_fila: set[str] = set()
         for col in cols_evaluar:
-            val_txt = str(row[col]).strip().upper()
-            if val_txt in todos_conocidos and val_txt not in permitidos:
-                return False
-            tokens = [
-                tok.strip()
-                for tok in val_txt.replace(",", "/").split("/")
-                if tok.strip()
-            ]
-            tokens_estado = [tok for tok in tokens if tok in todos_conocidos]
-            if tokens_estado and not all(tok in permitidos for tok in tokens_estado):
-                return False
-        return True
+            cats_fila.update(_categorizar_valor(row[col]))
+        if not cats_fila:
+            return False
+        return cats_fila == categorias_marcadas
 
     mascara = df.apply(_fila_cumple, axis=1)
     return df[mascara].copy().reset_index(drop=True)
+
+
+def filtrar_heatmaps_conjuntos_por_estados(
+    df_est: pd.DataFrame | None,
+    df_ind: pd.DataFrame | None,
+    activo: bool,
+    long_alcista: bool = False,
+    short_bajista: bool = False,
+    neutral: bool = False,
+    col_ticker: str = "Ticker",
+    excluir_cols: set[str] | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Une internamente las columnas de ambos mapas de calor para filtrar por fila completa sin cambiar su vista."""
+    base_est = pd.DataFrame() if df_est is None else df_est.copy()
+    base_ind = pd.DataFrame() if df_ind is None else df_ind.copy()
+
+    if not activo:
+        return base_est, base_ind
+
+    if base_est.empty or base_ind.empty:
+        return base_est.iloc[0:0].copy(), base_ind.iloc[0:0].copy()
+
+    if col_ticker not in base_est.columns or col_ticker not in base_ind.columns:
+        return (
+            filtrar_df_por_estados_fila(
+                base_est, activo, long_alcista, short_bajista, neutral, excluir_cols
+            ),
+            filtrar_df_por_estados_fila(
+                base_ind, activo, long_alcista, short_bajista, neutral, excluir_cols
+            ),
+        )
+
+    ignorar = {
+        str(c).strip().upper()
+        for c in (excluir_cols or {"TICKER", "MARCO", "HORA_NY"})
+    }
+
+    est_work = base_est.copy()
+    ind_work = base_ind.copy()
+    est_work["_tk_join"] = est_work[col_ticker].astype(str).str.strip().str.upper()
+    ind_work["_tk_join"] = ind_work[col_ticker].astype(str).str.strip().str.upper()
+
+    cols_est = [
+        c
+        for c in est_work.columns
+        if c != "_tk_join" and str(c).strip().upper() not in ignorar
+    ]
+    cols_ind = [
+        c
+        for c in ind_work.columns
+        if c not in (col_ticker, "_tk_join") and str(c).strip().upper() not in ignorar
+    ]
+
+    df_combinado = pd.merge(
+        est_work[["_tk_join"] + cols_est],
+        ind_work[["_tk_join"] + cols_ind],
+        on="_tk_join",
+        how="inner",
+    )
+
+    cumple_df = filtrar_df_por_estados_fila(
+        df_combinado,
+        activo=activo,
+        long_alcista=long_alcista,
+        short_bajista=short_bajista,
+        neutral=neutral,
+        excluir_cols={"_tk_join"},
+    )
+
+    tickers_validos = set(cumple_df["_tk_join"].tolist()) if not cumple_df.empty else set()
+
+    est_filtrado = (
+        est_work[est_work["_tk_join"].isin(tickers_validos)]
+        .drop(columns=["_tk_join"])
+        .reset_index(drop=True)
+    )
+    ind_filtrado = (
+        ind_work[ind_work["_tk_join"].isin(tickers_validos)]
+        .drop(columns=["_tk_join"])
+        .reset_index(drop=True)
+    )
+    return est_filtrado, ind_filtrado

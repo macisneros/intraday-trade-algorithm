@@ -11,7 +11,10 @@ import streamlit as st
 from market_data import YFinanceMultiTimeframeHandler
 from scanner import IntradayScanner
 from intraday_advisor import MultiTimeframeIntradayAdvisor
-from ui.sidebar_helpers import filtrar_df_por_estados_fila, filtrar_df_por_ticker
+from ui.sidebar_helpers import (
+    filtrar_df_por_ticker,
+    filtrar_heatmaps_conjuntos_por_estados,
+)
 from ui.state_manager import IntradayStateManager
 from ui.sidebar_view import IntradaySidebarView
 from ui.charts_view import IntradayChartsView
@@ -964,9 +967,10 @@ class IntradayDashboardApp:
             tickers_filtro_esp = list(
                 dict.fromkeys(
                     str(t).strip().upper()
-                    for t in st.session_state.get(
-                        "filtro_filas_especificos",
-                        params.get("filtro_filas", {}).get("tickers", []),
+                    for t in (
+                        st.session_state.get("filtro_filas_especificos")
+                        if "filtro_filas_especificos" in st.session_state
+                        else params.get("filtro_filas", {}).get("tickers", [])
                     )
                     if str(t).strip()
                 )
@@ -1014,15 +1018,9 @@ class IntradayDashboardApp:
                 cuadro_ind, modo_filtro, favoritos_sel, tickers_filtro_esp
             )
 
-            est_hm_final = filtrar_df_por_estados_fila(
-                cuadro_est_heatmap,
-                activo=habilitar_filtro_estados,
-                long_alcista=chk_long_alcista,
-                short_bajista=chk_short_bajista,
-                neutral=chk_neutral,
-            )
-            ind_hm_final = filtrar_df_por_estados_fila(
-                cuadro_ind_heatmap,
+            est_hm_final, ind_hm_final = filtrar_heatmaps_conjuntos_por_estados(
+                df_est=cuadro_est_heatmap,
+                df_ind=cuadro_ind_heatmap,
                 activo=habilitar_filtro_estados,
                 long_alcista=chk_long_alcista,
                 short_bajista=chk_short_bajista,

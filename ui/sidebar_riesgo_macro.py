@@ -146,11 +146,6 @@ def render_contexto_macro(cfg: dict) -> dict:
         )
 
         st.markdown("**Horario de datos y noticias programadas**")
-        horario_extendido = st.checkbox(
-            "Incluir premarket y after-hours",
-            value=bool(cfg.get("horario_extendido", False)),
-            help="Descarga también velas fuera del horario regular (9:30–16:00 NY).",
-        )
         bloquear_evento_macro = st.checkbox(
             "Pausar señales cerca de eventos programados",
             key="macro_bloqueo_chk",
@@ -211,9 +206,12 @@ def render_contexto_macro(cfg: dict) -> dict:
         st.caption(
             "Vuelve a 'Día normal' y desactiva pausa inmediata y bloqueo de evento."
         )
-        if st.button("🔄 Restablecer Normal", use_container_width=True, key="btn_reset_macro_normal"):
-            restablecer_estado_macro_normal()
-            st.rerun()
+        st.button(
+            "🔄 Restablecer Normal",
+            use_container_width=True,
+            key="btn_reset_macro_normal",
+            on_click=restablecer_estado_macro_normal,
+        )
 
     return {
         "escena_macro": st.session_state.get("macro_escena_select", escena_inicial),
@@ -222,7 +220,7 @@ def render_contexto_macro(cfg: dict) -> dict:
         "pausa_inmediata_noticia": pausa_inmediata_noticia,
         "alcance_pausa_noticia": alcance_pausa_noticia,
         "tickers_pausa_noticia": tickers_pausa_noticia,
-        "horario_extendido": horario_extendido,
+        "horario_extendido": bool(cfg.get("horario_extendido", False)),
         "bloquear_evento_macro": bloquear_evento_macro,
         "ventana_macro_min": ventana_macro_min,
         "mult_evento_macro": mult_evento_macro,
