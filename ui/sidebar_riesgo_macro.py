@@ -292,10 +292,54 @@ def render_ajustes_avanzados(cfg: dict, activos_disponibles: list[str] | None = 
             disabled=not filtros_combustible_activos,
             key="slider_rango_orb_min",
         )
+
         exigir_alineacion_mtf = st.checkbox(
             "Exigir alineación MTF en señales",
             value=bool(cfg.get("exigir_alineacion_mtf", False)),
             key="chk_exigir_mtf",
+        )
+
+        marcos_cfg = cfg.get("marcos_consenso_mtf", ["5m", "15m", "1h", "4h", "1D", "1W"])
+        todos_marcos_mtf = ["5m", "15m", "1h", "4h", "1D", "1W"]
+        for m in todos_marcos_mtf:
+            chk_key = f"mtf_chk_{m}"
+            if chk_key not in st.session_state:
+                st.session_state[chk_key] = m in marcos_cfg
+
+        st.caption("Marcos para el consenso:")
+        c1, c2, c3 = st.columns(3)
+        m_5m = c1.checkbox("5m", disabled=not exigir_alineacion_mtf, key="mtf_chk_5m")
+        m_15m = c2.checkbox("15m", disabled=not exigir_alineacion_mtf, key="mtf_chk_15m")
+        m_1h = c3.checkbox("1h", disabled=not exigir_alineacion_mtf, key="mtf_chk_1h")
+
+        c4, c5, c6 = st.columns(3)
+        m_4h = c4.checkbox("4h", disabled=not exigir_alineacion_mtf, key="mtf_chk_4h")
+        m_1d = c5.checkbox("1D", disabled=not exigir_alineacion_mtf, key="mtf_chk_1D")
+        m_1w = c6.checkbox("1W", disabled=not exigir_alineacion_mtf, key="mtf_chk_1W")
+
+        marcos_consenso_mtf = [
+            m
+            for m, chk in [
+                ("5m", m_5m),
+                ("15m", m_15m),
+                ("1h", m_1h),
+                ("4h", m_4h),
+                ("1D", m_1d),
+                ("1W", m_1w),
+            ]
+            if chk
+        ]
+
+        consenso_mtf_estricto = (
+            st.radio(
+                "Regla de consenso:",
+                options=["100% alineados", "Mayoría (>50%)"],
+                index=0 if bool(cfg.get("consenso_mtf_estricto", True)) else 1,
+                horizontal=True,
+                disabled=not exigir_alineacion_mtf,
+                key="mtf_regla_consenso_radio",
+            )
+            == "100% alineados"
         )
 
         st.markdown("**Ponderación de Confluencia (Score Total)**")
@@ -367,6 +411,8 @@ def render_ajustes_avanzados(cfg: dict, activos_disponibles: list[str] | None = 
         "rvol_min_ruptura": rvol_min_ruptura,
         "rango_orb_min_pct": rango_orb_min_pct,
         "exigir_alineacion_mtf": exigir_alineacion_mtf,
+        "marcos_consenso_mtf": marcos_consenso_mtf,
+        "consenso_mtf_estricto": consenso_mtf_estricto,
         "ponderacion_personalizada_activa": ponderacion_personalizada_activa,
         "peso_estrategias": peso_estrategias,
         "peso_indicadores": peso_indicadores,
