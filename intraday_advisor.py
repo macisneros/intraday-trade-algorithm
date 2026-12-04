@@ -132,9 +132,11 @@ class MultiTimeframeIntradayAdvisor:
         if self.busqueda_direccional_1d:
             if self.modo_busqueda_1d == "Solo compras" and dir_1d != 1:
                 bloquear_venta = True
+                bloquear_compra = True
                 motivo_bloqueo = "Bloqueo 1D (Solo compras): 1D no es alcista claro"
             elif self.modo_busqueda_1d == "Solo ventas" and dir_1d != -1:
                 bloquear_compra = True
+                bloquear_venta = True
                 motivo_bloqueo = "Bloqueo 1D (Solo ventas): 1D no es bajista claro"
 
         return {

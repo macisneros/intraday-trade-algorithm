@@ -457,6 +457,7 @@ class NtfyNotifier:
 
         return enviados
 
+
 def _obtener_df_1d(datos_mtf: dict, ticker: str) -> pd.DataFrame | None:
     """Obtiene el DataFrame diario (1D) del ticker desde datos_mtf o lo descarga de yfinance."""
     info_ticker = datos_mtf.get(ticker) if isinstance(datos_mtf, dict) else None
@@ -715,19 +716,18 @@ class IntradayDashboardApp:
                         fila["Veredicto"], df_1d
                     )
 
+                dir_1d_actual = advisor._direccion_clara_1d(df_1d)
                 if busqueda_1d_activa:
-                    if modo_1d_sel == "Solo compras" and ver_actual in (
-                            "VENTA",
-                            "SHORT",
-                            "SELL",
-                    ):
-                        senal_filtrada = "NEUTRAL"
-                    elif modo_1d_sel == "Solo ventas" and ver_actual in (
-                            "COMPRA",
-                            "LONG",
-                            "BUY",
-                    ):
-                        senal_filtrada = "NEUTRAL"
+                    if modo_1d_sel == "Solo compras":
+                        if ver_actual in ("VENTA", "SHORT", "SELL") or (
+                            ver_actual in ("COMPRA", "LONG", "BUY") and dir_1d_actual != 1
+                        ):
+                            senal_filtrada = "NEUTRAL"
+                    elif modo_1d_sel == "Solo ventas":
+                        if ver_actual in ("COMPRA", "LONG", "BUY") or (
+                            ver_actual in ("VENTA", "SHORT", "SELL") and dir_1d_actual != -1
+                        ):
+                            senal_filtrada = "NEUTRAL"
 
                 if str(senal_filtrada) != str(fila["Veredicto"]):
                     cuadro_est.at[idx, "Veredicto"] = senal_filtrada
