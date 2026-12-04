@@ -22,9 +22,9 @@ class IntradaySidebarView:
         params["vistas"] = vistas_sel
         params.update(render_gestion_riesgo(cfg))
         params.update(render_contexto_macro(cfg))
-        params.update(render_ajustes_avanzados(cfg))
 
         todos_los_activos = recolectar_activos_disponibles(params["tickers"], cfg)
+        params.update(render_ajustes_avanzados(cfg, activos_disponibles=todos_los_activos))
         params.update(render_notificaciones(cfg, todos_los_activos))
         params.update(render_seccion_alertas(todos_los_activos))
 
@@ -37,12 +37,22 @@ class IntradaySidebarView:
         favoritos_actuales = list(st.session_state.get("favoritos_ejecucion", []))
 
         params["favoritos_ejecucion"] = favoritos_actuales
+        params["filtro_filas_modo"] = st.session_state.get("filtro_filas_modo", "Todos los activos")
+        params["filtro_filas_especificos"] = list(
+            st.session_state.get("filtro_filas_especificos", [])
+        )
         params["forzar_recarga"] = forzar_recarga
 
         if st.sidebar.button("💾 Guardar Configuración", use_container_width=True):
             params_a_guardar = dict(params)
             params_a_guardar["favoritos_ejecucion"] = list(
                 st.session_state.get("favoritos_ejecucion", [])
+            )
+            params_a_guardar["filtro_filas_modo"] = st.session_state.get(
+                "filtro_filas_modo", "Todos los activos"
+            )
+            params_a_guardar["filtro_filas_especificos"] = list(
+                st.session_state.get("filtro_filas_especificos", [])
             )
             params_a_guardar["ntfy_tickers_especificos"] = list(
                 st.session_state.get("ntfy_tickers_especificos", [])
@@ -55,6 +65,18 @@ class IntradaySidebarView:
             )
             params_a_guardar["alertas_precio_disparadas"] = list(
                 st.session_state.get("alertas_precio_disparadas", [])
+            )
+            params_a_guardar["hm_filtro_estados_activo"] = bool(
+                st.session_state.get("hm_filtro_estados_activo", False)
+            )
+            params_a_guardar["hm_chk_long_alcista"] = bool(
+                st.session_state.get("hm_chk_long_alcista", True)
+            )
+            params_a_guardar["hm_chk_neutral"] = bool(
+                st.session_state.get("hm_chk_neutral", True)
+            )
+            params_a_guardar["hm_chk_short_bajista"] = bool(
+                st.session_state.get("hm_chk_short_bajista", True)
             )
             IntradayStateManager.guardar_configuracion(params_a_guardar)
             st.session_state["cfg_inicial"] = dict(params_a_guardar)

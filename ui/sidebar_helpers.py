@@ -7,6 +7,18 @@ import streamlit as st
 MARCOS_INTRADIA = ["5m", "15m", "1h"]
 MARCOS_SWING = ["4h", "1D", "1W"]
 OPCIONES_MARCO = MARCOS_INTRADIA + MARCOS_SWING
+OPCIONES_FILTRO_FILAS = ["Todos los activos", "Solo favoritos", "Activos en específico"]
+
+ESTADOS_LONG_ALCISTA = {"LONG", "ALCISTA"}
+ESTADOS_SHORT_BAJISTA = {"SHORT", "BAJISTA"}
+ESTADOS_NEUTRAL = {"NEUTRAL"}
+
+CLAVES_FILTRO_ESTADOS_HM = (
+    "hm_filtro_estados_activo",
+    "hm_chk_long_alcista",
+    "hm_chk_neutral",
+    "hm_chk_short_bajista",
+)
 
 ESCENAS_MACRO = {
     "Día normal": ("NORMAL", "NEUTRAL", False),
@@ -152,6 +164,9 @@ def recolectar_activos_disponibles(tickers_sel: list[str], cfg: dict) -> list[st
         dict.fromkeys(
             [str(t).strip().upper() for t in st.session_state.get("opciones_tickers", []) if str(t).strip()]
             + [str(t).strip().upper() for t in tickers_sel if str(t).strip()]
+            + [str(t).strip().upper() for t in st.session_state.get("favoritos_ejecucion", []) if str(t).strip()]
+            + [str(t).strip().upper() for t in st.session_state.get("filtro_filas_especificos", []) if str(t).strip()]
+            + [str(t).strip().upper() for t in cfg.get("filtro_filas_especificos", []) if str(t).strip()]
             + [str(t).strip().upper() for t in cfg.get("ntfy_tickers_especificos", []) if str(t).strip()]
             + [str(t).strip().upper() for t in cfg.get("ntfy_reglas_tickers", {}).keys() if str(t).strip()]
             + [
@@ -166,3 +181,270 @@ def recolectar_activos_disponibles(tickers_sel: list[str], cfg: dict) -> list[st
             ]
         )
     )
+
+
+def _sincronizar_filtro_filas_a_cfg() -> None:
+    cfg = st.session_state.setdefault("cfg_inicial", {})
+    modo = str(st.session_state.get("filtro_filas_modo", "Todos los activos")).strip()
+    if modo not in OPCIONES_FILTRO_FILAS:
+        modo = "Todos los activos"
+    especificos = [
+        str(t).strip().upper()
+        for t in st.session_state.get("filtro_filas_especificos", [])
+        if str(t).strip()
+    ]
+    cfg["filtro_filas_modo"] = modo
+    cfg["filtro_filas_especificos"] = list(dict.fromkeys(especificos))
+    st.session_state["cfg_inicial"] = cfg
+
+
+def _sincronizar_filtro_estados_hm_a_cfg() -> None:
+    estado_actual = {
+        "hm_filtro_estados_activo": bool(
+            st.session_state.get("hm_filtro_estados_activo", False)
+        ),
+        "hm_chk_long_alcista": bool(
+            st.session_state.get("hm_chk_long_alcista", True)
+        ),
+        "hm_chk_neutral": bool(
+            st.session_state.get("hm_chk_neutral", True)
+        ),
+        "hm_chk_short_bajista": bool(
+            st.session_state.get("hm_chk_short_bajista", True)
+        ),
+    }
+    st.session_state["_hm_filtro_estados_cache"] = dict(estado_actual)
+
+    cfg = st.session_state.setdefault("cfg_inicial", {})
+    cfg.update(estado_actual)
+    st.session_state["cfg_inicial"] = cfg
+
+    try:
+        from ui.state_manager import IntradayStateManager
+
+        IntradayStateManager.guardar_configuracion(cfg)
+    except Exception:
+        pass
+
+
+def render_controles_filtro_filas_tablas(
+    activos_disponibles: list[str],
+    cfg: dict | None = None,
+) -> dict:
+    cfg_actual = cfg if isinstance(cfg, dict) else st.session_state.get("cfg_inicial", {})
+
+    modo_cfg = str(cfg_actual.get("filtro_filas_modo", "Todos los activos")).strip()
+    if modo_cfg not in OPCIONES_FILTRO_FILAS:
+        modo_cfg = "Todos los activos"
+
+    esp_cfg = [
+        str(t).strip().upper()
+        for t in cfg_actual.get("filtro_filas_especificos", [])
+        if str(t).strip()
+    ]
+
+    if "filtro_filas_modo" not in st.session_state:
+        st.session_state["filtro_filas_modo"] = modo_cfg
+    elif st.session_state["filtro_filas_modo"] not in OPCIONES_FILTRO_FILAS:
+        st.session_state["filtro_filas_modo"] = modo_cfg
+
+    if "filtro_filas_especificos" not in st.session_state:
+        st.session_state["filtro_filas_especificos"] = list(dict.fromkeys(esp_cfg))
+
+    opciones_seguras = list(
+        dict.fromkeys(
+            [str(t).strip().upper() for t in activos_disponibles if str(t).strip()]
+            + [str(t).strip().upper() for t in st.session_state["filtro_filas_especificos"] if str(t).strip()]
+        )
+    )
+    set_disp = set(opciones_seguras)
+    st.session_state["filtro_filas_especificos"] = [
+        t for t in st.session_state["filtro_filas_especificos"] if t in set_disp
+    ]
+
+    st.markdown("**Filtrar mapa de calor:**")
+    modo = st.radio(
+        "Mostrar filas de:",
+        options=OPCIONES_FILTRO_FILAS,
+        key="filtro_filas_modo",
+        on_change=_sincronizar_filtro_filas_a_cfg,
+    )
+    seleccionados: list[str] = []
+    if modo == "Activos en específico":
+        st.multiselect(
+            "Elige los activos a mostrar:",
+            options=opciones_seguras,
+            key="filtro_filas_especificos",
+            on_change=_sincronizar_filtro_filas_a_cfg,
+        )
+        seleccionados = [
+            t for t in st.session_state.get("filtro_filas_especificos", []) if t in set_disp
+        ]
+
+    _sincronizar_filtro_filas_a_cfg()
+    return {
+        "filtro_filas_modo": modo,
+        "filtro_filas_especificos": seleccionados,
+        "filtro_filas": {"modo": modo, "tickers": seleccionados},
+    }
+
+
+def render_controles_filtro_estados_heatmaps(cfg: dict | None = None) -> dict:
+    """Renderiza en el sidebar el filtro habilitable por estado/dirección de fila completa para mapas de calor."""
+    cfg_actual = cfg if isinstance(cfg, dict) else st.session_state.get("cfg_inicial", {})
+    cache_previo = st.session_state.get("_hm_filtro_estados_cache", {})
+
+    defaults = {
+        "hm_filtro_estados_activo": False,
+        "hm_chk_long_alcista": True,
+        "hm_chk_neutral": True,
+        "hm_chk_short_bajista": True,
+    }
+
+    for clave, def_val in defaults.items():
+        if clave not in st.session_state:
+            if clave in cfg_actual:
+                st.session_state[clave] = bool(cfg_actual[clave])
+            elif isinstance(cache_previo, dict) and clave in cache_previo:
+                st.session_state[clave] = bool(cache_previo[clave])
+            else:
+                st.session_state[clave] = def_val
+
+    activo = st.checkbox(
+        "Filtrar por direccion/estado",
+        key="hm_filtro_estados_activo",
+        on_change=_sincronizar_filtro_estados_hm_a_cfg,
+    )
+
+    long_alcista = False
+    neutral = False
+    short_bajista = False
+
+    if activo:
+        _, col_sangria = st.columns([0.10, 0.90])
+        with col_sangria:
+            long_alcista = st.checkbox(
+                "LONG / ALCISTA",
+                key="hm_chk_long_alcista",
+                on_change=_sincronizar_filtro_estados_hm_a_cfg,
+            )
+            neutral = st.checkbox(
+                "NEUTRAL",
+                key="hm_chk_neutral",
+                on_change=_sincronizar_filtro_estados_hm_a_cfg,
+            )
+            short_bajista = st.checkbox(
+                "SHORT / BAJISTA",
+                key="hm_chk_short_bajista",
+                on_change=_sincronizar_filtro_estados_hm_a_cfg,
+            )
+
+    _sincronizar_filtro_estados_hm_a_cfg()
+    return {
+        "hm_filtro_estados_activo": bool(activo),
+        "hm_chk_long_alcista": bool(long_alcista),
+        "hm_chk_short_bajista": bool(short_bajista),
+        "hm_chk_neutral": bool(neutral),
+    }
+
+
+def filtrar_df_por_ticker(
+    df: pd.DataFrame | None,
+    modo: str,
+    favoritos: list[str] | None = None,
+    especificos: list[str] | None = None,
+    col_ticker: str = "Ticker",
+) -> pd.DataFrame:
+    if df is None or df.empty or col_ticker not in df.columns:
+        return pd.DataFrame() if df is None else df.iloc[0:0].copy()
+
+    modo_limpio = str(modo or "Todos los activos").strip()
+    if modo_limpio == "Solo favoritos":
+        objetivos = list(
+            dict.fromkeys(
+                str(t).strip().upper() for t in (favoritos or []) if str(t).strip()
+            )
+        )
+    elif modo_limpio == "Activos en específico":
+        objetivos = list(
+            dict.fromkeys(
+                str(t).strip().upper() for t in (especificos or []) if str(t).strip()
+            )
+        )
+    else:
+        return df.copy()
+
+    if not objetivos:
+        return df.iloc[0:0].copy()
+
+    df_work = df.copy()
+    df_work["_tk_norm"] = df_work[col_ticker].astype(str).str.strip().str.upper()
+    objetivos_presentes = [t for t in objetivos if t in set(df_work["_tk_norm"])]
+    if not objetivos_presentes:
+        return df.iloc[0:0].copy()
+
+    filtrado = df_work[df_work["_tk_norm"].isin(set(objetivos_presentes))].copy()
+    orden_map = {tk: idx for idx, tk in enumerate(objetivos_presentes)}
+    filtrado["_orden_filtro"] = filtrado["_tk_norm"].map(orden_map)
+    filtrado = (
+        filtrado.sort_values("_orden_filtro")
+        .drop(columns=["_tk_norm", "_orden_filtro"])
+        .reset_index(drop=True)
+    )
+    return filtrado
+
+
+def filtrar_df_por_estados_fila(
+    df: pd.DataFrame | None,
+    activo: bool,
+    long_alcista: bool = False,
+    short_bajista: bool = False,
+    neutral: bool = False,
+    excluir_cols: set[str] | None = None,
+) -> pd.DataFrame:
+    if df is None or df.empty:
+        return pd.DataFrame() if df is None else df.iloc[0:0].copy()
+
+    if not activo:
+        return df.copy()
+
+    permitidos: set[str] = set()
+    if long_alcista:
+        permitidos |= ESTADOS_LONG_ALCISTA
+    if short_bajista:
+        permitidos |= ESTADOS_SHORT_BAJISTA
+    if neutral:
+        permitidos |= ESTADOS_NEUTRAL
+
+    if not permitidos:
+        return df.iloc[0:0].copy()
+
+    ignorar = {
+        str(c).strip().upper()
+        for c in (excluir_cols or {"TICKER", "MARCO", "HORA_NY"})
+    }
+    cols_evaluar = [
+        c for c in df.columns if str(c).strip().upper() not in ignorar
+    ]
+    if not cols_evaluar:
+        return df.iloc[0:0].copy()
+
+    todos_conocidos = ESTADOS_LONG_ALCISTA | ESTADOS_SHORT_BAJISTA | ESTADOS_NEUTRAL
+
+    def _fila_cumple(row: pd.Series) -> bool:
+        for col in cols_evaluar:
+            val_txt = str(row[col]).strip().upper()
+            if val_txt in todos_conocidos and val_txt not in permitidos:
+                return False
+            tokens = [
+                tok.strip()
+                for tok in val_txt.replace(",", "/").split("/")
+                if tok.strip()
+            ]
+            tokens_estado = [tok for tok in tokens if tok in todos_conocidos]
+            if tokens_estado and not all(tok in permitidos for tok in tokens_estado):
+                return False
+        return True
+
+    mascara = df.apply(_fila_cumple, axis=1)
+    return df[mascara].copy().reset_index(drop=True)

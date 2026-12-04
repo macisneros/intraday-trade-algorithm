@@ -11,6 +11,7 @@ import streamlit as st
 from market_data import YFinanceMultiTimeframeHandler
 from scanner import IntradayScanner
 from intraday_advisor import MultiTimeframeIntradayAdvisor
+from ui.sidebar_helpers import filtrar_df_por_estados_fila, filtrar_df_por_ticker
 from ui.state_manager import IntradayStateManager
 from ui.sidebar_view import IntradaySidebarView
 from ui.charts_view import IntradayChartsView
@@ -487,10 +488,10 @@ def _obtener_df_1d(datos_mtf: dict, ticker: str) -> pd.DataFrame | None:
 
 @st.cache_data(ttl=290, show_spinner="Descargando velas...")
 def cargar_datos_cacheados(
-        tickers_tuple: tuple[str, ...],
-        periodo: str,
-        bloque_5m: int,
-        horario_extendido: bool,
+    tickers_tuple: tuple[str, ...],
+    periodo: str,
+    bloque_5m: int,
+    horario_extendido: bool,
 ):
     """bloque_5m cambia automáticamente cada 300 segundos para obligar a yfinance a descargar velas nuevas."""
     provider = YFinanceMultiTimeframeHandler()
@@ -565,10 +566,10 @@ class IntradayDashboardApp:
         return cols
 
     def _render_tabla_estilizada(
-            self,
-            df: pd.DataFrame,
-            columnas_visibles: list[str],
-            config_num: dict,
+        self,
+        df: pd.DataFrame,
+        columnas_visibles: list[str],
+        config_num: dict,
     ):
         cols_presentes = [c for c in columnas_visibles if c in df.columns]
         df_filtrado = df[cols_presentes].copy()
@@ -612,9 +613,9 @@ class IntradayDashboardApp:
 
         hora_ny = datetime.now(ZoneInfo("America/New_York")).strftime("%H:%M:%S EST")
         if (
-                "SPY" in datos_mtf
-                and marco_activo in datos_mtf["SPY"]
-                and not datos_mtf["SPY"][marco_activo].empty
+            "SPY" in datos_mtf
+            and marco_activo in datos_mtf["SPY"]
+            and not datos_mtf["SPY"][marco_activo].empty
         ):
             idx_spy = datos_mtf["SPY"][marco_activo].index[-1]
             ultima_vela_spy = (
@@ -746,7 +747,16 @@ class IntradayDashboardApp:
         ntfy_tipo_senal = str(params.get("ntfy_tipo_senal", "Ambas"))
         ntfy_tickers_esp = params.get("ntfy_tickers_especificos", [])
         ntfy_reglas_tickers = params.get("ntfy_reglas_tickers", {})
-        favoritos_actuales = st.session_state.get("favoritos_ejecucion", [])
+        favoritos_actuales = list(
+            dict.fromkeys(
+                str(t).strip().upper()
+                for t in st.session_state.get(
+                    "multiselect_favoritos_ejecucion",
+                    st.session_state.get("favoritos_ejecucion", []),
+                )
+                if str(t).strip()
+            )
+        )
 
         notificador = NtfyNotifier(
             tema=tema_ntfy,
@@ -781,7 +791,7 @@ class IntradayDashboardApp:
         senales_activas = cuadro_est[
             ~cuadro_est["Veredicto"].str.startswith("ESPERAR")
             & (cuadro_est["Veredicto"] != "NEUTRAL")
-            ]
+        ]
         lider_rvol = scanner_df.iloc[0]["Ticker"] if not scanner_df.empty else "-"
         rvol_top = scanner_df.iloc[0]["RVOL_Apertura"] if not scanner_df.empty else 0.0
 
@@ -802,18 +812,6 @@ class IntradayDashboardApp:
             st.subheader(
                 f"Confluencia Integrada en {marco_activo}: Estrategias + Indicadores + Flujo"
             )
-
-            col_hm1, col_hm2 = st.columns(2)
-            with col_hm1:
-                fig_heatmap_est = IntradayChartsView.graficar_matriz_consenso(
-                    cuadro_est, marco=marco_activo
-                )
-                st.plotly_chart(fig_heatmap_est, width="stretch")
-            with col_hm2:
-                fig_heatmap_ind = IntradayChartsView.graficar_matriz_indicadores(
-                    cuadro_ind, marco=marco_activo
-                )
-                st.plotly_chart(fig_heatmap_ind, width="stretch")
 
             cols_base = [
                 "Ticker",
@@ -906,7 +904,9 @@ class IntradayDashboardApp:
                 },
             )
             columnas_visibles = self._obtener_columnas_visibles(vistas_activas)
-            ocultar_ejecucion = bool(vistas_activas.get("ocultar_cuadro_ejecucion", False))
+            ocultar_ejecucion = bool(
+                vistas_activas.get("ocultar_cuadro_ejecucion", False)
+            )
             ocultar_favoritos = bool(
                 st.session_state.get(
                     "vista_ocultar_favoritos",
@@ -916,23 +916,25 @@ class IntradayDashboardApp:
 
             tickers_disponibles = df_ejecucion["Ticker"].tolist()
 
+            contenedor_heatmaps = st.container()
+
             if not ocultar_favoritos:
                 if "favoritos_ejecucion" not in st.session_state:
                     st.session_state["favoritos_ejecucion"] = []
 
-                favoritos_validos = [
-                    t
-                    for t in st.session_state["favoritos_ejecucion"]
-                    if t in tickers_disponibles
-                ]
-                st.session_state["favoritos_ejecucion"] = favoritos_validos
-                st.session_state["multiselect_favoritos_ejecucion"] = [
-                    t
-                    for t in st.session_state.get(
-                        "multiselect_favoritos_ejecucion", favoritos_validos
+                base_favs = st.session_state.get(
+                    "multiselect_favoritos_ejecucion",
+                    st.session_state["favoritos_ejecucion"],
+                )
+                favoritos_validos = list(
+                    dict.fromkeys(
+                        str(t).strip().upper()
+                        for t in base_favs
+                        if str(t).strip().upper() in tickers_disponibles
                     )
-                    if t in tickers_disponibles
-                ]
+                )
+                st.session_state["favoritos_ejecucion"] = favoritos_validos
+                st.session_state["multiselect_favoritos_ejecucion"] = favoritos_validos
 
                 st.markdown("#### ⭐ Favoritos")
                 favoritos_sel = st.multiselect(
@@ -940,8 +942,125 @@ class IntradayDashboardApp:
                     options=tickers_disponibles,
                     key="multiselect_favoritos_ejecucion",
                 )
-                st.session_state["favoritos_ejecucion"] = list(favoritos_sel)
+                favoritos_sel = list(
+                    dict.fromkeys(str(t).strip().upper() for t in favoritos_sel)
+                )
+                st.session_state["favoritos_ejecucion"] = favoritos_sel
+            else:
+                favoritos_sel = list(
+                    dict.fromkeys(
+                        str(t).strip().upper()
+                        for t in st.session_state.get("favoritos_ejecucion", [])
+                        if str(t).strip().upper() in tickers_disponibles
+                    )
+                )
 
+            modo_filtro = str(
+                st.session_state.get(
+                    "filtro_filas_modo",
+                    params.get("filtro_filas", {}).get("modo", "Todos los activos"),
+                )
+            ).strip()
+            tickers_filtro_esp = list(
+                dict.fromkeys(
+                    str(t).strip().upper()
+                    for t in st.session_state.get(
+                        "filtro_filas_especificos",
+                        params.get("filtro_filas", {}).get("tickers", []),
+                    )
+                    if str(t).strip()
+                )
+            )
+
+            habilitar_filtro_estados = bool(
+                st.session_state.get(
+                    "hm_filtro_estados_activo",
+                    params.get("hm_filtro_estados_activo", False),
+                )
+            )
+            chk_long_alcista = bool(
+                st.session_state.get(
+                    "hm_chk_long_alcista",
+                    params.get("hm_chk_long_alcista", True),
+                )
+            )
+            chk_short_bajista = bool(
+                st.session_state.get(
+                    "hm_chk_short_bajista",
+                    params.get("hm_chk_short_bajista", True),
+                )
+            )
+            chk_neutral = bool(
+                st.session_state.get(
+                    "hm_chk_neutral",
+                    params.get("hm_chk_neutral", True),
+                )
+            )
+
+            aviso_heatmap = ""
+            if modo_filtro == "Solo favoritos" and not favoritos_sel:
+                aviso_heatmap = (
+                    "Todavia no hay favoritos marcados para mostrar en los mapas de calor."
+                )
+            elif modo_filtro == "Activos en específico" and not tickers_filtro_esp:
+                aviso_heatmap = (
+                    "Selecciona al menos un activo en 'Ajustes Avanzados -> Filtrar filas de tablas' para los mapas de calor."
+                )
+
+            cuadro_est_heatmap = filtrar_df_por_ticker(
+                cuadro_est, modo_filtro, favoritos_sel, tickers_filtro_esp
+            )
+            cuadro_ind_heatmap = filtrar_df_por_ticker(
+                cuadro_ind, modo_filtro, favoritos_sel, tickers_filtro_esp
+            )
+
+            est_hm_final = filtrar_df_por_estados_fila(
+                cuadro_est_heatmap,
+                activo=habilitar_filtro_estados,
+                long_alcista=chk_long_alcista,
+                short_bajista=chk_short_bajista,
+                neutral=chk_neutral,
+            )
+            ind_hm_final = filtrar_df_por_estados_fila(
+                cuadro_ind_heatmap,
+                activo=habilitar_filtro_estados,
+                long_alcista=chk_long_alcista,
+                short_bajista=chk_short_bajista,
+                neutral=chk_neutral,
+            )
+
+            if not aviso_heatmap and (est_hm_final.empty or ind_hm_final.empty):
+                if habilitar_filtro_estados and not (
+                    chk_long_alcista or chk_short_bajista or chk_neutral
+                ):
+                    aviso_heatmap = (
+                        "Activa al menos una opción (LONG/ALCISTA, SHORT/BAJISTA o NEUTRAL) en el sidebar para mostrar filas."
+                    )
+                else:
+                    aviso_heatmap = (
+                        "No hay filas que coincidan con los filtros seleccionados en los mapas de calor."
+                    )
+
+            with contenedor_heatmaps:
+                if aviso_heatmap or est_hm_final.empty or ind_hm_final.empty:
+                    st.info(
+                        aviso_heatmap
+                        or "Sin filas para mostrar en los mapas de calor con el filtro actual."
+                    )
+                else:
+                    col_hm1, col_hm2 = st.columns(2)
+                    with col_hm1:
+                        fig_heatmap_est = IntradayChartsView.graficar_matriz_consenso(
+                            est_hm_final, marco=marco_activo
+                        )
+                        st.plotly_chart(fig_heatmap_est, width="stretch")
+                    with col_hm2:
+                        fig_heatmap_ind = IntradayChartsView.graficar_matriz_indicadores(
+                            ind_hm_final, marco=marco_activo
+                        )
+                        st.plotly_chart(fig_heatmap_ind, width="stretch")
+
+            if not ocultar_favoritos:
                 if not columnas_visibles:
                     st.info("Todavía no se han añadido vistas")
                 elif not favoritos_sel:
@@ -960,7 +1079,9 @@ class IntradayDashboardApp:
                     )
 
             if not ocultar_ejecucion:
-                st.markdown(f"#### Cuadro Detallado de Ejecución y Sizing ({marco_activo})")
+                st.markdown(
+                    f"#### Cuadro Detallado de Ejecución y Sizing ({marco_activo})"
+                )
                 if not columnas_visibles:
                     st.info("Todavía no se han añadido vistas")
                 else:
@@ -1046,9 +1167,9 @@ class IntradayDashboardApp:
                 orb_h = None
                 orb_l = None
                 if (
-                        not es_swing
-                        and "5m" in datos_mtf[ticker_chart]
-                        and not datos_mtf[ticker_chart]["5m"].empty
+                    not es_swing
+                    and "5m" in datos_mtf[ticker_chart]
+                    and not datos_mtf[ticker_chart]["5m"].empty
                 ):
                     df_5m_hoy = datos_mtf[ticker_chart]["5m"]
                     fechas_5m = (

@@ -12,6 +12,7 @@ class IntradayStateManager:
     ALCANCES_NTFY_VALIDOS = ["General", "Solo favoritos", "Activos específicos"]
     TIPOS_SENAL_NTFY_VALIDOS = ["Ambas", "Solo COMPRA", "Solo VENTA"]
     CONDICIONES_ALERTA_VALIDAS = [">=", "<="]
+    MODOS_FILTRO_FILAS_VALIDOS = ["Todos los activos", "Solo favoritos", "Activos en específico"]
 
     @classmethod
     def _ruta_csv(cls) -> str:
@@ -161,6 +162,12 @@ class IntradayStateManager:
             "horario_extendido": bool(getattr(config, "INCLUIR_HORARIO_EXTENDIDO", False)),
             "tickers": list(config.WATCHLIST),
             "favoritos_ejecucion": [],
+            "filtro_filas_modo": "Todos los activos",
+            "filtro_filas_especificos": [],
+            "hm_filtro_estados_activo": False,
+            "hm_chk_long_alcista": True,
+            "hm_chk_neutral": True,
+            "hm_chk_short_bajista": True,
             "vistas": {
                 "ticker": True,
                 "contexto": True,
@@ -246,6 +253,26 @@ class IntradayStateManager:
                 cfg["favoritos_ejecucion"] = cls._parsear_lista_tickers(mapa["favoritos_ejecucion"])
             elif "favoritos" in mapa:
                 cfg["favoritos_ejecucion"] = cls._parsear_lista_tickers(mapa["favoritos"])
+            if "filtro_filas_modo" in mapa and mapa["filtro_filas_modo"] in cls.MODOS_FILTRO_FILAS_VALIDOS:
+                cfg["filtro_filas_modo"] = mapa["filtro_filas_modo"]
+            if "filtro_filas_especificos" in mapa:
+                cfg["filtro_filas_especificos"] = cls._parsear_lista_tickers(mapa["filtro_filas_especificos"])
+            if "hm_filtro_estados_activo" in mapa:
+                cfg["hm_filtro_estados_activo"] = cls._parsear_bool(
+                    mapa["hm_filtro_estados_activo"], cfg["hm_filtro_estados_activo"]
+                )
+            if "hm_chk_long_alcista" in mapa:
+                cfg["hm_chk_long_alcista"] = cls._parsear_bool(
+                    mapa["hm_chk_long_alcista"], cfg["hm_chk_long_alcista"]
+                )
+            if "hm_chk_neutral" in mapa:
+                cfg["hm_chk_neutral"] = cls._parsear_bool(
+                    mapa["hm_chk_neutral"], cfg["hm_chk_neutral"]
+                )
+            if "hm_chk_short_bajista" in mapa:
+                cfg["hm_chk_short_bajista"] = cls._parsear_bool(
+                    mapa["hm_chk_short_bajista"], cfg["hm_chk_short_bajista"]
+                )
             if "vistas" in mapa and mapa["vistas"]:
                 parsed_vistas = json.loads(mapa["vistas"])
                 if isinstance(parsed_vistas, dict):
@@ -398,6 +425,51 @@ class IntradayStateManager:
             favoritos_raw = st.session_state.get("favoritos_ejecucion", [])
         favoritos_guardar = cls._parsear_lista_tickers(favoritos_raw)
 
+        filtro_modo_raw = params.get("filtro_filas_modo")
+        if filtro_modo_raw is None and isinstance(params.get("filtro_filas"), dict):
+            filtro_modo_raw = params["filtro_filas"].get("modo")
+        if filtro_modo_raw is None:
+            filtro_modo_raw = st.session_state.get("filtro_filas_modo", "Todos los activos")
+        filtro_modo_guardar = str(filtro_modo_raw).strip()
+        if filtro_modo_guardar not in cls.MODOS_FILTRO_FILAS_VALIDOS:
+            filtro_modo_guardar = "Todos los activos"
+
+        filtro_esp_raw = params.get("filtro_filas_especificos")
+        if filtro_esp_raw is None and isinstance(params.get("filtro_filas"), dict):
+            filtro_esp_raw = params["filtro_filas"].get("tickers")
+        if filtro_esp_raw is None:
+            filtro_esp_raw = st.session_state.get("filtro_filas_especificos", [])
+        filtro_esp_guardar = cls._parsear_lista_tickers(filtro_esp_raw)
+
+        hm_activo_guardar = cls._parsear_bool(
+            params.get(
+                "hm_filtro_estados_activo",
+                st.session_state.get("hm_filtro_estados_activo", False),
+            ),
+            False,
+        )
+        hm_long_guardar = cls._parsear_bool(
+            params.get(
+                "hm_chk_long_alcista",
+                st.session_state.get("hm_chk_long_alcista", True),
+            ),
+            True,
+        )
+        hm_neutral_guardar = cls._parsear_bool(
+            params.get(
+                "hm_chk_neutral",
+                st.session_state.get("hm_chk_neutral", True),
+            ),
+            True,
+        )
+        hm_short_guardar = cls._parsear_bool(
+            params.get(
+                "hm_chk_short_bajista",
+                st.session_state.get("hm_chk_short_bajista", True),
+            ),
+            True,
+        )
+
         ntfy_reglas_raw = params.get("ntfy_reglas_tickers")
         if ntfy_reglas_raw is None:
             ntfy_reglas_raw = st.session_state.get("ntfy_reglas_tickers", {})
@@ -446,6 +518,12 @@ class IntradayStateManager:
             {"parametro": "horario_extendido", "valor": str(bool(params.get("horario_extendido", False)))},
             {"parametro": "tickers", "valor": ",".join(params["tickers"])},
             {"parametro": "favoritos_ejecucion", "valor": ",".join(favoritos_guardar)},
+            {"parametro": "filtro_filas_modo", "valor": filtro_modo_guardar},
+            {"parametro": "filtro_filas_especificos", "valor": ",".join(filtro_esp_guardar)},
+            {"parametro": "hm_filtro_estados_activo", "valor": str(hm_activo_guardar)},
+            {"parametro": "hm_chk_long_alcista", "valor": str(hm_long_guardar)},
+            {"parametro": "hm_chk_neutral", "valor": str(hm_neutral_guardar)},
+            {"parametro": "hm_chk_short_bajista", "valor": str(hm_short_guardar)},
             {"parametro": "vistas", "valor": vistas_json},
             {"parametro": "ocultar_favoritos", "valor": str(ocultar_fav)},
             {"parametro": "capital", "valor": str(float(params["capital"]))},
@@ -510,6 +588,27 @@ class IntradayStateManager:
         st.session_state["favoritos_ejecucion"] = list(favoritos_cargados)
         st.session_state["multiselect_favoritos_ejecucion"] = list(favoritos_cargados)
 
+        modo_filtro_cfg = str(cfg.get("filtro_filas_modo", "Todos los activos")).strip()
+        if modo_filtro_cfg not in cls.MODOS_FILTRO_FILAS_VALIDOS:
+            modo_filtro_cfg = "Todos los activos"
+        st.session_state["filtro_filas_modo"] = modo_filtro_cfg
+        st.session_state["filtro_filas_especificos"] = cls._parsear_lista_tickers(
+            cfg.get("filtro_filas_especificos", [])
+        )
+
+        st.session_state["hm_filtro_estados_activo"] = bool(
+            cfg.get("hm_filtro_estados_activo", False)
+        )
+        st.session_state["hm_chk_long_alcista"] = bool(
+            cfg.get("hm_chk_long_alcista", True)
+        )
+        st.session_state["hm_chk_neutral"] = bool(
+            cfg.get("hm_chk_neutral", True)
+        )
+        st.session_state["hm_chk_short_bajista"] = bool(
+            cfg.get("hm_chk_short_bajista", True)
+        )
+
         vistas = cfg.get("vistas", {}) if isinstance(cfg.get("vistas"), dict) else {}
         st.session_state["vista_col_ticker"] = bool(vistas.get("ticker", True))
         st.session_state["vista_col_contexto"] = bool(vistas.get("contexto", True))
@@ -533,7 +632,7 @@ class IntradayStateManager:
         st.session_state["chk_filtros_combustible"] = bool(cfg.get("filtros_combustible_activos", False))
         st.session_state["slider_rvol_senal"] = float(cfg.get("rvol_min_senal", 1.10))
         st.session_state["slider_rvol_ruptura"] = float(cfg.get("rvol_min_ruptura", 1.25))
-        st.session_state["slider_rango_orb"] = float(cfg.get("rango_orb_min_pct", 0.25))
+        st.session_state["slider_rango_orb_min"] = float(cfg.get("rango_orb_min_pct", 0.25))
 
         st.session_state["chk_ponderacion_score"] = bool(cfg.get("ponderacion_personalizada_activa", False))
         st.session_state["slider_peso_est"] = float(cfg.get("peso_estrategias", 0.50))
