@@ -262,7 +262,7 @@ def render_controles_filtro_filas_tablas(
         t for t in st.session_state["filtro_filas_especificos"] if t in set_disp
     ]
 
-    st.markdown("**Filtrar filas de tablas:**")
+    st.markdown("**Filtrar mapas de calor:**")
     modo = st.radio(
         "Mostrar filas de:",
         options=OPCIONES_FILTRO_FILAS,
@@ -311,7 +311,7 @@ def render_controles_filtro_estados_heatmaps(cfg: dict | None = None) -> dict:
                 st.session_state[clave] = def_val
 
     activo = st.checkbox(
-        "Filtrar mapas de calor por estado / dirección (fila completa)",
+        "Filtrar por estado / dirección",
         key="hm_filtro_estados_activo",
         on_change=_sincronizar_filtro_estados_hm_a_cfg,
     )
