@@ -150,8 +150,19 @@ Combina flujo de volumen propio y fuerza relativa frente al mercado (`SPY`):
    * `0.85x` algún marco en contra (pero no mayoría).
    * `0.65x` mayoría de marcos en contra.
 3. **`Mult_Macro`:** factor del contexto macroeconómico o evento activo (rango `0.20x` a `1.25x`).
-4. **`Sesgo`:** variación porcentual combinada `(factor_mtf × Mult_Macro - 1) × 100` antes del recorte.
-5. **`Confluencia` (`Score_Total`)** = `clip(Score_Base × factor_mtf × Mult_Macro, -10.0, +10.0)`.
+4. **`Mult_Estructura` (checks seleccionables `Régimen` y `Setup`):**
+   * **Ambos activos (`Régimen × Setup`):**
+     * `TENDENCIA`: `1.05x` (`PULLBACK` / `SQUEEZE` / `RUPTURA`) · `1.00x` (`TENDENCIA`) · `0.95x` (`-`).
+     * `TRANSICIÓN`: `0.95x` (`PULLBACK` / `SQUEEZE`) · `0.92x` (`RUPTURA`) · `0.90x` (`TENDENCIA`) · `0.85x` (`-`).
+     * `LATERAL`: `0.95x` (`SQUEEZE` alineado) · `0.75x` (`PULLBACK`) · `0.70x` (`RUPTURA` / `TENDENCIA` / `-`).
+   * **Solo `Régimen`:** `TENDENCIA = 1.00x` · `TRANSICIÓN = 0.90x` · `LATERAL = 0.70x` (`0.95x` en `SQUEEZE` alineado).
+   * **Solo `Setup`:** `PULLBACK / SQUEEZE / RUPTURA = 1.05x` · `TENDENCIA = 1.00x` · `- = 0.95x`.
+5. **`Mult_Entrada` (checks seleccionables `RVOL` y `Extensión + Espacio`, acotado en `[0.65x, 1.08x]`):**
+   * **`Mult_RVOL`:** `1.00x` en `[1.00, 1.30]`, rampa hasta `1.08x` en `≥ 2.20x`, descuento suave `< 1.00x` hasta `0.85x` en `RUPTURA`/`SQUEEZE` o `0.92x` en `PULLBACK`/`TENDENCIA` (en `1D`/`1W` no penaliza `< 1.0x` por volumen parcial de vela abierta).
+   * **`Mult_Ext`:** `1.00x` hasta el `60%` de `max_ext_vwap_atr` (`1.50 ATR`), rampa lineal `1.00x → 0.85x` hasta el `100%`, piso `0.80x` en sobreextensión.
+   * **`Mult_Espacio` (adaptativo según *Gestión de Riesgo*):** con riesgo activo usa `% libre al TP` (`100%+ = 1.00x`, umbral `= 0.88x`, `0% = 0.80x`); sin riesgo activo usa `múltiplos de ATR` (`libre = 1.00x`, umbral `= 0.88x`, `0 ATR = 0.80x`).
+6. **`Sesgo`:** variación porcentual combinada `(factor_mtf × Mult_Macro × Mult_Estructura × Mult_Entrada - 1) × 100` antes del recorte.
+7. **`Confluencia` (`Score_Total`)** = `clip(Score_Base × factor_mtf × Mult_Macro × Mult_Estructura × Mult_Entrada, -10.0, +10.0)`.
 
 Una señal pasa a ser **candidata** a `COMPRA` si `Confluencia ≥ Umbral` (por defecto `7.0`) o a `VENTA` si `Confluencia ≤ -Umbral` (`-7.0`).
 
@@ -270,7 +281,7 @@ El bloque **🌐 Contexto Macro y Eventos** modula el puntaje (`Mult_Macro`) y p
 * **⚙️ Configuración:** selector de marco global (`5m` a `1W`), toggle de auto-refresco cada 5 minutos (`@st.fragment`), toggle de horario extendido (`04:00–20:00 NY`) y selector de historial (`5d`, `10d`, `1mo`, `60d`).
 * **📡 Activos en Radar:** expander colapsable (título fijo para no cerrarse al editar), caja + botón `➕` con **validación real contra Yahoo Finance** antes de agregar (rechaza símbolos inválidos o deslistados), caché incremental por ticker (quitar o re-agregar un símbolo no vuelve a descargar el resto), limpieza en 1 clic (`🧹 Quitar sin datos`), ordenamiento **`🔤 A–Z`**, botón **`↩️ Deshacer`** (incluso tras borrado múltiple) y etiquetas con **`×`** para evitar borrados accidentales.
 * **👁️ Vistas:** controla qué bloques de columnas se muestran en las tablas de Favoritos y Ejecución:
-  * `Ticker` · `Contexto` *(solo macro)* · `MTF` · **`Estructura`** *(`Régimen`, `Setup`, `Espacio`)* · `Gestión de riesgo` *(`Acciones`, `Inversión $`, `SL`, `TP`, `Riesgo $`)* · `Volumen` *(`RVOL`, `Rango_ORB_%`)* · `Veredicto` *(`Confluencia`, `Veredicto`)* · `Métricas` *(`Est_Neto`, `Ind_Neto`, `Flujo_Inst`, `Ext (ATR)`, `Sesgo`)* · checkboxes para ocultar Favoritos o el Cuadro Detallado.
+  * `Ticker` · `Contexto` *(solo macro)* · `MTF` · **`Estructura`** *(`Régimen`, `Setup`, `Dist. VWAP`, `Espacio`, `Impulso`)* · `Gestión de riesgo` *(`Acciones`, `Inversión $`, `SL`, `TP`, `Riesgo $`)* · **`Volumen y Volatilidad`** *(`RVOL`, `Rango_ORB_%`, `ATR`)* · `Veredicto` *(`Confluencia`, `Veredicto`)* · **`Métricas`** *(`Est_Neto`, `Ind_Neto`, `Flujo_Inst`, `Sesgo`)* · checkboxes para ocultar Favoritos o el Cuadro Detallado.
 * **💼 Gestión de Riesgo:** interruptor **`Activar gestión de riesgo`** (requerido para habilitar la vista `Gestión de riesgo`), Capital (`$500`–`$5,000,000`), Riesgo por operación (`0.1%`–`15.0%`, con aviso visual si supera `2%`), Ratio `R:R` (`0.5`–`10.0`), **Exposición Máx. por Operación** (`10%`–`100%`, solo efectivo, con aviso si `Riesgo ≥ Exposición`), resumen inmediato en dólares (`Riesgo · Objetivo · Tope/op`), checkbox **`Permitir acciones fraccionadas`**, selector de método SL, Piso (`%`/`$`) y Delta (`%`/`$`).
 * **🌐 Contexto Macro y Eventos:** interruptor **`Activar contexto macro`** (requerido para habilitar la vista `Contexto`), selector de escena del mercado (despliega entorno y dirección manual solo en *Personalizado*), pausa rápida por noticia con selector de tickers solo si eliges *Solo activos indicados*, tabla dinámica de eventos con **`Activa`** en la primera columna, sliders habilitados solo cuando aplican y aviso automático en el tablero para pausas o eventos en curso / `≤ 30 min`.
 * **🔧 Ajustes Avanzados:**
@@ -295,10 +306,10 @@ El bloque **🌐 Contexto Macro y Eventos** modula el puntaje (`Mult_Macro`) y p
    * **5 tarjetas KPI superiores:** Marco Temporal, Compras Accionables, Ventas Accionables, Líder Actividad (RVOL) y Riesgo por Operación (con detalle y aviso de riesgo simultáneo cuando hay señales activas).
    * **Mapas de calor lado a lado:** Matriz de Votos de Estrategias (`E1_ORB` a `E6_PB`) y Matriz de Salud de Indicadores (`I1_EMA` a `I4_BB`).
    * **⭐ Favoritos** y **Cuadro Detallado de Ejecución y Sizing** con orden de columnas:
-     `Ticker | Est_Neto | Ind_Neto | Flujo_Inst | Ext (ATR) | Sesgo | MTF Corto | MTF Largo | Contexto | RVOL | Rango_ORB_% | Régimen | Setup | Espacio | Acciones | Inversión $ | SL | TP | Riesgo $ | Confluencia | Veredicto`.
+     `Ticker | Est_Neto | Ind_Neto | Flujo_Inst | Sesgo | MTF Corto | MTF Largo | Contexto | RVOL | Rango_ORB_% | ATR | Régimen | Setup | Dist. VWAP | Espacio | Impulso | Acciones | Inversión $ | SL | TP | Riesgo $ | Confluencia | Veredicto`.
 2. **2️⃣ Escáner RVOL & Diagnóstico:**
    * **Escáner de Actividad (`scanner.py`):** ordena los activos por `Score_Actividad = RVOL_Apertura × (1 + Rango_ORB_%)`, mostrando `Var_Dia_%`, `RVOL_Apertura`, `RVOL_Actual` y `Rango_ORB_%`.
-   * **Diagnóstico Numérico Puro:** tabla técnica con `Régimen`, `Espacio`, `Precio`, `Volumen`, `VWAP`, `Ext (ATR)`, `EMA_9`, `EMA_21`, `SuperTrend`, `BB_%B`, `RSI_Val`, `ADX_Val`, `+DI`, `-DI`, `CHOP`, `ER`, `Cierre Vela %`, `CMF_Val`, `Alpha_%` e `Ind_Neto`.
+   * **Diagnóstico Numérico Puro:** tabla técnica con `Régimen`, `Espacio`, `Precio`, `Volumen`, `VWAP`, `ATR`, `Dist. VWAP`, `EMA_9`, `EMA_21`, `SuperTrend`, `BB_%B`, `RSI_Val`, `ADX_Val`, `+DI`, `-DI`, `CHOP`, `ER`, `Cierre Vela %`, `CMF_Val`, `Alpha_%` e `Ind_Neto`.
 3. **3️⃣ Gráfico de Velas:**
    * Panel 1: Velas, `VWAP` (o `Ref Vol (20)`), bandas **`VWAP +2σ / -2σ`** (intradía), `EMA 9`, `EMA 21`, `SuperTrend (+/-)`, líneas **`ORB High / Low`** (izquierda) y **niveles clave** (`Máx. ayer`, `Mín. ayer`, `Cierre ayer`, `Máx./Mín. Pre` o `Máx./Mín. semana`, derecha).
    * Panel 2: Volumen coloreado por vela.
@@ -344,6 +355,7 @@ El bloque **🌐 Contexto Macro y Eventos** modula el puntaje (`Mult_Macro`) y p
 | `DELTA_SL_PCT` / `TIPO_DELTA_SL` | `0.10` / `"%"` | Colchón adicional de seguridad al SL |
 | `FILTRO_ANTI_CHASING` / `MAX_EXT_VWAP_ATR` | `True` / `2.50` | Bloqueo por sobreextensión sobre VWAP |
 | `FILTRO_REGIMEN_CHOP` | `True` | Bloqueo de rupturas en mercado `LATERAL` |
+| `MOD_CONFLUENCIA_REGIMEN` / `_SETUP` / `_RVOL` / `_EXT_ESPACIO` | `True` | Moduladores seleccionables de `Confluencia` y `Sesgo` (Régimen, Setup, RVOL y Extensión + Espacio) |
 | `FILTRO_CALIDAD_VELA` | `True` | Filtro anti-rechazo por anatomía de vela |
 | `FILTRO_ESPACIO_NIVELES` / `ESPACIO_MIN_TP_PCT` | `True` / `50.0%` | Espacio mínimo libre hacia el `TP` antes de un nivel clave |
 | `EXIGIR_ALINEACION_MTF` / `MARCOS_CONSENSO_MTF` | `True` / `["5m", "15m", "1h"]` | Consenso MTF (`100%` estricto) |
