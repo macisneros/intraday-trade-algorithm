@@ -6,6 +6,11 @@ from ui.sidebar_alertas_ntfy import (
 )
 from ui.sidebar_general import render_config_y_radar, render_vistas
 from ui.sidebar_helpers import normalizar_subconjuntos_hm, recolectar_activos_disponibles
+from ui.sidebar_presets import (
+    construir_snapshot_actual,
+    procesar_accion_config_pendiente,
+    render_presets_parciales,
+)
 from ui.sidebar_riesgo_macro import (
     render_ajustes_avanzados,
     render_contexto_macro,
@@ -17,7 +22,117 @@ from ui.state_manager import IntradayStateManager
 class IntradaySidebarView:
     """Orquestador modular de la barra lateral."""
 
+    @staticmethod
+    def _enriquecer_params_desde_session(params: dict) -> dict:
+        completo = dict(params)
+        completo["grabar_senales"] = bool(
+            st.session_state.get(
+                "toggle_grabar_senales",
+                completo.get("grabar_senales", False),
+            )
+        )
+        completo["auto_refresh"] = bool(
+            st.session_state.get(
+                "toggle_auto_refresh",
+                completo.get("auto_refresh", True),
+            )
+        )
+        completo["solo_velas_cerradas"] = bool(
+            st.session_state.get(
+                "toggle_solo_velas_cerradas",
+                completo.get("solo_velas_cerradas", True),
+            )
+        )
+        completo["sync_buffer_seg"] = int(
+            st.session_state.get(
+                "num_sync_buffer_seg",
+                completo.get("sync_buffer_seg", 15),
+            )
+        )
+        modo_replay_guardar = bool(
+            st.session_state.get(
+                "toggle_modo_replay",
+                completo.get("modo_replay", False),
+            )
+        )
+        completo["modo_replay"] = modo_replay_guardar
+        completo["replay_ts_iso"] = (
+            str(
+                st.session_state.get(
+                    "replay_ts_iso",
+                    completo.get("replay_ts_iso", ""),
+                )
+                or ""
+            ).strip()
+            if modo_replay_guardar
+            else ""
+        )
+        if isinstance(completo.get("vistas"), dict):
+            vistas_guardar = dict(completo["vistas"])
+            if not completo.get("gestion_riesgo_activa", True):
+                vistas_guardar["gestion_riesgo"] = bool(
+                    st.session_state.get("mem_vista_col_gestion_riesgo", True)
+                )
+            if not completo.get("contexto_macro_activo", True):
+                vistas_guardar["contexto"] = bool(
+                    st.session_state.get("mem_vista_col_contexto", True)
+                )
+            completo["vistas"] = vistas_guardar
+        completo["favoritos_ejecucion"] = list(
+            st.session_state.get("favoritos_ejecucion", [])
+        )
+        completo["filtro_filas_modo"] = st.session_state.get(
+            "filtro_filas_modo", "Todos los activos"
+        )
+        completo["filtro_filas_especificos"] = list(
+            st.session_state.get("filtro_filas_especificos", [])
+        )
+        completo["ntfy_activo"] = bool(
+            st.session_state.get("ntfy_activo", completo.get("ntfy_activo", True))
+        )
+        completo["ntfy_alertar_desaceleracion"] = bool(
+            st.session_state.get(
+                "ntfy_alertar_desaceleracion",
+                completo.get("ntfy_alertar_desaceleracion", True),
+            )
+        )
+        completo["ntfy_alertas_precio"] = bool(
+            st.session_state.get(
+                "ntfy_alertas_precio",
+                completo.get("ntfy_alertas_precio", True),
+            )
+        )
+        completo["ntfy_tickers_especificos"] = list(
+            st.session_state.get("ntfy_tickers_especificos", [])
+        )
+        completo["ntfy_reglas_tickers"] = dict(
+            st.session_state.get("ntfy_reglas_tickers", {})
+        )
+        completo["alertas_precio_activas"] = list(
+            st.session_state.get("alertas_precio_activas", [])
+        )
+        completo["alertas_precio_disparadas"] = list(
+            st.session_state.get("alertas_precio_disparadas", [])
+        )
+        completo["hm_filtro_estados_activo"] = bool(
+            st.session_state.get("hm_filtro_estados_activo", False)
+        )
+        completo["hm_chk_long_alcista"] = bool(
+            st.session_state.get("hm_chk_long_alcista", True)
+        )
+        completo["hm_chk_neutral"] = bool(
+            st.session_state.get("hm_chk_neutral", True)
+        )
+        completo["hm_chk_short_bajista"] = bool(
+            st.session_state.get("hm_chk_short_bajista", True)
+        )
+        completo["hm_subconjuntos_estados"] = normalizar_subconjuntos_hm(
+            st.session_state.get("hm_subconjuntos_estados", [])
+        )
+        return completo
+
     def render(self) -> dict:
+        procesar_accion_config_pendiente()
         cfg = st.session_state["cfg_inicial"]
 
         params: dict = {}
@@ -74,6 +189,17 @@ class IntradaySidebarView:
             )
         )
 
+        favoritos_actuales = list(st.session_state.get("favoritos_ejecucion", []))
+        params["favoritos_ejecucion"] = favoritos_actuales
+        params["filtro_filas_modo"] = st.session_state.get("filtro_filas_modo", "Todos los activos")
+        params["filtro_filas_especificos"] = list(
+            st.session_state.get("filtro_filas_especificos", [])
+        )
+        params["forzar_recarga"] = False
+
+        params_completos = self._enriquecer_params_desde_session(params)
+        render_presets_parciales(params_completos)
+
         st.sidebar.divider()
         forzar_recarga = st.sidebar.button(
             "🔄 Actualizar Datos Ahora",
@@ -85,124 +211,52 @@ class IntradaySidebarView:
             st.session_state["_replay_cache_ver"] = (
                 int(st.session_state.get("_replay_cache_ver", 0)) + 1
             )
-        favoritos_actuales = list(st.session_state.get("favoritos_ejecucion", []))
-
-        params["favoritos_ejecucion"] = favoritos_actuales
-        params["filtro_filas_modo"] = st.session_state.get("filtro_filas_modo", "Todos los activos")
-        params["filtro_filas_especificos"] = list(
-            st.session_state.get("filtro_filas_especificos", [])
-        )
-        params["forzar_recarga"] = False
 
         if st.sidebar.button("💾 Guardar Configuración", use_container_width=True):
-            params_a_guardar = dict(params)
-            params_a_guardar["grabar_senales"] = bool(
-                st.session_state.get(
-                    "toggle_grabar_senales",
-                    params_a_guardar.get("grabar_senales", False),
-                )
-            )
-            params_a_guardar["auto_refresh"] = bool(
-                st.session_state.get(
-                    "toggle_auto_refresh",
-                    params_a_guardar.get("auto_refresh", True),
-                )
-            )
-            params_a_guardar["solo_velas_cerradas"] = bool(
-                st.session_state.get(
-                    "toggle_solo_velas_cerradas",
-                    params_a_guardar.get("solo_velas_cerradas", True),
-                )
-            )
-            params_a_guardar["sync_buffer_seg"] = int(
-                st.session_state.get(
-                    "num_sync_buffer_seg",
-                    params_a_guardar.get("sync_buffer_seg", 15),
-                )
-            )
-            modo_replay_guardar = bool(
-                st.session_state.get(
-                    "toggle_modo_replay",
-                    params_a_guardar.get("modo_replay", False),
-                )
-            )
-            params_a_guardar["modo_replay"] = modo_replay_guardar
-            params_a_guardar["replay_ts_iso"] = (
-                str(
-                    st.session_state.get(
-                        "replay_ts_iso",
-                        params_a_guardar.get("replay_ts_iso", ""),
-                    )
-                    or ""
-                ).strip()
-                if modo_replay_guardar
-                else ""
-            )
-            if isinstance(params_a_guardar.get("vistas"), dict):
-                vistas_guardar = dict(params_a_guardar["vistas"])
-                if not params_a_guardar.get("gestion_riesgo_activa", True):
-                    vistas_guardar["gestion_riesgo"] = bool(
-                        st.session_state.get("mem_vista_col_gestion_riesgo", True)
-                    )
-                if not params_a_guardar.get("contexto_macro_activo", True):
-                    vistas_guardar["contexto"] = bool(
-                        st.session_state.get("mem_vista_col_contexto", True)
-                    )
-                params_a_guardar["vistas"] = vistas_guardar
-            params_a_guardar["favoritos_ejecucion"] = list(
-                st.session_state.get("favoritos_ejecucion", [])
-            )
-            params_a_guardar["filtro_filas_modo"] = st.session_state.get(
-                "filtro_filas_modo", "Todos los activos"
-            )
-            params_a_guardar["filtro_filas_especificos"] = list(
-                st.session_state.get("filtro_filas_especificos", [])
-            )
-            params_a_guardar["ntfy_activo"] = bool(
-                st.session_state.get("ntfy_activo", params_a_guardar.get("ntfy_activo", True))
-            )
-            params_a_guardar["ntfy_alertar_desaceleracion"] = bool(
-                st.session_state.get(
-                    "ntfy_alertar_desaceleracion",
-                    params_a_guardar.get("ntfy_alertar_desaceleracion", True),
-                )
-            )
-            params_a_guardar["ntfy_alertas_precio"] = bool(
-                st.session_state.get(
-                    "ntfy_alertas_precio",
-                    params_a_guardar.get("ntfy_alertas_precio", True),
-                )
-            )
-            params_a_guardar["ntfy_tickers_especificos"] = list(
-                st.session_state.get("ntfy_tickers_especificos", [])
-            )
-            params_a_guardar["ntfy_reglas_tickers"] = dict(
-                st.session_state.get("ntfy_reglas_tickers", {})
-            )
-            params_a_guardar["alertas_precio_activas"] = list(
-                st.session_state.get("alertas_precio_activas", [])
-            )
-            params_a_guardar["alertas_precio_disparadas"] = list(
-                st.session_state.get("alertas_precio_disparadas", [])
-            )
-            params_a_guardar["hm_filtro_estados_activo"] = bool(
-                st.session_state.get("hm_filtro_estados_activo", False)
-            )
-            params_a_guardar["hm_chk_long_alcista"] = bool(
-                st.session_state.get("hm_chk_long_alcista", True)
-            )
-            params_a_guardar["hm_chk_neutral"] = bool(
-                st.session_state.get("hm_chk_neutral", True)
-            )
-            params_a_guardar["hm_chk_short_bajista"] = bool(
-                st.session_state.get("hm_chk_short_bajista", True)
-            )
-            params_a_guardar["hm_subconjuntos_estados"] = normalizar_subconjuntos_hm(
-                st.session_state.get("hm_subconjuntos_estados", [])
-            )
-            IntradayStateManager.guardar_configuracion(params_a_guardar)
-            st.session_state["cfg_inicial"] = dict(params_a_guardar)
+            IntradayStateManager.guardar_configuracion(params_completos)
+            st.session_state["cfg_inicial"] = dict(params_completos)
             st.sidebar.success("✅ Configuración guardada")
+
+        if st.sidebar.button(
+            "↩️ Restablecer por Defecto",
+            key="btn_restablecer_config_defecto",
+            use_container_width=True,
+            help=(
+                "Restaura toda la barra lateral a los valores iniciales de fábrica "
+                "(conserva tus perfiles guardados y el historial de señales). Puedes deshacerlo con 1 clic."
+            ),
+        ):
+            st.session_state["_pending_cfg_action"] = {
+                "tipo": "restablecer_defecto",
+                "backup_snapshot": construir_snapshot_actual(params_completos),
+            }
+            st.rerun()
+
+        footer_fb = st.session_state.pop("_sidebar_footer_feedback", None)
+        if isinstance(footer_fb, (tuple, list)) and len(footer_fb) == 2:
+            nivel_f, msg_f = footer_fb
+            if nivel_f == "success":
+                st.sidebar.success(msg_f)
+            elif nivel_f == "warning":
+                st.sidebar.warning(msg_f)
+            else:
+                st.sidebar.info(msg_f)
+
+        undo_footer = st.session_state.get("_preset_undo_snapshot")
+        if (
+            isinstance(undo_footer, dict)
+            and undo_footer.get("etiqueta") == "restablecimiento por defecto"
+        ):
+            if st.sidebar.button(
+                "↩️ Deshacer restablecimiento",
+                key="btn_deshacer_restablecimiento",
+                use_container_width=True,
+            ):
+                st.session_state["_pending_cfg_action"] = {
+                    "tipo": "deshacer_cambio",
+                    "destino_feedback": "footer",
+                }
+                st.rerun()
 
         ocultar_favoritos = bool(vistas_sel.get("ocultar_favoritos", False))
         prev_ocultar_fav = st.session_state.get("_prev_vista_ocultar_favoritos", ocultar_favoritos)

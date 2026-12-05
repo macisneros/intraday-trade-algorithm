@@ -609,12 +609,17 @@ def render_contexto_macro(
             disabled=deshab_macro,
             help="Actívalo si sale una noticia repentina y quieres frenar señales al instante.",
         )
+        if "macro_alcance_pausa_select" not in st.session_state:
+            alc_init = str(cfg.get("alcance_pausa_noticia", "Todos los activos")).strip()
+            st.session_state["macro_alcance_pausa_select"] = (
+                alc_init
+                if alc_init in ("Todos los activos", "Solo activos indicados")
+                else "Todos los activos"
+            )
         alcance_pausa_noticia = st.selectbox(
             "¿A quién afecta esta pausa?",
             options=["Todos los activos", "Solo activos indicados"],
-            index=0
-            if cfg.get("alcance_pausa_noticia", "Todos los activos") == "Todos los activos"
-            else 1,
+            key="macro_alcance_pausa_select",
             disabled=deshab_macro or not pausa_inmediata_noticia,
             help="Elige si frena todo el panel o solo los tickers seleccionados.",
         )
@@ -698,7 +703,7 @@ def render_contexto_macro(
                 ),
                 "todo_el_dia": st.column_config.CheckboxColumn("Todo el día", width="small"),
             },
-            key="editor_eventos_macro_df",
+            key=f"editor_eventos_macro_df_{int(st.session_state.get('_macro_eventos_editor_ver', 0))}",
         )
         eventos_limpios_df = normalizar_df_eventos(eventos_editados)
         eventos_macro_lista = eventos_limpios_df.to_dict(orient="records")
@@ -715,20 +720,28 @@ def render_contexto_macro(
         hay_eventos_o_modo = (activas_cnt > 0) or (modo_macro == "EVENTO_PROXIMO")
         hay_reduccion_activa = hay_eventos_o_modo or pausa_inmediata_noticia
 
+        if "slider_ventana_macro_min" not in st.session_state:
+            st.session_state["slider_ventana_macro_min"] = int(
+                np.clip(int(cfg.get("ventana_macro_min", 15)), 5, 60)
+            )
         ventana_macro_min = st.slider(
             "Minutos antes y después del evento",
             min_value=5,
             max_value=60,
-            value=int(cfg.get("ventana_macro_min", 15)),
             step=5,
+            key="slider_ventana_macro_min",
             disabled=deshab_macro or not hay_eventos_o_modo,
         )
+        if "slider_mult_evento_macro" not in st.session_state:
+            st.session_state["slider_mult_evento_macro"] = float(
+                np.clip(float(cfg.get("mult_evento_macro", 0.65)), 0.20, 1.00)
+            )
         mult_evento_macro = st.slider(
             "Fuerza de señal durante evento",
             min_value=0.20,
             max_value=1.00,
-            value=float(cfg.get("mult_evento_macro", 0.65)),
             step=0.05,
+            key="slider_mult_evento_macro",
             disabled=deshab_macro or not hay_reduccion_activa,
             help="0.20 = muy cauteloso, 1.00 = normal (sin reducción de confluencia).",
         )

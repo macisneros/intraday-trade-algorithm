@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import numpy as np
@@ -5,6 +6,7 @@ import pandas as pd
 import streamlit as st
 import config
 from stop_loss_calculator import METODOS_SL_VALIDOS as _METODOS_SL_VALIDOS, normalizar_metodo_sl
+from ui.presets_manager import ORDEN_SECCIONES_PRESET, SECCIONES_PRESET, PresetManager
 from ui.sidebar_helpers import escena_desde_cfg, normalizar_subconjuntos_hm
 
 
@@ -1338,311 +1340,466 @@ class IntradayStateManager:
         return ruta_csv
 
     @classmethod
-    def aplicar_config_a_session_state(cls, cfg: dict) -> None:
-        """Sincroniza st.session_state de forma explícita con la configuración cargada."""
+    def _sincronizar_secciones_a_session_state(
+        cls,
+        cfg: dict,
+        secciones: list[str] | tuple[str, ...] | set[str] | None = None,
+    ) -> list[str]:
+        """Sincroniza en st.session_state únicamente las secciones indicadas (o todas si secciones es None)."""
+        es_completo = secciones is None
+        secs = (
+            list(ORDEN_SECCIONES_PRESET)
+            if es_completo
+            else PresetManager.normalizar_secciones(list(secciones))
+        )
+        sec_set = set(secs)
         st.session_state["cfg_inicial"] = cfg
-        st.session_state["chk_gestion_riesgo_activa"] = bool(
-            cfg.get("gestion_riesgo_activa", True)
-        )
-        st.session_state["num_capital_cuenta"] = float(cfg.get("capital", 25000.0))
-        st.session_state["num_ratio_rr"] = float(cfg.get("ratio_rr", 2.0))
-        st.session_state["slider_riesgo_pct"] = cls._a_porcentaje_riesgo_ui(
-            cfg.get("riesgo_pct", 0.5)
-        )
-        exposicion_cfg = float(
-            np.clip(float(cfg.get("exposicion_max_pct", 50.0)), 10.0, 100.0)
-        )
-        st.session_state["slider_exposicion_max_pct"] = exposicion_cfg
-        st.session_state["mem_exposicion_max_pct"] = exposicion_cfg
-        permitir_frac_cfg = bool(cfg.get("permitir_fraccionadas", False))
-        st.session_state["chk_acciones_fraccionadas"] = permitir_frac_cfg
-        st.session_state["mem_acciones_fraccionadas"] = permitir_frac_cfg
 
-        metodo_cfg = normalizar_metodo_sl(cfg.get("metodo_sl", "ATR + Piso mínimo"))
-        piso_cfg = float(cfg.get("piso_sl_valor", cfg.get("piso_sl_pct", 0.20)))
-        tipo_piso_cfg = str(cfg.get("tipo_piso_sl", "%")).strip()
-        if tipo_piso_cfg not in ("%", "$"):
-            tipo_piso_cfg = "%"
-        delta_cfg = float(cfg.get("delta_sl_valor", cfg.get("delta_sl_pct", 0.10)))
-        tipo_delta_cfg = str(cfg.get("tipo_delta_sl", "%")).strip()
-        if tipo_delta_cfg not in ("%", "$"):
-            tipo_delta_cfg = "%"
-
-        st.session_state["metodo_sl_select"] = metodo_cfg
-        st.session_state["slider_mult_atr_sl"] = float(cfg.get("mult_atr_sl", 1.50))
-        st.session_state["slider_piso_sl_pct"] = piso_cfg
-        st.session_state["piso_sl_pct_input"] = max(0.0, piso_cfg)
-        st.session_state["tipo_piso_sl"] = tipo_piso_cfg
-        st.session_state["slider_sl_pct_fijo"] = float(cfg.get("sl_pct_fijo", 0.50))
-        st.session_state["slider_lookback_estructura_sl"] = int(
-            np.clip(int(cfg.get("lookback_estructura_sl", 20)), 5, 100)
-        )
-        st.session_state["slider_mult_rango_sl"] = float(cfg.get("mult_rango_sl", 1.00))
-        st.session_state["delta_sl_valor"] = max(0.0, delta_cfg)
-        st.session_state["tipo_delta_sl"] = tipo_delta_cfg
-
-        st.session_state["mem_metodo_sl"] = metodo_cfg
-        st.session_state["mem_mult_atr_sl"] = float(cfg.get("mult_atr_sl", 1.50))
-        st.session_state["mem_piso_sl_pct"] = piso_cfg
-        st.session_state["mem_piso_sl_valor"] = piso_cfg
-        st.session_state["mem_tipo_piso_sl"] = tipo_piso_cfg
-        st.session_state["mem_sl_pct_fijo"] = float(cfg.get("sl_pct_fijo", 0.50))
-        st.session_state["mem_lookback_estructura_sl"] = st.session_state["slider_lookback_estructura_sl"]
-        st.session_state["mem_mult_rango_sl"] = float(cfg.get("mult_rango_sl", 1.00))
-        st.session_state["mem_delta_sl_valor"] = max(0.0, delta_cfg)
-        st.session_state["mem_tipo_delta_sl"] = tipo_delta_cfg
-        st.session_state["mem_delta_sl_pct"] = delta_cfg if tipo_delta_cfg == "%" else 0.0
-
-        st.session_state["tickers_intradia"] = list(cfg["tickers"])
-        st.session_state["opciones_tickers"] = list(cfg["tickers"])
-        st.session_state["radar_tickers_multiselect"] = list(cfg["tickers"])
-        st.session_state["historial_borrados_tickers"] = []
-        st.session_state["ultimos_tickers_borrados"] = []
-        st.session_state["ultimo_ticker_borrado"] = ""
-        st.session_state["input_nuevo_ticker"] = ""
-
-        favoritos_cargados = cls._parsear_lista_tickers(cfg.get("favoritos_ejecucion", []))
-        st.session_state["favoritos_ejecucion"] = list(favoritos_cargados)
-        st.session_state["multiselect_favoritos_ejecucion"] = list(favoritos_cargados)
-
-        modo_filtro_cfg = str(cfg.get("filtro_filas_modo", "Todos los activos")).strip()
-        if modo_filtro_cfg not in cls.MODOS_FILTRO_FILAS_VALIDOS:
-            modo_filtro_cfg = "Todos los activos"
-        st.session_state["filtro_filas_modo"] = modo_filtro_cfg
-        st.session_state["filtro_filas_especificos"] = cls._parsear_lista_tickers(
-            cfg.get("filtro_filas_especificos", [])
-        )
-
-        st.session_state["hm_filtro_estados_activo"] = bool(
-            cfg.get("hm_filtro_estados_activo", False)
-        )
-        st.session_state["hm_chk_long_alcista"] = bool(
-            cfg.get("hm_chk_long_alcista", True)
-        )
-        st.session_state["hm_chk_neutral"] = bool(
-            cfg.get("hm_chk_neutral", True)
-        )
-        st.session_state["hm_chk_short_bajista"] = bool(
-            cfg.get("hm_chk_short_bajista", True)
-        )
-        sub_cargados = normalizar_subconjuntos_hm(cfg.get("hm_subconjuntos_estados", []))
-        if not sub_cargados and bool(cfg.get("hm_filtro_estados_activo", False)):
-            from ui.sidebar_helpers import normalizar_subconjunto_estados
-
-            sub_ini = normalizar_subconjunto_estados(
-                long_alcista=bool(cfg.get("hm_chk_long_alcista", True)),
-                neutral=bool(cfg.get("hm_chk_neutral", True)),
-                short_bajista=bool(cfg.get("hm_chk_short_bajista", True)),
+        if "config" in sec_set:
+            marco_cfg = str(cfg.get("marco", "5m")).strip()
+            st.session_state["radio_marco_global"] = (
+                marco_cfg if marco_cfg in cls.MARCOS_VALIDOS else "5m"
             )
-            if sub_ini:
-                sub_cargados = [sub_ini]
-        st.session_state["hm_subconjuntos_estados"] = sub_cargados
-        st.session_state["hm_aviso_subconjunto"] = ""
-
-        vistas = cfg.get("vistas", {}) if isinstance(cfg.get("vistas"), dict) else {}
-        st.session_state["vista_col_ticker"] = bool(vistas.get("ticker", True))
-        st.session_state["vista_col_contexto"] = bool(vistas.get("contexto", True))
-        st.session_state["mem_vista_col_contexto"] = bool(vistas.get("contexto", True))
-        st.session_state["vista_col_mtf"] = bool(vistas.get("mtf", True))
-        st.session_state["vista_col_estructura"] = bool(vistas.get("estructura", True))
-        st.session_state["vista_col_gestion_riesgo"] = bool(vistas.get("gestion_riesgo", True))
-        st.session_state["mem_vista_col_gestion_riesgo"] = bool(vistas.get("gestion_riesgo", True))
-        st.session_state["vista_col_volumen"] = bool(vistas.get("volumen", True))
-        st.session_state["vista_col_veredicto"] = bool(vistas.get("veredicto", True))
-        st.session_state["vista_col_metricas"] = bool(vistas.get("metricas", True))
-        st.session_state["vista_ocultar_cuadro_ejecucion"] = bool(vistas.get("ocultar_cuadro_ejecucion", False))
-        st.session_state["vista_ocultar_favoritos"] = bool(vistas.get("ocultar_favoritos", False))
-
-        st.session_state["chk_contexto_macro_activo"] = bool(
-            cfg.get("contexto_macro_activo", True)
-        )
-        st.session_state["macro_escena_select"] = escena_desde_cfg(cfg)
-        st.session_state["mem_tickers_pausa_noticia"] = str(cfg.get("tickers_pausa_noticia", ""))
-        st.session_state["macro_modo_select"] = str(cfg.get("modo_macro", "NORMAL")).upper()
-        st.session_state["macro_sesgo_select"] = str(cfg.get("sesgo_macro", "NEUTRAL")).upper()
-        st.session_state["macro_pausa_chk"] = bool(cfg.get("pausa_inmediata_noticia", False))
-        st.session_state["macro_bloqueo_chk"] = bool(cfg.get("bloquear_evento_macro", False))
-
-        st.session_state["chk_umbral_confluencia"] = bool(
-            cfg.get(
-                "usar_umbral_personalizado",
-                cfg.get("umbral_confluencia_habilitado", False),
-            )
-        )
-        st.session_state["slider_umbral_confluencia"] = float(cfg.get("umbral_veredicto", 7.0))
-
-        st.session_state["chk_filtros_combustible"] = bool(cfg.get("filtros_combustible_activos", False))
-        st.session_state["slider_rvol_min_senal"] = float(cfg.get("rvol_min_senal", 1.10))
-        st.session_state["slider_rvol_min_ruptura"] = float(cfg.get("rvol_min_ruptura", 1.25))
-        st.session_state["slider_rango_orb_min"] = float(cfg.get("rango_orb_min_pct", 0.25))
-        st.session_state["chk_filtro_anti_chasing"] = bool(cfg.get("filtro_anti_chasing", True))
-        st.session_state["slider_max_ext_vwap_atr"] = float(
-            np.clip(float(cfg.get("max_ext_vwap_atr", 2.50)), 1.0, 5.0)
-        )
-        st.session_state["chk_filtro_regimen_chop"] = bool(cfg.get("filtro_regimen_chop", True))
-        mod_reg_init = bool(
-            cfg.get("mod_confluencia_regimen", cfg.get("mult_estructura_activo", True))
-        )
-        mod_setup_init = bool(
-            cfg.get("mod_confluencia_setup", cfg.get("mult_estructura_activo", True))
-        )
-        mod_rvol_init = bool(cfg.get("mod_confluencia_rvol", True))
-        mod_ext_esp_init = bool(cfg.get("mod_confluencia_ext_espacio", True))
-        st.session_state["chk_moduladores_confluencia_activos"] = bool(
-            cfg.get(
-                "moduladores_confluencia_activos",
-                mod_reg_init or mod_setup_init or mod_rvol_init or mod_ext_esp_init,
-            )
-        )
-        st.session_state["chk_mod_confluencia_regimen"] = mod_reg_init
-        st.session_state["chk_mod_confluencia_setup"] = mod_setup_init
-        st.session_state["chk_mod_confluencia_rvol"] = mod_rvol_init
-        st.session_state["chk_mod_confluencia_ext_espacio"] = mod_ext_esp_init
-        st.session_state["chk_filtro_calidad_vela"] = bool(cfg.get("filtro_calidad_vela", True))
-        st.session_state["chk_filtro_espacio_niveles"] = bool(cfg.get("filtro_espacio_niveles", True))
-        esp_tp_val = float(np.clip(float(cfg.get("espacio_min_tp_pct", 50.0)), 20.0, 95.0))
-        st.session_state["slider_espacio_min_tp_pct"] = esp_tp_val
-        st.session_state["mem_espacio_min_tp_pct"] = esp_tp_val
-        esp_atr_val = float(np.clip(float(cfg.get("espacio_min_atr", 1.50)), 0.50, 3.00))
-        st.session_state["slider_espacio_min_atr"] = esp_atr_val
-        st.session_state["mem_espacio_min_atr"] = esp_atr_val
-        st.session_state["chk_espacio_solo_veredicto"] = bool(
-            cfg.get("espacio_solo_con_veredicto", False)
-        )
-
-        st.session_state["chk_ponderacion_score"] = bool(cfg.get("ponderacion_personalizada_activa", False))
-        st.session_state["slider_peso_est"] = float(cfg.get("peso_estrategias", 0.50))
-        st.session_state["slider_peso_ind"] = float(cfg.get("peso_indicadores", 0.30))
-        st.session_state["slider_peso_flujo"] = float(cfg.get("peso_flujo", 0.20))
-        st.session_state["busqueda_direccional_1d_cb"] = bool(cfg.get("busqueda_direccional_1d", False))
-        modo_cfg = str(cfg.get("modo_busqueda_1d", "Solo compras")).strip()
-        st.session_state["modo_busqueda_1d_radio"] = (
-            modo_cfg
-            if modo_cfg in ("Solo compras", "Solo ventas", "A favor de 1D")
-            else "Solo compras"
-        )
-        st.session_state["chk_deteccion_desaceleracion"] = bool(
-            cfg.get("deteccion_desaceleracion_activa", True)
-        )
-        sens_cfg = str(cfg.get("sensibilidad_desaceleracion", "Balanceada")).strip()
-        st.session_state["radio_sensibilidad_desaceleracion"] = (
-            sens_cfg
-            if sens_cfg in cls.SENSIBILIDADES_DESACELERACION_VALIDAS
-            else "Balanceada"
-        )
-        st.session_state["chk_desac_salida_activa"] = bool(
-            cfg.get("desac_salida_personalizada_activa", False)
-        )
-        por_conf_init = bool(cfg.get("desac_salida_por_confluencia", True))
-        umb_conf_init = float(
-            np.clip(float(cfg.get("desac_umbral_confluencia_salida", 2.0)), 0.0, 10.0)
-        )
-        por_imp_init = bool(cfg.get("desac_salida_por_impulso", True))
-        umb_imp_init = int(
-            round(
-                float(
-                    np.clip(float(cfg.get("desac_umbral_impulso_salida", 20.0)), 0.0, 100.0)
+            st.session_state["toggle_auto_refresh"] = bool(cfg.get("auto_refresh", True))
+            st.session_state["toggle_solo_velas_cerradas"] = bool(
+                cfg.get(
+                    "solo_velas_cerradas",
+                    getattr(config, "EVALUAR_SOLO_VELAS_CERRADAS", True),
                 )
             )
-        )
-        st.session_state["chk_desac_salida_por_confluencia"] = por_conf_init
-        st.session_state["mem_desac_salida_por_confluencia"] = por_conf_init
-        st.session_state["slider_desac_umbral_confluencia_salida"] = umb_conf_init
-        st.session_state["mem_desac_umbral_confluencia_salida"] = umb_conf_init
-        st.session_state["chk_desac_salida_por_impulso"] = por_imp_init
-        st.session_state["mem_desac_salida_por_impulso"] = por_imp_init
-        st.session_state["slider_desac_umbral_impulso_salida"] = umb_imp_init
-        st.session_state["mem_desac_umbral_impulso_salida"] = float(umb_imp_init)
-
-        exigir_mtf = bool(cfg.get("exigir_alineacion_mtf", True))
-        st.session_state["chk_exigir_mtf"] = exigir_mtf
-        modo_mtf_cfg = str(cfg.get("mtf_modo_seleccion", "Automático")).strip()
-        st.session_state["mtf_modo_seleccion_radio"] = (
-            modo_mtf_cfg if modo_mtf_cfg in ("Automático", "Manual") else "Automático"
-        )
-        st.session_state["mtf_regla_consenso_radio"] = (
-            "100% alineados"
-            if bool(cfg.get("consenso_mtf_estricto", True))
-            else "Mayoría (>50%)"
-        )
-        marcos_mtf = cls._parsear_marcos_consenso(cfg.get("marcos_consenso_mtf", ["5m", "15m", "1h"]))
-        st.session_state["mem_marcos_consenso_mtf"] = list(marcos_mtf)
-        for m in cls.MARCOS_VALIDOS:
-            st.session_state[f"mtf_chk_{m}"] = m in marcos_mtf
-
-        st.session_state["ntfy_activo"] = bool(cfg.get("ntfy_activo", True))
-        st.session_state["ntfy_alertar_desaceleracion"] = bool(
-            cfg.get("ntfy_alertar_desaceleracion", True)
-        )
-        st.session_state["ntfy_alertas_precio"] = bool(cfg.get("ntfy_alertas_precio", True))
-        st.session_state["ntfy_tema"] = str(cfg.get("ntfy_tema", ""))
-        alcance_cfg = str(cfg.get("ntfy_alcance", "General")).strip()
-        if alcance_cfg not in cls.ALCANCES_NTFY_VALIDOS:
-            alcance_cfg = "Solo favoritos" if bool(cfg.get("ntfy_solo_favoritos", False)) else "General"
-        st.session_state["ntfy_alcance_radio"] = alcance_cfg
-
-        tipo_senal_cfg = str(cfg.get("ntfy_tipo_senal", "Ambas")).strip()
-        st.session_state["ntfy_tipo_senal_radio"] = (
-            tipo_senal_cfg if tipo_senal_cfg in cls.TIPOS_SENAL_NTFY_VALIDOS else "Ambas"
-        )
-
-        reglas_cargadas = cls._parsear_reglas_ntfy_tickers(cfg.get("ntfy_reglas_tickers", {}))
-        tickers_esp_cargados = cls._parsear_lista_tickers(cfg.get("ntfy_tickers_especificos", []))
-        if not tickers_esp_cargados and reglas_cargadas:
-            tickers_esp_cargados = list(reglas_cargadas.keys())
-
-        reglas_sincronizadas = {
-            tk: reglas_cargadas.get(tk, "Ambas") for tk in tickers_esp_cargados
-        }
-        st.session_state["ntfy_tickers_especificos"] = list(tickers_esp_cargados)
-        st.session_state["ntfy_reglas_tickers"] = reglas_sincronizadas
-        st.session_state["ntfy_solo_compra_tickers"] = [
-            tk for tk in tickers_esp_cargados if reglas_sincronizadas.get(tk) == "Solo COMPRA"
-        ]
-        st.session_state["ntfy_solo_venta_tickers"] = [
-            tk for tk in tickers_esp_cargados if reglas_sincronizadas.get(tk) == "Solo VENTA"
-        ]
-        st.session_state["ntfy_ambas_tickers"] = [
-            tk for tk in tickers_esp_cargados if reglas_sincronizadas.get(tk) == "Ambas"
-        ]
-        st.session_state["ntfy_aviso_duplicado"] = ""
-        st.session_state["_ntfy_compra_sel"] = list(st.session_state["ntfy_solo_compra_tickers"])
-        st.session_state["_ntfy_venta_sel"] = list(st.session_state["ntfy_solo_venta_tickers"])
-        st.session_state["_ntfy_ambas_sel"] = list(st.session_state["ntfy_ambas_tickers"])
-
-        st.session_state["alertas_precio_activas"] = cls._parsear_lista_alertas(
-            cfg.get("alertas_precio_activas", [])
-        )
-        st.session_state["alertas_precio_disparadas"] = cls._parsear_lista_alertas(
-            cfg.get("alertas_precio_disparadas", [])
-        )
-        st.session_state["alerta_editando_id"] = None
-        st.session_state["toggle_auto_refresh"] = bool(cfg.get("auto_refresh", True))
-        st.session_state["toggle_solo_velas_cerradas"] = bool(
-            cfg.get(
-                "solo_velas_cerradas",
-                getattr(config, "EVALUAR_SOLO_VELAS_CERRADAS", True),
+            st.session_state["num_sync_buffer_seg"] = int(
+                np.clip(
+                    int(
+                        cfg.get(
+                            "sync_buffer_seg",
+                            getattr(config, "SYNC_BUFFER_CIERRE_SEG", 15),
+                        )
+                    ),
+                    5,
+                    60,
+                )
             )
-        )
-        st.session_state["num_sync_buffer_seg"] = int(
-            np.clip(
-                int(
-                    cfg.get(
-                        "sync_buffer_seg",
-                        getattr(config, "SYNC_BUFFER_CIERRE_SEG", 15),
+            st.session_state["toggle_horario_extendido"] = bool(
+                cfg.get("horario_extendido", False)
+            )
+            per_cfg = str(cfg.get("periodo", "10d")).strip()
+            st.session_state["select_periodo_historial"] = (
+                per_cfg if per_cfg in ("5d", "10d", "1mo", "60d") else "10d"
+            )
+
+        if "riesgo" in sec_set:
+            st.session_state["chk_gestion_riesgo_activa"] = bool(
+                cfg.get("gestion_riesgo_activa", True)
+            )
+            st.session_state["num_capital_cuenta"] = float(cfg.get("capital", 25000.0))
+            st.session_state["num_ratio_rr"] = float(cfg.get("ratio_rr", 2.0))
+            st.session_state["slider_riesgo_pct"] = cls._a_porcentaje_riesgo_ui(
+                cfg.get("riesgo_pct", 0.5)
+            )
+            exposicion_cfg = float(
+                np.clip(float(cfg.get("exposicion_max_pct", 50.0)), 10.0, 100.0)
+            )
+            st.session_state["slider_exposicion_max_pct"] = exposicion_cfg
+            st.session_state["mem_exposicion_max_pct"] = exposicion_cfg
+            permitir_frac_cfg = bool(cfg.get("permitir_fraccionadas", False))
+            st.session_state["chk_acciones_fraccionadas"] = permitir_frac_cfg
+            st.session_state["mem_acciones_fraccionadas"] = permitir_frac_cfg
+
+            metodo_cfg = normalizar_metodo_sl(cfg.get("metodo_sl", "ATR + Piso mínimo"))
+            piso_cfg = float(cfg.get("piso_sl_valor", cfg.get("piso_sl_pct", 0.20)))
+            tipo_piso_cfg = str(cfg.get("tipo_piso_sl", "%")).strip()
+            if tipo_piso_cfg not in ("%", "$"):
+                tipo_piso_cfg = "%"
+            delta_cfg = float(cfg.get("delta_sl_valor", cfg.get("delta_sl_pct", 0.10)))
+            tipo_delta_cfg = str(cfg.get("tipo_delta_sl", "%")).strip()
+            if tipo_delta_cfg not in ("%", "$"):
+                tipo_delta_cfg = "%"
+
+            st.session_state["metodo_sl_select"] = metodo_cfg
+            st.session_state["slider_mult_atr_sl"] = float(cfg.get("mult_atr_sl", 1.50))
+            st.session_state["slider_piso_sl_pct"] = piso_cfg
+            st.session_state["piso_sl_pct_input"] = max(0.0, piso_cfg)
+            st.session_state["tipo_piso_sl"] = tipo_piso_cfg
+            st.session_state["slider_sl_pct_fijo"] = float(cfg.get("sl_pct_fijo", 0.50))
+            st.session_state["slider_lookback_estructura_sl"] = int(
+                np.clip(int(cfg.get("lookback_estructura_sl", 20)), 5, 100)
+            )
+            st.session_state["slider_mult_rango_sl"] = float(cfg.get("mult_rango_sl", 1.00))
+            st.session_state["delta_sl_valor"] = max(0.0, delta_cfg)
+            st.session_state["tipo_delta_sl"] = tipo_delta_cfg
+
+            st.session_state["mem_metodo_sl"] = metodo_cfg
+            st.session_state["mem_mult_atr_sl"] = float(cfg.get("mult_atr_sl", 1.50))
+            st.session_state["mem_piso_sl_pct"] = piso_cfg
+            st.session_state["mem_piso_sl_valor"] = piso_cfg
+            st.session_state["mem_tipo_piso_sl"] = tipo_piso_cfg
+            st.session_state["mem_sl_pct_fijo"] = float(cfg.get("sl_pct_fijo", 0.50))
+            st.session_state["mem_lookback_estructura_sl"] = st.session_state["slider_lookback_estructura_sl"]
+            st.session_state["mem_mult_rango_sl"] = float(cfg.get("mult_rango_sl", 1.00))
+            st.session_state["mem_delta_sl_valor"] = max(0.0, delta_cfg)
+            st.session_state["mem_tipo_delta_sl"] = tipo_delta_cfg
+            st.session_state["mem_delta_sl_pct"] = delta_cfg if tipo_delta_cfg == "%" else 0.0
+
+        if "radar" in sec_set:
+            tks_radar = cls._parsear_lista_tickers(cfg.get("tickers", [])) or list(config.WATCHLIST)
+            st.session_state["tickers_intradia"] = list(tks_radar)
+            st.session_state["opciones_tickers"] = list(tks_radar)
+            st.session_state["radar_tickers_multiselect"] = list(tks_radar)
+            st.session_state["historial_borrados_tickers"] = []
+            st.session_state["ultimos_tickers_borrados"] = []
+            st.session_state["ultimo_ticker_borrado"] = ""
+            st.session_state["input_nuevo_ticker"] = ""
+            for cache_key in ("_mtf_intradia_cache", "_mtf_diario_cache"):
+                cache_obj = st.session_state.get(cache_key)
+                if isinstance(cache_obj, dict) and isinstance(cache_obj.get("fallidos"), set):
+                    cache_obj["fallidos"].difference_update(tks_radar)
+
+            favoritos_cargados = cls._parsear_lista_tickers(cfg.get("favoritos_ejecucion", []))
+            st.session_state["favoritos_ejecucion"] = list(favoritos_cargados)
+            st.session_state["multiselect_favoritos_ejecucion"] = list(favoritos_cargados)
+
+        if "filtros_hm" in sec_set:
+            modo_filtro_cfg = str(cfg.get("filtro_filas_modo", "Todos los activos")).strip()
+            if modo_filtro_cfg not in cls.MODOS_FILTRO_FILAS_VALIDOS:
+                modo_filtro_cfg = "Todos los activos"
+            st.session_state["filtro_filas_modo"] = modo_filtro_cfg
+            st.session_state["filtro_filas_especificos"] = cls._parsear_lista_tickers(
+                cfg.get("filtro_filas_especificos", [])
+            )
+
+            st.session_state["hm_filtro_estados_activo"] = bool(
+                cfg.get("hm_filtro_estados_activo", False)
+            )
+            st.session_state["hm_chk_long_alcista"] = bool(
+                cfg.get("hm_chk_long_alcista", True)
+            )
+            st.session_state["hm_chk_neutral"] = bool(
+                cfg.get("hm_chk_neutral", True)
+            )
+            st.session_state["hm_chk_short_bajista"] = bool(
+                cfg.get("hm_chk_short_bajista", True)
+            )
+            sub_cargados = normalizar_subconjuntos_hm(cfg.get("hm_subconjuntos_estados", []))
+            if not sub_cargados and bool(cfg.get("hm_filtro_estados_activo", False)):
+                from ui.sidebar_helpers import normalizar_subconjunto_estados
+
+                sub_ini = normalizar_subconjunto_estados(
+                    long_alcista=bool(cfg.get("hm_chk_long_alcista", True)),
+                    neutral=bool(cfg.get("hm_chk_neutral", True)),
+                    short_bajista=bool(cfg.get("hm_chk_short_bajista", True)),
+                )
+                if sub_ini:
+                    sub_cargados = [sub_ini]
+            st.session_state["hm_subconjuntos_estados"] = sub_cargados
+            st.session_state["hm_aviso_subconjunto"] = ""
+            st.session_state.pop("_hm_filtro_estados_cache", None)
+            st.session_state.pop("_hm_ultima_seleccion_estados", None)
+
+        if "vistas" in sec_set:
+            vistas = cfg.get("vistas", {}) if isinstance(cfg.get("vistas"), dict) else {}
+            st.session_state["vista_col_ticker"] = bool(vistas.get("ticker", True))
+            st.session_state["vista_col_contexto"] = bool(vistas.get("contexto", True))
+            st.session_state["mem_vista_col_contexto"] = bool(vistas.get("contexto", True))
+            st.session_state["vista_col_mtf"] = bool(vistas.get("mtf", True))
+            st.session_state["vista_col_estructura"] = bool(vistas.get("estructura", True))
+            st.session_state["vista_col_gestion_riesgo"] = bool(vistas.get("gestion_riesgo", True))
+            st.session_state["mem_vista_col_gestion_riesgo"] = bool(vistas.get("gestion_riesgo", True))
+            st.session_state["vista_col_volumen"] = bool(vistas.get("volumen", True))
+            st.session_state["vista_col_veredicto"] = bool(vistas.get("veredicto", True))
+            st.session_state["vista_col_metricas"] = bool(vistas.get("metricas", True))
+            st.session_state["vista_ocultar_cuadro_ejecucion"] = bool(
+                vistas.get("ocultar_cuadro_ejecucion", False)
+            )
+            ocultar_fav_val = bool(vistas.get("ocultar_favoritos", False))
+            st.session_state["vista_ocultar_favoritos"] = ocultar_fav_val
+            st.session_state["_prev_vista_ocultar_favoritos"] = ocultar_fav_val
+
+        if "macro" in sec_set:
+            st.session_state["chk_contexto_macro_activo"] = bool(
+                cfg.get("contexto_macro_activo", True)
+            )
+            st.session_state["macro_escena_select"] = escena_desde_cfg(cfg)
+            st.session_state["mem_tickers_pausa_noticia"] = str(cfg.get("tickers_pausa_noticia", ""))
+            tks_pausa = cls._parsear_lista_tickers(cfg.get("tickers_pausa_noticia", ""))
+            st.session_state["macro_tickers_pausa_sel"] = list(tks_pausa)
+            st.session_state["macro_modo_select"] = str(cfg.get("modo_macro", "NORMAL")).upper()
+            st.session_state["macro_sesgo_select"] = str(cfg.get("sesgo_macro", "NEUTRAL")).upper()
+            st.session_state["macro_pausa_chk"] = bool(cfg.get("pausa_inmediata_noticia", False))
+            alc_pausa = str(cfg.get("alcance_pausa_noticia", "Todos los activos")).strip()
+            st.session_state["macro_alcance_pausa_select"] = (
+                alc_pausa
+                if alc_pausa in ("Todos los activos", "Solo activos indicados")
+                else "Todos los activos"
+            )
+            st.session_state["macro_bloqueo_chk"] = bool(cfg.get("bloquear_evento_macro", False))
+            st.session_state["slider_ventana_macro_min"] = int(
+                np.clip(int(cfg.get("ventana_macro_min", 15)), 5, 60)
+            )
+            st.session_state["slider_mult_evento_macro"] = float(
+                np.clip(float(cfg.get("mult_evento_macro", 0.65)), 0.20, 1.00)
+            )
+            st.session_state["_macro_eventos_editor_ver"] = (
+                int(st.session_state.get("_macro_eventos_editor_ver", 0)) + 1
+            )
+
+        if "umbral" in sec_set:
+            st.session_state["chk_umbral_confluencia"] = bool(
+                cfg.get(
+                    "usar_umbral_personalizado",
+                    cfg.get("umbral_confluencia_habilitado", False),
+                )
+            )
+            st.session_state["slider_umbral_confluencia"] = float(
+                np.clip(float(cfg.get("umbral_veredicto", 7.0)), 2.0, 10.0)
+            )
+
+        if "combustible" in sec_set:
+            st.session_state["chk_filtros_combustible"] = bool(
+                cfg.get("filtros_combustible_activos", False)
+            )
+            st.session_state["slider_rvol_min_senal"] = float(
+                np.clip(float(cfg.get("rvol_min_senal", 1.10)), 0.5, 3.0)
+            )
+            st.session_state["slider_rvol_min_ruptura"] = float(
+                np.clip(float(cfg.get("rvol_min_ruptura", 1.25)), 0.8, 4.0)
+            )
+            st.session_state["slider_rango_orb_min"] = float(
+                np.clip(float(cfg.get("rango_orb_min_pct", 0.25)), 0.05, 1.5)
+            )
+
+        if "chasing_chop" in sec_set:
+            st.session_state["chk_filtro_anti_chasing"] = bool(
+                cfg.get("filtro_anti_chasing", True)
+            )
+            st.session_state["slider_max_ext_vwap_atr"] = float(
+                np.clip(float(cfg.get("max_ext_vwap_atr", 2.50)), 1.0, 5.0)
+            )
+            st.session_state["chk_filtro_regimen_chop"] = bool(
+                cfg.get("filtro_regimen_chop", True)
+            )
+
+        if "moduladores" in sec_set:
+            mod_reg_init = bool(
+                cfg.get("mod_confluencia_regimen", cfg.get("mult_estructura_activo", True))
+            )
+            mod_setup_init = bool(
+                cfg.get("mod_confluencia_setup", cfg.get("mult_estructura_activo", True))
+            )
+            mod_rvol_init = bool(cfg.get("mod_confluencia_rvol", True))
+            mod_ext_esp_init = bool(cfg.get("mod_confluencia_ext_espacio", True))
+            st.session_state["chk_moduladores_confluencia_activos"] = bool(
+                cfg.get(
+                    "moduladores_confluencia_activos",
+                    mod_reg_init or mod_setup_init or mod_rvol_init or mod_ext_esp_init,
+                )
+            )
+            st.session_state["chk_mod_confluencia_regimen"] = mod_reg_init
+            st.session_state["chk_mod_confluencia_setup"] = mod_setup_init
+            st.session_state["chk_mod_confluencia_rvol"] = mod_rvol_init
+            st.session_state["chk_mod_confluencia_ext_espacio"] = mod_ext_esp_init
+
+        if "vela_espacio" in sec_set:
+            st.session_state["chk_filtro_calidad_vela"] = bool(
+                cfg.get("filtro_calidad_vela", True)
+            )
+            st.session_state["chk_filtro_espacio_niveles"] = bool(
+                cfg.get("filtro_espacio_niveles", True)
+            )
+            esp_tp_val = float(np.clip(float(cfg.get("espacio_min_tp_pct", 50.0)), 20.0, 95.0))
+            st.session_state["slider_espacio_min_tp_pct"] = esp_tp_val
+            st.session_state["mem_espacio_min_tp_pct"] = esp_tp_val
+            esp_atr_val = float(np.clip(float(cfg.get("espacio_min_atr", 1.50)), 0.50, 3.00))
+            st.session_state["slider_espacio_min_atr"] = esp_atr_val
+            st.session_state["mem_espacio_min_atr"] = esp_atr_val
+            st.session_state["chk_espacio_solo_veredicto"] = bool(
+                cfg.get("espacio_solo_con_veredicto", False)
+            )
+
+        if "ponderacion" in sec_set:
+            st.session_state["chk_ponderacion_score"] = bool(
+                cfg.get("ponderacion_personalizada_activa", False)
+            )
+            st.session_state["slider_peso_est"] = float(
+                np.clip(float(cfg.get("peso_estrategias", 0.50)), 0.0, 1.0)
+            )
+            st.session_state["slider_peso_ind"] = float(
+                np.clip(float(cfg.get("peso_indicadores", 0.30)), 0.0, 1.0)
+            )
+            st.session_state["slider_peso_flujo"] = float(
+                np.clip(float(cfg.get("peso_flujo", 0.20)), 0.0, 1.0)
+            )
+
+        if "busqueda_1d" in sec_set:
+            st.session_state["busqueda_direccional_1d_cb"] = bool(
+                cfg.get("busqueda_direccional_1d", False)
+            )
+            modo_cfg = str(cfg.get("modo_busqueda_1d", "Solo compras")).strip()
+            st.session_state["modo_busqueda_1d_radio"] = (
+                modo_cfg
+                if modo_cfg in ("Solo compras", "Solo ventas", "A favor de 1D")
+                else "Solo compras"
+            )
+
+        if "desaceleracion" in sec_set:
+            st.session_state["chk_deteccion_desaceleracion"] = bool(
+                cfg.get("deteccion_desaceleracion_activa", True)
+            )
+            sens_cfg = str(cfg.get("sensibilidad_desaceleracion", "Balanceada")).strip()
+            st.session_state["radio_sensibilidad_desaceleracion"] = (
+                sens_cfg
+                if sens_cfg in cls.SENSIBILIDADES_DESACELERACION_VALIDAS
+                else "Balanceada"
+            )
+            st.session_state["chk_desac_salida_activa"] = bool(
+                cfg.get("desac_salida_personalizada_activa", False)
+            )
+            por_conf_init = bool(cfg.get("desac_salida_por_confluencia", True))
+            umb_conf_init = float(
+                np.clip(float(cfg.get("desac_umbral_confluencia_salida", 2.0)), 0.0, 10.0)
+            )
+            por_imp_init = bool(cfg.get("desac_salida_por_impulso", True))
+            umb_imp_init = int(
+                round(
+                    float(
+                        np.clip(float(cfg.get("desac_umbral_impulso_salida", 20.0)), 0.0, 100.0)
                     )
-                ),
-                5,
-                60,
+                )
             )
-        )
-        st.session_state["toggle_grabar_senales"] = bool(cfg.get("grabar_senales", False))
-        st.session_state["toggle_modo_replay"] = bool(cfg.get("modo_replay", False))
-        replay_iso_cfg = str(cfg.get("replay_ts_iso", "") or "").strip()
-        if replay_iso_cfg:
-            st.session_state["replay_ts_iso"] = replay_iso_cfg
+            st.session_state["chk_desac_salida_por_confluencia"] = por_conf_init
+            st.session_state["mem_desac_salida_por_confluencia"] = por_conf_init
+            st.session_state["slider_desac_umbral_confluencia_salida"] = umb_conf_init
+            st.session_state["mem_desac_umbral_confluencia_salida"] = umb_conf_init
+            st.session_state["chk_desac_salida_por_impulso"] = por_imp_init
+            st.session_state["mem_desac_salida_por_impulso"] = por_imp_init
+            st.session_state["slider_desac_umbral_impulso_salida"] = umb_imp_init
+            st.session_state["mem_desac_umbral_impulso_salida"] = float(umb_imp_init)
+
+        if "mtf" in sec_set:
+            exigir_mtf = bool(cfg.get("exigir_alineacion_mtf", True))
+            st.session_state["chk_exigir_mtf"] = exigir_mtf
+            modo_mtf_cfg = str(cfg.get("mtf_modo_seleccion", "Automático")).strip()
+            st.session_state["mtf_modo_seleccion_radio"] = (
+                modo_mtf_cfg if modo_mtf_cfg in ("Automático", "Manual") else "Automático"
+            )
+            st.session_state["mtf_regla_consenso_radio"] = (
+                "100% alineados"
+                if bool(cfg.get("consenso_mtf_estricto", True))
+                else "Mayoría (>50%)"
+            )
+            marcos_mtf = cls._parsear_marcos_consenso(
+                cfg.get("marcos_consenso_mtf", ["5m", "15m", "1h"])
+            )
+            st.session_state["mem_marcos_consenso_mtf"] = list(marcos_mtf)
+            for m in cls.MARCOS_VALIDOS:
+                st.session_state[f"mtf_chk_{m}"] = m in marcos_mtf
+
+        if "ntfy" in sec_set:
+            st.session_state["ntfy_activo"] = bool(cfg.get("ntfy_activo", True))
+            st.session_state["ntfy_alertar_desaceleracion"] = bool(
+                cfg.get("ntfy_alertar_desaceleracion", True)
+            )
+            st.session_state["ntfy_alertas_precio"] = bool(cfg.get("ntfy_alertas_precio", True))
+            st.session_state["ntfy_tema"] = str(cfg.get("ntfy_tema", ""))
+            alcance_cfg = str(cfg.get("ntfy_alcance", "General")).strip()
+            if alcance_cfg not in cls.ALCANCES_NTFY_VALIDOS:
+                alcance_cfg = (
+                    "Solo favoritos" if bool(cfg.get("ntfy_solo_favoritos", False)) else "General"
+                )
+            st.session_state["ntfy_alcance_radio"] = alcance_cfg
+
+            tipo_senal_cfg = str(cfg.get("ntfy_tipo_senal", "Ambas")).strip()
+            st.session_state["ntfy_tipo_senal_radio"] = (
+                tipo_senal_cfg if tipo_senal_cfg in cls.TIPOS_SENAL_NTFY_VALIDOS else "Ambas"
+            )
+
+            reglas_cargadas = cls._parsear_reglas_ntfy_tickers(cfg.get("ntfy_reglas_tickers", {}))
+            tickers_esp_cargados = cls._parsear_lista_tickers(cfg.get("ntfy_tickers_especificos", []))
+            if not tickers_esp_cargados and reglas_cargadas:
+                tickers_esp_cargados = list(reglas_cargadas.keys())
+
+            reglas_sincronizadas = {
+                tk: reglas_cargadas.get(tk, "Ambas") for tk in tickers_esp_cargados
+            }
+            st.session_state["ntfy_tickers_especificos"] = list(tickers_esp_cargados)
+            st.session_state["ntfy_reglas_tickers"] = reglas_sincronizadas
+            st.session_state["ntfy_solo_compra_tickers"] = [
+                tk for tk in tickers_esp_cargados if reglas_sincronizadas.get(tk) == "Solo COMPRA"
+            ]
+            st.session_state["ntfy_solo_venta_tickers"] = [
+                tk for tk in tickers_esp_cargados if reglas_sincronizadas.get(tk) == "Solo VENTA"
+            ]
+            st.session_state["ntfy_ambas_tickers"] = [
+                tk for tk in tickers_esp_cargados if reglas_sincronizadas.get(tk) == "Ambas"
+            ]
+            st.session_state["ntfy_aviso_duplicado"] = ""
+            st.session_state["_ntfy_compra_sel"] = list(st.session_state["ntfy_solo_compra_tickers"])
+            st.session_state["_ntfy_venta_sel"] = list(st.session_state["ntfy_solo_venta_tickers"])
+            st.session_state["_ntfy_ambas_sel"] = list(st.session_state["ntfy_ambas_tickers"])
+
+        if es_completo:
+            st.session_state["alertas_precio_activas"] = cls._parsear_lista_alertas(
+                cfg.get("alertas_precio_activas", [])
+            )
+            st.session_state["alertas_precio_disparadas"] = cls._parsear_lista_alertas(
+                cfg.get("alertas_precio_disparadas", [])
+            )
+            st.session_state["alerta_editando_id"] = None
+            st.session_state["toggle_grabar_senales"] = bool(cfg.get("grabar_senales", False))
+            st.session_state["toggle_modo_replay"] = bool(cfg.get("modo_replay", False))
+            replay_iso_cfg = str(cfg.get("replay_ts_iso", "") or "").strip()
+            if replay_iso_cfg:
+                st.session_state["replay_ts_iso"] = replay_iso_cfg
+            else:
+                st.session_state.pop("replay_ts_iso", None)
+
+        return secs
+
+    @classmethod
+    def aplicar_config_a_session_state(cls, cfg: dict) -> None:
+        """Sincroniza st.session_state de forma explícita con la configuración cargada."""
+        cls._sincronizar_secciones_a_session_state(cfg, secciones=None)
+
+    @classmethod
+    def aplicar_parche_a_session_state(
+        cls,
+        parche: dict,
+        secciones: list[str] | tuple[str, ...] | None = None,
+    ) -> list[str]:
+        """Aplica un parche parcial al sidebar modificando únicamente las secciones incluidas."""
+        if not isinstance(parche, dict) or not parche:
+            return []
+
+        if secciones is None:
+            secs_detectadas = [
+                sec
+                for sec in ORDEN_SECCIONES_PRESET
+                if any(k in parche for k in SECCIONES_PRESET[sec]["claves"])
+            ]
         else:
-            st.session_state.pop("replay_ts_iso", None)
+            secs_detectadas = PresetManager.normalizar_secciones(list(secciones))
+        if not secs_detectadas:
+            return []
+
+        cfg_actual = copy.deepcopy(
+            st.session_state.get("cfg_inicial") or cls._valores_por_defecto()
+        )
+        for sec in secs_detectadas:
+            for clave in SECCIONES_PRESET[sec]["claves"]:
+                if clave in parche:
+                    cfg_actual[clave] = copy.deepcopy(parche[clave])
+
+        return cls._sincronizar_secciones_a_session_state(
+            cfg_actual, secciones=secs_detectadas
+        )
+
+    @classmethod
+    def restablecer_configuracion_por_defecto(cls) -> dict:
+        """Restaura toda la configuración del sidebar a sus valores iniciales de fábrica."""
+        defaults = cls._valores_por_defecto()
+        cls.aplicar_config_a_session_state(defaults)
+        st.session_state.pop("_replay_snapshot_cache", None)
+        st.session_state["ticker_feedback"] = None
+        return defaults
 
     @classmethod
     def inicializar(cls) -> None:

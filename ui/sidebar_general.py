@@ -10,12 +10,16 @@ def _al_cambiar_horario_extendido() -> None:
 
 def render_config_y_radar(cfg: dict, modo_replay_activo: bool = False) -> dict:
     with st.sidebar.expander("⚙️ Configuración", expanded=False):
-        idx_marco = OPCIONES_MARCO.index(cfg["marco"]) if cfg["marco"] in OPCIONES_MARCO else 0
+        if "radio_marco_global" not in st.session_state:
+            marco_init = str(cfg.get("marco", "5m")).strip()
+            st.session_state["radio_marco_global"] = (
+                marco_init if marco_init in OPCIONES_MARCO else OPCIONES_MARCO[0]
+            )
         marco_global = st.radio(
             "⏱️ Marco Temporal Global:",
             options=OPCIONES_MARCO,
-            index=idx_marco,
             horizontal=True,
+            key="radio_marco_global",
             help="Recomendados para Day Trading: 5m, 15m, 1h. Recomendados para Swing Trading: 4h, 1D, 1W.",
         )
         estilo_actual = estilo_activo(marco_global)
@@ -65,20 +69,27 @@ def render_config_y_radar(cfg: dict, modo_replay_activo: bool = False) -> dict:
             )
         )
 
+        if "toggle_horario_extendido" not in st.session_state:
+            st.session_state["toggle_horario_extendido"] = bool(
+                cfg.get("horario_extendido", False)
+            )
         horario_extendido = st.toggle(
             "🌙 Incluir Horario Extendido (Pre / Post)",
-            value=bool(cfg.get("horario_extendido", False)),
             key="toggle_horario_extendido",
             on_change=_al_cambiar_horario_extendido,
             help="Activa datos de pre-mercado y post-mercado (04:00–20:00 NY) en lugar de solo sesión regular (09:30–15:59 NY).",
         )
 
         opciones_periodo = ["5d", "10d", "1mo", "60d"]
-        idx_periodo = opciones_periodo.index(cfg["periodo"]) if cfg["periodo"] in opciones_periodo else 1
+        if "select_periodo_historial" not in st.session_state:
+            per_init = str(cfg.get("periodo", "10d")).strip()
+            st.session_state["select_periodo_historial"] = (
+                per_init if per_init in opciones_periodo else "10d"
+            )
         periodo = st.selectbox(
             "Historial Intradía (5m)",
             options=opciones_periodo,
-            index=idx_periodo,
+            key="select_periodo_historial",
         )
 
     tickers_actuales = list(st.session_state.get("tickers_intradia", []))

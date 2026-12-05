@@ -300,7 +300,8 @@ El bloque **🌐 Contexto Macro y Eventos** modula el puntaje (`Mult_Macro`) y p
 * **📓 Historial y Replay:**
   * Switch **`🔴 Grabar señales`** (apagado por defecto para no ensuciar el historial mientras pruebas parámetros) y contador de señales guardadas.
   * Switch **`⏪ Modo Replay`**: permite regresar a cualquier fecha/hora disponible (`5m/15m/1h/4h` hasta `60d`, `1D` hasta `2y`, `1W` hasta `5y`) recortando todos los marcos sin fuga futura (reconstruyendo velas parciales de `15m/1h/4h/1D/1W`), con botones **`⏮️ -1`**, **`⏭️ +1`**, salto rápido (**`+1h` / `+1d` / `+1s` / `+1m`**) y **`⏹️ Vivo`**. Pausa automáticamente `ntfy`, la grabación de señales y el auto-refresco (mostrando sus switches en gris sin perder sus preferencias) y persiste su estado y fecha/hora al pulsar **`💾 Guardar Configuración`**.
-* **Botones de acción:** **`🔄 Actualizar Datos Ahora`** (limpia caché una sola vez sin invalidar interacciones posteriores) y **`💾 Guardar Configuración`** (escribe en `user_config.csv`).
+* **🧩 Perfiles Modulares:** guarda perfiles eligiendo únicamente las secciones del sidebar que deseas capturar (persistidos en `user_presets.json`), permite **aplicar uno o varios perfiles a la vez** en orden (cada uno modifica solo sus bloques sin alterar el resto del sidebar), avisa si hay solapamientos e incluye **`↩️ Deshacer último cambio`**.
+* **Botones de acción:** **`🔄 Actualizar Datos Ahora`** (limpia caché una sola vez sin invalidar interacciones posteriores), **`💾 Guardar Configuración`** (escribe en `user_config.csv`) y **`↩️ Restablecer por Defecto`** (vuelve toda la barra lateral a los valores iniciales de fábrica sin borrar tus perfiles guardados ni el historial, con deshacer en 1 clic).
 
 ### Las 4 Pestañas Principales
 1. **1️⃣ Tablero de Decisión:**
