@@ -872,6 +872,69 @@ def render_ajustes_avanzados(
             help="Evita falsas rupturas cuando el Choppiness Index indica mercado lateral (permite liberaciones reales de TTM Squeeze).",
         )
 
+        st.markdown("**Moduladores de Confluencia (y Sesgo)**")
+        if "chk_mod_confluencia_regimen" not in st.session_state:
+            st.session_state["chk_mod_confluencia_regimen"] = bool(
+                cfg.get(
+                    "mod_confluencia_regimen",
+                    cfg.get("mult_estructura_activo", True),
+                )
+            )
+        if "chk_mod_confluencia_setup" not in st.session_state:
+            st.session_state["chk_mod_confluencia_setup"] = bool(
+                cfg.get(
+                    "mod_confluencia_setup",
+                    cfg.get("mult_estructura_activo", True),
+                )
+            )
+        if "chk_mod_confluencia_rvol" not in st.session_state:
+            st.session_state["chk_mod_confluencia_rvol"] = bool(
+                cfg.get("mod_confluencia_rvol", True)
+            )
+        if "chk_mod_confluencia_ext_espacio" not in st.session_state:
+            st.session_state["chk_mod_confluencia_ext_espacio"] = bool(
+                cfg.get("mod_confluencia_ext_espacio", True)
+            )
+
+        cm1, cm2 = st.columns(2)
+        mod_confluencia_regimen = cm1.checkbox(
+            "Régimen",
+            key="chk_mod_confluencia_regimen",
+            help=(
+                "Modula Confluencia y Sesgo según Régimen (TENDENCIA / TRANSICIÓN / LATERAL). "
+                "Junto con Setup aplica la matriz conjunta y respeta la excepción de Squeeze en lateral."
+            ),
+        )
+        mod_confluencia_setup = cm2.checkbox(
+            "Setup",
+            key="chk_mod_confluencia_setup",
+            help=(
+                "Modula Confluencia y Sesgo según calidad del Setup (PULLBACK / SQUEEZE / RUPTURA vs TENDENCIA). "
+                "Junto con Régimen aplica la matriz conjunta."
+            ),
+        )
+        cm3, cm4 = st.columns(2)
+        mod_confluencia_rvol = cm3.checkbox(
+            "RVOL",
+            key="chk_mod_confluencia_rvol",
+            help=(
+                "Modula por volumen relativo por franja horaria (0.85×–1.08×; en 1D/1W no penaliza "
+                "volumen parcial de vela abierta)."
+            ),
+        )
+        mod_confluencia_ext_espacio = cm4.checkbox(
+            "Extensión + Espacio",
+            key="chk_mod_confluencia_ext_espacio",
+            help=(
+                "Penalización progresiva por extensión sobre VWAP (Ext_ATR) y cercanía a niveles clave: "
+                "usa % del TP cuando Gestión de Riesgo está activa o múltiplos de ATR cuando está desactivada."
+            ),
+        )
+        mult_estructura_activo = bool(mod_confluencia_regimen or mod_confluencia_setup)
+        if mod_confluencia_ext_espacio:
+            modo_esp_txt = "% del TP (riesgo activo)" if gestion_riesgo_activa else "múltiplos de ATR (riesgo inactivo)"
+            st.caption(f"Espacio en Confluencia: **{modo_esp_txt}**.")
+
         if "chk_filtro_calidad_vela" not in st.session_state:
             st.session_state["chk_filtro_calidad_vela"] = bool(
                 cfg.get("filtro_calidad_vela", True)
@@ -1161,6 +1224,11 @@ def render_ajustes_avanzados(
         "filtro_anti_chasing": filtro_anti_chasing,
         "max_ext_vwap_atr": float(max_ext_vwap_atr),
         "filtro_regimen_chop": filtro_regimen_chop,
+        "mod_confluencia_regimen": mod_confluencia_regimen,
+        "mod_confluencia_setup": mod_confluencia_setup,
+        "mod_confluencia_rvol": mod_confluencia_rvol,
+        "mod_confluencia_ext_espacio": mod_confluencia_ext_espacio,
+        "mult_estructura_activo": mult_estructura_activo,
         "filtro_calidad_vela": filtro_calidad_vela,
         "filtro_espacio_niveles": filtro_espacio_niveles,
         "espacio_min_tp_pct": float(espacio_min_tp_pct),

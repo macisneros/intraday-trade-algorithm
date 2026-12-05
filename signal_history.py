@@ -286,6 +286,15 @@ class SignalHistoryManager:
         anti_chasing = bool(params.get("filtro_anti_chasing", True))
         max_ext = round(float(params.get("max_ext_vwap_atr", 2.50)), 2)
         filtro_chop = bool(params.get("filtro_regimen_chop", True))
+        mod_reg = bool(
+            params.get("mod_confluencia_regimen", params.get("mult_estructura_activo", True))
+        )
+        mod_setup = bool(
+            params.get("mod_confluencia_setup", params.get("mult_estructura_activo", True))
+        )
+        mod_rvol = bool(params.get("mod_confluencia_rvol", True))
+        mod_ext_esp = bool(params.get("mod_confluencia_ext_espacio", True))
+        mult_est_activo = bool(mod_reg or mod_setup)
         filtro_vela = bool(params.get("filtro_calidad_vela", True))
         filtro_espacio = bool(params.get("filtro_espacio_niveles", True))
         esp_tp_pct = round(float(params.get("espacio_min_tp_pct", 50.0)), 1)
@@ -335,6 +344,17 @@ class SignalHistoryManager:
             filtros_on.append(f"Chasing({max_ext:g})")
         if filtro_chop:
             filtros_on.append("Chop")
+        mods_conf: list[str] = []
+        if mod_reg:
+            mods_conf.append("Rég")
+        if mod_setup:
+            mods_conf.append("Setup")
+        if mod_rvol:
+            mods_conf.append("RVOL")
+        if mod_ext_esp:
+            mods_conf.append("Ext+Esp")
+        if mods_conf:
+            filtros_on.append(f"Mod({'+'.join(mods_conf)})")
         if filtro_vela:
             filtros_on.append("Vela")
         if filtro_espacio:
@@ -379,6 +399,11 @@ class SignalHistoryManager:
                 "filtro_anti_chasing": anti_chasing,
                 "max_ext_vwap_atr": max_ext,
                 "filtro_regimen_chop": filtro_chop,
+                "mod_confluencia_regimen": mod_reg,
+                "mod_confluencia_setup": mod_setup,
+                "mod_confluencia_rvol": mod_rvol,
+                "mod_confluencia_ext_espacio": mod_ext_esp,
+                "mult_estructura_activo": mult_est_activo,
                 "filtro_calidad_vela": filtro_vela,
                 "filtro_espacio_niveles": filtro_espacio,
                 "espacio_min_tp_pct": esp_tp_pct,

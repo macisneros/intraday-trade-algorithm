@@ -535,6 +535,14 @@ class MarketDataService:
             filtro_anti_chasing=params.get("filtro_anti_chasing", True),
             max_ext_vwap_atr=params.get("max_ext_vwap_atr", 2.50),
             filtro_regimen_chop=params.get("filtro_regimen_chop", True),
+            mod_confluencia_regimen=params.get(
+                "mod_confluencia_regimen", params.get("mult_estructura_activo", True)
+            ),
+            mod_confluencia_setup=params.get(
+                "mod_confluencia_setup", params.get("mult_estructura_activo", True)
+            ),
+            mod_confluencia_rvol=params.get("mod_confluencia_rvol", True),
+            mod_confluencia_ext_espacio=params.get("mod_confluencia_ext_espacio", True),
             filtro_calidad_vela=params.get("filtro_calidad_vela", True),
             filtro_espacio_niveles=params.get("filtro_espacio_niveles", True),
             espacio_min_tp_pct=params.get("espacio_min_tp_pct", 50.0),

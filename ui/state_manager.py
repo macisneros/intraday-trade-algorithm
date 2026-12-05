@@ -243,6 +243,11 @@ class IntradayStateManager:
             "filtro_anti_chasing": bool(getattr(config, "FILTRO_ANTI_CHASING", True)),
             "max_ext_vwap_atr": float(getattr(config, "MAX_EXT_VWAP_ATR", 2.50)),
             "filtro_regimen_chop": bool(getattr(config, "FILTRO_REGIMEN_CHOP", True)),
+            "mod_confluencia_regimen": bool(getattr(config, "MOD_CONFLUENCIA_REGIMEN", True)),
+            "mod_confluencia_setup": bool(getattr(config, "MOD_CONFLUENCIA_SETUP", True)),
+            "mod_confluencia_rvol": bool(getattr(config, "MOD_CONFLUENCIA_RVOL", True)),
+            "mod_confluencia_ext_espacio": bool(getattr(config, "MOD_CONFLUENCIA_EXT_ESPACIO", True)),
+            "mult_estructura_activo": bool(getattr(config, "MULT_ESTRUCTURA_ACTIVO", True)),
             "filtro_calidad_vela": bool(getattr(config, "FILTRO_CALIDAD_VELA", True)),
             "filtro_espacio_niveles": bool(getattr(config, "FILTRO_ESPACIO_NIVELES", True)),
             "espacio_min_tp_pct": float(getattr(config, "ESPACIO_MIN_TP_PCT", 50.0)),
@@ -445,6 +450,34 @@ class IntradayStateManager:
                 cfg["filtro_regimen_chop"] = cls._parsear_bool(
                     mapa["filtro_regimen_chop"], cfg["filtro_regimen_chop"]
                 )
+            if "mult_estructura_activo" in mapa:
+                mult_est_leg = cls._parsear_bool(
+                    mapa["mult_estructura_activo"], cfg["mult_estructura_activo"]
+                )
+                cfg["mult_estructura_activo"] = mult_est_leg
+                if "mod_confluencia_regimen" not in mapa:
+                    cfg["mod_confluencia_regimen"] = mult_est_leg
+                if "mod_confluencia_setup" not in mapa:
+                    cfg["mod_confluencia_setup"] = mult_est_leg
+            if "mod_confluencia_regimen" in mapa:
+                cfg["mod_confluencia_regimen"] = cls._parsear_bool(
+                    mapa["mod_confluencia_regimen"], cfg["mod_confluencia_regimen"]
+                )
+            if "mod_confluencia_setup" in mapa:
+                cfg["mod_confluencia_setup"] = cls._parsear_bool(
+                    mapa["mod_confluencia_setup"], cfg["mod_confluencia_setup"]
+                )
+            if "mod_confluencia_rvol" in mapa:
+                cfg["mod_confluencia_rvol"] = cls._parsear_bool(
+                    mapa["mod_confluencia_rvol"], cfg["mod_confluencia_rvol"]
+                )
+            if "mod_confluencia_ext_espacio" in mapa:
+                cfg["mod_confluencia_ext_espacio"] = cls._parsear_bool(
+                    mapa["mod_confluencia_ext_espacio"], cfg["mod_confluencia_ext_espacio"]
+                )
+            cfg["mult_estructura_activo"] = bool(
+                cfg["mod_confluencia_regimen"] or cfg["mod_confluencia_setup"]
+            )
             if "filtro_calidad_vela" in mapa:
                 cfg["filtro_calidad_vela"] = cls._parsear_bool(
                     mapa["filtro_calidad_vela"], cfg["filtro_calidad_vela"]
@@ -980,6 +1013,39 @@ class IntradayStateManager:
             {"parametro": "filtro_anti_chasing", "valor": str(bool(params.get("filtro_anti_chasing", True)))},
             {"parametro": "max_ext_vwap_atr", "valor": str(float(params.get("max_ext_vwap_atr", 2.50)))},
             {"parametro": "filtro_regimen_chop", "valor": str(bool(params.get("filtro_regimen_chop", True)))},
+            {
+                "parametro": "mod_confluencia_regimen",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "mod_confluencia_regimen",
+                            params.get("mult_estructura_activo", True),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "mod_confluencia_setup",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "mod_confluencia_setup",
+                            params.get("mult_estructura_activo", True),
+                        )
+                    )
+                ),
+            },
+            {"parametro": "mod_confluencia_rvol", "valor": str(bool(params.get("mod_confluencia_rvol", True)))},
+            {"parametro": "mod_confluencia_ext_espacio", "valor": str(bool(params.get("mod_confluencia_ext_espacio", True)))},
+            {
+                "parametro": "mult_estructura_activo",
+                "valor": str(
+                    bool(
+                        params.get("mod_confluencia_regimen", params.get("mult_estructura_activo", True))
+                        or params.get("mod_confluencia_setup", params.get("mult_estructura_activo", True))
+                    )
+                ),
+            },
             {"parametro": "filtro_calidad_vela", "valor": str(bool(params.get("filtro_calidad_vela", True)))},
             {"parametro": "filtro_espacio_niveles", "valor": str(bool(params.get("filtro_espacio_niveles", True)))},
             {"parametro": "espacio_min_tp_pct", "valor": str(float(params.get("espacio_min_tp_pct", 50.0)))},
@@ -1264,6 +1330,18 @@ class IntradayStateManager:
             np.clip(float(cfg.get("max_ext_vwap_atr", 2.50)), 1.0, 5.0)
         )
         st.session_state["chk_filtro_regimen_chop"] = bool(cfg.get("filtro_regimen_chop", True))
+        st.session_state["chk_mod_confluencia_regimen"] = bool(
+            cfg.get("mod_confluencia_regimen", cfg.get("mult_estructura_activo", True))
+        )
+        st.session_state["chk_mod_confluencia_setup"] = bool(
+            cfg.get("mod_confluencia_setup", cfg.get("mult_estructura_activo", True))
+        )
+        st.session_state["chk_mod_confluencia_rvol"] = bool(
+            cfg.get("mod_confluencia_rvol", True)
+        )
+        st.session_state["chk_mod_confluencia_ext_espacio"] = bool(
+            cfg.get("mod_confluencia_ext_espacio", True)
+        )
         st.session_state["chk_filtro_calidad_vela"] = bool(cfg.get("filtro_calidad_vela", True))
         st.session_state["chk_filtro_espacio_niveles"] = bool(cfg.get("filtro_espacio_niveles", True))
         esp_tp_val = float(np.clip(float(cfg.get("espacio_min_tp_pct", 50.0)), 20.0, 95.0))
