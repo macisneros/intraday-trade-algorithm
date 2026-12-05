@@ -114,6 +114,19 @@ def ejecutar_consola():
         sensibilidad_desaceleracion=getattr(
             config, "SENSIBILIDAD_DESACELERACION", "Balanceada"
         ),
+        desac_salida_personalizada_activa=getattr(
+            config, "DESAC_SALIDA_PERSONALIZADA_ACTIVA", False
+        ),
+        desac_salida_por_confluencia=getattr(
+            config, "DESAC_SALIDA_POR_CONFLUENCIA", True
+        ),
+        desac_umbral_confluencia_salida=getattr(
+            config, "DESAC_UMBRAL_CONFLUENCIA_SALIDA", 2.0
+        ),
+        desac_salida_por_impulso=getattr(config, "DESAC_SALIDA_POR_IMPULSO", True),
+        desac_umbral_impulso_salida=getattr(
+            config, "DESAC_UMBRAL_IMPULSO_SALIDA", 20.0
+        ),
     )
     cuadro_ind, cuadro_est = advisor.generar_tableros(datos_mtf, config.WATCHLIST)
 

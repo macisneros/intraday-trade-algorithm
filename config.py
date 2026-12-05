@@ -68,6 +68,7 @@ FILTRO_REGIMEN_CHOP = True       # Bloquea rupturas en mercado lateral/chop (sal
 FILTRO_CALIDAD_VELA = True       # Bloquea entradas contra velas con mecha de rechazo dominante
 
 # Moduladores seleccionables de Confluencia y Sesgo (además de MTF y Contexto Macro)
+MODULADORES_CONFLUENCIA_ACTIVOS = True  # Interruptor maestro para habilitar/deshabilitar los 4 moduladores
 MOD_CONFLUENCIA_REGIMEN = True       # Modula según Régimen (TENDENCIA / TRANSICIÓN / LATERAL)
 MOD_CONFLUENCIA_SETUP = True         # Modula según Setup (PULLBACK / SQUEEZE / RUPTURA / TENDENCIA)
 MOD_CONFLUENCIA_RVOL = True          # Modula según RVOL por franja horaria (sin castigar velas abiertas 1D/1W)
@@ -107,4 +108,9 @@ MULT_EVENTO_MACRO = 0.65         # Multiplicador cuando hay evento próximo o de
 # Detección de desaceleración de tendencia (máquina de estados para gestión de salidas)
 DETECCION_DESACELERACION_ACTIVA = True       # Habilita estados COMPRA/VENTA DESACELERANDO
 SENSIBILIDAD_DESACELERACION = "Balanceada"   # "Sensible", "Balanceada" o "Alta precisión"
+DESAC_SALIDA_PERSONALIZADA_ACTIVA = False    # Extensión opcional: cierra DESACELERANDO por Confluencia y/o % Impulso
+DESAC_SALIDA_POR_CONFLUENCIA = True          # Condición 1: cierra si |Confluencia| a favor <= umbral
+DESAC_UMBRAL_CONFLUENCIA_SALIDA = 2.0        # Nivel de Confluencia a favor para cerrar DESACELERANDO (0.0 a 10.0)
+DESAC_SALIDA_POR_IMPULSO = True              # Condición 2: cierra si Impulso restante (%) <= umbral
+DESAC_UMBRAL_IMPULSO_SALIDA = 20.0           # Porcentaje de impulso restante para cerrar DESACELERANDO (0 a 100%)
 NTFY_ALERTAR_DESACELERACION = True           # Enviar alertas ntfy de desaceleración y quiebre brusco

@@ -294,6 +294,7 @@ El bloque **🌐 Contexto Macro y Eventos** modula el puntaje (`Mult_Macro`) y p
   * Consenso MTF: modo **`Automático`** (marcos superiores al marco activo) o **`Manual`**, ponderación jerárquica de marcos mayores y regla `100% alineados` vs `Mayoría (>50%)`.
   * Ponderación personalizada de Estrategias / Indicadores / Flujo.
   * Búsqueda direccional en `1D` (`Solo compras` / `Solo ventas` / `A favor de 1D`).
+  * Desaceleración de tendencia (`Sensible` / `Balanceada` / `Alta precisión`) y extensión opcional **`Cierre automático de DESACELERANDO`** por nivel de `Confluencia ≤ X` (`0–10`), por `Impulso ≤ Y%` (`0–100%` de impulso restante), o al cumplirse **la primera** de ambas condiciones.
 * **🔔 Notificaciones:** alcances, tipo de señal y topic activo visible al final de la sección.
 * **🎯 Alertas:** muestra el precio actual del ticker, creación manual (`>=`/`<=`) y **⚡ Alerta rápida a nivel clave** (1 clic sobre `Máx./Mín./Cierre ayer`, `Pre-market`, `Semana`, `VWAP`, `EMA 9` o `EMA 21` con dirección automática).
 * **📓 Historial y Replay:**

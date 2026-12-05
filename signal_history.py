@@ -323,6 +323,11 @@ class SignalHistoryManager:
         modo_1d = str(params.get("modo_busqueda_1d", "Solo compras")).strip()
         desac_activa = bool(params.get("deteccion_desaceleracion_activa", True))
         sens_desac = str(params.get("sensibilidad_desaceleracion", "Balanceada")).strip()
+        desac_sal_on = bool(params.get("desac_salida_personalizada_activa", False))
+        desac_sal_conf = bool(params.get("desac_salida_por_confluencia", True))
+        desac_umb_conf = round(float(params.get("desac_umbral_confluencia_salida", 2.0)), 2)
+        desac_sal_imp = bool(params.get("desac_salida_por_impulso", True))
+        desac_umb_imp = round(float(params.get("desac_umbral_impulso_salida", 20.0)), 0)
 
         partes_av = [f"Umbral: {umbral_ver:g}"]
         if exigir_mtf:
@@ -370,7 +375,18 @@ class SignalHistoryManager:
                 pf = max(0, 100 - pe - pi)
                 partes_av.append(f"Pesos: {pe}/{pi}/{pf}")
 
-        partes_av.append(f"Desac: {sens_desac}" if desac_activa else "Desac: Off")
+        if desac_activa:
+            etq_desac = f"Desac: {sens_desac}"
+            if desac_sal_on and (desac_sal_conf or desac_sal_imp):
+                conds_sal: list[str] = []
+                if desac_sal_conf:
+                    conds_sal.append(f"Conf≤{desac_umb_conf:g}")
+                if desac_sal_imp:
+                    conds_sal.append(f"Imp≤{int(desac_umb_imp)}%")
+                etq_desac += f" (Cierre: {' o '.join(conds_sal)})"
+            partes_av.append(etq_desac)
+        else:
+            partes_av.append("Desac: Off")
 
         resumen_avanzados = " | ".join(partes_av)
 
@@ -421,6 +437,11 @@ class SignalHistoryManager:
                 "modo_busqueda_1d": modo_1d,
                 "deteccion_desaceleracion_activa": desac_activa,
                 "sensibilidad_desaceleracion": sens_desac,
+                "desac_salida_personalizada_activa": desac_sal_on,
+                "desac_salida_por_confluencia": desac_sal_conf,
+                "desac_umbral_confluencia_salida": desac_umb_conf,
+                "desac_salida_por_impulso": desac_sal_imp,
+                "desac_umbral_impulso_salida": desac_umb_imp,
             },
         }
         return resumen_macro, resumen_avanzados, json.dumps(snapshot, ensure_ascii=False)

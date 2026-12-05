@@ -554,6 +554,19 @@ class MarketDataService:
             sensibilidad_desaceleracion=params.get(
                 "sensibilidad_desaceleracion", "Balanceada"
             ),
+            desac_salida_personalizada_activa=params.get(
+                "desac_salida_personalizada_activa", False
+            ),
+            desac_salida_por_confluencia=params.get(
+                "desac_salida_por_confluencia", True
+            ),
+            desac_umbral_confluencia_salida=params.get(
+                "desac_umbral_confluencia_salida", 2.0
+            ),
+            desac_salida_por_impulso=params.get("desac_salida_por_impulso", True),
+            desac_umbral_impulso_salida=params.get(
+                "desac_umbral_impulso_salida", 20.0
+            ),
         )
 
         cuadro_ind, cuadro_est = advisor.generar_tableros(

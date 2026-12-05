@@ -326,6 +326,43 @@ class IntradayDashboardApp:
             f"{badge_grabacion}{badge_replay}"
         )
 
+    @staticmethod
+    def _obtener_datos_replay_cacheados(
+        datos_mtf_raw: dict,
+        replay_ts_iso: str,
+        marco_activo: str,
+        base_key_replay: tuple,
+        cache_snap,
+    ) -> dict:
+        """Recorta incrementalmente solo tickers nuevos y descarta los removidos en Modo Replay."""
+        if (
+            isinstance(cache_snap, tuple)
+            and len(cache_snap) == 2
+            and cache_snap[0] == base_key_replay
+            and isinstance(cache_snap[1], dict)
+        ):
+            snap_prev = cache_snap[1]
+        else:
+            snap_prev = {}
+
+        faltantes = {
+            tk: info for tk, info in datos_mtf_raw.items() if tk not in snap_prev
+        }
+        if faltantes:
+            recortados_nuevos = recortar_datos_mtf_en_instante(
+                faltantes, replay_ts_iso, marco_activo=marco_activo
+            )
+            snap_actualizado = dict(snap_prev)
+            snap_actualizado.update(recortados_nuevos)
+        else:
+            snap_actualizado = snap_prev
+
+        return {
+            tk: snap_actualizado[tk]
+            for tk in datos_mtf_raw.keys()
+            if tk in snap_actualizado
+        }
+
     def _render_contenido_datos(self, params: dict):
         marco_activo = params["marco"]
         estilo_activo = self._estilo_de_marco(marco_activo)
@@ -430,14 +467,14 @@ class IntradayDashboardApp:
                 str(replay_ts_iso),
                 int(st.session_state.get("_replay_cache_ver", 0)),
             )
-            cache_snap = st.session_state.get("_replay_snapshot_cache")
-            if isinstance(cache_snap, tuple) and len(cache_snap) == 2 and cache_snap[0] == cache_key_replay:
-                datos_mtf = cache_snap[1]
-            else:
-                datos_mtf = recortar_datos_mtf_en_instante(
-                    datos_mtf_raw, replay_ts_iso, marco_activo=marco_activo
-                )
-                st.session_state["_replay_snapshot_cache"] = (cache_key_replay, datos_mtf)
+            datos_mtf = self._obtener_datos_replay_cacheados(
+                datos_mtf_raw=datos_mtf_raw,
+                replay_ts_iso=replay_ts_iso,
+                marco_activo=marco_activo,
+                base_key_replay=cache_key_replay,
+                cache_snap=st.session_state.get("_replay_snapshot_cache"),
+            )
+            st.session_state["_replay_snapshot_cache"] = (cache_key_replay, datos_mtf)
             try:
                 ts_rep = pd.Timestamp(replay_ts_iso).tz_convert("America/New_York")
                 etq_replay = (
@@ -496,7 +533,17 @@ class IntradayDashboardApp:
         else:
             slot_aviso_macro.empty()
 
-        scanner_df = IntradayScanner.generar_ranking_actividad(datos_mtf)
+        tickers_visibles = list(
+            dict.fromkeys(
+                str(t).strip().upper()
+                for t in (params.get("tickers") or [])
+                if str(t).strip()
+            )
+        )
+        datos_mtf_visibles = {
+            tk: datos_mtf[tk] for tk in tickers_visibles if tk in datos_mtf
+        }
+        scanner_df = IntradayScanner.generar_ranking_actividad(datos_mtf_visibles)
         _, cuadro_ind, cuadro_est = MarketDataService.construir_advisor_y_tableros(
             params=params,
             datos_mtf=datos_mtf,
@@ -566,7 +613,7 @@ class IntradayDashboardApp:
 
         with tab3:
             self.tab_escaner_velas.render_grafico_velas(
-                datos_mtf=datos_mtf,
+                datos_mtf=datos_mtf_visibles,
                 marco_activo=marco_activo,
                 es_swing=es_swing,
             )

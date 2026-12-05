@@ -524,6 +524,282 @@ class TestDesaceleracionTendencia(unittest.TestCase):
         self.assertIn("_ROOT_DIR = str(Path(__file__).resolve().parent.parent)", src)
         self.assertIn("sys.path.insert(0, _ROOT_DIR)", src)
 
+    def test_cierre_automatico_desacelerando_confluencia_impulso_y_logica_o(self):
+        """Prueba extensión opcional de cierre: apagada, solo Confluencia, solo Impulso y primera condición (O)."""
+        # Escenario bajista que entra en VENTA y frena sin cruzar VWAP/EMA/ST aún
+        base_dn = [120.0] * 15
+        caida = [120.0 - i * 0.9 for i in range(1, 19)]
+        freno_dn = [103.7, 103.9, 104.5, 105.4, 106.1]
+        df_dn = _crear_df_sintetico(base_dn + caida + freno_dn, spread_hl=0.25)
+        datos_dn = _datos_mtf_desde_df(df_dn)
+
+        # 1) Apagado (default): permanece en VENTA DESACELERANDO
+        adv_off = self._advisor(sensibilidad="Balanceada")
+        _, est_off = adv_off.generar_tableros(datos_dn, tickers=["TEST"], marco="5m")
+        fila_off = est_off.iloc[0]
+        self.assertEqual(fila_off["Veredicto"], ESTADO_VENTA_DESAC)
+        score_abs = abs(float(fila_off["Score_Total"]))
+        decel_pct = float(fila_off["Desaceleracion_%"])
+        impulso_pct = max(0.0, min(100.0, 100.0 - decel_pct))
+        self.assertGreater(decel_pct, 50.0)
+        self.assertLess(impulso_pct, 50.0)
+        self.assertIn(f"{int(impulso_pct)}% · Frenando", str(fila_off["Impulso"]))
+
+        def _adv_ext(activa, por_conf, umb_conf, por_imp, umb_imp):
+            return MultiTimeframeIntradayAdvisor(
+                capital=25000.0,
+                riesgo_pct=0.01,
+                ratio_rr=2.0,
+                umbral_veredicto=7.0,
+                exigir_alineacion_mtf=False,
+                filtros_combustible_activos=False,
+                filtro_anti_chasing=False,
+                filtro_espacio_niveles=False,
+                mod_confluencia_ext_espacio=False,
+                deteccion_desaceleracion_activa=True,
+                sensibilidad_desaceleracion="Balanceada",
+                desac_salida_personalizada_activa=activa,
+                desac_salida_por_confluencia=por_conf,
+                desac_umbral_confluencia_salida=umb_conf,
+                desac_salida_por_impulso=por_imp,
+                desac_umbral_impulso_salida=umb_imp,
+            )
+
+        # 2) Solo Confluencia: cierra si score_dir <= umbral, mantiene si umbral está muy bajo
+        adv_conf_hit = _adv_ext(True, True, score_abs + 0.5, False, 0.0)
+        _, est_ch = adv_conf_hit.generar_tableros(datos_dn, tickers=["TEST"], marco="5m")
+        self.assertEqual(est_ch.iloc[0]["Veredicto"], "ESPERAR / NEUTRAL")
+
+        adv_conf_miss = _adv_ext(True, True, max(0.0, score_abs - 1.5), False, 50.0)
+        _, est_cm = adv_conf_miss.generar_tableros(datos_dn, tickers=["TEST"], marco="5m")
+        self.assertEqual(est_cm.iloc[0]["Veredicto"], ESTADO_VENTA_DESAC)
+
+        # 3) Solo % de Impulso restante (0-50%): cierra si impulso_pct <= umbral, mantiene si umbral < impulso_pct
+        adv_imp_hit = _adv_ext(True, False, 0.0, True, min(50.0, impulso_pct + 5.0))
+        _, est_ih = adv_imp_hit.generar_tableros(datos_dn, tickers=["TEST"], marco="5m")
+        self.assertEqual(est_ih.iloc[0]["Veredicto"], "ESPERAR / NEUTRAL")
+
+        if impulso_pct > 5.0:
+            adv_imp_miss = _adv_ext(True, False, 6.5, True, max(0.0, impulso_pct - 5.0))
+            _, est_im = adv_imp_miss.generar_tableros(datos_dn, tickers=["TEST"], marco="5m")
+            self.assertEqual(est_im.iloc[0]["Veredicto"], ESTADO_VENTA_DESAC)
+
+        # 4) Lógica O (primera que se cumpla): solo Impulso se cumple (Confluencia NO) -> cierra igual
+        adv_or_imp = _adv_ext(True, True, max(0.0, score_abs - 1.5), True, min(50.0, impulso_pct + 5.0))
+        _, est_oi = adv_or_imp.generar_tableros(datos_dn, tickers=["TEST"], marco="5m")
+        self.assertEqual(est_oi.iloc[0]["Veredicto"], "ESPERAR / NEUTRAL")
+
+        # Lógica O: solo Confluencia se cumple (Impulso NO) -> cierra igual
+        adv_or_conf = _adv_ext(True, True, score_abs + 0.5, True, 0.0)
+        _, est_oc = adv_or_conf.generar_tableros(datos_dn, tickers=["TEST"], marco="5m")
+        self.assertEqual(est_oc.iloc[0]["Veredicto"], "ESPERAR / NEUTRAL")
+
+        # 5) Activa pero sin ninguna condición marcada -> mantiene DESACELERANDO
+        adv_none = _adv_ext(True, False, 6.5, False, 50.0)
+        _, est_none = adv_none.generar_tableros(datos_dn, tickers=["TEST"], marco="5m")
+        self.assertEqual(est_none.iloc[0]["Veredicto"], ESTADO_VENTA_DESAC)
+
+        # 6) Simetría alcista (COMPRA DESACELERANDO -> NEUTRAL al cumplirse condición)
+        base_up = [100.0] * 15
+        rally = [100.0 + i * 0.9 for i in range(1, 19)]
+        freno_up = [116.3, 116.1, 115.5, 114.6, 113.9]
+        datos_up = _datos_mtf_desde_df(_crear_df_sintetico(base_up + rally + freno_up, spread_hl=0.25))
+        _, est_up_off = adv_off.generar_tableros(datos_up, tickers=["TEST"], marco="5m")
+        self.assertEqual(est_up_off.iloc[0]["Veredicto"], ESTADO_COMPRA_DESAC)
+        adv_up_on = _adv_ext(True, True, 6.0, True, 45.0)
+        _, est_up_on = adv_up_on.generar_tableros(datos_up, tickers=["TEST"], marco="5m")
+        self.assertEqual(est_up_on.iloc[0]["Veredicto"], "ESPERAR / NEUTRAL")
+
+        # 7) Regresión exacta del bug de falsa re-entrada:
+        #    Si una vela posterior a DESACELERANDO tiene raw_sell_ok=True sin re-aceleración real,
+        #    subir Confluencia <= 10.0 o Impulso <= 50% NO puede resucitar una VENTA falsa.
+        from advisor.desaceleracion import _construir_series_historicas
+
+        freno_largo = [103.7, 103.9, 104.5, 105.4, 106.1, 105.9, 106.2]
+        df_bug = _crear_df_sintetico(base_dn + caida + freno_largo, spread_hl=0.25)
+        df_bug_prep = adv_off._asegurar_indicadores(df_bug)
+        orig_series = {
+            k: (v.copy() if hasattr(v, "copy") else v)
+            for k, v in _construir_series_historicas(
+                adv_off, "TEST", "5m", df_bug_prep, {"5m": df_bug_prep}, None, False
+            ).items()
+        }
+        orig_series["raw_sell_ok"][-2] = True
+        orig_series["st_dir"][-3:] = -1
+        orig_series["ema9"][-3:] = orig_series["ema21"][-3:] - 0.5
+        orig_series["close"][-3:] = orig_series["vwap"][-3:] - 0.1
+        orig_series["score_total"][-1] = -0.95
+
+        with patch("advisor.desaceleracion._construir_series_historicas", return_value=orig_series):
+            r_off = evaluar_maquina_estados_tendencia(
+                adv_off, "TEST", "5m", df_bug_prep, {"5m": df_bug_prep}, None, False,
+                -0.95, False, False, salida_personalizada_activa=False,
+            )
+            self.assertEqual(r_off["estado_actual"], ESTADO_VENTA_DESAC)
+            imp_actual = float(r_off["impulso_pct"])
+
+            for umb_c in (2.0, 5.0, 7.5, 10.0):
+                r_c = evaluar_maquina_estados_tendencia(
+                    adv_off, "TEST", "5m", df_bug_prep, {"5m": df_bug_prep}, None, False,
+                    -0.95, False, False,
+                    salida_personalizada_activa=True,
+                    salida_por_confluencia=True,
+                    umbral_confluencia_salida=umb_c,
+                    salida_por_impulso=False,
+                )
+                self.assertEqual(
+                    r_c["estado_actual"],
+                    ESTADO_NEUTRAL,
+                    f"Confluencia <= {umb_c} debe cerrar a NEUTRAL, nunca resucitar VENTA",
+                )
+                self.assertNotIn(ESTADO_VENTA, r_c["historial_estados"][-3:])
+
+            for umb_i in (min(100.0, imp_actual + 1.0), 50.0, 100.0):
+                r_i = evaluar_maquina_estados_tendencia(
+                    adv_off, "TEST", "5m", df_bug_prep, {"5m": df_bug_prep}, None, False,
+                    -0.95, False, False,
+                    salida_personalizada_activa=True,
+                    salida_por_confluencia=False,
+                    salida_por_impulso=True,
+                    umbral_impulso_salida=umb_i,
+                )
+                self.assertEqual(
+                    r_i["estado_actual"],
+                    ESTADO_NEUTRAL,
+                    f"Impulso <= {umb_i}% debe cerrar a NEUTRAL, nunca resucitar VENTA",
+                )
+                self.assertNotIn(ESTADO_VENTA, r_i["historial_estados"][-3:])
+
+            # 8) Coherencia 1-a-1 con el valor actual de la tabla (sin candado de velas previas):
+            #    a) Confluencia: vela previa -3.50, actual -7.62 -> 5.00 mantiene, 7.75 cierra.
+            orig_series["score_total"][-2] = -3.50
+            orig_series["score_total"][-1] = -7.62
+            r_keep = evaluar_maquina_estados_tendencia(
+                adv_off, "TEST", "5m", df_bug_prep, {"5m": df_bug_prep}, None, False,
+                -7.62, False, False,
+                salida_personalizada_activa=True,
+                salida_por_confluencia=True,
+                umbral_confluencia_salida=5.0,
+                salida_por_impulso=False,
+            )
+            self.assertEqual(r_keep["estado_actual"], ESTADO_VENTA_DESAC)
+
+            r_close = evaluar_maquina_estados_tendencia(
+                adv_off, "TEST", "5m", df_bug_prep, {"5m": df_bug_prep}, None, False,
+                -7.62, False, False,
+                salida_personalizada_activa=True,
+                salida_por_confluencia=True,
+                umbral_confluencia_salida=7.75,
+                salida_por_impulso=False,
+            )
+            self.assertEqual(r_close["estado_actual"], ESTADO_NEUTRAL)
+
+            #    b) Impulso restante (0-50%): umbral < impulso_actual mantiene, umbral >= impulso_actual cierra.
+            if imp_actual > 0.0:
+                r_imp_keep = evaluar_maquina_estados_tendencia(
+                    adv_off, "TEST", "5m", df_bug_prep, {"5m": df_bug_prep}, None, False,
+                    -7.62, False, False,
+                    salida_personalizada_activa=True,
+                    salida_por_confluencia=False,
+                    salida_por_impulso=True,
+                    umbral_impulso_salida=max(0.0, imp_actual - 1.0),
+                )
+                self.assertEqual(r_imp_keep["estado_actual"], ESTADO_VENTA_DESAC)
+
+            r_imp_close = evaluar_maquina_estados_tendencia(
+                adv_off, "TEST", "5m", df_bug_prep, {"5m": df_bug_prep}, None, False,
+                -7.62, False, False,
+                salida_personalizada_activa=True,
+                salida_por_confluencia=False,
+                salida_por_impulso=True,
+                umbral_impulso_salida=imp_actual,
+            )
+            self.assertEqual(r_imp_close["estado_actual"], ESTADO_NEUTRAL)
+
+    def test_persistencia_csv_y_snapshot_cierre_desacelerando(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = os.path.join(tmp, "cfg_desac_sal.csv")
+            with patch.dict(os.environ, {"TRADING_CONFIG_CSV": csv_path}):
+                params = IntradayStateManager._valores_por_defecto()
+                self.assertFalse(params["desac_salida_personalizada_activa"])
+                self.assertEqual(params["desac_umbral_impulso_salida"], 20.0)
+                params["desac_salida_personalizada_activa"] = True
+                params["desac_salida_por_confluencia"] = True
+                params["desac_umbral_confluencia_salida"] = 3.25
+                params["desac_salida_por_impulso"] = True
+                params["desac_umbral_impulso_salida"] = 25.0
+                IntradayStateManager.guardar_configuracion(params)
+                cargado = IntradayStateManager.cargar_configuracion()
+                self.assertTrue(cargado["desac_salida_personalizada_activa"])
+                self.assertTrue(cargado["desac_salida_por_confluencia"])
+                self.assertEqual(cargado["desac_umbral_confluencia_salida"], 3.25)
+                self.assertTrue(cargado["desac_salida_por_impulso"])
+                self.assertEqual(cargado["desac_umbral_impulso_salida"], 25.0)
+
+                # Verifica rango completo 0-100% en persistencia CSV
+                params["desac_umbral_impulso_salida"] = 75.0
+                IntradayStateManager.guardar_configuracion(params)
+                cargado_75 = IntradayStateManager.cargar_configuracion()
+                self.assertEqual(cargado_75["desac_umbral_impulso_salida"], 75.0)
+                params["desac_umbral_impulso_salida"] = 25.0
+
+        _, av_txt, cfg_json = SignalHistoryManager.construir_snapshot_config(params, marco="5m")
+        self.assertIn("Cierre: Conf≤3.25 o Imp≤25%", av_txt)
+        snap = json.loads(cfg_json)["ajustes_avanzados"]
+        self.assertTrue(snap["desac_salida_personalizada_activa"])
+        self.assertEqual(snap["desac_umbral_confluencia_salida"], 3.25)
+        self.assertTrue(snap["desac_salida_por_impulso"])
+        self.assertEqual(snap["desac_umbral_impulso_salida"], 25.0)
+
+    def test_replay_cache_sincroniza_agregar_y_quitar_activos(self):
+        """En Modo Replay, agregar o quitar activos debe reflejarse de inmediato sin recorte obsoleto."""
+        from ui.app import IntradayDashboardApp
+
+        df_spy = _crear_df_sintetico([500.0 + i * 0.2 for i in range(40)])
+        df_nvda = _crear_df_sintetico([120.0 + i * 0.3 for i in range(40)])
+        df_coin = _crear_df_sintetico([200.0 + i * 0.4 for i in range(40)])
+        ts_corte = df_spy.index[25].isoformat()
+        base_key = (("5m", False, True, "10d", 25, "", ""), "5m", ts_corte, 0)
+
+        raw_inicial = {
+            "SPY": {"5m": df_spy},
+            "NVDA": {"5m": df_nvda},
+        }
+        snap1 = IntradayDashboardApp._obtener_datos_replay_cacheados(
+            datos_mtf_raw=raw_inicial,
+            replay_ts_iso=ts_corte,
+            marco_activo="5m",
+            base_key_replay=base_key,
+            cache_snap=None,
+        )
+        self.assertEqual(set(snap1.keys()), {"SPY", "NVDA"})
+        self.assertEqual(snap1["NVDA"]["5m"].index[-1], df_spy.index[25])
+
+        # Agregar COIN con la misma cache key (SPY no cambió) debe recortarlo e incluirlo
+        raw_con_coin = {**raw_inicial, "COIN": {"5m": df_coin}}
+        snap2 = IntradayDashboardApp._obtener_datos_replay_cacheados(
+            datos_mtf_raw=raw_con_coin,
+            replay_ts_iso=ts_corte,
+            marco_activo="5m",
+            base_key_replay=base_key,
+            cache_snap=(base_key, snap1),
+        )
+        self.assertEqual(set(snap2.keys()), {"SPY", "NVDA", "COIN"})
+        self.assertEqual(snap2["COIN"]["5m"].index[-1], df_spy.index[25])
+        self.assertIs(snap2["SPY"], snap1["SPY"])
+
+        # Quitar NVDA con la misma cache key debe removerlo de inmediato del snapshot
+        raw_sin_nvda = {"SPY": {"5m": df_spy}, "COIN": {"5m": df_coin}}
+        snap3 = IntradayDashboardApp._obtener_datos_replay_cacheados(
+            datos_mtf_raw=raw_sin_nvda,
+            replay_ts_iso=ts_corte,
+            marco_activo="5m",
+            base_key_replay=base_key,
+            cache_snap=(base_key, snap2),
+        )
+        self.assertEqual(set(snap3.keys()), {"SPY", "COIN"})
+        self.assertNotIn("NVDA", snap3)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

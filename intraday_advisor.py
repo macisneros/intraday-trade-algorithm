@@ -106,6 +106,21 @@ class MultiTimeframeIntradayAdvisor(
         sensibilidad_desaceleracion: str = getattr(
             config, "SENSIBILIDAD_DESACELERACION", "Balanceada"
         ),
+        desac_salida_personalizada_activa: bool = getattr(
+            config, "DESAC_SALIDA_PERSONALIZADA_ACTIVA", False
+        ),
+        desac_salida_por_confluencia: bool = getattr(
+            config, "DESAC_SALIDA_POR_CONFLUENCIA", True
+        ),
+        desac_umbral_confluencia_salida: float = getattr(
+            config, "DESAC_UMBRAL_CONFLUENCIA_SALIDA", 2.0
+        ),
+        desac_salida_por_impulso: bool = getattr(
+            config, "DESAC_SALIDA_POR_IMPULSO", True
+        ),
+        desac_umbral_impulso_salida: float = getattr(
+            config, "DESAC_UMBRAL_IMPULSO_SALIDA", 20.0
+        ),
     ):
         self.capital = float(capital)
         self.riesgo_pct = float(riesgo_pct)
@@ -200,6 +215,17 @@ class MultiTimeframeIntradayAdvisor(
         self.deteccion_desaceleracion_activa = bool(deteccion_desaceleracion_activa)
         self.sensibilidad_desaceleracion = normalizar_sensibilidad_desaceleracion(
             sensibilidad_desaceleracion
+        )
+        self.desac_salida_personalizada_activa = bool(
+            desac_salida_personalizada_activa
+        )
+        self.desac_salida_por_confluencia = bool(desac_salida_por_confluencia)
+        self.desac_umbral_confluencia_salida = float(
+            np.clip(float(desac_umbral_confluencia_salida), 0.0, 10.0)
+        )
+        self.desac_salida_por_impulso = bool(desac_salida_por_impulso)
+        self.desac_umbral_impulso_salida = float(
+            np.clip(float(desac_umbral_impulso_salida), 0.0, 100.0)
         )
 
     @classmethod
@@ -694,6 +720,11 @@ class MultiTimeframeIntradayAdvisor(
                 ultimo_buy_ok=ultimo_buy_ok,
                 ultimo_sell_ok=ultimo_sell_ok,
                 sensibilidad=self.sensibilidad_desaceleracion,
+                salida_personalizada_activa=self.desac_salida_personalizada_activa,
+                salida_por_confluencia=self.desac_salida_por_confluencia,
+                umbral_confluencia_salida=self.desac_umbral_confluencia_salida,
+                salida_por_impulso=self.desac_salida_por_impulso,
+                umbral_impulso_salida=self.desac_umbral_impulso_salida,
             )
 
         estado_fsm = fsm_info["estado_actual"]

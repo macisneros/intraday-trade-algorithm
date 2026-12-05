@@ -237,12 +237,30 @@ class IntradayStateManager:
             "sensibilidad_desaceleracion": str(
                 getattr(config, "SENSIBILIDAD_DESACELERACION", "Balanceada")
             ),
+            "desac_salida_personalizada_activa": bool(
+                getattr(config, "DESAC_SALIDA_PERSONALIZADA_ACTIVA", False)
+            ),
+            "desac_salida_por_confluencia": bool(
+                getattr(config, "DESAC_SALIDA_POR_CONFLUENCIA", True)
+            ),
+            "desac_umbral_confluencia_salida": float(
+                getattr(config, "DESAC_UMBRAL_CONFLUENCIA_SALIDA", 2.0)
+            ),
+            "desac_salida_por_impulso": bool(
+                getattr(config, "DESAC_SALIDA_POR_IMPULSO", True)
+            ),
+            "desac_umbral_impulso_salida": float(
+                getattr(config, "DESAC_UMBRAL_IMPULSO_SALIDA", 20.0)
+            ),
             "rvol_min_senal": float(getattr(config, "RVOL_MIN_SENAL", 1.10)),
             "rvol_min_ruptura": float(getattr(config, "RVOL_MIN_RUPTURA", 1.25)),
             "rango_orb_min_pct": float(getattr(config, "RANGO_ORB_MIN_PCT", 0.25)),
             "filtro_anti_chasing": bool(getattr(config, "FILTRO_ANTI_CHASING", True)),
             "max_ext_vwap_atr": float(getattr(config, "MAX_EXT_VWAP_ATR", 2.50)),
             "filtro_regimen_chop": bool(getattr(config, "FILTRO_REGIMEN_CHOP", True)),
+            "moduladores_confluencia_activos": bool(
+                getattr(config, "MODULADORES_CONFLUENCIA_ACTIVOS", True)
+            ),
             "mod_confluencia_regimen": bool(getattr(config, "MOD_CONFLUENCIA_REGIMEN", True)),
             "mod_confluencia_setup": bool(getattr(config, "MOD_CONFLUENCIA_SETUP", True)),
             "mod_confluencia_rvol": bool(getattr(config, "MOD_CONFLUENCIA_RVOL", True)),
@@ -475,8 +493,21 @@ class IntradayStateManager:
                 cfg["mod_confluencia_ext_espacio"] = cls._parsear_bool(
                     mapa["mod_confluencia_ext_espacio"], cfg["mod_confluencia_ext_espacio"]
                 )
+            if "moduladores_confluencia_activos" in mapa:
+                cfg["moduladores_confluencia_activos"] = cls._parsear_bool(
+                    mapa["moduladores_confluencia_activos"],
+                    cfg["moduladores_confluencia_activos"],
+                )
+            else:
+                cfg["moduladores_confluencia_activos"] = bool(
+                    cfg["mod_confluencia_regimen"]
+                    or cfg["mod_confluencia_setup"]
+                    or cfg["mod_confluencia_rvol"]
+                    or cfg["mod_confluencia_ext_espacio"]
+                )
             cfg["mult_estructura_activo"] = bool(
-                cfg["mod_confluencia_regimen"] or cfg["mod_confluencia_setup"]
+                cfg["moduladores_confluencia_activos"]
+                and (cfg["mod_confluencia_regimen"] or cfg["mod_confluencia_setup"])
             )
             if "filtro_calidad_vela" in mapa:
                 cfg["filtro_calidad_vela"] = cls._parsear_bool(
@@ -614,6 +645,29 @@ class IntradayStateManager:
                 sens_csv = str(mapa["sensibilidad_desaceleracion"]).strip()
                 if sens_csv in cls.SENSIBILIDADES_DESACELERACION_VALIDAS:
                     cfg["sensibilidad_desaceleracion"] = sens_csv
+            if "desac_salida_personalizada_activa" in mapa:
+                cfg["desac_salida_personalizada_activa"] = cls._parsear_bool(
+                    mapa["desac_salida_personalizada_activa"],
+                    cfg["desac_salida_personalizada_activa"],
+                )
+            if "desac_salida_por_confluencia" in mapa:
+                cfg["desac_salida_por_confluencia"] = cls._parsear_bool(
+                    mapa["desac_salida_por_confluencia"],
+                    cfg["desac_salida_por_confluencia"],
+                )
+            if "desac_umbral_confluencia_salida" in mapa and mapa["desac_umbral_confluencia_salida"]:
+                cfg["desac_umbral_confluencia_salida"] = float(
+                    np.clip(float(mapa["desac_umbral_confluencia_salida"]), 0.0, 10.0)
+                )
+            if "desac_salida_por_impulso" in mapa:
+                cfg["desac_salida_por_impulso"] = cls._parsear_bool(
+                    mapa["desac_salida_por_impulso"],
+                    cfg["desac_salida_por_impulso"],
+                )
+            if "desac_umbral_impulso_salida" in mapa and mapa["desac_umbral_impulso_salida"]:
+                cfg["desac_umbral_impulso_salida"] = float(
+                    np.clip(float(mapa["desac_umbral_impulso_salida"]), 0.0, 100.0)
+                )
             if "eventos_macro" in mapa and mapa["eventos_macro"]:
                 parsed_ev = json.loads(mapa["eventos_macro"])
                 if isinstance(parsed_ev, list):
@@ -1014,12 +1068,21 @@ class IntradayStateManager:
             {"parametro": "max_ext_vwap_atr", "valor": str(float(params.get("max_ext_vwap_atr", 2.50)))},
             {"parametro": "filtro_regimen_chop", "valor": str(bool(params.get("filtro_regimen_chop", True)))},
             {
+                "parametro": "moduladores_confluencia_activos",
+                "valor": str(
+                    bool(params.get("moduladores_confluencia_activos", True))
+                ),
+            },
+            {
                 "parametro": "mod_confluencia_regimen",
                 "valor": str(
                     bool(
                         params.get(
-                            "mod_confluencia_regimen",
-                            params.get("mult_estructura_activo", True),
+                            "mod_confluencia_regimen_guardado",
+                            params.get(
+                                "mod_confluencia_regimen",
+                                params.get("mult_estructura_activo", True),
+                            ),
                         )
                     )
                 ),
@@ -1029,20 +1092,52 @@ class IntradayStateManager:
                 "valor": str(
                     bool(
                         params.get(
-                            "mod_confluencia_setup",
-                            params.get("mult_estructura_activo", True),
+                            "mod_confluencia_setup_guardado",
+                            params.get(
+                                "mod_confluencia_setup",
+                                params.get("mult_estructura_activo", True),
+                            ),
                         )
                     )
                 ),
             },
-            {"parametro": "mod_confluencia_rvol", "valor": str(bool(params.get("mod_confluencia_rvol", True)))},
-            {"parametro": "mod_confluencia_ext_espacio", "valor": str(bool(params.get("mod_confluencia_ext_espacio", True)))},
+            {
+                "parametro": "mod_confluencia_rvol",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "mod_confluencia_rvol_guardado",
+                            params.get("mod_confluencia_rvol", True),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "mod_confluencia_ext_espacio",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "mod_confluencia_ext_espacio_guardado",
+                            params.get("mod_confluencia_ext_espacio", True),
+                        )
+                    )
+                ),
+            },
             {
                 "parametro": "mult_estructura_activo",
                 "valor": str(
                     bool(
-                        params.get("mod_confluencia_regimen", params.get("mult_estructura_activo", True))
-                        or params.get("mod_confluencia_setup", params.get("mult_estructura_activo", True))
+                        params.get("moduladores_confluencia_activos", True)
+                        and (
+                            params.get(
+                                "mod_confluencia_regimen",
+                                params.get("mult_estructura_activo", True),
+                            )
+                            or params.get(
+                                "mod_confluencia_setup",
+                                params.get("mult_estructura_activo", True),
+                            )
+                        )
                     )
                 ),
             },
@@ -1090,6 +1185,61 @@ class IntradayStateManager:
                         st.session_state.get(
                             "radio_sensibilidad_desaceleracion", "Balanceada"
                         ),
+                    )
+                ),
+            },
+            {
+                "parametro": "desac_salida_personalizada_activa",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "desac_salida_personalizada_activa",
+                            st.session_state.get("chk_desac_salida_activa", False),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "desac_salida_por_confluencia",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "desac_salida_por_confluencia",
+                            st.session_state.get("mem_desac_salida_por_confluencia", True),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "desac_umbral_confluencia_salida",
+                "valor": str(
+                    float(
+                        params.get(
+                            "desac_umbral_confluencia_salida",
+                            st.session_state.get("mem_desac_umbral_confluencia_salida", 2.0),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "desac_salida_por_impulso",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "desac_salida_por_impulso",
+                            st.session_state.get("mem_desac_salida_por_impulso", True),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "desac_umbral_impulso_salida",
+                "valor": str(
+                    float(
+                        params.get(
+                            "desac_umbral_impulso_salida",
+                            st.session_state.get("mem_desac_umbral_impulso_salida", 20.0),
+                        )
                     )
                 ),
             },
@@ -1330,18 +1480,24 @@ class IntradayStateManager:
             np.clip(float(cfg.get("max_ext_vwap_atr", 2.50)), 1.0, 5.0)
         )
         st.session_state["chk_filtro_regimen_chop"] = bool(cfg.get("filtro_regimen_chop", True))
-        st.session_state["chk_mod_confluencia_regimen"] = bool(
+        mod_reg_init = bool(
             cfg.get("mod_confluencia_regimen", cfg.get("mult_estructura_activo", True))
         )
-        st.session_state["chk_mod_confluencia_setup"] = bool(
+        mod_setup_init = bool(
             cfg.get("mod_confluencia_setup", cfg.get("mult_estructura_activo", True))
         )
-        st.session_state["chk_mod_confluencia_rvol"] = bool(
-            cfg.get("mod_confluencia_rvol", True)
+        mod_rvol_init = bool(cfg.get("mod_confluencia_rvol", True))
+        mod_ext_esp_init = bool(cfg.get("mod_confluencia_ext_espacio", True))
+        st.session_state["chk_moduladores_confluencia_activos"] = bool(
+            cfg.get(
+                "moduladores_confluencia_activos",
+                mod_reg_init or mod_setup_init or mod_rvol_init or mod_ext_esp_init,
+            )
         )
-        st.session_state["chk_mod_confluencia_ext_espacio"] = bool(
-            cfg.get("mod_confluencia_ext_espacio", True)
-        )
+        st.session_state["chk_mod_confluencia_regimen"] = mod_reg_init
+        st.session_state["chk_mod_confluencia_setup"] = mod_setup_init
+        st.session_state["chk_mod_confluencia_rvol"] = mod_rvol_init
+        st.session_state["chk_mod_confluencia_ext_espacio"] = mod_ext_esp_init
         st.session_state["chk_filtro_calidad_vela"] = bool(cfg.get("filtro_calidad_vela", True))
         st.session_state["chk_filtro_espacio_niveles"] = bool(cfg.get("filtro_espacio_niveles", True))
         esp_tp_val = float(np.clip(float(cfg.get("espacio_min_tp_pct", 50.0)), 20.0, 95.0))
@@ -1374,6 +1530,29 @@ class IntradayStateManager:
             if sens_cfg in cls.SENSIBILIDADES_DESACELERACION_VALIDAS
             else "Balanceada"
         )
+        st.session_state["chk_desac_salida_activa"] = bool(
+            cfg.get("desac_salida_personalizada_activa", False)
+        )
+        por_conf_init = bool(cfg.get("desac_salida_por_confluencia", True))
+        umb_conf_init = float(
+            np.clip(float(cfg.get("desac_umbral_confluencia_salida", 2.0)), 0.0, 10.0)
+        )
+        por_imp_init = bool(cfg.get("desac_salida_por_impulso", True))
+        umb_imp_init = int(
+            round(
+                float(
+                    np.clip(float(cfg.get("desac_umbral_impulso_salida", 20.0)), 0.0, 100.0)
+                )
+            )
+        )
+        st.session_state["chk_desac_salida_por_confluencia"] = por_conf_init
+        st.session_state["mem_desac_salida_por_confluencia"] = por_conf_init
+        st.session_state["slider_desac_umbral_confluencia_salida"] = umb_conf_init
+        st.session_state["mem_desac_umbral_confluencia_salida"] = umb_conf_init
+        st.session_state["chk_desac_salida_por_impulso"] = por_imp_init
+        st.session_state["mem_desac_salida_por_impulso"] = por_imp_init
+        st.session_state["slider_desac_umbral_impulso_salida"] = umb_imp_init
+        st.session_state["mem_desac_umbral_impulso_salida"] = float(umb_imp_init)
 
         exigir_mtf = bool(cfg.get("exigir_alineacion_mtf", True))
         st.session_state["chk_exigir_mtf"] = exigir_mtf
@@ -1518,6 +1697,10 @@ class IntradayStateManager:
                 x for x in st.session_state.get("tickers_sin_datos", []) if x not in agregados
             ]
             st.session_state["tickers_sin_datos"] = sin_datos
+            for cache_key in ("_mtf_intradia_cache", "_mtf_diario_cache"):
+                cache_obj = st.session_state.get(cache_key)
+                if isinstance(cache_obj, dict) and isinstance(cache_obj.get("fallidos"), set):
+                    cache_obj["fallidos"].difference_update(agregados)
             pila_prev = list(st.session_state.get("historial_borrados_tickers", []))
             pila_limpia = []
             for lote in pila_prev:
@@ -1626,6 +1809,10 @@ class IntradayStateManager:
         st.session_state["ultimos_tickers_borrados"] = top_tks
         st.session_state["ultimo_ticker_borrado"] = top_tks[-1] if top_tks else ""
         if restaurados:
+            for cache_key in ("_mtf_intradia_cache", "_mtf_diario_cache"):
+                cache_obj = st.session_state.get(cache_key)
+                if isinstance(cache_obj, dict) and isinstance(cache_obj.get("fallidos"), set):
+                    cache_obj["fallidos"].difference_update(restaurados)
             st.session_state["ticker_feedback"] = (
                 "success",
                 f"↩️ Restaurado: **{', '.join(restaurados)}**",

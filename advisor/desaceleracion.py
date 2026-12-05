@@ -673,11 +673,20 @@ def _construir_series_historicas(
             else 1.0
         )
         mult_esp_i = 1.0
+        misma_ventana_niv = False
+        if niveles_clave_actual and ultima_fecha_niv is not None:
+            if not es_swing:
+                misma_ventana_niv = fechas_arr[i] == ultima_fecha_niv
+            elif marco in ("4h", "1D") and hasattr(fechas_arr[i], "isocalendar") and hasattr(ultima_fecha_niv, "isocalendar"):
+                misma_ventana_niv = fechas_arr[i].isocalendar()[:2] == ultima_fecha_niv.isocalendar()[:2]
+            else:
+                misma_ventana_niv = i == (n - 1)
+
         if (
             usar_ext_esp_mod
             and niveles_clave_actual
             and abs(sb) > 1e-9
-            and (es_swing or fechas_arr[i] == ultima_fecha_niv)
+            and misma_ventana_niv
         ):
             dir_i = "COMPRA" if sb > 0 else "VENTA"
             if gestion_riesgo_on:
@@ -1063,17 +1072,70 @@ def evaluar_maquina_estados_tendencia(
     ultimo_sell_ok: bool,
     sensibilidad: str = "Balanceada",
     max_velas: int = 90,
+    salida_personalizada_activa: bool | None = None,
+    salida_por_confluencia: bool | None = None,
+    umbral_confluencia_salida: float | None = None,
+    salida_por_impulso: bool | None = None,
+    umbral_impulso_salida: float | None = None,
 ) -> dict:
     """
     Evalúa la máquina de estados determinista sobre el histórico reciente de `df_m`:
       NEUTRAL -> COMPRA -> COMPRA DESACELERANDO -> NEUTRAL
       NEUTRAL -> VENTA  -> VENTA DESACELERANDO  -> NEUTRAL
-    Admite re-aceleración (DESACELERANDO -> COMPRA/VENTA) y quiebre/reversión brusca
-    directa (COMPRA/VENTA -> NEUTRAL o señal opuesta).
+    Admite re-aceleración (DESACELERANDO -> COMPRA/VENTA), quiebre/reversión brusca
+    directa (COMPRA/VENTA -> NEUTRAL o señal opuesta) y cierre automático opcional
+    de DESACELERANDO por nivel de Confluencia y/o % de frenado de Impulso (lógica O).
     Invariante estricto: nunca se entra a DESACELERANDO desde NEUTRAL.
     """
     sens_norm = normalizar_sensibilidad_desaceleracion(sensibilidad)
     cfg_p = PRESETS_DESACELERACION[sens_norm]
+
+    sal_pers_on = (
+        bool(getattr(advisor, "desac_salida_personalizada_activa", False))
+        if salida_personalizada_activa is None
+        else bool(salida_personalizada_activa)
+    )
+    sal_conf_on = (
+        bool(getattr(advisor, "desac_salida_por_confluencia", True))
+        if salida_por_confluencia is None
+        else bool(salida_por_confluencia)
+    )
+    sal_conf_umbral = float(
+        np.clip(
+            float(
+                getattr(advisor, "desac_umbral_confluencia_salida", 2.0)
+                if umbral_confluencia_salida is None
+                else umbral_confluencia_salida
+            ),
+            0.0,
+            10.0,
+        )
+    )
+    sal_imp_on = (
+        bool(getattr(advisor, "desac_salida_por_impulso", True))
+        if salida_por_impulso is None
+        else bool(salida_por_impulso)
+    )
+    sal_imp_umbral = float(
+        np.clip(
+            float(
+                getattr(advisor, "desac_umbral_impulso_salida", 20.0)
+                if umbral_impulso_salida is None
+                else umbral_impulso_salida
+            ),
+            0.0,
+            100.0,
+        )
+    )
+
+    def _cumple_cierre_desacelerando(sc_dir: float, sc_decel: float) -> bool:
+        if not sal_pers_on or (not sal_conf_on and not sal_imp_on):
+            return False
+        por_conf = sal_conf_on and (sc_dir <= sal_conf_umbral + 1e-9)
+        decel_pct_i = round(float(sc_decel) * 100.0, 0)
+        impulso_pct_i = max(0.0, min(100.0, 100.0 - decel_pct_i))
+        por_imp = sal_imp_on and (impulso_pct_i <= sal_imp_umbral + 1e-9)
+        return bool(por_conf or por_imp)
 
     series = _construir_series_historicas(
         advisor=advisor,
@@ -1091,6 +1153,7 @@ def evaluar_maquina_estados_tendencia(
             "estado_actual": ESTADO_NEUTRAL,
             "estado_previo": ESTADO_NEUTRAL,
             "desaceleracion_pct": 0.0,
+            "impulso_pct": 100.0,
             "senales_desaceleracion": 0,
             "motivos_desaceleracion": "",
             "estado_impulso": "-",
@@ -1134,6 +1197,7 @@ def evaluar_maquina_estados_tendencia(
 
         buy_ok = bool(series["raw_buy_ok"][i])
         sell_ok = bool(series["raw_sell_ok"][i])
+        cerro_auto_vela = False
 
         if estado == ESTADO_NEUTRAL:
             velas_bajo_umbral = 0
@@ -1250,7 +1314,10 @@ def evaluar_maquina_estados_tendencia(
                         velas_bajo_umbral = 0
                         velas_confluencia_debil = 0
 
-        estados[i] = estado
+                if estado in (ESTADO_COMPRA_DESAC, ESTADO_VENTA_DESAC):
+                    cerro_auto_vela = _cumple_cierre_desacelerando(score_dir, sc)
+
+        estados[i] = ESTADO_NEUTRAL if cerro_auto_vela else estado
 
     estado_actual = estados[-1]
     estado_previo = estados[-2] if n >= 2 else ESTADO_NEUTRAL
@@ -1260,6 +1327,7 @@ def evaluar_maquina_estados_tendencia(
     )
 
     decel_pct = round(float(ultima_metrica["score"]) * 100.0, 0)
+    impulso_pct = max(0.0, min(100.0, 100.0 - decel_pct))
     motivos_lista = list(ultima_metrica["motivos"])
     if (
         estado_actual in (ESTADO_COMPRA_DESAC, ESTADO_VENTA_DESAC)
@@ -1270,12 +1338,12 @@ def evaluar_maquina_estados_tendencia(
 
     if estado_actual in (ESTADO_COMPRA_DESAC, ESTADO_VENTA_DESAC):
         detalle = f" ({motivos_txt})" if motivos_txt else ""
-        estado_impulso = f"Frenando {int(decel_pct)}%{detalle}"
+        estado_impulso = f"{int(impulso_pct)}% · Frenando{detalle}"
     elif estado_actual in (ESTADO_COMPRA, ESTADO_VENTA):
         if decel_pct >= 50.0:
-            estado_impulso = f"Enfriando ({int(decel_pct)}%)"
+            estado_impulso = f"{int(impulso_pct)}% · Enfriando"
         elif decel_pct >= 30.0:
-            estado_impulso = f"Estable ({int(decel_pct)}%)"
+            estado_impulso = f"{int(impulso_pct)}% · Estable"
         else:
             estado_impulso = "Acelerando"
     elif quiebre_brusco:
@@ -1287,6 +1355,7 @@ def evaluar_maquina_estados_tendencia(
         "estado_actual": estado_actual,
         "estado_previo": estado_previo,
         "desaceleracion_pct": decel_pct,
+        "impulso_pct": impulso_pct,
         "senales_desaceleracion": int(ultima_metrica["senales_activas"]),
         "motivos_desaceleracion": motivos_txt,
         "estado_impulso": estado_impulso,

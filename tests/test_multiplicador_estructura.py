@@ -370,17 +370,24 @@ class TestModuladoresConfluencia(unittest.TestCase):
             csv_path = os.path.join(tmp, "cfg_mods.csv")
             with patch.dict(os.environ, {"TRADING_CONFIG_CSV": csv_path}):
                 params = IntradayStateManager._valores_por_defecto()
+                self.assertTrue(params["moduladores_confluencia_activos"])
                 self.assertTrue(params["mod_confluencia_regimen"])
                 self.assertTrue(params["mod_confluencia_setup"])
                 self.assertTrue(params["mod_confluencia_rvol"])
                 self.assertTrue(params["mod_confluencia_ext_espacio"])
 
-                params["mod_confluencia_regimen"] = True
+                params["moduladores_confluencia_activos"] = False
+                params["mod_confluencia_regimen"] = False
                 params["mod_confluencia_setup"] = False
                 params["mod_confluencia_rvol"] = False
-                params["mod_confluencia_ext_espacio"] = True
+                params["mod_confluencia_ext_espacio"] = False
+                params["mod_confluencia_regimen_guardado"] = True
+                params["mod_confluencia_setup_guardado"] = False
+                params["mod_confluencia_rvol_guardado"] = False
+                params["mod_confluencia_ext_espacio_guardado"] = True
                 IntradayStateManager.guardar_configuracion(params)
                 cargado = IntradayStateManager.cargar_configuracion()
+                self.assertFalse(cargado["moduladores_confluencia_activos"])
                 self.assertTrue(cargado["mod_confluencia_regimen"])
                 self.assertFalse(cargado["mod_confluencia_setup"])
                 self.assertFalse(cargado["mod_confluencia_rvol"])
@@ -393,6 +400,18 @@ class TestModuladoresConfluencia(unittest.TestCase):
                 migrado = IntradayStateManager.cargar_configuracion()
                 self.assertFalse(migrado["mod_confluencia_regimen"])
                 self.assertFalse(migrado["mod_confluencia_setup"])
+
+                # Migración desde CSV antiguo con los 4 moduladores en False -> maestro False
+                pd.DataFrame(
+                    [
+                        {"parametro": "mod_confluencia_regimen", "valor": "False"},
+                        {"parametro": "mod_confluencia_setup", "valor": "False"},
+                        {"parametro": "mod_confluencia_rvol", "valor": "False"},
+                        {"parametro": "mod_confluencia_ext_espacio", "valor": "False"},
+                    ]
+                ).to_csv(csv_path, index=False)
+                migrado_off = IntradayStateManager.cargar_configuracion()
+                self.assertFalse(migrado_off["moduladores_confluencia_activos"])
 
         params_snap = IntradayStateManager._valores_por_defecto()
         params_snap["mod_confluencia_regimen"] = True

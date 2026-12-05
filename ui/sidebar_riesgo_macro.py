@@ -772,6 +772,7 @@ def render_ajustes_avanzados(
 
         st.divider()
 
+        st.markdown("**Umbral de Confluencia**")
         if "chk_umbral_confluencia" not in st.session_state:
             st.session_state["chk_umbral_confluencia"] = bool(
                 cfg.get(
@@ -803,6 +804,9 @@ def render_ajustes_avanzados(
             else UMBRAL_CONFLUENCIA_DEFAULT
         )
 
+        st.divider()
+
+        st.markdown("**Combustible y Ruptura (RVOL / ORB)**")
         if "chk_filtros_combustible" not in st.session_state:
             st.session_state["chk_filtros_combustible"] = bool(
                 cfg.get("filtros_combustible_activos", False)
@@ -840,6 +844,9 @@ def render_ajustes_avanzados(
             key="slider_rango_orb_min",
         )
 
+        st.divider()
+
+        st.markdown("**Anti-Chasing (Extensión VWAP)**")
         if "chk_filtro_anti_chasing" not in st.session_state:
             st.session_state["chk_filtro_anti_chasing"] = bool(
                 cfg.get("filtro_anti_chasing", True)
@@ -862,6 +869,9 @@ def render_ajustes_avanzados(
             key="slider_max_ext_vwap_atr",
         )
 
+        st.divider()
+
+        st.markdown("**Mercado Lateral (CHOP)**")
         if "chk_filtro_regimen_chop" not in st.session_state:
             st.session_state["chk_filtro_regimen_chop"] = bool(
                 cfg.get("filtro_regimen_chop", True)
@@ -871,6 +881,8 @@ def render_ajustes_avanzados(
             key="chk_filtro_regimen_chop",
             help="Evita falsas rupturas cuando el Choppiness Index indica mercado lateral (permite liberaciones reales de TTM Squeeze).",
         )
+
+        st.divider()
 
         st.markdown("**Moduladores de Confluencia (y Sesgo)**")
         if "chk_mod_confluencia_regimen" not in st.session_state:
@@ -895,46 +907,84 @@ def render_ajustes_avanzados(
             st.session_state["chk_mod_confluencia_ext_espacio"] = bool(
                 cfg.get("mod_confluencia_ext_espacio", True)
             )
+        if "chk_moduladores_confluencia_activos" not in st.session_state:
+            st.session_state["chk_moduladores_confluencia_activos"] = bool(
+                cfg.get(
+                    "moduladores_confluencia_activos",
+                    st.session_state["chk_mod_confluencia_regimen"]
+                    or st.session_state["chk_mod_confluencia_setup"]
+                    or st.session_state["chk_mod_confluencia_rvol"]
+                    or st.session_state["chk_mod_confluencia_ext_espacio"],
+                )
+            )
 
-        cm1, cm2 = st.columns(2)
-        mod_confluencia_regimen = cm1.checkbox(
+        moduladores_confluencia_activos = st.checkbox(
+            "Activar moduladores de Confluencia",
+            key="chk_moduladores_confluencia_activos",
+            help="Habilita o deshabilita en bloque los 4 moduladores que ajustan Confluencia y Sesgo.",
+        )
+
+        cm1, cm2 = st.columns([0.95, 1.05])
+        mod_reg_sel = cm1.checkbox(
             "Régimen",
             key="chk_mod_confluencia_regimen",
+            disabled=not moduladores_confluencia_activos,
             help=(
                 "Modula Confluencia y Sesgo según Régimen (TENDENCIA / TRANSICIÓN / LATERAL). "
                 "Junto con Setup aplica la matriz conjunta y respeta la excepción de Squeeze en lateral."
             ),
         )
-        mod_confluencia_setup = cm2.checkbox(
+        mod_setup_sel = cm2.checkbox(
             "Setup",
             key="chk_mod_confluencia_setup",
+            disabled=not moduladores_confluencia_activos,
             help=(
                 "Modula Confluencia y Sesgo según calidad del Setup (PULLBACK / SQUEEZE / RUPTURA vs TENDENCIA). "
                 "Junto con Régimen aplica la matriz conjunta."
             ),
         )
-        cm3, cm4 = st.columns(2)
-        mod_confluencia_rvol = cm3.checkbox(
+        cm3, cm4 = st.columns([0.85, 1.15])
+        mod_rvol_sel = cm3.checkbox(
             "RVOL",
             key="chk_mod_confluencia_rvol",
+            disabled=not moduladores_confluencia_activos,
             help=(
                 "Modula por volumen relativo por franja horaria (0.85×–1.08×; en 1D/1W no penaliza "
                 "volumen parcial de vela abierta)."
             ),
         )
-        mod_confluencia_ext_espacio = cm4.checkbox(
-            "Extensión + Espacio",
+        mod_ext_esp_sel = cm4.checkbox(
+            "Ext. + Espacio",
             key="chk_mod_confluencia_ext_espacio",
+            disabled=not moduladores_confluencia_activos,
             help=(
-                "Penalización progresiva por extensión sobre VWAP (Ext_ATR) y cercanía a niveles clave: "
+                "Penalización progresiva por extensión sobre VWAP (Dist. VWAP) y cercanía a niveles clave: "
                 "usa % del TP cuando Gestión de Riesgo está activa o múltiplos de ATR cuando está desactivada."
             ),
         )
+        mod_confluencia_regimen = bool(moduladores_confluencia_activos and mod_reg_sel)
+        mod_confluencia_setup = bool(moduladores_confluencia_activos and mod_setup_sel)
+        mod_confluencia_rvol = bool(moduladores_confluencia_activos and mod_rvol_sel)
+        mod_confluencia_ext_espacio = bool(
+            moduladores_confluencia_activos and mod_ext_esp_sel
+        )
         mult_estructura_activo = bool(mod_confluencia_regimen or mod_confluencia_setup)
-        if mod_confluencia_ext_espacio:
+        if not moduladores_confluencia_activos:
+            st.caption("Moduladores desactivados (sin ajuste extra sobre Confluencia ni Sesgo).")
+        elif mod_confluencia_ext_espacio:
             modo_esp_txt = "% del TP (riesgo activo)" if gestion_riesgo_activa else "múltiplos de ATR (riesgo inactivo)"
             st.caption(f"Espacio en Confluencia: **{modo_esp_txt}**.")
+        elif not (
+            mod_confluencia_regimen
+            or mod_confluencia_setup
+            or mod_confluencia_rvol
+            or mod_confluencia_ext_espacio
+        ):
+            st.caption("Marca al menos un modulador para ajustar Confluencia y Sesgo.")
 
+        st.divider()
+
+        st.markdown("**Calidad de Vela (Anti-Rechazo)**")
         if "chk_filtro_calidad_vela" not in st.session_state:
             st.session_state["chk_filtro_calidad_vela"] = bool(
                 cfg.get("filtro_calidad_vela", True)
@@ -945,6 +995,9 @@ def render_ajustes_avanzados(
             help="Filtra rupturas y señales contra velas con mecha de rechazo dominante o cierre débil.",
         )
 
+        st.divider()
+
+        st.markdown("**Espacio a Niveles Clave**")
         if "chk_filtro_espacio_niveles" not in st.session_state:
             st.session_state["chk_filtro_espacio_niveles"] = bool(
                 cfg.get("filtro_espacio_niveles", True)
@@ -1026,6 +1079,9 @@ def render_ajustes_avanzados(
             help="Si está activado, Espacio muestra '-' en filas ESPERAR / NEUTRAL y solo se calcula cuando hay señal o aviso específico.",
         )
 
+        st.divider()
+
+        st.markdown("**Alineación Multi-Timeframe (MTF)**")
         if "chk_exigir_mtf" not in st.session_state:
             st.session_state["chk_exigir_mtf"] = bool(
                 cfg.get("exigir_alineacion_mtf", False)
@@ -1112,6 +1168,8 @@ def render_ajustes_avanzados(
             == "100% alineados"
         )
 
+        st.divider()
+
         st.markdown("**Ponderación de Confluencia (Score Total)**")
         if "chk_ponderacion_score" not in st.session_state:
             st.session_state["chk_ponderacion_score"] = bool(
@@ -1158,6 +1216,8 @@ def render_ajustes_avanzados(
             else:
                 st.caption("Suma actual de pesos: 1.00 ✅")
 
+        st.divider()
+
         st.markdown("**Búsqueda direccional en 1D**")
         if "busqueda_direccional_1d_cb" not in st.session_state:
             st.session_state["busqueda_direccional_1d_cb"] = bool(
@@ -1182,6 +1242,8 @@ def render_ajustes_avanzados(
             horizontal=True,
             help="Solo compras / Solo ventas fija un lado para toda la lista; A favor de 1D adapta el lado automáticamente según la tendencia diaria de cada activo.",
         )
+
+        st.divider()
 
         st.markdown("**Desaceleración de Tendencia (Salidas)**")
         if "chk_deteccion_desaceleracion" not in st.session_state:
@@ -1210,6 +1272,137 @@ def render_ajustes_avanzados(
             help="Sensible: avisa antes sin confirmación de 2 velas. Balanceada: confirmación de 2 velas y filtro contra pausas sanas (recomendada). Alta precisión: exige 3+ señales simultáneas.",
         )
 
+        if "chk_desac_salida_activa" not in st.session_state:
+            st.session_state["chk_desac_salida_activa"] = bool(
+                cfg.get("desac_salida_personalizada_activa", False)
+            )
+        desac_salida_personalizada_activa = st.checkbox(
+            "Cierre automático de DESACELERANDO",
+            key="chk_desac_salida_activa",
+            disabled=not deteccion_desaceleracion_activa,
+            help=(
+                "Extensión opcional: cierra COMPRA/VENTA DESACELERANDO hacia ESPERAR / NEUTRAL "
+                "al cumplirse el nivel de Confluencia, el % de Impulso restante o la primera condición que se cumpla."
+            ),
+        )
+
+        mem_por_conf = bool(
+            st.session_state.get(
+                "mem_desac_salida_por_confluencia",
+                cfg.get("desac_salida_por_confluencia", True),
+            )
+        )
+        mem_umb_conf = float(
+            np.clip(
+                float(
+                    st.session_state.get(
+                        "mem_desac_umbral_confluencia_salida",
+                        cfg.get("desac_umbral_confluencia_salida", 2.0),
+                    )
+                ),
+                0.0,
+                10.0,
+            )
+        )
+        mem_por_imp = bool(
+            st.session_state.get(
+                "mem_desac_salida_por_impulso",
+                cfg.get("desac_salida_por_impulso", True),
+            )
+        )
+        raw_umb_imp = float(
+            st.session_state.get(
+                "mem_desac_umbral_impulso_salida",
+                cfg.get("desac_umbral_impulso_salida", 20.0),
+            )
+        )
+        mem_umb_imp = int(round(float(np.clip(raw_umb_imp, 0.0, 100.0))))
+
+        if deteccion_desaceleracion_activa and desac_salida_personalizada_activa:
+            if "chk_desac_salida_por_confluencia" not in st.session_state:
+                st.session_state["chk_desac_salida_por_confluencia"] = mem_por_conf
+            desac_salida_por_confluencia = st.checkbox(
+                "Por nivel de confluencia",
+                key="chk_desac_salida_por_confluencia",
+                help="Cierra DESACELERANDO cuando la Confluencia a favor de la tendencia cae igual o por debajo de este nivel.",
+            )
+            _asegurar_estado_slider(
+                "slider_desac_umbral_confluencia_salida",
+                mem_umb_conf,
+            )
+            desac_umbral_confluencia_salida = float(
+                st.slider(
+                    "Cerrar si Confluencia ≤",
+                    min_value=0.0,
+                    max_value=10.0,
+                    step=0.25,
+                    disabled=not desac_salida_por_confluencia,
+                    key="slider_desac_umbral_confluencia_salida",
+                )
+            )
+
+            if "chk_desac_salida_por_impulso" not in st.session_state:
+                st.session_state["chk_desac_salida_por_impulso"] = mem_por_imp
+            desac_salida_por_impulso = st.checkbox(
+                "Por % de impulso restante",
+                key="chk_desac_salida_por_impulso",
+                help="Cierra DESACELERANDO cuando el porcentaje de Impulso restante cae igual o por debajo de este umbral (0% = frenado total, 100% = impulso máximo).",
+            )
+            if "slider_desac_umbral_impulso_salida" not in st.session_state:
+                st.session_state["slider_desac_umbral_impulso_salida"] = mem_umb_imp
+            else:
+                val_imp_ss = float(st.session_state["slider_desac_umbral_impulso_salida"])
+                if val_imp_ss < 0.0 or val_imp_ss > 100.0:
+                    st.session_state["slider_desac_umbral_impulso_salida"] = int(
+                        round(float(np.clip(val_imp_ss, 0.0, 100.0)))
+                    )
+            desac_umbral_impulso_salida = float(
+                st.slider(
+                    "Cerrar si Impulso ≤ (%)",
+                    min_value=0,
+                    max_value=100,
+                    step=1,
+                    disabled=not desac_salida_por_impulso,
+                    key="slider_desac_umbral_impulso_salida",
+                )
+            )
+
+            st.session_state["mem_desac_salida_por_confluencia"] = bool(
+                desac_salida_por_confluencia
+            )
+            st.session_state["mem_desac_umbral_confluencia_salida"] = float(
+                desac_umbral_confluencia_salida
+            )
+            st.session_state["mem_desac_salida_por_impulso"] = bool(
+                desac_salida_por_impulso
+            )
+            st.session_state["mem_desac_umbral_impulso_salida"] = float(
+                desac_umbral_impulso_salida
+            )
+
+            if desac_salida_por_confluencia and desac_salida_por_impulso:
+                st.caption(
+                    f"Cierra DESACELERANDO al cumplirse **la primera**: "
+                    f"Confluencia ≤ **{desac_umbral_confluencia_salida:g}** **o** Impulso ≤ **{int(round(desac_umbral_impulso_salida))}%**."
+                )
+            elif desac_salida_por_confluencia:
+                st.caption(
+                    f"Cierra DESACELERANDO si **Confluencia ≤ {desac_umbral_confluencia_salida:g}**."
+                )
+            elif desac_salida_por_impulso:
+                st.caption(
+                    f"Cierra DESACELERANDO si **Impulso ≤ {int(round(desac_umbral_impulso_salida))}%**."
+                )
+            else:
+                st.caption(
+                    "Marca al menos una condición (Confluencia o Impulso) para activar el cierre automático."
+                )
+        else:
+            desac_salida_por_confluencia = mem_por_conf
+            desac_umbral_confluencia_salida = mem_umb_conf
+            desac_salida_por_impulso = mem_por_imp
+            desac_umbral_impulso_salida = float(mem_umb_imp)
+
     return {
         **filtro_filas_info,
         **filtro_estados_info,
@@ -1224,10 +1417,15 @@ def render_ajustes_avanzados(
         "filtro_anti_chasing": filtro_anti_chasing,
         "max_ext_vwap_atr": float(max_ext_vwap_atr),
         "filtro_regimen_chop": filtro_regimen_chop,
+        "moduladores_confluencia_activos": bool(moduladores_confluencia_activos),
         "mod_confluencia_regimen": mod_confluencia_regimen,
         "mod_confluencia_setup": mod_confluencia_setup,
         "mod_confluencia_rvol": mod_confluencia_rvol,
         "mod_confluencia_ext_espacio": mod_confluencia_ext_espacio,
+        "mod_confluencia_regimen_guardado": bool(mod_reg_sel),
+        "mod_confluencia_setup_guardado": bool(mod_setup_sel),
+        "mod_confluencia_rvol_guardado": bool(mod_rvol_sel),
+        "mod_confluencia_ext_espacio_guardado": bool(mod_ext_esp_sel),
         "mult_estructura_activo": mult_estructura_activo,
         "filtro_calidad_vela": filtro_calidad_vela,
         "filtro_espacio_niveles": filtro_espacio_niveles,
@@ -1246,4 +1444,9 @@ def render_ajustes_avanzados(
         "modo_busqueda_1d": modo_busqueda_1d,
         "deteccion_desaceleracion_activa": deteccion_desaceleracion_activa,
         "sensibilidad_desaceleracion": sensibilidad_desaceleracion,
+        "desac_salida_personalizada_activa": bool(desac_salida_personalizada_activa),
+        "desac_salida_por_confluencia": bool(desac_salida_por_confluencia),
+        "desac_umbral_confluencia_salida": float(desac_umbral_confluencia_salida),
+        "desac_salida_por_impulso": bool(desac_salida_por_impulso),
+        "desac_umbral_impulso_salida": float(desac_umbral_impulso_salida),
     }

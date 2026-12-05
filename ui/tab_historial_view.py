@@ -472,4 +472,29 @@ class TabHistorialView:
                             if av_obj.get("ponderacion_personalizada_activa")
                             else "Estándar (50/30/20)"
                         )
+                        + (
+                            f"\n- **Desaceleración:** {av_obj.get('sensibilidad_desaceleracion', 'Balanceada')}"
+                            + (
+                                f" · Cierre auto: "
+                                + " o ".join(
+                                    [
+                                        *(
+                                            [f"Conf ≤ {av_obj.get('desac_umbral_confluencia_salida', 2.0):g}"]
+                                            if av_obj.get("desac_salida_por_confluencia", True)
+                                            else []
+                                        ),
+                                        *(
+                                            [f"Impulso ≤ {int(round(float(av_obj.get('desac_umbral_impulso_salida', 20.0))))}%"]
+                                            if av_obj.get("desac_salida_por_impulso", True)
+                                            else []
+                                        ),
+                                    ]
+                                    or ["Sin condiciones"]
+                                )
+                                if av_obj.get("desac_salida_personalizada_activa")
+                                else ""
+                            )
+                            if av_obj.get("deteccion_desaceleracion_activa", True)
+                            else "\n- **Desaceleración:** Apagada"
+                        )
                     )
