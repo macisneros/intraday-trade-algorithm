@@ -492,6 +492,7 @@ class IndicadoresEstrategiasMixin:
         cmf = float(ultima["CMF"])
         bb_pct = float(ultima["BB_PctB"])
         rvol_val = float(ultima["RVOL_Vela"])
+        atr_val = float(ultima.get("ATR_14", ultima.get("ATR", 0.0)))
         ext_vwap_atr = float(ultima.get("Ext_VWAP_ATR", 0.0))
         ext_vwap_sigma = float(ultima.get("Ext_VWAP_Sigma", 0.0))
         vwap_std = float(ultima.get("VWAP_Std", 0.0))
@@ -531,6 +532,7 @@ class IndicadoresEstrategiasMixin:
             "Plus_DI": round(plus_di, 1),
             "Minus_DI": round(minus_di, 1),
             "CMF_Val": round(cmf, 3),
+            "ATR": round(atr_val, 4),
             "Ext_ATR": round(ext_vwap_atr, 2),
             "Ext_Sigma": round(ext_vwap_sigma, 2),
             "VWAP_Std": round(vwap_std, 4),

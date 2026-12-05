@@ -902,6 +902,7 @@ class MultiTimeframeIntradayAdvisor(
             "Mult_Entrada": factor_entrada,
             "RVOL": round(rvol_actual, 2),
             "Rango_ORB_%": round(rango_orb_pct, 2),
+            "ATR": round(float(atr), 4),
             "Ext_ATR": round(ext_vwap_atr, 2),
             "Regimen": regimen,
             "Espacio": texto_espacio_final,

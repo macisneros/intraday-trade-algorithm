@@ -84,15 +84,15 @@ class TabDecisionView:
         if vistas.get("ticker", True):
             cols.append("Ticker")
         if vistas.get("metricas", True):
-            cols.extend(["Est_Neto", "Ind_Neto", "Flujo_Inst", "Ext_ATR", "Sesgo"])
+            cols.extend(["Est_Neto", "Ind_Neto", "Flujo_Inst", "Sesgo"])
         if vistas.get("mtf", True):
             cols.extend(["MTF_Corto", "MTF_Largo"])
         if vistas.get("contexto", True):
             cols.append("Contexto")
         if vistas.get("volumen", True):
-            cols.extend(["RVOL", "Rango_ORB_%"])
+            cols.extend(["RVOL", "Rango_ORB_%", "ATR"])
         if vistas.get("estructura", True):
-            cols.extend(["Regimen", "Setup", "Espacio", "Impulso"])
+            cols.extend(["Regimen", "Setup", "Ext_ATR", "Espacio", "Impulso"])
         if vistas.get("gestion_riesgo", True):
             cols.extend(["Acciones", "Inversion_$", "SL", "TP", "Riesgo_$"])
         if vistas.get("veredicto", True):
@@ -153,8 +153,10 @@ class TabDecisionView:
             "SL",
             "TP",
         ]
+        if "ATR" in cuadro_est.columns:
+            cols_base.insert(8, "ATR")
         if "Ext_ATR" in cuadro_est.columns:
-            cols_base.insert(4, "Ext_ATR")
+            cols_base.append("Ext_ATR")
         if "Regimen" in cuadro_est.columns:
             cols_base.append("Regimen")
         if "Setup" in cuadro_est.columns:
@@ -347,7 +349,16 @@ class TabDecisionView:
             "Regimen": st.column_config.TextColumn("Régimen"),
             "Setup": st.column_config.TextColumn("Setup"),
             "Espacio": st.column_config.TextColumn("Espacio", width="medium"),
-            "Ext_ATR": st.column_config.NumberColumn("Ext (ATR)", format="%+.2f"),
+            "ATR": st.column_config.NumberColumn(
+                "ATR",
+                format="$%.2f",
+                help="Volatilidad promedio por vela (ATR_14 Wilder) en el marco activo.",
+            ),
+            "Ext_ATR": st.column_config.NumberColumn(
+                "Dist. VWAP",
+                format="%+.2f ATR",
+                help="Distancia entre el precio actual y el VWAP (o Ref Vol 20 en swing) medida en múltiplos de ATR_14.",
+            ),
             "RVOL": st.column_config.NumberColumn(format="%.2f"),
             "Rango_ORB_%": st.column_config.NumberColumn(format="%.2f"),
             "Confluencia": st.column_config.NumberColumn(format="%.2f"),
@@ -355,7 +366,10 @@ class TabDecisionView:
             "Acciones": st.column_config.TextColumn("Acciones"),
             "Inversion_$": st.column_config.TextColumn("Inversión $"),
             "Riesgo_$": st.column_config.TextColumn("Riesgo $"),
-            "Sesgo": st.column_config.TextColumn("Sesgo"),
+            "Sesgo": st.column_config.TextColumn(
+                "Sesgo",
+                help="Variación % total aplicada al puntaje base antes del recorte: MTF × Contexto Macro × Estructura (Régimen/Setup) × Entrada (RVOL/Extensión+Espacio).",
+            ),
         }
 
         vistas_activas = params.get(

@@ -234,7 +234,11 @@ def render_vistas(
         st.session_state["mem_vista_col_contexto"] = bool(vista_contexto_ui)
         vista_contexto = bool(vista_contexto_ui) if contexto_macro_activo else False
         vista_mtf = st.checkbox("MTF", key="vista_col_mtf")
-        vista_estructura = st.checkbox("Estructura", key="vista_col_estructura")
+        vista_estructura = st.checkbox(
+            "Estructura",
+            key="vista_col_estructura",
+            help="Muestra Régimen, Setup, Dist. VWAP, Espacio e Impulso.",
+        )
         if "vista_col_gestion_riesgo" not in st.session_state:
             st.session_state["vista_col_gestion_riesgo"] = bool(
                 st.session_state.get("mem_vista_col_gestion_riesgo", True)
@@ -253,9 +257,17 @@ def render_vistas(
         vista_gestion_riesgo = (
             bool(vista_gestion_riesgo_ui) if gestion_riesgo_activa else False
         )
-        vista_volumen = st.checkbox("Volumen", key="vista_col_volumen")
+        vista_volumen = st.checkbox(
+            "Volumen y Volatilidad",
+            key="vista_col_volumen",
+            help="Muestra RVOL, Rango_ORB_% y ATR ($).",
+        )
         vista_veredicto = st.checkbox("Veredicto", key="vista_col_veredicto")
-        vista_metricas = st.checkbox("Métricas", key="vista_col_metricas")
+        vista_metricas = st.checkbox(
+            "Métricas",
+            key="vista_col_metricas",
+            help="Muestra el desglose del puntaje: Est_Neto, Ind_Neto, Flujo_Inst y Sesgo.",
+        )
         ocultar_cuadro_ejecucion = st.checkbox(
             "Ocultar Cuadro Detallado de Ejecución y Sizing",
             key="vista_ocultar_cuadro_ejecucion",
