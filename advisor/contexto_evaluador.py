@@ -24,6 +24,48 @@ class ContextoMercadoMixin:
         "1W": 2.50,
     }
 
+    # Multiplicador conjunto defensivo (Régimen × Setup) aplicado sobre Score_Base y Sesgo.
+    # Respeta la excepción de TTM Squeeze en LATERAL (las compresiones nacen en rango lateral).
+    MATRIZ_MULT_ESTRUCTURA: dict[str, dict[str, float]] = {
+        "TENDENCIA": {
+            "PULLBACK": 1.05,
+            "SQUEEZE": 1.05,
+            "RUPTURA": 1.05,
+            "TENDENCIA": 1.00,
+            "-": 0.95,
+        },
+        "TRANSICIÓN": {
+            "PULLBACK": 0.95,
+            "SQUEEZE": 0.95,
+            "RUPTURA": 0.92,
+            "TENDENCIA": 0.90,
+            "-": 0.85,
+        },
+        "LATERAL": {
+            "PULLBACK": 0.75,
+            "SQUEEZE": 0.95,
+            "RUPTURA": 0.70,
+            "TENDENCIA": 0.70,
+            "-": 0.70,
+        },
+    }
+
+    # Cuando solo está activo el modulador de Régimen (sin Setup)
+    MATRIZ_MULT_REGIMEN: dict[str, float] = {
+        "TENDENCIA": 1.00,
+        "TRANSICIÓN": 0.90,
+        "LATERAL": 0.70,
+    }
+
+    # Cuando solo está activo el modulador de Setup (sin Régimen)
+    MATRIZ_MULT_SETUP: dict[str, float] = {
+        "PULLBACK": 1.05,
+        "SQUEEZE": 1.05,
+        "RUPTURA": 1.05,
+        "TENDENCIA": 1.00,
+        "-": 0.95,
+    }
+
     @classmethod
     def marcos_superiores_para(cls, marco: str) -> list[str]:
         return list(cls.MARCOS_SUPERIORES_POR_MARCO.get(str(marco or "5m"), ["15m", "1h"]))
@@ -160,17 +202,235 @@ class ContextoMercadoMixin:
 
     @staticmethod
     def _calcular_pct_sesgo_sin_tope(
-        score_base: float, factor_mtf: float, mult_macro: float
+        score_base: float,
+        factor_mtf: float,
+        mult_macro: float,
+        factor_estructura: float = 1.0,
+        factor_entrada: float = 1.0,
     ) -> str:
-        """Porcentaje de variación del entorno (MTF + Contexto) antes del clip en [-10, +10]."""
+        """Porcentaje de variación del entorno (MTF × Macro × Estructura × Entrada) antes del clip en [-10, +10]."""
         base = float(score_base or 0.0)
         if abs(base) <= 1e-9:
             return "0.0%"
-        factor_conjunto = float(factor_mtf or 1.0) * float(mult_macro or 1.0)
+        factor_conjunto = (
+            float(factor_mtf or 1.0)
+            * float(mult_macro or 1.0)
+            * float(factor_estructura or 1.0)
+            * float(factor_entrada or 1.0)
+        )
         pct = (factor_conjunto - 1.0) * 100.0
         if abs(pct) < 1e-9:
             return "0.0%"
         return f"{pct:+.1f}%"
+
+    @classmethod
+    def _calcular_multiplicador_estructura(
+        cls,
+        score_base: float,
+        regimen: str,
+        setup: str,
+        est_neto: int | float = 0,
+        e4_sqz: str | int = "NEUTRAL",
+        usar_regimen: bool = True,
+        usar_setup: bool = True,
+    ) -> float:
+        """
+        Calcula el multiplicador de Estructura según los checks activos (`usar_regimen` y `usar_setup`):
+        - Ambos activos: usa la matriz conjunta `MATRIZ_MULT_ESTRUCTURA[Régimen][Setup]`.
+        - Solo Régimen: usa `MATRIZ_MULT_REGIMEN` (respetando la excepción `0.95` de Squeeze alineado en LATERAL).
+        - Solo Setup: usa `MATRIZ_MULT_SETUP` (calidad de gatillo con régimen neutro).
+        - Ninguno activo o `score_base == 0`: devuelve `1.00`.
+        """
+        if not usar_regimen and not usar_setup:
+            return 1.0
+
+        base = float(score_base or 0.0)
+        if abs(base) <= 1e-9:
+            return 1.0
+
+        dir_score = 1 if base > 0 else -1
+
+        reg_raw = str(regimen or "TRANSICIÓN").strip().upper()
+        if reg_raw == "TRANSICION":
+            reg_norm = "TRANSICIÓN"
+        elif reg_raw in cls.MATRIZ_MULT_ESTRUCTURA:
+            reg_norm = reg_raw
+        else:
+            reg_norm = "TRANSICIÓN"
+
+        setup_norm = str(setup or "-").strip().upper()
+        if setup_norm not in ("PULLBACK", "SQUEEZE", "RUPTURA", "TENDENCIA", "-"):
+            setup_norm = "-"
+
+        if isinstance(e4_sqz, (int, float, np.integer, np.floating)):
+            e4_dir = 1 if e4_sqz > 0 else (-1 if e4_sqz < 0 else 0)
+        else:
+            e4_txt = str(e4_sqz or "NEUTRAL").strip().upper()
+            e4_dir = 1 if e4_txt == "LONG" else (-1 if e4_txt == "SHORT" else 0)
+
+        if usar_regimen and not usar_setup:
+            if reg_norm == "LATERAL" and e4_dir == dir_score:
+                mult = 0.95
+            else:
+                mult = float(cls.MATRIZ_MULT_REGIMEN.get(reg_norm, 0.90))
+            return round(float(np.clip(mult, 0.50, 1.15)), 2)
+
+        est_val = float(est_neto or 0.0)
+        if est_val * dir_score < 0.0:
+            setup_efectivo = "-"
+        elif est_val == 0.0:
+            setup_efectivo = "SQUEEZE" if e4_dir == dir_score else "-"
+        else:
+            setup_efectivo = setup_norm
+
+        if usar_setup and not usar_regimen:
+            if setup_efectivo == "SQUEEZE" and e4_dir != dir_score:
+                setup_efectivo = "-"
+            mult = float(cls.MATRIZ_MULT_SETUP.get(setup_efectivo, 0.95))
+            return round(float(np.clip(mult, 0.50, 1.15)), 2)
+
+        if reg_norm == "LATERAL":
+            if e4_dir == dir_score:
+                setup_efectivo = "SQUEEZE"
+            elif setup_efectivo == "SQUEEZE" and e4_dir != dir_score:
+                setup_efectivo = "-"
+        elif setup_efectivo == "SQUEEZE" and e4_dir != dir_score:
+            setup_efectivo = "-"
+
+        fila_reg = cls.MATRIZ_MULT_ESTRUCTURA[reg_norm]
+        mult = float(fila_reg.get(setup_efectivo, fila_reg["-"]))
+        return round(float(np.clip(mult, 0.50, 1.15)), 2)
+
+    @staticmethod
+    def _calcular_multiplicador_rvol(
+        score_base: float,
+        rvol: float,
+        setup: str = "-",
+        marco: str = "5m",
+    ) -> float:
+        """
+        Modulador continuo por RVOL por franja horaria:
+        - Normal [1.00, 1.30]: 1.00x
+        - Alto (1.30 -> 2.20+): rampa lineal 1.00x -> 1.08x
+        - Bajo (< 1.00): rampa hasta 0.85x en RUPTURA/SQUEEZE o 0.92x en PULLBACK/TENDENCIA.
+        - En 1D/1W no penaliza volumen parcial de vela abierta (< 1.00 -> 1.00x), solo bonifica > 1.30.
+        """
+        base = float(score_base or 0.0)
+        if abs(base) <= 1e-9:
+            return 1.0
+        try:
+            rv = float(rvol)
+        except (TypeError, ValueError):
+            return 1.0
+        if not np.isfinite(rv) or rv < 0.0:
+            return 1.0
+
+        es_diario_o_semanal = str(marco or "5m").strip() in ("1D", "1W")
+        if rv >= 2.20:
+            mult = 1.08
+        elif rv > 1.30:
+            mult = 1.00 + 0.08 * ((rv - 1.30) / (2.20 - 1.30))
+        elif rv >= 1.00 or es_diario_o_semanal:
+            mult = 1.00
+        else:
+            setup_norm = str(setup or "-").strip().upper()
+            piso = 0.85 if setup_norm in ("RUPTURA", "SQUEEZE") else 0.92
+            if rv <= 0.70:
+                mult = piso
+            else:
+                mult = piso + (1.00 - piso) * ((rv - 0.70) / (1.00 - 0.70))
+
+        return round(float(np.clip(mult, 0.85, 1.08)), 2)
+
+    @staticmethod
+    def _calcular_multiplicador_extension(
+        score_base: float,
+        ext_vwap_atr: float,
+        max_ext_vwap_atr: float = 2.50,
+        ext_vwap_sigma: float = 0.0,
+        vwap_std: float = 0.0,
+    ) -> float:
+        """
+        Curva progresiva anti-chasing sobre extensión a favor respecto al VWAP:
+        - <= 60% del límite (ej. <= 1.50 ATR): 1.00x
+        - Entre 60% y 100% del límite (1.50 -> 2.50 ATR): rampa lineal 1.00x -> 0.85x
+        - >= límite o sigma extremo (> 2.2σ con > 1.5 ATR): 0.80x
+        """
+        base = float(score_base or 0.0)
+        if abs(base) <= 1e-9:
+            return 1.0
+
+        dir_score = 1 if base > 0 else -1
+        ext_a_favor = dir_score * float(ext_vwap_atr or 0.0)
+        sig_a_favor = dir_score * float(ext_vwap_sigma or 0.0)
+        limite = max(0.5, float(max_ext_vwap_atr or 2.50))
+        inicio = 0.60 * limite
+
+        if ext_a_favor <= inicio:
+            return 1.00
+        if float(vwap_std or 0.0) > 0.0 and sig_a_favor > 2.2 and ext_a_favor > 1.5:
+            return 0.80
+        if ext_a_favor >= limite:
+            return 0.80
+
+        frac = (ext_a_favor - inicio) / max(1e-9, limite - inicio)
+        mult = 1.00 - 0.15 * frac
+        return round(float(np.clip(mult, 0.80, 1.00)), 2)
+
+    @staticmethod
+    def _calcular_multiplicador_espacio(
+        score_base: float,
+        espacio_info: dict | None,
+        gestion_riesgo_activa: bool = True,
+        espacio_min_tp_pct: float = 50.0,
+        espacio_min_atr: float = 1.50,
+        espacio_libre_atr: float = 3.0,
+    ) -> float:
+        """
+        Penalización progresiva por cercanía a un nivel clave delante del precio.
+        Se adapta automáticamente según Gestión de Riesgo:
+        - Activa: usa `room_pct_tp` (% libre hacia el TP; 100%+=1.00, umbral=0.88, 0%=0.80).
+        - Desactivada: usa `room_atr` (múltiplos de ATR; libre=1.00, umbral=0.88, 0 ATR=0.80).
+        """
+        base = float(score_base or 0.0)
+        if abs(base) <= 1e-9 or not isinstance(espacio_info, dict):
+            return 1.0
+
+        if gestion_riesgo_activa:
+            val = espacio_info.get("room_pct_tp")
+            if val is None or not np.isfinite(float(val)):
+                return 1.0
+            room = max(0.0, float(val))
+            umbral_min = float(np.clip(espacio_min_tp_pct, 10.0, 95.0))
+            umbral_libre = 100.0
+        else:
+            val = espacio_info.get("room_atr")
+            if val is None or not np.isfinite(float(val)):
+                return 1.0
+            room = max(0.0, float(val))
+            umbral_min = max(0.25, float(espacio_min_atr))
+            umbral_libre = max(float(espacio_libre_atr), umbral_min * 1.5, 3.0)
+
+        if room >= umbral_libre:
+            return 1.00
+        if room >= umbral_min:
+            frac = (room - umbral_min) / max(1e-9, umbral_libre - umbral_min)
+            mult = 0.88 + 0.12 * frac
+        else:
+            frac = room / max(1e-9, umbral_min)
+            mult = 0.80 + 0.08 * frac
+
+        return round(float(np.clip(mult, 0.80, 1.00)), 2)
+
+    @staticmethod
+    def _combinar_multiplicador_entrada(
+        mult_rvol: float = 1.0,
+        mult_ext: float = 1.0,
+        mult_espacio: float = 1.0,
+    ) -> float:
+        """Combina RVOL × Extensión × Espacio con piso 0.65 y techo 1.08 para evitar colapso o inflación."""
+        raw = float(mult_rvol or 1.0) * float(mult_ext or 1.0) * float(mult_espacio or 1.0)
+        return round(float(np.clip(raw, 0.65, 1.08)), 2)
 
     @staticmethod
     def _metricas_orb_5m(df_5m: pd.DataFrame) -> tuple[float | None, float | None, float]:

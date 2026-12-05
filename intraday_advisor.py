@@ -86,6 +86,13 @@ class MultiTimeframeIntradayAdvisor(
         filtro_anti_chasing: bool = getattr(config, "FILTRO_ANTI_CHASING", True),
         max_ext_vwap_atr: float = getattr(config, "MAX_EXT_VWAP_ATR", 2.50),
         filtro_regimen_chop: bool = getattr(config, "FILTRO_REGIMEN_CHOP", True),
+        mod_confluencia_regimen: bool | None = None,
+        mod_confluencia_setup: bool | None = None,
+        mod_confluencia_rvol: bool = getattr(config, "MOD_CONFLUENCIA_RVOL", True),
+        mod_confluencia_ext_espacio: bool = getattr(
+            config, "MOD_CONFLUENCIA_EXT_ESPACIO", True
+        ),
+        mult_estructura_activo: bool | None = None,
         filtro_calidad_vela: bool = getattr(config, "FILTRO_CALIDAD_VELA", True),
         filtro_espacio_niveles: bool = getattr(config, "FILTRO_ESPACIO_NIVELES", True),
         espacio_min_tp_pct: float = getattr(config, "ESPACIO_MIN_TP_PCT", 50.0),
@@ -162,6 +169,29 @@ class MultiTimeframeIntradayAdvisor(
         self.filtro_anti_chasing = bool(filtro_anti_chasing)
         self.max_ext_vwap_atr = max(0.5, float(max_ext_vwap_atr))
         self.filtro_regimen_chop = bool(filtro_regimen_chop)
+        if mod_confluencia_regimen is None:
+            self.mod_confluencia_regimen = (
+                bool(mult_estructura_activo)
+                if mult_estructura_activo is not None
+                else bool(getattr(config, "MOD_CONFLUENCIA_REGIMEN", True))
+            )
+        else:
+            self.mod_confluencia_regimen = bool(mod_confluencia_regimen)
+
+        if mod_confluencia_setup is None:
+            self.mod_confluencia_setup = (
+                bool(mult_estructura_activo)
+                if mult_estructura_activo is not None
+                else bool(getattr(config, "MOD_CONFLUENCIA_SETUP", True))
+            )
+        else:
+            self.mod_confluencia_setup = bool(mod_confluencia_setup)
+
+        self.mult_estructura_activo = bool(
+            self.mod_confluencia_regimen or self.mod_confluencia_setup
+        )
+        self.mod_confluencia_rvol = bool(mod_confluencia_rvol)
+        self.mod_confluencia_ext_espacio = bool(mod_confluencia_ext_espacio)
         self.filtro_calidad_vela = bool(filtro_calidad_vela)
         self.filtro_espacio_niveles = bool(filtro_espacio_niveles)
         self.espacio_min_tp_pct = float(np.clip(espacio_min_tp_pct, 10.0, 95.0))
@@ -328,16 +358,6 @@ class MultiTimeframeIntradayAdvisor(
                 ticker=ticker,
             )
         )
-        sesgo_pct = self._calcular_pct_sesgo_sin_tope(
-            score_base, factor_mtf, mult_macro
-        )
-        score_sin_castigo_mtf = round(
-            float(np.clip(score_base * mult_macro, -10.0, 10.0)), 2
-        )
-        score_total = round(
-            float(np.clip(score_base * factor_mtf * mult_macro, -10.0, 10.0)), 2
-        )
-
         rvol_actual = (
             float(ind["RVOL"])
             if es_swing
@@ -363,6 +383,163 @@ class MultiTimeframeIntradayAdvisor(
         precio = float(serie_close.iloc[-1]) if not serie_close.empty else 0.0
         atr = self._extraer_atr(df_m)
 
+        regimen = str(ind.get("Regimen", "TRANSICIÓN"))
+        ext_vwap_atr = float(ind.get("Ext_ATR", 0.0))
+        ext_vwap_sigma = float(ind.get("Ext_Sigma", 0.0))
+        vwap_std = float(ind.get("VWAP_Std", 0.0))
+        dir_base = (
+            "COMPRA" if score_base > 0 else ("VENTA" if score_base < 0 else None)
+        )
+
+        niveles_clave = self.extraer_niveles_clave(dfs_prep, marco)
+        if dir_base in ("COMPRA", "VENTA") and self.gestion_riesgo_activa:
+            stop_dist_ref = calcular_distancia_stop_loss(
+                precio=precio,
+                atr=atr,
+                veredicto=dir_base,
+                df_marco=df_m,
+                orb_high=orb_h,
+                orb_low=orb_l,
+                metodo_sl=self.metodo_sl,
+                mult_atr_sl=self.mult_atr_sl,
+                piso_sl_pct=self.piso_sl_pct,
+                tipo_piso_sl=self.tipo_piso_sl,
+                sl_pct_fijo=self.sl_pct_fijo,
+                lookback_estructura_sl=self.lookback_estructura_sl,
+                mult_rango_sl=self.mult_rango_sl,
+                delta_sl_valor=self.delta_sl_valor,
+                tipo_delta_sl=self.tipo_delta_sl,
+                delta_sl_pct=self.delta_sl_pct,
+            )
+            espacio_info_base = self.evaluar_espacio_niveles(
+                precio=precio,
+                direccion=dir_base,
+                stop_dist=stop_dist_ref,
+                niveles=niveles_clave,
+                ratio_rr=self.ratio_rr,
+                modo_atr=False,
+                atr=atr,
+            )
+        else:
+            espacio_info_base = self.evaluar_espacio_niveles(
+                precio=precio,
+                direccion=dir_base,
+                stop_dist=0.0,
+                niveles=niveles_clave,
+                modo_atr=True,
+                atr=atr,
+                espacio_min_atr=self.espacio_min_atr,
+            )
+
+        factor_estructura = self._calcular_multiplicador_estructura(
+            score_base=score_base,
+            regimen=regimen,
+            setup=est.get("Setup", "-"),
+            est_neto=est.get("Est_Neto", 0),
+            e4_sqz=est.get("E4_SQZ", "NEUTRAL"),
+            usar_regimen=self.mod_confluencia_regimen,
+            usar_setup=self.mod_confluencia_setup,
+        )
+        mult_rvol = (
+            self._calcular_multiplicador_rvol(
+                score_base=score_base,
+                rvol=rvol_actual,
+                setup=est.get("Setup", "-"),
+                marco=marco,
+            )
+            if self.mod_confluencia_rvol
+            else 1.0
+        )
+        mult_ext = (
+            self._calcular_multiplicador_extension(
+                score_base=score_base,
+                ext_vwap_atr=ext_vwap_atr,
+                max_ext_vwap_atr=self.max_ext_vwap_atr,
+                ext_vwap_sigma=ext_vwap_sigma,
+                vwap_std=vwap_std,
+            )
+            if self.mod_confluencia_ext_espacio
+            else 1.0
+        )
+        mult_espacio = (
+            self._calcular_multiplicador_espacio(
+                score_base=score_base,
+                espacio_info=espacio_info_base,
+                gestion_riesgo_activa=self.gestion_riesgo_activa,
+                espacio_min_tp_pct=self.espacio_min_tp_pct,
+                espacio_min_atr=self.espacio_min_atr,
+            )
+            if self.mod_confluencia_ext_espacio
+            else 1.0
+        )
+        factor_entrada = self._combinar_multiplicador_entrada(
+            mult_rvol=mult_rvol,
+            mult_ext=mult_ext,
+            mult_espacio=mult_espacio,
+        )
+
+        sesgo_pct = self._calcular_pct_sesgo_sin_tope(
+            score_base, factor_mtf, mult_macro, factor_estructura, factor_entrada
+        )
+        score_total = round(
+            float(
+                np.clip(
+                    score_base
+                    * factor_mtf
+                    * mult_macro
+                    * factor_estructura
+                    * factor_entrada,
+                    -10.0,
+                    10.0,
+                )
+            ),
+            2,
+        )
+
+        e4_alineada_base = (
+            (dir_base == "COMPRA" and est.get("E4_SQZ") == "LONG")
+            or (dir_base == "VENTA" and est.get("E4_SQZ") == "SHORT")
+        )
+        lateral_bloqueable_base = bool(
+            self.filtro_regimen_chop
+            and dir_base in ("COMPRA", "VENTA")
+            and regimen == "LATERAL"
+            and not e4_alineada_base
+        )
+        extendido_base = False
+        if self.filtro_anti_chasing and dir_base in ("COMPRA", "VENTA"):
+            if dir_base == "COMPRA":
+                extendido_base = (ext_vwap_atr > self.max_ext_vwap_atr) or (
+                    vwap_std > 0.0 and ext_vwap_sigma > 2.2 and ext_vwap_atr > 1.5
+                )
+            else:
+                extendido_base = (ext_vwap_atr < -self.max_ext_vwap_atr) or (
+                    vwap_std > 0.0 and ext_vwap_sigma < -2.2 and ext_vwap_atr < -1.5
+                )
+        if self.gestion_riesgo_activa:
+            cerca_nivel_base = bool(
+                self.filtro_espacio_niveles
+                and dir_base in ("COMPRA", "VENTA")
+                and espacio_info_base["room_pct_tp"] is not None
+                and espacio_info_base["room_pct_tp"] < self.espacio_min_tp_pct
+            )
+        else:
+            cerca_nivel_base = bool(
+                self.filtro_espacio_niveles
+                and dir_base in ("COMPRA", "VENTA")
+                and espacio_info_base.get("room_atr") is not None
+                and espacio_info_base["room_atr"] < self.espacio_min_atr
+            )
+
+        def _score_diagnostico(
+            f_mtf: float, f_est: float, m_ext: float, m_esp: float
+        ) -> float:
+            f_ent = self._combinar_multiplicador_entrada(mult_rvol, m_ext, m_esp)
+            return round(
+                float(np.clip(score_base * f_mtf * mult_macro * f_est * f_ent, -10.0, 10.0)),
+                2,
+            )
+
         candidato = None
         if score_total >= self.umbral_veredicto:
             candidato = "COMPRA"
@@ -370,17 +547,49 @@ class MultiTimeframeIntradayAdvisor(
             candidato = "VENTA"
 
         bloqueo_mtf_por_castigo = False
-        if (
-            candidato is None
-            and self.exigir_alineacion_mtf
-            and factor_mtf < 1.0
-        ):
-            if score_sin_castigo_mtf >= self.umbral_veredicto:
-                candidato = "COMPRA"
-                bloqueo_mtf_por_castigo = True
-            elif score_sin_castigo_mtf <= -self.umbral_veredicto:
-                candidato = "VENTA"
-                bloqueo_mtf_por_castigo = True
+        bloqueo_chop_por_castigo = False
+        bloqueo_ext_por_castigo = False
+        bloqueo_nivel_por_castigo = False
+
+        if candidato is None and dir_base in ("COMPRA", "VENTA"):
+            m_ext_sin_gate = 1.0 if (extendido_base and mult_ext < 1.0) else mult_ext
+            m_esp_sin_gate = (
+                1.0 if (cerca_nivel_base and mult_espacio < 1.0) else mult_espacio
+            )
+            f_est_sin_gate = (
+                1.0
+                if (lateral_bloqueable_base and factor_estructura < 1.0)
+                else factor_estructura
+            )
+
+            if self.exigir_alineacion_mtf and factor_mtf < 1.0:
+                sc_ref = _score_diagnostico(
+                    1.0, f_est_sin_gate, m_ext_sin_gate, m_esp_sin_gate
+                )
+                if abs(sc_ref) >= self.umbral_veredicto:
+                    candidato = dir_base
+                    bloqueo_mtf_por_castigo = True
+            elif lateral_bloqueable_base and factor_estructura < 1.0:
+                sc_ref = _score_diagnostico(
+                    factor_mtf, 1.0, m_ext_sin_gate, m_esp_sin_gate
+                )
+                if abs(sc_ref) >= self.umbral_veredicto:
+                    candidato = dir_base
+                    bloqueo_chop_por_castigo = True
+            elif extendido_base and mult_ext < 1.0:
+                sc_ref = _score_diagnostico(
+                    factor_mtf, factor_estructura, 1.0, m_esp_sin_gate
+                )
+                if abs(sc_ref) >= self.umbral_veredicto:
+                    candidato = dir_base
+                    bloqueo_ext_por_castigo = True
+            elif cerca_nivel_base and mult_espacio < 1.0:
+                sc_ref = _score_diagnostico(
+                    factor_mtf, factor_estructura, mult_ext, 1.0
+                )
+                if abs(sc_ref) >= self.umbral_veredicto:
+                    candidato = dir_base
+                    bloqueo_nivel_por_castigo = True
 
         acuerdo_ok = True
         if self.exigir_alineacion_mtf:
@@ -412,34 +621,16 @@ class MultiTimeframeIntradayAdvisor(
             if senal_1d != candidato:
                 bloqueo_1d_activo = True
 
-        ext_vwap_atr = float(ind.get("Ext_ATR", 0.0))
-        ext_vwap_sigma = float(ind.get("Ext_Sigma", 0.0))
-        vwap_std = float(ind.get("VWAP_Std", 0.0))
-        precio_extendido = False
-        if self.filtro_anti_chasing and candidato in ("COMPRA", "VENTA"):
-            if candidato == "COMPRA":
-                precio_extendido = (ext_vwap_atr > self.max_ext_vwap_atr) or (
-                    vwap_std > 0.0 and ext_vwap_sigma > 2.2 and ext_vwap_atr > 1.5
-                )
-            else:
-                precio_extendido = (ext_vwap_atr < -self.max_ext_vwap_atr) or (
-                    vwap_std > 0.0 and ext_vwap_sigma < -2.2 and ext_vwap_atr < -1.5
-                )
+        precio_extendido = bloqueo_ext_por_castigo or (
+            candidato in ("COMPRA", "VENTA") and extendido_base
+        )
 
-        regimen = str(ind.get("Regimen", "TRANSICIÓN"))
         cierre_vela_pct = float(ind.get("Cierre_Vela_%", 50.0))
         mecha_sup_pct = float(ind.get("Mecha_Sup_%", 0.0))
         mecha_inf_pct = float(ind.get("Mecha_Inf_%", 0.0))
 
-        e4_alineada = (
-            (candidato == "COMPRA" and est.get("E4_SQZ") == "LONG")
-            or (candidato == "VENTA" and est.get("E4_SQZ") == "SHORT")
-        )
-        bloqueo_chop_activo = (
-            self.filtro_regimen_chop
-            and candidato in ("COMPRA", "VENTA")
-            and regimen == "LATERAL"
-            and not e4_alineada
+        bloqueo_chop_activo = bloqueo_chop_por_castigo or (
+            candidato in ("COMPRA", "VENTA") and lateral_bloqueable_base
         )
 
         bloqueo_vela_activo = False
@@ -449,65 +640,22 @@ class MultiTimeframeIntradayAdvisor(
             else:
                 bloqueo_vela_activo = (mecha_inf_pct > 55.0) or (cierre_vela_pct > 65.0)
 
-        niveles_clave = self.extraer_niveles_clave(dfs_prep, marco)
-        if self.espacio_solo_con_veredicto:
-            dir_espacio = candidato if candidato in ("COMPRA", "VENTA") else None
+        if self.espacio_solo_con_veredicto and candidato not in ("COMPRA", "VENTA"):
+            dir_espacio = None
+            espacio_info = {
+                "obstaculo": "",
+                "nivel_precio": None,
+                "room_r": None,
+                "room_pct_tp": None,
+                "room_atr": None,
+                "texto_espacio": "-",
+            }
+            bloqueo_nivel_activo = False
         else:
-            dir_espacio = (
-                candidato
-                if candidato in ("COMPRA", "VENTA")
-                else ("COMPRA" if score_total > 0 else ("VENTA" if score_total < 0 else None))
-            )
-
-        if dir_espacio in ("COMPRA", "VENTA") and self.gestion_riesgo_activa:
-            stop_dist_ref = calcular_distancia_stop_loss(
-                precio=precio,
-                atr=atr,
-                veredicto=dir_espacio,
-                df_marco=df_m,
-                orb_high=orb_h,
-                orb_low=orb_l,
-                metodo_sl=self.metodo_sl,
-                mult_atr_sl=self.mult_atr_sl,
-                piso_sl_pct=self.piso_sl_pct,
-                tipo_piso_sl=self.tipo_piso_sl,
-                sl_pct_fijo=self.sl_pct_fijo,
-                lookback_estructura_sl=self.lookback_estructura_sl,
-                mult_rango_sl=self.mult_rango_sl,
-                delta_sl_valor=self.delta_sl_valor,
-                tipo_delta_sl=self.tipo_delta_sl,
-                delta_sl_pct=self.delta_sl_pct,
-            )
-            espacio_info = self.evaluar_espacio_niveles(
-                precio=precio,
-                direccion=dir_espacio,
-                stop_dist=stop_dist_ref,
-                niveles=niveles_clave,
-                ratio_rr=self.ratio_rr,
-                modo_atr=False,
-                atr=atr,
-            )
-            bloqueo_nivel_activo = (
-                self.filtro_espacio_niveles
-                and candidato in ("COMPRA", "VENTA")
-                and espacio_info["room_pct_tp"] is not None
-                and espacio_info["room_pct_tp"] < self.espacio_min_tp_pct
-            )
-        else:
-            espacio_info = self.evaluar_espacio_niveles(
-                precio=precio,
-                direccion=dir_espacio,
-                stop_dist=0.0,
-                niveles=niveles_clave,
-                modo_atr=True,
-                atr=atr,
-                espacio_min_atr=self.espacio_min_atr,
-            )
-            bloqueo_nivel_activo = (
-                self.filtro_espacio_niveles
-                and candidato in ("COMPRA", "VENTA")
-                and espacio_info.get("room_atr") is not None
-                and espacio_info["room_atr"] < self.espacio_min_atr
+            dir_espacio = dir_base
+            espacio_info = espacio_info_base
+            bloqueo_nivel_activo = bloqueo_nivel_por_castigo or (
+                candidato in ("COMPRA", "VENTA") and cerca_nivel_base
             )
 
         entrada_habilitada = (
@@ -747,6 +895,11 @@ class MultiTimeframeIntradayAdvisor(
             "Mult_MTF": factor_mtf,
             "Contexto_Macro": etiqueta_macro,
             "Mult_Macro": mult_macro,
+            "Mult_Estructura": factor_estructura,
+            "Mult_RVOL": mult_rvol,
+            "Mult_Ext": mult_ext,
+            "Mult_Espacio": mult_espacio,
+            "Mult_Entrada": factor_entrada,
             "RVOL": round(rvol_actual, 2),
             "Rango_ORB_%": round(rango_orb_pct, 2),
             "Ext_ATR": round(ext_vwap_atr, 2),

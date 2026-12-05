@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+from stop_loss_calculator import calcular_distancia_stop_loss
 
 
 ESTADO_NEUTRAL = "NEUTRAL"
@@ -563,11 +564,38 @@ def _construir_series_historicas(
     anti_chasing_on = bool(getattr(advisor, "filtro_anti_chasing", True))
     max_ext_atr = float(getattr(advisor, "max_ext_vwap_atr", 2.50))
     filtro_chop_on = bool(getattr(advisor, "filtro_regimen_chop", True))
+    usar_reg_mod = bool(
+        getattr(
+            advisor,
+            "mod_confluencia_regimen",
+            getattr(advisor, "mult_estructura_activo", True),
+        )
+    )
+    usar_setup_mod = bool(
+        getattr(
+            advisor,
+            "mod_confluencia_setup",
+            getattr(advisor, "mult_estructura_activo", True),
+        )
+    )
+    usar_rvol_mod = bool(getattr(advisor, "mod_confluencia_rvol", True))
+    usar_ext_esp_mod = bool(getattr(advisor, "mod_confluencia_ext_espacio", True))
+    gestion_riesgo_on = bool(getattr(advisor, "gestion_riesgo_activa", True))
+    espacio_min_tp_pct = float(getattr(advisor, "espacio_min_tp_pct", 50.0))
+    espacio_min_atr = float(getattr(advisor, "espacio_min_atr", 1.50))
+    niveles_clave_actual = (
+        advisor.extraer_niveles_clave(dfs_prep, marco) if usar_ext_esp_mod else {}
+    )
+    fechas_arr = fechas_m.to_numpy()
+    ultima_fecha_niv = fechas_arr[-1] if n > 0 else None
     busq_1d_on = bool(getattr(advisor, "busqueda_direccional_1d", False))
     modo_1d = str(getattr(advisor, "modo_busqueda_1d", "Solo compras"))
 
     es_lateral_arr = (chop14 >= 61.8) | (
         (chop14 >= 55.0) & (adx < 18.0) & (er10 < 0.25)
+    )
+    es_tendencia_arr = (~es_lateral_arr) & (
+        ((chop14 <= 45.0) & (adx >= 20.0)) | ((adx >= 25.0) & (er10 >= 0.35))
     )
 
     for i in range(n):
@@ -592,7 +620,130 @@ def _construir_series_historicas(
             hora_ny_str=hora_ref,
             ticker=ticker,
         )
-        st_val = round(float(np.clip(sb * mult_mtf * mult_macro, -10.0, 10.0)), 2)
+        if es_lateral_arr[i]:
+            reg_i = "LATERAL"
+        elif es_tendencia_arr[i]:
+            reg_i = "TENDENCIA"
+        else:
+            reg_i = "TRANSICIÓN"
+
+        en_i = int(est_neto[i])
+        e6_i = int(e6[i])
+        e4_i = int(e4[i])
+        e1_i = int(e1[i])
+        if e6_i != 0 and (en_i * e6_i >= 0):
+            setup_i = "PULLBACK"
+        elif e4_i != 0 and (en_i * e4_i >= 0):
+            setup_i = "SQUEEZE"
+        elif e1_i != 0 and (en_i * e1_i >= 0):
+            setup_i = "RUPTURA"
+        elif en_i != 0:
+            setup_i = "TENDENCIA"
+        else:
+            setup_i = "-"
+
+        factor_est_i = advisor._calcular_multiplicador_estructura(
+            score_base=sb,
+            regimen=reg_i,
+            setup=setup_i,
+            est_neto=en_i,
+            e4_sqz=e4_i,
+            usar_regimen=usar_reg_mod,
+            usar_setup=usar_setup_mod,
+        )
+        mult_rvol_i = (
+            advisor._calcular_multiplicador_rvol(
+                score_base=sb,
+                rvol=float(rvol_vela[i]),
+                setup=setup_i,
+                marco=marco,
+            )
+            if usar_rvol_mod
+            else 1.0
+        )
+        mult_ext_i = (
+            advisor._calcular_multiplicador_extension(
+                score_base=sb,
+                ext_vwap_atr=float(ext_atr[i]),
+                max_ext_vwap_atr=max_ext_atr,
+                ext_vwap_sigma=float(ext_sigma[i]),
+                vwap_std=float(vwap_std[i]),
+            )
+            if usar_ext_esp_mod
+            else 1.0
+        )
+        mult_esp_i = 1.0
+        if (
+            usar_ext_esp_mod
+            and niveles_clave_actual
+            and abs(sb) > 1e-9
+            and (es_swing or fechas_arr[i] == ultima_fecha_niv)
+        ):
+            dir_i = "COMPRA" if sb > 0 else "VENTA"
+            if gestion_riesgo_on:
+                orb_d = orb_map.get(fechas_arr[i])
+                oh_i = orb_d[0] if orb_d is not None else None
+                ol_i = orb_d[1] if orb_d is not None else None
+                stop_dist_i = calcular_distancia_stop_loss(
+                    precio=float(close[i]),
+                    atr=float(atr[i]),
+                    veredicto=dir_i,
+                    df_marco=df_win.iloc[: i + 1],
+                    orb_high=oh_i,
+                    orb_low=ol_i,
+                    metodo_sl=advisor.metodo_sl,
+                    mult_atr_sl=advisor.mult_atr_sl,
+                    piso_sl_pct=advisor.piso_sl_pct,
+                    tipo_piso_sl=advisor.tipo_piso_sl,
+                    sl_pct_fijo=advisor.sl_pct_fijo,
+                    lookback_estructura_sl=advisor.lookback_estructura_sl,
+                    mult_rango_sl=advisor.mult_rango_sl,
+                    delta_sl_valor=advisor.delta_sl_valor,
+                    tipo_delta_sl=advisor.tipo_delta_sl,
+                    delta_sl_pct=advisor.delta_sl_pct,
+                )
+                esp_info_i = advisor.evaluar_espacio_niveles(
+                    precio=float(close[i]),
+                    direccion=dir_i,
+                    stop_dist=stop_dist_i,
+                    niveles=niveles_clave_actual,
+                    ratio_rr=advisor.ratio_rr,
+                    modo_atr=False,
+                    atr=float(atr[i]),
+                )
+            else:
+                esp_info_i = advisor.evaluar_espacio_niveles(
+                    precio=float(close[i]),
+                    direccion=dir_i,
+                    stop_dist=0.0,
+                    niveles=niveles_clave_actual,
+                    modo_atr=True,
+                    atr=float(atr[i]),
+                    espacio_min_atr=espacio_min_atr,
+                )
+            mult_esp_i = advisor._calcular_multiplicador_espacio(
+                score_base=sb,
+                espacio_info=esp_info_i,
+                gestion_riesgo_activa=gestion_riesgo_on,
+                espacio_min_tp_pct=espacio_min_tp_pct,
+                espacio_min_atr=espacio_min_atr,
+            )
+
+        factor_ent_i = advisor._combinar_multiplicador_entrada(
+            mult_rvol=mult_rvol_i,
+            mult_ext=mult_ext_i,
+            mult_espacio=mult_esp_i,
+        )
+        st_val = round(
+            float(
+                np.clip(
+                    sb * mult_mtf * mult_macro * factor_est_i * factor_ent_i,
+                    -10.0,
+                    10.0,
+                )
+            ),
+            2,
+        )
         score_total[i] = st_val
 
         ac_l, ac_s = True, True

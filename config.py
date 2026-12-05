@@ -67,6 +67,13 @@ MAX_EXT_VWAP_ATR = 2.50          # Máxima distancia permitida |Close - VWAP| / 
 FILTRO_REGIMEN_CHOP = True       # Bloquea rupturas en mercado lateral/chop (salvo liberación de Squeeze)
 FILTRO_CALIDAD_VELA = True       # Bloquea entradas contra velas con mecha de rechazo dominante
 
+# Moduladores seleccionables de Confluencia y Sesgo (además de MTF y Contexto Macro)
+MOD_CONFLUENCIA_REGIMEN = True       # Modula según Régimen (TENDENCIA / TRANSICIÓN / LATERAL)
+MOD_CONFLUENCIA_SETUP = True         # Modula según Setup (PULLBACK / SQUEEZE / RUPTURA / TENDENCIA)
+MOD_CONFLUENCIA_RVOL = True          # Modula según RVOL por franja horaria (sin castigar velas abiertas 1D/1W)
+MOD_CONFLUENCIA_EXT_ESPACIO = True   # Penalización progresiva por Ext_ATR y Espacio (% TP con riesgo ON / ATR con riesgo OFF)
+MULT_ESTRUCTURA_ACTIVO = True        # Compatibilidad heredada (True cuando Régimen o Setup están activos)
+
 # Niveles clave de precio y espacio libre al objetivo (Fase 3)
 FILTRO_ESPACIO_NIVELES = True    # Bloquea entradas con resistencia/soporte mayor demasiado cerca
 ESPACIO_MIN_TP_PCT = 50.0        # Porcentaje mínimo del camino al TP que debe estar libre (50% = mitad del recorrido)
