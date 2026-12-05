@@ -3,6 +3,11 @@ from ui.sidebar_helpers import OPCIONES_MARCO, estilo_activo
 from ui.state_manager import IntradayStateManager
 
 
+def _al_cambiar_horario_extendido() -> None:
+    st.cache_data.clear()
+    st.session_state["_forzar_recarga_horario_ext"] = True
+
+
 def render_config_y_radar(cfg: dict) -> dict:
     st.sidebar.header("⚙️ Configuración")
 
@@ -25,6 +30,8 @@ def render_config_y_radar(cfg: dict) -> dict:
     horario_extendido = st.sidebar.toggle(
         "🌙 Incluir Horario Extendido (Pre / Post)",
         value=bool(cfg.get("horario_extendido", False)),
+        key="toggle_horario_extendido",
+        on_change=_al_cambiar_horario_extendido,
         help="Activa datos de pre-mercado y post-mercado (04:00–20:00 NY) en lugar de solo sesión regular (09:30–15:59 NY).",
     )
 
@@ -61,7 +68,7 @@ def render_config_y_radar(cfg: dict) -> dict:
         "marco": marco_global,
         "estilo_marco": estilo_actual,
         "auto_refresh": auto_refresh,
-        "horario_extendido": horario_extendido,
+        "horario_extendido": bool(horario_extendido),
         "periodo": periodo,
         "tickers": tickers_sel,
     }

@@ -48,12 +48,17 @@ def ejecutar_consola():
     pd.set_option("display.max_columns", None)
     pd.set_option("display.width", 1600)
 
+    incluir_ext = bool(getattr(config, "INCLUIR_HORARIO_EXTENDIDO", False))
     print("Descargando velas 5m (yfinance) y construyendo marcos 15m y 1h...")
     handler = YFinanceMultiTimeframeHandler(
         tickers=config.WATCHLIST,
         period=config.PERIODO_HISTORIAL,
+        incluir_extendido=incluir_ext,
     )
-    datos_mtf = handler.obtener_datos_mtf()
+    datos_mtf = handler.obtener_datos_mtf(incluir_extendido=incluir_ext)
+    datos_mtf = YFinanceMultiTimeframeHandler.recortar_sesion_regular(
+        datos_mtf, incluir_extendido=incluir_ext
+    )
 
     if not datos_mtf:
         print("No se pudieron descargar datos de yfinance.")
@@ -70,8 +75,16 @@ def ejecutar_consola():
         capital=config.CAPITAL_CUENTA,
         riesgo_pct=config.RIESGO_POR_TRADE,
         ratio_rr=config.RATIO_BENEFICIO_RIESGO,
+        umbral_veredicto=getattr(config, "UMBRAL_VEREDICTO", 7.0),
         busqueda_direccional_1d=busqueda_1d,
         modo_busqueda_1d=modo_1d,
+        metodo_sl=getattr(config, "METODO_SL", "ATR + Piso %"),
+        mult_atr_sl=getattr(config, "MULT_ATR_SL", 1.50),
+        piso_sl_pct=getattr(config, "PISO_SL_PCT", 0.20),
+        sl_pct_fijo=getattr(config, "SL_PCT_FIJO", 0.50),
+        lookback_estructura_sl=getattr(config, "LOOKBACK_ESTRUCTURA_SL", 20),
+        mult_rango_sl=getattr(config, "MULT_RANGO_SL", 1.00),
+        delta_sl_pct=getattr(config, "DELTA_SL_PCT", 0.10),
     )
     cuadro_ind, cuadro_est = advisor.generar_tableros(datos_mtf, config.WATCHLIST)
 
@@ -85,7 +98,9 @@ def ejecutar_consola():
         for idx, fila in cuadro_est.iterrows():
             ticker_act = fila["Ticker"]
             df_1d = _obtener_df_1d_consola(datos_mtf, ticker_act)
-            senal_filtrada, _ = advisor.aplicar_filtro_1d_a_senal(fila["Veredicto"], df_1d)
+            senal_filtrada, _ = advisor.aplicar_filtro_1d_a_senal(
+                fila["Veredicto"], df_1d
+            )
             if str(senal_filtrada) != str(fila["Veredicto"]):
                 cuadro_est.at[idx, "Veredicto"] = senal_filtrada
                 if "Acciones" in cuadro_est.columns:
@@ -100,9 +115,9 @@ def ejecutar_consola():
 
 def lanzar_ui():
     base_dir = os.path.dirname(os.path.abspath(__file__))
-    ruta_app = os.path.join(base_dir, "app.py")
+    ruta_app = os.path.join(base_dir, "ui/app.py")
     if not os.path.exists(ruta_app):
-        ruta_app = os.path.join(base_dir, "ui", "app.py")
+        ruta_app = os.path.join(base_dir, "ui", "ui/app.py")
     print("🚀 Abriendo interfaz web interactiva en el navegador...")
     subprocess.run([sys.executable, "-m", "streamlit", "run", ruta_app])
 

@@ -15,6 +15,14 @@ class IntradayStateManager:
     TIPOS_SENAL_NTFY_VALIDOS = ["Ambas", "Solo COMPRA", "Solo VENTA"]
     CONDICIONES_ALERTA_VALIDAS = [">=", "<="]
     MODOS_FILTRO_FILAS_VALIDOS = ["Todos los activos", "Solo favoritos", "Activos en específico"]
+    METODOS_SL_VALIDOS = [
+        "ATR + Piso %",
+        "Porcentaje fijo del precio",
+        "Estructura reciente",
+        "Rango ORB",
+        "Bandas de volatilidad",
+        "Rango de velas / canal",
+    ]
 
     @classmethod
     def _ruta_csv(cls) -> str:
@@ -199,6 +207,13 @@ class IntradayStateManager:
             "capital": float(config.CAPITAL_CUENTA),
             "riesgo_pct": float(riesgo_def_pct),
             "ratio_rr": float(config.RATIO_BENEFICIO_RIESGO),
+            "metodo_sl": str(getattr(config, "METODO_SL", "ATR + Piso %")),
+            "mult_atr_sl": float(getattr(config, "MULT_ATR_SL", 1.50)),
+            "piso_sl_pct": float(getattr(config, "PISO_SL_PCT", 0.20)),
+            "sl_pct_fijo": float(getattr(config, "SL_PCT_FIJO", 0.50)),
+            "lookback_estructura_sl": int(getattr(config, "LOOKBACK_ESTRUCTURA_SL", 20)),
+            "mult_rango_sl": float(getattr(config, "MULT_RANGO_SL", 1.00)),
+            "delta_sl_pct": float(getattr(config, "DELTA_SL_PCT", 0.10)),
             "umbral_confluencia_habilitado": False,
             "umbral_veredicto": float(config.UMBRAL_VEREDICTO),
             "periodo": str(config.PERIODO_HISTORIAL),
@@ -308,6 +323,20 @@ class IntradayStateManager:
                 cfg["riesgo_pct"] = cls._a_porcentaje_riesgo_ui(mapa["riesgo_pct"], cfg["riesgo_pct"])
             if "ratio_rr" in mapa and mapa["ratio_rr"]:
                 cfg["ratio_rr"] = float(mapa["ratio_rr"])
+            if "metodo_sl" in mapa and mapa["metodo_sl"] in cls.METODOS_SL_VALIDOS:
+                cfg["metodo_sl"] = mapa["metodo_sl"]
+            if "mult_atr_sl" in mapa and mapa["mult_atr_sl"]:
+                cfg["mult_atr_sl"] = float(mapa["mult_atr_sl"])
+            if "piso_sl_pct" in mapa and mapa["piso_sl_pct"]:
+                cfg["piso_sl_pct"] = float(mapa["piso_sl_pct"])
+            if "sl_pct_fijo" in mapa and mapa["sl_pct_fijo"]:
+                cfg["sl_pct_fijo"] = float(mapa["sl_pct_fijo"])
+            if "lookback_estructura_sl" in mapa and mapa["lookback_estructura_sl"]:
+                cfg["lookback_estructura_sl"] = int(float(mapa["lookback_estructura_sl"]))
+            if "mult_rango_sl" in mapa and mapa["mult_rango_sl"]:
+                cfg["mult_rango_sl"] = float(mapa["mult_rango_sl"])
+            if "delta_sl_pct" in mapa and mapa["delta_sl_pct"]:
+                cfg["delta_sl_pct"] = float(mapa["delta_sl_pct"])
             if "umbral_confluencia_habilitado" in mapa:
                 cfg["umbral_confluencia_habilitado"] = cls._parsear_bool(
                     mapa["umbral_confluencia_habilitado"], cfg["umbral_confluencia_habilitado"]
@@ -422,6 +451,61 @@ class IntradayStateManager:
 
         riesgo_raw = float(params["riesgo_pct"])
         riesgo_pct_guardar = round(riesgo_raw * 100.0, 4) if riesgo_raw <= 0.15 else round(riesgo_raw, 4)
+
+        metodo_sl_val = str(
+            params.get("metodo_sl", st.session_state.get("metodo_sl_select", "ATR + Piso %"))
+        ).strip()
+        if metodo_sl_val not in cls.METODOS_SL_VALIDOS:
+            metodo_sl_val = "ATR + Piso %"
+
+        mult_atr_sl_val = float(
+            params.get("mult_atr_sl", st.session_state.get("slider_mult_atr_sl", 1.50))
+        )
+        piso_sl_pct_val = float(
+            params.get("piso_sl_pct", st.session_state.get("slider_piso_sl_pct", 0.20))
+        )
+        sl_pct_fijo_val = float(
+            params.get("sl_pct_fijo", st.session_state.get("slider_sl_pct_fijo", 0.50))
+        )
+        lookback_sl_val = int(
+            round(
+                float(
+                    params.get(
+                        "lookback_estructura_sl",
+                        st.session_state.get("slider_lookback_estructura_sl", 20),
+                    )
+                )
+            )
+        )
+        mult_rango_sl_val = float(
+            params.get("mult_rango_sl", st.session_state.get("slider_mult_rango_sl", 1.00))
+        )
+        delta_sl_pct_val = float(
+            params.get("delta_sl_pct", st.session_state.get("slider_delta_sl_pct", 0.10))
+        )
+
+        # Actualiza memoria secundaria en sesión y cfg sin tocar keys de widgets ya instanciados
+        st.session_state["mem_metodo_sl"] = metodo_sl_val
+        st.session_state["mem_mult_atr_sl"] = mult_atr_sl_val
+        st.session_state["mem_piso_sl_pct"] = piso_sl_pct_val
+        st.session_state["mem_sl_pct_fijo"] = sl_pct_fijo_val
+        st.session_state["mem_lookback_estructura_sl"] = lookback_sl_val
+        st.session_state["mem_mult_rango_sl"] = mult_rango_sl_val
+        st.session_state["mem_delta_sl_pct"] = delta_sl_pct_val
+
+        cfg_mem = st.session_state.get("cfg_inicial")
+        if isinstance(cfg_mem, dict):
+            cfg_mem.update(
+                {
+                    "metodo_sl": metodo_sl_val,
+                    "mult_atr_sl": mult_atr_sl_val,
+                    "piso_sl_pct": piso_sl_pct_val,
+                    "sl_pct_fijo": sl_pct_fijo_val,
+                    "lookback_estructura_sl": lookback_sl_val,
+                    "mult_rango_sl": mult_rango_sl_val,
+                    "delta_sl_pct": delta_sl_pct_val,
+                }
+            )
 
         eventos_df = params.get("eventos_macro")
         if isinstance(eventos_df, pd.DataFrame):
@@ -559,6 +643,13 @@ class IntradayStateManager:
             {"parametro": "capital", "valor": str(float(params["capital"]))},
             {"parametro": "riesgo_pct", "valor": str(riesgo_pct_guardar)},
             {"parametro": "ratio_rr", "valor": str(float(params["ratio_rr"]))},
+            {"parametro": "metodo_sl", "valor": metodo_sl_val},
+            {"parametro": "mult_atr_sl", "valor": str(mult_atr_sl_val)},
+            {"parametro": "piso_sl_pct", "valor": str(piso_sl_pct_val)},
+            {"parametro": "sl_pct_fijo", "valor": str(sl_pct_fijo_val)},
+            {"parametro": "lookback_estructura_sl", "valor": str(lookback_sl_val)},
+            {"parametro": "mult_rango_sl", "valor": str(mult_rango_sl_val)},
+            {"parametro": "delta_sl_pct", "valor": str(delta_sl_pct_val)},
             {"parametro": "umbral_confluencia_habilitado", "valor": str(bool(params.get("umbral_confluencia_habilitado", False)))},
             {"parametro": "umbral_veredicto", "valor": str(float(params["umbral_veredicto"]))},
             {"parametro": "periodo", "valor": str(params["periodo"])},
@@ -612,6 +703,18 @@ class IntradayStateManager:
         st.session_state["slider_riesgo_pct"] = cls._a_porcentaje_riesgo_ui(
             cfg.get("riesgo_pct", 0.5)
         )
+
+        metodo_cfg = str(cfg.get("metodo_sl", "ATR + Piso %")).strip()
+        if metodo_cfg not in cls.METODOS_SL_VALIDOS:
+            metodo_cfg = "ATR + Piso %"
+        st.session_state["metodo_sl_select"] = metodo_cfg
+        st.session_state["slider_mult_atr_sl"] = float(cfg.get("mult_atr_sl", 1.50))
+        st.session_state["slider_piso_sl_pct"] = float(cfg.get("piso_sl_pct", 0.20))
+        st.session_state["slider_sl_pct_fijo"] = float(cfg.get("sl_pct_fijo", 0.50))
+        st.session_state["slider_lookback_estructura_sl"] = int(cfg.get("lookback_estructura_sl", 20))
+        st.session_state["slider_mult_rango_sl"] = float(cfg.get("mult_rango_sl", 1.00))
+        st.session_state["slider_delta_sl_pct"] = float(cfg.get("delta_sl_pct", 0.10))
+
         st.session_state["tickers_intradia"] = list(cfg["tickers"])
         st.session_state["opciones_tickers"] = list(cfg["tickers"])
         st.session_state["input_nuevo_ticker"] = ""

@@ -10,6 +10,16 @@ from ui.sidebar_helpers import (
     restablecer_estado_macro_normal,
 )
 
+METODOS_SL_DISPONIBLES = [
+    "ATR + Piso %",
+    "Porcentaje fijo del precio",
+    "Estructura reciente",
+    "Rango ORB",
+    "Bandas de volatilidad",
+    "Rango de velas / canal",
+]
+UMBRAL_CONFLUENCIA_DEFAULT = 7.0
+
 
 def _normalizar_riesgo_pct_ui(raw_riesgo) -> float:
     """Convierte riesgo_pct a escala UI en porcentaje [0.1, 15.0]."""
@@ -21,6 +31,110 @@ def _normalizar_riesgo_pct_ui(raw_riesgo) -> float:
         val = 0.5
     valor_pct = val * 100.0 if val <= 0.15 else val
     return round(float(np.clip(valor_pct, 0.1, 15.0)), 2)
+
+
+def _asegurar_estado_slider(key: str, default_val: float) -> None:
+    if key not in st.session_state:
+        st.session_state[key] = default_val
+
+
+def _render_piso_sl_con_tipo(cfg: dict) -> tuple[float, str]:
+    """Renderiza Piso Mínimo SL como entrada numérica junto a su selector de tipo (% / $)."""
+    tipo_init = str(
+        st.session_state.get("mem_tipo_piso_sl", cfg.get("tipo_piso_sl", "%"))
+    ).strip()
+    if tipo_init not in ("%", "$"):
+        tipo_init = "%"
+    if "tipo_piso_sl" not in st.session_state:
+        st.session_state["tipo_piso_sl"] = tipo_init
+
+    piso_init = float(
+        st.session_state.get(
+            "mem_piso_sl_valor",
+            st.session_state.get(
+                "mem_piso_sl_pct",
+                cfg.get("piso_sl_valor", cfg.get("piso_sl_pct", 0.20)),
+            ),
+        )
+    )
+    if "piso_sl_pct_input" not in st.session_state:
+        st.session_state["piso_sl_pct_input"] = max(0.0, piso_init)
+
+    col_piso_num, col_piso_tipo = st.columns([3, 1])
+    with col_piso_num:
+        piso_valor = float(
+            st.number_input(
+                "Piso Mínimo SL (%)",
+                min_value=0.0,
+                max_value=10000.0,
+                step=0.05 if st.session_state.get("tipo_piso_sl", "%") == "%" else 0.10,
+                format="%.2f",
+                key="piso_sl_pct_input",
+                help="Piso mínimo aplicado a la distancia del Stop Loss en porcentaje (%) o monto fijo ($).",
+            )
+        )
+    with col_piso_tipo:
+        tipo_piso = str(
+            st.selectbox(
+                "Tipo",
+                options=["%", "$"],
+                key="tipo_piso_sl",
+                label_visibility="visible",
+            )
+        )
+
+    st.session_state["slider_piso_sl_pct"] = piso_valor
+    return piso_valor, tipo_piso
+
+
+def _sincronizar_memoria_sl(
+    cfg: dict,
+    metodo_sl: str,
+    mult_atr_sl: float,
+    piso_sl_pct: float,
+    tipo_piso_sl: str,
+    sl_pct_fijo: float,
+    lookback_estructura_sl: int,
+    mult_rango_sl: float,
+    delta_sl_valor: float,
+    tipo_delta_sl: str,
+) -> None:
+    """Mantiene en memoria todos los parámetros SL sin sobreescribir el estado visual de los controles."""
+    piso_val_actual = float(
+        st.session_state.get("piso_sl_pct_input", st.session_state.get("slider_piso_sl_pct", piso_sl_pct))
+    )
+    tipo_piso_actual = str(st.session_state.get("tipo_piso_sl", tipo_piso_sl))
+    if tipo_piso_actual not in ("%", "$"):
+        tipo_piso_actual = "%"
+
+    st.session_state["mem_metodo_sl"] = metodo_sl
+    st.session_state["mem_mult_atr_sl"] = float(st.session_state.get("slider_mult_atr_sl", mult_atr_sl))
+    st.session_state["mem_piso_sl_pct"] = piso_val_actual
+    st.session_state["mem_piso_sl_valor"] = piso_val_actual
+    st.session_state["mem_tipo_piso_sl"] = tipo_piso_actual
+    st.session_state["mem_sl_pct_fijo"] = float(st.session_state.get("slider_sl_pct_fijo", sl_pct_fijo))
+    st.session_state["mem_lookback_estructura_sl"] = int(
+        round(float(st.session_state.get("slider_lookback_estructura_sl", lookback_estructura_sl)))
+    )
+    st.session_state["mem_mult_rango_sl"] = float(st.session_state.get("slider_mult_rango_sl", mult_rango_sl))
+    st.session_state["mem_delta_sl_valor"] = float(st.session_state.get("delta_sl_valor", delta_sl_valor))
+    st.session_state["mem_tipo_delta_sl"] = str(st.session_state.get("tipo_delta_sl", tipo_delta_sl))
+    st.session_state["mem_delta_sl_pct"] = (
+        float(delta_sl_valor) if str(tipo_delta_sl) == "%" else 0.0
+    )
+
+    cfg["metodo_sl"] = metodo_sl
+    cfg["mult_atr_sl"] = float(mult_atr_sl)
+    cfg["piso_sl_pct"] = piso_val_actual
+    cfg["piso_sl_valor"] = piso_val_actual
+    cfg["tipo_piso_sl"] = tipo_piso_actual
+    cfg["sl_pct_fijo"] = float(sl_pct_fijo)
+    cfg["lookback_estructura_sl"] = int(lookback_estructura_sl)
+    cfg["mult_rango_sl"] = float(mult_rango_sl)
+    cfg["delta_sl_valor"] = float(delta_sl_valor)
+    cfg["tipo_delta_sl"] = str(tipo_delta_sl)
+    cfg["delta_sl_pct"] = float(delta_sl_valor) if str(tipo_delta_sl) == "%" else 0.0
+    st.session_state["cfg_inicial"] = cfg
 
 
 def render_gestion_riesgo(cfg: dict) -> dict:
@@ -61,10 +175,191 @@ def render_gestion_riesgo(cfg: dict) -> dict:
             value=float(cfg.get("ratio_rr", 2.0)),
             step=0.1,
         )
+
+        st.divider()
+
+        metodo_init = str(
+            st.session_state.get("mem_metodo_sl", cfg.get("metodo_sl", "ATR + Piso %"))
+        ).strip()
+        if metodo_init not in METODOS_SL_DISPONIBLES:
+            metodo_init = "ATR + Piso %"
+        if "metodo_sl_select" not in st.session_state:
+            st.session_state["metodo_sl_select"] = metodo_init
+
+        metodo_sl = st.selectbox(
+            "Método de Stop Loss",
+            options=METODOS_SL_DISPONIBLES,
+            key="metodo_sl_select",
+            help="Fórmula única aplicada a cualquier marco temporal sin distinguir intradía o swing.",
+        )
+
+        _asegurar_estado_slider(
+            "slider_mult_atr_sl",
+            float(st.session_state.get("mem_mult_atr_sl", cfg.get("mult_atr_sl", 1.50))),
+        )
+        _asegurar_estado_slider(
+            "slider_piso_sl_pct",
+            float(st.session_state.get("mem_piso_sl_pct", cfg.get("piso_sl_pct", 0.20))),
+        )
+        _asegurar_estado_slider(
+            "slider_sl_pct_fijo",
+            float(st.session_state.get("mem_sl_pct_fijo", cfg.get("sl_pct_fijo", 0.50))),
+        )
+        _asegurar_estado_slider(
+            "slider_lookback_estructura_sl",
+            float(
+                np.clip(
+                    int(
+                        st.session_state.get(
+                            "mem_lookback_estructura_sl",
+                            cfg.get("lookback_estructura_sl", 20),
+                        )
+                    ),
+                    5,
+                    100,
+                )
+            ),
+        )
+        _asegurar_estado_slider(
+            "slider_mult_rango_sl",
+            float(st.session_state.get("mem_mult_rango_sl", cfg.get("mult_rango_sl", 1.00))),
+        )
+
+        tipo_delta_init = str(
+            st.session_state.get("mem_tipo_delta_sl", cfg.get("tipo_delta_sl", "%"))
+        ).strip()
+        if tipo_delta_init not in ("%", "$"):
+            tipo_delta_init = "%"
+        if "tipo_delta_sl" not in st.session_state:
+            st.session_state["tipo_delta_sl"] = tipo_delta_init
+
+        delta_val_init = float(
+            st.session_state.get(
+                "mem_delta_sl_valor",
+                cfg.get("delta_sl_valor", cfg.get("delta_sl_pct", 0.10)),
+            )
+        )
+        if "delta_sl_valor" not in st.session_state:
+            st.session_state["delta_sl_valor"] = max(0.0, delta_val_init)
+
+        if "slider_mult_atr_sl" in st.session_state:
+            try:
+                st.session_state["slider_mult_atr_sl"] = float(
+                    np.clip(float(st.session_state["slider_mult_atr_sl"]), 0.25, 6.00)
+                )
+            except (TypeError, ValueError):
+                st.session_state["slider_mult_atr_sl"] = 1.50
+
+        mult_atr_sl = float(st.session_state["slider_mult_atr_sl"])
+        piso_sl_pct = float(
+            st.session_state.get("piso_sl_pct_input", st.session_state["slider_piso_sl_pct"])
+        )
+        tipo_piso_sl = str(st.session_state.get("mem_tipo_piso_sl", cfg.get("tipo_piso_sl", "%")))
+        if tipo_piso_sl not in ("%", "$"):
+            tipo_piso_sl = "%"
+        sl_pct_fijo = float(st.session_state["slider_sl_pct_fijo"])
+        lookback_estructura_sl = int(
+            round(float(np.clip(st.session_state["slider_lookback_estructura_sl"], 5, 100)))
+        )
+        mult_rango_sl = float(st.session_state["slider_mult_rango_sl"])
+
+        if metodo_sl == "ATR + Piso %":
+            mult_atr_sl = st.slider(
+                "Multiplicador ATR (SL)",
+                min_value=0.25,
+                max_value=6.00,
+                step=0.05,
+                key="slider_mult_atr_sl",
+            )
+            piso_sl_pct, tipo_piso_sl = _render_piso_sl_con_tipo(cfg)
+        elif metodo_sl == "Porcentaje fijo del precio":
+            sl_pct_fijo = st.slider(
+                "Distancia Fija SL (%)",
+                min_value=0.05,
+                max_value=10.00,
+                step=0.05,
+                key="slider_sl_pct_fijo",
+            )
+        elif metodo_sl in ("Estructura reciente", "Rango de velas / canal"):
+            lookback_val = st.slider(
+                "Velas de Referencia (Lookback)",
+                min_value=5,
+                max_value=100,
+                step=1,
+                key="slider_lookback_estructura_sl",
+            )
+            lookback_estructura_sl = int(round(float(lookback_val)))
+            if metodo_sl == "Rango de velas / canal":
+                mult_rango_sl = st.slider(
+                    "Multiplicador de Rango",
+                    min_value=0.25,
+                    max_value=4.00,
+                    step=0.05,
+                    key="slider_mult_rango_sl",
+                )
+            else:
+                piso_sl_pct, tipo_piso_sl = _render_piso_sl_con_tipo(cfg)
+        elif metodo_sl == "Rango ORB":
+            mult_rango_sl = st.slider(
+                "Multiplicador Rango ORB",
+                min_value=0.25,
+                max_value=4.00,
+                step=0.05,
+                key="slider_mult_rango_sl",
+            )
+            piso_sl_pct, tipo_piso_sl = _render_piso_sl_con_tipo(cfg)
+        elif metodo_sl == "Bandas de volatilidad":
+            piso_sl_pct, tipo_piso_sl = _render_piso_sl_con_tipo(cfg)
+
+        col_delta_num, col_delta_tipo = st.columns([3, 1])
+        with col_delta_num:
+            delta_sl_valor = st.number_input(
+                "Delta de Seguridad SL",
+                min_value=0.0,
+                max_value=10000.0,
+                step=0.05 if st.session_state.get("tipo_delta_sl", "%") == "%" else 0.10,
+                format="%.2f",
+                key="delta_sl_valor",
+                help="Margen extra sumado a la distancia base del Stop Loss, en porcentaje (%) o monto fijo ($).",
+            )
+        with col_delta_tipo:
+            tipo_delta_sl = st.selectbox(
+                "Tipo",
+                options=["%", "$"],
+                key="tipo_delta_sl",
+                label_visibility="visible",
+            )
+
+        delta_sl_pct = float(delta_sl_valor) if str(tipo_delta_sl) == "%" else 0.0
+
+        _sincronizar_memoria_sl(
+            cfg=cfg,
+            metodo_sl=metodo_sl,
+            mult_atr_sl=float(mult_atr_sl),
+            piso_sl_pct=float(piso_sl_pct),
+            tipo_piso_sl=str(tipo_piso_sl),
+            sl_pct_fijo=float(sl_pct_fijo),
+            lookback_estructura_sl=int(lookback_estructura_sl),
+            mult_rango_sl=float(mult_rango_sl),
+            delta_sl_valor=float(delta_sl_valor),
+            tipo_delta_sl=str(tipo_delta_sl),
+        )
+
     return {
         "capital": capital,
         "riesgo_pct": riesgo_pct,
         "ratio_rr": ratio_rr,
+        "metodo_sl": metodo_sl,
+        "mult_atr_sl": float(mult_atr_sl),
+        "piso_sl_pct": float(piso_sl_pct),
+        "piso_sl_valor": float(piso_sl_pct),
+        "tipo_piso_sl": str(tipo_piso_sl),
+        "sl_pct_fijo": float(sl_pct_fijo),
+        "lookback_estructura_sl": int(lookback_estructura_sl),
+        "mult_rango_sl": float(mult_rango_sl),
+        "delta_sl_valor": float(delta_sl_valor),
+        "tipo_delta_sl": str(tipo_delta_sl),
+        "delta_sl_pct": float(delta_sl_pct),
     }
 
 
@@ -158,8 +453,7 @@ def render_contexto_macro(cfg: dict) -> dict:
             "¿A quién afecta esta pausa?",
             options=["Todos los activos", "Solo activos indicados"],
             index=0
-            if cfg.get("alcance_pausa_noticia", "Todos los activos")
-               == "Todos los activos"
+            if cfg.get("alcance_pausa_noticia", "Todos los activos") == "Todos los activos"
             else 1,
             help="Elige si frena todo el panel o solo los tickers que escribas abajo.",
         )
@@ -245,17 +539,11 @@ def render_contexto_macro(cfg: dict) -> dict:
         "pausa_inmediata_noticia": pausa_inmediata_noticia,
         "alcance_pausa_noticia": alcance_pausa_noticia,
         "tickers_pausa_noticia": tickers_pausa_noticia,
-        "horario_extendido": bool(cfg.get("horario_extendido", False)),
         "bloquear_evento_macro": bloquear_evento_macro,
         "ventana_macro_min": ventana_macro_min,
         "mult_evento_macro": mult_evento_macro,
         "eventos_macro": eventos_macro_lista,
     }
-
-
-def _asegurar_estado_slider(key: str, default_val: float) -> None:
-    if key not in st.session_state:
-        st.session_state[key] = default_val
 
 
 def render_ajustes_avanzados(cfg: dict, activos_disponibles: list[str] | None = None) -> dict:
@@ -272,16 +560,25 @@ def render_ajustes_avanzados(cfg: dict, activos_disponibles: list[str] | None = 
             "Personalizar umbral de confluencia",
             value=bool(cfg.get("usar_umbral_personalizado", False)),
             key="chk_umbral_confluencia",
-            help="Si está desactivado, usa el umbral automático recomendado según el marco temporal (Intradía vs Swing).",
+            help="Si está desactivado, el slider conserva su posición visual pero el cálculo usa internamente 7.0.",
         )
-        _asegurar_estado_slider("slider_umbral_confluencia", float(cfg.get("umbral_veredicto", 7.0)))
-        umbral_veredicto = st.slider(
+        _asegurar_estado_slider(
+            "slider_umbral_confluencia",
+            float(cfg.get("umbral_veredicto", UMBRAL_CONFLUENCIA_DEFAULT)),
+        )
+
+        valor_slider_umbral = st.slider(
             "Umbral confluencia para Señal (±)",
             min_value=2.0,
             max_value=10.0,
             step=0.25,
             disabled=not usar_umbral_personalizado,
             key="slider_umbral_confluencia",
+        )
+        umbral_veredicto = (
+            float(valor_slider_umbral)
+            if usar_umbral_personalizado
+            else UMBRAL_CONFLUENCIA_DEFAULT
         )
 
         filtros_combustible_activos = st.checkbox(
@@ -356,15 +653,15 @@ def render_ajustes_avanzados(cfg: dict, activos_disponibles: list[str] | None = 
         ]
 
         consenso_mtf_estricto = (
-                st.radio(
-                    "Regla de consenso:",
-                    options=["100% alineados", "Mayoría (>50%)"],
-                    index=0 if bool(cfg.get("consenso_mtf_estricto", True)) else 1,
-                    horizontal=True,
-                    disabled=not exigir_alineacion_mtf,
-                    key="mtf_regla_consenso_radio",
-                )
-                == "100% alineados"
+            st.radio(
+                "Regla de consenso:",
+                options=["100% alineados", "Mayoría (>50%)"],
+                index=0 if bool(cfg.get("consenso_mtf_estricto", True)) else 1,
+                horizontal=True,
+                disabled=not exigir_alineacion_mtf,
+                key="mtf_regla_consenso_radio",
+            )
+            == "100% alineados"
         )
 
         st.markdown("**Ponderación de Confluencia (Score Total)**")

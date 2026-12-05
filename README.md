@@ -121,12 +121,12 @@ La interfaz web en **Streamlit** (`IntradayDashboardApp`) está diseñada para o
 * **Contexto Macro y Eventos del Día:** Escenas predefinidas o modo personalizado, pausa inmediata por noticia (`Todos los activos` o `Tickers específicos`), bloqueo en ventana de evento, multiplicador, ventana en minutos, tabla editable con soporte de `Todo el día` y botón **↩️ Restablecer Normal**.
 * **Acciones rápidas:** **🔄 Actualizar Datos Ahora** y **💾 Guardar Configuración**.
 
-### 3. Caché, Fragmento en Vivo y Encabezado (`app.py` — `IntradayDashboardApp`)
+### 3. Caché, Fragmento en Vivo y Encabezado (`ui/app.py` — `IntradayDashboardApp`)
 * **Caché con bloque temporal (`@st.cache_data`):** Agrupa las descargas y cálculos multi-timeframe por tupla de tickers, período y bloque de tiempo (`bloque_5m`).
 * **Fragmento en vivo (`@st.fragment`):** Refresca los datos y los cuadros sin recargar toda la página ni resetear la pestaña activa o la selección del gráfico.
 * **Barra de estado y 4 tarjetas KPI:** Muestra hora en `America/New_York`, última vela del marco activo, estado del auto-refresco y métricas de **Marco Temporal**, **Señales Accionables**, **Líder Actividad (RVOL)** y **Riesgo por Operación**.
 
-### 4. Las Tres Pestañas del Tablero y Gráficos (`app.py` y `charts_view.py`)
+### 4. Las Tres Pestañas del Tablero y Gráficos (`ui/app.py` y `charts_view.py`)
 1. **Pestaña 1 — Tablero de Decisión:** Mapas de calor lado a lado de **consenso de estrategias** e **indicadores**, seguidos del **Cuadro Detallado de Ejecución y Sizing** formateado a 2 decimales y con resaltado de `Veredicto`.
 2. **Pestaña 2 — Escáner RVOL & Diagnóstico:** Ranking de actividad intradía (`IntradayScanner`) y tabla de **Diagnóstico Numérico Puro** (`Hora_NY`, `Precio`, `Volumen`, `VWAP`, `EMA_9`, `EMA_21`, `SuperTrend`, `BB_%B`, `RSI_Val`, `ADX_Val`, `CMF_Val`, `Alpha_%`, `Ind_Neto`).
 3. **Pestaña 3 — Gráfico de Velas:** Selector de activo, cálculo automático de `ORB High` y `ORB Low` (`09:30–09:44 NY`) y gráfico multi-panel en Plotly con velas, medias/VWAP/SuperTrend, volumen y `Squeeze Momentum`.

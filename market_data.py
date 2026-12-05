@@ -4,7 +4,9 @@ import yfinance as yf
 
 
 class YFinanceMultiTimeframeHandler:
-    """Descarga velas desde yfinance, construye 15m/1h/4h y obtiene 1D/1W para Day Trading y Swing."""
+    """Descarga velas de 5m, 1d y 1wk desde yfinance y construye 15m, 1h, 4h, 1D y 1W."""
+
+    MARCOS_INTRADIA = ("5m", "15m", "1h", "4h")
 
     def __init__(
         self,
@@ -14,17 +16,68 @@ class YFinanceMultiTimeframeHandler:
     ):
         self.tickers = tickers or []
         self.period = period
-        self.incluir_extendido = incluir_extendido
+        self.incluir_extendido = bool(incluir_extendido)
 
     def obtener_datos_mtf(
         self, incluir_extendido: bool | None = None
     ) -> dict[str, dict[str, pd.DataFrame]]:
-        ext = self.incluir_extendido if incluir_extendido is None else incluir_extendido
-        return self.descargar_watchlist_mtf(
+        ext = (
+            self.incluir_extendido
+            if incluir_extendido is None
+            else bool(incluir_extendido)
+        )
+        datos = self.descargar_watchlist_mtf(
             self.tickers,
             periodo=self.period,
             incluir_extendido=ext,
         )
+        return self.recortar_sesion_regular(datos, incluir_extendido=ext)
+
+    @classmethod
+    def recortar_sesion_regular(
+        cls,
+        datos_mtf: dict[str, dict[str, pd.DataFrame]],
+        incluir_extendido: bool = False,
+    ) -> dict[str, dict[str, pd.DataFrame]]:
+        """Garantiza que al desactivar horario extendido solo queden velas de 09:30 a 15:59 NY."""
+        if bool(incluir_extendido) or not isinstance(datos_mtf, dict):
+            return datos_mtf
+
+        limpio: dict[str, dict[str, pd.DataFrame]] = {}
+        for ticker, marcos in datos_mtf.items():
+            if not isinstance(marcos, dict):
+                limpio[ticker] = marcos
+                continue
+            nuevos_marcos: dict[str, pd.DataFrame] = {}
+            for tf, df in marcos.items():
+                if (
+                    tf in cls.MARCOS_INTRADIA
+                    and isinstance(df, pd.DataFrame)
+                    and not df.empty
+                    and isinstance(df.index, pd.DatetimeIndex)
+                ):
+                    d = df.copy()
+                    if d.index.tz is None:
+                        d.index = d.index.tz_localize("UTC").tz_convert(
+                            "America/New_York"
+                        )
+                    else:
+                        d.index = d.index.tz_convert("America/New_York")
+                    d = d.between_time("09:30", "15:59").copy()
+                    if not d.empty:
+                        d["Fecha"] = d.index.date
+                        ventana_rvol = 78 if tf == "5m" else 20
+                        reiniciar_vwap = tf in ("5m", "15m", "1h")
+                        d = cls._calcular_indicadores(
+                            d,
+                            ventana_rvol=ventana_rvol,
+                            reiniciar_vwap_diario=reiniciar_vwap,
+                        )
+                    nuevos_marcos[tf] = d
+                else:
+                    nuevos_marcos[tf] = df
+            limpio[ticker] = nuevos_marcos
+        return limpio
 
     def descargar_watchlist_mtf(
         self,
@@ -32,7 +85,7 @@ class YFinanceMultiTimeframeHandler:
         periodo: str = "5d",
         incluir_extendido: bool = False,
     ) -> dict[str, dict[str, pd.DataFrame]]:
-        tickers_req = list(dict.fromkeys([t.strip().upper() for t in watchlist if t.strip()] + ["SPY"]))
+        tickers_req = list(dict.fromkeys(watchlist + ["SPY"]))
         datos_mtf: dict[str, dict[str, pd.DataFrame]] = {}
 
         periodo_yf = periodo if periodo in ("5d", "1mo", "60d") else "5d"
@@ -53,21 +106,6 @@ class YFinanceMultiTimeframeHandler:
         except Exception:
             raw_5m = pd.DataFrame()
 
-        raw_1h_60d = pd.DataFrame()
-        try:
-            raw_1h_60d = yf.download(
-                tickers=tickers_req,
-                period="60d",
-                interval="1h",
-                group_by="ticker",
-                auto_adjust=True,
-                prepost=usar_prepost,
-                progress=False,
-                threads=False,
-            )
-        except Exception:
-            raw_1h_60d = pd.DataFrame()
-
         raw_1d = pd.DataFrame()
         try:
             raw_1d = yf.download(
@@ -82,9 +120,9 @@ class YFinanceMultiTimeframeHandler:
         except Exception:
             raw_1d = pd.DataFrame()
 
-        raw_1w = pd.DataFrame()
+        raw_1wk = pd.DataFrame()
         try:
-            raw_1w = yf.download(
+            raw_1wk = yf.download(
                 tickers=tickers_req,
                 period="5y",
                 interval="1wk",
@@ -94,140 +132,122 @@ class YFinanceMultiTimeframeHandler:
                 threads=False,
             )
         except Exception:
-            raw_1w = pd.DataFrame()
+            raw_1wk = pd.DataFrame()
 
         for ticker in tickers_req:
-            df_5m = self._preparar_ohlcv_ny(
-                self._extraer_df_ticker(raw_5m, ticker, len(tickers_req) == 1),
-                es_intradia=True,
+            df_5m = self._preparar_intradia(
+                self._obtener_df_con_respaldo(
+                    raw_5m,
+                    ticker,
+                    len(tickers_req) == 1,
+                    periodo_yf,
+                    "5m",
+                    usar_prepost,
+                ),
                 usar_prepost=usar_prepost,
             )
-            if df_5m.empty:
-                try:
-                    hist_5m = yf.Ticker(ticker).history(
-                        period=periodo_yf,
-                        interval="5m",
-                        auto_adjust=True,
-                        prepost=usar_prepost,
-                    )
-                    df_5m = self._preparar_ohlcv_ny(
-                        hist_5m,
-                        es_intradia=True,
-                        usar_prepost=usar_prepost,
-                    )
-                except Exception:
-                    df_5m = pd.DataFrame()
+
+            df_1d_raw = self._preparar_diario_o_semanal(
+                self._obtener_df_con_respaldo(
+                    raw_1d,
+                    ticker,
+                    len(tickers_req) == 1,
+                    "2y",
+                    "1d",
+                    False,
+                ),
+                es_semanal=False,
+            )
+
+            df_1wk_raw = self._preparar_diario_o_semanal(
+                self._obtener_df_con_respaldo(
+                    raw_1wk,
+                    ticker,
+                    len(tickers_req) == 1,
+                    "5y",
+                    "1wk",
+                    False,
+                ),
+                es_semanal=True,
+            )
+
+            if df_1wk_raw.empty and not df_1d_raw.empty:
+                df_1wk_raw = self._remuestrear_semanal_desde_diario(df_1d_raw)
 
             min_velas = 15 if usar_prepost else 25
-            if df_5m.empty or len(df_5m) < min_velas:
-                continue
+            marcos_ticker: dict[str, pd.DataFrame] = {}
 
-            df_15m = self._remuestrear_intradia(df_5m, "15min")
-            df_1h = self._remuestrear_intradia(df_5m, "60min")
+            if not df_5m.empty and len(df_5m) >= min_velas:
+                df_15m = self._remuestrear_intradia(df_5m, "15min")
+                df_1h = self._remuestrear_intradia(df_5m, "60min")
+                df_4h = self._remuestrear_4h(df_1h)
 
-            df_1h_largo = self._preparar_ohlcv_ny(
-                self._extraer_df_ticker(raw_1h_60d, ticker, len(tickers_req) == 1),
-                es_intradia=True,
-                usar_prepost=usar_prepost,
-            )
-            if df_1h_largo.empty:
-                try:
-                    hist_1h = yf.Ticker(ticker).history(
-                        period="60d",
-                        interval="1h",
-                        auto_adjust=True,
-                        prepost=usar_prepost,
+                if not usar_prepost:
+                    df_5m = df_5m.between_time("09:30", "15:59").copy()
+                    df_15m = df_15m.between_time("09:30", "15:59").copy()
+                    df_1h = df_1h.between_time("09:30", "15:59").copy()
+                    df_4h = df_4h.between_time("09:30", "15:59").copy()
+
+                marcos_ticker["5m"] = self._calcular_indicadores(
+                    df_5m, ventana_rvol=78, reiniciar_vwap_diario=True
+                )
+                if not df_15m.empty:
+                    marcos_ticker["15m"] = self._calcular_indicadores(
+                        df_15m, ventana_rvol=20, reiniciar_vwap_diario=True
                     )
-                    df_1h_largo = self._preparar_ohlcv_ny(
-                        hist_1h,
-                        es_intradia=True,
-                        usar_prepost=usar_prepost,
+                if not df_1h.empty:
+                    marcos_ticker["1h"] = self._calcular_indicadores(
+                        df_1h, ventana_rvol=20, reiniciar_vwap_diario=True
                     )
-                except Exception:
-                    df_1h_largo = pd.DataFrame()
-
-            base_4h = df_1h_largo if not df_1h_largo.empty else df_1h
-            df_4h = self._remuestrear_4h(base_4h)
-
-            df_1d = self._preparar_ohlcv_ny(
-                self._extraer_df_ticker(raw_1d, ticker, len(tickers_req) == 1),
-                es_intradia=False,
-            )
-            if df_1d.empty:
-                try:
-                    hist_1d = yf.Ticker(ticker).history(
-                        period="2y",
-                        interval="1d",
-                        auto_adjust=True,
+                if not df_4h.empty:
+                    marcos_ticker["4h"] = self._calcular_indicadores(
+                        df_4h, ventana_rvol=20, reiniciar_vwap_diario=False
                     )
-                    df_1d = self._preparar_ohlcv_ny(hist_1d, es_intradia=False)
-                except Exception:
-                    df_1d = pd.DataFrame()
-            if df_1d.empty:
-                df_1d = self._remuestrear_diario_desde_5m(df_5m)
 
-            df_1w = self._preparar_ohlcv_ny(
-                self._extraer_df_ticker(raw_1w, ticker, len(tickers_req) == 1),
-                es_intradia=False,
-            )
-            if df_1w.empty:
-                try:
-                    hist_1w = yf.Ticker(ticker).history(
-                        period="5y",
-                        interval="1wk",
-                        auto_adjust=True,
-                    )
-                    df_1w = self._preparar_ohlcv_ny(hist_1w, es_intradia=False)
-                except Exception:
-                    df_1w = pd.DataFrame()
-            if df_1w.empty and not df_1d.empty:
-                df_1w = self._remuestrear_semanal_desde_1d(df_1d)
+            if not df_1d_raw.empty:
+                marcos_ticker["1D"] = self._calcular_indicadores(
+                    df_1d_raw, ventana_rvol=20, reiniciar_vwap_diario=False
+                )
 
-            datos_mtf[ticker] = {
-                "5m": self._calcular_indicadores(df_5m, ventana_rvol=78, reiniciar_vwap_diario=True),
-                "15m": self._calcular_indicadores(df_15m, ventana_rvol=20, reiniciar_vwap_diario=True),
-                "1h": self._calcular_indicadores(df_1h, ventana_rvol=20, reiniciar_vwap_diario=True),
-                "4h": self._calcular_indicadores(df_4h, ventana_rvol=20, reiniciar_vwap_diario=False),
-                "1D": self._calcular_indicadores(df_1d, ventana_rvol=20, reiniciar_vwap_diario=False),
-                "1W": self._calcular_indicadores(df_1w, ventana_rvol=12, reiniciar_vwap_diario=False),
-            }
+            if not df_1wk_raw.empty:
+                marcos_ticker["1W"] = self._calcular_indicadores(
+                    df_1wk_raw, ventana_rvol=12, reiniciar_vwap_diario=False
+                )
 
-        return datos_mtf
+            if marcos_ticker:
+                datos_mtf[ticker] = marcos_ticker
 
-    @staticmethod
-    def _preparar_ohlcv_ny(
-        df: pd.DataFrame,
-        es_intradia: bool = True,
-        usar_prepost: bool = False,
+        return self.recortar_sesion_regular(datos_mtf, incluir_extendido=usar_prepost)
+
+    @classmethod
+    def _obtener_df_con_respaldo(
+        cls,
+        raw: pd.DataFrame,
+        ticker: str,
+        unico: bool,
+        periodo: str,
+        intervalo: str,
+        usar_prepost: bool,
     ) -> pd.DataFrame:
-        if df is None or df.empty:
-            return pd.DataFrame()
-
-        cols_req = ["Open", "High", "Low", "Close", "Volume"]
-        if not all(c in df.columns for c in cols_req):
-            return pd.DataFrame()
-
-        out = df[cols_req].dropna().copy()
-        if out.empty:
-            return pd.DataFrame()
-
-        idx = pd.DatetimeIndex(out.index)
-        if idx.tz is None:
-            idx = idx.tz_localize("UTC").tz_convert("America/New_York")
-        else:
-            idx = idx.tz_convert("America/New_York")
-        out.index = idx
-
-        if es_intradia:
-            if usar_prepost:
-                out = out.between_time("04:00", "20:00").copy()
-            else:
-                out = out.between_time("09:30", "15:59").copy()
-
-        return out.sort_index()
+        df = cls._extraer_df_ticker(raw, ticker, unico)
+        if df.empty:
+            try:
+                kwargs = {
+                    "period": periodo,
+                    "interval": intervalo,
+                    "auto_adjust": True,
+                }
+                if intervalo in ("5m", "15m", "1h"):
+                    kwargs["prepost"] = bool(usar_prepost)
+                df = yf.Ticker(ticker).history(**kwargs)
+            except Exception:
+                df = pd.DataFrame()
+        return df if df is not None else pd.DataFrame()
 
     @staticmethod
-    def _extraer_df_ticker(raw: pd.DataFrame, ticker: str, unico: bool) -> pd.DataFrame:
+    def _extraer_df_ticker(
+        raw: pd.DataFrame, ticker: str, unico: bool
+    ) -> pd.DataFrame:
         if raw is None or raw.empty:
             return pd.DataFrame()
         if not isinstance(raw.columns, pd.MultiIndex):
@@ -243,8 +263,51 @@ class YFinanceMultiTimeframeHandler:
         return pd.DataFrame()
 
     @staticmethod
+    def _preparar_intradia(
+        df: pd.DataFrame, usar_prepost: bool = False
+    ) -> pd.DataFrame:
+        cols_req = ["Open", "High", "Low", "Close", "Volume"]
+        if df is None or df.empty or not all(c in df.columns for c in cols_req):
+            return pd.DataFrame()
+        out = df[cols_req].dropna().copy()
+        if out.empty:
+            return pd.DataFrame()
+        idx = pd.to_datetime(out.index)
+        if idx.tz is None:
+            out.index = idx.tz_localize("UTC").tz_convert("America/New_York")
+        else:
+            out.index = idx.tz_convert("America/New_York")
+
+        out = out[~out.index.duplicated(keep="last")].sort_index()
+
+        if bool(usar_prepost):
+            out = out.between_time("04:00", "20:00").copy()
+        else:
+            out = out.between_time("09:30", "15:59").copy()
+        return out
+
+    @staticmethod
+    def _preparar_diario_o_semanal(
+        df: pd.DataFrame, es_semanal: bool = False
+    ) -> pd.DataFrame:
+        cols_req = ["Open", "High", "Low", "Close", "Volume"]
+        if df is None or df.empty or not all(c in df.columns for c in cols_req):
+            return pd.DataFrame()
+        out = df[cols_req].dropna(subset=["Open", "High", "Low", "Close"]).copy()
+        if out.empty:
+            return pd.DataFrame()
+        out["Volume"] = out["Volume"].fillna(0.0)
+        idx = pd.to_datetime(out.index)
+        if idx.tz is None:
+            out.index = idx.tz_localize("UTC").tz_convert("America/New_York")
+        else:
+            out.index = idx.tz_convert("America/New_York")
+        out = out[~out.index.duplicated(keep="last")].sort_index()
+        return out
+
+    @staticmethod
     def _remuestrear_intradia(df: pd.DataFrame, regla: str) -> pd.DataFrame:
-        if df is None or df.empty:
+        if df.empty:
             return pd.DataFrame()
         agg = {
             "Open": "first",
@@ -258,7 +321,6 @@ class YFinanceMultiTimeframeHandler:
 
     @staticmethod
     def _remuestrear_4h(df_1h: pd.DataFrame) -> pd.DataFrame:
-        """Construye velas de 4h a partir de velas de 1h en horario NY."""
         if df_1h is None or df_1h.empty:
             return pd.DataFrame()
         agg = {
@@ -272,21 +334,7 @@ class YFinanceMultiTimeframeHandler:
         return res.dropna(subset=["Open", "High", "Low", "Close"])
 
     @staticmethod
-    def _remuestrear_diario_desde_5m(df_5m: pd.DataFrame) -> pd.DataFrame:
-        if df_5m is None or df_5m.empty:
-            return pd.DataFrame()
-        agg = {
-            "Open": "first",
-            "High": "max",
-            "Low": "min",
-            "Close": "last",
-            "Volume": "sum",
-        }
-        res = df_5m.resample("1D", origin="start_day").agg(agg)
-        return res.dropna(subset=["Open", "High", "Low", "Close"])
-
-    @staticmethod
-    def _remuestrear_semanal_desde_1d(df_1d: pd.DataFrame) -> pd.DataFrame:
+    def _remuestrear_semanal_desde_diario(df_1d: pd.DataFrame) -> pd.DataFrame:
         if df_1d is None or df_1d.empty:
             return pd.DataFrame()
         agg = {
@@ -305,9 +353,6 @@ class YFinanceMultiTimeframeHandler:
         ventana_rvol: int = 20,
         reiniciar_vwap_diario: bool = True,
     ) -> pd.DataFrame:
-        if df is None or df.empty:
-            return pd.DataFrame()
-
         d = df.copy()
         d["Fecha"] = d.index.date
 
@@ -318,7 +363,9 @@ class YFinanceMultiTimeframeHandler:
             cum_vol = d["Volume"].groupby(d["Fecha"]).cumsum().replace(0, np.nan)
             d["VWAP"] = (cum_pv / cum_vol).fillna(d["Close"])
         else:
-            vol_roll = d["Volume"].rolling(20, min_periods=1).sum().replace(0, np.nan)
+            vol_roll = (
+                d["Volume"].rolling(20, min_periods=1).sum().replace(0, np.nan)
+            )
             pv_roll = pv.rolling(20, min_periods=1).sum()
             d["VWAP"] = (pv_roll / vol_roll).fillna(d["Close"])
 
@@ -334,16 +381,28 @@ class YFinanceMultiTimeframeHandler:
             ],
             axis=1,
         ).max(axis=1)
-        d["ATR_14"] = tr.ewm(alpha=1 / 14, adjust=False).mean().bfill()
+        atr_serie = (
+            tr.ewm(alpha=1 / 14, min_periods=1, adjust=False)
+            .mean()
+            .bfill()
+            .ffill()
+        )
+        d["ATR_14"] = atr_serie
+        d["ATR"] = atr_serie
 
         delta = d["Close"].diff()
         gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
-        loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean().replace(0, np.nan)
+        loss = (
+            (-delta.clip(upper=0))
+            .ewm(alpha=1 / 14, adjust=False)
+            .mean()
+            .replace(0, np.nan)
+        )
         rs = gain / loss
         d["RSI_14"] = (100 - (100 / (1 + rs))).fillna(50.0)
 
-        sma20 = d["Close"].rolling(20, min_periods=3).mean()
-        std20 = d["Close"].rolling(20, min_periods=3).std().replace(0, np.nan)
+        sma20 = d["Close"].rolling(20, min_periods=5).mean()
+        std20 = d["Close"].rolling(20, min_periods=5).std().replace(0, np.nan)
         bb_upper = sma20 + 2 * std20
         bb_lower = sma20 - 2 * std20
         d["BB_PctB"] = ((d["Close"] - bb_lower) / (bb_upper - bb_lower)).fillna(0.5)
@@ -353,8 +412,8 @@ class YFinanceMultiTimeframeHandler:
         kc_lower = kc_mid - 1.5 * d["ATR_14"]
         d["Squeeze_On"] = (bb_lower > kc_lower) & (bb_upper < kc_upper)
 
-        highest_20 = d["High"].rolling(20, min_periods=3).max()
-        lowest_20 = d["Low"].rolling(20, min_periods=3).min()
+        highest_20 = d["High"].rolling(20, min_periods=5).max()
+        lowest_20 = d["Low"].rolling(20, min_periods=5).min()
         donchian_mid = (highest_20 + lowest_20) / 2.0
         d["Squeeze_Mom"] = (d["Close"] - (donchian_mid + kc_mid) / 2.0).fillna(0.0)
 
@@ -364,10 +423,18 @@ class YFinanceMultiTimeframeHandler:
         minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
         atr_safe = d["ATR_14"].replace(0, np.nan)
         d["Plus_DI"] = (
-            100 * pd.Series(plus_dm, index=d.index).ewm(alpha=1 / 14, adjust=False).mean() / atr_safe
+            100
+            * pd.Series(plus_dm, index=d.index)
+            .ewm(alpha=1 / 14, adjust=False)
+            .mean()
+            / atr_safe
         ).fillna(0.0)
         d["Minus_DI"] = (
-            100 * pd.Series(minus_dm, index=d.index).ewm(alpha=1 / 14, adjust=False).mean() / atr_safe
+            100
+            * pd.Series(minus_dm, index=d.index)
+            .ewm(alpha=1 / 14, adjust=False)
+            .mean()
+            / atr_safe
         ).fillna(0.0)
         dx = (
             100
@@ -379,10 +446,15 @@ class YFinanceMultiTimeframeHandler:
         hl_range = (d["High"] - d["Low"]).replace(0, np.nan)
         mfm = ((d["Close"] - d["Low"]) - (d["High"] - d["Close"])) / hl_range
         mfv = mfm.fillna(0.0) * d["Volume"]
-        vol_sum20 = d["Volume"].rolling(20, min_periods=3).sum().replace(0, np.nan)
-        d["CMF_20"] = (mfv.rolling(20, min_periods=3).sum() / vol_sum20).fillna(0.0)
+        vol_sum20 = d["Volume"].rolling(20, min_periods=5).sum().replace(0, np.nan)
+        d["CMF_20"] = (mfv.rolling(20, min_periods=5).sum() / vol_sum20).fillna(0.0)
 
-        vol_prom = d["Volume"].rolling(ventana_rvol, min_periods=2).mean().replace(0, np.nan)
+        vol_prom = (
+            d["Volume"]
+            .rolling(ventana_rvol, min_periods=3)
+            .mean()
+            .replace(0, np.nan)
+        )
         d["RVOL"] = (d["Volume"] / vol_prom).fillna(1.0)
 
         hl2 = (d["High"] + d["Low"]) / 2.0

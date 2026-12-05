@@ -2,3 +2,4 @@ user_config.csv
 .idea
 .venv
 .ntfy_historial.json
+.ntfy_alertas_precio_historial.json
