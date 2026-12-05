@@ -50,15 +50,17 @@ def ejecutar_consola():
     pd.set_option("display.width", 1600)
 
     incluir_ext = bool(getattr(config, "INCLUIR_HORARIO_EXTENDIDO", False))
+    solo_cerradas = bool(getattr(config, "EVALUAR_SOLO_VELAS_CERRADAS", True))
     print("Descargando velas 5m (yfinance) y construyendo marcos 15m y 1h...")
     handler = YFinanceMultiTimeframeHandler(
         tickers=config.WATCHLIST,
         period=config.PERIODO_HISTORIAL,
         incluir_extendido=incluir_ext,
+        solo_velas_cerradas=solo_cerradas,
     )
-    datos_mtf = handler.obtener_datos_mtf(incluir_extendido=incluir_ext)
-    datos_mtf = YFinanceMultiTimeframeHandler.recortar_sesion_regular(
-        datos_mtf, incluir_extendido=incluir_ext
+    datos_mtf = handler.obtener_datos_mtf(
+        incluir_extendido=incluir_ext,
+        solo_velas_cerradas=solo_cerradas,
     )
 
     if not datos_mtf:

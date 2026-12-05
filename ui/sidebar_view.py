@@ -108,6 +108,18 @@ class IntradaySidebarView:
                     params_a_guardar.get("auto_refresh", True),
                 )
             )
+            params_a_guardar["solo_velas_cerradas"] = bool(
+                st.session_state.get(
+                    "toggle_solo_velas_cerradas",
+                    params_a_guardar.get("solo_velas_cerradas", True),
+                )
+            )
+            params_a_guardar["sync_buffer_seg"] = int(
+                st.session_state.get(
+                    "num_sync_buffer_seg",
+                    params_a_guardar.get("sync_buffer_seg", 15),
+                )
+            )
             modo_replay_guardar = bool(
                 st.session_state.get(
                     "toggle_modo_replay",

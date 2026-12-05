@@ -1,6 +1,7 @@
 from datetime import datetime
 from pathlib import Path
 import sys
+import time
 from zoneinfo import ZoneInfo
 
 _ROOT_DIR = str(Path(__file__).resolve().parent.parent)
@@ -19,6 +20,12 @@ from replay_engine import (
     recortar_datos_mtf_en_instante,
 )
 from signal_history import SignalHistoryManager
+from sync_scheduler import (
+    TZ_NY,
+    calcular_slot_sincronizacion,
+    formatear_cuenta_regresiva,
+    proximo_cierre_epoch,
+)
 from ui.notifications_ntfy import NtfyNotifier
 from ui.sidebar_helpers import ETIQUETAS_MODO_MACRO, ETIQUETAS_SESGO_MACRO
 from ui.state_manager import IntradayStateManager
@@ -265,15 +272,108 @@ class IntradayDashboardApp:
         else:
             slot_aviso_riesgo.empty()
 
+    @staticmethod
+    def _formatear_barra_estado(estado: dict, ahora_epoch: float) -> str:
+        hora_descarga = str(estado.get("hora_descarga_ny", "-"))
+        ultima_vela = str(estado.get("ultima_vela", "-"))
+        auto_activo = bool(estado.get("auto_activo", True))
+        modo_replay = bool(estado.get("modo_replay", False))
+        etq_replay = str(estado.get("etq_replay", ""))
+        grabar_activo = bool(estado.get("grabar_activo", False))
+        macro_txt = str(estado.get("macro_txt", "Normal / Neutral"))
+        intervalo_seg = int(estado.get("intervalo_seg", 300))
+        buffer_seg = int(estado.get("buffer_seg", 15))
+        prox_reint_ts = estado.get("proximo_reintento_ts")
+        intento_sync = int(estado.get("intento_sync", 0))
+        max_reintentos = int(estado.get("max_reintentos", 3))
+        frescura = estado.get("frescura") or {}
+
+        badge_sync = ""
+        if modo_replay:
+            estado_auto = "Pausado (Replay)"
+        elif auto_activo:
+            prox_ts = proximo_cierre_epoch(
+                ahora_epoch, intervalo_seg=intervalo_seg, buffer_seg=buffer_seg
+            )
+            prox_hora_ny = datetime.fromtimestamp(prox_ts, tz=TZ_NY).strftime(
+                "%H:%M:%S"
+            )
+            restante_txt = formatear_cuenta_regresiva(max(0.0, prox_ts - ahora_epoch))
+            estado_auto = f"Alineado ({prox_hora_ny} NY · en {restante_txt})"
+            if prox_reint_ts is not None:
+                espera_reint = max(0, int(round(float(prox_reint_ts) - ahora_epoch)))
+                intento_sig = min(max_reintentos, intento_sync + 1)
+                badge_sync = (
+                    f" | **⏳ Reintento {intento_sig}/{max_reintentos} en {espera_reint}s "
+                    "(esperando vela nueva)**"
+                )
+            elif frescura.get("datos_retrasados"):
+                desf = int(frescura.get("desfase_velas_5m", 0))
+                etq_velas = "vela" if desf == 1 else "velas"
+                badge_sync = f" | **⚠️ Desfase Yahoo ({desf} {etq_velas} 5m)**"
+            elif not frescura.get("mercado_abierto", True):
+                badge_sync = " | Mercado cerrado"
+        else:
+            estado_auto = "Pausado"
+
+        badge_grabacion = " | **🔴 GRABANDO SEÑALES**" if grabar_activo else ""
+        badge_replay = (
+            f" | **⏪ REPLAY: {etq_replay}**" if (modo_replay and etq_replay) else ""
+        )
+        return (
+            f"🕒 Descarga: **{hora_descarga}** | Última vela: **{ultima_vela}** | "
+            f"Auto-refresco: **{estado_auto}**{badge_sync} | Macro: **{macro_txt}**"
+            f"{badge_grabacion}{badge_replay}"
+        )
+
     def _render_contenido_datos(self, params: dict):
         marco_activo = params["marco"]
         estilo_activo = self._estilo_de_marco(marco_activo)
         es_swing = estilo_activo == "Swing Trading"
-        auto_activo = params.get("auto_refresh", True)
+        auto_activo = bool(params.get("auto_refresh", True))
         modo_replay = bool(params.get("modo_replay", False))
         replay_ts_iso = params.get("replay_ts_iso")
 
-        datos_mtf_raw, ultima_vela_spy = MarketDataService.obtener_datos_mtf(params)
+        datos_mtf_raw, sync_meta = MarketDataService.obtener_datos_mtf_con_meta(params)
+        descargado_en_epoch = float(sync_meta.get("descargado_en_epoch", time.time()))
+        hora_descarga_ny = datetime.fromtimestamp(
+            descargado_en_epoch, tz=TZ_NY
+        ).strftime("%H:%M:%S %Z")
+        ultima_vela_spy = str(sync_meta.get("ultima_vela_spy", "-"))
+
+        grabar_activo = bool(params.get("grabar_senales", False)) and not modo_replay
+        contexto_macro_activo = bool(params.get("contexto_macro_activo", True))
+        if contexto_macro_activo:
+            modo_etq = ETIQUETAS_MODO_MACRO.get(
+                str(params.get("modo_macro", "NORMAL")).upper(),
+                str(params.get("modo_macro", "NORMAL")),
+            )
+            sesgo_etq = ETIQUETAS_SESGO_MACRO.get(
+                str(params.get("sesgo_macro", "NEUTRAL")).upper(),
+                str(params.get("sesgo_macro", "NEUTRAL")),
+            )
+            macro_txt = f"{modo_etq} / {sesgo_etq}"
+        else:
+            macro_txt = "Desactivado"
+
+        st.session_state["_sync_estado_ui"] = {
+            "hora_descarga_ny": hora_descarga_ny,
+            "ultima_vela": ultima_vela_spy,
+            "auto_activo": auto_activo,
+            "modo_replay": modo_replay,
+            "etq_replay": "",
+            "grabar_activo": grabar_activo,
+            "macro_txt": macro_txt,
+            "slot_sync": int(sync_meta.get("slot_sync", 0)),
+            "intervalo_seg": int(sync_meta.get("intervalo_seg", 300)),
+            "buffer_seg": int(sync_meta.get("buffer_seg", 15)),
+            "intento_sync": int(sync_meta.get("intento_sync", 0)),
+            "max_reintentos": int(sync_meta.get("max_reintentos", 3)),
+            "proximo_reintento_ts": sync_meta.get("proximo_reintento_ts"),
+            "frescura": sync_meta.get("frescura", {}),
+            "solo_velas_cerradas": bool(sync_meta.get("solo_velas_cerradas", True)),
+        }
+
         if not datos_mtf_raw:
             st.error("No se pudieron descargar datos. Intenta nuevamente en unos segundos.")
             return
@@ -300,6 +400,7 @@ class IntradayDashboardApp:
         sig_raw = (
             str(marco_activo),
             bool(params.get("horario_extendido", False)),
+            bool(params.get("solo_velas_cerradas", True)),
             str(params.get("periodo", "")),
             len(instantes_raw),
             instantes_raw[0].isoformat() if instantes_raw else "",
@@ -351,7 +452,6 @@ class IntradayDashboardApp:
             datos_mtf = datos_mtf_raw
 
         ahora_ny_dt = datetime.now(ZoneInfo("America/New_York"))
-        hora_ny = ahora_ny_dt.strftime("%H:%M:%S %Z")
         hora_ref_banner = ahora_ny_dt.strftime("%H:%M")
         if modo_replay and replay_ts_iso:
             try:
@@ -363,28 +463,11 @@ class IntradayDashboardApp:
             except Exception:
                 pass
 
-        estado_auto = "Pausado (Replay)" if modo_replay else ("Activo (cada 5m)" if auto_activo else "Pausado")
-        grabar_activo = bool(params.get("grabar_senales", False)) and not modo_replay
-        contexto_macro_activo = bool(params.get("contexto_macro_activo", True))
-        if contexto_macro_activo:
-            modo_etq = ETIQUETAS_MODO_MACRO.get(
-                str(params.get("modo_macro", "NORMAL")).upper(),
-                str(params.get("modo_macro", "NORMAL")),
-            )
-            sesgo_etq = ETIQUETAS_SESGO_MACRO.get(
-                str(params.get("sesgo_macro", "NEUTRAL")).upper(),
-                str(params.get("sesgo_macro", "NEUTRAL")),
-            )
-            macro_txt = f"{modo_etq} / {sesgo_etq}"
-        else:
-            macro_txt = "Desactivado"
-
-        badge_grabacion = " | **🔴 GRABANDO SEÑALES**" if grabar_activo else ""
-        badge_replay = f" | **⏪ REPLAY: {etq_replay}**" if (modo_replay and etq_replay) else ""
-        st.caption(
-            f"🕒 Descarga: **{hora_ny}** | Última vela: **{ultima_vela_spy}** | "
-            f"Auto-refresco: **{estado_auto}** | Macro: **{macro_txt}**"
-            f"{badge_grabacion}{badge_replay}"
+        st.session_state["_sync_estado_ui"].update(
+            {
+                "ultima_vela": ultima_vela_spy,
+                "etq_replay": etq_replay,
+            }
         )
 
         slot_banner_replay = st.empty()
@@ -504,13 +587,9 @@ class IntradayDashboardApp:
             )
             st.stop()
 
-        intervalo = (
-            300
-            if (params.get("auto_refresh", True) and not params.get("modo_replay", False))
-            else None
-        )
+        slot_barra_estado = st.container()
 
-        @st.fragment(run_every=intervalo)
+        @st.fragment
         def panel_en_vivo():
             if st.session_state.pop("_historial_requiere_rerun_app", False):
                 try:
@@ -520,6 +599,44 @@ class IntradayDashboardApp:
             self._render_contenido_datos(params)
 
         panel_en_vivo()
+
+        auto_watch = bool(
+            params.get("auto_refresh", True) and not params.get("modo_replay", False)
+        )
+        intervalo_reloj = 5 if auto_watch else None
+
+        @st.fragment(run_every=intervalo_reloj)
+        def barra_sincronizacion():
+            estado = st.session_state.get("_sync_estado_ui")
+            if not isinstance(estado, dict):
+                return
+
+            ahora_epoch = time.time()
+            intervalo_seg = int(estado.get("intervalo_seg", 300))
+            buffer_seg = int(estado.get("buffer_seg", 15))
+            slot_cargado = int(estado.get("slot_sync", 0))
+            prox_reint_ts = estado.get("proximo_reintento_ts")
+
+            if auto_watch:
+                slot_ahora = calcular_slot_sincronizacion(
+                    ahora_epoch, intervalo_seg=intervalo_seg, buffer_seg=buffer_seg
+                )
+                if slot_ahora != slot_cargado:
+                    try:
+                        st.rerun(scope="app")
+                    except TypeError:
+                        st.rerun()
+                if prox_reint_ts is not None and ahora_epoch >= float(prox_reint_ts):
+                    st.session_state["_sync_forzar_reintento"] = True
+                    try:
+                        st.rerun(scope="app")
+                    except TypeError:
+                        st.rerun()
+
+            st.caption(self._formatear_barra_estado(estado, ahora_epoch))
+
+        with slot_barra_estado:
+            barra_sincronizacion()
 
 
 if __name__ == "__main__":

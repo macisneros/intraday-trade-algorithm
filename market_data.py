@@ -1,6 +1,9 @@
+from datetime import datetime
 import numpy as np
 import pandas as pd
 import yfinance as yf
+
+from sync_scheduler import filtrar_velas_cerradas_intradia
 
 
 class YFinanceMultiTimeframeHandler:
@@ -13,25 +16,34 @@ class YFinanceMultiTimeframeHandler:
         tickers: list[str] | None = None,
         period: str = "5d",
         incluir_extendido: bool = False,
+        solo_velas_cerradas: bool = False,
     ):
         self.tickers = tickers or []
         self.period = period
         self.incluir_extendido = bool(incluir_extendido)
+        self.solo_velas_cerradas = bool(solo_velas_cerradas)
 
     def obtener_datos_mtf(
-        self, incluir_extendido: bool | None = None
+        self,
+        incluir_extendido: bool | None = None,
+        solo_velas_cerradas: bool | None = None,
     ) -> dict[str, dict[str, pd.DataFrame]]:
         ext = (
             self.incluir_extendido
             if incluir_extendido is None
             else bool(incluir_extendido)
         )
-        datos = self.descargar_watchlist_mtf(
+        cerradas = (
+            self.solo_velas_cerradas
+            if solo_velas_cerradas is None
+            else bool(solo_velas_cerradas)
+        )
+        return self.descargar_watchlist_mtf(
             self.tickers,
             periodo=self.period,
             incluir_extendido=ext,
+            solo_velas_cerradas=cerradas,
         )
-        return self.recortar_sesion_regular(datos, incluir_extendido=ext)
 
     @classmethod
     def recortar_sesion_regular(
@@ -80,15 +92,70 @@ class YFinanceMultiTimeframeHandler:
             limpio[ticker] = nuevos_marcos
         return limpio
 
-    def descargar_watchlist_mtf(
+    @staticmethod
+    def _normalizar_tickers_req(
+        watchlist: list[str],
+        incluir_spy: bool = True,
+    ) -> list[str]:
+        base = [str(t).strip().upper() for t in (watchlist or []) if str(t).strip()]
+        if incluir_spy:
+            base.append("SPY")
+        return list(dict.fromkeys(base))
+
+    @staticmethod
+    def _descargar_lote_yf(
+        tickers_req: list[str],
+        periodo: str,
+        intervalo: str,
+        usar_prepost: bool = False,
+        usar_threads: bool = True,
+    ) -> pd.DataFrame:
+        if not tickers_req:
+            return pd.DataFrame()
+        kwargs = {
+            "tickers": tickers_req,
+            "period": periodo,
+            "interval": intervalo,
+            "group_by": "ticker",
+            "auto_adjust": True,
+            "progress": False,
+        }
+        if intervalo in ("5m", "15m", "1h"):
+            kwargs["prepost"] = bool(usar_prepost)
+
+        usar_paralelo = bool(usar_threads) and len(tickers_req) > 1
+        try:
+            raw = yf.download(**kwargs, threads=usar_paralelo)
+            if isinstance(raw, pd.DataFrame) and not raw.empty:
+                return raw
+        except Exception:
+            raw = pd.DataFrame()
+
+        if usar_paralelo:
+            try:
+                raw_fb = yf.download(**kwargs, threads=False)
+                if isinstance(raw_fb, pd.DataFrame) and not raw_fb.empty:
+                    return raw_fb
+            except Exception:
+                pass
+        return raw if isinstance(raw, pd.DataFrame) else pd.DataFrame()
+
+    def descargar_intradia_mtf(
         self,
         watchlist: list[str],
         periodo: str = "5d",
         incluir_extendido: bool = False,
+        solo_velas_cerradas: bool = False,
+        ahora_ny: datetime | pd.Timestamp | None = None,
+        usar_threads: bool = True,
+        incluir_spy: bool = True,
     ) -> dict[str, dict[str, pd.DataFrame]]:
-        tickers_req = list(dict.fromkeys(watchlist + ["SPY"]))
-        datos_mtf: dict[str, dict[str, pd.DataFrame]] = {}
+        """Descarga solo velas 5m y construye 5m, 15m, 1h y 4h con indicadores."""
+        tickers_req = self._normalizar_tickers_req(watchlist, incluir_spy=incluir_spy)
+        if not tickers_req:
+            return {}
 
+        datos_intradia: dict[str, dict[str, pd.DataFrame]] = {}
         periodo_norm = str(periodo or "5d").strip().lower()
         recortar_10d = periodo_norm == "10d"
         if recortar_10d:
@@ -99,49 +166,15 @@ class YFinanceMultiTimeframeHandler:
             periodo_yf = "5d"
         usar_prepost = bool(incluir_extendido)
 
-        raw_5m = pd.DataFrame()
-        try:
-            raw_5m = yf.download(
-                tickers=tickers_req,
-                period=periodo_yf,
-                interval="5m",
-                group_by="ticker",
-                auto_adjust=True,
-                prepost=usar_prepost,
-                progress=False,
-                threads=False,
-            )
-        except Exception:
-            raw_5m = pd.DataFrame()
+        raw_5m = self._descargar_lote_yf(
+            tickers_req=tickers_req,
+            periodo=periodo_yf,
+            intervalo="5m",
+            usar_prepost=usar_prepost,
+            usar_threads=usar_threads,
+        )
 
-        raw_1d = pd.DataFrame()
-        try:
-            raw_1d = yf.download(
-                tickers=tickers_req,
-                period="2y",
-                interval="1d",
-                group_by="ticker",
-                auto_adjust=True,
-                progress=False,
-                threads=False,
-            )
-        except Exception:
-            raw_1d = pd.DataFrame()
-
-        raw_1wk = pd.DataFrame()
-        try:
-            raw_1wk = yf.download(
-                tickers=tickers_req,
-                period="5y",
-                interval="1wk",
-                group_by="ticker",
-                auto_adjust=True,
-                progress=False,
-                threads=False,
-            )
-        except Exception:
-            raw_1wk = pd.DataFrame()
-
+        min_velas = 15 if usar_prepost else 25
         for ticker in tickers_req:
             df_5m = self._preparar_intradia(
                 self._obtener_df_con_respaldo(
@@ -159,6 +192,78 @@ class YFinanceMultiTimeframeHandler:
                 ultimas_10 = set(fechas_unicas[-10:])
                 df_5m = df_5m[pd.Index(df_5m.index.date).isin(ultimas_10)].copy()
 
+            if solo_velas_cerradas and not df_5m.empty:
+                df_5m, _ = filtrar_velas_cerradas_intradia(
+                    df_5m,
+                    marco="5m",
+                    ahora_ny=ahora_ny,
+                    incluir_extendido=usar_prepost,
+                )
+
+            if df_5m.empty or len(df_5m) < min_velas:
+                continue
+
+            df_15m = self._remuestrear_intradia(df_5m, "15min")
+            df_1h = self._remuestrear_intradia(df_5m, "60min")
+            df_4h = self._remuestrear_4h(df_1h)
+
+            if not usar_prepost:
+                df_5m = df_5m.between_time("09:30", "15:59").copy()
+                df_15m = df_15m.between_time("09:30", "15:59").copy()
+                df_1h = df_1h.between_time("09:30", "15:59").copy()
+                df_4h = df_4h.between_time("09:30", "15:59").copy()
+
+            marcos_ticker: dict[str, pd.DataFrame] = {}
+            if not df_5m.empty:
+                marcos_ticker["5m"] = self._calcular_indicadores(
+                    df_5m, ventana_rvol=78, reiniciar_vwap_diario=True
+                )
+            if not df_15m.empty:
+                marcos_ticker["15m"] = self._calcular_indicadores(
+                    df_15m, ventana_rvol=20, reiniciar_vwap_diario=True
+                )
+            if not df_1h.empty:
+                marcos_ticker["1h"] = self._calcular_indicadores(
+                    df_1h, ventana_rvol=20, reiniciar_vwap_diario=True
+                )
+            if not df_4h.empty:
+                marcos_ticker["4h"] = self._calcular_indicadores(
+                    df_4h, ventana_rvol=20, reiniciar_vwap_diario=False
+                )
+
+            if marcos_ticker:
+                datos_intradia[ticker] = marcos_ticker
+
+        return datos_intradia
+
+    def descargar_diario_semanal(
+        self,
+        watchlist: list[str],
+        usar_threads: bool = True,
+        incluir_spy: bool = True,
+    ) -> dict[str, dict[str, pd.DataFrame]]:
+        """Descarga solo velas 1D (2y) y 1W (5y) con indicadores para caché separado."""
+        tickers_req = self._normalizar_tickers_req(watchlist, incluir_spy=incluir_spy)
+        if not tickers_req:
+            return {}
+
+        raw_1d = self._descargar_lote_yf(
+            tickers_req=tickers_req,
+            periodo="2y",
+            intervalo="1d",
+            usar_prepost=False,
+            usar_threads=usar_threads,
+        )
+        raw_1wk = self._descargar_lote_yf(
+            tickers_req=tickers_req,
+            periodo="5y",
+            intervalo="1wk",
+            usar_prepost=False,
+            usar_threads=usar_threads,
+        )
+
+        datos_diario: dict[str, dict[str, pd.DataFrame]] = {}
+        for ticker in tickers_req:
             df_1d_raw = self._preparar_diario_o_semanal(
                 self._obtener_df_con_respaldo(
                     raw_1d,
@@ -186,50 +291,54 @@ class YFinanceMultiTimeframeHandler:
             if df_1wk_raw.empty and not df_1d_raw.empty:
                 df_1wk_raw = self._remuestrear_semanal_desde_diario(df_1d_raw)
 
-            min_velas = 15 if usar_prepost else 25
             marcos_ticker: dict[str, pd.DataFrame] = {}
-
-            if not df_5m.empty and len(df_5m) >= min_velas:
-                df_15m = self._remuestrear_intradia(df_5m, "15min")
-                df_1h = self._remuestrear_intradia(df_5m, "60min")
-                df_4h = self._remuestrear_4h(df_1h)
-
-                if not usar_prepost:
-                    df_5m = df_5m.between_time("09:30", "15:59").copy()
-                    df_15m = df_15m.between_time("09:30", "15:59").copy()
-                    df_1h = df_1h.between_time("09:30", "15:59").copy()
-                    df_4h = df_4h.between_time("09:30", "15:59").copy()
-
-                marcos_ticker["5m"] = self._calcular_indicadores(
-                    df_5m, ventana_rvol=78, reiniciar_vwap_diario=True
-                )
-                if not df_15m.empty:
-                    marcos_ticker["15m"] = self._calcular_indicadores(
-                        df_15m, ventana_rvol=20, reiniciar_vwap_diario=True
-                    )
-                if not df_1h.empty:
-                    marcos_ticker["1h"] = self._calcular_indicadores(
-                        df_1h, ventana_rvol=20, reiniciar_vwap_diario=True
-                    )
-                if not df_4h.empty:
-                    marcos_ticker["4h"] = self._calcular_indicadores(
-                        df_4h, ventana_rvol=20, reiniciar_vwap_diario=False
-                    )
-
             if not df_1d_raw.empty:
                 marcos_ticker["1D"] = self._calcular_indicadores(
                     df_1d_raw, ventana_rvol=20, reiniciar_vwap_diario=False
                 )
-
             if not df_1wk_raw.empty:
                 marcos_ticker["1W"] = self._calcular_indicadores(
                     df_1wk_raw, ventana_rvol=12, reiniciar_vwap_diario=False
                 )
 
             if marcos_ticker:
-                datos_mtf[ticker] = marcos_ticker
+                datos_diario[ticker] = marcos_ticker
 
-        return self.recortar_sesion_regular(datos_mtf, incluir_extendido=usar_prepost)
+        return datos_diario
+
+    def descargar_watchlist_mtf(
+        self,
+        watchlist: list[str],
+        periodo: str = "5d",
+        incluir_extendido: bool = False,
+        solo_velas_cerradas: bool = False,
+        ahora_ny: datetime | pd.Timestamp | None = None,
+        usar_threads: bool = True,
+    ) -> dict[str, dict[str, pd.DataFrame]]:
+        tickers_req = self._normalizar_tickers_req(watchlist, incluir_spy=True)
+        datos_intradia = self.descargar_intradia_mtf(
+            tickers_req,
+            periodo=periodo,
+            incluir_extendido=incluir_extendido,
+            solo_velas_cerradas=solo_velas_cerradas,
+            ahora_ny=ahora_ny,
+            usar_threads=usar_threads,
+            incluir_spy=False,
+        )
+        datos_diario = self.descargar_diario_semanal(
+            tickers_req,
+            usar_threads=usar_threads,
+            incluir_spy=False,
+        )
+
+        datos_mtf: dict[str, dict[str, pd.DataFrame]] = {}
+        for ticker in tickers_req:
+            combinado: dict[str, pd.DataFrame] = {}
+            combinado.update(datos_intradia.get(ticker, {}))
+            combinado.update(datos_diario.get(ticker, {}))
+            if combinado:
+                datos_mtf[ticker] = combinado
+        return datos_mtf
 
     @classmethod
     def _obtener_df_con_respaldo(

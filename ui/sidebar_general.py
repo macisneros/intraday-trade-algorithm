@@ -4,8 +4,8 @@ from ui.state_manager import IntradayStateManager
 
 
 def _al_cambiar_horario_extendido() -> None:
-    st.cache_data.clear()
     st.session_state["_forzar_recarga_horario_ext"] = True
+    st.session_state.pop("_mtf_intradia_cache", None)
 
 
 def render_config_y_radar(cfg: dict, modo_replay_activo: bool = False) -> dict:
@@ -29,8 +29,40 @@ def render_config_y_radar(cfg: dict, modo_replay_activo: bool = False) -> dict:
             help=(
                 "Pausado temporalmente mientras Modo Replay está activo."
                 if modo_replay_activo
-                else "Descarga velas frescas automáticamente cada 5 minutos."
+                else "Sincroniza automáticamente al cierre de cada vela de 5m (:00, :05, :10...) más el margen post-cierre."
             ),
+        )
+
+        if "toggle_solo_velas_cerradas" not in st.session_state:
+            st.session_state["toggle_solo_velas_cerradas"] = bool(
+                cfg.get("solo_velas_cerradas", True)
+            )
+        solo_velas_cerradas = st.toggle(
+            "🕯️ Solo velas 5m cerradas",
+            key="toggle_solo_velas_cerradas",
+            help=(
+                "Descarta la vela 5m aún en formación que devuelve yfinance para evitar volumen parcial (RVOL bajo) "
+                "y repintado. Los marcos 15m/1h/4h se construyen a partir de velas 5m cerradas."
+            ),
+        )
+
+        if "num_sync_buffer_seg" not in st.session_state:
+            st.session_state["num_sync_buffer_seg"] = int(
+                cfg.get("sync_buffer_seg", 15)
+            )
+        sync_buffer_seg = int(
+            st.number_input(
+                "⏱️ Margen post-cierre (seg)",
+                min_value=5,
+                max_value=60,
+                step=5,
+                key="num_sync_buffer_seg",
+                disabled=(not auto_refresh) or modo_replay_activo,
+                help=(
+                    "Segundos de espera tras cada cierre de vela 5m (:00, :05, :10...) antes de descargar de Yahoo Finance. "
+                    "Si Yahoo tarda más, el sistema reintenta automáticamente."
+                ),
+            )
         )
 
         horario_extendido = st.toggle(
@@ -171,6 +203,8 @@ def render_config_y_radar(cfg: dict, modo_replay_activo: bool = False) -> dict:
         "marco": marco_global,
         "estilo_marco": estilo_actual,
         "auto_refresh": auto_refresh,
+        "solo_velas_cerradas": bool(solo_velas_cerradas),
+        "sync_buffer_seg": int(sync_buffer_seg),
         "horario_extendido": bool(horario_extendido),
         "periodo": periodo,
         "tickers": tickers_sel,

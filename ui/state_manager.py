@@ -179,6 +179,12 @@ class IntradayStateManager:
         return {
             "marco": "5m",
             "auto_refresh": True,
+            "solo_velas_cerradas": bool(
+                getattr(config, "EVALUAR_SOLO_VELAS_CERRADAS", True)
+            ),
+            "sync_buffer_seg": int(
+                getattr(config, "SYNC_BUFFER_CIERRE_SEG", 15)
+            ),
             "horario_extendido": bool(getattr(config, "INCLUIR_HORARIO_EXTENDIDO", False)),
             "tickers": list(config.WATCHLIST),
             "favoritos_ejecucion": [],
@@ -307,6 +313,17 @@ class IntradayStateManager:
                 cfg["marco"] = mapa["marco"]
             if "auto_refresh" in mapa:
                 cfg["auto_refresh"] = cls._parsear_bool(mapa["auto_refresh"], cfg["auto_refresh"])
+            if "solo_velas_cerradas" in mapa:
+                cfg["solo_velas_cerradas"] = cls._parsear_bool(
+                    mapa["solo_velas_cerradas"], cfg["solo_velas_cerradas"]
+                )
+            if "sync_buffer_seg" in mapa and mapa["sync_buffer_seg"]:
+                try:
+                    cfg["sync_buffer_seg"] = int(
+                        np.clip(int(float(mapa["sync_buffer_seg"])), 5, 60)
+                    )
+                except (TypeError, ValueError):
+                    pass
             if "horario_extendido" in mapa:
                 cfg["horario_extendido"] = cls._parsear_bool(mapa["horario_extendido"], cfg["horario_extendido"])
             if "tickers" in mapa:
@@ -846,6 +863,40 @@ class IntradayStateManager:
             },
             {"parametro": "marco", "valor": params["marco"]},
             {"parametro": "auto_refresh", "valor": str(bool(params["auto_refresh"]))},
+            {
+                "parametro": "solo_velas_cerradas",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "solo_velas_cerradas",
+                            st.session_state.get(
+                                "toggle_solo_velas_cerradas",
+                                getattr(config, "EVALUAR_SOLO_VELAS_CERRADAS", True),
+                            ),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "sync_buffer_seg",
+                "valor": str(
+                    int(
+                        np.clip(
+                            int(
+                                params.get(
+                                    "sync_buffer_seg",
+                                    st.session_state.get(
+                                        "num_sync_buffer_seg",
+                                        getattr(config, "SYNC_BUFFER_CIERRE_SEG", 15),
+                                    ),
+                                )
+                            ),
+                            5,
+                            60,
+                        )
+                    )
+                ),
+            },
             {"parametro": "horario_extendido", "valor": str(bool(params.get("horario_extendido", False)))},
             {"parametro": "tickers", "valor": ",".join(params["tickers"])},
             {"parametro": "favoritos_ejecucion", "valor": ",".join(favoritos_guardar)},
@@ -1310,6 +1361,24 @@ class IntradayStateManager:
         )
         st.session_state["alerta_editando_id"] = None
         st.session_state["toggle_auto_refresh"] = bool(cfg.get("auto_refresh", True))
+        st.session_state["toggle_solo_velas_cerradas"] = bool(
+            cfg.get(
+                "solo_velas_cerradas",
+                getattr(config, "EVALUAR_SOLO_VELAS_CERRADAS", True),
+            )
+        )
+        st.session_state["num_sync_buffer_seg"] = int(
+            np.clip(
+                int(
+                    cfg.get(
+                        "sync_buffer_seg",
+                        getattr(config, "SYNC_BUFFER_CIERRE_SEG", 15),
+                    )
+                ),
+                5,
+                60,
+            )
+        )
         st.session_state["toggle_grabar_senales"] = bool(cfg.get("grabar_senales", False))
         st.session_state["toggle_modo_replay"] = bool(cfg.get("modo_replay", False))
         replay_iso_cfg = str(cfg.get("replay_ts_iso", "") or "").strip()

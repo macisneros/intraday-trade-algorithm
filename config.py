@@ -8,6 +8,14 @@ WATCHLIST = ["NVDA", "TSLA", "AMD", "AAPL", "MSFT", "META", "AMZN", "QQQ", "SPY"
 INTERVALO_BASE = "5m"
 PERIODO_HISTORIAL = "10d"
 
+# Sincronización y caché de datos de mercado
+SYNC_INTERVALO_SEG = 300            # Cadencia base intradía (5m = 300s) alineada al reloj de NY
+SYNC_BUFFER_CIERRE_SEG = 15         # Margen post-cierre (seg) antes de consultar yfinance (ej. :00:15, :05:15)
+SYNC_REINTENTO_SEG = 15             # Espera entre reintentos cortos si Yahoo aún no publicó la vela esperada
+SYNC_MAX_REINTENTOS = 3             # Máximo de reintentos cortos por bloque de 5m
+TTL_HISTORICO_DIARIO_SEG = 1800     # Caché separado (30m) para velas 1D y 1W
+EVALUAR_SOLO_VELAS_CERRADAS = True  # True descarta la vela 5m aún abierta para evitar RVOL parcial y repintado
+
 # Horario operativo Nueva York (EST/EDT)
 FIN_OPENING_RANGE = time(9, 45)
 
