@@ -84,6 +84,7 @@ class TestDesaceleracionTendencia(unittest.TestCase):
         gestion_riesgo_activa: bool = True,
         filtro_anti_chasing: bool = False,
         filtro_espacio_niveles: bool = False,
+        mod_confluencia_ext_espacio: bool = False,
     ):
         return MultiTimeframeIntradayAdvisor(
             capital=25000.0,
@@ -94,6 +95,7 @@ class TestDesaceleracionTendencia(unittest.TestCase):
             filtros_combustible_activos=False,
             filtro_anti_chasing=filtro_anti_chasing,
             filtro_espacio_niveles=filtro_espacio_niveles,
+            mod_confluencia_ext_espacio=mod_confluencia_ext_espacio,
             gestion_riesgo_activa=gestion_riesgo_activa,
             deteccion_desaceleracion_activa=activa,
             sensibilidad_desaceleracion=sensibilidad,
@@ -480,9 +482,11 @@ class TestDesaceleracionTendencia(unittest.TestCase):
         cols_all = TabDecisionView._obtener_columnas_visibles({"estructura": True, "veredicto": True})
         self.assertEqual(
             cols_all[cols_all.index("Regimen") : cols_all.index("Impulso") + 1],
-            ["Regimen", "Setup", "Espacio", "Impulso"],
+            ["Regimen", "Setup", "Ext_ATR", "Espacio", "Impulso"],
         )
         self.assertEqual(cols_all[-2:], ["Confluencia", "Veredicto"])
+        self.assertIn("ATR", TabDecisionView._obtener_columnas_visibles({"volumen": True, "estructura": False, "metricas": False}))
+        self.assertNotIn("Ext_ATR", TabDecisionView._obtener_columnas_visibles({"metricas": True, "estructura": False}))
         cols_ver = TabDecisionView._obtener_columnas_visibles({"estructura": False, "veredicto": True})
         self.assertNotIn("Impulso", cols_ver)
 
