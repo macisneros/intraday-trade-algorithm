@@ -57,11 +57,13 @@ class NtfyNotifier:
             if not ticker:
                 continue
 
+            clave_estado = f"{marco}:{ticker}"
+
             if self.solo_favoritos and ticker not in self.favoritos:
-                historial[ticker] = veredicto
+                historial[clave_estado] = veredicto
                 continue
 
-            previo = historial.get(ticker)
+            previo = historial.get(clave_estado)
             if veredicto in ("COMPRA", "VENTA") and veredicto != previo:
                 acciones = fila.get("Acciones", 0)
                 sl = fila.get("SL", "-")
@@ -72,7 +74,8 @@ class NtfyNotifier:
                 )
                 if self.enviar(mensaje=texto, titulo=f"Warren Strategy · {ticker}"):
                     enviados += 1
-
-            historial[ticker] = veredicto
+                    historial[clave_estado] = veredicto
+            else:
+                historial[clave_estado] = veredicto
 
         return enviados

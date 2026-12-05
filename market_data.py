@@ -63,8 +63,9 @@ class YFinanceMultiTimeframeHandler:
                         )
                     else:
                         d.index = d.index.tz_convert("America/New_York")
+                    n_antes = len(d)
                     d = d.between_time("09:30", "15:59").copy()
-                    if not d.empty:
+                    if not d.empty and (len(d) != n_antes or "VWAP" not in d.columns or "SuperTrend" not in d.columns):
                         d["Fecha"] = d.index.date
                         ventana_rvol = 78 if tf == "5m" else 20
                         reiniciar_vwap = tf in ("5m", "15m", "1h")
@@ -88,7 +89,14 @@ class YFinanceMultiTimeframeHandler:
         tickers_req = list(dict.fromkeys(watchlist + ["SPY"]))
         datos_mtf: dict[str, dict[str, pd.DataFrame]] = {}
 
-        periodo_yf = periodo if periodo in ("5d", "1mo", "60d") else "5d"
+        periodo_norm = str(periodo or "5d").strip().lower()
+        recortar_10d = periodo_norm == "10d"
+        if recortar_10d:
+            periodo_yf = "1mo"
+        elif periodo_norm in ("5d", "1mo", "60d"):
+            periodo_yf = periodo_norm
+        else:
+            periodo_yf = "5d"
         usar_prepost = bool(incluir_extendido)
 
         raw_5m = pd.DataFrame()
@@ -146,6 +154,10 @@ class YFinanceMultiTimeframeHandler:
                 ),
                 usar_prepost=usar_prepost,
             )
+            if recortar_10d and not df_5m.empty:
+                fechas_unicas = sorted(pd.Index(df_5m.index.date).unique())
+                ultimas_10 = set(fechas_unicas[-10:])
+                df_5m = df_5m[pd.Index(df_5m.index.date).isin(ultimas_10)].copy()
 
             df_1d_raw = self._preparar_diario_o_semanal(
                 self._obtener_df_con_respaldo(
@@ -299,7 +311,7 @@ class YFinanceMultiTimeframeHandler:
         out["Volume"] = out["Volume"].fillna(0.0)
         idx = pd.to_datetime(out.index)
         if idx.tz is None:
-            out.index = idx.tz_localize("UTC").tz_convert("America/New_York")
+            out.index = idx.tz_localize("America/New_York")
         else:
             out.index = idx.tz_convert("America/New_York")
         out = out[~out.index.duplicated(keep="last")].sort_index()
@@ -330,7 +342,8 @@ class YFinanceMultiTimeframeHandler:
             "Close": "last",
             "Volume": "sum",
         }
-        res = df_1h.resample("4h", origin="start_day", offset="30min").agg(agg)
+        # Alinea bloques de 4h con la apertura regular de NY (09:30 y 13:30)
+        res = df_1h.resample("4h", origin="start_day", offset="9h30min").agg(agg)
         return res.dropna(subset=["Open", "High", "Low", "Close"])
 
     @staticmethod
@@ -358,16 +371,26 @@ class YFinanceMultiTimeframeHandler:
 
         tp = (d["High"] + d["Low"] + d["Close"]) / 3.0
         pv = tp * d["Volume"]
+        pv2 = (tp ** 2) * d["Volume"]
         if reiniciar_vwap_diario:
             cum_pv = pv.groupby(d["Fecha"]).cumsum()
+            cum_pv2 = pv2.groupby(d["Fecha"]).cumsum()
             cum_vol = d["Volume"].groupby(d["Fecha"]).cumsum().replace(0, np.nan)
             d["VWAP"] = (cum_pv / cum_vol).fillna(d["Close"])
+            var_vwap = ((cum_pv2 / cum_vol) - (d["VWAP"] ** 2)).clip(lower=0.0)
+            d["VWAP_Std"] = np.sqrt(var_vwap).fillna(0.0)
         else:
             vol_roll = (
                 d["Volume"].rolling(20, min_periods=1).sum().replace(0, np.nan)
             )
             pv_roll = pv.rolling(20, min_periods=1).sum()
+            pv2_roll = pv2.rolling(20, min_periods=1).sum()
             d["VWAP"] = (pv_roll / vol_roll).fillna(d["Close"])
+            var_vwap = ((pv2_roll / vol_roll) - (d["VWAP"] ** 2)).clip(lower=0.0)
+            d["VWAP_Std"] = np.sqrt(var_vwap).fillna(0.0)
+
+        d["VWAP_Upper_2"] = d["VWAP"] + 2.0 * d["VWAP_Std"]
+        d["VWAP_Lower_2"] = d["VWAP"] - 2.0 * d["VWAP_Std"]
 
         d["EMA_9"] = d["Close"].ewm(span=9, adjust=False).mean()
         d["EMA_21"] = d["Close"].ewm(span=21, adjust=False).mean()
@@ -389,17 +412,25 @@ class YFinanceMultiTimeframeHandler:
         )
         d["ATR_14"] = atr_serie
         d["ATR"] = atr_serie
+        atr_ext_safe = atr_serie.replace(0, np.nan)
+        d["Ext_VWAP_ATR"] = ((d["Close"] - d["VWAP"]) / atr_ext_safe).fillna(0.0)
+        vwap_std_safe = d["VWAP_Std"].replace(0, np.nan)
+        d["Ext_VWAP_Sigma"] = ((d["Close"] - d["VWAP"]) / vwap_std_safe).fillna(0.0)
 
         delta = d["Close"].diff()
-        gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
-        loss = (
-            (-delta.clip(upper=0))
-            .ewm(alpha=1 / 14, adjust=False)
-            .mean()
-            .replace(0, np.nan)
+        gain = delta.clip(lower=0.0).ewm(alpha=1 / 14, adjust=False).mean()
+        loss = (-delta.clip(upper=0.0)).ewm(alpha=1 / 14, adjust=False).mean()
+        rs = gain / loss.replace(0.0, np.nan)
+        rsi_vals = np.where(
+            (loss == 0.0) & (gain > 0.0),
+            100.0,
+            np.where(
+                (loss == 0.0) & (gain == 0.0),
+                50.0,
+                100.0 - (100.0 / (1.0 + rs)),
+            ),
         )
-        rs = gain / loss
-        d["RSI_14"] = (100 - (100 / (1 + rs))).fillna(50.0)
+        d["RSI_14"] = pd.Series(rsi_vals, index=d.index).fillna(50.0)
 
         sma20 = d["Close"].rolling(20, min_periods=5).mean()
         std20 = d["Close"].rolling(20, min_periods=5).std().replace(0, np.nan)
@@ -443,18 +474,55 @@ class YFinanceMultiTimeframeHandler:
         ).fillna(0.0)
         d["ADX_14"] = dx.ewm(alpha=1 / 14, adjust=False).mean().fillna(20.0)
 
+        # Régimen de mercado: Choppiness Index (14) y Kaufman Efficiency Ratio (10)
+        tr_sum14 = tr.rolling(14, min_periods=5).sum()
+        high_14 = d["High"].rolling(14, min_periods=5).max()
+        low_14 = d["Low"].rolling(14, min_periods=5).min()
+        rango_14 = (high_14 - low_14).replace(0, np.nan)
+        ratio_chop = (tr_sum14 / rango_14).replace([np.inf, -np.inf], np.nan)
+        ratio_chop = ratio_chop.where(ratio_chop > 0, np.nan)
+        d["CHOP_14"] = (
+            (100.0 * np.log10(ratio_chop) / np.log10(14.0))
+            .clip(lower=0.0, upper=100.0)
+            .fillna(50.0)
+        )
+
+        cambio_neto_10 = (d["Close"] - d["Close"].shift(10)).abs()
+        volatilidad_10 = d["Close"].diff().abs().rolling(10, min_periods=5).sum().replace(0, np.nan)
+        d["ER_10"] = (cambio_neto_10 / volatilidad_10).clip(lower=0.0, upper=1.0).fillna(0.5)
+
         hl_range = (d["High"] - d["Low"]).replace(0, np.nan)
         mfm = ((d["Close"] - d["Low"]) - (d["High"] - d["Close"])) / hl_range
         mfv = mfm.fillna(0.0) * d["Volume"]
         vol_sum20 = d["Volume"].rolling(20, min_periods=5).sum().replace(0, np.nan)
         d["CMF_20"] = (mfv.rolling(20, min_periods=5).sum() / vol_sum20).fillna(0.0)
 
-        vol_prom = (
+        vol_prom_roll = (
             d["Volume"]
+            .shift(1)
             .rolling(ventana_rvol, min_periods=3)
             .mean()
+            .fillna(
+                d["Volume"].rolling(ventana_rvol, min_periods=1).mean()
+            )
             .replace(0, np.nan)
         )
+        if (
+            reiniciar_vwap_diario
+            and isinstance(d.index, pd.DatetimeIndex)
+            and d["Fecha"].nunique() >= 2
+        ):
+            # Time-of-Day RVOL: compara cada vela con la misma franja HH:MM de sesiones previas
+            franja_hhmm = pd.Series(d.index.strftime("%H:%M"), index=d.index)
+            vol_prom_tod = (
+                d["Volume"]
+                .groupby(franja_hhmm)
+                .transform(lambda s: s.shift(1).rolling(20, min_periods=2).mean())
+                .replace(0, np.nan)
+            )
+            vol_prom = vol_prom_tod.fillna(vol_prom_roll)
+        else:
+            vol_prom = vol_prom_roll
         d["RVOL"] = (d["Volume"] / vol_prom).fillna(1.0)
 
         hl2 = (d["High"] + d["Low"]) / 2.0
@@ -468,19 +536,20 @@ class YFinanceMultiTimeframeHandler:
         ub_vals = upper_band.to_numpy(copy=True)
         lb_vals = lower_band.to_numpy(copy=True)
 
-        st[0] = lb_vals[0]
-        for i in range(1, len(d)):
-            if close_vals[i] > ub_vals[i - 1]:
-                st_dir[i] = 1
-            elif close_vals[i] < lb_vals[i - 1]:
-                st_dir[i] = -1
-            else:
-                st_dir[i] = st_dir[i - 1]
-                if st_dir[i] == 1 and lb_vals[i] < lb_vals[i - 1]:
+        if len(d) > 0:
+            st[0] = lb_vals[0]
+            for i in range(1, len(d)):
+                if lb_vals[i] < lb_vals[i - 1] and close_vals[i - 1] >= lb_vals[i - 1]:
                     lb_vals[i] = lb_vals[i - 1]
-                if st_dir[i] == -1 and ub_vals[i] > ub_vals[i - 1]:
+                if ub_vals[i] > ub_vals[i - 1] and close_vals[i - 1] <= ub_vals[i - 1]:
                     ub_vals[i] = ub_vals[i - 1]
-            st[i] = lb_vals[i] if st_dir[i] == 1 else ub_vals[i]
+
+                if st_dir[i - 1] == 1:
+                    st_dir[i] = -1 if close_vals[i] < lb_vals[i] else 1
+                else:
+                    st_dir[i] = 1 if close_vals[i] > ub_vals[i] else -1
+
+                st[i] = lb_vals[i] if st_dir[i] == 1 else ub_vals[i]
 
         d["SuperTrend"] = st
         d["SuperTrend_Dir"] = st_dir

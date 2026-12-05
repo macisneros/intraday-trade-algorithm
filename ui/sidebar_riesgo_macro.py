@@ -1,7 +1,11 @@
 import numpy as np
 import streamlit as st
+from stop_loss_calculator import METODOS_SL_VALIDOS, normalizar_metodo_sl
 from ui.sidebar_helpers import (
+    ALIAS_ESCENAS_MACRO,
     ESCENAS_MACRO,
+    ETIQUETAS_MODO_MACRO,
+    ETIQUETAS_SESGO_MACRO,
     ahora_ny_str,
     escena_desde_cfg,
     normalizar_df_eventos,
@@ -10,26 +14,19 @@ from ui.sidebar_helpers import (
     restablecer_estado_macro_normal,
 )
 
-METODOS_SL_DISPONIBLES = [
-    "ATR + Piso %",
-    "Porcentaje fijo del precio",
-    "Estructura reciente",
-    "Rango ORB",
-    "Bandas de volatilidad",
-    "Rango de velas / canal",
-]
+METODOS_SL_DISPONIBLES = list(METODOS_SL_VALIDOS)
 UMBRAL_CONFLUENCIA_DEFAULT = 7.0
 
 
-def _normalizar_riesgo_pct_ui(raw_riesgo) -> float:
-    """Convierte riesgo_pct a escala UI en porcentaje [0.1, 15.0]."""
+def _normalizar_riesgo_pct_ui(raw_riesgo, permitir_decimal: bool = True) -> float:
+    """Convierte riesgo_pct a escala UI en porcentaje [0.1, 15.0] sin multiplicar 0.1% por 100."""
     try:
         val = float(raw_riesgo)
     except (TypeError, ValueError):
         val = 0.5
     if np.isnan(val) or np.isinf(val):
         val = 0.5
-    valor_pct = val * 100.0 if val <= 0.15 else val
+    valor_pct = (val * 100.0) if (permitir_decimal and val < 0.1) else val
     return round(float(np.clip(valor_pct, 0.1, 15.0)), 2)
 
 
@@ -38,7 +35,7 @@ def _asegurar_estado_slider(key: str, default_val: float) -> None:
         st.session_state[key] = default_val
 
 
-def _render_piso_sl_con_tipo(cfg: dict) -> tuple[float, str]:
+def _render_piso_sl_con_tipo(cfg: dict, disabled: bool = False) -> tuple[float, str]:
     """Renderiza Piso Mínimo SL como entrada numérica junto a su selector de tipo (% / $)."""
     tipo_init = str(
         st.session_state.get("mem_tipo_piso_sl", cfg.get("tipo_piso_sl", "%"))
@@ -61,15 +58,21 @@ def _render_piso_sl_con_tipo(cfg: dict) -> tuple[float, str]:
         st.session_state["piso_sl_pct_input"] = max(0.0, piso_init)
 
     col_piso_num, col_piso_tipo = st.columns([3, 1])
+    etiqueta_piso = (
+        "Piso Mínimo SL ($)"
+        if st.session_state.get("tipo_piso_sl", "%") == "$"
+        else "Piso Mínimo SL (%)"
+    )
     with col_piso_num:
         piso_valor = float(
             st.number_input(
-                "Piso Mínimo SL (%)",
+                etiqueta_piso,
                 min_value=0.0,
                 max_value=10000.0,
                 step=0.05 if st.session_state.get("tipo_piso_sl", "%") == "%" else 0.10,
                 format="%.2f",
                 key="piso_sl_pct_input",
+                disabled=disabled,
                 help="Piso mínimo aplicado a la distancia del Stop Loss en porcentaje (%) o monto fijo ($).",
             )
         )
@@ -79,6 +82,7 @@ def _render_piso_sl_con_tipo(cfg: dict) -> tuple[float, str]:
                 "Tipo",
                 options=["%", "$"],
                 key="tipo_piso_sl",
+                disabled=disabled,
                 label_visibility="visible",
             )
         )
@@ -139,21 +143,43 @@ def _sincronizar_memoria_sl(
 
 def render_gestion_riesgo(cfg: dict) -> dict:
     with st.sidebar.expander("💼 Gestión de Riesgo", expanded=False):
+        if "chk_gestion_riesgo_activa" not in st.session_state:
+            st.session_state["chk_gestion_riesgo_activa"] = bool(
+                cfg.get("gestion_riesgo_activa", True)
+            )
+        gestion_riesgo_activa = bool(
+            st.checkbox(
+                "Activar gestión de riesgo",
+                key="chk_gestion_riesgo_activa",
+                help=(
+                    "Si está desactivado, la plataforma funciona solo para análisis técnico: "
+                    "no calcula Acciones/Inversión/SL/TP, no cancela señales por capital y deshabilita su vista."
+                ),
+            )
+        )
+        deshab = not gestion_riesgo_activa
+        cfg["gestion_riesgo_activa"] = gestion_riesgo_activa
+
+        if "num_capital_cuenta" not in st.session_state:
+            st.session_state["num_capital_cuenta"] = float(cfg.get("capital", 25000.0))
         capital = st.number_input(
             "Capital de Cuenta ($)",
             min_value=500.0,
             max_value=5_000_000.0,
-            value=float(cfg.get("capital", 25000.0)),
             step=500.0,
+            disabled=deshab,
+            key="num_capital_cuenta",
         )
 
         if "slider_riesgo_pct" not in st.session_state:
             st.session_state["slider_riesgo_pct"] = _normalizar_riesgo_pct_ui(
-                cfg.get("riesgo_pct", 0.5)
+                cfg.get("riesgo_pct", 0.5),
+                permitir_decimal=True,
             )
         else:
             st.session_state["slider_riesgo_pct"] = _normalizar_riesgo_pct_ui(
-                st.session_state["slider_riesgo_pct"]
+                st.session_state["slider_riesgo_pct"],
+                permitir_decimal=False,
             )
 
         riesgo_pct_ui = st.slider(
@@ -161,34 +187,124 @@ def render_gestion_riesgo(cfg: dict) -> dict:
             min_value=0.1,
             max_value=15.0,
             step=0.1,
+            disabled=deshab,
             key="slider_riesgo_pct",
         )
         riesgo_pct = float(riesgo_pct_ui) / 100.0
+        if gestion_riesgo_activa and riesgo_pct_ui > 2.0:
+            st.warning(
+                "⚠️ Arriesgar más de 2% por operación puede reducir rápido tu cuenta en una racha negativa."
+            )
 
-        cfg["riesgo_pct"] = riesgo_pct
-        st.session_state["cfg_inicial"] = cfg
+        cfg["capital"] = float(capital)
+        cfg["riesgo_pct"] = float(riesgo_pct_ui)
 
+        if "num_ratio_rr" not in st.session_state:
+            st.session_state["num_ratio_rr"] = float(cfg.get("ratio_rr", 2.0))
         ratio_rr = st.number_input(
             "Ratio Riesgo / Beneficio (R:R)",
             min_value=0.5,
             max_value=10.0,
-            value=float(cfg.get("ratio_rr", 2.0)),
             step=0.1,
+            disabled=deshab,
+            key="num_ratio_rr",
         )
+        cfg["ratio_rr"] = float(ratio_rr)
+
+        if "slider_exposicion_max_pct" not in st.session_state:
+            exp_init = float(
+                st.session_state.get(
+                    "mem_exposicion_max_pct",
+                    cfg.get("exposicion_max_pct", 50.0),
+                )
+            )
+            st.session_state["slider_exposicion_max_pct"] = float(
+                np.clip(exp_init, 10.0, 100.0)
+            )
+        else:
+            try:
+                st.session_state["slider_exposicion_max_pct"] = float(
+                    np.clip(
+                        float(st.session_state["slider_exposicion_max_pct"]),
+                        10.0,
+                        100.0,
+                    )
+                )
+            except (TypeError, ValueError):
+                st.session_state["slider_exposicion_max_pct"] = 50.0
+
+        exposicion_max_pct = float(
+            st.slider(
+                "Exposición Máx. por Operación (%)",
+                min_value=10.0,
+                max_value=100.0,
+                step=5.0,
+                disabled=deshab,
+                key="slider_exposicion_max_pct",
+                help=(
+                    "Porcentaje máximo de tu efectivo que puedes invertir en una sola operación (10% a 100%)."
+                ),
+            )
+        )
+        st.session_state["mem_exposicion_max_pct"] = exposicion_max_pct
+        cfg["exposicion_max_pct"] = exposicion_max_pct
+        st.session_state["cfg_inicial"] = cfg
+
+        if gestion_riesgo_activa:
+            riesgo_usd_est = float(capital) * float(riesgo_pct)
+            objetivo_usd_est = riesgo_usd_est * float(ratio_rr)
+            tope_inv_usd = float(capital) * (float(exposicion_max_pct) / 100.0)
+            st.caption(
+                f"Riesgo: **\\${riesgo_usd_est:,.2f}** · "
+                f"Objetivo ({float(ratio_rr):.1f}x): **\\${objetivo_usd_est:,.2f}** · "
+                f"Tope/op: **\\${tope_inv_usd:,.0f}**"
+            )
+            if riesgo_pct_ui >= exposicion_max_pct:
+                st.warning(
+                    "⚠️ Tu riesgo máximo es mayor o igual que tu exposición máxima por operación; "
+                    "el tamaño de la posición quedará limitado por el tope de inversión."
+                )
+        else:
+            st.caption("⏸️ Gestión de riesgo desactivada (solo análisis técnico).")
+
+        if "chk_acciones_fraccionadas" not in st.session_state:
+            st.session_state["chk_acciones_fraccionadas"] = bool(
+                st.session_state.get(
+                    "mem_acciones_fraccionadas",
+                    cfg.get("permitir_fraccionadas", False),
+                )
+            )
+        permitir_fraccionadas = bool(
+            st.checkbox(
+                "Permitir acciones fraccionadas",
+                disabled=deshab,
+                key="chk_acciones_fraccionadas",
+                help=(
+                    "Calcula cantidades decimales de acciones (2 decimales si ≥ 1 acción, 4 si < 1) "
+                    "para aprovechar al máximo tu riesgo o tope de inversión."
+                ),
+            )
+        )
+        st.session_state["mem_acciones_fraccionadas"] = permitir_fraccionadas
+        cfg["permitir_fraccionadas"] = permitir_fraccionadas
+        st.session_state["cfg_inicial"] = cfg
 
         st.divider()
 
-        metodo_init = str(
-            st.session_state.get("mem_metodo_sl", cfg.get("metodo_sl", "ATR + Piso %"))
-        ).strip()
-        if metodo_init not in METODOS_SL_DISPONIBLES:
-            metodo_init = "ATR + Piso %"
+        metodo_init = normalizar_metodo_sl(
+            st.session_state.get("mem_metodo_sl", cfg.get("metodo_sl", "ATR + Piso mínimo"))
+        )
         if "metodo_sl_select" not in st.session_state:
             st.session_state["metodo_sl_select"] = metodo_init
+        else:
+            st.session_state["metodo_sl_select"] = normalizar_metodo_sl(
+                st.session_state["metodo_sl_select"]
+            )
 
         metodo_sl = st.selectbox(
             "Método de Stop Loss",
             options=METODOS_SL_DISPONIBLES,
+            disabled=deshab,
             key="metodo_sl_select",
             help="Fórmula única aplicada a cualquier marco temporal sin distinguir intradía o swing.",
         )
@@ -205,21 +321,34 @@ def render_gestion_riesgo(cfg: dict) -> dict:
             "slider_sl_pct_fijo",
             float(st.session_state.get("mem_sl_pct_fijo", cfg.get("sl_pct_fijo", 0.50))),
         )
-        _asegurar_estado_slider(
-            "slider_lookback_estructura_sl",
-            float(
+        if "slider_lookback_estructura_sl" not in st.session_state:
+            st.session_state["slider_lookback_estructura_sl"] = int(
                 np.clip(
                     int(
-                        st.session_state.get(
-                            "mem_lookback_estructura_sl",
-                            cfg.get("lookback_estructura_sl", 20),
+                        round(
+                            float(
+                                st.session_state.get(
+                                    "mem_lookback_estructura_sl",
+                                    cfg.get("lookback_estructura_sl", 20),
+                                )
+                            )
                         )
                     ),
                     5,
                     100,
                 )
-            ),
-        )
+            )
+        else:
+            try:
+                st.session_state["slider_lookback_estructura_sl"] = int(
+                    np.clip(
+                        int(round(float(st.session_state["slider_lookback_estructura_sl"]))),
+                        5,
+                        100,
+                    )
+                )
+            except (TypeError, ValueError):
+                st.session_state["slider_lookback_estructura_sl"] = 20
         _asegurar_estado_slider(
             "slider_mult_rango_sl",
             float(st.session_state.get("mem_mult_rango_sl", cfg.get("mult_rango_sl", 1.00))),
@@ -263,21 +392,23 @@ def render_gestion_riesgo(cfg: dict) -> dict:
         )
         mult_rango_sl = float(st.session_state["slider_mult_rango_sl"])
 
-        if metodo_sl == "ATR + Piso %":
+        if metodo_sl == "ATR + Piso mínimo":
             mult_atr_sl = st.slider(
                 "Multiplicador ATR (SL)",
                 min_value=0.25,
                 max_value=6.00,
                 step=0.05,
+                disabled=deshab,
                 key="slider_mult_atr_sl",
             )
-            piso_sl_pct, tipo_piso_sl = _render_piso_sl_con_tipo(cfg)
+            piso_sl_pct, tipo_piso_sl = _render_piso_sl_con_tipo(cfg, disabled=deshab)
         elif metodo_sl == "Porcentaje fijo del precio":
             sl_pct_fijo = st.slider(
                 "Distancia Fija SL (%)",
                 min_value=0.05,
                 max_value=10.00,
                 step=0.05,
+                disabled=deshab,
                 key="slider_sl_pct_fijo",
             )
         elif metodo_sl in ("Estructura reciente", "Rango de velas / canal"):
@@ -286,6 +417,7 @@ def render_gestion_riesgo(cfg: dict) -> dict:
                 min_value=5,
                 max_value=100,
                 step=1,
+                disabled=deshab,
                 key="slider_lookback_estructura_sl",
             )
             lookback_estructura_sl = int(round(float(lookback_val)))
@@ -295,21 +427,22 @@ def render_gestion_riesgo(cfg: dict) -> dict:
                     min_value=0.25,
                     max_value=4.00,
                     step=0.05,
+                    disabled=deshab,
                     key="slider_mult_rango_sl",
                 )
-            else:
-                piso_sl_pct, tipo_piso_sl = _render_piso_sl_con_tipo(cfg)
+            piso_sl_pct, tipo_piso_sl = _render_piso_sl_con_tipo(cfg, disabled=deshab)
         elif metodo_sl == "Rango ORB":
             mult_rango_sl = st.slider(
                 "Multiplicador Rango ORB",
                 min_value=0.25,
                 max_value=4.00,
                 step=0.05,
+                disabled=deshab,
                 key="slider_mult_rango_sl",
             )
-            piso_sl_pct, tipo_piso_sl = _render_piso_sl_con_tipo(cfg)
+            piso_sl_pct, tipo_piso_sl = _render_piso_sl_con_tipo(cfg, disabled=deshab)
         elif metodo_sl == "Bandas de volatilidad":
-            piso_sl_pct, tipo_piso_sl = _render_piso_sl_con_tipo(cfg)
+            piso_sl_pct, tipo_piso_sl = _render_piso_sl_con_tipo(cfg, disabled=deshab)
 
         col_delta_num, col_delta_tipo = st.columns([3, 1])
         with col_delta_num:
@@ -319,6 +452,7 @@ def render_gestion_riesgo(cfg: dict) -> dict:
                 max_value=10000.0,
                 step=0.05 if st.session_state.get("tipo_delta_sl", "%") == "%" else 0.10,
                 format="%.2f",
+                disabled=deshab,
                 key="delta_sl_valor",
                 help="Margen extra sumado a la distancia base del Stop Loss, en porcentaje (%) o monto fijo ($).",
             )
@@ -326,6 +460,7 @@ def render_gestion_riesgo(cfg: dict) -> dict:
             tipo_delta_sl = st.selectbox(
                 "Tipo",
                 options=["%", "$"],
+                disabled=deshab,
                 key="tipo_delta_sl",
                 label_visibility="visible",
             )
@@ -346,9 +481,13 @@ def render_gestion_riesgo(cfg: dict) -> dict:
         )
 
     return {
+        "gestion_riesgo_activa": gestion_riesgo_activa,
         "capital": capital,
         "riesgo_pct": riesgo_pct,
+        "riesgo_pct_ui": float(riesgo_pct_ui),
         "ratio_rr": ratio_rr,
+        "exposicion_max_pct": float(exposicion_max_pct),
+        "permitir_fraccionadas": bool(permitir_fraccionadas),
         "metodo_sl": metodo_sl,
         "mult_atr_sl": float(mult_atr_sl),
         "piso_sl_pct": float(piso_sl_pct),
@@ -374,29 +513,37 @@ def _sincronizar_escena_macro() -> None:
             st.session_state["macro_pausa_chk"] = False
 
 
-def _marcar_escena_personalizada() -> None:
-    modo = st.session_state.get("macro_modo_select", "NORMAL")
-    sesgo = st.session_state.get("macro_sesgo_select", "NEUTRAL")
-    bloqueo = bool(st.session_state.get("macro_bloqueo_chk", False))
-    pausa = bool(st.session_state.get("macro_pausa_chk", False))
-
-    if modo == "NORMAL" and sesgo == "NEUTRAL" and not bloqueo and not pausa:
-        st.session_state["macro_escena_select"] = "Día normal"
-    elif modo == "RIESGO_ON" and sesgo == "ALCISTA" and not bloqueo:
-        st.session_state["macro_escena_select"] = "Mercado alcista (a favor de compras)"
-    elif modo == "RIESGO_OFF" and sesgo == "BAJISTA" and not bloqueo:
-        st.session_state["macro_escena_select"] = "Mercado defensivo / cautela"
-    elif modo == "EVENTO_PROXIMO" and bloqueo:
-        st.session_state["macro_escena_select"] = "Pausa por noticia / dato"
-    else:
-        st.session_state["macro_escena_select"] = "Personalizado"
-
-
-def render_contexto_macro(cfg: dict) -> dict:
+def render_contexto_macro(
+    cfg: dict,
+    activos_disponibles: list[str] | None = None,
+) -> dict:
     with st.sidebar.expander("🌐 Contexto Macro y Eventos", expanded=False):
+        if "chk_contexto_macro_activo" not in st.session_state:
+            st.session_state["chk_contexto_macro_activo"] = bool(
+                cfg.get("contexto_macro_activo", True)
+            )
+        contexto_macro_activo = bool(
+            st.checkbox(
+                "Activar contexto macro",
+                key="chk_contexto_macro_activo",
+                help=(
+                    "Si está desactivado, el contexto macro y las pausas no modifican ningún puntaje "
+                    "(multiplicador fijo en 1.00) y se deshabilita la vista Contexto."
+                ),
+            )
+        )
+        deshab_macro = not contexto_macro_activo
+        cfg["contexto_macro_activo"] = contexto_macro_activo
+
         escena_inicial = escena_desde_cfg(cfg)
         if "macro_escena_select" not in st.session_state:
             st.session_state["macro_escena_select"] = escena_inicial
+        else:
+            esc_actual_raw = str(st.session_state["macro_escena_select"]).strip()
+            esc_norm = ALIAS_ESCENAS_MACRO.get(esc_actual_raw, esc_actual_raw)
+            st.session_state["macro_escena_select"] = (
+                esc_norm if esc_norm in ESCENAS_MACRO else "Día normal"
+            )
 
         modo_init = str(cfg.get("modo_macro", "NORMAL")).upper()
         if modo_init not in ("NORMAL", "RIESGO_ON", "RIESGO_OFF", "EVENTO_PROXIMO"):
@@ -419,34 +566,47 @@ def render_contexto_macro(cfg: dict) -> dict:
                 cfg.get("bloquear_evento_macro", False)
             )
 
-        st.selectbox(
-            "Escena del mercado (rápida)",
+        escena_sel = st.selectbox(
+            "Escena del mercado",
             options=list(ESCENAS_MACRO.keys()),
             key="macro_escena_select",
+            disabled=deshab_macro,
             on_change=_sincronizar_escena_macro,
-            help="Elige una situación habitual o 'Personalizado' para ajustar cada campo.",
+            help="Elige una situación habitual o 'Personalizado' para ajustar entorno y dirección manualmente.",
         )
 
-        modo_macro = st.selectbox(
-            "Entorno del día",
-            options=["NORMAL", "RIESGO_ON", "RIESGO_OFF", "EVENTO_PROXIMO"],
-            key="macro_modo_select",
-            on_change=_marcar_escena_personalizada,
-            help="NORMAL: sin ajuste extra | RIESGO_ON/OFF: apetito de riesgo del mercado | EVENTO_PROXIMO: cerca de un dato o noticia.",
-        )
-        sesgo_macro = st.selectbox(
-            "Dirección macro preferida",
-            options=["NEUTRAL", "ALCISTA", "BAJISTA"],
-            key="macro_sesgo_select",
-            on_change=_marcar_escena_personalizada,
-            help="Favorece compras (ALCISTA), ventas (BAJISTA) o sin preferencia (NEUTRAL).",
-        )
+        if escena_sel == "Personalizado":
+            modo_macro = st.selectbox(
+                "Entorno del día",
+                options=["NORMAL", "RIESGO_ON", "RIESGO_OFF", "EVENTO_PROXIMO"],
+                format_func=lambda v: ETIQUETAS_MODO_MACRO.get(v, v),
+                key="macro_modo_select",
+                disabled=deshab_macro,
+                help="Normal: sin ajuste extra | Apetito de riesgo / Cautela: modula el peso macro | Evento próximo: cerca de un dato o noticia.",
+            )
+            sesgo_macro = st.selectbox(
+                "Dirección macro preferida",
+                options=["NEUTRAL", "ALCISTA", "BAJISTA"],
+                format_func=lambda v: ETIQUETAS_SESGO_MACRO.get(v, v),
+                key="macro_sesgo_select",
+                disabled=deshab_macro,
+                help="Favorece compras (Alcista), ventas (Bajista) o sin preferencia (Neutral).",
+            )
+        else:
+            modo_esc, sesgo_esc, _ = ESCENAS_MACRO[escena_sel]
+            modo_macro = str(modo_esc or "NORMAL")
+            sesgo_macro = str(sesgo_esc or "NEUTRAL")
+            st.session_state["macro_modo_select"] = modo_macro
+            st.session_state["macro_sesgo_select"] = sesgo_macro
+
+        if deshab_macro:
+            st.caption("⏸️ Contexto macro desactivado (multiplicador fijo en 1.00).")
 
         st.markdown("**Aviso rápido de noticia**")
         pausa_inmediata_noticia = st.checkbox(
             "Pausar señales ahora por noticia",
             key="macro_pausa_chk",
-            on_change=_marcar_escena_personalizada,
+            disabled=deshab_macro,
             help="Actívalo si sale una noticia repentina y quieres frenar señales al instante.",
         )
         alcance_pausa_noticia = st.selectbox(
@@ -455,44 +615,75 @@ def render_contexto_macro(cfg: dict) -> dict:
             index=0
             if cfg.get("alcance_pausa_noticia", "Todos los activos") == "Todos los activos"
             else 1,
-            help="Elige si frena todo el panel o solo los tickers que escribas abajo.",
+            disabled=deshab_macro or not pausa_inmediata_noticia,
+            help="Elige si frena todo el panel o solo los tickers seleccionados.",
         )
-        tickers_pausa_noticia = st.text_input(
-            "Activos pausados por noticia",
-            value=str(cfg.get("tickers_pausa_noticia", "")),
-            placeholder="Ej: SPY, QQQ, NVDA, AAPL",
-            help="Escribe los símbolos separados por coma (se usa si eliges 'Solo activos indicados').",
+
+        raw_tks_guardados = str(
+            st.session_state.get(
+                "mem_tickers_pausa_noticia", cfg.get("tickers_pausa_noticia", "")
+            )
+        ).strip()
+        lista_tks_guardados = list(
+            dict.fromkeys(
+                t.strip().upper()
+                for t in raw_tks_guardados.replace(";", ",").split(",")
+                if t.strip()
+            )
         )
+        if pausa_inmediata_noticia and alcance_pausa_noticia == "Solo activos indicados":
+            opciones_pausa = list(
+                dict.fromkeys(
+                    [str(t).strip().upper() for t in (activos_disponibles or []) if str(t).strip()]
+                    + lista_tks_guardados
+                )
+            )
+            if "macro_tickers_pausa_sel" not in st.session_state:
+                st.session_state["macro_tickers_pausa_sel"] = list(lista_tks_guardados)
+            else:
+                st.session_state["macro_tickers_pausa_sel"] = [
+                    t for t in st.session_state["macro_tickers_pausa_sel"] if t in opciones_pausa
+                ]
+            sel_pausa = st.multiselect(
+                "Activos pausados por noticia",
+                options=opciones_pausa,
+                key="macro_tickers_pausa_sel",
+                disabled=deshab_macro,
+                placeholder="Selecciona uno o más tickers...",
+            )
+            tickers_pausa_noticia = ", ".join(sel_pausa)
+            st.session_state["mem_tickers_pausa_noticia"] = tickers_pausa_noticia
+        else:
+            tickers_pausa_noticia = raw_tks_guardados
 
         st.markdown("**Horario de datos y noticias programadas**")
         bloquear_evento_macro = st.checkbox(
             "Pausar señales cerca de eventos programados",
             key="macro_bloqueo_chk",
-            on_change=_marcar_escena_personalizada,
-        )
-        ventana_macro_min = st.slider(
-            "Minutos antes y después del evento",
-            min_value=5,
-            max_value=60,
-            value=int(cfg.get("ventana_macro_min", 15)),
-            step=5,
-        )
-        mult_evento_macro = st.slider(
-            "Fuerza de señal durante evento (0.2 = muy cauteloso, 1.0 = normal)",
-            min_value=0.20,
-            max_value=1.00,
-            value=float(cfg.get("mult_evento_macro", 0.65)),
-            step=0.05,
+            disabled=deshab_macro,
         )
 
-        st.caption(f"Hora actual de referencia (NY): {ahora_ny_str()}")
+        hora_ref_txt = ahora_ny_str()
+        if st.session_state.get("toggle_modo_replay") and st.session_state.get("replay_ts_iso"):
+            try:
+                import pandas as pd
+
+                ts_rep = pd.Timestamp(st.session_state["replay_ts_iso"]).tz_convert("America/New_York")
+                hora_ref_txt = f"{ts_rep.strftime('%Y-%m-%d %H:%M NY')} (Replay)"
+            except Exception:
+                pass
+        st.caption(f"Hora de referencia (NY): {hora_ref_txt}")
+
         df_eventos_init = normalizar_df_eventos(cfg.get("eventos_macro"))
         eventos_editados = st.data_editor(
             df_eventos_init,
             num_rows="dynamic",
             width="stretch",
             hide_index=True,
+            disabled=deshab_macro,
+            column_order=["activo", "hora_ny", "evento", "impacto", "activos", "todo_el_dia"],
             column_config={
+                "activo": st.column_config.CheckboxColumn("Activa", width="small"),
                 "hora_ny": st.column_config.TextColumn("Hora NY", width="small"),
                 "evento": st.column_config.TextColumn("Evento", width="medium"),
                 "impacto": st.column_config.SelectboxColumn(
@@ -506,7 +697,6 @@ def render_contexto_macro(cfg: dict) -> dict:
                     width="medium",
                 ),
                 "todo_el_dia": st.column_config.CheckboxColumn("Todo el día", width="small"),
-                "activo": st.column_config.CheckboxColumn("Activa", width="small"),
             },
             key="editor_eventos_macro_df",
         )
@@ -522,18 +712,39 @@ def render_contexto_macro(cfg: dict) -> dict:
             f"Activas: {activas_cnt} (todo el día: {todo_dia_cnt}). Guarda con 💾 Guardar."
         )
 
-        st.caption(
-            "Vuelve a 'Día normal' y desactiva pausa inmediata y bloqueo de evento."
+        hay_eventos_o_modo = (activas_cnt > 0) or (modo_macro == "EVENTO_PROXIMO")
+        hay_reduccion_activa = hay_eventos_o_modo or pausa_inmediata_noticia
+
+        ventana_macro_min = st.slider(
+            "Minutos antes y después del evento",
+            min_value=5,
+            max_value=60,
+            value=int(cfg.get("ventana_macro_min", 15)),
+            step=5,
+            disabled=deshab_macro or not hay_eventos_o_modo,
         )
+        mult_evento_macro = st.slider(
+            "Fuerza de señal durante evento",
+            min_value=0.20,
+            max_value=1.00,
+            value=float(cfg.get("mult_evento_macro", 0.65)),
+            step=0.05,
+            disabled=deshab_macro or not hay_reduccion_activa,
+            help="0.20 = muy cauteloso, 1.00 = normal (sin reducción de confluencia).",
+        )
+
         st.button(
             "🔄 Restablecer Normal",
             use_container_width=True,
             key="btn_reset_macro_normal",
+            disabled=deshab_macro,
             on_click=restablecer_estado_macro_normal,
+            help="Vuelve a 'Día normal' y desactiva la pausa inmediata y el bloqueo de eventos.",
         )
 
     return {
-        "escena_macro": st.session_state.get("macro_escena_select", escena_inicial),
+        "contexto_macro_activo": contexto_macro_activo,
+        "escena_macro": escena_sel,
         "modo_macro": modo_macro,
         "sesgo_macro": sesgo_macro,
         "pausa_inmediata_noticia": pausa_inmediata_noticia,
@@ -546,7 +757,12 @@ def render_contexto_macro(cfg: dict) -> dict:
     }
 
 
-def render_ajustes_avanzados(cfg: dict, activos_disponibles: list[str] | None = None) -> dict:
+def render_ajustes_avanzados(
+    cfg: dict,
+    activos_disponibles: list[str] | None = None,
+    gestion_riesgo_activa: bool = True,
+    marco_activo: str = "5m",
+) -> dict:
     with st.sidebar.expander("🔧 Ajustes Avanzados", expanded=False):
         filtro_filas_info = render_controles_filtro_filas_tablas(
             activos_disponibles=activos_disponibles or [],
@@ -556,9 +772,15 @@ def render_ajustes_avanzados(cfg: dict, activos_disponibles: list[str] | None = 
 
         st.divider()
 
+        if "chk_umbral_confluencia" not in st.session_state:
+            st.session_state["chk_umbral_confluencia"] = bool(
+                cfg.get(
+                    "usar_umbral_personalizado",
+                    cfg.get("umbral_confluencia_habilitado", False),
+                )
+            )
         usar_umbral_personalizado = st.checkbox(
             "Personalizar umbral de confluencia",
-            value=bool(cfg.get("usar_umbral_personalizado", False)),
             key="chk_umbral_confluencia",
             help="Si está desactivado, el slider conserva su posición visual pero el cálculo usa internamente 7.0.",
         )
@@ -581,9 +803,12 @@ def render_ajustes_avanzados(cfg: dict, activos_disponibles: list[str] | None = 
             else UMBRAL_CONFLUENCIA_DEFAULT
         )
 
+        if "chk_filtros_combustible" not in st.session_state:
+            st.session_state["chk_filtros_combustible"] = bool(
+                cfg.get("filtros_combustible_activos", False)
+            )
         filtros_combustible_activos = st.checkbox(
             "Activar filtros de combustible y ruptura",
-            value=bool(cfg.get("filtros_combustible_activos", False)),
             key="chk_filtros_combustible",
             help="Si está desactivado, no bloquea señales por RVOL o rango ORB mínimos.",
         )
@@ -615,48 +840,208 @@ def render_ajustes_avanzados(cfg: dict, activos_disponibles: list[str] | None = 
             key="slider_rango_orb_min",
         )
 
-        exigir_alineacion_mtf = st.checkbox(
-            "Exigir alineación MTF en señales",
-            value=bool(cfg.get("exigir_alineacion_mtf", False)),
-            key="chk_exigir_mtf",
+        if "chk_filtro_anti_chasing" not in st.session_state:
+            st.session_state["chk_filtro_anti_chasing"] = bool(
+                cfg.get("filtro_anti_chasing", True)
+            )
+        filtro_anti_chasing = st.checkbox(
+            "Activar filtro anti-chasing (extensión VWAP)",
+            key="chk_filtro_anti_chasing",
+            help="Evita entrar tarde marcando ESPERAR (EXTENDIDO) cuando el precio se aleja demasiado del VWAP.",
+        )
+        _asegurar_estado_slider(
+            "slider_max_ext_vwap_atr",
+            float(cfg.get("max_ext_vwap_atr", 2.50)),
+        )
+        max_ext_vwap_atr = st.slider(
+            "Máx. extensión sobre VWAP (× ATR)",
+            min_value=1.0,
+            max_value=5.0,
+            step=0.25,
+            disabled=not filtro_anti_chasing,
+            key="slider_max_ext_vwap_atr",
         )
 
-        marcos_cfg = cfg.get("marcos_consenso_mtf", ["5m", "15m", "1h", "4h", "1D", "1W"])
+        if "chk_filtro_regimen_chop" not in st.session_state:
+            st.session_state["chk_filtro_regimen_chop"] = bool(
+                cfg.get("filtro_regimen_chop", True)
+            )
+        filtro_regimen_chop = st.checkbox(
+            "Bloquear rupturas en mercado lateral",
+            key="chk_filtro_regimen_chop",
+            help="Evita falsas rupturas cuando el Choppiness Index indica mercado lateral (permite liberaciones reales de TTM Squeeze).",
+        )
+
+        if "chk_filtro_calidad_vela" not in st.session_state:
+            st.session_state["chk_filtro_calidad_vela"] = bool(
+                cfg.get("filtro_calidad_vela", True)
+            )
+        filtro_calidad_vela = st.checkbox(
+            "Exigir calidad de vela",
+            key="chk_filtro_calidad_vela",
+            help="Filtra rupturas y señales contra velas con mecha de rechazo dominante o cierre débil.",
+        )
+
+        if "chk_filtro_espacio_niveles" not in st.session_state:
+            st.session_state["chk_filtro_espacio_niveles"] = bool(
+                cfg.get("filtro_espacio_niveles", True)
+            )
+        filtro_espacio_niveles = st.checkbox(
+            "Exigir espacio libre a niveles clave",
+            key="chk_filtro_espacio_niveles",
+            help="Evita entrar justo contra un techo o piso clave (máximo, mínimo o cierre de ayer, pre-market o semana anterior) antes de alcanzar tu objetivo.",
+        )
+        if gestion_riesgo_activa:
+            _asegurar_estado_slider(
+                "slider_espacio_min_tp_pct",
+                float(
+                    np.clip(
+                        float(
+                            st.session_state.get(
+                                "mem_espacio_min_tp_pct",
+                                cfg.get("espacio_min_tp_pct", 50.0),
+                            )
+                        ),
+                        20.0,
+                        95.0,
+                    )
+                ),
+            )
+            espacio_min_tp_pct = st.slider(
+                "Espacio mínimo libre hacia el TP (%)",
+                min_value=20.0,
+                max_value=95.0,
+                step=5.0,
+                disabled=not filtro_espacio_niveles,
+                key="slider_espacio_min_tp_pct",
+            )
+            st.session_state["mem_espacio_min_tp_pct"] = float(espacio_min_tp_pct)
+            espacio_min_atr = float(
+                st.session_state.get(
+                    "mem_espacio_min_atr", cfg.get("espacio_min_atr", 1.50)
+                )
+            )
+        else:
+            _asegurar_estado_slider(
+                "slider_espacio_min_atr",
+                float(
+                    np.clip(
+                        float(
+                            st.session_state.get(
+                                "mem_espacio_min_atr",
+                                cfg.get("espacio_min_atr", 1.50),
+                            )
+                        ),
+                        0.50,
+                        3.00,
+                    )
+                ),
+            )
+            espacio_min_atr = st.slider(
+                "Espacio mínimo libre (× ATR)",
+                min_value=0.50,
+                max_value=3.00,
+                step=0.25,
+                disabled=not filtro_espacio_niveles,
+                key="slider_espacio_min_atr",
+                help="Distancia mínima libre en múltiplos de ATR hasta el nivel clave más cercano cuando Gestión de Riesgo está desactivada.",
+            )
+            st.session_state["mem_espacio_min_atr"] = float(espacio_min_atr)
+            espacio_min_tp_pct = float(
+                st.session_state.get(
+                    "mem_espacio_min_tp_pct", cfg.get("espacio_min_tp_pct", 50.0)
+                )
+            )
+
+        if "chk_espacio_solo_veredicto" not in st.session_state:
+            st.session_state["chk_espacio_solo_veredicto"] = bool(
+                cfg.get("espacio_solo_con_veredicto", False)
+            )
+        espacio_solo_con_veredicto = st.checkbox(
+            "Solo calcular Espacio cuando hay veredicto",
+            key="chk_espacio_solo_veredicto",
+            help="Si está activado, Espacio muestra '-' en filas ESPERAR / NEUTRAL y solo se calcula cuando hay señal o aviso específico.",
+        )
+
+        if "chk_exigir_mtf" not in st.session_state:
+            st.session_state["chk_exigir_mtf"] = bool(
+                cfg.get("exigir_alineacion_mtf", False)
+            )
+        exigir_alineacion_mtf = st.checkbox(
+            "Exigir alineación MTF en señales",
+            key="chk_exigir_mtf",
+            help="Valida que los marcos seleccionados acompañen la señal (2 de 3 entre EMA 9/21, VWAP y SuperTrend, sin chop lateral extremo) y marca ESPERAR (CONTRA MTF) si discrepan.",
+        )
+
+        if "mtf_modo_seleccion_radio" not in st.session_state:
+            modo_mtf_cfg = str(cfg.get("mtf_modo_seleccion", "Automático")).strip()
+            st.session_state["mtf_modo_seleccion_radio"] = (
+                modo_mtf_cfg if modo_mtf_cfg in ("Automático", "Manual") else "Automático"
+            )
+        mtf_modo_seleccion = st.radio(
+            "Marcos para el consenso",
+            options=["Automático", "Manual"],
+            horizontal=True,
+            disabled=not exigir_alineacion_mtf,
+            key="mtf_modo_seleccion_radio",
+            help="Automático usa siempre los marcos superiores al marco activo (5m → 15m/1h, 15m → 1h/4h, 1h → 4h/1D, 4h → 1D/1W, 1D → 1W). Manual te deja elegir libremente.",
+        )
+
+        marcos_cfg = list(
+            st.session_state.get(
+                "mem_marcos_consenso_mtf",
+                cfg.get("marcos_consenso_mtf", ["5m", "15m", "1h"]),
+            )
+        )
         todos_marcos_mtf = ["5m", "15m", "1h", "4h", "1D", "1W"]
-        for m in todos_marcos_mtf:
-            chk_key = f"mtf_chk_{m}"
-            if chk_key not in st.session_state:
-                st.session_state[chk_key] = m in marcos_cfg
+        if mtf_modo_seleccion == "Manual":
+            for m in todos_marcos_mtf:
+                chk_key = f"mtf_chk_{m}"
+                if chk_key not in st.session_state:
+                    st.session_state[chk_key] = m in marcos_cfg
 
-        st.caption("Marcos para el consenso:")
-        c1, c2, c3 = st.columns(3)
-        m_5m = c1.checkbox("5m", disabled=not exigir_alineacion_mtf, key="mtf_chk_5m")
-        m_15m = c2.checkbox("15m", disabled=not exigir_alineacion_mtf, key="mtf_chk_15m")
-        m_1h = c3.checkbox("1h", disabled=not exigir_alineacion_mtf, key="mtf_chk_1h")
+            c1, c2, c3 = st.columns(3)
+            m_5m = c1.checkbox("5m", disabled=not exigir_alineacion_mtf, key="mtf_chk_5m")
+            m_15m = c2.checkbox("15m", disabled=not exigir_alineacion_mtf, key="mtf_chk_15m")
+            m_1h = c3.checkbox("1h", disabled=not exigir_alineacion_mtf, key="mtf_chk_1h")
 
-        c4, c5, c6 = st.columns(3)
-        m_4h = c4.checkbox("4h", disabled=not exigir_alineacion_mtf, key="mtf_chk_4h")
-        m_1d = c5.checkbox("1D", disabled=not exigir_alineacion_mtf, key="mtf_chk_1D")
-        m_1w = c6.checkbox("1W", disabled=not exigir_alineacion_mtf, key="mtf_chk_1W")
+            c4, c5, c6 = st.columns(3)
+            m_4h = c4.checkbox("4h", disabled=not exigir_alineacion_mtf, key="mtf_chk_4h")
+            m_1d = c5.checkbox("1D", disabled=not exigir_alineacion_mtf, key="mtf_chk_1D")
+            m_1w = c6.checkbox("1W", disabled=not exigir_alineacion_mtf, key="mtf_chk_1W")
 
-        marcos_consenso_mtf = [
-            m
-            for m, chk in [
-                ("5m", m_5m),
-                ("15m", m_15m),
-                ("1h", m_1h),
-                ("4h", m_4h),
-                ("1D", m_1d),
-                ("1W", m_1w),
+            marcos_consenso_mtf = [
+                m
+                for m, chk in [
+                    ("5m", m_5m),
+                    ("15m", m_15m),
+                    ("1h", m_1h),
+                    ("4h", m_4h),
+                    ("1D", m_1d),
+                    ("1W", m_1w),
+                ]
+                if chk
             ]
-            if chk
-        ]
+            st.session_state["mem_marcos_consenso_mtf"] = list(marcos_consenso_mtf)
+        else:
+            from advisor.contexto_evaluador import ContextoMercadoMixin
 
+            marcos_auto = ContextoMercadoMixin.marcos_superiores_para(marco_activo)
+            st.caption(
+                f"Marcos superiores para **{marco_activo}**: {', '.join(marcos_auto)}"
+            )
+            marcos_consenso_mtf = list(marcos_cfg)
+
+        if "mtf_regla_consenso_radio" not in st.session_state:
+            st.session_state["mtf_regla_consenso_radio"] = (
+                "100% alineados"
+                if bool(cfg.get("consenso_mtf_estricto", True))
+                else "Mayoría (>50%)"
+            )
         consenso_mtf_estricto = (
             st.radio(
                 "Regla de consenso:",
                 options=["100% alineados", "Mayoría (>50%)"],
-                index=0 if bool(cfg.get("consenso_mtf_estricto", True)) else 1,
                 horizontal=True,
                 disabled=not exigir_alineacion_mtf,
                 key="mtf_regla_consenso_radio",
@@ -665,9 +1050,12 @@ def render_ajustes_avanzados(cfg: dict, activos_disponibles: list[str] | None = 
         )
 
         st.markdown("**Ponderación de Confluencia (Score Total)**")
+        if "chk_ponderacion_score" not in st.session_state:
+            st.session_state["chk_ponderacion_score"] = bool(
+                cfg.get("ponderacion_personalizada_activa", False)
+            )
         ponderacion_personalizada_activa = st.checkbox(
             "Activar ponderación personalizada de Estrategias / Indicadores / Flujo",
-            value=bool(cfg.get("ponderacion_personalizada_activa", False)),
             key="chk_ponderacion_score",
             help="Si está desactivado, se usa la ponderación estándar del sistema (50% Estrategias, 30% Indicadores, 20% Flujo).",
         )
@@ -708,31 +1096,78 @@ def render_ajustes_avanzados(cfg: dict, activos_disponibles: list[str] | None = 
                 st.caption("Suma actual de pesos: 1.00 ✅")
 
         st.markdown("**Búsqueda direccional en 1D**")
+        if "busqueda_direccional_1d_cb" not in st.session_state:
+            st.session_state["busqueda_direccional_1d_cb"] = bool(
+                cfg.get("busqueda_direccional_1d", False)
+            )
         busqueda_direccional_1d = st.checkbox(
             "Búsqueda direccional en 1D",
-            value=bool(cfg.get("busqueda_direccional_1d", False)),
             key="busqueda_direccional_1d_cb",
-            help="Filtra las señales para operar solo a favor de la dirección clara de la vela diaria (1D).",
+            help="Permite solo compras o solo ventas cuando el gráfico diario (1D) confirma esa dirección (mismo criterio que MTF: 2 de 3 entre EMA 9/21, Ref Vol 20 y SuperTrend, sin chop lateral extremo).",
         )
+        modos_1d_validos = ("Solo compras", "Solo ventas", "A favor de 1D")
+        if "modo_busqueda_1d_radio" not in st.session_state:
+            modo_1d_cfg = str(cfg.get("modo_busqueda_1d", "Solo compras")).strip()
+            st.session_state["modo_busqueda_1d_radio"] = (
+                modo_1d_cfg if modo_1d_cfg in modos_1d_validos else "Solo compras"
+            )
         modo_busqueda_1d = st.radio(
             "Dirección permitida en 1D",
-            options=["Solo compras", "Solo ventas"],
-            index=0 if cfg.get("modo_busqueda_1d", "Solo compras") == "Solo compras" else 1,
+            options=list(modos_1d_validos),
             disabled=not busqueda_direccional_1d,
             key="modo_busqueda_1d_radio",
             horizontal=True,
+            help="Solo compras / Solo ventas fija un lado para toda la lista; A favor de 1D adapta el lado automáticamente según la tendencia diaria de cada activo.",
+        )
+
+        st.markdown("**Desaceleración de Tendencia (Salidas)**")
+        if "chk_deteccion_desaceleracion" not in st.session_state:
+            st.session_state["chk_deteccion_desaceleracion"] = bool(
+                cfg.get("deteccion_desaceleracion_activa", True)
+            )
+        deteccion_desaceleracion_activa = st.checkbox(
+            "Activar estado intermedio DESACELERANDO",
+            key="chk_deteccion_desaceleracion",
+            help="Sigue el ciclo NEUTRAL → COMPRA/VENTA → DESACELERANDO → NEUTRAL para avisar pérdida real de impulso antes del giro y filtrar falsos positivos.",
+        )
+        sens_opciones = ["Sensible", "Balanceada", "Alta precisión"]
+        if "radio_sensibilidad_desaceleracion" not in st.session_state:
+            sens_cfg = str(
+                cfg.get("sensibilidad_desaceleracion", "Balanceada")
+            ).strip()
+            st.session_state["radio_sensibilidad_desaceleracion"] = (
+                sens_cfg if sens_cfg in sens_opciones else "Balanceada"
+            )
+        sensibilidad_desaceleracion = st.radio(
+            "Precisión del detector de salida",
+            options=sens_opciones,
+            disabled=not deteccion_desaceleracion_activa,
+            key="radio_sensibilidad_desaceleracion",
+            horizontal=True,
+            help="Sensible: avisa antes sin confirmación de 2 velas. Balanceada: confirmación de 2 velas y filtro contra pausas sanas (recomendada). Alta precisión: exige 3+ señales simultáneas.",
         )
 
     return {
         **filtro_filas_info,
         **filtro_estados_info,
         "usar_umbral_personalizado": usar_umbral_personalizado,
+        "umbral_confluencia_habilitado": usar_umbral_personalizado,
         "umbral_veredicto": umbral_veredicto,
+        "umbral_slider_guardado": float(valor_slider_umbral),
         "filtros_combustible_activos": filtros_combustible_activos,
         "rvol_min_senal": rvol_min_senal,
         "rvol_min_ruptura": rvol_min_ruptura,
         "rango_orb_min_pct": rango_orb_min_pct,
+        "filtro_anti_chasing": filtro_anti_chasing,
+        "max_ext_vwap_atr": float(max_ext_vwap_atr),
+        "filtro_regimen_chop": filtro_regimen_chop,
+        "filtro_calidad_vela": filtro_calidad_vela,
+        "filtro_espacio_niveles": filtro_espacio_niveles,
+        "espacio_min_tp_pct": float(espacio_min_tp_pct),
+        "espacio_min_atr": float(espacio_min_atr),
+        "espacio_solo_con_veredicto": bool(espacio_solo_con_veredicto),
         "exigir_alineacion_mtf": exigir_alineacion_mtf,
+        "mtf_modo_seleccion": mtf_modo_seleccion,
         "marcos_consenso_mtf": marcos_consenso_mtf,
         "consenso_mtf_estricto": consenso_mtf_estricto,
         "ponderacion_personalizada_activa": ponderacion_personalizada_activa,
@@ -741,4 +1176,6 @@ def render_ajustes_avanzados(cfg: dict, activos_disponibles: list[str] | None = 
         "peso_flujo": peso_flujo,
         "busqueda_direccional_1d": busqueda_direccional_1d,
         "modo_busqueda_1d": modo_busqueda_1d,
+        "deteccion_desaceleracion_activa": deteccion_desaceleracion_activa,
+        "sensibilidad_desaceleracion": sensibilidad_desaceleracion,
     }

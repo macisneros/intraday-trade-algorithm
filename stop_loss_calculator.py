@@ -1,17 +1,29 @@
 from __future__ import annotations
 
+import math
 from typing import Any
 import numpy as np
 import pandas as pd
 
 METODOS_SL_VALIDOS = (
-    "ATR + Piso %",
+    "ATR + Piso mínimo",
     "Porcentaje fijo del precio",
     "Estructura reciente",
     "Rango ORB",
     "Bandas de volatilidad",
     "Rango de velas / canal",
 )
+
+ALIAS_METODOS_SL = {
+    "ATR + Piso %": "ATR + Piso mínimo",
+}
+
+
+def normalizar_metodo_sl(metodo_sl: Any) -> str:
+    """Normaliza el nombre del método de SL manteniendo compatibilidad con nombres legados."""
+    txt = str(metodo_sl or "ATR + Piso mínimo").strip()
+    txt = ALIAS_METODOS_SL.get(txt, txt)
+    return txt if txt in METODOS_SL_VALIDOS else "ATR + Piso mínimo"
 
 VEREDICTOS_COMPRA = {"COMPRA", "LONG", "BUY"}
 VEREDICTOS_VENTA = {"VENTA", "SHORT", "SELL"}
@@ -65,7 +77,7 @@ def _a_int_seguro(valor: Any, default: int = 20) -> int:
 def calcular_delta_seguridad(
     precio: float,
     atr: float = 0.0,
-    delta_sl_valor: float = 0.0,
+    delta_sl_valor: float | None = None,
     tipo_delta_sl: str = "%",
     delta_sl_pct: float | None = None,
 ) -> float:
@@ -75,7 +87,7 @@ def calcular_delta_seguridad(
     if tipo not in ("%", "$"):
         tipo = "%"
 
-    if delta_sl_valor is not None and _a_float_seguro(delta_sl_valor, 0.0) != 0.0:
+    if delta_sl_valor is not None:
         valor_raw = _a_float_seguro(delta_sl_valor, 0.0)
     elif delta_sl_pct is not None:
         valor_raw = _a_float_seguro(delta_sl_pct, 0.0)
@@ -117,7 +129,7 @@ def calcular_distancia_base_sl(
     df_marco: pd.DataFrame | None = None,
     orb_high: float | None = None,
     orb_low: float | None = None,
-    metodo_sl: str = "ATR + Piso %",
+    metodo_sl: str = "ATR + Piso mínimo",
     mult_atr_sl: float = 1.50,
     piso_sl_pct: float = 0.20,
     tipo_piso_sl: str = "%",
@@ -131,9 +143,7 @@ def calcular_distancia_base_sl(
         return 0.0
 
     direccion = normalizar_direccion_veredicto(veredicto) or "COMPRA"
-    metodo = str(metodo_sl or "ATR + Piso %").strip()
-    if metodo not in METODOS_SL_VALIDOS:
-        metodo = "ATR + Piso %"
+    metodo = normalizar_metodo_sl(metodo_sl)
 
     atr_val = max(0.0, _a_float_seguro(atr, 0.0))
     mult_atr = max(0.05, _a_float_seguro(mult_atr_sl, 1.50))
@@ -150,7 +160,7 @@ def calcular_distancia_base_sl(
 
     if metodo == "Porcentaje fijo del precio":
         dist = precio_val * (fijo_pct / 100.0)
-    elif metodo == "ATR + Piso %":
+    elif metodo == "ATR + Piso mínimo":
         dist = max(atr_abs, piso_abs) if atr_abs > 0.0 else piso_abs
     elif metodo == "Estructura reciente":
         dist = 0.0
@@ -192,10 +202,12 @@ def calcular_distancia_base_sl(
                 if std > 0.0:
                     if direccion == "COMPRA":
                         banda_inf = media - (2.0 * std)
-                        dist = abs(precio_val - banda_inf)
+                        if 0.0 < banda_inf < precio_val:
+                            dist = precio_val - banda_inf
                     else:
                         banda_sup = media + (2.0 * std)
-                        dist = abs(banda_sup - precio_val)
+                        if banda_sup > precio_val > 0.0:
+                            dist = banda_sup - precio_val
         if dist <= 0.0:
             dist = atr_abs if atr_abs > 0.0 else piso_abs
         if dist <= 0.0:
@@ -216,6 +228,8 @@ def calcular_distancia_base_sl(
             dist = atr_abs if atr_abs > 0.0 else piso_abs
         if dist <= 0.0:
             dist = precio_val * 0.005
+        elif piso_abs > 0.0:
+            dist = max(dist, piso_abs)
     else:
         dist = max(atr_abs, piso_abs) if atr_abs > 0.0 else piso_abs
 
@@ -229,14 +243,14 @@ def calcular_distancia_stop_loss(
     df_marco: pd.DataFrame | None = None,
     orb_high: float | None = None,
     orb_low: float | None = None,
-    metodo_sl: str = "ATR + Piso %",
+    metodo_sl: str = "ATR + Piso mínimo",
     mult_atr_sl: float = 1.50,
     piso_sl_pct: float = 0.20,
     tipo_piso_sl: str = "%",
     sl_pct_fijo: float = 0.50,
     lookback_estructura_sl: int = 20,
     mult_rango_sl: float = 1.00,
-    delta_sl_valor: float = 0.0,
+    delta_sl_valor: float | None = None,
     tipo_delta_sl: str = "%",
     delta_sl_pct: float | None = None,
 ) -> float:
@@ -276,24 +290,27 @@ def calcular_ejecucion_trade(
     df_marco: pd.DataFrame | None = None,
     orb_high: float | None = None,
     orb_low: float | None = None,
-    metodo_sl: str = "ATR + Piso %",
+    metodo_sl: str = "ATR + Piso mínimo",
     mult_atr_sl: float = 1.50,
     piso_sl_pct: float = 0.20,
     tipo_piso_sl: str = "%",
     sl_pct_fijo: float = 0.50,
     lookback_estructura_sl: int = 20,
     mult_rango_sl: float = 1.00,
-    delta_sl_valor: float = 0.0,
+    delta_sl_valor: float | None = None,
     tipo_delta_sl: str = "%",
     delta_sl_pct: float | None = None,
+    exposicion_max_pct: float = 100.0,
+    permitir_fraccionadas: bool = False,
 ) -> dict[str, Any]:
-    """Calcula Acciones, SL, TP y Riesgo_$ solo cuando el veredicto es accionable."""
+    """Calcula Acciones, Inversión_$, SL, TP y Riesgo_$ solo cuando el veredicto es accionable."""
     direccion = normalizar_direccion_veredicto(veredicto)
     precio_val = _a_float_seguro(precio, 0.0)
     if direccion is None or precio_val <= 0.0:
         return {
             "accionable": False,
             "acciones": None,
+            "inversion_usd": None,
             "sl": None,
             "tp": None,
             "riesgo_usd": None,
@@ -322,6 +339,7 @@ def calcular_ejecucion_trade(
         return {
             "accionable": False,
             "acciones": None,
+            "inversion_usd": None,
             "sl": None,
             "tp": None,
             "riesgo_usd": None,
@@ -331,13 +349,38 @@ def calcular_ejecucion_trade(
     cap_val = max(0.0, _a_float_seguro(capital, 0.0))
     r_pct = max(0.0, _a_float_seguro(riesgo_pct, 0.0))
     rr_val = max(0.1, _a_float_seguro(ratio_rr, 2.0))
+    exp_pct = float(np.clip(_a_float_seguro(exposicion_max_pct, 100.0), 5.0, 100.0))
 
     riesgo_presupuesto = cap_val * r_pct
-    acciones = int(riesgo_presupuesto // stop_dist) if riesgo_presupuesto > 0.0 else 0
+    poder_compra_trade = cap_val * (exp_pct / 100.0)
+    usar_frac = bool(permitir_fraccionadas)
+
+    if usar_frac:
+        acciones_riesgo = (riesgo_presupuesto / stop_dist) if riesgo_presupuesto > 0.0 else 0.0
+        max_acciones_capital = (
+            (poder_compra_trade / precio_val)
+            if poder_compra_trade > 0.0 and precio_val > 0.0
+            else 0.0
+        )
+        acciones_brutas = min(acciones_riesgo, max_acciones_capital)
+        if acciones_brutas >= 1.0:
+            acciones = math.floor(acciones_brutas * 100.0 + 1e-9) / 100.0
+        else:
+            acciones = math.floor(acciones_brutas * 10000.0 + 1e-9) / 10000.0
+    else:
+        acciones_riesgo = int(riesgo_presupuesto // stop_dist) if riesgo_presupuesto > 0.0 else 0
+        max_acciones_capital = (
+            int(poder_compra_trade // precio_val)
+            if poder_compra_trade > 0.0 and precio_val > 0.0
+            else 0
+        )
+        acciones = min(acciones_riesgo, max_acciones_capital)
+
     if acciones <= 0:
         return {
             "accionable": False,
             "acciones": None,
+            "inversion_usd": None,
             "sl": None,
             "tp": None,
             "riesgo_usd": None,
@@ -351,11 +394,15 @@ def calcular_ejecucion_trade(
         sl_precio = max(0.01, precio_val + stop_dist)
         tp_precio = max(0.01, precio_val - (stop_dist * rr_val))
 
+    riesgo_real = acciones * abs(precio_val - sl_precio)
+    inversion_real = acciones * precio_val
+
     return {
         "accionable": True,
-        "acciones": int(acciones),
+        "acciones": round(float(acciones), 4) if usar_frac else int(acciones),
+        "inversion_usd": round(float(inversion_real), 2),
         "sl": round(float(sl_precio), 2),
         "tp": round(float(tp_precio), 2),
-        "riesgo_usd": round(float(riesgo_presupuesto), 2),
+        "riesgo_usd": round(float(riesgo_real), 2),
         "stop_dist": float(stop_dist),
     }

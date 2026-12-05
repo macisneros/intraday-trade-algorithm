@@ -31,10 +31,28 @@ CLAVES_FILTRO_ESTADOS_HM = (
 
 ESCENAS_MACRO = {
     "Día normal": ("NORMAL", "NEUTRAL", False),
-    "Mercado alcista (a favor de compras)": ("RIESGO_ON", "ALCISTA", False),
-    "Mercado defensivo / cautela": ("RIESGO_OFF", "BAJISTA", False),
+    "Mercado alcista": ("RIESGO_ON", "ALCISTA", False),
+    "Mercado defensivo": ("RIESGO_OFF", "BAJISTA", False),
     "Pausa por noticia / dato": ("EVENTO_PROXIMO", "NEUTRAL", True),
     "Personalizado": (None, None, None),
+}
+
+ALIAS_ESCENAS_MACRO = {
+    "Mercado alcista (a favor de compras)": "Mercado alcista",
+    "Mercado defensivo / cautela": "Mercado defensivo",
+}
+
+ETIQUETAS_MODO_MACRO = {
+    "NORMAL": "Normal",
+    "RIESGO_ON": "Apetito de riesgo",
+    "RIESGO_OFF": "Cautela / Defensivo",
+    "EVENTO_PROXIMO": "Evento próximo",
+}
+
+ETIQUETAS_SESGO_MACRO = {
+    "NEUTRAL": "Neutral",
+    "ALCISTA": "Alcista",
+    "BAJISTA": "Bajista",
 }
 
 
@@ -44,6 +62,7 @@ def estilo_activo(marco: str) -> str:
 
 def escena_desde_cfg(cfg: dict) -> str:
     escena_guardada = str(cfg.get("escena_macro", "")).strip()
+    escena_guardada = ALIAS_ESCENAS_MACRO.get(escena_guardada, escena_guardada)
     if escena_guardada in ESCENAS_MACRO:
         return escena_guardada
 
@@ -54,9 +73,9 @@ def escena_desde_cfg(cfg: dict) -> str:
     if modo == "NORMAL" and sesgo == "NEUTRAL" and not bloqueo:
         return "Día normal"
     if modo == "RIESGO_ON" and sesgo == "ALCISTA" and not bloqueo:
-        return "Mercado alcista (a favor de compras)"
+        return "Mercado alcista"
     if modo == "RIESGO_OFF" and sesgo == "BAJISTA" and not bloqueo:
-        return "Mercado defensivo / cautela"
+        return "Mercado defensivo"
     if modo == "EVENTO_PROXIMO" and bloqueo:
         return "Pausa por noticia / dato"
     return "Personalizado"
@@ -80,7 +99,7 @@ def limpiar_texto_celda(series: pd.Series, default_val: str) -> pd.Series:
 
 
 def normalizar_df_eventos(raw_eventos) -> pd.DataFrame:
-    cols = ["hora_ny", "evento", "impacto", "activos", "todo_el_dia", "activo"]
+    cols = ["activo", "hora_ny", "evento", "impacto", "activos", "todo_el_dia"]
     if isinstance(raw_eventos, pd.DataFrame):
         df = raw_eventos.copy()
     elif isinstance(raw_eventos, list):
@@ -299,13 +318,6 @@ def _sincronizar_filtro_estados_hm_a_cfg() -> None:
     cfg = st.session_state.setdefault("cfg_inicial", {})
     cfg.update(estado_actual)
     st.session_state["cfg_inicial"] = cfg
-
-    try:
-        from ui.state_manager import IntradayStateManager
-
-        IntradayStateManager.guardar_configuracion(cfg)
-    except Exception:
-        pass
 
 
 def render_controles_filtro_filas_tablas(
@@ -531,7 +543,11 @@ def render_controles_filtro_estados_heatmaps(cfg: dict) -> dict:
                 _sincronizar_filtro_estados_hm_a_cfg()
                 st.rerun()
 
-    _sincronizar_ultima_seleccion()
+    st.session_state["_hm_ultima_seleccion_estados"] = {
+        "long_alcista": long_alcista,
+        "neutral": neutral,
+        "short_bajista": short_bajista,
+    }
 
     return {
         "activo": True,
@@ -690,7 +706,7 @@ def filtrar_heatmaps_conjuntos_por_estados(
 
     cols_est = [
         c for c in base_est.columns
-        if c in ("E1_ORB", "E2_VWAP", "E3_ST", "E4_SQZ", "E5_VOL")
+        if c in ("E1_ORB", "E2_VWAP", "E3_ST", "E4_SQZ", "E5_VOL", "E6_PB")
         or (str(c).startswith("E") and len(str(c)) > 1 and str(c)[1].isdigit())
     ]
     cols_ind = [

@@ -34,6 +34,7 @@ class NtfyNotifier:
         tickers_especificos: set[str] | list[str] | None = None,
         tipo_senal: str = "Ambas",
         reglas_tickers: dict[str, str] | None = None,
+        alertar_desaceleracion: bool = True,
         ruta_historial: str = ".ntfy_historial.json",
         ruta_historial_alertas: str = ".ntfy_alertas_precio_historial.json",
     ):
@@ -63,6 +64,7 @@ class NtfyNotifier:
                 if tk and reg in self.TIPOS_SENAL_VALIDOS:
                     self.reglas_tickers[tk] = reg
                     self.tickers_especificos.add(tk)
+        self.alertar_desaceleracion = bool(alertar_desaceleracion)
         self.ruta_historial = Path(ruta_historial)
         self.ruta_historial_alertas = Path(ruta_historial_alertas)
 
@@ -382,10 +384,62 @@ class NtfyNotifier:
                 continue
 
             misma_vela_misma_senal = (
-                veredicto in ("COMPRA", "VENTA")
+                veredicto
+                in ("COMPRA", "VENTA", "COMPRA DESACELERANDO", "VENTA DESACELERANDO")
                 and veredicto == previo_veredicto
                 and bool(vela_actual)
                 and vela_actual == previa_vela
+            )
+
+            def _formatear_metricas_fila(row) -> tuple[str, str, str]:
+                conf_raw = row.get("Score_Total", row.get("Confluencia", "-"))
+                try:
+                    conf_txt = (
+                        f"{float(conf_raw):+.2f}" if pd.notna(conf_raw) else "-"
+                    )
+                except (TypeError, ValueError):
+                    conf_txt = str(conf_raw)
+
+                rvol_raw_v = row.get("RVOL", "-")
+                try:
+                    rvol_txt_v = (
+                        f"{float(rvol_raw_v):.2f}x"
+                        if pd.notna(rvol_raw_v)
+                        else "-"
+                    )
+                except (TypeError, ValueError):
+                    rvol_txt_v = str(rvol_raw_v)
+
+                impulso_v = str(row.get("Impulso", "") or "").strip()
+                if not impulso_v or impulso_v == "-":
+                    motivos_v = str(row.get("Motivos_Desac", "") or "").strip()
+                    impulso_v = motivos_v or "-"
+                return conf_txt, rvol_txt_v, impulso_v
+
+            es_desaceleracion = (
+                self.alertar_desaceleracion
+                and not misma_vela_misma_senal
+                and (
+                    (
+                        veredicto == "COMPRA DESACELERANDO"
+                        and previo_veredicto == "COMPRA"
+                    )
+                    or (
+                        veredicto == "VENTA DESACELERANDO"
+                        and previo_veredicto == "VENTA"
+                    )
+                )
+            )
+            es_quiebre_brusco = (
+                self.alertar_desaceleracion
+                and previo_veredicto in ("COMPRA", "VENTA")
+                and veredicto
+                not in (
+                    "COMPRA",
+                    "VENTA",
+                    "COMPRA DESACELERANDO",
+                    "VENTA DESACELERANDO",
+                )
             )
 
             if (
@@ -401,24 +455,7 @@ class NtfyNotifier:
                     hubo_cambios = True
                     continue
 
-                confluencia_raw = fila.get("Score_Total", fila.get("Confluencia", "-"))
-                try:
-                    confluencia_txt = (
-                        f"{float(confluencia_raw):+.2f}"
-                        if pd.notna(confluencia_raw)
-                        else "-"
-                    )
-                except (TypeError, ValueError):
-                    confluencia_txt = str(confluencia_raw)
-
-                rvol_raw = fila.get("RVOL", "-")
-                try:
-                    rvol_txt = (
-                        f"{float(rvol_raw):.2f}x" if pd.notna(rvol_raw) else "-"
-                    )
-                except (TypeError, ValueError):
-                    rvol_txt = str(rvol_raw)
-
+                confluencia_txt, rvol_txt, _ = _formatear_metricas_fila(fila)
                 texto = (
                     f"{veredicto} en {ticker} ({marco})\n"
                     f"Confluencia: {confluencia_txt} | RVOL: {rvol_txt}"
@@ -426,7 +463,69 @@ class NtfyNotifier:
                 if self.enviar(
                     mensaje=texto,
                     titulo=f"Warren Strategy · {ticker}",
-                    tags="chart_with_downwards_trend" if veredicto == "VENTA" else "rocket",
+                    tags=(
+                        "chart_with_downwards_trend"
+                        if veredicto == "VENTA"
+                        else "rocket"
+                    ),
+                ):
+                    enviados += 1
+                    historial[clave_estado] = {
+                        "veredicto": veredicto,
+                        "ultima_vela": vela_actual,
+                    }
+                    hubo_cambios = True
+            elif es_desaceleracion:
+                dir_base = "COMPRA" if veredicto.startswith("COMPRA") else "VENTA"
+                if not self._senal_permitida(ticker, dir_base):
+                    historial[clave_estado] = {
+                        "veredicto": veredicto,
+                        "ultima_vela": vela_actual,
+                    }
+                    hubo_cambios = True
+                    continue
+
+                confluencia_txt, _, impulso_txt = _formatear_metricas_fila(fila)
+                texto = (
+                    f"⚠️ {veredicto} en {ticker} ({marco})\n"
+                    f"Confluencia: {confluencia_txt} | Impulso: {impulso_txt}\n"
+                    f"Revisar salida / ajustar SL"
+                )
+                if self.enviar(
+                    mensaje=texto,
+                    titulo=f"⚠️ Desaceleración · {ticker}",
+                    tags=(
+                        "warning,chart_with_downwards_trend"
+                        if dir_base == "COMPRA"
+                        else "warning,chart_with_upwards_trend"
+                    ),
+                ):
+                    enviados += 1
+                    historial[clave_estado] = {
+                        "veredicto": veredicto,
+                        "ultima_vela": vela_actual,
+                    }
+                    hubo_cambios = True
+            elif es_quiebre_brusco:
+                if not self._senal_permitida(ticker, previo_veredicto):
+                    historial[clave_estado] = {
+                        "veredicto": veredicto,
+                        "ultima_vela": vela_actual,
+                    }
+                    hubo_cambios = True
+                    continue
+
+                confluencia_txt, rvol_txt, _ = _formatear_metricas_fila(fila)
+                texto = (
+                    f"🚨 QUIEBRE {previo_veredicto} → {veredicto} en {ticker} ({marco})\n"
+                    f"Confluencia: {confluencia_txt} | RVOL: {rvol_txt}\n"
+                    f"Cambio brusco sin desaceleración previa — revisar salida inmediata"
+                )
+                if self.enviar(
+                    mensaje=texto,
+                    titulo=f"🚨 Quiebre de Tendencia · {ticker}",
+                    prioridad="high",
+                    tags="rotating_light",
                 ):
                     enviados += 1
                     historial[clave_estado] = {

@@ -1,6 +1,21 @@
 import uuid
+import numpy as np
+import pandas as pd
 import streamlit as st
+from intraday_advisor import MultiTimeframeIntradayAdvisor
+from replay_engine import (
+    buscar_indice_instante,
+    obtener_instantes_disponibles,
+)
+from signal_history import SignalHistoryManager
 from ui.sidebar_helpers import ahora_ny_str
+
+
+def _leer_secret_seguro(clave: str, default: str = "") -> str:
+    try:
+        return str(st.secrets.get(clave, default))
+    except Exception:
+        return str(default)
 
 
 def _obtener_ultimo_precio_alerta(ticker: str) -> float | None:
@@ -90,6 +105,10 @@ def _on_cambio_caja_ntfy(caja_modificada: str) -> None:
     st.session_state["_ntfy_venta_sel"] = final_venta
     st.session_state["_ntfy_ambas_sel"] = final_ambas
 
+    st.session_state["ui_ntfy_solo_compra"] = list(final_compra)
+    st.session_state["ui_ntfy_solo_venta"] = list(final_venta)
+    st.session_state["ui_ntfy_ambas"] = list(final_ambas)
+
     st.session_state["ntfy_solo_compra_tickers"] = list(final_compra)
     st.session_state["ntfy_solo_venta_tickers"] = list(final_venta)
     st.session_state["ntfy_ambas_tickers"] = list(final_ambas)
@@ -105,12 +124,22 @@ def _on_cambio_caja_ntfy(caja_modificada: str) -> None:
         st.session_state["ntfy_aviso_duplicado"] = ""
 
 
-def render_notificaciones(cfg: dict, todos_los_activos: list[str]) -> dict:
-    tema_default = str(st.secrets.get("NTFY_TOPIC", ""))
-    ntfy_tema = str(cfg.get("ntfy_tema") or tema_default).strip()
+def render_notificaciones(
+    cfg: dict,
+    todos_los_activos: list[str],
+    modo_replay_activo: bool = False,
+) -> dict:
+    tema_default = _leer_secret_seguro("NTFY_TOPIC", "")
+    ntfy_tema = str(
+        st.session_state.get("ntfy_tema") or cfg.get("ntfy_tema") or tema_default
+    ).strip()
 
     if "ntfy_activo" not in st.session_state:
         st.session_state["ntfy_activo"] = bool(cfg.get("ntfy_activo", True))
+    if "ntfy_alertar_desaceleracion" not in st.session_state:
+        st.session_state["ntfy_alertar_desaceleracion"] = bool(
+            cfg.get("ntfy_alertar_desaceleracion", True)
+        )
 
     alcance_ntfy_opciones = ["General", "Solo favoritos", "Activos específicos"]
     if "ntfy_alcance_radio" not in st.session_state:
@@ -151,36 +180,76 @@ def render_notificaciones(cfg: dict, todos_los_activos: list[str]) -> dict:
             st.session_state[clave_sel] = [
                 tk
                 for tk in st.session_state.get(clave_legado, tickers_previos)
-                if tk in set_disponibles and reglas_previas.get(tk, "Solo COMPRA" if regla_esperada == "Solo COMPRA" else "") == regla_esperada
+                if tk in set_disponibles and reglas_previas.get(tk, "Ambas") == regla_esperada
             ]
         st.session_state[clave_sel] = [tk for tk in st.session_state[clave_sel] if tk in set_disponibles]
 
     st.session_state.setdefault("ntfy_aviso_duplicado", "")
 
     with st.sidebar.expander("🔔 Notificaciones", expanded=False):
-        ntfy_activo = st.checkbox("Activar notificaciones", key="ntfy_activo")
-        ntfy_alcance = st.radio("Enviar notificaciones a:", options=alcance_ntfy_opciones, key="ntfy_alcance_radio")
+        ntfy_activo = st.checkbox(
+            "Activar notificaciones",
+            key="ntfy_activo",
+            disabled=modo_replay_activo,
+            help=(
+                "Pausado temporalmente mientras Modo Replay está activo."
+                if modo_replay_activo
+                else "Envía una notificación vía ntfy cuando un activo pasa a veredicto COMPRA o VENTA."
+            ),
+        )
+
+        slot_replay_ntfy = st.empty()
+        if modo_replay_activo:
+            slot_replay_ntfy.caption(
+                "⏸️ Notificaciones pausadas mientras Modo Replay está activo."
+            )
+        else:
+            slot_replay_ntfy.empty()
+
+        deshab_senales = (not ntfy_activo) or modo_replay_activo
+        ntfy_alertar_desaceleracion = st.checkbox(
+            "Alertar desaceleración y quiebres de salida",
+            key="ntfy_alertar_desaceleracion",
+            disabled=deshab_senales,
+            help="Envía alertas cuando una señal activa entra en COMPRA/VENTA DESACELERANDO o sufre un quiebre brusco directo a NEUTRAL.",
+        )
+        ntfy_alcance = st.radio(
+            "Enviar notificaciones a:",
+            options=alcance_ntfy_opciones,
+            key="ntfy_alcance_radio",
+            disabled=deshab_senales,
+        )
         ntfy_tipo_senal = str(st.session_state.get("ntfy_tipo_senal_radio", "Ambas"))
-        ntfy_reglas_tickers: dict[str, str] = {}
+        ntfy_reglas_tickers: dict[str, str] = dict(reglas_previas)
 
         if ntfy_alcance == "Activos específicos":
+            ntfy_reglas_tickers = {}
             for label, state_key, widget_key, caja in [
                 ("Solo COMPRA:", "_ntfy_compra_sel", "ui_ntfy_solo_compra", "compra"),
                 ("Solo VENTA:", "_ntfy_venta_sel", "ui_ntfy_solo_venta", "venta"),
                 ("Ambas:", "_ntfy_ambas_sel", "ui_ntfy_ambas", "ambas"),
             ]:
+                if widget_key not in st.session_state:
+                    st.session_state[widget_key] = list(st.session_state[state_key])
+                else:
+                    st.session_state[widget_key] = [
+                        tk for tk in st.session_state[widget_key] if tk in set_disponibles
+                    ]
                 st.multiselect(
                     label,
                     options=todos_los_activos,
-                    default=list(st.session_state[state_key]),
                     key=widget_key,
+                    disabled=deshab_senales,
                     on_change=_on_cambio_caja_ntfy,
                     args=(caja,),
                 )
 
+            slot_aviso_dup = st.empty()
             aviso_actual = st.session_state.get("ntfy_aviso_duplicado", "")
             if aviso_actual:
-                st.warning(aviso_actual)
+                slot_aviso_dup.warning(aviso_actual)
+            else:
+                slot_aviso_dup.empty()
 
             for tk in st.session_state["_ntfy_compra_sel"]:
                 ntfy_reglas_tickers[tk] = "Solo COMPRA"
@@ -193,18 +262,27 @@ def render_notificaciones(cfg: dict, todos_los_activos: list[str]) -> dict:
             st.session_state["ntfy_solo_venta_tickers"] = list(st.session_state["_ntfy_venta_sel"])
             st.session_state["ntfy_ambas_tickers"] = list(st.session_state["_ntfy_ambas_sel"])
             st.session_state["ntfy_tickers_especificos"] = list(ntfy_reglas_tickers.keys())
+            st.session_state["ntfy_reglas_tickers"] = ntfy_reglas_tickers
         else:
             st.session_state["ntfy_aviso_duplicado"] = ""
             ntfy_tipo_senal = st.radio(
                 "Tipo de señal a notificar:",
                 options=tipos_senal_opciones,
                 key="ntfy_tipo_senal_radio",
+                disabled=deshab_senales,
             )
+            st.session_state.setdefault("ntfy_reglas_tickers", ntfy_reglas_tickers)
 
-        st.session_state["ntfy_reglas_tickers"] = ntfy_reglas_tickers
+        if ntfy_tema:
+            st.caption(f"📡 Topic: `{ntfy_tema}`")
+        else:
+            st.warning(
+                "⚠️ Sin topic configurado. Define `NTFY_TOPIC` en `.streamlit/secrets.toml`."
+            )
 
     return {
         "ntfy_activo": bool(ntfy_activo),
+        "ntfy_alertar_desaceleracion": bool(ntfy_alertar_desaceleracion),
         "ntfy_tema": str(ntfy_tema or "").strip(),
         "ntfy_alcance": str(ntfy_alcance),
         "ntfy_solo_favoritos": bool(ntfy_alcance == "Solo favoritos"),
@@ -214,7 +292,79 @@ def render_notificaciones(cfg: dict, todos_los_activos: list[str]) -> dict:
     }
 
 
-def render_seccion_alertas(todos_los_activos: list[str]) -> dict:
+def _obtener_niveles_rapidos_alerta(
+    ticker: str, marco_activo: str, precio_actual: float | None
+) -> list[dict]:
+    """Obtiene niveles clave y referencias dinámicas del ticker para crear alertas en 1 clic."""
+    if precio_actual is None or not np.isfinite(precio_actual) or precio_actual <= 0.0:
+        return []
+
+    tk_up = str(ticker or "").strip().upper()
+    datos_mtf = st.session_state.get("ultimo_datos_mtf") or st.session_state.get("datos_mtf_actual")
+    if not isinstance(datos_mtf, dict):
+        return []
+    info_tk = datos_mtf.get(tk_up)
+    if not isinstance(info_tk, dict):
+        return []
+
+    marco_str = str(marco_activo or "5m").strip()
+    niveles_raw: dict[str, float] = {}
+
+    # 1. Niveles estructurales clave (Máx./Mín./Cierre ayer, Pre-market o Semanales)
+    try:
+        niv_clave = MultiTimeframeIntradayAdvisor.extraer_niveles_clave(info_tk, marco_str)
+        if isinstance(niv_clave, dict):
+            niveles_raw.update(niv_clave)
+    except Exception:
+        pass
+
+    # 2. Referencias dinámicas del marco activo (VWAP / Ref Vol, EMA 9, EMA 21)
+    df_m = info_tk.get(marco_str)
+    if not isinstance(df_m, pd.DataFrame) or df_m.empty:
+        for alt in ("5m", "15m", "1h", "4h", "1D", "1W"):
+            cand = info_tk.get(alt)
+            if isinstance(cand, pd.DataFrame) and not cand.empty:
+                df_m = cand
+                break
+
+    if isinstance(df_m, pd.DataFrame) and not df_m.empty:
+        etq_vwap = "Ref Vol (20)" if marco_str in ("4h", "1D", "1W") else "VWAP"
+        for col, nombre in (("VWAP", etq_vwap), ("EMA_9", "EMA 9"), ("EMA_21", "EMA 21")):
+            if col in df_m.columns:
+                serie = pd.to_numeric(df_m[col], errors="coerce").dropna()
+                if not serie.empty:
+                    val = float(serie.iloc[-1])
+                    if np.isfinite(val) and val > 0.0:
+                        niveles_raw[nombre] = round(val, 2)
+
+    opciones: list[dict] = []
+    for nombre, val in niveles_raw.items():
+        try:
+            nivel_f = round(float(val), 2)
+        except (TypeError, ValueError):
+            continue
+        if not np.isfinite(nivel_f) or nivel_f <= 0.0:
+            continue
+        if abs(nivel_f - float(precio_actual)) < 0.01:
+            continue
+        cond = ">=" if nivel_f > float(precio_actual) else "<="
+        opciones.append(
+            {
+                "nombre": str(nombre),
+                "precio": nivel_f,
+                "condicion": cond,
+                "etiqueta": f"{nombre} ({cond} ${nivel_f:.2f})",
+            }
+        )
+    return opciones
+
+
+def render_seccion_alertas(
+    todos_los_activos: list[str],
+    marco_activo: str = "5m",
+    cfg: dict | None = None,
+    modo_replay_activo: bool = False,
+) -> dict:
     st.session_state.setdefault("alertas_precio_activas", [])
     st.session_state.setdefault("alertas_precio_disparadas", [])
     st.session_state.setdefault("alerta_editando_id", None)
@@ -222,13 +372,51 @@ def render_seccion_alertas(todos_los_activos: list[str]) -> dict:
     st.session_state.setdefault("alertas_pausadas_ids", [])
     st.session_state.setdefault("alerta_pausa_previa_edicion", None)
     st.session_state.setdefault("alerta_aviso_reactivacion", "")
+    if "ntfy_alertas_precio" not in st.session_state:
+        st.session_state["ntfy_alertas_precio"] = bool(
+            (cfg or {}).get("ntfy_alertas_precio", True)
+        )
 
     opciones_alerta = list(dict.fromkeys(todos_los_activos)) or ["SPY"]
 
     with st.sidebar.expander("🎯 Alertas", expanded=False):
+        alertas_activas_on = st.checkbox(
+            "Activar alertas",
+            key="ntfy_alertas_precio",
+            disabled=modo_replay_activo,
+            help=(
+                "Pausado temporalmente mientras Modo Replay está activo."
+                if modo_replay_activo
+                else "Envía una notificación vía ntfy cuando el precio alcanza el objetivo, de forma independiente a 🔔 Notificaciones."
+            ),
+        )
+        slot_replay_alertas = st.empty()
+        if modo_replay_activo:
+            slot_replay_alertas.caption(
+                "⏸️ Alertas pausadas mientras Modo Replay está activo."
+            )
+        else:
+            slot_replay_alertas.empty()
+
+        deshab_alertas = (not alertas_activas_on) or modo_replay_activo
+
         col_tk, col_op = st.columns([1.3, 1])
-        alerta_tk = col_tk.selectbox("Ticker", options=opciones_alerta, key="alerta_nueva_ticker")
-        alerta_cond = col_op.selectbox("Condición", options=[">=", "<="], key="alerta_nueva_cond")
+        alerta_tk = col_tk.selectbox(
+            "Ticker",
+            options=opciones_alerta,
+            key="alerta_nueva_ticker",
+            disabled=deshab_alertas,
+        )
+        alerta_cond = col_op.selectbox(
+            "Condición",
+            options=[">=", "<="],
+            key="alerta_nueva_cond",
+            disabled=deshab_alertas,
+        )
+
+        precio_act_sel = _obtener_ultimo_precio_alerta(alerta_tk)
+        if precio_act_sel is not None and precio_act_sel > 0.0:
+            st.caption(f"Precio actual de **{alerta_tk}**: **\\${precio_act_sel:.2f}**")
 
         col_pr, col_btn = st.columns([1.4, 1], vertical_alignment="bottom")
         alerta_precio = col_pr.number_input(
@@ -237,8 +425,14 @@ def render_seccion_alertas(todos_los_activos: list[str]) -> dict:
             step=0.50,
             format="%.2f",
             key="alerta_nueva_precio",
+            disabled=deshab_alertas,
         )
-        if col_btn.button("➕ Crear", key="btn_crear_alerta_precio", use_container_width=True):
+        if col_btn.button(
+            "➕ Crear",
+            key="btn_crear_alerta_precio",
+            use_container_width=True,
+            disabled=deshab_alertas,
+        ):
             tk_nuevo = str(alerta_tk).strip().upper()
             cond_nueva = str(alerta_cond).strip()
             precio_obj_nuevo = round(float(alerta_precio), 4)
@@ -253,8 +447,8 @@ def render_seccion_alertas(todos_los_activos: list[str]) -> dict:
 
             if _condicion_se_cumple_actualmente(cond_nueva, precio_obj_nuevo, precio_act_nuevo):
                 st.session_state["alerta_aviso_reactivacion"] = (
-                    f"⚠️ No se creó {tk_nuevo} ({cond_nueva} ${precio_obj_nuevo:.2f}): "
-                    f"el precio actual (${precio_act_nuevo:.2f}) ya cumple la condición."
+                    f"⚠️ No se creó {tk_nuevo} ({cond_nueva} \\${precio_obj_nuevo:.2f}): "
+                    f"el precio actual (\\${precio_act_nuevo:.2f}) ya cumple la condición."
                 )
                 st.rerun()
 
@@ -264,6 +458,7 @@ def render_seccion_alertas(todos_los_activos: list[str]) -> dict:
                     "ticker": tk_nuevo,
                     "condicion": cond_nueva,
                     "precio_objetivo": precio_obj_nuevo,
+                    "nivel": "",
                     "creada_en": ahora_ny_str(),
                     "disparada_en": "",
                     "precio_disparo": None,
@@ -274,6 +469,63 @@ def render_seccion_alertas(todos_los_activos: list[str]) -> dict:
             st.session_state["alerta_pausa_previa_edicion"] = None
             st.session_state["alerta_aviso_reactivacion"] = ""
             st.rerun()
+
+        niveles_rapidos = _obtener_niveles_rapidos_alerta(
+            alerta_tk, marco_activo=marco_activo, precio_actual=precio_act_sel
+        )
+        if niveles_rapidos:
+            st.caption(f"⚡ Alerta rápida a nivel clave ({alerta_tk} · {marco_activo}):")
+            c_niv, c_rap = st.columns([2.2, 1], vertical_alignment="bottom")
+            etiquetas_niv = [n["etiqueta"] for n in niveles_rapidos]
+            etq_sel = c_niv.selectbox(
+                "Nivel clave",
+                options=etiquetas_niv,
+                key=f"alerta_rapida_nivel_{alerta_tk}_{marco_activo}",
+                label_visibility="collapsed",
+                disabled=deshab_alertas,
+            )
+            if c_rap.button(
+                "⚡ Crear",
+                key="btn_crear_alerta_rapida",
+                use_container_width=True,
+                disabled=deshab_alertas,
+            ):
+                niv_obj = next((n for n in niveles_rapidos if n["etiqueta"] == etq_sel), None)
+                if niv_obj is not None:
+                    tk_rap = str(alerta_tk).strip().upper()
+                    cond_rap = niv_obj["condicion"]
+                    precio_rap = round(float(niv_obj["precio"]), 4)
+                    ya_existe = any(
+                        str(x.get("ticker", "")).strip().upper() == tk_rap
+                        and str(x.get("condicion", "")).strip() == cond_rap
+                        and abs(float(x.get("precio_objetivo", 0.0)) - precio_rap) < 0.005
+                        for x in st.session_state.get("alertas_precio_activas", [])
+                    )
+                    if ya_existe:
+                        st.session_state["alerta_aviso_reactivacion"] = (
+                            f"ℹ️ Ya existe una alerta activa para {tk_rap} "
+                            f"({cond_rap} \\${precio_rap:.2f})."
+                        )
+                        st.rerun()
+                    st.session_state["alertas_precio_activas"].append(
+                        {
+                            "id": f"alerta_{uuid.uuid4().hex[:8]}",
+                            "ticker": tk_rap,
+                            "condicion": cond_rap,
+                            "precio_objetivo": precio_rap,
+                            "nivel": niv_obj["nombre"],
+                            "creada_en": ahora_ny_str(),
+                            "disparada_en": "",
+                            "precio_disparo": None,
+                        }
+                    )
+                    st.session_state["alerta_editando_id"] = None
+                    st.session_state["alerta_editando_estado"] = None
+                    st.session_state["alerta_pausa_previa_edicion"] = None
+                    st.session_state["alerta_aviso_reactivacion"] = ""
+                    st.rerun()
+        else:
+            st.caption("⚡ Alertas rápidas: disponibles cuando carguen los datos del ticker.")
 
         aviso_react = str(st.session_state.get("alerta_aviso_reactivacion", "")).strip()
         if aviso_react:
@@ -322,10 +574,16 @@ def render_seccion_alertas(todos_los_activos: list[str]) -> dict:
                 aid = a["id"]
                 c_txt, c_edit, c_del = st.columns([3.2, 0.9, 0.9])
                 etiqueta_pausa = " *(pausada)*" if aid in pausadas else ""
+                etiqueta_nivel = f" · {a['nivel']}" if str(a.get("nivel", "")).strip() else ""
                 c_txt.markdown(
-                    f"`{a['ticker']}` **{a['condicion']} ${float(a['precio_objetivo']):.2f}**{etiqueta_pausa}"
+                    f"`{a['ticker']}` **{a['condicion']} \\${float(a['precio_objetivo']):.2f}**{etiqueta_nivel}{etiqueta_pausa}"
                 )
-                if c_edit.button("✏️", key=f"edit_act_{aid}_{idx}", help="Editar alerta activa"):
+                if c_edit.button(
+                    "✏️",
+                    key=f"edit_act_{aid}_{idx}",
+                    help="Editar alerta activa",
+                    disabled=deshab_alertas,
+                ):
                     st.session_state["alerta_aviso_reactivacion"] = ""
                     if editando_id == aid and editando_estado == "activa":
                         prev_pausa = bool(st.session_state.get("alerta_pausa_previa_edicion", False))
@@ -346,7 +604,12 @@ def render_seccion_alertas(todos_los_activos: list[str]) -> dict:
                         st.session_state[f"edit_cond_act_{aid}"] = a["condicion"]
                         st.session_state[f"edit_precio_act_{aid}"] = float(a["precio_objetivo"])
                     st.rerun()
-                if c_del.button("🗑️", key=f"del_act_{aid}_{idx}", help="Borrar alerta"):
+                if c_del.button(
+                    "🗑️",
+                    key=f"del_act_{aid}_{idx}",
+                    help="Borrar alerta",
+                    disabled=deshab_alertas,
+                ):
                     st.session_state["alertas_precio_activas"] = [x for x in activas if x["id"] != aid]
                     _marcar_pausada(aid, False)
                     _limpiar_historial_alerta(aid)
@@ -363,7 +626,6 @@ def render_seccion_alertas(todos_los_activos: list[str]) -> dict:
                         nueva_c = ec1.selectbox(
                             "Cond.",
                             options=[">=", "<="],
-                            index=0 if a["condicion"] == ">=" else 1,
                             key=f"edit_cond_act_{aid}",
                         )
                         nuevo_p = ec2.number_input(
@@ -433,19 +695,34 @@ def render_seccion_alertas(todos_los_activos: list[str]) -> dict:
                 c_txt.markdown(
                     f"~~`{d['ticker']}` {d['condicion']} ${float(d['precio_objetivo']):.2f}~~{hora_disp}"
                 )
-                if c_edit.button("✏️", key=f"edit_disp_{did}_{idx}", help="Editar alerta disparada"):
+                if c_edit.button(
+                    "✏️",
+                    key=f"edit_disp_{did}_{idx}",
+                    help="Editar alerta disparada",
+                    disabled=deshab_alertas,
+                ):
                     st.session_state["alerta_aviso_reactivacion"] = ""
                     if editando_id == did and editando_estado == "disparada":
                         _cerrar_edicion(did, limpiar_checkbox=True)
                     else:
                         if editando_id and editando_id != did:
+                            if editando_estado == "activa":
+                                prev_otro = bool(st.session_state.get("alerta_pausa_previa_edicion", False))
+                                _marcar_pausada(editando_id, prev_otro)
+                                st.session_state.pop(f"edit_mantener_act_{editando_id}", None)
+                                st.session_state["alerta_pausa_previa_edicion"] = None
                             _limpiar_claves_edicion(editando_id)
                         st.session_state["alerta_editando_id"] = did
                         st.session_state["alerta_editando_estado"] = "disparada"
                         st.session_state[f"edit_cond_disp_{did}"] = d["condicion"]
                         st.session_state[f"edit_precio_disp_{did}"] = float(d["precio_objetivo"])
                     st.rerun()
-                if c_react.button("↺", key=f"react_disp_{did}_{idx}", help="Validar y reactivar alerta (1x)"):
+                if c_react.button(
+                    "↺",
+                    key=f"react_disp_{did}_{idx}",
+                    help="Validar y reactivar alerta (1x)",
+                    disabled=deshab_alertas,
+                ):
                     tk_d = str(d.get("ticker", "")).strip().upper()
                     cond_d = str(d.get("condicion", ">=")).strip()
                     precio_obj_d = float(d.get("precio_objetivo", 0.0))
@@ -475,7 +752,12 @@ def render_seccion_alertas(todos_los_activos: list[str]) -> dict:
                     if st.session_state.get("alerta_editando_id") == did:
                         _cerrar_edicion(did, limpiar_checkbox=True)
                     st.rerun()
-                if c_del.button("🗑️", key=f"del_disp_{did}_{idx}", help="Borrar alerta"):
+                if c_del.button(
+                    "🗑️",
+                    key=f"del_disp_{did}_{idx}",
+                    help="Borrar alerta",
+                    disabled=deshab_alertas,
+                ):
                     st.session_state["alertas_precio_disparadas"] = [x for x in disparadas if x["id"] != did]
                     _marcar_pausada(did, False)
                     _limpiar_historial_alerta(did)
@@ -492,7 +774,6 @@ def render_seccion_alertas(todos_los_activos: list[str]) -> dict:
                         nueva_c = ec1.selectbox(
                             "Cond.",
                             options=[">=", "<="],
-                            index=0 if d["condicion"] == ">=" else 1,
                             key=f"edit_cond_disp_{did}",
                         )
                         nuevo_p = ec2.number_input(
@@ -544,6 +825,232 @@ def render_seccion_alertas(todos_los_activos: list[str]) -> dict:
                             st.rerun()
 
     return {
+        "ntfy_alertas_precio": bool(alertas_activas_on),
         "alertas_precio_activas": list(st.session_state.get("alertas_precio_activas", [])),
         "alertas_precio_disparadas": list(st.session_state.get("alertas_precio_disparadas", [])),
+    }
+
+
+def render_registro_senales(
+    cfg: dict,
+    marco_activo: str = "5m",
+    tickers: list[str] | None = None,
+) -> dict:
+    if "toggle_grabar_senales" not in st.session_state:
+        st.session_state["toggle_grabar_senales"] = bool(cfg.get("grabar_senales", False))
+    if "toggle_modo_replay" not in st.session_state:
+        st.session_state["toggle_modo_replay"] = bool(cfg.get("modo_replay", False))
+    if "replay_ts_iso" not in st.session_state:
+        iso_cfg = str(cfg.get("replay_ts_iso", "") or "").strip()
+        if iso_cfg:
+            st.session_state["replay_ts_iso"] = iso_cfg
+
+    prev_grabar = bool(
+        st.session_state.get("_prev_grabar_senales", st.session_state["toggle_grabar_senales"])
+    )
+    replay_ts_iso: str | None = None
+
+    with st.sidebar.expander("📓 Historial y Replay", expanded=False):
+        modo_replay_prev = bool(st.session_state.get("toggle_modo_replay", False))
+        grabar_senales = bool(
+            st.toggle(
+                "🔴 Grabar señales",
+                key="toggle_grabar_senales",
+                disabled=modo_replay_prev,
+                help=(
+                    "Actívalo solo cuando quieras guardar en el historial las señales nuevas "
+                    "de COMPRA o VENTA (sin datos de gestión de capital y sin duplicados por día/marco). "
+                    "Mantenlo apagado mientras pruebas parámetros."
+                ),
+            )
+        )
+        if grabar_senales and not prev_grabar and not modo_replay_prev:
+            st.session_state["_senales_suprimidas"] = set()
+        st.session_state["_prev_grabar_senales"] = grabar_senales
+
+        n_grabadas = len(SignalHistoryManager.cargar_historial())
+        if modo_replay_prev:
+            st.caption(f"⏸️ Grabación pausada en Replay · Guardadas: **{n_grabadas}**")
+        elif grabar_senales:
+            st.caption(f"🟢 Grabación activa · Señales guardadas: **{n_grabadas}**")
+        else:
+            st.caption(f"⏸️ Grabación apagada · Señales guardadas: **{n_grabadas}**")
+
+        st.divider()
+
+        modo_replay = bool(
+            st.toggle(
+                "⏪ Modo Replay",
+                key="toggle_modo_replay",
+                help=(
+                    "Congela todos los marcos en una fecha/hora pasada sin ver datos futuros "
+                    "para practicar entradas y probar parámetros. Pausa notificaciones ntfy y grabación."
+                ),
+            )
+        )
+
+        if modo_replay:
+            datos_raw = (
+                st.session_state.get("ultimo_datos_mtf_raw")
+                or st.session_state.get("ultimo_datos_mtf")
+            )
+            instantes = obtener_instantes_disponibles(
+                datos_raw, marco=marco_activo, tickers=tickers
+            )
+            if not instantes:
+                replay_ts_iso = str(st.session_state.get("replay_ts_iso", "") or "").strip() or None
+                st.session_state["_replay_sidebar_pendiente"] = True
+                st.caption("⏳ Esperando carga de velas para activar Replay...")
+            else:
+                st.session_state["_replay_sidebar_pendiente"] = False
+                idx_actual = buscar_indice_instante(
+                    instantes, st.session_state.get("replay_ts_iso")
+                )
+                ts_actual = instantes[idx_actual]
+                st.session_state["replay_ts_iso"] = ts_actual.isoformat()
+                replay_ts_iso = ts_actual.isoformat()
+
+                fechas_desc = list(
+                    dict.fromkeys(ts.strftime("%Y-%m-%d") for ts in reversed(instantes))
+                )
+                fecha_actual_str = ts_actual.strftime("%Y-%m-%d")
+                hora_actual_str = ts_actual.strftime("%H:%M")
+                es_intradia = str(marco_activo) in ("5m", "15m", "1h", "4h")
+
+                st.session_state["replay_fecha_sel"] = (
+                    fecha_actual_str if fecha_actual_str in fechas_desc else fechas_desc[0]
+                )
+
+                def _al_cambiar_fecha_replay() -> None:
+                    f_sel = str(st.session_state.get("replay_fecha_sel", ""))
+                    h_pref = str(st.session_state.get("replay_hora_sel", ""))
+                    del_dia = [ts for ts in instantes if ts.strftime("%Y-%m-%d") == f_sel]
+                    if not del_dia:
+                        return
+                    elegido = next(
+                        (ts for ts in del_dia if ts.strftime("%H:%M") == h_pref),
+                        del_dia[-1],
+                    )
+                    st.session_state["replay_ts_iso"] = elegido.isoformat()
+
+                def _al_cambiar_hora_replay() -> None:
+                    f_sel = str(st.session_state.get("replay_fecha_sel", ""))
+                    h_sel = str(st.session_state.get("replay_hora_sel", ""))
+                    elegido = next(
+                        (
+                            ts
+                            for ts in instantes
+                            if ts.strftime("%Y-%m-%d") == f_sel
+                            and ts.strftime("%H:%M") == h_sel
+                        ),
+                        None,
+                    )
+                    if elegido is not None:
+                        st.session_state["replay_ts_iso"] = elegido.isoformat()
+
+                def _mover_replay_cb(nuevo_iso: str) -> None:
+                    st.session_state["replay_ts_iso"] = nuevo_iso
+
+                def _salir_replay_cb() -> None:
+                    st.session_state["toggle_modo_replay"] = False
+
+                if es_intradia:
+                    horas_del_dia = [
+                        ts.strftime("%H:%M")
+                        for ts in instantes
+                        if ts.strftime("%Y-%m-%d") == st.session_state["replay_fecha_sel"]
+                    ]
+                    if horas_del_dia:
+                        st.session_state["replay_hora_sel"] = (
+                            hora_actual_str
+                            if hora_actual_str in horas_del_dia
+                            else horas_del_dia[-1]
+                        )
+                    cf, ch = st.columns([1.25, 1.0])
+                    cf.selectbox(
+                        "Fecha",
+                        options=fechas_desc,
+                        key="replay_fecha_sel",
+                        on_change=_al_cambiar_fecha_replay,
+                    )
+                    ch.selectbox(
+                        "Hora NY",
+                        options=horas_del_dia or [hora_actual_str],
+                        key="replay_hora_sel",
+                        on_change=_al_cambiar_hora_replay,
+                    )
+                else:
+                    st.selectbox(
+                        "Fecha",
+                        options=fechas_desc,
+                        key="replay_fecha_sel",
+                        on_change=_al_cambiar_fecha_replay,
+                    )
+
+                pasos_salto = {
+                    "5m": (12, "+1h"),
+                    "15m": (4, "+1h"),
+                    "1h": (6, "+1d"),
+                    "4h": (2, "+1d"),
+                    "1D": (5, "+1s"),
+                    "1W": (4, "+1m"),
+                }
+                salto_n, etq_salto = pasos_salto.get(str(marco_activo), (6, "+6"))
+                idx_prev = max(0, idx_actual - 1)
+                idx_next = min(len(instantes) - 1, idx_actual + 1)
+                idx_salto = min(len(instantes) - 1, idx_actual + salto_n)
+
+                b1, b2, b3, b4 = st.columns([1, 1, 1.3, 1])
+                b1.button(
+                    "⏮️",
+                    key="btn_replay_prev",
+                    help="Retroceder 1 vela",
+                    disabled=idx_actual <= 0,
+                    use_container_width=True,
+                    on_click=_mover_replay_cb,
+                    args=(instantes[idx_prev].isoformat(),),
+                )
+                b2.button(
+                    "⏭️",
+                    key="btn_replay_next",
+                    help="Avanzar 1 vela",
+                    disabled=idx_actual >= len(instantes) - 1,
+                    use_container_width=True,
+                    on_click=_mover_replay_cb,
+                    args=(instantes[idx_next].isoformat(),),
+                )
+                b3.button(
+                    etq_salto,
+                    key="btn_replay_jump",
+                    help=f"Avanzar {salto_n} velas",
+                    disabled=idx_actual >= len(instantes) - 1,
+                    use_container_width=True,
+                    on_click=_mover_replay_cb,
+                    args=(instantes[idx_salto].isoformat(),),
+                )
+                b4.button(
+                    "⏹️",
+                    key="btn_replay_live",
+                    help="Salir de Replay y volver en vivo",
+                    use_container_width=True,
+                    on_click=_salir_replay_cb,
+                )
+
+                etq_ts = (
+                    ts_actual.strftime("%Y-%m-%d")
+                    if not es_intradia
+                    else ts_actual.strftime("%Y-%m-%d %H:%M NY")
+                )
+                st.caption(
+                    f"📍 Vela **{idx_actual + 1}/{len(instantes)}** · **{etq_ts}**"
+                )
+
+    grabar_efectivo = False if modo_replay else grabar_senales
+    cfg["grabar_senales"] = grabar_senales
+    cfg["modo_replay"] = modo_replay
+    cfg["replay_ts_iso"] = replay_ts_iso or ""
+    return {
+        "grabar_senales": grabar_efectivo,
+        "modo_replay": modo_replay,
+        "replay_ts_iso": replay_ts_iso,
     }

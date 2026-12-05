@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+import numpy as np
 import pandas as pd
 import config
 from market_data import YFinanceMultiTimeframeHandler
@@ -75,36 +76,40 @@ def ejecutar_consola():
         capital=config.CAPITAL_CUENTA,
         riesgo_pct=config.RIESGO_POR_TRADE,
         ratio_rr=config.RATIO_BENEFICIO_RIESGO,
+        exposicion_max_pct=getattr(config, "EXPOSICION_MAX_TRADE_PCT", 50.0),
+        permitir_fraccionadas=getattr(config, "PERMITIR_ACCIONES_FRACCIONADAS", False),
+        gestion_riesgo_activa=getattr(config, "GESTION_RIESGO_ACTIVA", True),
+        contexto_macro_activo=getattr(config, "CONTEXTO_MACRO_ACTIVO", True),
         umbral_veredicto=getattr(config, "UMBRAL_VEREDICTO", 7.0),
+        mtf_modo_seleccion=getattr(config, "MTF_MODO_SELECCION", "Automático"),
         busqueda_direccional_1d=busqueda_1d,
         modo_busqueda_1d=modo_1d,
-        metodo_sl=getattr(config, "METODO_SL", "ATR + Piso %"),
+        metodo_sl=getattr(config, "METODO_SL", "ATR + Piso mínimo"),
         mult_atr_sl=getattr(config, "MULT_ATR_SL", 1.50),
         piso_sl_pct=getattr(config, "PISO_SL_PCT", 0.20),
+        tipo_piso_sl=getattr(config, "TIPO_PISO_SL", "%"),
         sl_pct_fijo=getattr(config, "SL_PCT_FIJO", 0.50),
         lookback_estructura_sl=getattr(config, "LOOKBACK_ESTRUCTURA_SL", 20),
         mult_rango_sl=getattr(config, "MULT_RANGO_SL", 1.00),
+        delta_sl_valor=getattr(config, "DELTA_SL_PCT", 0.10),
+        tipo_delta_sl=getattr(config, "TIPO_DELTA_SL", "%"),
         delta_sl_pct=getattr(config, "DELTA_SL_PCT", 0.10),
+        filtro_anti_chasing=getattr(config, "FILTRO_ANTI_CHASING", True),
+        max_ext_vwap_atr=getattr(config, "MAX_EXT_VWAP_ATR", 2.50),
+        filtro_regimen_chop=getattr(config, "FILTRO_REGIMEN_CHOP", True),
+        filtro_calidad_vela=getattr(config, "FILTRO_CALIDAD_VELA", True),
+        filtro_espacio_niveles=getattr(config, "FILTRO_ESPACIO_NIVELES", True),
+        espacio_min_tp_pct=getattr(config, "ESPACIO_MIN_TP_PCT", 50.0),
+        espacio_min_atr=getattr(config, "ESPACIO_MIN_ATR", 1.50),
+        espacio_solo_con_veredicto=getattr(config, "ESPACIO_SOLO_CON_VEREDICTO", False),
+        deteccion_desaceleracion_activa=getattr(
+            config, "DETECCION_DESACELERACION_ACTIVA", True
+        ),
+        sensibilidad_desaceleracion=getattr(
+            config, "SENSIBILIDAD_DESACELERACION", "Balanceada"
+        ),
     )
     cuadro_ind, cuadro_est = advisor.generar_tableros(datos_mtf, config.WATCHLIST)
-
-    if (
-        busqueda_1d
-        and not cuadro_est.empty
-        and "Ticker" in cuadro_est.columns
-        and "Veredicto" in cuadro_est.columns
-        and hasattr(advisor, "aplicar_filtro_1d_a_senal")
-    ):
-        for idx, fila in cuadro_est.iterrows():
-            ticker_act = fila["Ticker"]
-            df_1d = _obtener_df_1d_consola(datos_mtf, ticker_act)
-            senal_filtrada, _ = advisor.aplicar_filtro_1d_a_senal(
-                fila["Veredicto"], df_1d
-            )
-            if str(senal_filtrada) != str(fila["Veredicto"]):
-                cuadro_est.at[idx, "Veredicto"] = senal_filtrada
-                if "Acciones" in cuadro_est.columns:
-                    cuadro_est.at[idx, "Acciones"] = 0
 
     print("\n=== CUADRO 2: DIAGNÓSTICO TÉCNICO MULTI-TIMEFRAME (5M / 15M / 1H) ===")
     print(cuadro_ind.to_string(index=False))
@@ -113,17 +118,19 @@ def ejecutar_consola():
     print(cuadro_est.to_string(index=False))
 
 
-def lanzar_ui():
+def lanzar_ui(extra_args: list[str] | None = None):
     base_dir = os.path.dirname(os.path.abspath(__file__))
-    ruta_app = os.path.join(base_dir, "ui/app.py")
+    ruta_app = os.path.join(base_dir, "ui", "app.py")
     if not os.path.exists(ruta_app):
-        ruta_app = os.path.join(base_dir, "ui", "ui/app.py")
+        ruta_app = os.path.join(base_dir, "app.py")
     print("🚀 Abriendo interfaz web interactiva en el navegador...")
-    subprocess.run([sys.executable, "-m", "streamlit", "run", ruta_app])
+    cmd = [sys.executable, "-m", "streamlit", "run", ruta_app, *(extra_args or [])]
+    subprocess.run(cmd)
 
 
 if __name__ == "__main__":
     if "--ui" in sys.argv:
-        lanzar_ui()
+        args_ui = [arg for arg in sys.argv[1:] if arg != "--ui"]
+        lanzar_ui(args_ui)
     else:
         ejecutar_consola()

@@ -1,170 +1,396 @@
-# 📈 Day Trading MTF Command Center
+# 📈 Warren Strategy — Mesa de Análisis Multi-Timeframe (Day Trading & Swing Trading)
 
-Aplicación de análisis intradía multi-timeframe (**`5m`**, **`15m`** y **`1h`**) desarrollada en **Python 3.12+** y **Streamlit** para **Day Trading** en acciones líquidas e índices de EE. UU. Combina descarga de velas en tiempo real desde `yfinance`, escáner de volumen relativo y apertura (**RVOL / ORB**), evaluación ortogonal de estrategias e indicadores, lectura de flujo institucional (`CMF` y `Alpha_%`), gestión de riesgo basada en `ATR`, control de contexto macroeconómico y eventos en vivo, y persistencia de configuración en `user_config.csv`.
+Plataforma interactiva de análisis técnico multi-timeframe (**`5m`**, **`15m`**, **`1h`**, **`4h`**, **`1D`** y **`1W`**) desarrollada en **Python 3.12+** y **Streamlit**. Combina descarga de velas desde `yfinance`, escáner de volumen relativo por franja horaria (**Time-of-Day RVOL**), motor de **confluencia ponderada (`[-10.0, +10.0]`)**, detector de **régimen de mercado**, setups de **Pullback / Squeeze / Ruptura**, **niveles clave institucionales con espacio libre al objetivo**, **gestión de riesgo con 6 métodos de Stop Loss**, control de **contexto macro/noticias** y alertas móviles vía **`ntfy`**.
+
+> **Uso de referencia rápida:** Este documento funciona como manual completo de la plataforma — fórmulas, umbrales, significados de cada columna, veredictos, filtros y comandos de ejecución.
 
 ---
 
-## 🏗️ Arquitectura del Proyecto
+## 📑 Índice
+
+1. [Arquitectura del Proyecto](#1-arquitectura-del-proyecto)
+2. [Datos Multi-Timeframe e Indicadores Técnicos](#2-datos-multi-timeframe-e-indicadores-técnicos)
+3. [Motor de Confluencia (`[-10.0, +10.0]`)](#3-motor-de-confluencia--100-100)
+4. [Filtros de Calidad y Compuertas del Veredicto](#4-filtros-de-calidad-y-compuertas-del-veredicto)
+5. [Diccionario de Veredictos](#5-diccionario-de-veredictos)
+6. [Gestión de Riesgo, Sizing y los 6 Métodos de Stop Loss](#6-gestión-de-riesgo-sizing-y-los-6-métodos-de-stop-loss)
+7. [Contexto Macro y Eventos Económicos](#7-contexto-macro-y-eventos-económicos)
+8. [Guía de la Interfaz Gráfica (`ui/`)](#8-guía-de-la-interfaz-gráfica-ui)
+9. [Notificaciones `ntfy` y Alertas de Precio](#9-notificaciones-ntfy-y-alertas-de-precio)
+10. [Valores por Defecto (`config.py`)](#10-valores-por-defecto-configpy)
+11. [Instalación, Ejecución y Persistencia](#11-instalación-ejecución-y-persistencia)
+
+---
+
+## 1. Arquitectura del Proyecto
 
 ```text
-day-trading-algoritm/
-├── main.py                 # Punto de entrada por consola (CLI) y lanzamiento de la UI (--ui)
-├── config.py               # Valores por defecto (watchlist, capital, riesgo, umbral, pesos, filtros, macro)
-├── market_data.py          # Descarga 5m desde yfinance, sesión regular/extendida, resample 15m/1h e indicadores
-├── scanner.py              # Ranking de actividad intradía, RVOL de apertura/actual y amplitud ORB
-├── intraday_advisor.py     # Motor de decisión, estrategias/indicadores, flujo, multiplicadores MTF/Macro y sizing ATR
-├── user_config.csv         # Persistencia local de parámetros de la interfaz y tabla de eventos macro
-├── Dockerfile              # Imagen basada en Python 3.12-slim expuesta en el puerto 8502
-├── docker-compose.yml      # Orquestación con volumen persistente para user_config.csv
+intraday-trade-algorithm/
+├── main.py                         # Entrada CLI (consola) y lanzador de la UI (--ui, reenvía flags de Streamlit)
+├── config.py                       # Valores por defecto del sistema (watchlist, riesgo, SL, filtros y macro)
+├── market_data.py                  # Descarga 5m/1d/1wk en yfinance, remuestreo 15m/1h/4h e indicadores técnicos
+├── scanner.py                      # Escáner de actividad intradía (RVOL de apertura, RVOL actual, ORB y score)
+├── intraday_advisor.py             # Motor central de confluencia, filtros de calidad, sizing y veredicto
+├── stop_loss_calculator.py         # Calculadora unificada de los 6 métodos de Stop Loss, Acciones, TP y Riesgo_$
+├── sl_live_sync.py                 # Sincronización en vivo de parámetros de riesgo/SL con st.session_state
+├── signal_history.py               # Grabación explícita de señales (sin gestión de capital) y seguimiento de precio
+├── replay_engine.py                # Motor de Modo Replay (viaje en el tiempo) sin sesgo futuro en los 6 marcos
+├── notifications.py                # Cliente ntfy legado (respaldo CLI)
+├── user_config.csv                 # Persistencia local de todos los ajustes del usuario (no versionado)
+├── senales_historial.csv           # Registro histórico de señales grabadas (no versionado)
+├── requirements.txt                # Dependencias Python
+├── Dockerfile                      # Imagen Python 3.12-slim en puerto 8502
+├── docker-compose.yml              # Orquestación Docker con volumen persistente para user_config.csv
+├── advisor/
+│   ├── indicadores_estrategias.py  # Evaluación de 6 estrategias (E1..E6), 4 indicadores (I1..I4), régimen y velas
+│   └── contexto_evaluador.py       # Niveles clave, espacio libre al TP, alineación MTF, filtro 1D y eventos macro
 └── ui/
-    ├── app.py              # Controlador Streamlit, caché de datos, fragmento en vivo y pestañas principales
-    ├── sidebar_view.py     # Barra lateral interactiva, ajustes avanzados, contexto macro y guardado CSV
-    ├── state_manager.py    # Gestión de st.session_state, alta/borrado de tickers y lectura/escritura CSV
-    └── charts_view.py      # Matrices de calor de consenso/indicadores y gráficos de velas con Plotly
+    ├── app.py                      # Controlador principal Streamlit, KPIs, pestañas y @st.fragment en vivo
+    ├── market_service.py           # Caché de datos (TTL 290s), recorte de sesión regular y armado de tableros
+    ├── state_manager.py            # Carga/guardado en user_config.csv y sincronización de st.session_state
+    ├── sidebar_view.py             # Orquestador de la barra lateral y botones Actualizar / Guardar
+    ├── sidebar_general.py          # Marco global, auto-refresco, horario extendido, radar (pills) y 👁️ Vistas
+    ├── sidebar_riesgo_macro.py     # Gestión de Riesgo, Contexto Macro y Ajustes Avanzados
+    ├── sidebar_alertas_ntfy.py     # Notificaciones ntfy (con topic visible), alertas rápidas a niveles y switch Grabar
+    ├── sidebar_helpers.py          # Filtros de heatmaps (activos y subconjuntos de estados) y utilidades macro
+    ├── tab_decision_view.py        # Pestaña 1: Heatmaps, Favoritos y Cuadro Detallado de Ejecución y Sizing
+    ├── tab_escaner_velas_view.py   # Pestaña 2 (Escáner + Diagnóstico) y Pestaña 3 (Gráfico de Velas)
+    ├── tab_historial_view.py       # Pestaña 4: Historial de Señales, seguimiento de precio y resumen por Setup
+    ├── charts_view.py              # Visualizaciones Plotly (heatmaps y gráfico multi-panel con niveles/bandas)
+    └── notifications_ntfy.py       # Motor de envíos ntfy, historial anti-duplicados y alertas de precio
 ```
 
 ---
 
-## 🧠 Metodología y Lógica del Modelo
+## 2. Datos Multi-Timeframe e Indicadores Técnicos
 
-### 1. Datos Multi-Timeframe (`market_data.py` — `YFinanceMultiTimeframeHandler`)
-* Descarga velas intradía de **5 minutos (`5m`)** desde `yfinance` con opción de **sesión regular (`09:30–15:59 NY`)** o **horario extendido (`04:00–20:00 NY`)**, incluyendo `SPY` como referencia de mercado.
-* Remuestrea automáticamente las velas a **`15m`** y **`1h`** en zona horaria `America/New_York` (con desplazamiento alineado a la apertura de las `09:30 NY` cuando aplica).
-* Calcula indicadores técnicos clave en cada marco temporal: **`VWAP`**, **`EMA_9`**, **`EMA_21`**, **`ATR_14`**, **`RSI_14`**, **`BB_PctB`**, **`Squeeze_On`**, **`Squeeze_Mom`**, **`ADX_14`**, **`CMF_20`**, **`RVOL`** y **`SuperTrend`**.
+### Descarga y construcción de marcos (`market_data.py`)
+* **Base intradía (`5m`):** se descarga de `yfinance` (siempre incluyendo `SPY` como benchmark de mercado) en periodos `5d`, `10d` (descarga `1mo` y recorta las últimas 10 sesiones hábiles), `1mo` o `60d`.
+* **Horario de sesión:**
+  * **Sesión regular (por defecto):** `09:30–15:59 America/New_York`.
+  * **Horario extendido (Pre/Post):** `04:00–20:00 America/New_York`.
+* **Remuestreo automático:**
+  * `15m` y `1h`: remuestreados desde `5m` alineados a la apertura de las `09:30 NY` (`offset="30min"`).
+  * `4h`: remuestreado desde `1h` alineado a la apertura regular (`offset="9h30min"`, generando bloques `09:30` y `13:30 NY`).
+  * `1D` (`2y`) y `1W` (`5y`, o remuestreado `W-FRI` desde `1D` si falta): fechas localizadas directamente en `America/New_York` para mantener su calendario exacto.
+* **Estilos de marco:**
+  * **Day Trading:** `5m`, `15m`, `1h`.
+  * **Swing Trading:** `4h`, `1D`, `1W`.
 
-### 2. Escáner de Actividad Intradía (`scanner.py` — `IntradayScanner`)
-* Calcula la variación porcentual de la sesión (`Var_Dia_%`), el volumen relativo promedio de apertura (`09:30–09:44 NY`, `RVOL_Apertura`), el `RVOL` actual (`RVOL_Actual`), la amplitud porcentual del Opening Range (`Rango_ORB_%`) y el `Score_Actividad` para ordenar los activos según su dinamismo intradía.
+### Catálogo de Indicadores Calculados
 
-### 3. Motor de Decisión (`intraday_advisor.py` — `MultiTimeframeIntradayAdvisor`)
-* **Estrategias e indicadores ortogonales:** Evalúa las estrategias intradía (`E1_ORB`, `E2_VWAP`, `E3_ST`, `E4_SQZ`, `E5_VOL`, etc., agrupadas en `Est_Neto`) junto con los indicadores (`I1_EMA`, `I2_ADX`, `I3_RSI`, `I4_BB`, etc., agrupados en `Ind_Neto`), admitiendo filtros de combustible configurables (`RVOL` mínimo para señal y ruptura, y `Rango_ORB_%` mínimo).
-* **Flujo institucional (`Flujo_Inst`):** Combina **`CMF_Val`** y **`Alpha_%`** (rendimiento intradía del activo frente a `SPY`).
-* **Puntuación y multiplicadores:** Calcula `Score_Base` en la escala **`[-10.0, +10.0]`** (por defecto con pesos `0.50` estrategias, `0.30` indicadores y `0.20` flujo, o normalización personalizada), aplica **`Mult_MTF`** (`0.65x` a `1.20x` cuando `exigir_alineacion_mtf` está activo) y aplica **`Mult_Macro`**, recortando **`Score_Total`** al rango **`[-10.0, +10.0]`**.
-* **Regla de veredicto:** Emite **`COMPRA`**, **`VENTA`** o **`ESPERAR`** (incluyendo estados como **`ESPERAR (EVENTO MACRO)`**, **`ESPERAR (SIN RVOL/ORB)`** o **`ESPERAR (CONTRA MTF)`** cuando corresponda).
+| Indicador | Columna(s) | Cómo se calcula | Uso principal |
+|---|---|---|---|
+| **VWAP y Bandas ±2σ** | `VWAP`, `VWAP_Std`, `VWAP_Upper_2`, `VWAP_Lower_2` | En `5m/15m/1h`: VWAP acumulado reiniciado cada día + desviación estándar ponderada por volumen. En `4h/1D/1W`: VWAP móvil de 20 velas (`Ref Vol (20)`). | Tendencia institucional (`E2_VWAP`, `E3_ST`, `MTF`), Pullbacks (`E6_PB`) y Anti-*chasing*. |
+| **Extensión sobre VWAP** | `Ext_ATR`, `Ext_Sigma` | `Ext_ATR = (Close - VWAP) / ATR_14`; `Ext_Sigma = (Close - VWAP) / VWAP_Std`. | Mide qué tan lejos/estirado está el precio del valor justo (filtro anti-*chasing*). |
+| **Medias Exponenciales** | `EMA_9`, `EMA_21` | EMAs de 9 y 21 periodos sobre `Close`. | Dirección rápida (`I1_EMA`, `E2_VWAP`, `E6_PB`, filtro `1D` y `MTF`). |
+| **ATR (Volatilidad)** | `ATR_14`, `ATR` | True Range suavizado tipo Wilder (`alpha = 1/14`). | Stop Loss (`ATR + Piso mínimo`), cálculo de `Ext_ATR` y bandas Keltner. |
+| **RSI (14)** | `RSI_14` (`RSI_Val`) | Wilder RSI de 14 periodos (`100.0` en rachas alcistas sin pérdidas, `50.0` si `gain == loss == 0`). | Momentum en `I3_RSI`. |
+| **Bollinger Bands** | `BB_PctB` (`BB_%B`), `BB_Width` | SMA 20 ± 2σ. `%B` ubica el cierre entre banda inferior (`0.0`) y superior (`1.0`). | Posición relativa (`I4_BB`) y expansión de volatilidad (`E4_SQZ`). |
+| **TTM Squeeze** | `Squeeze_On`, `Squeeze_Mom` | `Squeeze_On = True` cuando Bollinger entra dentro de Keltner (`EMA20 ± 1.5 × ATR14`). `Squeeze_Mom = Close - promedio(Donchian20_Mid, EMA20)`. | Detección de compresiones y liberaciones explosivas (`E4_SQZ` + panel 3 del gráfico). |
+| **ADX + Movimiento Direccional** | `ADX_14` (`ADX_Val`), `Plus_DI`, `Minus_DI` | Wilder ADX, `+DI` y `-DI` de 14 periodos. | Fuerza y dirección real de tendencia en `I2_ADX` (descorrelacionado de `EMA_9/21`). |
+| **Chaikin Money Flow** | `CMF_20` (`CMF_Val`) | Flujo de dinero ponderado por volumen en ventana de 20 velas (`[-1, +1]`). | Componente del bloque **Flujo Institucional** (60%). |
+| **RVOL (Volumen Relativo)** | `RVOL` (`RVOL_Vela`) | **En `5m/15m/1h` (Time-of-Day RVOL):** compara cada vela contra el promedio de esa **misma franja `HH:MM` en sesiones anteriores** (excluyendo la vela actual). **En `4h/1D/1W`:** media móvil de velas previas (`20` en `4h/1D`, `12` en `1W`). | Escáner de actividad, confirmación de rupturas/pullbacks y filtros de combustible. |
+| **SuperTrend** | `SuperTrend`, `SuperTrend_Dir` (`ST_Dir`) | Bandas `HL2 ± 3 × ATR10` con ratcheting estricto (la banda trailing nunca retrocede mientras dura la tendencia). | Estrategia `E3_ST`, Pullbacks `E6_PB` y dirección `MTF`. |
+| **Choppiness Index (14)** | `CHOP_14` | `100 × log10(sum(TR, 14) / (Max14 - Min14)) / log10(14)` en `[0, 100]`. Alto (`≥ 61.8`) = lateral/chop; bajo (`≤ 38.2`) = tendencia limpia. | Clasificación de **`Régimen`**. |
+| **Efficiency Ratio (10)** | `ER_10` | `|Close - Close[-10]| / sum(|diff(Close)|, 10)` en `[0, 1]`. Mide avance neto frente a ruido. | Clasificación de **`Régimen`**. |
 
-### 4. Gestión de Riesgo y Sizing por `ATR`
-Cuando se emite una señal accionable (`COMPRA` o `VENTA`), calcula automáticamente:
-* **Tamaño de posición (`Acciones`):** Basado en `Capital`, `Riesgo Máximo por Trade (%)` y la distancia de riesgo derivada de `ATR_14`.
-* **Stop Loss (`SL`) y Take Profit (`TP`):** Calculados con base en la volatilidad `ATR` y el multiplicador **`Ratio Beneficio / Riesgo`**.
-
----
-
-## 🌐 Guía Completa: Cómo Usar la Sección «Contexto Macro y Eventos»
-
-El bloque **🌐 Contexto Macro y Eventos** en la barra lateral (`ui/sidebar_view.py`) permite adaptar el comportamiento del motor (`intraday_advisor.py`) al entorno general del mercado, a datos macroeconómicos programados o a noticias puntuales sobre todo el radar o sobre tickers específicos.
-
-### Regla fundamental: el sistema NO clasifica si una noticia es «buena» o «mala»
-* El módulo **no lee titulares ni asigna automáticamente un signo alcista o bajista** según el tono de una noticia.
-* Funciona como un mecanismo de **cautela, moderación (`Mult_Macro`) y/o bloqueo (`ESPERAR (EVENTO MACRO)`)**, dejando que sean el precio, el volumen, los indicadores y el flujo (`CMF` y `Alpha_%`) quienes muestren la dirección real.
-* Si ocurre una noticia negativa para una empresa concreta y el mercado general está saludable, conviene **pausar o moderar ese ticker específico** en lugar de penalizar a todo el radar.
-
-### Cómo se calcula `Score_Total` y qué hace cada control
-1. Se calcula **`Score_Base`** (`-10.0` a `+10.0`) con estrategias, indicadores y flujo (`CMF` + `Alpha_%`).
-2. Se aplica **`Mult_MTF`** (si `Exigir Alineación MTF` está activo).
-3. Se calcula **`Mult_Macro`** considerando en orden:
-   * Si hay **pausa inmediata por noticia** activa para el ticker, o
-   * Si hay una **fila activa en la tabla de eventos** que aplique al ticker (ya sea por `Todo el día` o por caer dentro de la ventana horaria respecto a `Hora_NY` de la última vela), o
-   * En su defecto, según **`Modo Macro`** y **`Sesgo Macro`**.
-4. Se recorta **`Score_Total`** al rango **`[-10.0, +10.0]`**.
-5. Si `Score_Total` supera el umbral y existe una señal candidata de `COMPRA` o `VENTA`, se comprueba si aplica bloqueo macro para emitir **`ESPERAR (EVENTO MACRO)`** con `Acciones = 0`.
-
-* **Escena del Día (`escena_macro`):**
-  * **Día normal:** modo `NORMAL`, sesgo `NEUTRAL`, sin bloqueo global; solo aplican las filas marcadas como `Activa` en la tabla.
-  * **Mercado alcista (a favor de compras):** modo `RIESGO_ON` y sesgo `ALCISTA` (`1.10x` alineado / `0.85x` opuesto).
-  * **Mercado defensivo / cautela:** modo `RIESGO_OFF` y sesgo `BAJISTA` (`0.65x` contra sesgo / `0.80x` neutral).
-  * **Pausa por noticia / dato:** modo `EVENTO_PROXIMO` con bloqueo de entradas activo.
-  * **Personalizado:** habilita los selectores manuales de **Modo Macro** (`NORMAL`, `EVENTO_PROXIMO`, `RIESGO_ON`, `RIESGO_OFF`) y **Sesgo Macro** (`NEUTRAL`, `ALCISTA`, `BAJISTA`), y permite ajustar el multiplicador en modos compatibles.
-* **Pausar entradas ahora mismo (por noticia):** frena señales de inmediato sin crear una fila en la tabla.
-  * **Todos los activos:** aplica la pausa a todo el radar.
-  * **Tickers específicos:** aplica la pausa solo a los símbolos indicados separados por coma (ej. `NVDA, AMD, SMCI`).
-* **Bloquear entradas en ventana de evento (`bloquear_evento_macro`):** convierte señales candidatas a `COMPRA` o `VENTA` en **`ESPERAR (EVENTO MACRO)`** (`Acciones = 0`) cuando hay evento activo o `EVENTO_PROXIMO`.
-* **Multiplicador Evento / Restricción (`mult_evento_macro`) y Ventana Crítica Evento (± min) (`ventana_macro_min`):** definen el factor base (`0.25` a `1.20` en la UI) y el margen en minutos (`5` a `60`) antes y después de `Hora NY` para filas sin `Todo el día`.
-* **Tabla editable de Eventos Macro (`eventos_macro`):**
-  * **Hora NY:** hora de referencia en horario de Nueva York (`HH:MM`, ej. `08:30`).
-  * **Evento:** nombre o etiqueta del evento o catalizador.
-  * **Impacto (`ALTO`, `MEDIO`, `BAJO`):** escala tanto la ventana en minutos como la intensidad del multiplicador respecto a `mult_evento_macro`:
-    * `ALTO`: ventana completa (`ventana_macro_min`) y multiplicador base (`mult_evento_macro`).
-    * `MEDIO`: mitad de la ventana (`max(5, ventana_macro_min // 2)`) y ajuste suavizado (`1.0 + (base - 1.0) * 0.5`).
-    * `BAJO`: un tercio de la ventana (`max(5, ventana_macro_min // 3)`) y ajuste suave (`1.0 + (base - 1.0) * 0.25`).
-  * **Activos:** `TODOS` para todo el radar o tickers separados por coma (ej. `TSLA, AAPL`) para limitar el efecto solo a esos símbolos.
-  * **Todo el día (`todo_el_dia`):** si está marcado (junto con `Activa`), el evento permanece vigente durante toda la sesión para los `Activos` indicados sin depender de `Hora NY` ni de `ventana_macro_min`.
-  * **Activa (`activo`):** casilla que habilita o deshabilita la fila.
-* **Resumen en vivo y botón `↩️ Restablecer Normal`:** muestra cuántas filas están activas, cuántas son `Todo el día` y qué restricción está vigente. El botón **↩️ Restablecer Normal** vuelve a **Día normal** y desactiva la pausa inmediata y el bloqueo de evento en un clic. Recuerda pulsar **💾 Guardar Configuración** para conservar los cambios en `user_config.csv`.
-
-### Ejemplos prácticos de uso
-
-* **Noticia puntual negativa en `NVDA` con mercado favorable:** deja **Escena del Día** en **Día normal**, marca **Pausar entradas ahora mismo (por noticia)**, selecciona **Tickers específicos** y escribe `NVDA`. El resto de tickers sigue operando con normalidad mientras `NVDA` queda pausado/moderado.
-* **Catalizador que afecta a `TSLA` toda la jornada:** crea o edita una fila con `Hora NY = 09:30`, `Evento = Catalizador TSLA`, `Impacto = ALTO`, `Activos = TSLA`, `Todo el día = True` y `Activa = True`. Aplicará a `TSLA` durante toda la sesión aunque la última vela esté lejos de `09:30`.
-* **Escalado del multiplicador por impacto (con multiplicador base `0.65`):**
-  * `ALTO`: `0.65x`
-  * `MEDIO`: `0.83x` (`1.0 + (0.65 - 1.0) * 0.5`)
-  * `BAJO`: `0.91x` (`1.0 + (0.65 - 1.0) * 0.25`)
-
-### Nota importante sobre la hora evaluada
-La ventana horaria se compara contra `Hora_NY` de la **última vela disponible** del activo (no contra la hora del reloj del sistema), por lo que si la última vela está fuera del rango de minutos —por ejemplo en pre-mercado— el multiplicador no se activará salvo que la fila tenga marcada la opción **Todo el día**.
+#### Guía rápida para leer el RVOL por franja horaria (a cualquier hora del día)
+* **`< 0.8x`:** volumen flojo para esa hora (mayor riesgo de ruptura falsa).
+* **`0.9x – 1.2x`:** ritmo normal para esa hora (incluyendo la apertura `09:30–10:00`).
+* **`≥ 1.5x`:** interés institucional claramente por encima de lo habitual para esa hora.
+* **`≥ 2.0x`:** activo claramente *en juego* (prioridad del día).
 
 ---
 
-## 🖥️ Funcionamiento Detallado de la Interfaz Gráfica (`ui/`)
+## 3. Motor de Confluencia (`[-10.0, +10.0]`)
 
-La interfaz web en **Streamlit** (`IntradayDashboardApp`) está diseñada para operar el análisis intradía en vivo, modificar parámetros sin reiniciar el servidor y mantener la continuidad visual entre actualizaciones.
+El puntaje final (**`Confluencia`** / `Score_Total`) combina tres bloques independientes, normalizados a la escala `[-10.0, +10.0]`, y luego modulados por entorno (`MTF` y `Macro`).
 
-### 1. Ciclo de Vida, Estado de Sesión y Persistencia (`state_manager.py` — `IntradayStateManager`)
-* **Inicialización de `st.session_state`:** Al arrancar la app, lee `user_config.csv` (si existe y contiene datos válidos) o toma los valores por defecto de `config.py` (`cfg_inicial`), preparando las listas de tickers (`opciones_tickers` y `tickers_intradia`), el estado del input de texto y la tabla de eventos macro.
-* **Alta rápida de tickers con `Enter` (`procesar_enter_ticker`):** El campo de texto en la barra lateral usa un callback `on_change` que separa entradas por coma o punto y coma, convierte a mayúsculas, limpia espacios, evita duplicados, añade los nuevos símbolos a `opciones_tickers` y `tickers_intradia`, y vacía la caja de texto automáticamente antes de redibujar.
-* **Eliminación instantánea al hacer clic en etiquetas (`sincronizar_borrado_etiquetas`):** El selector de etiquetas (`st.pills` en modo múltiple) detecta cuando se desmarca o hace clic en una píldora para eliminarla de `opciones_tickers` y actualizar la lista activa sin requerir botones adicionales ni recargas manuales.
-* **Guardado y carga en `user_config.csv`:** Al pulsar **💾 Guardar Configuración**, serializa todos los parámetros actuales de la sesión en `user_config.csv`, restaurándolos en el siguiente inicio.
+### Bloque 1 — Las 6 Estrategias (`Est_Neto`, peso por defecto: `50%`)
+Cada estrategia vota **`LONG` (`+1`)**, **`NEUTRAL` (`0`)** o **`SHORT` (`-1`)**:
 
-### 2. Barra Lateral de Control (`sidebar_view.py` — `IntradaySidebarView`)
-* **Marco Temporal Global y Sesión:** Permite alternar entre **`5m`**, **`15m`** y **`1h`**, activar o pausar el auto-refresco, elegir entre sesión regular o extendida y seleccionar el período histórico en `yfinance`.
-* **Gestión de Watchlist y Riesgo:** Alta/baja de tickers, `Capital ($)`, `Riesgo Máximo por Trade (%)`, `Ratio Beneficio / Riesgo` y `Umbral de Veredicto`.
-* **Ajustes Avanzados del Modelo:** Pesos personalizados de estrategias/indicadores/flujo, filtros de combustible (`RVOL` mínimo para señal y ruptura, y `Rango_ORB_%` mínimo) y exigencia de alineación multi-timeframe (`Mult_MTF`).
-* **Contexto Macro y Eventos del Día:** Escenas predefinidas o modo personalizado, pausa inmediata por noticia (`Todos los activos` o `Tickers específicos`), bloqueo en ventana de evento, multiplicador, ventana en minutos, tabla editable con soporte de `Todo el día` y botón **↩️ Restablecer Normal**.
-* **Acciones rápidas:** **🔄 Actualizar Datos Ahora** y **💾 Guardar Configuración**.
+| Código | Estrategia | Regla `LONG (+1)` (simétrica para `SHORT (-1)`) | Adaptación Swing (`4h/1D/1W`) |
+|---|---|---|---|
+| **`E1_ORB`** | Ruptura de Rango | En intradía: `Close > ORB High` (`09:30–09:44 NY`), con RVOL/ORB mínimos (si activos) y vela limpia (sin rechazo superior dominante). | Ruptura de canal Donchian: `Close > máximo de hasta 20 velas previas`. |
+| **`E2_VWAP`** | Tendencia VWAP + EMAs | `Close > VWAP`, vela verde (`Close ≥ Open`) y `EMA_9 ≥ EMA_21`. | Usa `Ref Vol (20)` en lugar de VWAP diario. |
+| **`E3_ST`** | SuperTrend + VWAP | `SuperTrend == ALCISTA (+1)` y `Close > VWAP`. | Usa `Ref Vol (20)`. |
+| **`E4_SQZ`** | Liberación TTM Squeeze | Compresión reciente (`Squeeze_On` en últimas 5 velas) que se libera (`Squeeze_On == False`) **o** expansión de `BB_Width > prev × 1.05` saliendo de compresión, con `Squeeze_Mom > 0` y acelerando (`Mom > Mom_prev`), más vela limpia y RVOL si activo. | Misma lógica sobre el marco activo. |
+| **`E5_VOL`** | Impulso Direccional | `Close > Open`, `Close > Close_prev`, cuerpo mínimo (`≥ 20%` del rango) y vela limpia (más RVOL si activo). | Misma lógica. |
+| **`E6_PB`** | Pullback Saludable | Tendencia intacta (`EMA_9 > EMA_21`, `ST_Dir == 1`, `Close > VWAP`), sin sobreextensión (`0 ≤ Ext_ATR ≤ 1.8`), mínimo reciente tocó la zona `VWAP`/`EMA_9`/`EMA_21` tras retroceso, y vela actual verde firme cerrando sobre `max(VWAP, EMA_9)` en el `40%` superior (`pos_cierre ≥ 0.60`, mecha sup. `≤ 35%`). | Misma lógica sobre `Ref Vol (20)` / `EMA_9` / `EMA_21`. |
 
-### 3. Caché, Fragmento en Vivo y Encabezado (`ui/app.py` — `IntradayDashboardApp`)
-* **Caché con bloque temporal (`@st.cache_data`):** Agrupa las descargas y cálculos multi-timeframe por tupla de tickers, período y bloque de tiempo (`bloque_5m`).
-* **Fragmento en vivo (`@st.fragment`):** Refresca los datos y los cuadros sin recargar toda la página ni resetear la pestaña activa o la selección del gráfico.
-* **Barra de estado y 4 tarjetas KPI:** Muestra hora en `America/New_York`, última vela del marco activo, estado del auto-refresco y métricas de **Marco Temporal**, **Señales Accionables**, **Líder Actividad (RVOL)** y **Riesgo por Operación**.
+* **Etiqueta `Setup` (informativa, no bloquea):** indica la jugada predominante en este orden de prioridad: **`PULLBACK`** (`E6_PB`) → **`SQUEEZE`** (`E4_SQZ`) → **`RUPTURA`** (`E1_ORB`) → **`TENDENCIA`** (resto) → **`-`**.
+* **Escala del bloque:** `Est_Escala_10 = clip((Est_Neto / 5.0) × 10.0, -10.0, +10.0)`. *(Como `Breakout/Squeeze` y `Pullback` son complementarios, ambos permiten alcanzar `+8.0` a `+10.0`.)*
 
-### 4. Las Tres Pestañas del Tablero y Gráficos (`ui/app.py` y `charts_view.py`)
-1. **Pestaña 1 — Tablero de Decisión:** Mapas de calor lado a lado de **consenso de estrategias** e **indicadores**, seguidos del **Cuadro Detallado de Ejecución y Sizing** formateado a 2 decimales y con resaltado de `Veredicto`.
-2. **Pestaña 2 — Escáner RVOL & Diagnóstico:** Ranking de actividad intradía (`IntradayScanner`) y tabla de **Diagnóstico Numérico Puro** (`Hora_NY`, `Precio`, `Volumen`, `VWAP`, `EMA_9`, `EMA_21`, `SuperTrend`, `BB_%B`, `RSI_Val`, `ADX_Val`, `CMF_Val`, `Alpha_%`, `Ind_Neto`).
-3. **Pestaña 3 — Gráfico de Velas:** Selector de activo, cálculo automático de `ORB High` y `ORB Low` (`09:30–09:44 NY`) y gráfico multi-panel en Plotly con velas, medias/VWAP/SuperTrend, volumen y `Squeeze Momentum`.
+### Bloque 2 — Los 4 Indicadores (`Ind_Neto`, peso por defecto: `30%`)
+Cada indicador vota **`ALCISTA` (`+1`)**, **`NEUTRAL` (`0`)** o **`BAJISTA` (`-1`)**:
 
----
+| Código | Indicador | Regla `ALCISTA (+1)` | Regla `BAJISTA (-1)` |
+|---|---|---|---|
+| **`I1_EMA`** | Cruce de EMAs | `EMA_9 > EMA_21` | `EMA_9 < EMA_21` |
+| **`I2_ADX`** | Fuerza + Dirección (`+DI/-DI`) | (`ADX ≥ 25` o `ADX ≥ 20` subiendo) y `Plus_DI - Minus_DI ≥ 2.0` | (`ADX ≥ 25` o `ADX ≥ 20` subiendo) y `Minus_DI - Plus_DI ≥ 2.0` |
+| **`I3_RSI`** | Momentum RSI | `RSI_14 > 55` | `RSI_14 < 45` |
+| **`I4_BB`** | Posición Bollinger | `BB_%B > 0.60` | `BB_%B < 0.40` |
 
-## 🚀 Instalación y Ejecución
+* **Escala del bloque:** `Ind_Escala_10 = clip((Ind_Neto / 4.0) × 10.0, -10.0, +10.0)`.
 
-### Requisitos Previos
-* **Python 3.12+** (o Docker / Docker Compose)
-* Dependencias principales: `streamlit`, `pandas`, `numpy`, `yfinance`, `plotly`
+### Bloque 3 — Flujo Institucional (`Flujo_Inst`, peso por defecto: `20%`)
+Combina flujo de volumen propio y fuerza relativa frente al mercado (`SPY`):
+* `Comp_CMF = clip(CMF_20 / 0.12, -1.0, +1.0)` (peso **60%**).
+* `Comp_Alpha = clip(Alpha_% / 0.60, -1.0, +1.0)` (peso **40%**), donde `Alpha_% = (Retorno_Activo - Retorno_SPY) × 100` (en `SPY` usa su propio retorno).
+* `Flujo_Continuo = 0.60 × Comp_CMF + 0.40 × Comp_Alpha`.
+* Etiqueta discreta `Flujo_Inst`: `+1` si `≥ 0.25`, `-1` si `≤ -0.25`, `0` en otro caso.
 
-### Opción 1: Ejecución Local
-1. Instala las dependencias en tu entorno:
-   ```bash
-   pip install streamlit pandas numpy yfinance plotly
-   ```
-2. Inicia la interfaz web de Streamlit:
-   ```bash
-   streamlit run app.py
-   ```
-   *(También puedes ejecutar `python main.py` para salida en consola o `python main.py --ui` para abrir la interfaz web).*
+### Fórmula final de `Confluencia` (`Score_Total`)
+1. **`Score_Base`** = `clip(w_est × Est_Escala_10 + w_ind × Ind_Escala_10 + w_flujo × (Flujo_Continuo × 10), -10.0, +10.0)`.
+   * Si *Ponderación personalizada* está activa, los pesos se normalizan automáticamente para sumar `1.00`.
+2. **`Mult_MTF` (`factor_mtf`):** solo se aplica si *Exigir alineación MTF* está activo (`1.00` si está desactivado):
+   * `1.20x` todos los marcos elegidos a favor (0 en contra).
+   * `1.10x` mayoría parcial a favor y 0 en contra.
+   * `0.85x` algún marco en contra (pero no mayoría).
+   * `0.65x` mayoría de marcos en contra.
+3. **`Mult_Macro`:** factor del contexto macroeconómico o evento activo (rango `0.20x` a `1.25x`).
+4. **`Sesgo`:** variación porcentual combinada `(factor_mtf × Mult_Macro - 1) × 100` antes del recorte.
+5. **`Confluencia` (`Score_Total`)** = `clip(Score_Base × factor_mtf × Mult_Macro, -10.0, +10.0)`.
 
-### Opción 2: Ejecución con Docker
-1. Crea el archivo de persistencia si aún no existe y levanta el servicio:
-   ```bash
-   touch user_config.csv
-   docker compose up -d --build
-   ```
-2. Abre la aplicación en tu navegador en **`http://localhost:8502`**.
-3. Para ver logs o detener el servicio:
-   ```bash
-   docker logs -f day-trading-advisor
-   docker compose down
-   ```
+Una señal pasa a ser **candidata** a `COMPRA` si `Confluencia ≥ Umbral` (por defecto `7.0`) o a `VENTA` si `Confluencia ≤ -Umbral` (`-7.0`).
 
 ---
 
-## 💾 Persistencia y Configuración
+## 4. Filtros de Calidad y Compuertas del Veredicto
 
-Al pulsar **💾 Guardar Configuración** en la barra lateral, los ajustes actuales —watchlist, marco temporal, auto-refresco, capital, riesgo %, ratio R:R, umbral de veredicto, historial, sesión extendida, pesos, filtros de combustible, alineación MTF, parámetros macro y la tabla de eventos— se guardan en `user_config.csv` y se recargan automáticamente al iniciar la aplicación.
+Estos filtros **no alteran el puntaje de `Confluencia`** (excepto Calidad de Vela que también limpia `E1`/`E4`/`E5`); actúan como compuertas antes de aprobar una orden accionable, en este orden de prioridad:
+
+1. **Bloqueo Macro / Pausa por Noticia:** si hay pausa inmediata activa para el ticker o *Pausar señales cerca de eventos programados* dentro de la ventana de un evento (`ESPERAR (EVENTO MACRO)`).
+2. **Filtros de Combustible y Ruptura** *(opcional, desactivado por defecto)*: exige `RVOL ≥ rvol_min_senal` y (en intradía) `Rango_ORB_% ≥ rango_orb_min_pct` (`ESPERAR (SIN RVOL/ORB)`).
+3. **Alineación Multi-Timeframe (MTF):**
+   * Cada marco vota `LONG` o `SHORT` por **consenso 2 de 3** entre `EMA_9 vs EMA_21`, `Close vs VWAP` *(o `Ref Vol (20)` en `4h/1D/1W`)* y `SuperTrend`, anulando a `NEUTRAL` si ese marco está en chop lateral extremo (`CHOP_14 ≥ 61.8` y `ADX < 18`).
+   * Distingue claramente **`0/N NEUTRAL`** (sin tendencia) de **`XL/YS MIXTO`** (conflicto real entre marcos).
+   * Soporta modo **`Automático`** (evalúa los marcos superiores al marco activo: `5m → 15m/1h`, `15m → 1h/4h`, `1h → 4h/1D`, `4h → 1D/1W`, `1D → 1W`) o **`Manual`**, ponderando con más peso a los marcos mayores (`5m=1.0` hasta `1W=2.5`).
+   * Si la señal era candidata pero no cumple la regla (`100% alineados` o `Mayoría (>50%)` ponderada) o el castigo MTF la baja del umbral, muestra explícitamente **`ESPERAR (CONTRA MTF)`**.
+4. **Búsqueda Direccional en `1D`** *(opcional)*:
+   * Usa el mismo criterio unificado de dirección clara del MTF sobre el gráfico diario (`1D`).
+   * En **`Solo compras`**: bloquea toda `VENTA` y exige `1D` alcista claro para aprobar `COMPRA`; en **`Solo ventas`**, lo inverso; en **`A favor de 1D`**, permite `COMPRA` si el `1D` del activo es alcista, `VENTA` si es bajista y bloquea ambas si está lateral/neutral — marcando siempre **`ESPERAR (FILTRO 1D)`**.
+5. **Régimen de Mercado (`TENDENCIA` / `TRANSICIÓN` / `LATERAL`):**
+   * **`LATERAL`:** `CHOP_14 ≥ 61.8` o (`CHOP_14 ≥ 55.0`, `ADX < 18` y `ER_10 < 0.25`).
+   * **`TENDENCIA`:** (`CHOP_14 ≤ 45.0` y `ADX ≥ 20`) o (`ADX ≥ 25` y `ER_10 ≥ 0.35`).
+   * **`TRANSICIÓN`:** cualquier caso intermedio.
+   * Si **`Bloquear rupturas en mercado lateral`** está activo y `Régimen == LATERAL`, frena la señal con `ESPERAR (MERCADO LATERAL)` — **salvo** si `E4_SQZ` acaba de liberar un *TTM Squeeze* en la dirección de la señal.
+6. **Filtro Anti-*Chasing* (Extensión sobre VWAP):**
+   * Si está activo (por defecto `2.50× ATR`), bloquea `COMPRA` si `Ext_ATR > max_ext_vwap_atr` o (`VWAP_Std > 0`, `Ext_Sigma > 2.2` y `Ext_ATR > 1.5`), y simétricamente para `VENTA` (`ESPERAR (EXTENDIDO)`).
+7. **Calidad de Vela (Anti-Rechazo):**
+   * Bloquea `COMPRA` si la vela actual deja mecha superior `> 55%` del rango o cierra en el `35%` inferior (`Cierre_Vela_% < 35%`); simétrico para `VENTA` (`ESPERAR (RECHAZO VELA)`).
+8. **Niveles Clave y Espacio Libre hacia el `TP`:**
+   * Niveles detectados automáticamente:
+     * **Intradía (`5m/15m/1h`):** `Máx. ayer`, `Mín. ayer`, `Cierre ayer`, más `Máx. Pre` y `Mín. Pre` si hay velas `04:00–09:29 NY`.
+     * **Swing (`4h/1D`):** `Máx. semana` y `Mín. semana` (semana anterior).
+     * **Swing (`1W`):** `Máx. 12 sem.` y `Mín. 12 sem.`.
+   * Mide el obstáculo más cercano **delante** del precio en la dirección del sesgo (si el nivel ya se rompió, queda atrás y no estorba) como porcentaje del recorrido hasta el `TP`:
+     * **`Libre` (verde):** sin obstáculos antes del `100%` del `TP`.
+     * **`Choca al X% (Nivel)`:** indica exactamente en qué porcentaje del camino al `TP` está la pared (naranja si es menor a tu mínimo configurado; neutro si es mayor pero `< 100%`, útil para toma de parciales o *breakeven*).
+   * Si **`Exigir espacio libre a niveles clave`** está activo y el porcentaje libre es menor al slider **`Espacio mínimo libre hacia el TP (%)`** (por defecto **`50%`**), frena la orden con `ESPERAR (CERCA <NIVEL>)`.
+
+---
+
+## 5. Diccionario de Veredictos
+
+| Veredicto | Color | Significado | Qué hacer |
+|---|---|---|---|
+| **`COMPRA`** | 🟢 Verde | Confluencia `≥ +Umbral` y pasó todos los filtros activos + sizing válido (`Acciones ≥ 1`). | Setup válido al alza; revisar `Acciones`, `SL`, `TP` y `Espacio`. |
+| **`VENTA`** | 🔴 Rojo | Confluencia `≤ -Umbral` y pasó todos los filtros activos + sizing válido (`Acciones ≥ 1`). | Setup válido a la baja; revisar `Acciones`, `SL`, `TP` y `Espacio`. |
+| **`ESPERAR (EXTENDIDO)`** | 🟠 Ámbar | Señal fuerte, pero el precio ya se alejó demasiado del VWAP. | No perseguir; poner alerta de precio cerca de `VWAP` o `EMA_9` y esperar pullback. |
+| **`ESPERAR (MERCADO LATERAL)`** | 🟠 Ámbar | Señal fuerte, pero el activo está en rango lateral (`CHOP` alto) sin *Squeeze* disparado. | Esperar a que salga del rango o dispare `E4_SQZ`. |
+| **`ESPERAR (RECHAZO VELA)`** | 🟠 Ámbar | Señal fuerte, pero la vela actual dejó mecha de rechazo dominante o cierre débil. | Esperar la siguiente vela para confirmar si absorbe el rechazo o gira. |
+| **`ESPERAR (CERCA MÁX. AYER)`** *(u otro nivel)* | 🟠 Ámbar | Señal fuerte, pero hay una pared clave demasiado cerca antes de alcanzar tu `%` mínimo hacia el `TP`. | Esperar a que rompa ese nivel y pase a `Libre` (puedes fijar una alerta de precio justo más allá del nivel). |
+| **`ESPERAR (EVENTO MACRO)`** | ⬛ Gris | Frenado por pausa de noticia o ventana de evento macro. | Esperar a que pase la volatilidad del dato. |
+| **`ESPERAR (SIN RVOL/ORB)`** | ⬛ Gris | Volumen relativo o rango ORB insuficientes (cuando el filtro de combustible está activo). | Esperar entrada de volumen real. |
+| **`ESPERAR (CONTRA MTF)`** | ⬛ Gris | Los marcos seleccionados en MTF no respaldan la dirección de la señal (o el castigo MTF la dejó bajo el umbral). | Esperar alineación multi-timeframe. |
+| **`ESPERAR (FILTRO 1D)`** | ⬛ Gris | Señal bloqueada por **Búsqueda direccional en 1D** (dirección opuesta o `1D` sin tendencia clara). | Esperar confirmación en gráfico diario (`1D`). |
+| **`ESPERAR / NEUTRAL`** / **`NEUTRAL`** | ⬛ Gris | Puntaje por debajo del umbral o `Acciones = 0` por capital/riesgo insuficiente. | Sin operación. |
+
+---
+
+## 6. Gestión de Riesgo, Sizing y los 6 Métodos de Stop Loss
+
+Centralizado en [stop_loss_calculator.py](stop_loss_calculator.py) y sincronizado en vivo con [sl_live_sync.py](sl_live_sync.py).
+
+### Fórmulas de ejecución
+* **Interruptor `Activar gestión de riesgo`:** activado por defecto. Si se desactiva para hacer solo análisis técnico, se deshabilitan los controles del bloque y la casilla `Gestión de riesgo` en **`👁️ Vistas`** (manteniendo su marca en gris), se ocultan las columnas de riesgo, el KPI `Riesgo por Operación` muestra `-` (sin aviso simultáneo), ninguna señal se cancela por capital y **`Espacio`** se evalúa en múltiplos de **`ATR`** (`Libre`, `X.X ATR (Nivel)` o `Cerca: X.X ATR (Nivel)`) sin depender de un TP ficticio.
+* **Distancia total al SL:** `stop_dist = dist_base + delta_seguridad`.
+* **Presupuesto de riesgo:** `riesgo_presupuesto = Capital × (Riesgo_% / 100)`.
+* **Tope de exposición por operación:** `tope_inversion = Capital × (Exposicion_Max_% / 100)` (rango `10%–100%`, solo efectivo, por defecto `50%`).
+* **Acciones:** `min(floor(riesgo_presupuesto / stop_dist), floor(tope_inversion / Precio))` — respeta simultáneamente tu riesgo máximo y tu tope de inversión por operación. Con **`Permitir acciones fraccionadas`** activado calcula cantidades decimales (redondeo hacia abajo a 2 decimales si `≥ 1` acción o 4 decimales si `< 1`) para aprovechar el tope al máximo incluso en acciones caras.
+* **`Inversión $`:** capital real requerido para esa operación (`Acciones × Precio`).
+* **Stop Loss (`SL`) y Take Profit (`TP`):**
+  * `COMPRA`: `SL = Precio - stop_dist`, `TP = Precio + stop_dist × R:R`.
+  * `VENTA`: `SL = Precio + stop_dist`, `TP = Precio - stop_dist × R:R`.
+* **`Riesgo $` (`Riesgo_$`):** es el **riesgo real** de esa posición (`Acciones × |Precio - SL|`), no solo el presupuesto teórico.
+* **Resumen inmediato y alertas de riesgo:**
+  * En la barra lateral muestra en vivo `Riesgo: $X · Objetivo (R:R): $Y · Tope/op: $Z`, avisa si el riesgo por operación supera `2.0%` y también si `Riesgo (%) ≥ Exposición (%)`.
+  * En el KPI **Riesgo por Operación** muestra el riesgo simultáneo total de todas las señales activas (`N activas · $Total (X.XX% cta)`) y despliega un aviso cuando hay `≥ 3` señales activas o el riesgo simultáneo supera `2.0%` de la cuenta.
+
+### Los 6 Métodos de Stop Loss
+Todos los métodos admiten **Delta de Seguridad SL** adicional (en `%` del precio o monto fijo `$`), y todos los métodos dinámicos admiten **Piso Mínimo SL** en `%` o `$`:
+
+| Método | Fórmula de distancia base (`dist_base`) | Parámetros |
+|---|---|---|
+| **`ATR + Piso mínimo`** *(defecto; alias compatible `ATR + Piso %`)* | `max(ATR × mult_atr_sl, piso_abs)` | `Multiplicador ATR` (`0.25–6.00`), `Piso Mínimo SL` (`%` o `$`) |
+| **`Porcentaje fijo del precio`** | `Precio × (sl_pct_fijo / 100)` | `Distancia Fija SL (%)` (`0.05–10.00`) |
+| **`Estructura reciente`** | `Precio - Low_min(lookback)` en `COMPRA`; `High_max(lookback) - Precio` en `VENTA`, con piso mínimo y fallback a ATR si el nivel quedó invertido | `Lookback` (`5–100` velas), `Piso Mínimo SL` (`%` o `$`) |
+| **`Rango ORB`** | `(ORB_High - ORB_Low) × mult_rango_sl` (fallback a rango de últimas 15 velas o ATR) con piso mínimo | `Multiplicador Rango ORB` (`0.25–4.00`), `Piso Mínimo SL` (`%` o `$`) |
+| **`Bandas de volatilidad`** | Distancia a banda inferior (`media20 - 2σ`) en `COMPRA` o superior (`media20 + 2σ`) en `VENTA`, con fallback a ATR si el precio ya rompió la banda, más piso mínimo | `Piso Mínimo SL` (`%` o `$`) |
+| **`Rango de velas / canal`** | `max(promedio(High - Low en lookback) × mult_rango_sl, piso_abs)` | `Lookback` (`5–100` velas), `Multiplicador de Rango` (`0.25–4.00`), `Piso Mínimo SL` (`%` o `$`) |
+
+---
+
+## 7. Contexto Macro y Eventos Económicos
+
+El bloque **🌐 Contexto Macro y Eventos** modula el puntaje (`Mult_Macro`) y puede bloquear entradas ante catalizadores sin intentar "adivinar" si una noticia es alcista o bajista. Incluye el interruptor **`Activar contexto macro`** (activado por defecto; si se apaga, fija `Mult_Macro = 1.00`, deshabilita el bloque y oculta la columna `Contexto` en **`👁️ Vistas`**) y muestra un aviso automático en el tablero cuando hay pausa activa o un evento en curso / a `≤ 30 min`.
+
+### Prioridad de evaluación de `Mult_Macro`
+1. **Pausa inmediata por noticia:** si está marcada y aplica al ticker (`Todos los activos` o `Solo activos indicados`), aplica `mult_evento_macro` y bloquea señales candidatas (`ESPERAR (EVENTO MACRO)`).
+2. **Tabla editable de Eventos Macro:** evalúa todas las filas con `Activa = True` que apliquen al ticker (`TODOS` o símbolos separados por coma), ya sea por `Todo el día` o por caer dentro de `± ventana` respecto a la hora de referencia. Si coinciden varios eventos, **prioriza siempre el impacto más severo (`ALTO` > `MEDIO` > `BAJO`)**.
+   * **`ALTO`:** ventana completa (`ventana_macro_min`), factor `base = mult_evento_macro` (`0.20–1.00`).
+   * **`MEDIO`:** `max(5, ventana // 2)`, factor `1.0 + (base - 1.0) × 0.5`.
+   * **`BAJO`:** `max(5, ventana // 3)`, factor `1.0 + (base - 1.0) × 0.25`.
+   * **Hora de referencia:** última vela NY en `5m`, `15m`, `1h` y `4h`; hora actual del reloj NY en `1D` y `1W`.
+3. **Modo y Sesgo Macro** (cuando no hay pausa ni evento en ventana):
+   * `NORMAL`: `1.05x` a favor del sesgo / `0.90x` en contra / `1.00x` neutral.
+   * `RIESGO_ON`: `1.10x` a favor / `0.85x` en contra / `1.00x` neutral.
+   * `RIESGO_OFF`: `0.90x` a favor / `0.65x` en contra / `0.80x` neutral.
+   * `EVENTO_PROXIMO`: aplica `mult_evento_macro` (y bloquea si *Pausar señales cerca de eventos programados* está activo).
+
+* **Escenas rápidas:** *Día normal*, *Mercado alcista*, *Mercado defensivo*, *Pausa por noticia / dato* y *Personalizado* (solo en *Personalizado* se despliegan los selectores manuales de *Entorno del día* y *Dirección macro preferida* en español). El botón **`🔄 Restablecer Normal`** devuelve todo a estado normal en un clic.
+
+---
+
+## 8. Guía de la Interfaz Gráfica (`ui/`)
+
+### Barra lateral (*Sidebar*)
+* **⚙️ Configuración:** selector de marco global (`5m` a `1W`), toggle de auto-refresco cada 5 minutos (`@st.fragment`), toggle de horario extendido (`04:00–20:00 NY`) y selector de historial (`5d`, `10d`, `1mo`, `60d`).
+* **📡 Activos en Radar:** expander colapsable (título fijo para no cerrarse al editar), caja + botón `➕` con **validación real contra Yahoo Finance** antes de agregar (rechaza símbolos inválidos o deslistados), caché incremental por ticker (quitar o re-agregar un símbolo no vuelve a descargar el resto), limpieza en 1 clic (`🧹 Quitar sin datos`), ordenamiento **`🔤 A–Z`**, botón **`↩️ Deshacer`** (incluso tras borrado múltiple) y etiquetas con **`×`** para evitar borrados accidentales.
+* **👁️ Vistas:** controla qué bloques de columnas se muestran en las tablas de Favoritos y Ejecución:
+  * `Ticker` · `Contexto` *(solo macro)* · `MTF` · **`Estructura`** *(`Régimen`, `Setup`, `Espacio`)* · `Gestión de riesgo` *(`Acciones`, `Inversión $`, `SL`, `TP`, `Riesgo $`)* · `Volumen` *(`RVOL`, `Rango_ORB_%`)* · `Veredicto` *(`Confluencia`, `Veredicto`)* · `Métricas` *(`Est_Neto`, `Ind_Neto`, `Flujo_Inst`, `Ext (ATR)`, `Sesgo`)* · checkboxes para ocultar Favoritos o el Cuadro Detallado.
+* **💼 Gestión de Riesgo:** interruptor **`Activar gestión de riesgo`** (requerido para habilitar la vista `Gestión de riesgo`), Capital (`$500`–`$5,000,000`), Riesgo por operación (`0.1%`–`15.0%`, con aviso visual si supera `2%`), Ratio `R:R` (`0.5`–`10.0`), **Exposición Máx. por Operación** (`10%`–`100%`, solo efectivo, con aviso si `Riesgo ≥ Exposición`), resumen inmediato en dólares (`Riesgo · Objetivo · Tope/op`), checkbox **`Permitir acciones fraccionadas`**, selector de método SL, Piso (`%`/`$`) y Delta (`%`/`$`).
+* **🌐 Contexto Macro y Eventos:** interruptor **`Activar contexto macro`** (requerido para habilitar la vista `Contexto`), selector de escena del mercado (despliega entorno y dirección manual solo en *Personalizado*), pausa rápida por noticia con selector de tickers solo si eliges *Solo activos indicados*, tabla dinámica de eventos con **`Activa`** en la primera columna, sliders habilitados solo cuando aplican y aviso automático en el tablero para pausas o eventos en curso / `≤ 30 min`.
+* **🔧 Ajustes Avanzados:**
+  * Filtro de mapas de calor por activo (*Todos*, *Solo favoritos*, *Activos en específico*) y por **subconjuntos exactos de estados** (`LONG / ALCISTA`, `NEUTRAL`, `SHORT / BAJISTA`).
+  * Umbral personalizado de confluencia (`±2.0` a `±10.0`; si está desactivado usa `7.0` internamente).
+  * Filtros de combustible (`RVOL` señal, `RVOL` ruptura, `Rango ORB %`).
+  * Filtro anti-*chasing* (`Máx. extensión sobre VWAP (× ATR)`).
+  * `Bloquear rupturas en mercado lateral` y `Exigir calidad de vela`.
+  * `Exigir espacio libre a niveles clave` (`Espacio mínimo libre hacia el TP (%)` con Gestión de Riesgo activa, o `Espacio mínimo libre (× ATR)` cuando está desactivada) y `Solo calcular Espacio cuando hay veredicto` (muestra `-` en filas `ESPERAR / NEUTRAL`).
+  * Consenso MTF: modo **`Automático`** (marcos superiores al marco activo) o **`Manual`**, ponderación jerárquica de marcos mayores y regla `100% alineados` vs `Mayoría (>50%)`.
+  * Ponderación personalizada de Estrategias / Indicadores / Flujo.
+  * Búsqueda direccional en `1D` (`Solo compras` / `Solo ventas` / `A favor de 1D`).
+* **🔔 Notificaciones:** alcances, tipo de señal y topic activo visible al final de la sección.
+* **🎯 Alertas:** muestra el precio actual del ticker, creación manual (`>=`/`<=`) y **⚡ Alerta rápida a nivel clave** (1 clic sobre `Máx./Mín./Cierre ayer`, `Pre-market`, `Semana`, `VWAP`, `EMA 9` o `EMA 21` con dirección automática).
+* **📓 Historial y Replay:**
+  * Switch **`🔴 Grabar señales`** (apagado por defecto para no ensuciar el historial mientras pruebas parámetros) y contador de señales guardadas.
+  * Switch **`⏪ Modo Replay`**: permite regresar a cualquier fecha/hora disponible (`5m/15m/1h/4h` hasta `60d`, `1D` hasta `2y`, `1W` hasta `5y`) recortando todos los marcos sin fuga futura (reconstruyendo velas parciales de `15m/1h/4h/1D/1W`), con botones **`⏮️ -1`**, **`⏭️ +1`**, salto rápido (**`+1h` / `+1d` / `+1s` / `+1m`**) y **`⏹️ Vivo`**. Pausa automáticamente `ntfy`, la grabación de señales y el auto-refresco (mostrando sus switches en gris sin perder sus preferencias) y persiste su estado y fecha/hora al pulsar **`💾 Guardar Configuración`**.
+* **Botones de acción:** **`🔄 Actualizar Datos Ahora`** (limpia caché una sola vez sin invalidar interacciones posteriores) y **`💾 Guardar Configuración`** (escribe en `user_config.csv`).
+
+### Las 4 Pestañas Principales
+1. **1️⃣ Tablero de Decisión:**
+   * **5 tarjetas KPI superiores:** Marco Temporal, Compras Accionables, Ventas Accionables, Líder Actividad (RVOL) y Riesgo por Operación (con detalle y aviso de riesgo simultáneo cuando hay señales activas).
+   * **Mapas de calor lado a lado:** Matriz de Votos de Estrategias (`E1_ORB` a `E6_PB`) y Matriz de Salud de Indicadores (`I1_EMA` a `I4_BB`).
+   * **⭐ Favoritos** y **Cuadro Detallado de Ejecución y Sizing** con orden de columnas:
+     `Ticker | Est_Neto | Ind_Neto | Flujo_Inst | Ext (ATR) | Sesgo | MTF Corto | MTF Largo | Contexto | RVOL | Rango_ORB_% | Régimen | Setup | Espacio | Acciones | Inversión $ | SL | TP | Riesgo $ | Confluencia | Veredicto`.
+2. **2️⃣ Escáner RVOL & Diagnóstico:**
+   * **Escáner de Actividad (`scanner.py`):** ordena los activos por `Score_Actividad = RVOL_Apertura × (1 + Rango_ORB_%)`, mostrando `Var_Dia_%`, `RVOL_Apertura`, `RVOL_Actual` y `Rango_ORB_%`.
+   * **Diagnóstico Numérico Puro:** tabla técnica con `Régimen`, `Espacio`, `Precio`, `Volumen`, `VWAP`, `Ext (ATR)`, `EMA_9`, `EMA_21`, `SuperTrend`, `BB_%B`, `RSI_Val`, `ADX_Val`, `+DI`, `-DI`, `CHOP`, `ER`, `Cierre Vela %`, `CMF_Val`, `Alpha_%` e `Ind_Neto`.
+3. **3️⃣ Gráfico de Velas:**
+   * Panel 1: Velas, `VWAP` (o `Ref Vol (20)`), bandas **`VWAP +2σ / -2σ`** (intradía), `EMA 9`, `EMA 21`, `SuperTrend (+/-)`, líneas **`ORB High / Low`** (izquierda) y **niveles clave** (`Máx. ayer`, `Mín. ayer`, `Cierre ayer`, `Máx./Mín. Pre` o `Máx./Mín. semana`, derecha).
+   * Panel 2: Volumen coloreado por vela.
+   * Panel 3: **TTM Squeeze Momentum** + puntos de estado **`Squeeze On/Off`** sobre la línea cero (rojo = comprimido, verde = liberado).
+4. **4️⃣ Historial de Señales:**
+   * Muestra las señales grabadas cuando **`🔴 Grabar señales`** estuvo encendido (sin campos de gestión de capital: `Fecha`, `Hora NY`, `Ticker`, `Marco`, `Veredicto`, `Precio Señal`, `Confluencia`, `Setup`, `Régimen`, `Espacio`, `RVOL`, **`Contexto Macro`** y **`Ajustes Avanzados`**).
+   * Guarda además un *snapshot* completo de la configuración avanzada y del contexto macro activo en cada señal (inspeccionable desde **`🔎 Detalle de configuración grabada por señal`** y exportable en el CSV).
+   * Evalúa automáticamente contra las velas posteriores el **`Precio Actual`**, **`Var %`** (en dirección de la señal), **`Máx. a favor %`**, **`Máx. en contra %`** y **`Estado`** (`A favor` / `En contra` / `Plano` / `Reciente`).
+   * Incluye filtros, edición instantánea de **`Operada`** y **`Nota`**, borrado selectivo o total con confirmación, exportación a CSV y tabla de **Resumen por Setup**.
+
+---
+
+## 9. Notificaciones `ntfy` y Alertas de Precio
+
+* **Configuración del canal:** lee el topic desde `user_config.csv` (`ntfy_tema`) o desde `.streamlit/secrets.toml` (`NTFY_TOPIC`), y lo muestra al final de **🔔 Notificaciones**. El checkbox **`Activar notificaciones`** enciende o apaga globalmente tanto alertas de señales como alertas de precio.
+* **Notificaciones de señales (`🔔 Notificaciones`):**
+  * Alcances: *General*, *Solo favoritos* o *Activos específicos* (cajas excluyentes para *Solo COMPRA*, *Solo VENTA* y *Ambas*).
+  * Evita duplicados por `(marco, ticker)` guardando estado en `.ntfy_historial.json` (solo notifica al cambiar el veredicto hacia `COMPRA`/`VENTA`).
+* **Alertas de precio 1x (`🎯 Alertas`):**
+  * Muestra el precio actual del ticker y permite crear alertas manualmente (`>=` / `<=`) o en **1 clic desde niveles clave** (`Máx./Mín./Cierre ayer`, `Pre-market`, `Semana`, `VWAP`, `EMA 9`, `EMA 21`), validando que el precio actual no cumpla ya la condición.
+  * Se disparan una sola vez con prioridad alta, pasan de **Activas** a **Disparadas**, permiten edición, pausa temporal y reactivación (`↺`), y persisten en `user_config.csv` y `.ntfy_alertas_precio_historial.json`.
+
+> **Seguridad:** no subas `.streamlit/secrets.toml` a repositorios públicos (cualquier persona que conozca tu `NTFY_TOPIC` en `ntfy.sh` puede leer o publicar en ese canal).
+
+---
+
+## 10. Valores por Defecto (`config.py`)
+
+| Parámetro | Valor por defecto | Descripción |
+|---|---|---|
+| `WATCHLIST` | `NVDA, TSLA, AMD, AAPL, MSFT, META, AMZN, QQQ, SPY` | Activos iniciales |
+| `PERIODO_HISTORIAL` | `"10d"` | Sesiones de historial intradía `5m` |
+| `INCLUIR_HORARIO_EXTENDIDO` | `False` | Solo sesión regular (`09:30–15:59 NY`) |
+| `GESTION_RIESGO_ACTIVA` | `True` | Activa/desactiva el cálculo de sizing/SL/TP y la vista `Gestión de riesgo` |
+| `CAPITAL_CUENTA` | `25000.0` | Capital base (`$`) |
+| `RIESGO_POR_TRADE` | `0.005` (`0.5%`) | Riesgo máximo por operación (`$125` sobre `$25k`) |
+| `RATIO_BENEFICIO_RIESGO` | `2.0` | Objetivo `2:1` |
+| `EXPOSICION_MAX_TRADE_PCT` | `50.0` | Porcentaje máximo del efectivo a invertir en una sola operación (`10%–100%`) |
+| `PERMITIR_ACCIONES_FRACCIONADAS` | `False` | Permite calcular acciones con decimales (`2` decimales si `≥ 1`, `4` si `< 1`) |
+| `UMBRAL_VEREDICTO` | `7.0` | Confluencia mínima (`±7.0`) para señal |
+| `METODO_SL` | `"ATR + Piso mínimo"` | Fórmula inicial de Stop Loss |
+| `MULT_ATR_SL` / `PISO_SL_PCT` / `TIPO_PISO_SL` | `1.50` / `0.20` / `"%"` | Parámetros ATR y piso |
+| `DELTA_SL_PCT` / `TIPO_DELTA_SL` | `0.10` / `"%"` | Colchón adicional de seguridad al SL |
+| `FILTRO_ANTI_CHASING` / `MAX_EXT_VWAP_ATR` | `True` / `2.50` | Bloqueo por sobreextensión sobre VWAP |
+| `FILTRO_REGIMEN_CHOP` | `True` | Bloqueo de rupturas en mercado `LATERAL` |
+| `FILTRO_CALIDAD_VELA` | `True` | Filtro anti-rechazo por anatomía de vela |
+| `FILTRO_ESPACIO_NIVELES` / `ESPACIO_MIN_TP_PCT` | `True` / `50.0%` | Espacio mínimo libre hacia el `TP` antes de un nivel clave |
+| `EXIGIR_ALINEACION_MTF` / `MARCOS_CONSENSO_MTF` | `True` / `["5m", "15m", "1h"]` | Consenso MTF (`100%` estricto) |
+| `PESO_ESTRATEGIAS` / `PESO_INDICADORES` / `PESO_FLUJO` | `0.50` / `0.30` / `0.20` | Ponderación estándar del score |
+| `BUSQUEDA_DIRECCIONAL_1D` / `MODO_BUSQUEDA_1D` | `False` / `"Solo compras"` | Filtro direccional diario |
+| `CONTEXTO_MACRO_ACTIVO` | `True` | Activa/desactiva ajustes y bloqueos macro junto con la vista `Contexto` |
+| `MODO_MACRO` / `SESGO_MACRO` / `MULT_EVENTO_MACRO` | `"NORMAL"` / `"NEUTRAL"` / `0.65` | Contexto macroeconómico base |
+| `GRABAR_SENALES` | `False` | Grabación de señales en `senales_historial.csv` (apagada por defecto) |
+
+---
+
+## 11. Instalación, Ejecución y Persistencia
+
+### Opción 1: Ejecución Local (macOS / Linux)
+```bash
+# 1. Crear y activar entorno virtual (si aún no existe)
+python3 -m venv .venv
+source .venv/bin/activate
+
+# 2. Instalar dependencias
+pip install -r requirements.txt
+
+# 3. Iniciar la interfaz web (Streamlit)
+python main.py --ui
+# (Opcional: pasar puerto personalizado)
+python main.py --ui --server.port=8502
+```
+
+Alternativas locales:
+```bash
+# Ejecutar Streamlit directamente
+python -m streamlit run ui/app.py
+
+# Ejecutar análisis en consola (sin navegador)
+python main.py
+```
+
+### Opción 2: Ejecución con Docker Compose
+```bash
+# 1. Crear archivo de configuración si no existe (para el montaje del volumen)
+touch user_config.csv
+
+# 2. Construir y levantar en el puerto 8502
+docker compose up -d --build
+```
+* Abre **`http://localhost:8502`** en tu navegador.
+* Ver logs: `docker logs -f day-trading-advisor` · Detener: `docker compose down`.
+
+### Persistencia (`user_config.csv` y `senales_historial.csv`)
+Al pulsar **`💾 Guardar Configuración`** en la barra lateral, todos tus parámetros —watchlist, favoritos, vistas (incluida `Estructura`), marco, capital, riesgo `%`, `R:R`, exposición máxima `%`, acciones fraccionadas, método y unidades (`%`/`$`) de Stop Loss, filtros de Fase 1/2/3, consenso MTF, pesos, filtro `1D`, eventos macro, reglas `ntfy`, alertas de precio y estado del switch `Grabar señales`— se guardan en `user_config.csv` (o `TRADING_CONFIG_CSV`). El historial de señales grabadas se guarda aparte en `senales_historial.csv` (o `TRADING_SIGNALS_CSV`).

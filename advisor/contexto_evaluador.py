@@ -6,29 +6,76 @@ import pandas as pd
 class ContextoMercadoMixin:
     """Evalúa filtro 1D, alineación MTF, multiplicadores de entorno y eventos macro."""
 
-    @staticmethod
-    def _direccion_clara_1d(df_1d: pd.DataFrame | None) -> int:
-        """Devuelve 1 si hay tendencia alcista clara en 1D, -1 si bajista clara, o 0 si no la hay."""
+    MARCOS_SUPERIORES_POR_MARCO = {
+        "5m": ["15m", "1h"],
+        "15m": ["1h", "4h"],
+        "1h": ["4h", "1D"],
+        "4h": ["1D", "1W"],
+        "1D": ["1W"],
+        "1W": ["1W"],
+    }
+
+    PESO_MARCO_MTF = {
+        "5m": 1.00,
+        "15m": 1.25,
+        "1h": 1.50,
+        "4h": 1.75,
+        "1D": 2.00,
+        "1W": 2.50,
+    }
+
+    @classmethod
+    def marcos_superiores_para(cls, marco: str) -> list[str]:
+        return list(cls.MARCOS_SUPERIORES_POR_MARCO.get(str(marco or "5m"), ["15m", "1h"]))
+
+    @classmethod
+    def _direccion_clara_1d(cls, df_1d: pd.DataFrame | None) -> int:
+        """Devuelve 1 si hay tendencia alcista clara en 1D, -1 si bajista clara, o 0 si es neutral/lateral."""
         if df_1d is None or df_1d.empty or len(df_1d) < 5:
             return 0
         cols_requeridas = {"Open", "High", "Low", "Close", "Volume"}
         if not cols_requeridas.issubset(df_1d.columns):
             return 0
 
+        tiene_st = "ST_Dir" in df_1d.columns or "SuperTrend_Dir" in df_1d.columns
+        if {"Close", "VWAP", "EMA_9", "EMA_21"}.issubset(df_1d.columns) and tiene_st:
+            return cls._dir_marco(df_1d)
+
+        # Fallback ligero si llega un DataFrame 1D sin indicadores precalculados
         data = df_1d.copy()
-        close = data["Close"].astype(float)
-        ema9 = close.ewm(span=9, adjust=False).mean()
-        ema21 = close.ewm(span=21, adjust=False).mean()
+        close = pd.to_numeric(data["Close"], errors="coerce").astype(float)
+        high = pd.to_numeric(data["High"], errors="coerce").astype(float)
+        low = pd.to_numeric(data["Low"], errors="coerce").astype(float)
+        vol = pd.to_numeric(data["Volume"], errors="coerce").fillna(0.0).astype(float)
 
-        c_last = float(close.iloc[-1])
-        e9_last = float(ema9.iloc[-1])
-        e21_last = float(ema21.iloc[-1])
+        data["EMA_9"] = close.ewm(span=9, adjust=False).mean()
+        data["EMA_21"] = close.ewm(span=21, adjust=False).mean()
+        tp = (high + low + close) / 3.0
+        vol_roll = vol.rolling(20, min_periods=1).sum().replace(0, np.nan)
+        data["VWAP"] = ((tp * vol).rolling(20, min_periods=1).sum() / vol_roll).fillna(close)
 
-        if c_last > e21_last and e9_last > e21_last:
-            return 1
-        if c_last < e21_last and e9_last < e21_last:
-            return -1
-        return 0
+        prev_c = close.shift(1)
+        tr = pd.concat(
+            [(high - low), (high - prev_c).abs(), (low - prev_c).abs()], axis=1
+        ).max(axis=1)
+        atr = tr.ewm(alpha=1 / 14, min_periods=1, adjust=False).mean().bfill().ffill()
+        hl2 = (high + low) / 2.0
+        ub = (hl2 + 3.0 * atr).to_numpy(dtype=float)
+        lb = (hl2 - 3.0 * atr).to_numpy(dtype=float)
+        c_arr = close.to_numpy(dtype=float)
+        n = len(c_arr)
+        f_ub = ub.copy()
+        f_lb = lb.copy()
+        st_dir = np.ones(n, dtype=int)
+        for i in range(1, n):
+            f_ub[i] = ub[i] if (ub[i] < f_ub[i - 1] or c_arr[i - 1] > f_ub[i - 1]) else f_ub[i - 1]
+            f_lb[i] = lb[i] if (lb[i] > f_lb[i - 1] or c_arr[i - 1] < f_lb[i - 1]) else f_lb[i - 1]
+            if st_dir[i - 1] == 1:
+                st_dir[i] = -1 if c_arr[i] < f_lb[i] else 1
+            else:
+                st_dir[i] = 1 if c_arr[i] > f_ub[i] else -1
+        data["ST_Dir"] = st_dir
+        return cls._dir_marco(data)
 
     def evaluar_filtro_1d(self, df_1d: pd.DataFrame | None) -> dict:
         dir_1d = self._direccion_clara_1d(df_1d)
@@ -37,14 +84,31 @@ class ContextoMercadoMixin:
         motivo_bloqueo = ""
 
         if self.busqueda_direccional_1d:
-            if self.modo_busqueda_1d == "Solo compras" and dir_1d != 1:
+            if self.modo_busqueda_1d == "Solo compras":
                 bloquear_venta = True
+                if dir_1d != 1:
+                    bloquear_compra = True
+                    motivo_bloqueo = "Bloqueo 1D (Solo compras): 1D no es alcista claro"
+                else:
+                    motivo_bloqueo = "Filtro 1D (Solo compras): solo se permiten compras"
+            elif self.modo_busqueda_1d == "Solo ventas":
                 bloquear_compra = True
-                motivo_bloqueo = "Bloqueo 1D (Solo compras): 1D no es alcista claro"
-            elif self.modo_busqueda_1d == "Solo ventas" and dir_1d != -1:
-                bloquear_compra = True
-                bloquear_venta = True
-                motivo_bloqueo = "Bloqueo 1D (Solo ventas): 1D no es bajista claro"
+                if dir_1d != -1:
+                    bloquear_venta = True
+                    motivo_bloqueo = "Bloqueo 1D (Solo ventas): 1D no es bajista claro"
+                else:
+                    motivo_bloqueo = "Filtro 1D (Solo ventas): solo se permiten ventas"
+            elif self.modo_busqueda_1d == "A favor de 1D":
+                if dir_1d == 1:
+                    bloquear_venta = True
+                    motivo_bloqueo = "Filtro 1D (A favor de 1D): 1D alcista, solo compras"
+                elif dir_1d == -1:
+                    bloquear_compra = True
+                    motivo_bloqueo = "Filtro 1D (A favor de 1D): 1D bajista, solo ventas"
+                else:
+                    bloquear_compra = True
+                    bloquear_venta = True
+                    motivo_bloqueo = "Bloqueo 1D (A favor de 1D): 1D sin tendencia clara"
 
         return {
             "dir_1d": dir_1d,
@@ -63,9 +127,9 @@ class ContextoMercadoMixin:
         estado = self.evaluar_filtro_1d(df_1d)
         senal_norm = str(senal).strip().upper()
 
-        if senal_norm in ("VENTA", "SHORT", "SELL") and estado["bloquear_venta"]:
+        if senal_norm in ("VENTA", "VENTA DESACELERANDO", "SHORT", "SELL") and estado["bloquear_venta"]:
             return "NEUTRAL", estado
-        if senal_norm in ("COMPRA", "LONG", "BUY") and estado["bloquear_compra"]:
+        if senal_norm in ("COMPRA", "COMPRA DESACELERANDO", "LONG", "BUY") and estado["bloquear_compra"]:
             return "NEUTRAL", estado
 
         return senal, estado
@@ -124,31 +188,304 @@ class ContextoMercadoMixin:
             return None, None, 0.0
         orb_h = float(orb_df["High"].max())
         orb_l = float(orb_df["Low"].min())
-        apertura_dia = float(hoy_5m["Open"].iloc[0])
+        apertura_orb = float(orb_df["Open"].iloc[0])
         rango_pct = (
-            ((orb_h - orb_l) / apertura_dia * 100.0) if apertura_dia > 0 else 0.0
+            ((orb_h - orb_l) / apertura_orb * 100.0) if apertura_orb > 0 else 0.0
         )
         return orb_h, orb_l, rango_pct
 
     @staticmethod
+    def extraer_niveles_clave(
+        datos_ticker: dict[str, pd.DataFrame | None] | None,
+        marco: str = "5m",
+    ) -> dict[str, float]:
+        """Extrae niveles institucionales clave: PDH/PDL/PDC (+PMH/PML) en intradía, PWH/PWL o QH/QL en swing."""
+        if not isinstance(datos_ticker, dict):
+            return {}
+
+        niveles: dict[str, float] = {}
+        marco_str = str(marco or "5m")
+        es_swing = marco_str in ("4h", "1D", "1W")
+
+        df_m = datos_ticker.get(marco_str)
+        df_5m = datos_ticker.get("5m")
+        df_1d = datos_ticker.get("1D")
+        df_1w = datos_ticker.get("1W")
+
+        df_ref = df_5m if (isinstance(df_5m, pd.DataFrame) and not df_5m.empty) else df_m
+        fecha_actual = None
+        if isinstance(df_ref, pd.DataFrame) and not df_ref.empty:
+            if "Fecha" in df_ref.columns:
+                fecha_actual = df_ref["Fecha"].max()
+            elif isinstance(df_ref.index, pd.DatetimeIndex):
+                fecha_actual = df_ref.index[-1].date()
+
+        if not es_swing:
+            # Día anterior desde 1D (strictly < fecha_actual) o respaldo desde 5m
+            prev_encontrado = False
+            if isinstance(df_1d, pd.DataFrame) and not df_1d.empty:
+                fechas_1d = (
+                    df_1d["Fecha"]
+                    if "Fecha" in df_1d.columns
+                    else pd.Series(df_1d.index.date, index=df_1d.index)
+                )
+                df_prev = (
+                    df_1d[fechas_1d < fecha_actual]
+                    if fecha_actual is not None
+                    else df_1d.iloc[:-1]
+                )
+                if not df_prev.empty:
+                    ultima_prev = df_prev.iloc[-1]
+                    for clave, col in (
+                        ("Máx. ayer", "High"),
+                        ("Mín. ayer", "Low"),
+                        ("Cierre ayer", "Close"),
+                    ):
+                        val = float(ultima_prev[col])
+                        if np.isfinite(val) and val > 0:
+                            niveles[clave] = round(val, 4)
+                    prev_encontrado = True
+
+            if not prev_encontrado and isinstance(df_5m, pd.DataFrame) and not df_5m.empty and fecha_actual is not None:
+                fechas_5m = (
+                    df_5m["Fecha"]
+                    if "Fecha" in df_5m.columns
+                    else pd.Series(df_5m.index.date, index=df_5m.index)
+                )
+                fechas_prev = fechas_5m[fechas_5m < fecha_actual]
+                if not fechas_prev.empty:
+                    prev_5m = df_5m[fechas_5m == fechas_prev.max()]
+                    if not prev_5m.empty:
+                        niveles["Máx. ayer"] = round(float(prev_5m["High"].max()), 4)
+                        niveles["Mín. ayer"] = round(float(prev_5m["Low"].min()), 4)
+                        niveles["Cierre ayer"] = round(float(prev_5m["Close"].iloc[-1]), 4)
+
+            # Pre-Market High / Low si hay velas entre 04:00 y 09:29 NY del día actual
+            if (
+                isinstance(df_5m, pd.DataFrame)
+                and not df_5m.empty
+                and isinstance(df_5m.index, pd.DatetimeIndex)
+                and fecha_actual is not None
+            ):
+                fechas_5m = (
+                    df_5m["Fecha"]
+                    if "Fecha" in df_5m.columns
+                    else pd.Series(df_5m.index.date, index=df_5m.index)
+                )
+                hoy_5m = df_5m[fechas_5m == fecha_actual]
+                pm_df = hoy_5m.between_time("04:00", "09:29")
+                if not pm_df.empty:
+                    pmh = float(pm_df["High"].max())
+                    pml = float(pm_df["Low"].min())
+                    if np.isfinite(pmh) and pmh > 0:
+                        niveles["Máx. Pre"] = round(pmh, 4)
+                    if np.isfinite(pml) and pml > 0:
+                        niveles["Mín. Pre"] = round(pml, 4)
+        elif marco_str in ("4h", "1D"):
+            if isinstance(df_1w, pd.DataFrame) and not df_1w.empty and len(df_1w) >= 2:
+                prev_w = df_1w.iloc[-2]
+                if fecha_actual is not None and isinstance(df_1w.index, pd.DatetimeIndex):
+                    sem_actual = fecha_actual.isocalendar()[:2]
+                    sem_ultima = df_1w.index[-1].date().isocalendar()[:2]
+                    if sem_ultima < sem_actual:
+                        prev_w = df_1w.iloc[-1]
+                pwh = float(prev_w["High"])
+                pwl = float(prev_w["Low"])
+                if np.isfinite(pwh) and pwh > 0:
+                    niveles["Máx. semana"] = round(pwh, 4)
+                if np.isfinite(pwl) and pwl > 0:
+                    niveles["Mín. semana"] = round(pwl, 4)
+        else:
+            # Marco 1W: máximo y mínimo de las últimas 12 semanas previas (trimestre)
+            if isinstance(df_1w, pd.DataFrame) and len(df_1w) >= 2:
+                ventana = df_1w.iloc[max(0, len(df_1w) - 13) : -1]
+                if not ventana.empty:
+                    qh = float(ventana["High"].max())
+                    ql = float(ventana["Low"].min())
+                    if np.isfinite(qh) and qh > 0:
+                        niveles["Máx. 12 sem."] = round(qh, 4)
+                    if np.isfinite(ql) and ql > 0:
+                        niveles["Mín. 12 sem."] = round(ql, 4)
+
+        return niveles
+
+    @staticmethod
+    def evaluar_espacio_niveles(
+        precio: float,
+        direccion: str | None,
+        stop_dist: float,
+        niveles: dict[str, float] | None,
+        ratio_rr: float = 2.0,
+        modo_atr: bool = False,
+        atr: float = 0.0,
+        espacio_min_atr: float = 1.5,
+        espacio_libre_atr: float = 3.0,
+    ) -> dict:
+        """Evalúa el espacio libre hasta el obstáculo clave más cercano (% del TP o múltiplos de ATR)."""
+        if direccion not in ("COMPRA", "VENTA") or precio <= 0.0:
+            return {
+                "obstaculo": "",
+                "nivel_precio": None,
+                "room_r": None,
+                "room_pct_tp": None,
+                "room_atr": None,
+                "texto_espacio": "-",
+            }
+
+        if not niveles:
+            return {
+                "obstaculo": "",
+                "nivel_precio": None,
+                "room_r": None,
+                "room_pct_tp": None,
+                "room_atr": None,
+                "texto_espacio": "-",
+            }
+
+        if not modo_atr and stop_dist <= 1e-9:
+            return {
+                "obstaculo": "",
+                "nivel_precio": None,
+                "room_r": None,
+                "room_pct_tp": None,
+                "room_atr": None,
+                "texto_espacio": "Libre",
+            }
+
+        candidatos: list[tuple[float, str, float]] = []
+        if direccion == "COMPRA":
+            for nombre, val in niveles.items():
+                if val > precio:
+                    candidatos.append((val - precio, nombre, val))
+        else:
+            for nombre, val in niveles.items():
+                if 0.0 < val < precio:
+                    candidatos.append((precio - val, nombre, val))
+
+        if not candidatos:
+            return {
+                "obstaculo": "",
+                "nivel_precio": None,
+                "room_r": None,
+                "room_pct_tp": None,
+                "room_atr": None,
+                "texto_espacio": "Libre",
+            }
+
+        dist_min, nombre_obs, precio_obs = min(candidatos, key=lambda x: x[0])
+
+        if modo_atr:
+            atr_val = float(atr) if (atr is not None and np.isfinite(atr) and float(atr) > 1e-9) else (precio * 0.002)
+            room_atr = dist_min / atr_val
+            min_atr = max(0.25, float(espacio_min_atr))
+            umbral_libre = max(float(espacio_libre_atr), min_atr * 1.5, 3.0)
+            if room_atr >= umbral_libre:
+                texto = "Libre"
+            elif room_atr < min_atr:
+                texto = f"Cerca: {room_atr:.1f} ATR ({nombre_obs})"
+            else:
+                texto = f"{room_atr:.1f} ATR ({nombre_obs})"
+            return {
+                "obstaculo": nombre_obs,
+                "nivel_precio": round(float(precio_obs), 2),
+                "room_r": None,
+                "room_pct_tp": None,
+                "room_atr": round(float(room_atr), 2),
+                "texto_espacio": texto,
+            }
+
+        room_r = dist_min / stop_dist
+        rr_obj = max(0.5, float(ratio_rr))
+        room_pct_tp = (room_r / rr_obj) * 100.0
+        room_atr_opt = (
+            round(float(dist_min / float(atr)), 2)
+            if (atr is not None and np.isfinite(atr) and float(atr) > 1e-9)
+            else None
+        )
+
+        if room_pct_tp >= 100.0:
+            texto = "Libre"
+        else:
+            pct_red = max(0, min(99, int(round(room_pct_tp))))
+            texto = f"Choca al {pct_red}% ({nombre_obs})"
+
+        return {
+            "obstaculo": nombre_obs,
+            "nivel_precio": round(float(precio_obs), 2),
+            "room_r": round(float(room_r), 2),
+            "room_pct_tp": round(float(room_pct_tp), 1),
+            "room_atr": room_atr_opt,
+            "texto_espacio": texto,
+        }
+
+    @staticmethod
     def _dir_marco(df_marco: pd.DataFrame | None) -> int:
+        """Dirección de un marco por consenso 2 de 3 (EMA 9/21, Close vs VWAP, SuperTrend), anulando chop lateral extremo."""
         if df_marco is None or df_marco.empty:
             return 0
         ultima = df_marco.iloc[-1]
-        for col in ("Close", "VWAP", "EMA_9", "EMA_21", "ST_Dir"):
+
+        col_st = (
+            "ST_Dir"
+            if ("ST_Dir" in ultima.index and not pd.isna(ultima["ST_Dir"]))
+            else (
+                "SuperTrend_Dir"
+                if ("SuperTrend_Dir" in ultima.index and not pd.isna(ultima["SuperTrend_Dir"]))
+                else None
+            )
+        )
+        for col in ("Close", "VWAP", "EMA_9", "EMA_21"):
             if col not in ultima.index or pd.isna(ultima[col]):
                 return 0
+        if col_st is None:
+            return 0
+
+        # Si el marco está en régimen lateral extremo (CHOP >= 61.8 y ADX < 18), se considera neutral
+        chop_val = ultima["CHOP_14"] if "CHOP_14" in ultima.index else np.nan
+        col_adx = "ADX" if "ADX" in ultima.index else ("ADX_14" if "ADX_14" in ultima.index else None)
+        adx_val = ultima[col_adx] if col_adx is not None else np.nan
+        if pd.notna(chop_val) and pd.notna(adx_val):
+            try:
+                if float(chop_val) >= 61.8 and float(adx_val) < 18.0:
+                    return 0
+            except (TypeError, ValueError):
+                pass
+
         cierre = float(ultima["Close"])
         vwap = float(ultima["VWAP"])
         ema9 = float(ultima["EMA_9"])
         ema21 = float(ultima["EMA_21"])
-        st_dir = int(ultima["ST_Dir"])
+        st_dir = int(ultima[col_st])
 
-        if cierre > vwap and ema9 >= ema21 and st_dir == 1:
+        v_vwap = 1 if cierre > vwap else (-1 if cierre < vwap else 0)
+        v_ema = 1 if ema9 > ema21 else (-1 if ema9 < ema21 else 0)
+        v_st = 1 if st_dir == 1 else (-1 if st_dir == -1 else 0)
+
+        votos_long = int(v_vwap == 1) + int(v_ema == 1) + int(v_st == 1)
+        votos_short = int(v_vwap == -1) + int(v_ema == -1) + int(v_st == -1)
+
+        if votos_long >= 2 and votos_short <= 1:
             return 1
-        if cierre < vwap and ema9 <= ema21 and st_dir == -1:
+        if votos_short >= 2 and votos_long <= 1:
             return -1
         return 0
+
+    @classmethod
+    def _formatear_resumen_mtf(
+        cls,
+        coincidencias_long: int,
+        coincidencias_short: int,
+        total_m: int,
+    ) -> tuple[str, int]:
+        if total_m <= 0:
+            return "-", 0
+        if coincidencias_long == 0 and coincidencias_short == 0:
+            return f"0/{total_m} NEUTRAL", 0
+        if coincidencias_long > coincidencias_short:
+            return f"{coincidencias_long}/{total_m} LONG", 1
+        if coincidencias_short > coincidencias_long:
+            return f"{coincidencias_short}/{total_m} SHORT", -1
+        return f"{coincidencias_long}L/{coincidencias_short}S MIXTO", 0
 
     @classmethod
     def _resumen_grupo_mtf(
@@ -162,12 +499,10 @@ class ContextoMercadoMixin:
         dirs_sel = [dirs_por_marco.get(m, 0) for m in marcos_grupo_habilitados]
         coincidencias_long = sum(1 for d in dirs_sel if d == 1)
         coincidencias_short = sum(1 for d in dirs_sel if d == -1)
-
-        if coincidencias_long > coincidencias_short and coincidencias_long > 0:
-            return f"{coincidencias_long}/{total_m} LONG"
-        if coincidencias_short > coincidencias_long and coincidencias_short > 0:
-            return f"{coincidencias_short}/{total_m} SHORT"
-        return f"0/{total_m} MIXTO"
+        texto, _ = cls._formatear_resumen_mtf(
+            coincidencias_long, coincidencias_short, total_m
+        )
+        return texto
 
     def _evaluar_alineacion_mtf(
         self,
@@ -191,6 +526,7 @@ class ContextoMercadoMixin:
 
         total_m = len(activos)
         dirs_sel = [dirs_por_marco[m] for m in activos]
+        pesos_sel = [self.PESO_MARCO_MTF.get(m, 1.0) for m in activos]
 
         coincidencias_long = sum(1 for d in dirs_sel if d == 1)
         coincidencias_short = sum(1 for d in dirs_sel if d == -1)
@@ -201,15 +537,9 @@ class ContextoMercadoMixin:
             acuerdo_long = False
             acuerdo_short = False
         else:
-            if coincidencias_long > coincidencias_short and coincidencias_long > 0:
-                texto = f"{coincidencias_long}/{total_m} LONG"
-                dir_dominante = 1
-            elif coincidencias_short > coincidencias_long and coincidencias_short > 0:
-                texto = f"{coincidencias_short}/{total_m} SHORT"
-                dir_dominante = -1
-            else:
-                texto = f"0/{total_m} MIXTO"
-                dir_dominante = 0
+            texto, dir_dominante = self._formatear_resumen_mtf(
+                coincidencias_long, coincidencias_short, total_m
+            )
 
             if self.consenso_mtf_estricto:
                 acuerdo_long = (coincidencias_long == total_m) and (
@@ -219,12 +549,18 @@ class ContextoMercadoMixin:
                     coincidencias_long == 0
                 )
             else:
-                min_mayoria = (total_m // 2) + 1
-                acuerdo_long = (coincidencias_long >= min_mayoria) and (
-                    coincidencias_long > coincidencias_short
+                peso_total = sum(pesos_sel)
+                peso_long = sum(w for d, w in zip(dirs_sel, pesos_sel) if d == 1)
+                peso_short = sum(w for d, w in zip(dirs_sel, pesos_sel) if d == -1)
+                acuerdo_long = (
+                    (peso_long > peso_total * 0.5)
+                    and (peso_long > peso_short)
+                    and (coincidencias_long > coincidencias_short)
                 )
-                acuerdo_short = (coincidencias_short >= min_mayoria) and (
-                    coincidencias_short > coincidencias_long
+                acuerdo_short = (
+                    (peso_short > peso_total * 0.5)
+                    and (peso_short > peso_long)
+                    and (coincidencias_short > coincidencias_long)
                 )
 
         return {
@@ -239,9 +575,12 @@ class ContextoMercadoMixin:
             "Acuerdo_Short": acuerdo_short,
         }
 
-    @staticmethod
+    @classmethod
     def _calcular_multiplicador_mtf(
-        score_base: float, dirs_mtf: tuple[int, ...]
+        cls,
+        score_base: float,
+        dirs_mtf: tuple[int, ...],
+        marcos_mtf: list[str] | tuple[str, ...] | None = None,
     ) -> float:
         if not dirs_mtf:
             return 1.0
@@ -253,17 +592,25 @@ class ContextoMercadoMixin:
             return 1.0
 
         total_m = max(1, len(dirs_mtf))
+        if marcos_mtf is not None and len(marcos_mtf) == len(dirs_mtf):
+            pesos = [cls.PESO_MARCO_MTF.get(m, 1.0) for m in marcos_mtf]
+        else:
+            pesos = [1.0] * len(dirs_mtf)
+
+        peso_total = max(1e-9, float(sum(pesos)))
         a_favor = sum(1 for d in dirs_mtf if d == dir_score)
         en_contra = sum(1 for d in dirs_mtf if d == -dir_score)
+        peso_favor = sum(w for d, w in zip(dirs_mtf, pesos) if d == dir_score)
+        peso_contra = sum(w for d, w in zip(dirs_mtf, pesos) if d == -dir_score)
 
         if a_favor == total_m and en_contra == 0:
             mult = 1.20
-        elif a_favor > en_contra and en_contra == 0:
-            mult = 1.10
-        elif en_contra > a_favor:
-            mult = 0.65
-        elif en_contra > 0:
-            mult = 0.85
+        elif peso_favor > 0.0 and en_contra == 0:
+            mult = 1.0 + 0.15 * (peso_favor / peso_total)
+        elif peso_contra > peso_favor:
+            mult = 1.0 - 0.35 * (peso_contra / peso_total)
+        elif peso_contra > 0.0:
+            mult = 1.0 - 0.20 * (peso_contra / peso_total)
         else:
             mult = 1.0
 
@@ -312,7 +659,7 @@ class ContextoMercadoMixin:
         return ticker.strip().upper() in objetivos
 
     def _multiplicador_por_impacto(self, impacto: str) -> float:
-        base = float(np.clip(self.mult_evento_macro, 0.25, 1.25))
+        base = float(np.clip(self.mult_evento_macro, 0.20, 1.25))
         imp = str(impacto).strip().upper()
         if imp == "ALTO":
             factor = base
@@ -322,7 +669,7 @@ class ContextoMercadoMixin:
             factor = 1.0 + (base - 1.0) * 0.25
         else:
             factor = 1.0
-        return round(float(np.clip(factor, 0.25, 1.25)), 2)
+        return round(float(np.clip(factor, 0.20, 1.25)), 2)
 
     @staticmethod
     def _es_booleano_verdadero(valor) -> bool:
@@ -347,6 +694,8 @@ class ContextoMercadoMixin:
 
         min_actual = self._parsear_minutos_hora(hora_ny_str)
         tk_up = ticker.strip().upper()
+        prioridad_impacto = {"ALTO": 3, "MEDIO": 2, "BAJO": 1}
+        mejor_coincidencia: tuple[int, float, str, float] | None = None
 
         for ev in registros:
             if not isinstance(ev, dict):
@@ -355,7 +704,7 @@ class ContextoMercadoMixin:
                 continue
 
             impacto = str(ev.get("impacto", "ALTO")).strip().upper()
-            if impacto not in ("ALTO", "MEDIO", "BAJO"):
+            if impacto not in prioridad_impacto:
                 continue
 
             activos_ev = self._extraer_activos_evento(ev)
@@ -370,9 +719,14 @@ class ContextoMercadoMixin:
 
             nombre = str(ev.get("evento", "Evento Macro")).strip() or "Evento Macro"
             mult_ev = self._multiplicador_por_impacto(impacto)
+            prio = prioridad_impacto[impacto]
 
             if self._es_booleano_verdadero(ev.get("todo_el_dia", False)):
-                return True, f"{nombre} ({impacto}, TODO EL DÍA)", mult_ev
+                etiqueta = f"{nombre} ({impacto}, TODO EL DÍA)"
+                candidato = (prio, -mult_ev, etiqueta, mult_ev)
+                if mejor_coincidencia is None or candidato[:2] > mejor_coincidencia[:2]:
+                    mejor_coincidencia = candidato
+                continue
 
             if min_actual is None:
                 continue
@@ -389,9 +743,106 @@ class ContextoMercadoMixin:
                 ventana = max(5, self.ventana_macro_min // 3)
 
             if abs(min_actual - min_ev) <= ventana:
-                return True, f"{nombre} ({impacto})", mult_ev
+                etiqueta = f"{nombre} ({impacto})"
+                candidato = (prio, -mult_ev, etiqueta, mult_ev)
+                if mejor_coincidencia is None or candidato[:2] > mejor_coincidencia[:2]:
+                    mejor_coincidencia = candidato
+
+        if mejor_coincidencia is not None:
+            return True, mejor_coincidencia[2], mejor_coincidencia[3]
 
         return False, "", 1.0
+
+    @classmethod
+    def evaluar_aviso_macro_banner(
+        cls,
+        contexto_macro_activo: bool,
+        pausa_inmediata_noticia: bool,
+        alcance_pausa_noticia: str,
+        tickers_pausa_noticia: str,
+        eventos_macro: list[dict] | pd.DataFrame | None,
+        ventana_macro_min: int,
+        hora_ref_hhmm: str,
+        modo_macro: str = "NORMAL",
+        bloquear_evento_macro: bool = False,
+        minutos_aviso_previo: int = 30,
+    ) -> str:
+        """Genera un aviso compacto para el tablero si hay pausa activa o un evento en curso/próximo (<=30 min)."""
+        if not contexto_macro_activo:
+            return ""
+
+        if pausa_inmediata_noticia:
+            tks = str(tickers_pausa_noticia or "").strip()
+            if str(alcance_pausa_noticia).strip() == "Solo activos indicados" and tks:
+                return f"⛔ **Pausa por noticia activa** para `{tks}`."
+            return "⛔ **Pausa por noticia activa:** señales detenidas para todos los activos."
+
+        registros: list[dict] = []
+        if isinstance(eventos_macro, pd.DataFrame) and not eventos_macro.empty:
+            registros = eventos_macro.to_dict(orient="records")
+        elif isinstance(eventos_macro, list):
+            registros = list(eventos_macro)
+
+        min_actual = cls._parsear_minutos_hora(str(hora_ref_hhmm or ""))
+        prio_imp = {"ALTO": 3, "MEDIO": 2, "BAJO": 1}
+        en_curso: tuple[int, str] | None = None
+        proximo: tuple[int, int, str] | None = None  # (mins_faltan, -prio, texto)
+        todo_dia: tuple[int, str] | None = None
+
+        for ev in registros:
+            if not isinstance(ev, dict):
+                continue
+            if not cls._es_booleano_verdadero(ev.get("activo", False)):
+                continue
+            impacto = str(ev.get("impacto", "ALTO")).strip().upper()
+            if impacto not in prio_imp:
+                impacto = "ALTO"
+            prio = prio_imp[impacto]
+            nombre = str(ev.get("evento", "Evento Macro")).strip() or "Evento Macro"
+            activos_txt = str(ev.get("activos", "TODOS")).strip().upper() or "TODOS"
+            alcance_etq = "" if activos_txt in ("TODOS", "ALL") else f" · {activos_txt}"
+            pausa_etq = " · señales pausadas" if bloquear_evento_macro else ""
+
+            if cls._es_booleano_verdadero(ev.get("todo_el_dia", False)):
+                txt_td = f"⏰ **Evento macro todo el día:** {nombre} ({impacto}{alcance_etq}{pausa_etq})."
+                if todo_dia is None or prio > todo_dia[0]:
+                    todo_dia = (prio, txt_td)
+                continue
+
+            if min_actual is None:
+                continue
+            hora_ev = str(ev.get("hora_ny", "")).strip()
+            min_ev = cls._parsear_minutos_hora(hora_ev)
+            if min_ev is None:
+                continue
+
+            if impacto == "ALTO":
+                vent = max(1, int(ventana_macro_min))
+            elif impacto == "MEDIO":
+                vent = max(5, int(ventana_macro_min) // 2)
+            else:
+                vent = max(5, int(ventana_macro_min) // 3)
+
+            diff = min_ev - min_actual
+            if abs(diff) <= vent:
+                txt_ec = f"⏰ **Evento macro en curso:** {nombre} ({hora_ev} NY · {impacto}{alcance_etq}{pausa_etq})."
+                if en_curso is None or prio > en_curso[0]:
+                    en_curso = (prio, txt_ec)
+            elif 0 < diff <= int(minutos_aviso_previo):
+                txt_pr = f"⏰ **Evento próximo en {diff} min:** {nombre} ({hora_ev} NY · {impacto}{alcance_etq})."
+                cand = (diff, -prio, txt_pr)
+                if proximo is None or cand[:2] < proximo[:2]:
+                    proximo = cand
+
+        if en_curso is not None:
+            return en_curso[1]
+        if todo_dia is not None:
+            return todo_dia[1]
+        if proximo is not None:
+            return proximo[2]
+        if str(modo_macro).strip().upper() == "EVENTO_PROXIMO" and bloquear_evento_macro:
+            return "⏰ **Modo evento próximo activo:** señales pausadas por noticia o dato."
+        return ""
 
     def _calcular_multiplicador_macro(
         self,
@@ -399,6 +850,9 @@ class ContextoMercadoMixin:
         hora_ny_str: str,
         ticker: str,
     ) -> tuple[float, bool, str]:
+        if not getattr(self, "contexto_macro_activo", True):
+            return 1.0, False, "DESACTIVADO"
+
         pausa_tk = self._pausa_activa_para_ticker(ticker)
         en_ventana, detalle_ev, mult_ev = self._en_ventana_evento_macro(
             hora_ny_str, ticker
@@ -406,7 +860,7 @@ class ContextoMercadoMixin:
 
         if pausa_tk:
             return (
-                round(float(np.clip(self.mult_evento_macro, 0.25, 1.25)), 2),
+                round(float(np.clip(self.mult_evento_macro, 0.20, 1.25)), 2),
                 True,
                 "PAUSA NOTICIA",
             )
@@ -448,4 +902,4 @@ class ContextoMercadoMixin:
             else:
                 mult = 1.00
 
-        return round(float(np.clip(mult, 0.25, 1.25)), 2), False, self.modo_macro
+        return round(float(np.clip(mult, 0.20, 1.25)), 2), False, self.modo_macro

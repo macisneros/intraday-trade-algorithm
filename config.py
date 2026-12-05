@@ -12,27 +12,37 @@ PERIODO_HISTORIAL = "10d"
 FIN_OPENING_RANGE = time(9, 45)
 
 # Gestión de Riesgo para cálculo de posición
+GESTION_RIESGO_ACTIVA = True    # False desactiva cálculo de sizing/SL/TP y deja la mesa en análisis técnico puro
 CAPITAL_CUENTA = 25000.0
 RIESGO_POR_TRADE = 0.005        # 0.5% de riesgo máximo ($125)
 RATIO_BENEFICIO_RIESGO = 2.0    # Objetivo 2R
+EXPOSICION_MAX_TRADE_PCT = 50.0 # Máximo % del capital en efectivo asignable a una sola operación (10%-100%)
+PERMITIR_ACCIONES_FRACCIONADAS = False # True permite calcular cantidades decimales de acciones
 UMBRAL_VEREDICTO = 7.0          # Puntaje mínimo ponderado ([-10.0, +10.0]) para COMPRA / VENTA
 
 # Fórmula unificada de distancia al Stop Loss (sin distinción intradía vs swing)
-METODO_SL = "ATR + Piso %"      # Opciones: "ATR + Piso %", "Porcentaje fijo del precio",
+METODO_SL = "ATR + Piso mínimo" # Opciones: "ATR + Piso mínimo", "Porcentaje fijo del precio",
                                 # "Estructura reciente", "Rango ORB",
                                 # "Bandas de volatilidad", "Rango de velas / canal"
-MULT_ATR_SL = 1.50              # Multiplicador de ATR cuando METODO_SL == "ATR + Piso %"
-PISO_SL_PCT = 0.20              # Piso porcentual mínimo del precio (%) cuando METODO_SL == "ATR + Piso %"
+MULT_ATR_SL = 1.50              # Multiplicador de ATR cuando METODO_SL == "ATR + Piso mínimo"
+PISO_SL_PCT = 0.20              # Piso mínimo del SL (% del precio o monto fijo $)
+TIPO_PISO_SL = "%"              # Unidad del piso mínimo SL ("%" o "$")
 SL_PCT_FIJO = 0.50              # Porcentaje fijo del precio (%) cuando METODO_SL == "Porcentaje fijo del precio"
 LOOKBACK_ESTRUCTURA_SL = 20     # Velas para Swing High / Swing Low o rango de velas/canal
 MULT_RANGO_SL = 1.00            # Multiplicador de ancho ORB o rango promedio de velas
 DELTA_SL_PCT = 0.10             # Colchón adicional manual en % del precio sumado a stop_dist_base
+TIPO_DELTA_SL = "%"             # Unidad del delta de seguridad SL ("%" o "$")
 
-# Archivo local de persistencia de configuración
+# Archivo local de persistencia de configuración e historial de señales
 ARCHIVO_CONFIG_CSV = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "user_config.csv",
 )
+ARCHIVO_HISTORIAL_SENALES_CSV = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "senales_historial.csv",
+)
+GRABAR_SENALES = False          # Apagado por defecto para no ensuciar el historial al probar parámetros
 
 INCLUIR_HORARIO_EXTENDIDO = False
 
@@ -41,9 +51,24 @@ RVOL_MIN_SENAL = 1.10            # Volumen relativo mínimo en la vela actual
 RVOL_MIN_RUPTURA = 1.25          # Volumen relativo mínimo para validar rupturas (ORB / compresión)
 RANGO_ORB_MIN_PCT = 0.25         # Rango ORB (%) mínimo para considerar apertura con movimiento real
 
-# Alineación Multi-Timeframe (5m / 15m / 1h)
+# Filtro anti-chasing (extensión respecto a VWAP en múltiplos de ATR)
+FILTRO_ANTI_CHASING = True       # Bloquea entradas demasiado extendidas lejos del VWAP
+MAX_EXT_VWAP_ATR = 2.50          # Máxima distancia permitida |Close - VWAP| / ATR para accionar
+
+# Filtros de Régimen de Mercado y Calidad de Vela (Fase 2)
+FILTRO_REGIMEN_CHOP = True       # Bloquea rupturas en mercado lateral/chop (salvo liberación de Squeeze)
+FILTRO_CALIDAD_VELA = True       # Bloquea entradas contra velas con mecha de rechazo dominante
+
+# Niveles clave de precio y espacio libre al objetivo (Fase 3)
+FILTRO_ESPACIO_NIVELES = True    # Bloquea entradas con resistencia/soporte mayor demasiado cerca
+ESPACIO_MIN_TP_PCT = 50.0        # Porcentaje mínimo del camino al TP que debe estar libre (50% = mitad del recorrido)
+ESPACIO_MIN_ATR = 1.50           # Distancia mínima libre en múltiplos de ATR cuando Gestión de Riesgo está desactivada
+ESPACIO_SOLO_CON_VEREDICTO = False  # True = solo calcula Espacio cuando hay señal/aviso específico (oculta en ESPERAR / NEUTRAL)
+
+# Alineación Multi-Timeframe (5m / 15m / 1h / 4h / 1D / 1W)
 EXIGIR_ALINEACION_MTF = True                 # Bloquea señales que no cumplen el consenso elegido
-MARCOS_CONSENSO_MTF = ["5m", "15m", "1h"]    # Subconjunto libre de marcos para evaluar consenso
+MTF_MODO_SELECCION = "Automático"            # "Automático" (marcos superiores al marco activo) o "Manual"
+MARCOS_CONSENSO_MTF = ["5m", "15m", "1h"]    # Subconjunto libre de marcos cuando MTF_MODO_SELECCION == "Manual"
 CONSENSO_MTF_ESTRICTO = True                 # True = 100% de los marcos elegidos alineados; False = mayoría (>50%)
 
 # Ponderación del Score (cuando está desactivado, se usan 0.50 / 0.30 / 0.20)
@@ -54,11 +79,17 @@ PESO_FLUJO = 0.20
 
 # Búsqueda direccional en 1D
 BUSQUEDA_DIRECCIONAL_1D = False
-MODO_BUSQUEDA_1D = "Solo compras"
+MODO_BUSQUEDA_1D = "Solo compras"  # "Solo compras", "Solo ventas" o "A favor de 1D"
 
 # Contexto Macro y Eventos Económicos
+CONTEXTO_MACRO_ACTIVO = True     # False desactiva ajustes/bloqueos macro y oculta la columna Contexto
 MODO_MACRO = "NORMAL"            # "NORMAL", "EVENTO_PROXIMO", "RIESGO_ON", "RIESGO_OFF"
 SESGO_MACRO = "NEUTRAL"          # "NEUTRAL", "ALCISTA", "BAJISTA"
 BLOQUEAR_EVENTO_MACRO = False    # Si True, marca ESPERAR en ventanas de evento de alto impacto
 VENTANA_MACRO_MIN = 15           # Minutos antes/después del evento para considerar ventana crítica
 MULT_EVENTO_MACRO = 0.65         # Multiplicador cuando hay evento próximo o dentro de ventana crítica
+
+# Detección de desaceleración de tendencia (máquina de estados para gestión de salidas)
+DETECCION_DESACELERACION_ACTIVA = True       # Habilita estados COMPRA/VENTA DESACELERANDO
+SENSIBILIDAD_DESACELERACION = "Balanceada"   # "Sensible", "Balanceada" o "Alta precisión"
+NTFY_ALERTAR_DESACELERACION = True           # Enviar alertas ntfy de desaceleración y quiebre brusco

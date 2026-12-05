@@ -4,7 +4,8 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import config
-from ui.sidebar_helpers import normalizar_subconjuntos_hm
+from stop_loss_calculator import METODOS_SL_VALIDOS as _METODOS_SL_VALIDOS, normalizar_metodo_sl
+from ui.sidebar_helpers import escena_desde_cfg, normalizar_subconjuntos_hm
 
 
 class IntradayStateManager:
@@ -15,14 +16,8 @@ class IntradayStateManager:
     TIPOS_SENAL_NTFY_VALIDOS = ["Ambas", "Solo COMPRA", "Solo VENTA"]
     CONDICIONES_ALERTA_VALIDAS = [">=", "<="]
     MODOS_FILTRO_FILAS_VALIDOS = ["Todos los activos", "Solo favoritos", "Activos en específico"]
-    METODOS_SL_VALIDOS = [
-        "ATR + Piso %",
-        "Porcentaje fijo del precio",
-        "Estructura reciente",
-        "Rango ORB",
-        "Bandas de volatilidad",
-        "Rango de velas / canal",
-    ]
+    METODOS_SL_VALIDOS = list(_METODOS_SL_VALIDOS)
+    SENSIBILIDADES_DESACELERACION_VALIDAS = ["Sensible", "Balanceada", "Alta precisión"]
 
     @classmethod
     def _ruta_csv(cls) -> str:
@@ -135,6 +130,7 @@ class IntradayStateManager:
                     "ticker": tk,
                     "condicion": cond,
                     "precio_objetivo": round(precio_obj, 4),
+                    "nivel": str(item.get("nivel", "")).strip(),
                     "creada_en": str(item.get("creada_en", "")).strip(),
                     "disparada_en": str(item.get("disparada_en", "")).strip(),
                     "precio_disparo": item.get("precio_disparo"),
@@ -172,7 +168,7 @@ class IntradayStateManager:
             val = default_pct
         if np.isnan(val) or np.isinf(val):
             val = default_pct
-        pct = val * 100.0 if val <= 0.15 else val
+        pct = val * 100.0 if val < 0.1 else val
         return round(float(np.clip(pct, 0.1, 15.0)), 2)
 
     @staticmethod
@@ -197,6 +193,7 @@ class IntradayStateManager:
                 "ticker": True,
                 "contexto": True,
                 "mtf": True,
+                "estructura": True,
                 "gestion_riesgo": True,
                 "volumen": True,
                 "veredicto": True,
@@ -204,33 +201,62 @@ class IntradayStateManager:
                 "ocultar_cuadro_ejecucion": False,
                 "ocultar_favoritos": False,
             },
+            "gestion_riesgo_activa": bool(getattr(config, "GESTION_RIESGO_ACTIVA", True)),
             "capital": float(config.CAPITAL_CUENTA),
             "riesgo_pct": float(riesgo_def_pct),
             "ratio_rr": float(config.RATIO_BENEFICIO_RIESGO),
-            "metodo_sl": str(getattr(config, "METODO_SL", "ATR + Piso %")),
+            "exposicion_max_pct": float(getattr(config, "EXPOSICION_MAX_TRADE_PCT", 50.0)),
+            "permitir_fraccionadas": bool(getattr(config, "PERMITIR_ACCIONES_FRACCIONADAS", False)),
+            "metodo_sl": normalizar_metodo_sl(getattr(config, "METODO_SL", "ATR + Piso mínimo")),
             "mult_atr_sl": float(getattr(config, "MULT_ATR_SL", 1.50)),
             "piso_sl_pct": float(getattr(config, "PISO_SL_PCT", 0.20)),
+            "piso_sl_valor": float(getattr(config, "PISO_SL_PCT", 0.20)),
+            "tipo_piso_sl": str(getattr(config, "TIPO_PISO_SL", "%")),
             "sl_pct_fijo": float(getattr(config, "SL_PCT_FIJO", 0.50)),
             "lookback_estructura_sl": int(getattr(config, "LOOKBACK_ESTRUCTURA_SL", 20)),
             "mult_rango_sl": float(getattr(config, "MULT_RANGO_SL", 1.00)),
             "delta_sl_pct": float(getattr(config, "DELTA_SL_PCT", 0.10)),
+            "delta_sl_valor": float(getattr(config, "DELTA_SL_PCT", 0.10)),
+            "tipo_delta_sl": str(getattr(config, "TIPO_DELTA_SL", "%")),
+            "usar_umbral_personalizado": False,
             "umbral_confluencia_habilitado": False,
             "umbral_veredicto": float(config.UMBRAL_VEREDICTO),
             "periodo": str(config.PERIODO_HISTORIAL),
             "filtros_combustible_activos": False,
             "busqueda_direccional_1d": bool(getattr(config, "BUSQUEDA_DIRECCIONAL_1D", False)),
             "modo_busqueda_1d": str(getattr(config, "MODO_BUSQUEDA_1D", "Solo compras")),
+            "deteccion_desaceleracion_activa": bool(
+                getattr(config, "DETECCION_DESACELERACION_ACTIVA", True)
+            ),
+            "sensibilidad_desaceleracion": str(
+                getattr(config, "SENSIBILIDAD_DESACELERACION", "Balanceada")
+            ),
             "rvol_min_senal": float(getattr(config, "RVOL_MIN_SENAL", 1.10)),
             "rvol_min_ruptura": float(getattr(config, "RVOL_MIN_RUPTURA", 1.25)),
             "rango_orb_min_pct": float(getattr(config, "RANGO_ORB_MIN_PCT", 0.25)),
+            "filtro_anti_chasing": bool(getattr(config, "FILTRO_ANTI_CHASING", True)),
+            "max_ext_vwap_atr": float(getattr(config, "MAX_EXT_VWAP_ATR", 2.50)),
+            "filtro_regimen_chop": bool(getattr(config, "FILTRO_REGIMEN_CHOP", True)),
+            "filtro_calidad_vela": bool(getattr(config, "FILTRO_CALIDAD_VELA", True)),
+            "filtro_espacio_niveles": bool(getattr(config, "FILTRO_ESPACIO_NIVELES", True)),
+            "espacio_min_tp_pct": float(getattr(config, "ESPACIO_MIN_TP_PCT", 50.0)),
+            "espacio_min_atr": float(getattr(config, "ESPACIO_MIN_ATR", 1.50)),
+            "espacio_solo_con_veredicto": bool(
+                getattr(config, "ESPACIO_SOLO_CON_VEREDICTO", False)
+            ),
             "ponderacion_personalizada_activa": bool(getattr(config, "PONDERACION_PERSONALIZADA_ACTIVA", False)),
             "peso_estrategias": float(getattr(config, "PESO_ESTRATEGIAS", 0.50)),
             "peso_indicadores": float(getattr(config, "PESO_INDICADORES", 0.30)),
             "peso_flujo": float(getattr(config, "PESO_FLUJO", 0.20)),
             "exigir_alineacion_mtf": bool(getattr(config, "EXIGIR_ALINEACION_MTF", True)),
+            "mtf_modo_seleccion": str(getattr(config, "MTF_MODO_SELECCION", "Automático")),
             "marcos_consenso_mtf": list(getattr(config, "MARCOS_CONSENSO_MTF", ["5m", "15m", "1h"])),
             "consenso_mtf_estricto": bool(getattr(config, "CONSENSO_MTF_ESTRICTO", True)),
             "ntfy_activo": True,
+            "ntfy_alertar_desaceleracion": bool(
+                getattr(config, "NTFY_ALERTAR_DESACELERACION", True)
+            ),
+            "ntfy_alertas_precio": True,
             "ntfy_tema": str(getattr(config, "NTFY_TOPIC", "")),
             "ntfy_alcance": "General",
             "ntfy_solo_favoritos": False,
@@ -239,6 +265,10 @@ class IntradayStateManager:
             "ntfy_reglas_tickers": {},
             "alertas_precio_activas": [],
             "alertas_precio_disparadas": [],
+            "grabar_senales": bool(getattr(config, "GRABAR_SENALES", False)),
+            "modo_replay": False,
+            "replay_ts_iso": "",
+            "contexto_macro_activo": bool(getattr(config, "CONTEXTO_MACRO_ACTIVO", True)),
             "escena_macro": "Día normal",
             "modo_macro": str(getattr(config, "MODO_MACRO", "NORMAL")),
             "sesgo_macro": str(getattr(config, "SESGO_MACRO", "NEUTRAL")),
@@ -317,18 +347,36 @@ class IntradayStateManager:
                 cfg["vistas"]["ocultar_favoritos"] = cls._parsear_bool(
                     mapa["ocultar_favoritos"], cfg["vistas"].get("ocultar_favoritos", False)
                 )
+            if "gestion_riesgo_activa" in mapa:
+                cfg["gestion_riesgo_activa"] = cls._parsear_bool(
+                    mapa["gestion_riesgo_activa"], cfg["gestion_riesgo_activa"]
+                )
             if "capital" in mapa and mapa["capital"]:
                 cfg["capital"] = float(mapa["capital"])
             if "riesgo_pct" in mapa and mapa["riesgo_pct"]:
                 cfg["riesgo_pct"] = cls._a_porcentaje_riesgo_ui(mapa["riesgo_pct"], cfg["riesgo_pct"])
             if "ratio_rr" in mapa and mapa["ratio_rr"]:
                 cfg["ratio_rr"] = float(mapa["ratio_rr"])
-            if "metodo_sl" in mapa and mapa["metodo_sl"] in cls.METODOS_SL_VALIDOS:
-                cfg["metodo_sl"] = mapa["metodo_sl"]
+            if "exposicion_max_pct" in mapa and mapa["exposicion_max_pct"]:
+                cfg["exposicion_max_pct"] = float(
+                    np.clip(float(mapa["exposicion_max_pct"]), 10.0, 100.0)
+                )
+            if "permitir_fraccionadas" in mapa:
+                cfg["permitir_fraccionadas"] = cls._parsear_bool(
+                    mapa["permitir_fraccionadas"], cfg["permitir_fraccionadas"]
+                )
+            if "metodo_sl" in mapa and mapa["metodo_sl"]:
+                cfg["metodo_sl"] = normalizar_metodo_sl(mapa["metodo_sl"])
             if "mult_atr_sl" in mapa and mapa["mult_atr_sl"]:
                 cfg["mult_atr_sl"] = float(mapa["mult_atr_sl"])
             if "piso_sl_pct" in mapa and mapa["piso_sl_pct"]:
                 cfg["piso_sl_pct"] = float(mapa["piso_sl_pct"])
+                cfg["piso_sl_valor"] = cfg["piso_sl_pct"]
+            if "piso_sl_valor" in mapa and mapa["piso_sl_valor"]:
+                cfg["piso_sl_valor"] = float(mapa["piso_sl_valor"])
+                cfg["piso_sl_pct"] = cfg["piso_sl_valor"]
+            if "tipo_piso_sl" in mapa and mapa["tipo_piso_sl"] in ("%", "$"):
+                cfg["tipo_piso_sl"] = mapa["tipo_piso_sl"]
             if "sl_pct_fijo" in mapa and mapa["sl_pct_fijo"]:
                 cfg["sl_pct_fijo"] = float(mapa["sl_pct_fijo"])
             if "lookback_estructura_sl" in mapa and mapa["lookback_estructura_sl"]:
@@ -337,10 +385,23 @@ class IntradayStateManager:
                 cfg["mult_rango_sl"] = float(mapa["mult_rango_sl"])
             if "delta_sl_pct" in mapa and mapa["delta_sl_pct"]:
                 cfg["delta_sl_pct"] = float(mapa["delta_sl_pct"])
-            if "umbral_confluencia_habilitado" in mapa:
-                cfg["umbral_confluencia_habilitado"] = cls._parsear_bool(
+                cfg["delta_sl_valor"] = cfg["delta_sl_pct"]
+            if "delta_sl_valor" in mapa and mapa["delta_sl_valor"]:
+                cfg["delta_sl_valor"] = float(mapa["delta_sl_valor"])
+            if "tipo_delta_sl" in mapa and mapa["tipo_delta_sl"] in ("%", "$"):
+                cfg["tipo_delta_sl"] = mapa["tipo_delta_sl"]
+            if "usar_umbral_personalizado" in mapa:
+                umbral_hab = cls._parsear_bool(
+                    mapa["usar_umbral_personalizado"], cfg["usar_umbral_personalizado"]
+                )
+                cfg["usar_umbral_personalizado"] = umbral_hab
+                cfg["umbral_confluencia_habilitado"] = umbral_hab
+            elif "umbral_confluencia_habilitado" in mapa:
+                umbral_hab = cls._parsear_bool(
                     mapa["umbral_confluencia_habilitado"], cfg["umbral_confluencia_habilitado"]
                 )
+                cfg["usar_umbral_personalizado"] = umbral_hab
+                cfg["umbral_confluencia_habilitado"] = umbral_hab
             if "umbral_veredicto" in mapa and mapa["umbral_veredicto"]:
                 cfg["umbral_veredicto"] = float(mapa["umbral_veredicto"])
             if "periodo" in mapa and mapa["periodo"] in ("5d", "10d", "1mo", "60d"):
@@ -355,6 +416,38 @@ class IntradayStateManager:
                 cfg["rvol_min_ruptura"] = float(mapa["rvol_min_ruptura"])
             if "rango_orb_min_pct" in mapa and mapa["rango_orb_min_pct"]:
                 cfg["rango_orb_min_pct"] = float(mapa["rango_orb_min_pct"])
+            if "filtro_anti_chasing" in mapa:
+                cfg["filtro_anti_chasing"] = cls._parsear_bool(
+                    mapa["filtro_anti_chasing"], cfg["filtro_anti_chasing"]
+                )
+            if "max_ext_vwap_atr" in mapa and mapa["max_ext_vwap_atr"]:
+                cfg["max_ext_vwap_atr"] = float(
+                    np.clip(float(mapa["max_ext_vwap_atr"]), 1.0, 5.0)
+                )
+            if "filtro_regimen_chop" in mapa:
+                cfg["filtro_regimen_chop"] = cls._parsear_bool(
+                    mapa["filtro_regimen_chop"], cfg["filtro_regimen_chop"]
+                )
+            if "filtro_calidad_vela" in mapa:
+                cfg["filtro_calidad_vela"] = cls._parsear_bool(
+                    mapa["filtro_calidad_vela"], cfg["filtro_calidad_vela"]
+                )
+            if "filtro_espacio_niveles" in mapa:
+                cfg["filtro_espacio_niveles"] = cls._parsear_bool(
+                    mapa["filtro_espacio_niveles"], cfg["filtro_espacio_niveles"]
+                )
+            if "espacio_min_tp_pct" in mapa and mapa["espacio_min_tp_pct"]:
+                cfg["espacio_min_tp_pct"] = float(
+                    np.clip(float(mapa["espacio_min_tp_pct"]), 20.0, 95.0)
+                )
+            if "espacio_min_atr" in mapa and mapa["espacio_min_atr"]:
+                cfg["espacio_min_atr"] = float(
+                    np.clip(float(mapa["espacio_min_atr"]), 0.50, 3.00)
+                )
+            if "espacio_solo_con_veredicto" in mapa:
+                cfg["espacio_solo_con_veredicto"] = cls._parsear_bool(
+                    mapa["espacio_solo_con_veredicto"], cfg["espacio_solo_con_veredicto"]
+                )
             if "ponderacion_personalizada_activa" in mapa:
                 cfg["ponderacion_personalizada_activa"] = cls._parsear_bool(
                     mapa["ponderacion_personalizada_activa"], cfg["ponderacion_personalizada_activa"]
@@ -369,6 +462,8 @@ class IntradayStateManager:
                 cfg["exigir_alineacion_mtf"] = cls._parsear_bool(
                     mapa["exigir_alineacion_mtf"], cfg["exigir_alineacion_mtf"]
                 )
+            if "mtf_modo_seleccion" in mapa and mapa["mtf_modo_seleccion"] in ("Automático", "Manual"):
+                cfg["mtf_modo_seleccion"] = mapa["mtf_modo_seleccion"]
             if "marcos_consenso_mtf" in mapa:
                 cfg["marcos_consenso_mtf"] = cls._parsear_marcos_consenso(mapa["marcos_consenso_mtf"])
             if "consenso_mtf_estricto" in mapa:
@@ -377,6 +472,15 @@ class IntradayStateManager:
                 )
             if "ntfy_activo" in mapa:
                 cfg["ntfy_activo"] = cls._parsear_bool(mapa["ntfy_activo"], cfg["ntfy_activo"])
+            if "ntfy_alertar_desaceleracion" in mapa:
+                cfg["ntfy_alertar_desaceleracion"] = cls._parsear_bool(
+                    mapa["ntfy_alertar_desaceleracion"],
+                    cfg["ntfy_alertar_desaceleracion"],
+                )
+            if "ntfy_alertas_precio" in mapa:
+                cfg["ntfy_alertas_precio"] = cls._parsear_bool(
+                    mapa["ntfy_alertas_precio"], cfg["ntfy_alertas_precio"]
+                )
             if "ntfy_tema" in mapa:
                 cfg["ntfy_tema"] = mapa["ntfy_tema"]
             if "ntfy_alcance" in mapa and mapa["ntfy_alcance"] in cls.ALCANCES_NTFY_VALIDOS:
@@ -403,6 +507,20 @@ class IntradayStateManager:
                 cfg["alertas_precio_disparadas"] = cls._parsear_lista_alertas(
                     mapa["alertas_precio_disparadas"]
                 )
+            if "grabar_senales" in mapa:
+                cfg["grabar_senales"] = cls._parsear_bool(
+                    mapa["grabar_senales"], cfg["grabar_senales"]
+                )
+            if "modo_replay" in mapa:
+                cfg["modo_replay"] = cls._parsear_bool(
+                    mapa["modo_replay"], cfg["modo_replay"]
+                )
+            if "replay_ts_iso" in mapa:
+                cfg["replay_ts_iso"] = str(mapa["replay_ts_iso"]).strip()
+            if "contexto_macro_activo" in mapa:
+                cfg["contexto_macro_activo"] = cls._parsear_bool(
+                    mapa["contexto_macro_activo"], cfg["contexto_macro_activo"]
+                )
             if "escena_macro" in mapa and mapa["escena_macro"]:
                 cfg["escena_macro"] = mapa["escena_macro"]
             if "modo_macro" in mapa and mapa["modo_macro"].upper() in ("NORMAL", "EVENTO_PROXIMO", "RIESGO_ON", "RIESGO_OFF"):
@@ -413,8 +531,12 @@ class IntradayStateManager:
                 cfg["pausa_inmediata_noticia"] = cls._parsear_bool(
                     mapa["pausa_inmediata_noticia"], cfg["pausa_inmediata_noticia"]
                 )
-            if "alcance_pausa_noticia" in mapa and mapa["alcance_pausa_noticia"] in ("Todos los activos", "Tickers específicos"):
-                cfg["alcance_pausa_noticia"] = mapa["alcance_pausa_noticia"]
+            if "alcance_pausa_noticia" in mapa:
+                alcance_csv = str(mapa["alcance_pausa_noticia"]).strip()
+                if alcance_csv == "Todos los activos":
+                    cfg["alcance_pausa_noticia"] = "Todos los activos"
+                elif alcance_csv in ("Solo activos indicados", "Tickers específicos"):
+                    cfg["alcance_pausa_noticia"] = "Solo activos indicados"
             if "tickers_pausa_noticia" in mapa:
                 cfg["tickers_pausa_noticia"] = mapa["tickers_pausa_noticia"]
             if "bloquear_evento_macro" in mapa:
@@ -431,8 +553,17 @@ class IntradayStateManager:
                 )
             if "modo_busqueda_1d" in mapa:
                 modo_csv = str(mapa["modo_busqueda_1d"]).strip()
-                if modo_csv in ("Solo compras", "Solo ventas"):
+                if modo_csv in ("Solo compras", "Solo ventas", "A favor de 1D"):
                     cfg["modo_busqueda_1d"] = modo_csv
+            if "deteccion_desaceleracion_activa" in mapa:
+                cfg["deteccion_desaceleracion_activa"] = cls._parsear_bool(
+                    mapa["deteccion_desaceleracion_activa"],
+                    cfg["deteccion_desaceleracion_activa"],
+                )
+            if "sensibilidad_desaceleracion" in mapa:
+                sens_csv = str(mapa["sensibilidad_desaceleracion"]).strip()
+                if sens_csv in cls.SENSIBILIDADES_DESACELERACION_VALIDAS:
+                    cfg["sensibilidad_desaceleracion"] = sens_csv
             if "eventos_macro" in mapa and mapa["eventos_macro"]:
                 parsed_ev = json.loads(mapa["eventos_macro"])
                 if isinstance(parsed_ev, list):
@@ -449,21 +580,78 @@ class IntradayStateManager:
         if carpeta:
             os.makedirs(carpeta, exist_ok=True)
 
-        riesgo_raw = float(params["riesgo_pct"])
-        riesgo_pct_guardar = round(riesgo_raw * 100.0, 4) if riesgo_raw <= 0.15 else round(riesgo_raw, 4)
+        if "riesgo_pct_ui" in params and params["riesgo_pct_ui"] is not None:
+            riesgo_pct_guardar = round(
+                float(np.clip(float(params["riesgo_pct_ui"]), 0.1, 15.0)), 4
+            )
+        else:
+            riesgo_raw = float(params["riesgo_pct"])
+            if "slider_riesgo_pct" in st.session_state and riesgo_raw <= 0.15:
+                riesgo_pct_guardar = round(
+                    float(np.clip(float(st.session_state["slider_riesgo_pct"]), 0.1, 15.0)),
+                    4,
+                )
+            elif riesgo_raw < 0.1:
+                riesgo_pct_guardar = round(riesgo_raw * 100.0, 4)
+            else:
+                riesgo_pct_guardar = round(float(np.clip(riesgo_raw, 0.1, 15.0)), 4)
 
-        metodo_sl_val = str(
-            params.get("metodo_sl", st.session_state.get("metodo_sl_select", "ATR + Piso %"))
-        ).strip()
-        if metodo_sl_val not in cls.METODOS_SL_VALIDOS:
-            metodo_sl_val = "ATR + Piso %"
+        exposicion_max_pct_val = float(
+            np.clip(
+                float(
+                    params.get(
+                        "exposicion_max_pct",
+                        st.session_state.get(
+                            "slider_exposicion_max_pct",
+                            st.session_state.get("mem_exposicion_max_pct", 50.0),
+                        ),
+                    )
+                ),
+                10.0,
+                100.0,
+            )
+        )
+        permitir_frac_val = cls._parsear_bool(
+            params.get(
+                "permitir_fraccionadas",
+                st.session_state.get(
+                    "chk_acciones_fraccionadas",
+                    st.session_state.get("mem_acciones_fraccionadas", False),
+                ),
+            ),
+            False,
+        )
+
+        metodo_sl_val = normalizar_metodo_sl(
+            params.get("metodo_sl", st.session_state.get("metodo_sl_select", "ATR + Piso mínimo"))
+        )
 
         mult_atr_sl_val = float(
             params.get("mult_atr_sl", st.session_state.get("slider_mult_atr_sl", 1.50))
         )
         piso_sl_pct_val = float(
-            params.get("piso_sl_pct", st.session_state.get("slider_piso_sl_pct", 0.20))
+            params.get(
+                "piso_sl_valor",
+                params.get(
+                    "piso_sl_pct",
+                    st.session_state.get(
+                        "piso_sl_pct_input",
+                        st.session_state.get("slider_piso_sl_pct", 0.20),
+                    ),
+                ),
+            )
         )
+        tipo_piso_sl_val = str(
+            params.get(
+                "tipo_piso_sl",
+                st.session_state.get(
+                    "tipo_piso_sl", st.session_state.get("mem_tipo_piso_sl", "%")
+                ),
+            )
+        ).strip()
+        if tipo_piso_sl_val not in ("%", "$"):
+            tipo_piso_sl_val = "%"
+
         sl_pct_fijo_val = float(
             params.get("sl_pct_fijo", st.session_state.get("slider_sl_pct_fijo", 0.50))
         )
@@ -480,29 +668,61 @@ class IntradayStateManager:
         mult_rango_sl_val = float(
             params.get("mult_rango_sl", st.session_state.get("slider_mult_rango_sl", 1.00))
         )
-        delta_sl_pct_val = float(
-            params.get("delta_sl_pct", st.session_state.get("slider_delta_sl_pct", 0.10))
+        tipo_delta_sl_val = str(
+            params.get(
+                "tipo_delta_sl",
+                st.session_state.get(
+                    "tipo_delta_sl", st.session_state.get("mem_tipo_delta_sl", "%")
+                ),
+            )
+        ).strip()
+        if tipo_delta_sl_val not in ("%", "$"):
+            tipo_delta_sl_val = "%"
+
+        delta_sl_valor_val = float(
+            params.get(
+                "delta_sl_valor",
+                st.session_state.get(
+                    "delta_sl_valor",
+                    params.get("delta_sl_pct", st.session_state.get("mem_delta_sl_valor", 0.10)),
+                ),
+            )
+        )
+        delta_sl_pct_val = (
+            delta_sl_valor_val if tipo_delta_sl_val == "%" else 0.0
         )
 
         # Actualiza memoria secundaria en sesión y cfg sin tocar keys de widgets ya instanciados
+        st.session_state["mem_exposicion_max_pct"] = exposicion_max_pct_val
+        st.session_state["mem_acciones_fraccionadas"] = permitir_frac_val
         st.session_state["mem_metodo_sl"] = metodo_sl_val
         st.session_state["mem_mult_atr_sl"] = mult_atr_sl_val
         st.session_state["mem_piso_sl_pct"] = piso_sl_pct_val
+        st.session_state["mem_piso_sl_valor"] = piso_sl_pct_val
+        st.session_state["mem_tipo_piso_sl"] = tipo_piso_sl_val
         st.session_state["mem_sl_pct_fijo"] = sl_pct_fijo_val
         st.session_state["mem_lookback_estructura_sl"] = lookback_sl_val
         st.session_state["mem_mult_rango_sl"] = mult_rango_sl_val
+        st.session_state["mem_delta_sl_valor"] = delta_sl_valor_val
+        st.session_state["mem_tipo_delta_sl"] = tipo_delta_sl_val
         st.session_state["mem_delta_sl_pct"] = delta_sl_pct_val
 
         cfg_mem = st.session_state.get("cfg_inicial")
         if isinstance(cfg_mem, dict):
             cfg_mem.update(
                 {
+                    "exposicion_max_pct": exposicion_max_pct_val,
+                    "permitir_fraccionadas": permitir_frac_val,
                     "metodo_sl": metodo_sl_val,
                     "mult_atr_sl": mult_atr_sl_val,
                     "piso_sl_pct": piso_sl_pct_val,
+                    "piso_sl_valor": piso_sl_pct_val,
+                    "tipo_piso_sl": tipo_piso_sl_val,
                     "sl_pct_fijo": sl_pct_fijo_val,
                     "lookback_estructura_sl": lookback_sl_val,
                     "mult_rango_sl": mult_rango_sl_val,
+                    "delta_sl_valor": delta_sl_valor_val,
+                    "tipo_delta_sl": tipo_delta_sl_val,
                     "delta_sl_pct": delta_sl_pct_val,
                 }
             )
@@ -619,7 +839,8 @@ class IntradayStateManager:
                 "parametro": "modo_busqueda_1d",
                 "valor": str(
                     params.get("modo_busqueda_1d", "Solo compras")
-                    if params.get("modo_busqueda_1d") in ("Solo compras", "Solo ventas")
+                    if params.get("modo_busqueda_1d")
+                    in ("Solo compras", "Solo ventas", "A favor de 1D")
                     else "Solo compras"
                 ),
             },
@@ -640,31 +861,132 @@ class IntradayStateManager:
             },
             {"parametro": "vistas", "valor": vistas_json},
             {"parametro": "ocultar_favoritos", "valor": str(ocultar_fav)},
+            {
+                "parametro": "gestion_riesgo_activa",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "gestion_riesgo_activa",
+                            st.session_state.get("chk_gestion_riesgo_activa", True),
+                        )
+                    )
+                ),
+            },
             {"parametro": "capital", "valor": str(float(params["capital"]))},
             {"parametro": "riesgo_pct", "valor": str(riesgo_pct_guardar)},
             {"parametro": "ratio_rr", "valor": str(float(params["ratio_rr"]))},
+            {"parametro": "exposicion_max_pct", "valor": str(exposicion_max_pct_val)},
+            {"parametro": "permitir_fraccionadas", "valor": str(permitir_frac_val)},
             {"parametro": "metodo_sl", "valor": metodo_sl_val},
             {"parametro": "mult_atr_sl", "valor": str(mult_atr_sl_val)},
             {"parametro": "piso_sl_pct", "valor": str(piso_sl_pct_val)},
+            {"parametro": "piso_sl_valor", "valor": str(piso_sl_pct_val)},
+            {"parametro": "tipo_piso_sl", "valor": tipo_piso_sl_val},
             {"parametro": "sl_pct_fijo", "valor": str(sl_pct_fijo_val)},
             {"parametro": "lookback_estructura_sl", "valor": str(lookback_sl_val)},
             {"parametro": "mult_rango_sl", "valor": str(mult_rango_sl_val)},
             {"parametro": "delta_sl_pct", "valor": str(delta_sl_pct_val)},
-            {"parametro": "umbral_confluencia_habilitado", "valor": str(bool(params.get("umbral_confluencia_habilitado", False)))},
-            {"parametro": "umbral_veredicto", "valor": str(float(params["umbral_veredicto"]))},
+            {"parametro": "delta_sl_valor", "valor": str(delta_sl_valor_val)},
+            {"parametro": "tipo_delta_sl", "valor": tipo_delta_sl_val},
+            {
+                "parametro": "usar_umbral_personalizado",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "usar_umbral_personalizado",
+                            params.get("umbral_confluencia_habilitado", False),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "umbral_confluencia_habilitado",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "usar_umbral_personalizado",
+                            params.get("umbral_confluencia_habilitado", False),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "umbral_veredicto",
+                "valor": str(
+                    float(
+                        params.get(
+                            "umbral_slider_guardado",
+                            params.get("umbral_veredicto", 7.0),
+                        )
+                    )
+                ),
+            },
             {"parametro": "periodo", "valor": str(params["periodo"])},
             {"parametro": "filtros_combustible_activos", "valor": str(bool(params.get("filtros_combustible_activos", False)))},
             {"parametro": "rvol_min_senal", "valor": str(float(params.get("rvol_min_senal", 1.10)))},
             {"parametro": "rvol_min_ruptura", "valor": str(float(params.get("rvol_min_ruptura", 1.25)))},
             {"parametro": "rango_orb_min_pct", "valor": str(float(params.get("rango_orb_min_pct", 0.25)))},
+            {"parametro": "filtro_anti_chasing", "valor": str(bool(params.get("filtro_anti_chasing", True)))},
+            {"parametro": "max_ext_vwap_atr", "valor": str(float(params.get("max_ext_vwap_atr", 2.50)))},
+            {"parametro": "filtro_regimen_chop", "valor": str(bool(params.get("filtro_regimen_chop", True)))},
+            {"parametro": "filtro_calidad_vela", "valor": str(bool(params.get("filtro_calidad_vela", True)))},
+            {"parametro": "filtro_espacio_niveles", "valor": str(bool(params.get("filtro_espacio_niveles", True)))},
+            {"parametro": "espacio_min_tp_pct", "valor": str(float(params.get("espacio_min_tp_pct", 50.0)))},
+            {"parametro": "espacio_min_atr", "valor": str(float(params.get("espacio_min_atr", 1.50)))},
+            {"parametro": "espacio_solo_con_veredicto", "valor": str(bool(params.get("espacio_solo_con_veredicto", False)))},
             {"parametro": "ponderacion_personalizada_activa", "valor": str(bool(params.get("ponderacion_personalizada_activa", False)))},
             {"parametro": "peso_estrategias", "valor": str(float(params.get("peso_estrategias", 0.50)))},
             {"parametro": "peso_indicadores", "valor": str(float(params.get("peso_indicadores", 0.30)))},
             {"parametro": "peso_flujo", "valor": str(float(params.get("peso_flujo", 0.20)))},
             {"parametro": "exigir_alineacion_mtf", "valor": str(bool(params.get("exigir_alineacion_mtf", True)))},
+            {"parametro": "mtf_modo_seleccion", "valor": str(params.get("mtf_modo_seleccion", "Automático"))},
             {"parametro": "marcos_consenso_mtf", "valor": ",".join(marcos_mtf)},
             {"parametro": "consenso_mtf_estricto", "valor": str(bool(params.get("consenso_mtf_estricto", True)))},
             {"parametro": "ntfy_activo", "valor": str(bool(params.get("ntfy_activo", True)))},
+            {
+                "parametro": "ntfy_alertar_desaceleracion",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "ntfy_alertar_desaceleracion",
+                            st.session_state.get("ntfy_alertar_desaceleracion", True),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "deteccion_desaceleracion_activa",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "deteccion_desaceleracion_activa",
+                            st.session_state.get("chk_deteccion_desaceleracion", True),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "sensibilidad_desaceleracion",
+                "valor": str(
+                    params.get(
+                        "sensibilidad_desaceleracion",
+                        st.session_state.get(
+                            "radio_sensibilidad_desaceleracion", "Balanceada"
+                        ),
+                    )
+                ),
+            },
+            {
+                "parametro": "ntfy_alertas_precio",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "ntfy_alertas_precio",
+                            st.session_state.get("ntfy_alertas_precio", True),
+                        )
+                    )
+                ),
+            },
             {"parametro": "ntfy_tema", "valor": str(params.get("ntfy_tema", "")).strip()},
             {"parametro": "ntfy_alcance", "valor": ntfy_alcance_val},
             {"parametro": "ntfy_solo_favoritos", "valor": str(bool(ntfy_alcance_val == "Solo favoritos"))},
@@ -681,6 +1003,58 @@ class IntradayStateManager:
             {
                 "parametro": "alertas_precio_disparadas",
                 "valor": json.dumps(alertas_disparadas_guardar, ensure_ascii=False),
+            },
+            {
+                "parametro": "grabar_senales",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "grabar_senales",
+                            st.session_state.get("toggle_grabar_senales", False),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "modo_replay",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "modo_replay",
+                            st.session_state.get("toggle_modo_replay", False),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "replay_ts_iso",
+                "valor": (
+                    str(
+                        params.get(
+                            "replay_ts_iso",
+                            st.session_state.get("replay_ts_iso", ""),
+                        )
+                        or ""
+                    ).strip()
+                    if bool(
+                        params.get(
+                            "modo_replay",
+                            st.session_state.get("toggle_modo_replay", False),
+                        )
+                    )
+                    else ""
+                ),
+            },
+            {
+                "parametro": "contexto_macro_activo",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "contexto_macro_activo",
+                            st.session_state.get("chk_contexto_macro_activo", True),
+                        )
+                    )
+                ),
             },
             {"parametro": "escena_macro", "valor": str(params.get("escena_macro", "Día normal"))},
             {"parametro": "modo_macro", "valor": str(params.get("modo_macro", "NORMAL"))},
@@ -700,25 +1074,65 @@ class IntradayStateManager:
     def aplicar_config_a_session_state(cls, cfg: dict) -> None:
         """Sincroniza st.session_state de forma explícita con la configuración cargada."""
         st.session_state["cfg_inicial"] = cfg
+        st.session_state["chk_gestion_riesgo_activa"] = bool(
+            cfg.get("gestion_riesgo_activa", True)
+        )
+        st.session_state["num_capital_cuenta"] = float(cfg.get("capital", 25000.0))
+        st.session_state["num_ratio_rr"] = float(cfg.get("ratio_rr", 2.0))
         st.session_state["slider_riesgo_pct"] = cls._a_porcentaje_riesgo_ui(
             cfg.get("riesgo_pct", 0.5)
         )
+        exposicion_cfg = float(
+            np.clip(float(cfg.get("exposicion_max_pct", 50.0)), 10.0, 100.0)
+        )
+        st.session_state["slider_exposicion_max_pct"] = exposicion_cfg
+        st.session_state["mem_exposicion_max_pct"] = exposicion_cfg
+        permitir_frac_cfg = bool(cfg.get("permitir_fraccionadas", False))
+        st.session_state["chk_acciones_fraccionadas"] = permitir_frac_cfg
+        st.session_state["mem_acciones_fraccionadas"] = permitir_frac_cfg
 
-        metodo_cfg = str(cfg.get("metodo_sl", "ATR + Piso %")).strip()
-        if metodo_cfg not in cls.METODOS_SL_VALIDOS:
-            metodo_cfg = "ATR + Piso %"
+        metodo_cfg = normalizar_metodo_sl(cfg.get("metodo_sl", "ATR + Piso mínimo"))
+        piso_cfg = float(cfg.get("piso_sl_valor", cfg.get("piso_sl_pct", 0.20)))
+        tipo_piso_cfg = str(cfg.get("tipo_piso_sl", "%")).strip()
+        if tipo_piso_cfg not in ("%", "$"):
+            tipo_piso_cfg = "%"
+        delta_cfg = float(cfg.get("delta_sl_valor", cfg.get("delta_sl_pct", 0.10)))
+        tipo_delta_cfg = str(cfg.get("tipo_delta_sl", "%")).strip()
+        if tipo_delta_cfg not in ("%", "$"):
+            tipo_delta_cfg = "%"
+
         st.session_state["metodo_sl_select"] = metodo_cfg
         st.session_state["slider_mult_atr_sl"] = float(cfg.get("mult_atr_sl", 1.50))
-        st.session_state["slider_piso_sl_pct"] = float(cfg.get("piso_sl_pct", 0.20))
+        st.session_state["slider_piso_sl_pct"] = piso_cfg
+        st.session_state["piso_sl_pct_input"] = max(0.0, piso_cfg)
+        st.session_state["tipo_piso_sl"] = tipo_piso_cfg
         st.session_state["slider_sl_pct_fijo"] = float(cfg.get("sl_pct_fijo", 0.50))
-        st.session_state["slider_lookback_estructura_sl"] = int(cfg.get("lookback_estructura_sl", 20))
+        st.session_state["slider_lookback_estructura_sl"] = int(
+            np.clip(int(cfg.get("lookback_estructura_sl", 20)), 5, 100)
+        )
         st.session_state["slider_mult_rango_sl"] = float(cfg.get("mult_rango_sl", 1.00))
-        st.session_state["slider_delta_sl_pct"] = float(cfg.get("delta_sl_pct", 0.10))
+        st.session_state["delta_sl_valor"] = max(0.0, delta_cfg)
+        st.session_state["tipo_delta_sl"] = tipo_delta_cfg
+
+        st.session_state["mem_metodo_sl"] = metodo_cfg
+        st.session_state["mem_mult_atr_sl"] = float(cfg.get("mult_atr_sl", 1.50))
+        st.session_state["mem_piso_sl_pct"] = piso_cfg
+        st.session_state["mem_piso_sl_valor"] = piso_cfg
+        st.session_state["mem_tipo_piso_sl"] = tipo_piso_cfg
+        st.session_state["mem_sl_pct_fijo"] = float(cfg.get("sl_pct_fijo", 0.50))
+        st.session_state["mem_lookback_estructura_sl"] = st.session_state["slider_lookback_estructura_sl"]
+        st.session_state["mem_mult_rango_sl"] = float(cfg.get("mult_rango_sl", 1.00))
+        st.session_state["mem_delta_sl_valor"] = max(0.0, delta_cfg)
+        st.session_state["mem_tipo_delta_sl"] = tipo_delta_cfg
+        st.session_state["mem_delta_sl_pct"] = delta_cfg if tipo_delta_cfg == "%" else 0.0
 
         st.session_state["tickers_intradia"] = list(cfg["tickers"])
         st.session_state["opciones_tickers"] = list(cfg["tickers"])
+        st.session_state["radar_tickers_multiselect"] = list(cfg["tickers"])
+        st.session_state["historial_borrados_tickers"] = []
+        st.session_state["ultimos_tickers_borrados"] = []
+        st.session_state["ultimo_ticker_borrado"] = ""
         st.session_state["input_nuevo_ticker"] = ""
-        st.session_state["pills_version"] = st.session_state.get("pills_version", 0) + 1
 
         favoritos_cargados = cls._parsear_lista_tickers(cfg.get("favoritos_ejecucion", []))
         st.session_state["favoritos_ejecucion"] = list(favoritos_cargados)
@@ -761,27 +1175,55 @@ class IntradayStateManager:
         vistas = cfg.get("vistas", {}) if isinstance(cfg.get("vistas"), dict) else {}
         st.session_state["vista_col_ticker"] = bool(vistas.get("ticker", True))
         st.session_state["vista_col_contexto"] = bool(vistas.get("contexto", True))
+        st.session_state["mem_vista_col_contexto"] = bool(vistas.get("contexto", True))
         st.session_state["vista_col_mtf"] = bool(vistas.get("mtf", True))
+        st.session_state["vista_col_estructura"] = bool(vistas.get("estructura", True))
         st.session_state["vista_col_gestion_riesgo"] = bool(vistas.get("gestion_riesgo", True))
+        st.session_state["mem_vista_col_gestion_riesgo"] = bool(vistas.get("gestion_riesgo", True))
         st.session_state["vista_col_volumen"] = bool(vistas.get("volumen", True))
         st.session_state["vista_col_veredicto"] = bool(vistas.get("veredicto", True))
         st.session_state["vista_col_metricas"] = bool(vistas.get("metricas", True))
         st.session_state["vista_ocultar_cuadro_ejecucion"] = bool(vistas.get("ocultar_cuadro_ejecucion", False))
         st.session_state["vista_ocultar_favoritos"] = bool(vistas.get("ocultar_favoritos", False))
 
-        st.session_state["macro_escena_select"] = str(cfg.get("escena_macro", "Día normal"))
+        st.session_state["chk_contexto_macro_activo"] = bool(
+            cfg.get("contexto_macro_activo", True)
+        )
+        st.session_state["macro_escena_select"] = escena_desde_cfg(cfg)
+        st.session_state["mem_tickers_pausa_noticia"] = str(cfg.get("tickers_pausa_noticia", ""))
         st.session_state["macro_modo_select"] = str(cfg.get("modo_macro", "NORMAL")).upper()
         st.session_state["macro_sesgo_select"] = str(cfg.get("sesgo_macro", "NEUTRAL")).upper()
         st.session_state["macro_pausa_chk"] = bool(cfg.get("pausa_inmediata_noticia", False))
         st.session_state["macro_bloqueo_chk"] = bool(cfg.get("bloquear_evento_macro", False))
 
-        st.session_state["chk_umbral_confluencia"] = bool(cfg.get("umbral_confluencia_habilitado", False))
+        st.session_state["chk_umbral_confluencia"] = bool(
+            cfg.get(
+                "usar_umbral_personalizado",
+                cfg.get("umbral_confluencia_habilitado", False),
+            )
+        )
         st.session_state["slider_umbral_confluencia"] = float(cfg.get("umbral_veredicto", 7.0))
 
         st.session_state["chk_filtros_combustible"] = bool(cfg.get("filtros_combustible_activos", False))
-        st.session_state["slider_rvol_senal"] = float(cfg.get("rvol_min_senal", 1.10))
-        st.session_state["slider_rvol_ruptura"] = float(cfg.get("rvol_min_ruptura", 1.25))
+        st.session_state["slider_rvol_min_senal"] = float(cfg.get("rvol_min_senal", 1.10))
+        st.session_state["slider_rvol_min_ruptura"] = float(cfg.get("rvol_min_ruptura", 1.25))
         st.session_state["slider_rango_orb_min"] = float(cfg.get("rango_orb_min_pct", 0.25))
+        st.session_state["chk_filtro_anti_chasing"] = bool(cfg.get("filtro_anti_chasing", True))
+        st.session_state["slider_max_ext_vwap_atr"] = float(
+            np.clip(float(cfg.get("max_ext_vwap_atr", 2.50)), 1.0, 5.0)
+        )
+        st.session_state["chk_filtro_regimen_chop"] = bool(cfg.get("filtro_regimen_chop", True))
+        st.session_state["chk_filtro_calidad_vela"] = bool(cfg.get("filtro_calidad_vela", True))
+        st.session_state["chk_filtro_espacio_niveles"] = bool(cfg.get("filtro_espacio_niveles", True))
+        esp_tp_val = float(np.clip(float(cfg.get("espacio_min_tp_pct", 50.0)), 20.0, 95.0))
+        st.session_state["slider_espacio_min_tp_pct"] = esp_tp_val
+        st.session_state["mem_espacio_min_tp_pct"] = esp_tp_val
+        esp_atr_val = float(np.clip(float(cfg.get("espacio_min_atr", 1.50)), 0.50, 3.00))
+        st.session_state["slider_espacio_min_atr"] = esp_atr_val
+        st.session_state["mem_espacio_min_atr"] = esp_atr_val
+        st.session_state["chk_espacio_solo_veredicto"] = bool(
+            cfg.get("espacio_solo_con_veredicto", False)
+        )
 
         st.session_state["chk_ponderacion_score"] = bool(cfg.get("ponderacion_personalizada_activa", False))
         st.session_state["slider_peso_est"] = float(cfg.get("peso_estrategias", 0.50))
@@ -790,16 +1232,41 @@ class IntradayStateManager:
         st.session_state["busqueda_direccional_1d_cb"] = bool(cfg.get("busqueda_direccional_1d", False))
         modo_cfg = str(cfg.get("modo_busqueda_1d", "Solo compras")).strip()
         st.session_state["modo_busqueda_1d_radio"] = (
-            modo_cfg if modo_cfg in ("Solo compras", "Solo ventas") else "Solo compras"
+            modo_cfg
+            if modo_cfg in ("Solo compras", "Solo ventas", "A favor de 1D")
+            else "Solo compras"
+        )
+        st.session_state["chk_deteccion_desaceleracion"] = bool(
+            cfg.get("deteccion_desaceleracion_activa", True)
+        )
+        sens_cfg = str(cfg.get("sensibilidad_desaceleracion", "Balanceada")).strip()
+        st.session_state["radio_sensibilidad_desaceleracion"] = (
+            sens_cfg
+            if sens_cfg in cls.SENSIBILIDADES_DESACELERACION_VALIDAS
+            else "Balanceada"
         )
 
         exigir_mtf = bool(cfg.get("exigir_alineacion_mtf", True))
         st.session_state["chk_exigir_mtf"] = exigir_mtf
+        modo_mtf_cfg = str(cfg.get("mtf_modo_seleccion", "Automático")).strip()
+        st.session_state["mtf_modo_seleccion_radio"] = (
+            modo_mtf_cfg if modo_mtf_cfg in ("Automático", "Manual") else "Automático"
+        )
+        st.session_state["mtf_regla_consenso_radio"] = (
+            "100% alineados"
+            if bool(cfg.get("consenso_mtf_estricto", True))
+            else "Mayoría (>50%)"
+        )
         marcos_mtf = cls._parsear_marcos_consenso(cfg.get("marcos_consenso_mtf", ["5m", "15m", "1h"]))
+        st.session_state["mem_marcos_consenso_mtf"] = list(marcos_mtf)
         for m in cls.MARCOS_VALIDOS:
             st.session_state[f"mtf_chk_{m}"] = m in marcos_mtf
 
         st.session_state["ntfy_activo"] = bool(cfg.get("ntfy_activo", True))
+        st.session_state["ntfy_alertar_desaceleracion"] = bool(
+            cfg.get("ntfy_alertar_desaceleracion", True)
+        )
+        st.session_state["ntfy_alertas_precio"] = bool(cfg.get("ntfy_alertas_precio", True))
         st.session_state["ntfy_tema"] = str(cfg.get("ntfy_tema", ""))
         alcance_cfg = str(cfg.get("ntfy_alcance", "General")).strip()
         if alcance_cfg not in cls.ALCANCES_NTFY_VALIDOS:
@@ -842,6 +1309,14 @@ class IntradayStateManager:
             cfg.get("alertas_precio_disparadas", [])
         )
         st.session_state["alerta_editando_id"] = None
+        st.session_state["toggle_auto_refresh"] = bool(cfg.get("auto_refresh", True))
+        st.session_state["toggle_grabar_senales"] = bool(cfg.get("grabar_senales", False))
+        st.session_state["toggle_modo_replay"] = bool(cfg.get("modo_replay", False))
+        replay_iso_cfg = str(cfg.get("replay_ts_iso", "") or "").strip()
+        if replay_iso_cfg:
+            st.session_state["replay_ts_iso"] = replay_iso_cfg
+        else:
+            st.session_state.pop("replay_ts_iso", None)
 
     @classmethod
     def inicializar(cls) -> None:
@@ -852,36 +1327,175 @@ class IntradayStateManager:
             st.session_state["config_cargada"] = True
 
     @staticmethod
-    def procesar_enter_ticker() -> None:
-        texto_entrada = st.session_state.get("input_nuevo_ticker", "")
+    def procesar_enter_ticker(validador=None) -> None:
+        texto_entrada = str(st.session_state.get("input_nuevo_ticker", "") or "")
         if not texto_entrada.strip():
             return
 
-        nuevos = [
-            t.strip().upper()
-            for t in texto_entrada.replace(";", ",").split(",")
-            if t.strip()
-        ]
-        hubo_cambios = False
-        for t in nuevos:
-            if t not in st.session_state["opciones_tickers"]:
-                st.session_state["opciones_tickers"].append(t)
-                hubo_cambios = True
-            if t not in st.session_state["tickers_intradia"]:
-                st.session_state["tickers_intradia"].append(t)
-                hubo_cambios = True
+        if validador is None:
+            from ui.market_service import MarketDataService
 
-        if hubo_cambios:
-            st.session_state["pills_version"] += 1
+            validador = MarketDataService.validar_ticker
+
+        tokens_raw = (
+            texto_entrada.replace(";", ",").replace("\n", ",").replace(" ", ",").split(",")
+        )
+        nuevos = list(dict.fromkeys(t.strip().upper() for t in tokens_raw if t.strip()))
+
+        agregados: list[str] = []
+        duplicados: list[str] = []
+        invalidos: list[str] = []
+
+        actuales_act = list(st.session_state.get("tickers_intradia", []))
+        actuales_opc = list(st.session_state.get("opciones_tickers", []))
+
+        for t in nuevos:
+            if t in actuales_act:
+                duplicados.append(t)
+                continue
+            ok, _ = validador(t)
+            if not ok:
+                invalidos.append(t)
+                continue
+            if t not in actuales_opc:
+                actuales_opc.append(t)
+            if t not in actuales_act:
+                actuales_act.append(t)
+            agregados.append(t)
+
+        if agregados:
+            st.session_state["opciones_tickers"] = actuales_opc
+            st.session_state["tickers_intradia"] = actuales_act
+            st.session_state["radar_tickers_multiselect"] = list(actuales_act)
+            sin_datos = [
+                x for x in st.session_state.get("tickers_sin_datos", []) if x not in agregados
+            ]
+            st.session_state["tickers_sin_datos"] = sin_datos
+            pila_prev = list(st.session_state.get("historial_borrados_tickers", []))
+            pila_limpia = []
+            for lote in pila_prev:
+                lote_f = [(tk, idx) for tk, idx in lote if tk not in agregados]
+                if lote_f:
+                    pila_limpia.append(lote_f)
+            st.session_state["historial_borrados_tickers"] = pila_limpia
+            top_tks = [tk for tk, _ in pila_limpia[-1]] if pila_limpia else []
+            st.session_state["ultimos_tickers_borrados"] = top_tks
+            st.session_state["ultimo_ticker_borrado"] = top_tks[-1] if top_tks else ""
+
+        partes_msg: list[str] = []
+        if agregados:
+            partes_msg.append(f"✅ Agregado: **{', '.join(agregados)}**")
+        if duplicados:
+            partes_msg.append(f"ℹ️ Ya en radar: **{', '.join(duplicados)}**")
+        if invalidos:
+            suf = " (no se agregó)" if len(invalidos) == 1 else " (no se agregaron)"
+            partes_msg.append(f"⚠️ Sin datos o inválido: **{', '.join(invalidos)}**{suf}")
+
+        if partes_msg:
+            nivel = "warning" if invalidos else ("success" if agregados else "info")
+            st.session_state["ticker_feedback"] = (nivel, " · ".join(partes_msg))
 
         st.session_state["input_nuevo_ticker"] = ""
 
     @staticmethod
     def sincronizar_borrado_etiquetas() -> None:
-        key_actual = f"tickers_pills_{st.session_state.get('pills_version', 0)}"
-        seleccionados = list(st.session_state.get(key_actual, []))
+        seleccionados = list(st.session_state.get("radar_tickers_multiselect", []))
         actuales = list(st.session_state.get("opciones_tickers", []))
+        eliminados_con_pos = [
+            (t, idx) for idx, t in enumerate(actuales) if t not in seleccionados
+        ]
+        eliminados = [t for t, _ in eliminados_con_pos]
 
         st.session_state["tickers_intradia"] = seleccionados
-        if len(seleccionados) < len(actuales):
-            st.session_state["opciones_tickers"] = seleccionados
+        st.session_state["opciones_tickers"] = list(seleccionados)
+        if eliminados:
+            pila = list(st.session_state.get("historial_borrados_tickers", []))
+            pila.append(eliminados_con_pos)
+            st.session_state["historial_borrados_tickers"] = pila[-20:]
+            st.session_state["ultimos_tickers_borrados"] = list(eliminados)
+            st.session_state["ultimo_ticker_borrado"] = eliminados[-1]
+            st.session_state["ticker_feedback"] = (
+                "info",
+                f"Quitado: **{', '.join(eliminados)}**",
+            )
+            sin_datos = [
+                x for x in st.session_state.get("tickers_sin_datos", []) if x in seleccionados
+            ]
+            st.session_state["tickers_sin_datos"] = sin_datos
+
+    @staticmethod
+    def ordenar_tickers_alfabeticamente() -> None:
+        actuales = sorted(
+            dict.fromkeys(
+                str(t).strip().upper()
+                for t in st.session_state.get("tickers_intradia", [])
+                if str(t).strip()
+            )
+        )
+        st.session_state["tickers_intradia"] = actuales
+        st.session_state["opciones_tickers"] = list(actuales)
+        st.session_state["radar_tickers_multiselect"] = list(actuales)
+        st.session_state["ticker_feedback"] = ("info", "🔤 Lista ordenada de A a Z.")
+
+    @staticmethod
+    def deshacer_ultimo_borrado_ticker() -> None:
+        pila = list(st.session_state.get("historial_borrados_tickers", []))
+        if not pila:
+            borrados_leg = [
+                str(t).strip().upper()
+                for t in st.session_state.get("ultimos_tickers_borrados", [])
+                if str(t).strip()
+            ]
+            if not borrados_leg:
+                tk_leg = str(st.session_state.get("ultimo_ticker_borrado", "") or "").strip().upper()
+                if tk_leg:
+                    borrados_leg = [tk_leg]
+            if not borrados_leg:
+                return
+            lote = [(tk, 9999) for tk in borrados_leg]
+        else:
+            lote = pila.pop()
+            st.session_state["historial_borrados_tickers"] = pila
+
+        actuales = list(st.session_state.get("tickers_intradia", []))
+        estaba_ordenado_az = len(actuales) >= 2 and actuales == sorted(actuales)
+        restaurados: list[str] = []
+
+        for tk, idx_orig in lote:
+            tk_u = str(tk).strip().upper()
+            if not tk_u or tk_u in actuales:
+                continue
+            pos = max(0, min(int(idx_orig), len(actuales)))
+            actuales.insert(pos, tk_u)
+            restaurados.append(tk_u)
+
+        if estaba_ordenado_az and restaurados:
+            actuales = sorted(actuales)
+
+        st.session_state["tickers_intradia"] = actuales
+        st.session_state["opciones_tickers"] = list(actuales)
+        st.session_state["radar_tickers_multiselect"] = list(actuales)
+        top_tks = [tk for tk, _ in pila[-1]] if pila else []
+        st.session_state["ultimos_tickers_borrados"] = top_tks
+        st.session_state["ultimo_ticker_borrado"] = top_tks[-1] if top_tks else ""
+        if restaurados:
+            st.session_state["ticker_feedback"] = (
+                "success",
+                f"↩️ Restaurado: **{', '.join(restaurados)}**",
+            )
+
+    @staticmethod
+    def quitar_tickers_sin_datos() -> None:
+        sin_datos = list(st.session_state.get("tickers_sin_datos", []))
+        if not sin_datos:
+            return
+        sin_set = set(sin_datos)
+        nuevos_act = [t for t in st.session_state.get("tickers_intradia", []) if t not in sin_set]
+        st.session_state["tickers_intradia"] = nuevos_act
+        st.session_state["opciones_tickers"] = list(nuevos_act)
+        st.session_state["radar_tickers_multiselect"] = list(nuevos_act)
+        st.session_state["tickers_sin_datos"] = []
+        st.session_state["ticker_feedback"] = (
+            "info",
+            f"🧹 Quitados sin datos: **{', '.join(sin_datos)}**",
+        )

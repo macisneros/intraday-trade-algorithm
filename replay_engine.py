@@ -1,0 +1,333 @@
+from __future__ import annotations
+
+import pandas as pd
+from market_data import YFinanceMultiTimeframeHandler
+
+
+TZ_NY = "America/New_York"
+
+MIN_VELAS_REPLAY = {
+    "5m": 15,
+    "15m": 12,
+    "1h": 10,
+    "4h": 4,
+    "1D": 15,
+    "1W": 4,
+}
+
+
+def _normalizar_idx_ny(df: pd.DataFrame, marco: str) -> pd.DatetimeIndex | None:
+    if not isinstance(df, pd.DataFrame) or df.empty or not isinstance(df.index, pd.DatetimeIndex):
+        return None
+    idx = df.index
+    if idx.tz is None:
+        if str(marco) in ("1D", "1W"):
+            return idx.tz_localize(TZ_NY)
+        return idx.tz_localize("UTC").tz_convert(TZ_NY)
+    return idx.tz_convert(TZ_NY)
+
+
+def _normalizar_ts_ny(ts) -> pd.Timestamp | None:
+    if ts is None:
+        return None
+    try:
+        t = pd.Timestamp(ts)
+    except Exception:
+        return None
+    if pd.isna(t):
+        return None
+    if t.tzinfo is None:
+        return t.tz_localize(TZ_NY)
+    return t.tz_convert(TZ_NY)
+
+
+def _fin_vela_intradia(instante_ny: pd.Timestamp, marco_activo: str) -> pd.Timestamp:
+    """Devuelve el último timestamp 5m incluido dentro de la vela del marco activo."""
+    m = str(marco_activo or "5m")
+    if m == "5m":
+        return instante_ny
+    if m == "15m":
+        return instante_ny + pd.Timedelta(minutes=10)
+    if m == "1h":
+        return instante_ny + pd.Timedelta(minutes=55)
+    if m == "4h":
+        return instante_ny + pd.Timedelta(minutes=235)
+    return instante_ny.normalize() + pd.Timedelta(hours=23, minutes=59, seconds=59)
+
+
+def obtener_instantes_disponibles(
+    datos_mtf: dict | None,
+    marco: str = "5m",
+    tickers: list[str] | None = None,
+) -> list[pd.Timestamp]:
+    """Devuelve la lista ordenada de timestamps válidos para Replay en el marco indicado."""
+    if not isinstance(datos_mtf, dict) or not datos_mtf:
+        return []
+
+    marco_str = str(marco or "5m")
+    orden_tickers: list[str] = []
+    if "SPY" in datos_mtf:
+        orden_tickers.append("SPY")
+    if tickers:
+        for tk in tickers:
+            tk_u = str(tk).strip().upper()
+            if tk_u in datos_mtf and tk_u not in orden_tickers:
+                orden_tickers.append(tk_u)
+    for tk in datos_mtf.keys():
+        if tk not in orden_tickers:
+            orden_tickers.append(tk)
+
+    mejor_idx: pd.DatetimeIndex | None = None
+    for tk in orden_tickers:
+        info = datos_mtf.get(tk)
+        if not isinstance(info, dict):
+            continue
+        df_m = info.get(marco_str)
+        idx_ny = _normalizar_idx_ny(df_m, marco_str)
+        if idx_ny is not None and len(idx_ny) > 0:
+            if mejor_idx is None or len(idx_ny) > len(mejor_idx):
+                mejor_idx = idx_ny
+                if tk == "SPY":
+                    break
+
+    if mejor_idx is None or len(mejor_idx) == 0:
+        return []
+
+    idx_unico = pd.DatetimeIndex(sorted(mejor_idx.unique()))
+    min_velas = MIN_VELAS_REPLAY.get(marco_str, 10)
+    if len(idx_unico) > min_velas:
+        idx_unico = idx_unico[min_velas:]
+    return list(idx_unico)
+
+
+def buscar_indice_instante(
+    instantes: list[pd.Timestamp],
+    ts_objetivo: pd.Timestamp | str | None,
+) -> int:
+    """Encuentra el índice más cercano <= ts_objetivo (o el último si no hay objetivo)."""
+    if not instantes:
+        return 0
+    ts_ny = _normalizar_ts_ny(ts_objetivo)
+    if ts_ny is None:
+        return len(instantes) - 1
+
+    # Si el mismo día existe pero ts_ny cae antes de su apertura (ej. 04:00 pre-market al apagar Horario Extendido),
+    # mantener el mismo día en su primera vela (09:30) en vez de saltar al día anterior.
+    indices_mismo_dia = [i for i, ts_i in enumerate(instantes) if ts_i.date() == ts_ny.date()]
+    if indices_mismo_dia and ts_ny < instantes[indices_mismo_dia[0]]:
+        return indices_mismo_dia[0]
+
+    elegido = 0
+    for i, ts_i in enumerate(instantes):
+        if ts_i <= ts_ny:
+            elegido = i
+        else:
+            break
+    return elegido
+
+
+def _agregar_vela_parcial_diaria(
+    df_1d_prev: pd.DataFrame,
+    df_5m_dia: pd.DataFrame,
+    fecha_objetivo,
+) -> pd.DataFrame:
+    """Construye la vela diaria parcial hasta el instante del Replay para evitar fuga futura."""
+    cols_ohlcv = [c for c in ("Open", "High", "Low", "Close", "Volume") if c in df_5m_dia.columns]
+    if df_5m_dia.empty or len(cols_ohlcv) < 5:
+        return df_1d_prev
+
+    vela_dia = pd.DataFrame(
+        {
+            "Open": [float(df_5m_dia["Open"].iloc[0])],
+            "High": [float(df_5m_dia["High"].max())],
+            "Low": [float(df_5m_dia["Low"].min())],
+            "Close": [float(df_5m_dia["Close"].iloc[-1])],
+            "Volume": [float(df_5m_dia["Volume"].sum())],
+        },
+        index=pd.DatetimeIndex([pd.Timestamp(fecha_objetivo, tz=TZ_NY)]),
+    )
+
+    if isinstance(df_1d_prev, pd.DataFrame) and not df_1d_prev.empty:
+        base_1d = df_1d_prev[["Open", "High", "Low", "Close", "Volume"]].copy()
+        idx_base = _normalizar_idx_ny(base_1d, "1D")
+        if idx_base is not None:
+            base_1d.index = idx_base
+        combinado = pd.concat([base_1d, vela_dia])
+    else:
+        combinado = vela_dia
+
+    combinado = combinado[~combinado.index.duplicated(keep="last")].sort_index()
+    combinado["Fecha"] = combinado.index.date
+    return YFinanceMultiTimeframeHandler._calcular_indicadores(
+        combinado, ventana_rvol=20, reiniciar_vwap_diario=False
+    )
+
+
+def _construir_semanal_sin_fuga(
+    df_1w_orig: pd.DataFrame | None,
+    df_1d_cut: pd.DataFrame | None,
+    fecha_objetivo,
+) -> pd.DataFrame:
+    """Recorta 1W a semanas cerradas previas y agrega la semana parcial desde 1D recortado."""
+    sem_obj = fecha_objetivo.isocalendar()[:2]
+    df_1w_prev = pd.DataFrame()
+
+    if isinstance(df_1w_orig, pd.DataFrame) and not df_1w_orig.empty:
+        idx_1w = _normalizar_idx_ny(df_1w_orig, "1W")
+        if idx_1w is not None:
+            mask_prev = [d.isocalendar()[:2] < sem_obj for d in idx_1w.date]
+            if any(mask_prev):
+                df_1w_prev = df_1w_orig.loc[mask_prev].copy()
+                df_1w_prev.index = idx_1w[mask_prev]
+
+    # Si no tenemos 1D para reconstruir semana parcial, devolvemos semanas previas cerradas
+    if not isinstance(df_1d_cut, pd.DataFrame) or df_1d_cut.empty:
+        return df_1w_prev
+
+    idx_1d = _normalizar_idx_ny(df_1d_cut, "1D")
+    if idx_1d is None:
+        return df_1w_prev
+
+    mask_sem_act = [d.isocalendar()[:2] == sem_obj for d in idx_1d.date]
+    if not any(mask_sem_act):
+        return df_1w_prev
+
+    df_sem_act = df_1d_cut.loc[mask_sem_act]
+    vela_sem = pd.DataFrame(
+        {
+            "Open": [float(df_sem_act["Open"].iloc[0])],
+            "High": [float(df_sem_act["High"].max())],
+            "Low": [float(df_sem_act["Low"].min())],
+            "Close": [float(df_sem_act["Close"].iloc[-1])],
+            "Volume": [float(df_sem_act["Volume"].sum())],
+        },
+        index=pd.DatetimeIndex([pd.Timestamp(fecha_objetivo, tz=TZ_NY)]),
+    )
+
+    if not df_1w_prev.empty:
+        base_1w = df_1w_prev[["Open", "High", "Low", "Close", "Volume"]].copy()
+        combinado = pd.concat([base_1w, vela_sem])
+    else:
+        combinado = vela_sem
+
+    combinado = combinado[~combinado.index.duplicated(keep="last")].sort_index()
+    combinado["Fecha"] = combinado.index.date
+    return YFinanceMultiTimeframeHandler._calcular_indicadores(
+        combinado, ventana_rvol=12, reiniciar_vwap_diario=False
+    )
+
+
+def recortar_datos_mtf_en_instante(
+    datos_mtf: dict | None,
+    instante_ny: pd.Timestamp | str,
+    marco_activo: str = "5m",
+) -> dict[str, dict[str, pd.DataFrame]]:
+    """Recorta todos los marcos de todos los tickers al instante exacto sin fuga de datos futuros."""
+    if not isinstance(datos_mtf, dict) or not datos_mtf:
+        return {}
+
+    ts_ny = _normalizar_ts_ny(instante_ny)
+    if ts_ny is None:
+        return datos_mtf
+
+    marco_str = str(marco_activo or "5m")
+    es_intradia = marco_str in ("5m", "15m", "1h", "4h")
+    fecha_obj = ts_ny.date()
+    fin_5m_ny = _fin_vela_intradia(ts_ny, marco_str)
+
+    salida: dict[str, dict[str, pd.DataFrame]] = {}
+
+    for ticker, info in datos_mtf.items():
+        if not isinstance(info, dict):
+            continue
+
+        nuevos: dict[str, pd.DataFrame] = {}
+
+        # 1) Intradía (5m -> reconstruir 15m, 1h, 4h sin fuga de barras futuras)
+        df_5m_orig = info.get("5m")
+        df_5m_cut = pd.DataFrame()
+        if isinstance(df_5m_orig, pd.DataFrame) and not df_5m_orig.empty:
+            idx_5m = _normalizar_idx_ny(df_5m_orig, "5m")
+            if idx_5m is not None:
+                mask_5m = (
+                    (idx_5m <= fin_5m_ny)
+                    if es_intradia
+                    else (pd.Series(idx_5m.date, index=df_5m_orig.index) <= fecha_obj).values
+                )
+                if mask_5m.any():
+                    df_5m_cut = df_5m_orig.loc[mask_5m].copy()
+                    df_5m_cut.index = idx_5m[mask_5m]
+                    if "Fecha" not in df_5m_cut.columns:
+                        df_5m_cut["Fecha"] = df_5m_cut.index.date
+
+        nuevos["5m"] = df_5m_cut
+
+        if not df_5m_cut.empty:
+            base_ohlcv_5m = df_5m_cut[["Open", "High", "Low", "Close", "Volume"]].copy()
+            df_15m_cut = YFinanceMultiTimeframeHandler._remuestrear_intradia(base_ohlcv_5m, "15min")
+            df_1h_cut = YFinanceMultiTimeframeHandler._remuestrear_intradia(base_ohlcv_5m, "60min")
+            df_4h_cut = YFinanceMultiTimeframeHandler._remuestrear_4h(df_1h_cut)
+
+            nuevos["15m"] = (
+                YFinanceMultiTimeframeHandler._calcular_indicadores(df_15m_cut, 20, True)
+                if not df_15m_cut.empty
+                else pd.DataFrame()
+            )
+            nuevos["1h"] = (
+                YFinanceMultiTimeframeHandler._calcular_indicadores(df_1h_cut, 20, True)
+                if not df_1h_cut.empty
+                else pd.DataFrame()
+            )
+            nuevos["4h"] = (
+                YFinanceMultiTimeframeHandler._calcular_indicadores(df_4h_cut, 20, False)
+                if not df_4h_cut.empty
+                else pd.DataFrame()
+            )
+        else:
+            nuevos["15m"] = pd.DataFrame()
+            nuevos["1h"] = pd.DataFrame()
+            nuevos["4h"] = pd.DataFrame()
+
+        # 2) Diario (1D): en intradía, solo días previos + vela parcial del día hasta fin_5m_ny
+        df_1d_orig = info.get("1D")
+        df_1d_cut = pd.DataFrame()
+        if isinstance(df_1d_orig, pd.DataFrame) and not df_1d_orig.empty:
+            idx_1d = _normalizar_idx_ny(df_1d_orig, "1D")
+            if idx_1d is not None:
+                if es_intradia:
+                    mask_prev = idx_1d.date < fecha_obj
+                    df_1d_prev = df_1d_orig.loc[mask_prev].copy() if mask_prev.any() else pd.DataFrame()
+                    if not df_1d_prev.empty:
+                        df_1d_prev.index = idx_1d[mask_prev]
+                    if not df_5m_cut.empty:
+                        df_5m_hoy = df_5m_cut[df_5m_cut.index.date == fecha_obj]
+                        df_1d_cut = _agregar_vela_parcial_diaria(df_1d_prev, df_5m_hoy, fecha_obj)
+                    else:
+                        df_1d_cut = df_1d_prev
+                else:
+                    mask_1d = idx_1d.date <= fecha_obj
+                    if mask_1d.any():
+                        df_1d_cut = df_1d_orig.loc[mask_1d].copy()
+                        df_1d_cut.index = idx_1d[mask_1d]
+        nuevos["1D"] = df_1d_cut
+
+        # 3) Semanal (1W): si marco == 1W cortamos directo; si no, semanas cerradas + parcial desde 1D
+        df_1w_orig = info.get("1W")
+        if marco_str == "1W" and isinstance(df_1w_orig, pd.DataFrame) and not df_1w_orig.empty:
+            idx_1w = _normalizar_idx_ny(df_1w_orig, "1W")
+            if idx_1w is not None:
+                mask_1w = idx_1w.date <= fecha_obj
+                if mask_1w.any():
+                    df_1w_cut = df_1w_orig.loc[mask_1w].copy()
+                    df_1w_cut.index = idx_1w[mask_1w]
+                else:
+                    df_1w_cut = pd.DataFrame()
+            else:
+                df_1w_cut = pd.DataFrame()
+        else:
+            df_1w_cut = _construir_semanal_sin_fuga(df_1w_orig, df_1d_cut, fecha_obj)
+        nuevos["1W"] = df_1w_cut
+
+        salida[ticker] = nuevos
+
+    return salida

@@ -1,5 +1,6 @@
 import pandas as pd
 import streamlit as st
+from intraday_advisor import MultiTimeframeIntradayAdvisor
 from ui.charts_view import IntradayChartsView
 
 
@@ -31,32 +32,50 @@ class TabEscanerVelasView:
             "Ticker",
             "Marco",
             "Hora_NY",
+            "Regimen",
+            "Espacio",
             "Precio",
             "Volumen",
             "VWAP",
+            "Ext_ATR",
             "EMA_9",
             "EMA_21",
             "SuperTrend",
             "BB_%B",
             "RSI_Val",
             "ADX_Val",
+            "Plus_DI",
+            "Minus_DI",
+            "CHOP_14",
+            "ER_10",
+            "Cierre_Vela_%",
             "CMF_Val",
             "Alpha_%",
             "Ind_Neto",
+            "Impulso",
         ]
+        cols_presentes = [c for c in cols_numericas if c in cuadro_ind.columns]
         config_num_diag = {
+            "Regimen": st.column_config.TextColumn("Régimen"),
+            "Espacio": st.column_config.TextColumn("Espacio", width="medium"),
             "Precio": st.column_config.NumberColumn(format="%.2f"),
             "VWAP": st.column_config.NumberColumn(format="%.2f"),
+            "Ext_ATR": st.column_config.NumberColumn("Ext (ATR)", format="%+.2f"),
             "EMA_9": st.column_config.NumberColumn(format="%.2f"),
             "EMA_21": st.column_config.NumberColumn(format="%.2f"),
             "BB_%B": st.column_config.NumberColumn(format="%.2f"),
             "RSI_Val": st.column_config.NumberColumn(format="%.2f"),
             "ADX_Val": st.column_config.NumberColumn(format="%.2f"),
+            "Plus_DI": st.column_config.NumberColumn("+DI", format="%.1f"),
+            "Minus_DI": st.column_config.NumberColumn("-DI", format="%.1f"),
+            "CHOP_14": st.column_config.NumberColumn("CHOP", format="%.1f"),
+            "ER_10": st.column_config.NumberColumn("ER", format="%.2f"),
+            "Cierre_Vela_%": st.column_config.NumberColumn("Cierre Vela %", format="%.0f%%"),
             "CMF_Val": st.column_config.NumberColumn(format="%.2f"),
             "Alpha_%": st.column_config.NumberColumn(format="%.2f"),
         }
         st.dataframe(
-            cuadro_ind[cols_numericas],
+            cuadro_ind[cols_presentes],
             column_config=config_num_diag,
             width="stretch",
             hide_index=True,
@@ -101,11 +120,17 @@ class TabEscanerVelasView:
                 orb_h = float(orb_df["High"].max())
                 orb_l = float(orb_df["Low"].min())
 
+        niveles_clave = MultiTimeframeIntradayAdvisor.extraer_niveles_clave(
+            datos_mtf.get(ticker_chart),
+            marco=marco_activo,
+        )
+
         fig_velas = IntradayChartsView.graficar_velas_mtf(
             df=datos_mtf[ticker_chart][marco_activo],
             ticker=ticker_chart,
             marco=marco_activo,
             orb_high=orb_h,
             orb_low=orb_l,
+            niveles_clave=niveles_clave,
         )
         st.plotly_chart(fig_velas, width="stretch")

@@ -18,9 +18,51 @@ class TabDecisionView:
         txt = str(val).strip().upper()
         if txt == "COMPRA":
             return "background-color: #00c853; color: #000000; font-weight: 800;"
+        if txt == "COMPRA DESACELERANDO":
+            return "background-color: #f9a825; color: #000000; font-weight: 800;"
         if txt == "VENTA":
             return "background-color: #ff1744; color: #ffffff; font-weight: 800;"
+        if txt == "VENTA DESACELERANDO":
+            return "background-color: #ef6c00; color: #ffffff; font-weight: 800;"
+        if any(k in txt for k in ("EXTENDIDO", "LATERAL", "RECHAZO", "CERCA")):
+            return "background-color: #f39c12; color: #000000; font-weight: 700;"
         return "background-color: #2f3542; color: #ced6e0; font-weight: 500;"
+
+    @staticmethod
+    def _estilizar_regimen(val: str) -> str:
+        txt = str(val).strip().upper()
+        if txt == "TENDENCIA":
+            return "color: #00c853; font-weight: 700;"
+        if "LATERAL" in txt or "CHOP" in txt:
+            return "color: #f39c12; font-weight: 700;"
+        return ""
+
+    @staticmethod
+    def _estilizar_espacio(
+        val: str,
+        umbral_pct: float = 50.0,
+        umbral_atr: float = 1.5,
+    ) -> str:
+        txt = str(val).strip()
+        if txt == "Libre":
+            return "color: #00c853; font-weight: 600;"
+        if txt.startswith("Cerca:"):
+            return "color: #f39c12; font-weight: 700;"
+        if " ATR (" in txt:
+            try:
+                parte = txt.split(" ATR (", 1)[0].replace("Cerca:", "").strip()
+                if float(parte) < umbral_atr:
+                    return "color: #f39c12; font-weight: 700;"
+            except (TypeError, ValueError):
+                pass
+        if "Choca al " in txt and "%" in txt:
+            try:
+                parte = txt.split("Choca al ", 1)[1].split("%", 1)[0].strip()
+                if float(parte) < umbral_pct:
+                    return "color: #f39c12; font-weight: 700;"
+            except (TypeError, ValueError):
+                pass
+        return ""
 
     @staticmethod
     def _estilizar_macro_mult(val) -> str:
@@ -42,19 +84,19 @@ class TabDecisionView:
         if vistas.get("ticker", True):
             cols.append("Ticker")
         if vistas.get("metricas", True):
-            cols.extend(["Est_Neto", "Ind_Neto", "Flujo_Inst", "Sesgo"])
+            cols.extend(["Est_Neto", "Ind_Neto", "Flujo_Inst", "Ext_ATR", "Sesgo"])
         if vistas.get("mtf", True):
             cols.extend(["MTF_Corto", "MTF_Largo"])
         if vistas.get("contexto", True):
             cols.append("Contexto")
         if vistas.get("volumen", True):
             cols.extend(["RVOL", "Rango_ORB_%"])
-        if vistas.get("veredicto", True):
-            cols.append("Confluencia")
+        if vistas.get("estructura", True):
+            cols.extend(["Regimen", "Setup", "Espacio", "Impulso"])
         if vistas.get("gestion_riesgo", True):
-            cols.extend(["Acciones", "SL", "TP", "Riesgo_$"])
+            cols.extend(["Acciones", "Inversion_$", "SL", "TP", "Riesgo_$"])
         if vistas.get("veredicto", True):
-            cols.append("Veredicto")
+            cols.extend(["Confluencia", "Veredicto"])
         return cols
 
     def _render_tabla_estilizada(
@@ -62,12 +104,23 @@ class TabDecisionView:
         df: pd.DataFrame,
         columnas_visibles: list[str],
         config_num: dict,
+        umbral_espacio_pct: float = 50.0,
+        umbral_espacio_atr: float = 1.5,
     ):
         cols_presentes = [c for c in columnas_visibles if c in df.columns]
         df_filtrado = df[cols_presentes].copy()
         estilo = df_filtrado.style
         if "Contexto" in df_filtrado.columns:
             estilo = estilo.map(self._estilizar_macro_mult, subset=["Contexto"])
+        if "Regimen" in df_filtrado.columns:
+            estilo = estilo.map(self._estilizar_regimen, subset=["Regimen"])
+        if "Espacio" in df_filtrado.columns:
+            estilo = estilo.map(
+                lambda v: self._estilizar_espacio(
+                    v, umbral_espacio_pct, umbral_espacio_atr
+                ),
+                subset=["Espacio"],
+            )
         if "Veredicto" in df_filtrado.columns:
             estilo = estilo.map(self._estilizar_veredicto, subset=["Veredicto"])
 
@@ -100,19 +153,41 @@ class TabDecisionView:
             "SL",
             "TP",
         ]
+        if "Ext_ATR" in cuadro_est.columns:
+            cols_base.insert(4, "Ext_ATR")
+        if "Regimen" in cuadro_est.columns:
+            cols_base.append("Regimen")
+        if "Setup" in cuadro_est.columns:
+            cols_base.append("Setup")
+        if "Espacio" in cuadro_est.columns:
+            cols_base.append("Espacio")
 
         df_ejecucion = cuadro_est[cols_base].copy()
         for col_mixta in ("Acciones", "SL", "TP"):
             if col_mixta in df_ejecucion.columns:
                 df_ejecucion[col_mixta] = df_ejecucion[col_mixta].astype(object)
 
+        riesgos_reales: dict = {}
+        inversiones_reales: dict = {}
+        veredictos_finales: dict = {}
+        gestion_riesgo_activa = bool(params.get("gestion_riesgo_activa", True))
+        permitir_frac = bool(
+            st.session_state.get(
+                "chk_acciones_fraccionadas",
+                params.get("permitir_fraccionadas", False),
+            )
+        )
+
         for idx_fila, fila_est in cuadro_est.iterrows():
             tk_fila = str(fila_est.get("Ticker", "")).strip().upper()
             ver_fila = str(fila_est.get("Veredicto", "NEUTRAL")).strip()
-            if not es_veredicto_accionable(ver_fila):
+            veredictos_finales[idx_fila] = ver_fila
+            if not gestion_riesgo_activa or not es_veredicto_accionable(ver_fila):
                 df_ejecucion.at[idx_fila, "Acciones"] = "-"
                 df_ejecucion.at[idx_fila, "SL"] = "-"
                 df_ejecucion.at[idx_fila, "TP"] = "-"
+                inversiones_reales[idx_fila] = "-"
+                riesgos_reales[idx_fila] = "-"
                 continue
 
             df_m_fila = (
@@ -124,9 +199,15 @@ class TabDecisionView:
             atr_fila = 0.0
             if isinstance(df_m_fila, pd.DataFrame) and not df_m_fila.empty:
                 if "Close" in df_m_fila.columns:
-                    precio_fila = float(df_m_fila["Close"].iloc[-1])
-                if "ATR" in df_m_fila.columns:
-                    atr_fila = float(df_m_fila["ATR"].iloc[-1])
+                    s_close = pd.to_numeric(df_m_fila["Close"], errors="coerce").dropna()
+                    if not s_close.empty:
+                        precio_fila = float(s_close.iloc[-1])
+                for col_atr in ("ATR", "ATR_14"):
+                    if col_atr in df_m_fila.columns:
+                        s_atr = pd.to_numeric(df_m_fila[col_atr], errors="coerce").dropna()
+                        if not s_atr.empty and float(s_atr.iloc[-1]) > 0.0:
+                            atr_fila = float(s_atr.iloc[-1])
+                            break
 
             orb_h_fila, orb_l_fila = None, None
             df_5m_fila = (
@@ -167,10 +248,31 @@ class TabDecisionView:
                 df_ejecucion.at[idx_fila, "Acciones"] = "-"
                 df_ejecucion.at[idx_fila, "SL"] = "-"
                 df_ejecucion.at[idx_fila, "TP"] = "-"
+                inversiones_reales[idx_fila] = "-"
+                riesgos_reales[idx_fila] = "-"
+                veredictos_finales[idx_fila] = "ESPERAR / NEUTRAL"
+                if (
+                    params.get("espacio_solo_con_veredicto", False)
+                    and "Espacio" in df_ejecucion.columns
+                ):
+                    df_ejecucion.at[idx_fila, "Espacio"] = "-"
             else:
-                df_ejecucion.at[idx_fila, "Acciones"] = int(calc_vivo["acciones"])
+                acc_val = calc_vivo["acciones"]
+                df_ejecucion.at[idx_fila, "Acciones"] = (
+                    float(acc_val) if permitir_frac else int(acc_val)
+                )
                 df_ejecucion.at[idx_fila, "SL"] = f"${float(calc_vivo['sl']):,.2f}"
                 df_ejecucion.at[idx_fila, "TP"] = f"${float(calc_vivo['tp']):,.2f}"
+                inv_val = calc_vivo.get("inversion_usd")
+                inversiones_reales[idx_fila] = (
+                    f"${float(inv_val):,.2f}" if inv_val is not None else "-"
+                )
+                riesgo_val = calc_vivo.get("riesgo_usd")
+                riesgos_reales[idx_fila] = (
+                    f"${float(riesgo_val):,.2f}"
+                    if riesgo_val is not None
+                    else f"${params['capital'] * params['riesgo_pct']:,.2f}"
+                )
 
         pares_aporte = [
             ("Est_Neto", "Pct_Est", False),
@@ -205,30 +307,34 @@ class TabDecisionView:
                 )
             )
 
-        riesgo_operacion_str = f"${params['capital'] * params['riesgo_pct']:,.2f}"
-        df_ejecucion["Riesgo_$"] = [
-            riesgo_operacion_str
-            if (
-                es_veredicto_accionable(ver)
-                and isinstance(acc, (int, float, np.integer, np.floating))
-                and not pd.isna(acc)
-                and float(acc) > 0
-            )
-            else "-"
-            for ver, acc in zip(cuadro_est["Veredicto"], df_ejecucion["Acciones"])
+        df_ejecucion["Inversion_$"] = [
+            inversiones_reales.get(idx_fila, "-") for idx_fila in cuadro_est.index
         ]
-        df_ejecucion["Acciones"] = df_ejecucion["Acciones"].apply(
-            lambda v: (
-                "-"
-                if v == "-" or pd.isna(v)
-                else str(int(round(float(v))))
-            )
-        )
-        df_ejecucion["Veredicto"] = cuadro_est["Veredicto"]
+        df_ejecucion["Riesgo_$"] = [
+            riesgos_reales.get(idx_fila, "-") for idx_fila in cuadro_est.index
+        ]
+        def _fmt_acciones(v) -> str:
+            if v == "-" or pd.isna(v):
+                return "-"
+            num = float(v)
+            if permitir_frac:
+                return f"{num:.2f}" if num >= 1.0 else f"{num:.4f}"
+            return str(int(round(num)))
+
+        df_ejecucion["Acciones"] = df_ejecucion["Acciones"].apply(_fmt_acciones)
+        df_ejecucion["Veredicto"] = [
+            veredictos_finales.get(idx_fila, "ESPERAR / NEUTRAL")
+            for idx_fila in cuadro_est.index
+        ]
         df_ejecucion["Sesgo"] = (
             cuadro_est["Sesgo"]
             if "Sesgo" in cuadro_est.columns
             else pd.Series("0.0%", index=cuadro_est.index)
+        )
+        df_ejecucion["Impulso"] = (
+            cuadro_est["Impulso"]
+            if "Impulso" in cuadro_est.columns
+            else pd.Series("-", index=cuadro_est.index)
         )
 
         config_num_ejecucion = {
@@ -238,10 +344,17 @@ class TabDecisionView:
             "MTF_Corto": st.column_config.TextColumn("MTF Corto"),
             "MTF_Largo": st.column_config.TextColumn("MTF Largo"),
             "Contexto": st.column_config.NumberColumn(format="%.2f"),
+            "Regimen": st.column_config.TextColumn("Régimen"),
+            "Setup": st.column_config.TextColumn("Setup"),
+            "Espacio": st.column_config.TextColumn("Espacio", width="medium"),
+            "Ext_ATR": st.column_config.NumberColumn("Ext (ATR)", format="%+.2f"),
             "RVOL": st.column_config.NumberColumn(format="%.2f"),
             "Rango_ORB_%": st.column_config.NumberColumn(format="%.2f"),
             "Confluencia": st.column_config.NumberColumn(format="%.2f"),
+            "Impulso": st.column_config.TextColumn("Impulso", width="medium"),
             "Acciones": st.column_config.TextColumn("Acciones"),
+            "Inversion_$": st.column_config.TextColumn("Inversión $"),
+            "Riesgo_$": st.column_config.TextColumn("Riesgo $"),
             "Sesgo": st.column_config.TextColumn("Sesgo"),
         }
 
@@ -251,6 +364,7 @@ class TabDecisionView:
                 "ticker": bool(st.session_state.get("vista_col_ticker", True)),
                 "contexto": bool(st.session_state.get("vista_col_contexto", True)),
                 "mtf": bool(st.session_state.get("vista_col_mtf", True)),
+                "estructura": bool(st.session_state.get("vista_col_estructura", True)),
                 "gestion_riesgo": bool(
                     st.session_state.get("vista_col_gestion_riesgo", True)
                 ),
@@ -265,7 +379,12 @@ class TabDecisionView:
                 ),
             },
         )
-        columnas_visibles = self._obtener_columnas_visibles(vistas_activas)
+        vistas_efectivas = dict(vistas_activas)
+        if not gestion_riesgo_activa:
+            vistas_efectivas["gestion_riesgo"] = False
+        if not bool(params.get("contexto_macro_activo", True)):
+            vistas_efectivas["contexto"] = False
+        columnas_visibles = self._obtener_columnas_visibles(vistas_efectivas)
         ocultar_ejecucion = bool(
             vistas_activas.get("ocultar_cuadro_ejecucion", False)
         )
@@ -437,6 +556,8 @@ class TabDecisionView:
                     df=df_favoritos,
                     columnas_visibles=columnas_visibles,
                     config_num=config_num_ejecucion,
+                    umbral_espacio_pct=float(params.get("espacio_min_tp_pct", 50.0)),
+                    umbral_espacio_atr=float(params.get("espacio_min_atr", 1.50)),
                 )
 
         if not ocultar_ejecucion:
@@ -448,4 +569,6 @@ class TabDecisionView:
                     df=df_ejecucion,
                     columnas_visibles=columnas_visibles,
                     config_num=config_num_ejecucion,
+                    umbral_espacio_pct=float(params.get("espacio_min_tp_pct", 50.0)),
+                    umbral_espacio_atr=float(params.get("espacio_min_atr", 1.50)),
                 )

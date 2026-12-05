@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 import numpy as np
 import pandas as pd
@@ -8,7 +9,24 @@ import streamlit as st
 from stop_loss_calculator import (
     calcular_ejecucion_trade,
     es_veredicto_accionable,
+    normalizar_metodo_sl,
 )
+
+
+def _es_mapeo(obj: Any) -> bool:
+    return isinstance(obj, Mapping)
+
+
+def _a_float_valido(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    try:
+        val = float(raw)
+        if not np.isnan(val) and not np.isinf(val):
+            return val
+    except (TypeError, ValueError):
+        return None
+    return None
 
 
 def _leer_numero(
@@ -20,40 +38,58 @@ def _leer_numero(
 ) -> float:
     """Lee el valor numérico priorizando los controles activos en session_state, luego params y cfg."""
     ss = getattr(st, "session_state", {})
-    if isinstance(ss, dict):
+    if _es_mapeo(ss):
         for s_key in session_keys:
             if s_key in ss and ss[s_key] is not None:
-                try:
-                    val = float(ss[s_key])
-                    if not np.isnan(val) and not np.isinf(val):
-                        return val
-                except (TypeError, ValueError):
-                    pass
+                val = _a_float_valido(ss[s_key])
+                if val is not None:
+                    return val
 
     if isinstance(params, dict) and cfg_key in params and params[cfg_key] is not None:
-        try:
-            val = float(params[cfg_key])
-            if not np.isnan(val) and not np.isinf(val):
-                return val
-        except (TypeError, ValueError):
-            pass
+        val = _a_float_valido(params[cfg_key])
+        if val is not None:
+            return val
 
-    if isinstance(ss, dict) and mem_key in ss and ss[mem_key] is not None:
-        try:
-            val = float(ss[mem_key])
-            if not np.isnan(val) and not np.isinf(val):
-                return val
-        except (TypeError, ValueError):
-            pass
+    if _es_mapeo(ss) and mem_key in ss and ss[mem_key] is not None:
+        val = _a_float_valido(ss[mem_key])
+        if val is not None:
+            return val
 
-    cfg = ss.get("cfg_inicial", {}) if isinstance(ss, dict) else {}
-    if isinstance(cfg, dict) and cfg_key in cfg and cfg[cfg_key] is not None:
-        try:
-            val = float(cfg[cfg_key])
-            if not np.isnan(val) and not np.isinf(val):
-                return val
-        except (TypeError, ValueError):
-            pass
+    cfg = ss.get("cfg_inicial", {}) if _es_mapeo(ss) else {}
+    if isinstance(cfg, Mapping) and cfg_key in cfg and cfg[cfg_key] is not None:
+        val = _a_float_valido(cfg[cfg_key])
+        if val is not None:
+            return val
+
+    return float(default)
+
+
+def _leer_riesgo_pct_decimal(params: dict[str, Any] | None, default: float = 0.005) -> float:
+    """Lee riesgo_pct sin ambigüedad entre escala UI (%) [0.1..15.0] y escala decimal [0.001..0.15]."""
+    ss = getattr(st, "session_state", {})
+    if _es_mapeo(ss):
+        if "slider_riesgo_pct" in ss and ss["slider_riesgo_pct"] is not None:
+            val_ui = _a_float_valido(ss["slider_riesgo_pct"])
+            if val_ui is not None:
+                return max(0.0, val_ui / 100.0)
+
+    if isinstance(params, dict):
+        if "riesgo_pct_ui" in params and params["riesgo_pct_ui"] is not None:
+            val_ui = _a_float_valido(params["riesgo_pct_ui"])
+            if val_ui is not None:
+                return max(0.0, val_ui / 100.0)
+        if "riesgo_pct" in params and params["riesgo_pct"] is not None:
+            val_dec = _a_float_valido(params["riesgo_pct"])
+            if val_dec is not None:
+                return max(0.0, val_dec / 100.0 if val_dec > 1.0 else val_dec)
+
+    if _es_mapeo(ss):
+        cfg = ss.get("cfg_inicial", {})
+        if isinstance(cfg, Mapping) and "riesgo_pct" in cfg and cfg["riesgo_pct"] is not None:
+            val_cfg = _a_float_valido(cfg["riesgo_pct"])
+            if val_cfg is not None:
+                # cfg almacena porcentaje UI [0.1..15.0]; solo valores legados < 0.1 son decimales
+                return max(0.0, val_cfg if val_cfg < 0.1 else val_cfg / 100.0)
 
     return float(default)
 
@@ -66,18 +102,40 @@ def _leer_texto(
     default: str,
 ) -> str:
     ss = getattr(st, "session_state", {})
-    if isinstance(ss, dict):
+    if _es_mapeo(ss):
         for s_key in session_keys:
             if s_key in ss and ss[s_key]:
                 return str(ss[s_key]).strip()
     if isinstance(params, dict) and cfg_key in params and params[cfg_key]:
         return str(params[cfg_key]).strip()
-    if isinstance(ss, dict) and mem_key in ss and ss[mem_key]:
+    if _es_mapeo(ss) and mem_key in ss and ss[mem_key]:
         return str(ss[mem_key]).strip()
-    cfg = ss.get("cfg_inicial", {}) if isinstance(ss, dict) else {}
-    if isinstance(cfg, dict) and cfg_key in cfg and cfg[cfg_key]:
+    cfg = ss.get("cfg_inicial", {}) if _es_mapeo(ss) else {}
+    if isinstance(cfg, Mapping) and cfg_key in cfg and cfg[cfg_key]:
         return str(cfg[cfg_key]).strip()
     return str(default)
+
+
+def _leer_bool(
+    params: dict[str, Any] | None,
+    session_keys: list[str],
+    mem_key: str,
+    cfg_key: str,
+    default: bool,
+) -> bool:
+    ss = getattr(st, "session_state", {})
+    if _es_mapeo(ss):
+        for s_key in session_keys:
+            if s_key in ss and ss[s_key] is not None:
+                return bool(ss[s_key])
+    if isinstance(params, dict) and cfg_key in params and params[cfg_key] is not None:
+        return bool(params[cfg_key])
+    if _es_mapeo(ss) and mem_key in ss and ss[mem_key] is not None:
+        return bool(ss[mem_key])
+    cfg = ss.get("cfg_inicial", {}) if _es_mapeo(ss) else {}
+    if isinstance(cfg, Mapping) and cfg_key in cfg and cfg[cfg_key] is not None:
+        return bool(cfg[cfg_key])
+    return bool(default)
 
 
 def obtener_parametros_sl_activos(params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -85,15 +143,23 @@ def obtener_parametros_sl_activos(params: dict[str, Any] | None = None) -> dict[
     p = params if isinstance(params, dict) else {}
 
     capital = _leer_numero(p, ["num_capital_cuenta"], "mem_capital", "capital", 25000.0)
-    riesgo_pct = _leer_numero(
-        p, ["slider_riesgo_pct_raw", "slider_riesgo_pct"], "mem_riesgo_pct", "riesgo_pct", 0.005
-    )
-    if riesgo_pct > 0.15:
-        riesgo_pct = riesgo_pct / 100.0
+    riesgo_pct = _leer_riesgo_pct_decimal(p, default=0.005)
     ratio_rr = _leer_numero(p, ["num_ratio_rr"], "mem_ratio_rr", "ratio_rr", 2.0)
+    exposicion_max_pct = _leer_numero(
+        p, ["slider_exposicion_max_pct"], "mem_exposicion_max_pct", "exposicion_max_pct", 50.0
+    )
+    permitir_fraccionadas = _leer_bool(
+        p,
+        ["chk_acciones_fraccionadas"],
+        "mem_acciones_fraccionadas",
+        "permitir_fraccionadas",
+        False,
+    )
 
-    metodo_sl = _leer_texto(
-        p, ["metodo_sl_select"], "mem_metodo_sl", "metodo_sl", "ATR + Piso %"
+    metodo_sl = normalizar_metodo_sl(
+        _leer_texto(
+            p, ["metodo_sl_select"], "mem_metodo_sl", "metodo_sl", "ATR + Piso mínimo"
+        )
     )
     mult_atr_sl = _leer_numero(
         p, ["slider_mult_atr_sl"], "mem_mult_atr_sl", "mult_atr_sl", 1.50
@@ -139,6 +205,8 @@ def obtener_parametros_sl_activos(params: dict[str, Any] | None = None) -> dict[
         "capital": float(capital),
         "riesgo_pct": float(riesgo_pct),
         "ratio_rr": float(ratio_rr),
+        "exposicion_max_pct": float(exposicion_max_pct),
+        "permitir_fraccionadas": bool(permitir_fraccionadas),
         "metodo_sl": metodo_sl,
         "mult_atr_sl": float(mult_atr_sl),
         "piso_sl_pct": float(piso_sl_pct),
@@ -167,6 +235,7 @@ def recalcular_fila_ejecucion(
         return {
             "accionable": False,
             "acciones": None,
+            "inversion_usd": None,
             "sl": None,
             "tp": None,
             "riesgo_usd": None,
@@ -194,4 +263,6 @@ def recalcular_fila_ejecucion(
         delta_sl_valor=sl_cfg["delta_sl_valor"],
         tipo_delta_sl=sl_cfg["tipo_delta_sl"],
         delta_sl_pct=sl_cfg["delta_sl_pct"],
+        exposicion_max_pct=sl_cfg["exposicion_max_pct"],
+        permitir_fraccionadas=sl_cfg["permitir_fraccionadas"],
     )

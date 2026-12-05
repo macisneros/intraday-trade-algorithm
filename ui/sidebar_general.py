@@ -8,61 +8,164 @@ def _al_cambiar_horario_extendido() -> None:
     st.session_state["_forzar_recarga_horario_ext"] = True
 
 
-def render_config_y_radar(cfg: dict) -> dict:
-    st.sidebar.header("⚙️ Configuración")
-
-    idx_marco = OPCIONES_MARCO.index(cfg["marco"]) if cfg["marco"] in OPCIONES_MARCO else 0
-    marco_global = st.sidebar.radio(
-        "⏱️ Marco Temporal Global:",
-        options=OPCIONES_MARCO,
-        index=idx_marco,
-        horizontal=True,
-        help="Recomendados para Day Trading: 5m, 15m, 1h. Recomendados para Swing Trading: 4h, 1D, 1W.",
-    )
-    estilo_actual = estilo_activo(marco_global)
-
-    auto_refresh = st.sidebar.toggle(
-        "🔁 Actualizar automaticamente",
-        value=bool(cfg["auto_refresh"]),
-        help="Descarga velas frescas automáticamente cada 5 minutos.",
-    )
-
-    horario_extendido = st.sidebar.toggle(
-        "🌙 Incluir Horario Extendido (Pre / Post)",
-        value=bool(cfg.get("horario_extendido", False)),
-        key="toggle_horario_extendido",
-        on_change=_al_cambiar_horario_extendido,
-        help="Activa datos de pre-mercado y post-mercado (04:00–20:00 NY) en lugar de solo sesión regular (09:30–15:59 NY).",
-    )
-
-    opciones_periodo = ["5d", "10d", "1mo", "60d"]
-    idx_periodo = opciones_periodo.index(cfg["periodo"]) if cfg["periodo"] in opciones_periodo else 1
-    periodo = st.sidebar.selectbox(
-        "Historial Intradía (5m)",
-        options=opciones_periodo,
-        index=idx_periodo,
-    )
-
-    st.sidebar.divider()
-
-    st.sidebar.text_input(
-        "Agregar Tickers (presiona Enter):",
-        placeholder="Ej: COIN, PLTR, SMCI",
-        key="input_nuevo_ticker",
-        on_change=IntradayStateManager.procesar_enter_ticker,
-    )
-
-    pills_key = f"tickers_pills_{st.session_state.get('pills_version', 0)}"
-    tickers_sel = list(
-        st.sidebar.pills(
-            "Activos en Radar (clic en etiqueta para borrar):",
-            options=st.session_state["opciones_tickers"],
-            default=st.session_state["tickers_intradia"],
-            selection_mode="multi",
-            key=pills_key,
-            on_change=IntradayStateManager.sincronizar_borrado_etiquetas,
+def render_config_y_radar(cfg: dict, modo_replay_activo: bool = False) -> dict:
+    with st.sidebar.expander("⚙️ Configuración", expanded=False):
+        idx_marco = OPCIONES_MARCO.index(cfg["marco"]) if cfg["marco"] in OPCIONES_MARCO else 0
+        marco_global = st.radio(
+            "⏱️ Marco Temporal Global:",
+            options=OPCIONES_MARCO,
+            index=idx_marco,
+            horizontal=True,
+            help="Recomendados para Day Trading: 5m, 15m, 1h. Recomendados para Swing Trading: 4h, 1D, 1W.",
         )
-    )
+        estilo_actual = estilo_activo(marco_global)
+
+        if "toggle_auto_refresh" not in st.session_state:
+            st.session_state["toggle_auto_refresh"] = bool(cfg["auto_refresh"])
+        auto_refresh = st.toggle(
+            "🔁 Actualizar automáticamente",
+            key="toggle_auto_refresh",
+            disabled=modo_replay_activo,
+            help=(
+                "Pausado temporalmente mientras Modo Replay está activo."
+                if modo_replay_activo
+                else "Descarga velas frescas automáticamente cada 5 minutos."
+            ),
+        )
+
+        horario_extendido = st.toggle(
+            "🌙 Incluir Horario Extendido (Pre / Post)",
+            value=bool(cfg.get("horario_extendido", False)),
+            key="toggle_horario_extendido",
+            on_change=_al_cambiar_horario_extendido,
+            help="Activa datos de pre-mercado y post-mercado (04:00–20:00 NY) en lugar de solo sesión regular (09:30–15:59 NY).",
+        )
+
+        opciones_periodo = ["5d", "10d", "1mo", "60d"]
+        idx_periodo = opciones_periodo.index(cfg["periodo"]) if cfg["periodo"] in opciones_periodo else 1
+        periodo = st.selectbox(
+            "Historial Intradía (5m)",
+            options=opciones_periodo,
+            index=idx_periodo,
+        )
+
+    tickers_actuales = list(st.session_state.get("tickers_intradia", []))
+    sin_datos_actuales = [
+        t for t in st.session_state.get("tickers_sin_datos", []) if t in tickers_actuales
+    ]
+    with st.sidebar.expander("📡 Activos en Radar", expanded=False):
+        c_inp, c_add = st.columns([3.2, 1], vertical_alignment="bottom")
+        c_inp.text_input(
+            "Agregar tickers",
+            placeholder="Ej: COIN, PLTR, SMCI",
+            key="input_nuevo_ticker",
+            on_change=IntradayStateManager.procesar_enter_ticker,
+        )
+        c_add.button(
+            "➕",
+            key="btn_agregar_ticker",
+            help="Validar y agregar ticker(s)",
+            use_container_width=True,
+            on_click=IntradayStateManager.procesar_enter_ticker,
+        )
+
+        slot_feedback = st.empty()
+        feedback = st.session_state.get("ticker_feedback")
+        if isinstance(feedback, (tuple, list)) and len(feedback) == 2:
+            nivel_fb, msg_fb = feedback
+            if nivel_fb == "success":
+                slot_feedback.success(msg_fb)
+            elif nivel_fb == "warning":
+                slot_feedback.warning(msg_fb)
+            else:
+                slot_feedback.info(msg_fb)
+        else:
+            slot_feedback.empty()
+
+        slot_sin_datos = st.empty()
+        if sin_datos_actuales:
+            with slot_sin_datos.container():
+                st.warning(
+                    f"⚠️ Sin datos recientes en descarga: **{', '.join(sin_datos_actuales)}**"
+                )
+                st.button(
+                    f"🧹 Quitar sin datos ({', '.join(sin_datos_actuales)})",
+                    key="btn_quitar_tickers_sin_datos",
+                    use_container_width=True,
+                    on_click=IntradayStateManager.quitar_tickers_sin_datos,
+                )
+        else:
+            slot_sin_datos.empty()
+
+        pila_borrados = list(st.session_state.get("historial_borrados_tickers", []))
+        borrados_recientes = [
+            tk
+            for tk, _ in (pila_borrados[-1] if pila_borrados else [])
+            if tk and tk not in tickers_actuales
+        ]
+        etq_desh = (
+            "↩️ Deshacer"
+            if not borrados_recientes
+            else (
+                f"↩️ {borrados_recientes[0]}"
+                if len(borrados_recientes) == 1
+                else f"↩️ Restaurar ({len(borrados_recientes)})"
+            )
+        )
+        c_ord, c_desh = st.columns(2)
+        c_ord.button(
+            "🔤 A–Z",
+            key="btn_ordenar_tickers_az",
+            help="Ordenar activos alfabéticamente",
+            disabled=len(tickers_actuales) <= 1,
+            use_container_width=True,
+            on_click=IntradayStateManager.ordenar_tickers_alfabeticamente,
+        )
+        c_desh.button(
+            etq_desh,
+            key="btn_deshacer_borrado_ticker",
+            help=(
+                f"Restaurar {', '.join(borrados_recientes)}"
+                if borrados_recientes
+                else "Sin borrados recientes para deshacer"
+            ),
+            disabled=not borrados_recientes,
+            use_container_width=True,
+            on_click=IntradayStateManager.deshacer_ultimo_borrado_ticker,
+        )
+
+        opciones_radar = list(
+            dict.fromkeys(
+                list(st.session_state.get("opciones_tickers", []))
+                + list(st.session_state.get("tickers_intradia", []))
+            )
+        )
+        st.session_state["opciones_tickers"] = opciones_radar
+        opciones_set = set(opciones_radar)
+        if "radar_tickers_multiselect" not in st.session_state:
+            st.session_state["radar_tickers_multiselect"] = list(
+                st.session_state.get("tickers_intradia", [])
+            )
+        else:
+            sel_prev = list(st.session_state["radar_tickers_multiselect"])
+            if any(t not in opciones_set for t in sel_prev):
+                st.session_state["radar_tickers_multiselect"] = [
+                    t for t in sel_prev if t in opciones_set
+                ]
+
+        tickers_sel = list(
+            st.multiselect(
+                "Activos en radar",
+                options=opciones_radar,
+                key="radar_tickers_multiselect",
+                on_change=IntradayStateManager.sincronizar_borrado_etiquetas,
+                label_visibility="collapsed",
+                placeholder="Sin activos en el radar...",
+            )
+        )
+        st.caption(
+            f"Activos: **{len(tickers_sel)}** · Pulsa × en una etiqueta para quitarla."
+        )
 
     return {
         "marco": marco_global,
@@ -74,13 +177,48 @@ def render_config_y_radar(cfg: dict) -> dict:
     }
 
 
-def render_vistas() -> dict:
-    st.sidebar.divider()
+def render_vistas(
+    gestion_riesgo_activa: bool = True,
+    contexto_macro_activo: bool = True,
+) -> dict:
     with st.sidebar.expander("👁️ Vistas", expanded=False):
         vista_ticker = st.checkbox("Ticker", key="vista_col_ticker")
-        vista_contexto = st.checkbox("Contexto", key="vista_col_contexto")
+        if "vista_col_contexto" not in st.session_state:
+            st.session_state["vista_col_contexto"] = bool(
+                st.session_state.get("mem_vista_col_contexto", True)
+            )
+        vista_contexto_ui = st.checkbox(
+            "Contexto",
+            key="vista_col_contexto",
+            disabled=not contexto_macro_activo,
+            help=(
+                None
+                if contexto_macro_activo
+                else "Activa primero 'Activar contexto macro' en 🌐 Contexto Macro y Eventos."
+            ),
+        )
+        st.session_state["mem_vista_col_contexto"] = bool(vista_contexto_ui)
+        vista_contexto = bool(vista_contexto_ui) if contexto_macro_activo else False
         vista_mtf = st.checkbox("MTF", key="vista_col_mtf")
-        vista_gestion_riesgo = st.checkbox("Gestión de riesgo", key="vista_col_gestion_riesgo")
+        vista_estructura = st.checkbox("Estructura", key="vista_col_estructura")
+        if "vista_col_gestion_riesgo" not in st.session_state:
+            st.session_state["vista_col_gestion_riesgo"] = bool(
+                st.session_state.get("mem_vista_col_gestion_riesgo", True)
+            )
+        vista_gestion_riesgo_ui = st.checkbox(
+            "Gestión de riesgo",
+            key="vista_col_gestion_riesgo",
+            disabled=not gestion_riesgo_activa,
+            help=(
+                None
+                if gestion_riesgo_activa
+                else "Activa primero 'Activar gestión de riesgo' en 💼 Gestión de Riesgo."
+            ),
+        )
+        st.session_state["mem_vista_col_gestion_riesgo"] = bool(vista_gestion_riesgo_ui)
+        vista_gestion_riesgo = (
+            bool(vista_gestion_riesgo_ui) if gestion_riesgo_activa else False
+        )
         vista_volumen = st.checkbox("Volumen", key="vista_col_volumen")
         vista_veredicto = st.checkbox("Veredicto", key="vista_col_veredicto")
         vista_metricas = st.checkbox("Métricas", key="vista_col_metricas")
@@ -97,6 +235,7 @@ def render_vistas() -> dict:
             "ticker": vista_ticker,
             "contexto": vista_contexto,
             "mtf": vista_mtf,
+            "estructura": vista_estructura,
             "gestion_riesgo": vista_gestion_riesgo,
             "volumen": vista_volumen,
             "veredicto": vista_veredicto,

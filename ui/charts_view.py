@@ -15,7 +15,7 @@ class IntradayChartsView:
     @classmethod
     def graficar_matriz_consenso(cls, df_est: pd.DataFrame, marco: str = "5m") -> go.Figure:
         """Mapa de calor visual de las estrategias no redundantes por activo."""
-        candidatas_est = ["E1_ORB", "E2_VWAP", "E3_ST", "E4_SQZ", "E5_VOL"]
+        candidatas_est = ["E1_ORB", "E2_VWAP", "E3_ST", "E4_SQZ", "E5_VOL", "E6_PB"]
         cols_estrategias = [c for c in candidatas_est if c in df_est.columns]
         if not cols_estrategias:
             cols_estrategias = [
@@ -25,7 +25,11 @@ class IntradayChartsView:
 
         mapa_valores = {"LONG": 1, "NEUTRAL": 0, "SHORT": -1}
 
-        z_matrix = df_est[cols_estrategias].replace(mapa_valores).to_numpy()
+        z_matrix = (
+            df_est[cols_estrategias]
+            .apply(lambda col: col.map(mapa_valores).fillna(0))
+            .to_numpy(dtype=float)
+        )
         text_matrix = df_est[cols_estrategias].to_numpy()
         estilo = cls._etiqueta_estilo(marco)
 
@@ -72,7 +76,11 @@ class IntradayChartsView:
 
         mapa_valores = {"ALCISTA": 1, "NEUTRAL": 0, "BAJISTA": -1}
 
-        z_matrix = df_ind[cols_indicadores].replace(mapa_valores).to_numpy()
+        z_matrix = (
+            df_ind[cols_indicadores]
+            .apply(lambda col: col.map(mapa_valores).fillna(0))
+            .to_numpy(dtype=float)
+        )
         text_matrix = df_ind[cols_indicadores].to_numpy()
         estilo = cls._etiqueta_estilo(marco)
 
@@ -114,6 +122,7 @@ class IntradayChartsView:
         marco: str,
         orb_high: float | None = None,
         orb_low: float | None = None,
+        niveles_clave: dict[str, float] | None = None,
     ) -> go.Figure:
         """Gráfico técnico completo con Velas, Referencia/VWAP, EMAs, SuperTrend, Volumen y Squeeze."""
         df_plot = df.tail(120).copy()
@@ -160,6 +169,27 @@ class IntradayChartsView:
                 row=1,
                 col=1,
             )
+        if not es_swing and "VWAP_Upper_2" in df_plot.columns and "VWAP_Lower_2" in df_plot.columns:
+            fig.add_trace(
+                go.Scatter(
+                    x=fechas_str,
+                    y=df_plot["VWAP_Upper_2"],
+                    name="VWAP +2σ",
+                    line=dict(color="rgba(255, 152, 0, 0.45)", width=1, dash="dash"),
+                ),
+                row=1,
+                col=1,
+            )
+            fig.add_trace(
+                go.Scatter(
+                    x=fechas_str,
+                    y=df_plot["VWAP_Lower_2"],
+                    name="VWAP -2σ",
+                    line=dict(color="rgba(255, 152, 0, 0.45)", width=1, dash="dash"),
+                ),
+                row=1,
+                col=1,
+            )
         if "EMA_9" in df_plot.columns:
             fig.add_trace(
                 go.Scatter(x=fechas_str, y=df_plot["EMA_9"], name="EMA 9", line=dict(color="#29b6f6", width=1.2)),
@@ -188,8 +218,83 @@ class IntradayChartsView:
             )
 
         if not es_swing and orb_high is not None and orb_low is not None:
-            fig.add_hline(y=orb_high, line_dash="dash", line_color="#4caf50", annotation_text="ORB High", row=1, col=1)
-            fig.add_hline(y=orb_low, line_dash="dash", line_color="#f44336", annotation_text="ORB Low", row=1, col=1)
+            fig.add_hline(
+                y=orb_high,
+                line_dash="dash",
+                line_color="#4caf50",
+                annotation_text="ORB High",
+                annotation_position="top left",
+                row=1,
+                col=1,
+            )
+            fig.add_hline(
+                y=orb_low,
+                line_dash="dash",
+                line_color="#f44336",
+                annotation_text="ORB Low",
+                annotation_position="bottom left",
+                row=1,
+                col=1,
+            )
+
+        if isinstance(niveles_clave, dict) and niveles_clave:
+            estilos_niveles = {
+                "Máx. ayer": ("#ff8a65", "dot", "top right"),
+                "Mín. ayer": ("#4db6ac", "dot", "bottom right"),
+                "Cierre ayer": ("#90a4ae", "dashdot", "top right"),
+                "Máx. Pre": ("#f48fb1", "dot", "top right"),
+                "Mín. Pre": ("#80deea", "dot", "bottom right"),
+                "Máx. semana": ("#ff8a65", "dot", "top right"),
+                "Mín. semana": ("#4db6ac", "dot", "bottom right"),
+                "Máx. 12 sem.": ("#ff8a65", "dot", "top right"),
+                "Mín. 12 sem.": ("#4db6ac", "dot", "bottom right"),
+            }
+            niveles_validos = [
+                (nombre_niv, float(val_niv))
+                for nombre_niv, val_niv in niveles_clave.items()
+                if val_niv is not None and pd.notna(val_niv) and float(val_niv) > 0.0
+            ]
+            # Detectar niveles muy cercanos entre sí para evitar que sus etiquetas se encimen
+            precios_visibles = list(
+                pd.to_numeric(df_plot["High"], errors="coerce").dropna().tolist()
+            ) + list(pd.to_numeric(df_plot["Low"], errors="coerce").dropna().tolist()) + [
+                v for _, v in niveles_validos
+            ]
+            rango_y = (
+                max(precios_visibles) - min(precios_visibles)
+                if len(precios_visibles) >= 2
+                else 1.0
+            )
+            umbral_solape = max(0.01, rango_y * 0.045)
+            niveles_ordenados = sorted(niveles_validos, key=lambda x: x[1])
+            ultimo_y_der: float | None = None
+
+            for nombre_niv, val_f in niveles_ordenados:
+                color_n, dash_n, pos_n = estilos_niveles.get(
+                    nombre_niv, ("#b0bec5", "dot", "top right")
+                )
+                yshift_n = 0
+                if ultimo_y_der is not None and abs(val_f - ultimo_y_der) < umbral_solape:
+                    if nombre_niv == "Cierre ayer":
+                        pos_n = "top left"
+                    else:
+                        pos_n = "top right"
+                        yshift_n = 11
+                if pos_n.endswith("right"):
+                    ultimo_y_der = val_f
+                fig.add_hline(
+                    y=val_f,
+                    line_dash=dash_n,
+                    line_color=color_n,
+                    line_width=1.2,
+                    annotation_text=f"{nombre_niv} ${val_f:,.2f}",
+                    annotation_position=pos_n,
+                    annotation_font_size=10,
+                    annotation_font_color=color_n,
+                    annotation_yshift=yshift_n,
+                    row=1,
+                    col=1,
+                )
 
         colores_vol = [
             "#26a69a" if c >= o else "#ef5350"
@@ -202,19 +307,41 @@ class IntradayChartsView:
         )
 
         if "Squeeze_Mom" in df_plot.columns:
-            colores_sqz = ["#00e676" if v >= 0 else "#ff5252" for v in df_plot["Squeeze_Mom"]]
+            sqz_vals = df_plot["Squeeze_Mom"].fillna(0.0).to_numpy(dtype=float)
+            colores_sqz = []
+            for idx_s, val_s in enumerate(sqz_vals):
+                prev_s = sqz_vals[idx_s - 1] if idx_s > 0 else val_s
+                if val_s >= 0:
+                    colores_sqz.append("#00e676" if val_s >= prev_s else "#2e7d32")
+                else:
+                    colores_sqz.append("#ff1744" if val_s <= prev_s else "#8e2438")
             fig.add_trace(
                 go.Bar(x=fechas_str, y=df_plot["Squeeze_Mom"], name="Squeeze Mom", marker_color=colores_sqz),
                 row=3,
                 col=1,
             )
+            if "Squeeze_On" in df_plot.columns:
+                colores_dots = [
+                    "#ff1744" if bool(on) else "#00e676" for on in df_plot["Squeeze_On"]
+                ]
+                fig.add_trace(
+                    go.Scatter(
+                        x=fechas_str,
+                        y=[0.0] * len(df_plot),
+                        mode="markers",
+                        name="Squeeze On/Off",
+                        marker=dict(color=colores_dots, size=5, symbol="circle"),
+                    ),
+                    row=3,
+                    col=1,
+                )
 
         fig.update_layout(
-            height=760,
+            height=780,
             xaxis_rangeslider_visible=False,
             template="plotly_dark",
-            margin=dict(l=20, r=20, t=40, b=20),
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+            margin=dict(l=20, r=20, t=95, b=20),
+            legend=dict(orientation="h", yanchor="bottom", y=1.06, xanchor="center", x=0.5),
         )
         fig.update_xaxes(type="category", nticks=15)
         return fig

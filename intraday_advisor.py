@@ -1,8 +1,22 @@
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 import config
-from stop_loss_calculator import calcular_ejecucion_trade
+from stop_loss_calculator import (
+    calcular_distancia_stop_loss,
+    calcular_ejecucion_trade,
+    normalizar_metodo_sl,
+)
 from advisor.contexto_evaluador import ContextoMercadoMixin
+from advisor.desaceleracion import (
+    ESTADO_COMPRA,
+    ESTADO_COMPRA_DESAC,
+    ESTADO_VENTA,
+    ESTADO_VENTA_DESAC,
+    evaluar_maquina_estados_tendencia,
+    normalizar_sensibilidad_desaceleracion,
+)
 from advisor.indicadores_estrategias import IndicadoresEstrategiasMixin
 
 
@@ -14,7 +28,7 @@ class MultiTimeframeIntradayAdvisor(
     MARCOS_INTRADIA = ("5m", "15m", "1h")
     MARCOS_SWING = ("4h", "1D", "1W")
     MARCOS_VALIDOS = ("5m", "15m", "1h", "4h", "1D", "1W")
-    MODOS_BUSQUEDA_1D_VALIDOS = ("Solo compras", "Solo ventas")
+    MODOS_BUSQUEDA_1D_VALIDOS = ("Solo compras", "Solo ventas", "A favor de 1D")
 
     def __init__(
         self,
@@ -27,6 +41,7 @@ class MultiTimeframeIntradayAdvisor(
         rvol_min_ruptura: float = getattr(config, "RVOL_MIN_RUPTURA", 1.25),
         rango_orb_min_pct: float = getattr(config, "RANGO_ORB_MIN_PCT", 0.25),
         exigir_alineacion_mtf: bool = getattr(config, "EXIGIR_ALINEACION_MTF", True),
+        mtf_modo_seleccion: str = getattr(config, "MTF_MODO_SELECCION", "Automático"),
         marcos_consenso_mtf: list[str] | tuple[str, ...] | None = getattr(
             config, "MARCOS_CONSENSO_MTF", ["5m", "15m", "1h"]
         ),
@@ -43,6 +58,7 @@ class MultiTimeframeIntradayAdvisor(
         peso_flujo: float = getattr(config, "PESO_FLUJO", 0.20),
         modo_macro: str = getattr(config, "MODO_MACRO", "NORMAL"),
         sesgo_macro: str = getattr(config, "SESGO_MACRO", "NEUTRAL"),
+        contexto_macro_activo: bool = getattr(config, "CONTEXTO_MACRO_ACTIVO", True),
         bloquear_evento_macro: bool = getattr(
             config, "BLOQUEAR_EVENTO_MACRO", False
         ),
@@ -52,15 +68,37 @@ class MultiTimeframeIntradayAdvisor(
         pausa_inmediata_noticia: bool = False,
         alcance_pausa_noticia: str = "Todos los activos",
         tickers_pausa_noticia: str = "",
-        metodo_sl: str = getattr(config, "METODO_SL", "ATR + Piso %"),
+        metodo_sl: str = getattr(config, "METODO_SL", "ATR + Piso mínimo"),
         mult_atr_sl: float = getattr(config, "MULT_ATR_SL", 1.50),
         piso_sl_pct: float = getattr(config, "PISO_SL_PCT", 0.20),
+        tipo_piso_sl: str = getattr(config, "TIPO_PISO_SL", "%"),
         sl_pct_fijo: float = getattr(config, "SL_PCT_FIJO", 0.50),
         lookback_estructura_sl: int = getattr(
             config, "LOOKBACK_ESTRUCTURA_SL", 20
         ),
         mult_rango_sl: float = getattr(config, "MULT_RANGO_SL", 1.00),
+        delta_sl_valor: float | None = None,
+        tipo_delta_sl: str = getattr(config, "TIPO_DELTA_SL", "%"),
         delta_sl_pct: float = getattr(config, "DELTA_SL_PCT", 0.10),
+        exposicion_max_pct: float = getattr(config, "EXPOSICION_MAX_TRADE_PCT", 50.0),
+        permitir_fraccionadas: bool = getattr(config, "PERMITIR_ACCIONES_FRACCIONADAS", False),
+        gestion_riesgo_activa: bool = getattr(config, "GESTION_RIESGO_ACTIVA", True),
+        filtro_anti_chasing: bool = getattr(config, "FILTRO_ANTI_CHASING", True),
+        max_ext_vwap_atr: float = getattr(config, "MAX_EXT_VWAP_ATR", 2.50),
+        filtro_regimen_chop: bool = getattr(config, "FILTRO_REGIMEN_CHOP", True),
+        filtro_calidad_vela: bool = getattr(config, "FILTRO_CALIDAD_VELA", True),
+        filtro_espacio_niveles: bool = getattr(config, "FILTRO_ESPACIO_NIVELES", True),
+        espacio_min_tp_pct: float = getattr(config, "ESPACIO_MIN_TP_PCT", 50.0),
+        espacio_min_atr: float = getattr(config, "ESPACIO_MIN_ATR", 1.50),
+        espacio_solo_con_veredicto: bool = getattr(
+            config, "ESPACIO_SOLO_CON_VEREDICTO", False
+        ),
+        deteccion_desaceleracion_activa: bool = getattr(
+            config, "DETECCION_DESACELERACION_ACTIVA", True
+        ),
+        sensibilidad_desaceleracion: str = getattr(
+            config, "SENSIBILIDAD_DESACELERACION", "Balanceada"
+        ),
     ):
         self.capital = float(capital)
         self.riesgo_pct = float(riesgo_pct)
@@ -71,6 +109,10 @@ class MultiTimeframeIntradayAdvisor(
         self.rvol_min_ruptura = float(rvol_min_ruptura)
         self.rango_orb_min_pct = float(rango_orb_min_pct)
         self.exigir_alineacion_mtf = bool(exigir_alineacion_mtf)
+        modo_mtf_limpio = str(mtf_modo_seleccion or "Automático").strip()
+        self.mtf_modo_seleccion = (
+            modo_mtf_limpio if modo_mtf_limpio in ("Automático", "Manual") else "Automático"
+        )
         self.marcos_consenso_mtf = self._normalizar_marcos_consenso(
             marcos_consenso_mtf
         )
@@ -83,9 +125,10 @@ class MultiTimeframeIntradayAdvisor(
         self.peso_flujo = float(peso_flujo)
         self.modo_macro = str(modo_macro).strip().upper()
         self.sesgo_macro = str(sesgo_macro).strip().upper()
+        self.contexto_macro_activo = bool(contexto_macro_activo)
         self.bloquear_evento_macro = bool(bloquear_evento_macro)
         self.ventana_macro_min = max(1, int(ventana_macro_min))
-        self.mult_evento_macro = float(np.clip(mult_evento_macro, 0.25, 1.25))
+        self.mult_evento_macro = float(np.clip(mult_evento_macro, 0.20, 1.25))
         self.eventos_macro = eventos_macro
         self.pausa_inmediata_noticia = bool(pausa_inmediata_noticia)
         self.alcance_pausa_noticia = str(alcance_pausa_noticia).strip()
@@ -97,13 +140,37 @@ class MultiTimeframeIntradayAdvisor(
             if modo_limpio in self.MODOS_BUSQUEDA_1D_VALIDOS
             else "Solo compras"
         )
-        self.metodo_sl = str(metodo_sl or "ATR + Piso %").strip()
+        self.metodo_sl = normalizar_metodo_sl(metodo_sl)
         self.mult_atr_sl = float(mult_atr_sl)
         self.piso_sl_pct = float(piso_sl_pct)
+        tipo_piso_limpio = str(tipo_piso_sl or "%").strip()
+        self.tipo_piso_sl = tipo_piso_limpio if tipo_piso_limpio in ("%", "$") else "%"
         self.sl_pct_fijo = float(sl_pct_fijo)
         self.lookback_estructura_sl = int(lookback_estructura_sl)
         self.mult_rango_sl = float(mult_rango_sl)
+        tipo_delta_limpio = str(tipo_delta_sl or "%").strip()
+        self.tipo_delta_sl = tipo_delta_limpio if tipo_delta_limpio in ("%", "$") else "%"
         self.delta_sl_pct = float(delta_sl_pct)
+        self.delta_sl_valor = (
+            float(delta_sl_valor)
+            if delta_sl_valor is not None
+            else float(delta_sl_pct)
+        )
+        self.exposicion_max_pct = float(np.clip(exposicion_max_pct, 5.0, 100.0))
+        self.permitir_fraccionadas = bool(permitir_fraccionadas)
+        self.gestion_riesgo_activa = bool(gestion_riesgo_activa)
+        self.filtro_anti_chasing = bool(filtro_anti_chasing)
+        self.max_ext_vwap_atr = max(0.5, float(max_ext_vwap_atr))
+        self.filtro_regimen_chop = bool(filtro_regimen_chop)
+        self.filtro_calidad_vela = bool(filtro_calidad_vela)
+        self.filtro_espacio_niveles = bool(filtro_espacio_niveles)
+        self.espacio_min_tp_pct = float(np.clip(espacio_min_tp_pct, 10.0, 95.0))
+        self.espacio_min_atr = float(np.clip(espacio_min_atr, 0.25, 5.0))
+        self.espacio_solo_con_veredicto = bool(espacio_solo_con_veredicto)
+        self.deteccion_desaceleracion_activa = bool(deteccion_desaceleracion_activa)
+        self.sensibilidad_desaceleracion = normalizar_sensibilidad_desaceleracion(
+            sensibilidad_desaceleracion
+        )
 
     @classmethod
     def estilo_de_marco(cls, marco: str) -> str:
@@ -177,6 +244,7 @@ class MultiTimeframeIntradayAdvisor(
         w_ind: float,
         w_flujo: float,
         ret_spy: float,
+        df_spy: pd.DataFrame | None = None,
     ) -> tuple[dict | None, dict | None]:
         if ticker not in datos_mtf or marco not in datos_mtf[ticker]:
             return None, None
@@ -200,11 +268,14 @@ class MultiTimeframeIntradayAdvisor(
         df_5m = dfs_prep.get("5m") if dfs_prep.get("5m") is not None else df_m
         orb_h, orb_l, rango_orb_pct = self._metricas_orb_5m(df_5m)
 
-        marcos_a_evaluar = (
-            self.marcos_consenso_mtf
-            if self.exigir_alineacion_mtf
-            else list(self.MARCOS_VALIDOS)
-        )
+        if self.exigir_alineacion_mtf:
+            marcos_a_evaluar = (
+                self.marcos_superiores_para(marco)
+                if self.mtf_modo_seleccion == "Automático"
+                else self.marcos_consenso_mtf
+            )
+        else:
+            marcos_a_evaluar = list(self.MARCOS_VALIDOS)
         mtf_info = self._evaluar_alineacion_mtf(dfs_prep, marcos_a_evaluar)
 
         ret_tk = self._retorno_sesion_hoy(df_m, es_swing=es_swing)
@@ -239,10 +310,17 @@ class MultiTimeframeIntradayAdvisor(
 
         score_ponderado = est_aporte + ind_aporte + flujo_aporte
         score_base = round(float(np.clip(score_ponderado, -10.0, 10.0)), 2)
-        mult_mtf = self._calcular_multiplicador_mtf(score_base, mtf_info["Dirs_MTF"])
+        mult_mtf = self._calcular_multiplicador_mtf(
+            score_base, mtf_info["Dirs_MTF"], marcos_mtf=mtf_info["Marcos_MTF"]
+        )
         factor_mtf = mult_mtf if self.exigir_alineacion_mtf else 1.0
 
-        hora_ref = "09:30" if es_swing else ind["Hora_NY"]
+        if marco == "4h" and isinstance(df_m.index, pd.DatetimeIndex):
+            hora_ref = df_m.index[-1].strftime("%H:%M")
+        elif es_swing:
+            hora_ref = datetime.now(ZoneInfo("America/New_York")).strftime("%H:%M")
+        else:
+            hora_ref = ind["Hora_NY"]
         mult_macro, en_ventana_macro, etiqueta_macro = (
             self._calcular_multiplicador_macro(
                 score_base=score_base,
@@ -252,6 +330,9 @@ class MultiTimeframeIntradayAdvisor(
         )
         sesgo_pct = self._calcular_pct_sesgo_sin_tope(
             score_base, factor_mtf, mult_macro
+        )
+        score_sin_castigo_mtf = round(
+            float(np.clip(score_base * mult_macro, -10.0, 10.0)), 2
         )
         score_total = round(
             float(np.clip(score_base * factor_mtf * mult_macro, -10.0, 10.0)), 2
@@ -288,14 +369,29 @@ class MultiTimeframeIntradayAdvisor(
         elif score_total <= -self.umbral_veredicto:
             candidato = "VENTA"
 
+        bloqueo_mtf_por_castigo = False
+        if (
+            candidato is None
+            and self.exigir_alineacion_mtf
+            and factor_mtf < 1.0
+        ):
+            if score_sin_castigo_mtf >= self.umbral_veredicto:
+                candidato = "COMPRA"
+                bloqueo_mtf_por_castigo = True
+            elif score_sin_castigo_mtf <= -self.umbral_veredicto:
+                candidato = "VENTA"
+                bloqueo_mtf_por_castigo = True
+
         acuerdo_ok = True
         if self.exigir_alineacion_mtf:
-            if candidato == "COMPRA":
+            if bloqueo_mtf_por_castigo:
+                acuerdo_ok = False
+            elif candidato == "COMPRA":
                 acuerdo_ok = mtf_info["Acuerdo_Long"]
             elif candidato == "VENTA":
                 acuerdo_ok = mtf_info["Acuerdo_Short"]
 
-        bloqueo_macro_activo = candidato in ("COMPRA", "VENTA") and (
+        entorno_macro_bloqueado = self.contexto_macro_activo and (
             (
                 self.pausa_inmediata_noticia
                 and self._pausa_activa_para_ticker(ticker)
@@ -305,56 +401,329 @@ class MultiTimeframeIntradayAdvisor(
                 and (en_ventana_macro or self.modo_macro == "EVENTO_PROXIMO")
             )
         )
+        bloqueo_macro_activo = (
+            candidato in ("COMPRA", "VENTA") and entorno_macro_bloqueado
+        )
 
-        if (
-            candidato in ("COMPRA", "VENTA")
-            and not falta_combustible
-            and acuerdo_ok
-            and not bloqueo_macro_activo
-        ):
-            ejec = calcular_ejecucion_trade(
+        bloqueo_1d_activo = False
+        if self.busqueda_direccional_1d and candidato in ("COMPRA", "VENTA"):
+            df_1d_ref = dfs_prep.get("1D")
+            senal_1d, _ = self.aplicar_filtro_1d_a_senal(candidato, df_1d_ref)
+            if senal_1d != candidato:
+                bloqueo_1d_activo = True
+
+        ext_vwap_atr = float(ind.get("Ext_ATR", 0.0))
+        ext_vwap_sigma = float(ind.get("Ext_Sigma", 0.0))
+        vwap_std = float(ind.get("VWAP_Std", 0.0))
+        precio_extendido = False
+        if self.filtro_anti_chasing and candidato in ("COMPRA", "VENTA"):
+            if candidato == "COMPRA":
+                precio_extendido = (ext_vwap_atr > self.max_ext_vwap_atr) or (
+                    vwap_std > 0.0 and ext_vwap_sigma > 2.2 and ext_vwap_atr > 1.5
+                )
+            else:
+                precio_extendido = (ext_vwap_atr < -self.max_ext_vwap_atr) or (
+                    vwap_std > 0.0 and ext_vwap_sigma < -2.2 and ext_vwap_atr < -1.5
+                )
+
+        regimen = str(ind.get("Regimen", "TRANSICIÓN"))
+        cierre_vela_pct = float(ind.get("Cierre_Vela_%", 50.0))
+        mecha_sup_pct = float(ind.get("Mecha_Sup_%", 0.0))
+        mecha_inf_pct = float(ind.get("Mecha_Inf_%", 0.0))
+
+        e4_alineada = (
+            (candidato == "COMPRA" and est.get("E4_SQZ") == "LONG")
+            or (candidato == "VENTA" and est.get("E4_SQZ") == "SHORT")
+        )
+        bloqueo_chop_activo = (
+            self.filtro_regimen_chop
+            and candidato in ("COMPRA", "VENTA")
+            and regimen == "LATERAL"
+            and not e4_alineada
+        )
+
+        bloqueo_vela_activo = False
+        if self.filtro_calidad_vela and candidato in ("COMPRA", "VENTA"):
+            if candidato == "COMPRA":
+                bloqueo_vela_activo = (mecha_sup_pct > 55.0) or (cierre_vela_pct < 35.0)
+            else:
+                bloqueo_vela_activo = (mecha_inf_pct > 55.0) or (cierre_vela_pct > 65.0)
+
+        niveles_clave = self.extraer_niveles_clave(dfs_prep, marco)
+        if self.espacio_solo_con_veredicto:
+            dir_espacio = candidato if candidato in ("COMPRA", "VENTA") else None
+        else:
+            dir_espacio = (
+                candidato
+                if candidato in ("COMPRA", "VENTA")
+                else ("COMPRA" if score_total > 0 else ("VENTA" if score_total < 0 else None))
+            )
+
+        if dir_espacio in ("COMPRA", "VENTA") and self.gestion_riesgo_activa:
+            stop_dist_ref = calcular_distancia_stop_loss(
                 precio=precio,
                 atr=atr,
-                veredicto=candidato,
-                capital=self.capital,
-                riesgo_pct=self.riesgo_pct,
-                ratio_rr=self.ratio_rr,
+                veredicto=dir_espacio,
                 df_marco=df_m,
                 orb_high=orb_h,
                 orb_low=orb_l,
                 metodo_sl=self.metodo_sl,
                 mult_atr_sl=self.mult_atr_sl,
                 piso_sl_pct=self.piso_sl_pct,
-                tipo_piso_sl=getattr(self, "tipo_piso_sl", "%"),
+                tipo_piso_sl=self.tipo_piso_sl,
                 sl_pct_fijo=self.sl_pct_fijo,
                 lookback_estructura_sl=self.lookback_estructura_sl,
                 mult_rango_sl=self.mult_rango_sl,
-                delta_sl_valor=getattr(self, "delta_sl_valor", self.delta_sl_pct),
-                tipo_delta_sl=getattr(self, "tipo_delta_sl", "%"),
+                delta_sl_valor=self.delta_sl_valor,
+                tipo_delta_sl=self.tipo_delta_sl,
                 delta_sl_pct=self.delta_sl_pct,
             )
-            if ejec["accionable"]:
-                veredicto = candidato
-                acciones = int(ejec["acciones"])
-                sl = ejec["sl"]
-                tp = ejec["tp"]
-            else:
-                veredicto = "ESPERAR / NEUTRAL"
+            espacio_info = self.evaluar_espacio_niveles(
+                precio=precio,
+                direccion=dir_espacio,
+                stop_dist=stop_dist_ref,
+                niveles=niveles_clave,
+                ratio_rr=self.ratio_rr,
+                modo_atr=False,
+                atr=atr,
+            )
+            bloqueo_nivel_activo = (
+                self.filtro_espacio_niveles
+                and candidato in ("COMPRA", "VENTA")
+                and espacio_info["room_pct_tp"] is not None
+                and espacio_info["room_pct_tp"] < self.espacio_min_tp_pct
+            )
+        else:
+            espacio_info = self.evaluar_espacio_niveles(
+                precio=precio,
+                direccion=dir_espacio,
+                stop_dist=0.0,
+                niveles=niveles_clave,
+                modo_atr=True,
+                atr=atr,
+                espacio_min_atr=self.espacio_min_atr,
+            )
+            bloqueo_nivel_activo = (
+                self.filtro_espacio_niveles
+                and candidato in ("COMPRA", "VENTA")
+                and espacio_info.get("room_atr") is not None
+                and espacio_info["room_atr"] < self.espacio_min_atr
+            )
+
+        entrada_habilitada = (
+            candidato in ("COMPRA", "VENTA")
+            and not falta_combustible
+            and acuerdo_ok
+            and not bloqueo_macro_activo
+            and not bloqueo_1d_activo
+            and not precio_extendido
+            and not bloqueo_chop_activo
+            and not bloqueo_vela_activo
+            and not bloqueo_nivel_activo
+        )
+        ultimo_buy_ok = bool(entrada_habilitada and candidato == "COMPRA")
+        ultimo_sell_ok = bool(entrada_habilitada and candidato == "VENTA")
+
+        fsm_info = {
+            "estado_actual": "NEUTRAL",
+            "estado_previo": "NEUTRAL",
+            "desaceleracion_pct": 0.0,
+            "senales_desaceleracion": 0,
+            "motivos_desaceleracion": "",
+            "estado_impulso": "-",
+            "quiebre_brusco": False,
+        }
+        if self.deteccion_desaceleracion_activa:
+            fsm_info = evaluar_maquina_estados_tendencia(
+                advisor=self,
+                ticker=ticker,
+                marco=marco,
+                df_m=df_m,
+                dfs_prep=dfs_prep,
+                df_spy=df_spy,
+                es_swing=es_swing,
+                ultimo_score_total=score_total,
+                ultimo_buy_ok=ultimo_buy_ok,
+                ultimo_sell_ok=ultimo_sell_ok,
+                sensibilidad=self.sensibilidad_desaceleracion,
+            )
+
+        estado_fsm = fsm_info["estado_actual"]
+        bloqueo_1d_fsm = False
+        if self.deteccion_desaceleracion_activa and self.busqueda_direccional_1d and estado_fsm in (
+            ESTADO_COMPRA,
+            ESTADO_VENTA,
+            ESTADO_COMPRA_DESAC,
+            ESTADO_VENTA_DESAC,
+        ):
+            senal_1d_fsm, _ = self.aplicar_filtro_1d_a_senal(
+                estado_fsm, dfs_prep.get("1D")
+            )
+            if senal_1d_fsm != estado_fsm:
+                bloqueo_1d_fsm = True
+
+        direccion_accionable = None
+        if self.deteccion_desaceleracion_activa:
+            if (
+                estado_fsm in (ESTADO_COMPRA, ESTADO_VENTA)
+                and not entorno_macro_bloqueado
+                and not bloqueo_1d_fsm
+            ):
+                direccion_accionable = estado_fsm
+        else:
+            if entrada_habilitada:
+                direccion_accionable = candidato
+
+        if direccion_accionable in ("COMPRA", "VENTA"):
+            if not self.gestion_riesgo_activa:
+                veredicto = direccion_accionable
                 acciones = 0
+                inversion_usd = np.nan
+                riesgo_usd = np.nan
                 sl = np.nan
                 tp = np.nan
+            else:
+                ejec = calcular_ejecucion_trade(
+                    precio=precio,
+                    atr=atr,
+                    veredicto=direccion_accionable,
+                    capital=self.capital,
+                    riesgo_pct=self.riesgo_pct,
+                    ratio_rr=self.ratio_rr,
+                    df_marco=df_m,
+                    orb_high=orb_h,
+                    orb_low=orb_l,
+                    metodo_sl=self.metodo_sl,
+                    mult_atr_sl=self.mult_atr_sl,
+                    piso_sl_pct=self.piso_sl_pct,
+                    tipo_piso_sl=self.tipo_piso_sl,
+                    sl_pct_fijo=self.sl_pct_fijo,
+                    lookback_estructura_sl=self.lookback_estructura_sl,
+                    mult_rango_sl=self.mult_rango_sl,
+                    delta_sl_valor=self.delta_sl_valor,
+                    tipo_delta_sl=self.tipo_delta_sl,
+                    delta_sl_pct=self.delta_sl_pct,
+                    exposicion_max_pct=self.exposicion_max_pct,
+                    permitir_fraccionadas=self.permitir_fraccionadas,
+                )
+                if ejec["accionable"]:
+                    veredicto = direccion_accionable
+                    acciones = (
+                        float(ejec["acciones"])
+                        if self.permitir_fraccionadas
+                        else int(ejec["acciones"])
+                    )
+                    inversion_usd = ejec["inversion_usd"]
+                    riesgo_usd = ejec["riesgo_usd"]
+                    sl = ejec["sl"]
+                    tp = ejec["tp"]
+                else:
+                    veredicto = "ESPERAR / NEUTRAL"
+                    acciones = 0
+                    inversion_usd = np.nan
+                    riesgo_usd = np.nan
+                    sl = np.nan
+                    tp = np.nan
+        elif (
+            self.deteccion_desaceleracion_activa
+            and estado_fsm in (ESTADO_COMPRA_DESAC, ESTADO_VENTA_DESAC)
+            and not bloqueo_1d_fsm
+        ):
+            veredicto = estado_fsm
+            acciones = 0
+            inversion_usd = np.nan
+            riesgo_usd = np.nan
+            sl = np.nan
+            tp = np.nan
         else:
-            if candidato in ("COMPRA", "VENTA") and bloqueo_macro_activo:
+            if (
+                (candidato in ("COMPRA", "VENTA") and bloqueo_macro_activo)
+                or (
+                    self.deteccion_desaceleracion_activa
+                    and estado_fsm in (ESTADO_COMPRA, ESTADO_VENTA)
+                    and entorno_macro_bloqueado
+                )
+            ):
                 veredicto = "ESPERAR (EVENTO MACRO)"
             elif candidato in ("COMPRA", "VENTA") and falta_combustible:
                 veredicto = "ESPERAR (SIN RVOL/ORB)"
             elif candidato in ("COMPRA", "VENTA") and not acuerdo_ok:
                 veredicto = "ESPERAR (CONTRA MTF)"
+            elif (
+                (candidato in ("COMPRA", "VENTA") and bloqueo_1d_activo)
+                or bloqueo_1d_fsm
+            ):
+                veredicto = "ESPERAR (FILTRO 1D)"
+            elif candidato in ("COMPRA", "VENTA") and bloqueo_chop_activo:
+                veredicto = "ESPERAR (MERCADO LATERAL)"
+            elif candidato in ("COMPRA", "VENTA") and precio_extendido:
+                veredicto = "ESPERAR (EXTENDIDO)"
+            elif candidato in ("COMPRA", "VENTA") and bloqueo_vela_activo:
+                veredicto = "ESPERAR (RECHAZO VELA)"
+            elif candidato in ("COMPRA", "VENTA") and bloqueo_nivel_activo:
+                etq_obs = (espacio_info["obstaculo"] or "NIVEL").upper()
+                veredicto = f"ESPERAR (CERCA {etq_obs})"
             else:
                 veredicto = "ESPERAR / NEUTRAL"
             acciones = 0
+            inversion_usd = np.nan
+            riesgo_usd = np.nan
             sl = np.nan
             tp = np.nan
+
+        if (
+            self.espacio_solo_con_veredicto
+            and dir_espacio is None
+            and veredicto in (ESTADO_COMPRA, ESTADO_VENTA, ESTADO_COMPRA_DESAC, ESTADO_VENTA_DESAC)
+        ):
+            dir_espacio_fsm = "COMPRA" if veredicto.startswith("COMPRA") else "VENTA"
+            if self.gestion_riesgo_activa:
+                stop_dist_fsm = calcular_distancia_stop_loss(
+                    precio=precio,
+                    atr=atr,
+                    veredicto=dir_espacio_fsm,
+                    df_marco=df_m,
+                    orb_high=orb_h,
+                    orb_low=orb_l,
+                    metodo_sl=self.metodo_sl,
+                    mult_atr_sl=self.mult_atr_sl,
+                    piso_sl_pct=self.piso_sl_pct,
+                    tipo_piso_sl=self.tipo_piso_sl,
+                    sl_pct_fijo=self.sl_pct_fijo,
+                    lookback_estructura_sl=self.lookback_estructura_sl,
+                    mult_rango_sl=self.mult_rango_sl,
+                    delta_sl_valor=self.delta_sl_valor,
+                    tipo_delta_sl=self.tipo_delta_sl,
+                    delta_sl_pct=self.delta_sl_pct,
+                )
+                espacio_info = self.evaluar_espacio_niveles(
+                    precio=precio,
+                    direccion=dir_espacio_fsm,
+                    stop_dist=stop_dist_fsm,
+                    niveles=niveles_clave,
+                    ratio_rr=self.ratio_rr,
+                    modo_atr=False,
+                    atr=atr,
+                )
+            else:
+                espacio_info = self.evaluar_espacio_niveles(
+                    precio=precio,
+                    direccion=dir_espacio_fsm,
+                    stop_dist=0.0,
+                    niveles=niveles_clave,
+                    modo_atr=True,
+                    atr=atr,
+                    espacio_min_atr=self.espacio_min_atr,
+                )
+
+        texto_espacio_final = (
+            "-"
+            if (
+                self.espacio_solo_con_veredicto
+                and veredicto in ("ESPERAR / NEUTRAL", "NEUTRAL")
+            )
+            else espacio_info["texto_espacio"]
+        )
 
         fila_ind = {
             "Ticker": ticker,
@@ -363,7 +732,10 @@ class MultiTimeframeIntradayAdvisor(
             "MTF_Corto": mtf_info["MTF_Corto"],
             "MTF_Largo": mtf_info["MTF_Largo"],
             **ind,
+            "Espacio": texto_espacio_final,
             "Alpha_%": alpha_pct,
+            "Desaceleracion_%": fsm_info["desaceleracion_pct"],
+            "Impulso": fsm_info["estado_impulso"],
         }
 
         fila_est = {
@@ -372,11 +744,15 @@ class MultiTimeframeIntradayAdvisor(
             "Alineacion_MTF": mtf_info["Alineacion_MTF"],
             "MTF_Corto": mtf_info["MTF_Corto"],
             "MTF_Largo": mtf_info["MTF_Largo"],
-            "Mult_MTF": mult_mtf,
+            "Mult_MTF": factor_mtf,
             "Contexto_Macro": etiqueta_macro,
             "Mult_Macro": mult_macro,
             "RVOL": round(rvol_actual, 2),
             "Rango_ORB_%": round(rango_orb_pct, 2),
+            "Ext_ATR": round(ext_vwap_atr, 2),
+            "Regimen": regimen,
+            "Espacio": texto_espacio_final,
+            "Room_R": espacio_info["room_r"],
             **est,
             "Ind_Neto": ind["Ind_Neto"],
             "Flujo_Inst": flujo_inst,
@@ -390,9 +766,15 @@ class MultiTimeframeIntradayAdvisor(
             "Score_Base": score_base,
             "Score_Total": score_total,
             "Sesgo": sesgo_pct,
-            "Acciones": int(acciones),
+            "Desaceleracion_%": fsm_info["desaceleracion_pct"],
+            "Motivos_Desac": fsm_info["motivos_desaceleracion"],
+            "Impulso": fsm_info["estado_impulso"],
+            "Quiebre_Brusco": bool(fsm_info["quiebre_brusco"]),
+            "Acciones": round(float(acciones), 4) if self.permitir_fraccionadas else int(acciones),
+            "Inversion_$": inversion_usd,
             "SL": sl,
             "TP": tp,
+            "Riesgo_USD": riesgo_usd,
             "Veredicto": veredicto,
         }
 
@@ -416,13 +798,19 @@ class MultiTimeframeIntradayAdvisor(
             if tickers is not None
             else [k for k in datos_mtf.keys() if k != "SPY"]
         )
-        ret_spy = (
-            self._retorno_sesion_hoy(datos_mtf["SPY"][marco], es_swing=es_swing)
+        df_spy_marco = (
+            datos_mtf["SPY"][marco]
             if (
                 "SPY" in datos_mtf
                 and marco in datos_mtf["SPY"]
+                and datos_mtf["SPY"][marco] is not None
                 and not datos_mtf["SPY"][marco].empty
             )
+            else None
+        )
+        ret_spy = (
+            self._retorno_sesion_hoy(df_spy_marco, es_swing=es_swing)
+            if df_spy_marco is not None
             else 0.0
         )
 
@@ -437,6 +825,7 @@ class MultiTimeframeIntradayAdvisor(
                 w_ind=w_ind,
                 w_flujo=w_flujo,
                 ret_spy=ret_spy,
+                df_spy=df_spy_marco,
             )
             if fila_ind is not None and fila_est is not None:
                 filas_ind.append(fila_ind)
@@ -445,9 +834,10 @@ class MultiTimeframeIntradayAdvisor(
         df_ind = pd.DataFrame(filas_ind)
         df_est = pd.DataFrame(filas_est)
         if not df_est.empty and "Acciones" in df_est.columns:
+            serie_acc = pd.to_numeric(df_est["Acciones"], errors="coerce").fillna(0)
             df_est["Acciones"] = (
-                pd.to_numeric(df_est["Acciones"], errors="coerce")
-                .fillna(0)
-                .astype("Int64")
+                serie_acc.round(4)
+                if self.permitir_fraccionadas
+                else serie_acc.astype("Int64")
             )
         return df_ind, df_est
