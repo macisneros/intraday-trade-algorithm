@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import config
+from positions_manager import CONDICIONES_CIERRE_DEFAULT, normalizar_condiciones_cierre
 from stop_loss_calculator import METODOS_SL_VALIDOS as _METODOS_SL_VALIDOS, normalizar_metodo_sl
 from ui.presets_manager import ORDEN_SECCIONES_PRESET, SECCIONES_PRESET, PresetManager
 from ui.sidebar_helpers import escena_desde_cfg, normalizar_subconjuntos_hm
@@ -287,6 +288,9 @@ class IntradayStateManager:
             "ntfy_alertar_desaceleracion": bool(
                 getattr(config, "NTFY_ALERTAR_DESACELERACION", True)
             ),
+            "ntfy_alertar_posiciones": bool(
+                getattr(config, "NTFY_ALERTAR_POSICIONES", True)
+            ),
             "ntfy_alertas_precio": True,
             "ntfy_tema": str(getattr(config, "NTFY_TOPIC", "")),
             "ntfy_alcance": "General",
@@ -294,6 +298,7 @@ class IntradayStateManager:
             "ntfy_tipo_senal": "Ambas",
             "ntfy_tickers_especificos": [],
             "ntfy_reglas_tickers": {},
+            "condiciones_cierre_default": dict(CONDICIONES_CIERRE_DEFAULT),
             "alertas_precio_activas": [],
             "alertas_precio_disparadas": [],
             "grabar_senales": bool(getattr(config, "GRABAR_SENALES", False)),
@@ -560,6 +565,11 @@ class IntradayStateManager:
                     mapa["ntfy_alertar_desaceleracion"],
                     cfg["ntfy_alertar_desaceleracion"],
                 )
+            if "ntfy_alertar_posiciones" in mapa:
+                cfg["ntfy_alertar_posiciones"] = cls._parsear_bool(
+                    mapa["ntfy_alertar_posiciones"],
+                    cfg["ntfy_alertar_posiciones"],
+                )
             if "ntfy_alertas_precio" in mapa:
                 cfg["ntfy_alertas_precio"] = cls._parsear_bool(
                     mapa["ntfy_alertas_precio"], cfg["ntfy_alertas_precio"]
@@ -581,6 +591,10 @@ class IntradayStateManager:
             if "ntfy_reglas_tickers" in mapa:
                 cfg["ntfy_reglas_tickers"] = cls._parsear_reglas_ntfy_tickers(
                     mapa["ntfy_reglas_tickers"]
+                )
+            if "condiciones_cierre_default" in mapa:
+                cfg["condiciones_cierre_default"] = cls._parsear_condiciones_cierre_default(
+                    mapa["condiciones_cierre_default"]
                 )
             if "alertas_precio_activas" in mapa:
                 cfg["alertas_precio_activas"] = cls._parsear_lista_alertas(
@@ -911,6 +925,11 @@ class IntradayStateManager:
             ntfy_reglas_raw = st.session_state.get("ntfy_reglas_tickers", {})
         ntfy_reglas_guardar = cls._parsear_reglas_ntfy_tickers(ntfy_reglas_raw)
 
+        cond_pos_raw = params.get("condiciones_cierre_default")
+        if cond_pos_raw is None:
+            cond_pos_raw = st.session_state.get("condiciones_cierre_default", CONDICIONES_CIERRE_DEFAULT)
+        cond_pos_guardar = cls._parsear_condiciones_cierre_default(cond_pos_raw)
+
         ntfy_tickers_raw = params.get("ntfy_tickers_especificos")
         if ntfy_tickers_raw is None:
             ntfy_tickers_raw = list(ntfy_reglas_guardar.keys())
@@ -1169,6 +1188,17 @@ class IntradayStateManager:
                 ),
             },
             {
+                "parametro": "ntfy_alertar_posiciones",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "ntfy_alertar_posiciones",
+                            st.session_state.get("ntfy_alertar_posiciones", True),
+                        )
+                    )
+                ),
+            },
+            {
                 "parametro": "deteccion_desaceleracion_activa",
                 "valor": str(
                     bool(
@@ -1266,6 +1296,10 @@ class IntradayStateManager:
                 "valor": json.dumps(ntfy_reglas_guardar, ensure_ascii=False),
             },
             {
+                "parametro": "condiciones_cierre_default",
+                "valor": json.dumps(cond_pos_guardar, ensure_ascii=False),
+            },
+            {
                 "parametro": "alertas_precio_activas",
                 "valor": json.dumps(alertas_activas_guardar, ensure_ascii=False),
             },
@@ -1344,6 +1378,8 @@ class IntradayStateManager:
         cls,
         cfg: dict,
         secciones: list[str] | tuple[str, ...] | set[str] | None = None,
+        *,
+        desde_chunckie: bool = False,
     ) -> list[str]:
         """Sincroniza en st.session_state únicamente las secciones indicadas (o todas si secciones es None)."""
         es_completo = secciones is None
@@ -1698,6 +1734,9 @@ class IntradayStateManager:
             st.session_state["ntfy_alertar_desaceleracion"] = bool(
                 cfg.get("ntfy_alertar_desaceleracion", True)
             )
+            st.session_state["ntfy_alertar_posiciones"] = bool(
+                cfg.get("ntfy_alertar_posiciones", True)
+            )
             st.session_state["ntfy_alertas_precio"] = bool(cfg.get("ntfy_alertas_precio", True))
             st.session_state["ntfy_tema"] = str(cfg.get("ntfy_tema", ""))
             alcance_cfg = str(cfg.get("ntfy_alcance", "General")).strip()
@@ -1736,6 +1775,24 @@ class IntradayStateManager:
             st.session_state["_ntfy_venta_sel"] = list(st.session_state["ntfy_solo_venta_tickers"])
             st.session_state["_ntfy_ambas_sel"] = list(st.session_state["ntfy_ambas_tickers"])
 
+        if "condiciones_pos" in secs:
+            st.session_state["condiciones_cierre_default"] = cls._parsear_condiciones_cierre_default(
+                cfg.get("condiciones_cierre_default", CONDICIONES_CIERRE_DEFAULT)
+            )
+            st.session_state["_pos_cond_tpl_ver"] = (
+                int(st.session_state.get("_pos_cond_tpl_ver", 0)) + 1
+            )
+            if desde_chunckie:
+                st.session_state["_pos_cond_chunckie_ver"] = (
+                    int(st.session_state.get("_pos_cond_chunckie_ver", 0)) + 1
+                )
+            for _k_ed in (
+                "_pos_cond_editor_activo_pref",
+                "_pos_cond_editor_activo_val",
+                "_pos_cond_editor_activo_ver",
+            ):
+                st.session_state.pop(_k_ed, None)
+
         if es_completo:
             st.session_state["alertas_precio_activas"] = cls._parsear_lista_alertas(
                 cfg.get("alertas_precio_activas", [])
@@ -1754,6 +1811,171 @@ class IntradayStateManager:
 
         return secs
 
+    @staticmethod
+    def _parsear_condiciones_cierre_default(raw) -> dict:
+        if isinstance(raw, dict):
+            return normalizar_condiciones_cierre(raw)
+        if isinstance(raw, str) and raw.strip():
+            try:
+                data = json.loads(raw)
+                if isinstance(data, dict):
+                    return normalizar_condiciones_cierre(data)
+            except Exception:
+                pass
+        return normalizar_condiciones_cierre(CONDICIONES_CIERRE_DEFAULT)
+
+    @staticmethod
+    def _leer_condiciones_desde_prefijo(pref: str, base: dict) -> dict | None:
+        if not pref or f"{pref}_activa" not in st.session_state:
+            return None
+        activa_v = bool(st.session_state.get(f"{pref}_activa", base["activa"]))
+        if not activa_v:
+            res_off = dict(base)
+            res_off["activa"] = False
+            return normalizar_condiciones_cierre(res_off)
+        log_raw = str(st.session_state.get(f"{pref}_logica", "") or "")
+        log_v = (
+            "Y"
+            if log_raw.startswith("Y")
+            else ("O" if log_raw else base["logica"])
+        )
+        return normalizar_condiciones_cierre(
+            {
+                "activa": True,
+                "marco_eval": st.session_state.get(f"{pref}_marco", base["marco_eval"]),
+                "accion": "confirmar",
+                "logica": log_v,
+                "en_desacelerando": bool(
+                    st.session_state.get(f"{pref}_desac", base["en_desacelerando"])
+                ),
+                "en_neutral": bool(
+                    st.session_state.get(f"{pref}_neutral", base["en_neutral"])
+                ),
+                "en_senal_contraria": bool(
+                    st.session_state.get(f"{pref}_contraria", base["en_senal_contraria"])
+                ),
+                "en_quiebre_brusco": bool(
+                    st.session_state.get(f"{pref}_quiebre", base["en_quiebre_brusco"])
+                ),
+                "usar_confluencia_min": bool(
+                    st.session_state.get(f"{pref}_use_conf", base["usar_confluencia_min"])
+                ),
+                "confluencia_min": float(
+                    st.session_state.get(f"{pref}_conf_min", base["confluencia_min"])
+                ),
+                "usar_impulso_min": bool(
+                    st.session_state.get(f"{pref}_use_imp", base["usar_impulso_min"])
+                ),
+                "impulso_min": float(
+                    st.session_state.get(f"{pref}_imp_min", base["impulso_min"])
+                ),
+                "solo_en_ganancia": bool(
+                    st.session_state.get(f"{pref}_solo_gan", base["solo_en_ganancia"])
+                ),
+            }
+        )
+
+    @staticmethod
+    def registrar_edicion_viva_condiciones(
+        prefijo: str,
+        cond: dict,
+        tpl_ver: int,
+        *,
+        forzar_sync: bool = False,
+    ) -> bool:
+        """Registra el último editor de condiciones modificado (Nueva Posición o Posición Abierta)."""
+        cond_norm = normalizar_condiciones_cierre(cond)
+        k_prev = f"_cond_prev_{prefijo}"
+        if forzar_sync or k_prev not in st.session_state:
+            st.session_state[k_prev] = dict(cond_norm)
+            return False
+        if st.session_state.get(k_prev) != cond_norm:
+            st.session_state[k_prev] = dict(cond_norm)
+            st.session_state["_pos_cond_editor_activo_pref"] = str(prefijo)
+            st.session_state["_pos_cond_editor_activo_val"] = dict(cond_norm)
+            st.session_state["_pos_cond_editor_activo_ver"] = int(tpl_ver)
+            return True
+        return False
+
+    @classmethod
+    def leer_condiciones_cierre_vivas(
+        cls,
+        fallback: dict | None = None,
+    ) -> dict:
+        """
+        Lee las condiciones de cierre vivas del último editor modificado en 5️⃣ Posiciones
+        (Nueva Posición manual/radar o Gestionar Posición Abierta) si coincide con la versión
+        vigente de plantilla; en caso contrario devuelve la plantilla guardada.
+        """
+        base = cls._parsear_condiciones_cierre_default(
+            st.session_state.get("condiciones_cierre_default", fallback)
+        )
+        tpl_ver = int(st.session_state.get("_pos_cond_tpl_ver", 0))
+
+        # 1) Prioridad al último editor modificado explícitamente por el usuario (incluye Gestionar Posición Abierta)
+        if st.session_state.get("_pos_cond_editor_activo_ver") == tpl_ver:
+            ed_pref = str(st.session_state.get("_pos_cond_editor_activo_pref") or "")
+            if ed_pref:
+                leido_ed = cls._leer_condiciones_desde_prefijo(ed_pref, base)
+                if leido_ed is not None:
+                    return leido_ed
+            ed_snap = st.session_state.get("_pos_cond_editor_activo_val")
+            if isinstance(ed_snap, dict):
+                return normalizar_condiciones_cierre(ed_snap)
+
+        # 2) Respaldo directo en el editor de Nueva Posición (manual o radar) sincronizado
+        modo_alta = str(st.session_state.get("pos_modo_alta_radio", "") or "")
+        pref = None
+        sincronizado = False
+        if modo_alta == "Entrada manual (ticker y fecha/hora)" or (
+            not modo_alta and "pos_man_cond_activa" in st.session_state
+        ):
+            if "pos_man_cond_activa" in st.session_state:
+                pref = "pos_man_cond"
+                sincronizado = st.session_state.get("_pos_man_tpl_ver") == tpl_ver
+        else:
+            tk_rad = str(st.session_state.get("pos_alta_radar_ticker", "") or "").strip().upper()
+            if tk_rad and f"pos_rad_cond_{tk_rad}_activa" in st.session_state:
+                pref = f"pos_rad_cond_{tk_rad}"
+                sincronizado = st.session_state.get(f"_pos_rad_tpl_ver_{tk_rad}") == tpl_ver
+            elif "pos_man_cond_activa" in st.session_state:
+                pref = "pos_man_cond"
+                sincronizado = st.session_state.get("_pos_man_tpl_ver") == tpl_ver
+
+        if pref and sincronizado:
+            leido = cls._leer_condiciones_desde_prefijo(pref, base)
+            if leido is not None:
+                return leido
+        return base
+
+    @classmethod
+    def guardar_plantilla_condiciones_cierre(
+        cls,
+        condiciones: dict,
+        params_base: dict | None = None,
+    ) -> dict:
+        """Guarda las condiciones de cierre por defecto en sesión y en el archivo CSV de configuración."""
+        cond_norm = normalizar_condiciones_cierre(condiciones)
+        st.session_state["condiciones_cierre_default"] = dict(cond_norm)
+        st.session_state["_pos_cond_tpl_ver"] = (
+            int(st.session_state.get("_pos_cond_tpl_ver", 0)) + 1
+        )
+        for _k_ed in (
+            "_pos_cond_editor_activo_pref",
+            "_pos_cond_editor_activo_val",
+            "_pos_cond_editor_activo_ver",
+        ):
+            st.session_state.pop(_k_ed, None)
+        cfg_base = copy.deepcopy(
+            params_base
+            if isinstance(params_base, dict) and params_base
+            else (st.session_state.get("cfg_inicial") or cls.cargar_configuracion())
+        )
+        cfg_base["condiciones_cierre_default"] = dict(cond_norm)
+        st.session_state["cfg_inicial"] = dict(cfg_base)
+        cls.guardar_configuracion(cfg_base)
+        return cond_norm
+
     @classmethod
     def aplicar_config_a_session_state(cls, cfg: dict) -> None:
         """Sincroniza st.session_state de forma explícita con la configuración cargada."""
@@ -1764,6 +1986,8 @@ class IntradayStateManager:
         cls,
         parche: dict,
         secciones: list[str] | tuple[str, ...] | None = None,
+        *,
+        desde_chunckie: bool = False,
     ) -> list[str]:
         """Aplica un parche parcial al sidebar modificando únicamente las secciones incluidas."""
         if not isinstance(parche, dict) or not parche:
@@ -1789,7 +2013,7 @@ class IntradayStateManager:
                     cfg_actual[clave] = copy.deepcopy(parche[clave])
 
         return cls._sincronizar_secciones_a_session_state(
-            cfg_actual, secciones=secs_detectadas
+            cfg_actual, secciones=secs_detectadas, desde_chunckie=desde_chunckie
         )
 
     @classmethod

@@ -92,7 +92,12 @@ class TabEscanerVelasView:
         )
 
     @staticmethod
-    def render_grafico_velas(datos_mtf: dict, marco_activo: str, es_swing: bool):
+    def render_grafico_velas(
+        datos_mtf: dict,
+        marco_activo: str,
+        es_swing: bool,
+        posiciones_abiertas: list[dict] | None = None,
+    ):
         st.subheader("Inspección Visual de Estructura")
         opciones_grafico = [
             t
@@ -135,6 +140,11 @@ class TabEscanerVelasView:
             marco=marco_activo,
         )
 
+        posiciones_ticker = [
+            p
+            for p in (posiciones_abiertas or [])
+            if str(p.get("ticker", "")).strip().upper() == str(ticker_chart).strip().upper()
+        ]
         fig_velas = IntradayChartsView.graficar_velas_mtf(
             df=datos_mtf[ticker_chart][marco_activo],
             ticker=ticker_chart,
@@ -142,5 +152,6 @@ class TabEscanerVelasView:
             orb_high=orb_h,
             orb_low=orb_l,
             niveles_clave=niveles_clave,
+            posiciones_ticker=posiciones_ticker,
         )
         st.plotly_chart(fig_velas, width="stretch")

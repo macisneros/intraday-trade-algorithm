@@ -1,4 +1,5 @@
 from datetime import datetime
+import json
 from pathlib import Path
 import sys
 import time
@@ -14,12 +15,14 @@ elif sys.path[0] != _ROOT_DIR:
 import pandas as pd
 import streamlit as st
 from intraday_advisor import MultiTimeframeIntradayAdvisor
+from positions_manager import PositionManager
 from scanner import IntradayScanner
 from replay_engine import (
     obtener_instantes_disponibles,
     recortar_datos_mtf_en_instante,
 )
 from signal_history import SignalHistoryManager
+from sl_live_sync import recalcular_fila_ejecucion
 from sync_scheduler import (
     TZ_NY,
     calcular_slot_sincronizacion,
@@ -34,6 +37,7 @@ from ui.market_service import MarketDataService
 from ui.tab_decision_view import TabDecisionView
 from ui.tab_escaner_velas_view import TabEscanerVelasView
 from ui.tab_historial_view import TabHistorialView
+from ui.tab_posiciones_view import TabPosicionesView
 
 
 class IntradayDashboardApp:
@@ -79,6 +83,7 @@ class IntradayDashboardApp:
         self.tab_decision = TabDecisionView()
         self.tab_escaner_velas = TabEscanerVelasView()
         self.tab_historial = TabHistorialView()
+        self.tab_posiciones = TabPosicionesView()
 
     @classmethod
     def _estilo_de_marco(cls, marco: str) -> str:
@@ -91,6 +96,8 @@ class IntradayDashboardApp:
         datos_mtf: dict,
         cuadro_ind: pd.DataFrame,
         cuadro_est: pd.DataFrame,
+        evaluaciones_pos: list[dict] | None = None,
+        cierres_auto_pos: list[dict] | None = None,
     ) -> None:
         ntfy_activo = bool(params.get("ntfy_activo", True))
         ntfy_alertas_precio = bool(params.get("ntfy_alertas_precio", True))
@@ -128,6 +135,10 @@ class IntradayDashboardApp:
             alertar_desaceleracion=bool(
                 params.get("ntfy_alertar_desaceleracion", True)
             ),
+            alertar_posiciones=bool(
+                params.get("ntfy_alertar_posiciones", True)
+            ),
+            modo_async=True,
         )
 
         if ntfy_alertas_precio:
@@ -150,6 +161,15 @@ class IntradayDashboardApp:
                 marco=marco_activo,
                 datos_mtf=datos_mtf,
             )
+            if evaluaciones_pos:
+                notificador.procesar_posiciones_abiertas(
+                    evaluaciones_pos,
+                    marco=marco_activo,
+                )
+            if cierres_auto_pos:
+                notificador.procesar_cierres_automaticos_posiciones(
+                    cierres_auto_pos,
+                )
 
     @staticmethod
     def _render_kpis(
@@ -157,6 +177,8 @@ class IntradayDashboardApp:
         marco_activo: str,
         cuadro_est: pd.DataFrame,
         scanner_df: pd.DataFrame,
+        resumen_portafolio: dict | None = None,
+        datos_mtf: dict | None = None,
     ) -> None:
         veredictos_norm = (
             cuadro_est["Veredicto"].astype(str).str.strip().str.upper()
@@ -178,10 +200,64 @@ class IntradayDashboardApp:
         gestion_riesgo_activa = bool(params.get("gestion_riesgo_activa", True))
         capital = float(params.get("capital", 0.0) or 0.0)
         riesgo_por_op = capital * float(params.get("riesgo_pct", 0.0) or 0.0)
+        cap_disp_kpi = (
+            float(resumen_portafolio.get("capital_disponible_usd", capital))
+            if (isinstance(resumen_portafolio, dict) and int(resumen_portafolio.get("n_abiertas", 0)) > 0)
+            else None
+        )
 
         riesgo_total = 0.0
+        n_activas_con_cap = n_activas
         if gestion_riesgo_activa and n_activas > 0:
-            if "Riesgo_USD" in accionables.columns:
+            if cap_disp_kpi is not None and isinstance(datos_mtf, dict):
+                n_activas_con_cap = 0
+                for _, fila_ac in accionables.iterrows():
+                    tk_ac = str(fila_ac.get("Ticker", "")).strip().upper()
+                    ver_ac = str(fila_ac.get("Veredicto", "")).strip()
+                    df_m_ac = datos_mtf.get(tk_ac, {}).get(marco_activo) if isinstance(datos_mtf.get(tk_ac), dict) else None
+                    px_ac, atr_ac = 0.0, 0.0
+                    if isinstance(df_m_ac, pd.DataFrame) and not df_m_ac.empty:
+                        if "Close" in df_m_ac.columns:
+                            s_c = pd.to_numeric(df_m_ac["Close"], errors="coerce").dropna()
+                            if not s_c.empty:
+                                px_ac = float(s_c.iloc[-1])
+                        for col_a in ("ATR", "ATR_14"):
+                            if col_a in df_m_ac.columns:
+                                s_a = pd.to_numeric(df_m_ac[col_a], errors="coerce").dropna()
+                                if not s_a.empty and float(s_a.iloc[-1]) > 0.0:
+                                    atr_ac = float(s_a.iloc[-1])
+                                    break
+                    orb_h_ac, orb_l_ac = None, None
+                    df_5m_ac = datos_mtf.get(tk_ac, {}).get("5m") if isinstance(datos_mtf.get(tk_ac), dict) else None
+                    if isinstance(df_5m_ac, pd.DataFrame) and not df_5m_ac.empty:
+                        try:
+                            fechas_5m_ac = (
+                                df_5m_ac["Fecha"]
+                                if "Fecha" in df_5m_ac.columns
+                                else pd.Series(df_5m_ac.index.date, index=df_5m_ac.index)
+                            )
+                            orb_df_ac = df_5m_ac[
+                                fechas_5m_ac == fechas_5m_ac.max()
+                            ].between_time("09:30", "09:44")
+                            if not orb_df_ac.empty:
+                                orb_h_ac = float(orb_df_ac["High"].max())
+                                orb_l_ac = float(orb_df_ac["Low"].min())
+                        except Exception:
+                            pass
+                    calc_ac = recalcular_fila_ejecucion(
+                        precio=px_ac,
+                        atr=atr_ac,
+                        veredicto=ver_ac,
+                        df_marco=df_m_ac,
+                        orb_high=orb_h_ac,
+                        orb_low=orb_l_ac,
+                        params=params,
+                        capital_disponible=cap_disp_kpi,
+                    )
+                    if calc_ac.get("accionable") and calc_ac.get("riesgo_usd") is not None:
+                        riesgo_total += float(calc_ac["riesgo_usd"])
+                        n_activas_con_cap += 1
+            elif "Riesgo_USD" in accionables.columns:
                 serie_r = pd.to_numeric(accionables["Riesgo_USD"], errors="coerce").dropna()
                 riesgo_total = (
                     float(serie_r.sum())
@@ -234,7 +310,10 @@ class IntradayDashboardApp:
         if not gestion_riesgo_activa:
             col5.metric("Riesgo por Operación", "-")
         elif n_activas > 0:
-            delta_txt = f"{n_activas} act · ${riesgo_total:,.0f} ({pct_cta:.1f}%)"
+            if cap_disp_kpi is not None and n_activas_con_cap == 0:
+                delta_txt = "Sin capital disponible"
+            else:
+                delta_txt = f"{n_activas_con_cap} act · ${riesgo_total:,.0f} ({pct_cta:.1f}%)"
             try:
                 col5.metric(
                     "Riesgo por Operación",
@@ -257,18 +336,30 @@ class IntradayDashboardApp:
             )
 
         slot_aviso_riesgo = st.empty()
+        avisos_riesgo = []
         if gestion_riesgo_activa and (n_activas >= 3 or pct_cta > 2.0):
             if n_activas == 1:
-                slot_aviso_riesgo.warning(
+                avisos_riesgo.append(
                     f"⚠️ Riesgo elevado: hay **1** señal activa por "
                     f"**\\${riesgo_total:,.2f}** (**{pct_cta:.2f}%** de la cuenta)."
                 )
             else:
-                slot_aviso_riesgo.warning(
+                avisos_riesgo.append(
                     f"⚠️ Riesgo simultáneo: hay **{n_activas}** señales activas que suman "
                     f"**\\${riesgo_total:,.2f}** (**{pct_cta:.2f}%** de la cuenta). "
                     "Si los activos se mueven juntos (mismo sector o índice), considera elegir solo los de mejor confluencia o reducir tamaño."
                 )
+        if isinstance(resumen_portafolio, dict) and gestion_riesgo_activa:
+            r_ab = float(resumen_portafolio.get("riesgo_abierto_usd", 0.0))
+            r_ab_pct = float(resumen_portafolio.get("riesgo_abierto_pct", 0.0))
+            n_ab = int(resumen_portafolio.get("n_abiertas", 0))
+            if n_ab > 0 and r_ab_pct > 2.0:
+                avisos_riesgo.append(
+                    f"💼 Riesgo abierto real elevado: tus **{n_ab}** posiciones activas comprometen "
+                    f"**\\${r_ab:,.2f}** (**{r_ab_pct:.2f}%** de la cuenta)."
+                )
+        if avisos_riesgo:
+            slot_aviso_riesgo.warning("  \n".join(avisos_riesgo))
         else:
             slot_aviso_riesgo.empty()
 
@@ -371,7 +462,11 @@ class IntradayDashboardApp:
         modo_replay = bool(params.get("modo_replay", False))
         replay_ts_iso = params.get("replay_ts_iso")
 
-        datos_mtf_raw, sync_meta = MarketDataService.obtener_datos_mtf_con_meta(params)
+        posiciones_todas = PositionManager.cargar_posiciones()
+        tickers_pos_abiertas = PositionManager.obtener_tickers_abiertos(posiciones_todas)
+        datos_mtf_raw, sync_meta = MarketDataService.obtener_datos_mtf_con_meta(
+            params, extra_tickers=tickers_pos_abiertas
+        )
         descargado_en_epoch = float(sync_meta.get("descargado_en_epoch", time.time()))
         hora_descarga_ny = datetime.fromtimestamp(
             descargado_en_epoch, tz=TZ_NY
@@ -509,9 +604,20 @@ class IntradayDashboardApp:
 
         slot_banner_replay = st.empty()
         if modo_replay and etq_replay:
+            aviso_pos_replay = ""
+            if tickers_pos_abiertas:
+                n_pos_rep = len(
+                    [p for p in posiciones_todas if p.get("estado") == "ABIERTA"]
+                )
+                tks_rep_txt = ", ".join(tickers_pos_abiertas)
+                aviso_pos_replay = (
+                    f"  \n⚠️ Tienes **{n_pos_rep}** posición(es) abierta(s) (**{tks_rep_txt}**): "
+                    "el monitoreo en vivo de SL/TP está pausado durante Replay; al volver a **⏹️ Vivo** "
+                    "se barrerán todas las velas posteriores a la entrada."
+                )
             slot_banner_replay.info(
                 f"⏪ **Modo Replay activo ({etq_replay})** — Todos los marcos están recortados a ese instante exacto sin datos futuros. "
-                "Notificaciones `ntfy` y grabación de señales en pausa."
+                f"Notificaciones `ntfy` y grabación de señales en pausa.{aviso_pos_replay}"
             )
         else:
             slot_banner_replay.empty()
@@ -543,14 +649,171 @@ class IntradayDashboardApp:
         datos_mtf_visibles = {
             tk: datos_mtf[tk] for tk in tickers_visibles if tk in datos_mtf
         }
-        scanner_df = IntradayScanner.generar_ranking_actividad(datos_mtf_visibles)
-        _, cuadro_ind, cuadro_est = MarketDataService.construir_advisor_y_tableros(
-            params=params,
-            datos_mtf=datos_mtf,
+        claves_ignorar_eval = {
+            "vistas",
+            "ocultar_favoritos",
+            "favoritos_ejecucion",
+            "filtro_filas_modo",
+            "filtro_filas_especificos",
+            "hm_filtro_estados_activo",
+            "hm_chk_long_alcista",
+            "hm_chk_neutral",
+            "hm_chk_short_bajista",
+            "hm_subconjuntos_estados",
+            "auto_refresh",
+            "sync_buffer_seg",
+            "grabar_senales",
+            "ntfy_activo",
+            "ntfy_tema",
+            "ntfy_alcance",
+            "ntfy_tipo_senal",
+            "ntfy_tickers_especificos",
+            "ntfy_reglas_tickers",
+            "ntfy_alertar_desaceleracion",
+            "ntfy_alertar_posiciones",
+            "ntfy_alertas_precio",
+            "alertas_precio_activas",
+            "alertas_precio_disparadas",
+            "condiciones_cierre_default",
+        }
+        params_eval_snap = {
+            k: v for k, v in params.items() if k not in claves_ignorar_eval
+        }
+        for _k_ss in (
+            "chk_ponderacion_score",
+            "slider_peso_est",
+            "slider_peso_ind",
+            "slider_peso_flujo",
+            "busqueda_direccional_1d_cb",
+            "modo_busqueda_1d_radio",
+        ):
+            if _k_ss in st.session_state:
+                params_eval_snap[f"_ss_{_k_ss}"] = st.session_state[_k_ss]
+        firma_params_eval = json.dumps(params_eval_snap, sort_keys=True, default=str)
+        cache_key_tableros = (
+            sig_raw,
+            bool(modo_replay),
+            str(replay_ts_iso or ""),
+            tuple(tickers_visibles),
+            str(marco_activo),
+            firma_params_eval,
         )
+        snap_tableros = st.session_state.get("_tableros_eval_cache")
+        if (
+            isinstance(snap_tableros, tuple)
+            and len(snap_tableros) == 5
+            and snap_tableros[0] == cache_key_tableros
+        ):
+            _, scanner_df, advisor_activo, cuadro_ind, cuadro_est = snap_tableros
+        else:
+            scanner_df = IntradayScanner.generar_ranking_actividad(datos_mtf_visibles)
+            advisor_activo, cuadro_ind, cuadro_est = MarketDataService.construir_advisor_y_tableros(
+                params=params,
+                datos_mtf=datos_mtf,
+            )
+            st.session_state["_tableros_eval_cache"] = (
+                cache_key_tableros,
+                scanner_df,
+                advisor_activo,
+                cuadro_ind,
+                cuadro_est,
+            )
 
         st.session_state["ultimo_datos_mtf"] = datos_mtf
         st.session_state["ultimo_cuadro_ind"] = cuadro_ind
+
+        if modo_replay:
+            motor_por_tk_marco = None
+        else:
+            pares_pos_sig = tuple(
+                sorted(
+                    {
+                        (
+                            str(p.get("ticker", "")).strip().upper(),
+                            str(p.get("marco", "5m") or "5m").strip(),
+                            str(
+                                (p.get("condiciones_cierre") or {}).get("marco_eval", "")
+                                if isinstance(p.get("condiciones_cierre"), dict)
+                                and (p.get("condiciones_cierre") or {}).get("activa")
+                                else ""
+                            ).strip(),
+                        )
+                        for p in posiciones_todas
+                        if str(p.get("estado", "")).upper() == "ABIERTA"
+                    }
+                )
+            )
+            cache_key_motor_pos = (cache_key_tableros, pares_pos_sig)
+            snap_motor_pos = st.session_state.get("_motor_pos_eval_cache")
+            if (
+                isinstance(snap_motor_pos, tuple)
+                and len(snap_motor_pos) == 2
+                and snap_motor_pos[0] == cache_key_motor_pos
+            ):
+                motor_por_tk_marco = snap_motor_pos[1]
+            else:
+                motor_por_tk_marco = MarketDataService.evaluar_motor_para_posiciones(
+                    advisor=advisor_activo,
+                    posiciones=posiciones_todas,
+                    datos_mtf_raw=datos_mtf_raw,
+                    cuadro_est_activo=cuadro_est,
+                    marco_activo=marco_activo,
+                )
+                st.session_state["_motor_pos_eval_cache"] = (
+                    cache_key_motor_pos,
+                    motor_por_tk_marco,
+                )
+        evaluaciones_pos = PositionManager.evaluar_posiciones_abiertas(
+            posiciones_todas,
+            datos_mtf_raw,
+            cuadro_est=(None if modo_replay else cuadro_est),
+            motor_por_tk_marco=motor_por_tk_marco,
+            tickers_radar=tickers_visibles,
+        )
+        posiciones_cerradas = [
+            p for p in posiciones_todas if str(p.get("estado", "")).upper() == "CERRADA"
+        ]
+        resumen_portafolio = PositionManager.resumir_portafolio(
+            evaluaciones_pos,
+            posiciones_cerradas,
+            capital_cuenta=float(params.get("capital", 25000.0)),
+        )
+
+        slot_alerta_posiciones = st.empty()
+        if not modo_replay and resumen_portafolio.get("n_alertas_salida", 0) > 0:
+            resumenes_al = []
+            for ev in evaluaciones_pos:
+                crit = ev.get("evento_critico")
+                if crit == "SL_TOCADO":
+                    reb = " (rebotó después)" if ev.get("reboto_tras_sl") else ""
+                    resumenes_al.append(
+                        f"**{ev['ticker']} ({ev['direccion']})** cruzó tu **SL (\\${float(ev.get('sl') or 0):,.2f})** "
+                        f"en **{ev.get('sl_tocado_etq')}**{reb}"
+                    )
+                elif crit == "TP_TOCADO":
+                    ret = " (retrocedió después)" if ev.get("retrocedio_tras_tp") else ""
+                    resumenes_al.append(
+                        f"**{ev['ticker']} ({ev['direccion']})** alcanzó tu **TP (\\${float(ev.get('tp') or 0):,.2f})** "
+                        f"en **{ev.get('tp_tocado_etq')}**{ret}"
+                    )
+                elif crit == "SL_Y_TP_MISMA_VELA":
+                    resumenes_al.append(
+                        f"**{ev['ticker']} ({ev['direccion']})** cruzó **SL y TP** en la misma vela (**{ev.get('sl_tocado_etq')}**)"
+                    )
+                elif crit == "CONDICION_CIERRE":
+                    mot_c = " · ".join(ev.get("condicion_motivos") or []) or ev.get("condicion_resumen", "")
+                    m_cond_al = ev.get("condicion_marco") or ev.get("marco", marco_activo)
+                    resumenes_al.append(
+                        f"⚡ **{ev['ticker']} ({ev['direccion']})** cumplió tu condición de salida ({m_cond_al}): {mot_c}"
+                    )
+            if resumenes_al:
+                slot_alerta_posiciones.error(
+                    "🚨 **Alerta de posición abierta:** "
+                    + " · ".join(resumenes_al)
+                    + ". Ve a la pestaña **5️⃣ Posiciones** para confirmar cierre o mantener abierta."
+                )
+        else:
+            slot_alerta_posiciones.empty()
 
         if cuadro_est.empty:
             st.warning(
@@ -581,6 +844,7 @@ class IntradayDashboardApp:
                 datos_mtf=datos_mtf,
                 cuadro_ind=cuadro_ind,
                 cuadro_est=cuadro_est,
+                evaluaciones_pos=evaluaciones_pos,
             )
 
         self._render_kpis(
@@ -588,13 +852,16 @@ class IntradayDashboardApp:
             marco_activo=marco_activo,
             cuadro_est=cuadro_est,
             scanner_df=scanner_df,
+            resumen_portafolio=resumen_portafolio,
+            datos_mtf=datos_mtf,
         )
 
-        tab1, tab2, tab3, tab4 = st.tabs([
+        tab1, tab2, tab3, tab4, tab5 = st.tabs([
             "1️⃣ Tablero de Decisión",
             "2️⃣ Escáner RVOL & Diagnóstico",
             "3️⃣ Gráfico de Velas",
             "4️⃣ Historial de Señales",
+            "5️⃣ Posiciones",
         ])
 
         with tab1:
@@ -603,6 +870,8 @@ class IntradayDashboardApp:
                 datos_mtf=datos_mtf,
                 cuadro_ind=cuadro_ind,
                 cuadro_est=cuadro_est,
+                posiciones_abiertas=evaluaciones_pos,
+                datos_mtf_raw=datos_mtf_raw,
             )
 
         with tab2:
@@ -616,12 +885,26 @@ class IntradayDashboardApp:
                 datos_mtf=datos_mtf_visibles,
                 marco_activo=marco_activo,
                 es_swing=es_swing,
+                posiciones_abiertas=evaluaciones_pos,
             )
 
         with tab4:
             self.tab_historial.render(
                 datos_mtf=datos_mtf_raw,
                 grabar_activo=grabar_activo,
+            )
+
+        with tab5:
+            self.tab_posiciones.render(
+                params=params,
+                datos_mtf_raw=datos_mtf_raw,
+                cuadro_est=cuadro_est,
+                evaluaciones_abiertas=evaluaciones_pos,
+                posiciones_cerradas=posiciones_cerradas,
+                resumen_portafolio=resumen_portafolio,
+                modo_replay=modo_replay,
+                motor_por_tk_marco=motor_por_tk_marco,
+                advisor_activo=advisor_activo,
             )
 
     def run(self):

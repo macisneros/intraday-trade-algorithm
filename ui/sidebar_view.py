@@ -96,6 +96,12 @@ class IntradaySidebarView:
                 completo.get("ntfy_alertar_desaceleracion", True),
             )
         )
+        completo["ntfy_alertar_posiciones"] = bool(
+            st.session_state.get(
+                "ntfy_alertar_posiciones",
+                completo.get("ntfy_alertar_posiciones", True),
+            )
+        )
         completo["ntfy_alertas_precio"] = bool(
             st.session_state.get(
                 "ntfy_alertas_precio",
@@ -107,6 +113,9 @@ class IntradaySidebarView:
         )
         completo["ntfy_reglas_tickers"] = dict(
             st.session_state.get("ntfy_reglas_tickers", {})
+        )
+        completo["condiciones_cierre_default"] = IntradayStateManager.leer_condiciones_cierre_vivas(
+            fallback=completo.get("condiciones_cierre_default")
         )
         completo["alertas_precio_activas"] = list(
             st.session_state.get("alertas_precio_activas", [])
@@ -195,6 +204,12 @@ class IntradaySidebarView:
         params["filtro_filas_especificos"] = list(
             st.session_state.get("filtro_filas_especificos", [])
         )
+        params["condiciones_cierre_default"] = IntradayStateManager._parsear_condiciones_cierre_default(
+            st.session_state.get(
+                "condiciones_cierre_default",
+                cfg.get("condiciones_cierre_default"),
+            )
+        )
         params["forzar_recarga"] = False
 
         params_completos = self._enriquecer_params_desde_session(params)
@@ -215,6 +230,9 @@ class IntradaySidebarView:
         if st.sidebar.button("💾 Guardar Configuración", use_container_width=True):
             IntradayStateManager.guardar_configuracion(params_completos)
             st.session_state["cfg_inicial"] = dict(params_completos)
+            st.session_state["condiciones_cierre_default"] = dict(
+                params_completos["condiciones_cierre_default"]
+            )
             st.sidebar.success("✅ Configuración guardada")
 
         if st.sidebar.button(
@@ -223,7 +241,7 @@ class IntradaySidebarView:
             use_container_width=True,
             help=(
                 "Restaura toda la barra lateral a los valores iniciales de fábrica "
-                "(conserva tus perfiles guardados y el historial de señales). Puedes deshacerlo con 1 clic."
+                "(conserva tus Chunckies guardados, tus posiciones y el historial de señales). Puedes deshacerlo con 1 clic."
             ),
         ):
             st.session_state["_pending_cfg_action"] = {

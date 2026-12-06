@@ -1,7 +1,9 @@
 user_config.csv
 user_presets.json
+user_positions.json
 senales_historial.csv
 .idea
 .venv
 .ntfy_historial.json
 .ntfy_alertas_precio_historial.json
+.ntfy_posiciones_historial.json

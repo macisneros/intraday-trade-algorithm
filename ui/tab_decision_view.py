@@ -1,13 +1,19 @@
 import numpy as np
 import pandas as pd
 import streamlit as st
-from sl_live_sync import es_veredicto_accionable, recalcular_fila_ejecucion
+from positions_manager import PositionManager
+from sl_live_sync import (
+    es_veredicto_accionable,
+    obtener_parametros_sl_activos,
+    recalcular_fila_ejecucion,
+)
 from ui.sidebar_helpers import (
     filtrar_df_por_ticker,
     filtrar_heatmaps_conjuntos_por_estados,
     normalizar_subconjuntos_hm,
 )
 from ui.charts_view import IntradayChartsView
+from ui.tab_posiciones_view import extraer_plan_ticker_desde_tablero
 
 
 class TabDecisionView:
@@ -24,7 +30,7 @@ class TabDecisionView:
             return "background-color: #ff1744; color: #ffffff; font-weight: 800;"
         if txt == "VENTA DESACELERANDO":
             return "background-color: #ef6c00; color: #ffffff; font-weight: 800;"
-        if any(k in txt for k in ("EXTENDIDO", "LATERAL", "RECHAZO", "CERCA")):
+        if any(k in txt for k in ("EXTENDIDO", "LATERAL", "RECHAZO", "CERCA", "SIN CAPITAL")):
             return "background-color: #f39c12; color: #000000; font-weight: 700;"
         return "background-color: #2f3542; color: #ced6e0; font-weight: 500;"
 
@@ -137,6 +143,8 @@ class TabDecisionView:
         datos_mtf: dict,
         cuadro_ind: pd.DataFrame,
         cuadro_est: pd.DataFrame,
+        posiciones_abiertas: list[dict] | None = None,
+        datos_mtf_raw: dict | None = None,
     ):
         marco_activo = params["marco"]
         cols_base = [
@@ -173,11 +181,20 @@ class TabDecisionView:
         inversiones_reales: dict = {}
         veredictos_finales: dict = {}
         gestion_riesgo_activa = bool(params.get("gestion_riesgo_activa", True))
-        permitir_frac = bool(
-            st.session_state.get(
-                "chk_acciones_fraccionadas",
-                params.get("permitir_fraccionadas", False),
+        sl_cfg_vivo = obtener_parametros_sl_activos(params)
+        permitir_frac = bool(sl_cfg_vivo.get("permitir_fraccionadas", False))
+        cap_info_tab1 = (
+            PositionManager.calcular_capital_disponible(
+                posiciones_abiertas,
+                capital_cuenta=float(sl_cfg_vivo.get("capital", params.get("capital", 25000.0))),
             )
+            if (gestion_riesgo_activa and posiciones_abiertas is not None)
+            else None
+        )
+        capital_disponible_tab1 = (
+            float(cap_info_tab1["capital_disponible"])
+            if isinstance(cap_info_tab1, dict)
+            else None
         )
 
         for idx_fila, fila_est in cuadro_est.iterrows():
@@ -241,6 +258,7 @@ class TabDecisionView:
                 orb_high=orb_h_fila,
                 orb_low=orb_l_fila,
                 params=params,
+                capital_disponible=capital_disponible_tab1,
             )
             if (
                 calc_vivo["acciones"] is None
@@ -252,7 +270,11 @@ class TabDecisionView:
                 df_ejecucion.at[idx_fila, "TP"] = "-"
                 inversiones_reales[idx_fila] = "-"
                 riesgos_reales[idx_fila] = "-"
-                veredictos_finales[idx_fila] = "ESPERAR / NEUTRAL"
+                veredictos_finales[idx_fila] = (
+                    f"{ver_fila} (SIN CAPITAL)"
+                    if calc_vivo.get("sin_capital_disponible")
+                    else "ESPERAR / NEUTRAL"
+                )
                 if (
                     params.get("espacio_solo_con_veredicto", False)
                     and "Espacio" in df_ejecucion.columns
@@ -576,6 +598,51 @@ class TabDecisionView:
 
         if not ocultar_ejecucion:
             st.markdown("#### Cuadro Detallado de Ejecución y Sizing")
+            if (
+                gestion_riesgo_activa
+                and isinstance(cap_info_tab1, dict)
+                and cap_info_tab1["n_abiertas"] > 0
+            ):
+                tope_op_cfg_t1 = float(cap_info_tab1["capital_cuenta"]) * (
+                    float(sl_cfg_vivo.get("exposicion_max_pct", 50.0)) / 100.0
+                )
+                tope_ef_t1 = min(tope_op_cfg_t1, float(cap_info_tab1["capital_disponible"]))
+                if float(cap_info_tab1["capital_disponible"]) <= 0.0:
+                    st.warning(
+                        f"⚠️ Sin capital disponible (**\\$0.00** libres · invertido: "
+                        f"**\\${cap_info_tab1['capital_invertido']:,.2f}** en {cap_info_tab1['n_abiertas']} pos.): "
+                        "las nuevas señales no tienen tamaño asignado hasta liberar capital."
+                    )
+                else:
+                    st.caption(
+                        f"💰 Sizing ajustado a capital disponible: **\\${cap_info_tab1['capital_disponible']:,.2f}** libres "
+                        f"de \\${cap_info_tab1['capital_cuenta']:,.2f} "
+                        f"(invertido: \\${cap_info_tab1['capital_invertido']:,.2f} en {cap_info_tab1['n_abiertas']} pos.) · "
+                        f"Tope efectivo/op: **\\${tope_ef_t1:,.2f}**"
+                    )
+            if posiciones_abiertas:
+                tks_en_tabla = set(df_ejecucion["Ticker"].astype(str).str.upper())
+                en_radar = [
+                    ev
+                    for ev in posiciones_abiertas
+                    if str(ev.get("ticker", "")).upper() in tks_en_tabla
+                ]
+                if en_radar:
+                    chips = []
+                    for ev in en_radar:
+                        r_val = ev.get("r_actual")
+                        if r_val is not None:
+                            r_f = 0.0 if abs(float(r_val)) < 0.005 else float(r_val)
+                            r_s = f" · {'0.00R' if r_f == 0.0 else f'{r_f:+.2f}R'}"
+                        else:
+                            r_s = ""
+                        al_s = (
+                            " · 🚨 SL"
+                            if ev.get("evento_critico") == "SL_TOCADO"
+                            else (" · 🎯 TP" if ev.get("evento_critico") == "TP_TOCADO" else "")
+                        )
+                        chips.append(f"**{ev['ticker']}** ({ev['direccion']}{r_s}{al_s})")
+                    st.caption(f"📌 Posiciones abiertas en este radar: {' · '.join(chips)}")
             if not columnas_visibles:
                 st.info("Todavía no se han añadido vistas")
             else:
@@ -586,3 +653,261 @@ class TabDecisionView:
                     umbral_espacio_pct=float(params.get("espacio_min_tp_pct", 50.0)),
                     umbral_espacio_atr=float(params.get("espacio_min_atr", 1.50)),
                 )
+
+        fb_tab1 = st.session_state.pop("_tab1_pos_feedback", None)
+        if fb_tab1:
+            st.session_state["exp_tab1_pos_rapida"] = True
+        elif "exp_tab1_pos_rapida" not in st.session_state:
+            st.session_state["exp_tab1_pos_rapida"] = False
+        try:
+            exp_tab1 = st.expander(
+                "📌 Registrar posición rápida desde el tablero",
+                key="exp_tab1_pos_rapida",
+                on_change="rerun",
+            )
+        except TypeError:
+            exp_tab1 = st.expander(
+                "📌 Registrar posición rápida desde el tablero",
+                expanded=bool(fb_tab1),
+            )
+        with exp_tab1:
+            if isinstance(fb_tab1, (tuple, list)) and len(fb_tab1) == 2:
+                niv_t1, msg_t1 = fb_tab1
+                if niv_t1 == "success":
+                    st.success(msg_t1)
+                elif niv_t1 == "warning":
+                    st.warning(msg_t1)
+                elif niv_t1 == "error":
+                    st.error(msg_t1)
+                else:
+                    st.info(msg_t1)
+
+            if bool(params.get("modo_replay", False)):
+                st.caption(
+                    "⏪ Sal de Modo Replay (⏹️ Vivo) para abrir posiciones reales al precio actual de mercado."
+                )
+            elif PositionManager.es_fin_de_semana_ny():
+                st.info(
+                    "🏖️ **Mercado cerrado (fin de semana)** — La bolsa no opera sábados ni domingos; "
+                    "no se pueden abrir posiciones en vivo hoy. Si quieres anotar una operación de un día hábil anterior, "
+                    "usa **Entrada manual** en **5️⃣ Posiciones**."
+                )
+            else:
+                df_ord_p = cuadro_est.copy()
+                df_ord_p["_prio"] = df_ord_p["Veredicto"].apply(
+                    lambda v: 0 if es_veredicto_accionable(v) else 1
+                )
+                df_ord_p = df_ord_p.sort_values(["_prio", "Ticker"])
+                tks_rap = [
+                    str(t).strip().upper()
+                    for t in df_ord_p["Ticker"].tolist()
+                    if str(t).strip()
+                ]
+                ver_rap = {
+                    str(f["Ticker"]).strip().upper(): str(f.get("Veredicto", "NEUTRAL")).strip()
+                    for _, f in df_ord_p.iterrows()
+                }
+                if tks_rap:
+                    tk_q = st.selectbox(
+                        "Activo a operar:",
+                        options=tks_rap,
+                        format_func=lambda t: f"{t} — {ver_rap.get(t, 'NEUTRAL')}",
+                        key="tab1_pos_rapida_ticker",
+                    )
+                    datos_ref_q = datos_mtf_raw if datos_mtf_raw is not None else datos_mtf
+                    plan_base_q = extraer_plan_ticker_desde_tablero(
+                        tk_q, cuadro_est, datos_ref_q, params
+                    )
+                    q1, q2, q3, q4, q5 = st.columns(5)
+                    dir_q = q1.selectbox(
+                        "Dir.",
+                        options=["LONG", "SHORT"],
+                        index=0 if plan_base_q["direccion"] == "LONG" else 1,
+                        key=f"tab1_q_dir_{tk_q}",
+                    )
+                    plan_q = extraer_plan_ticker_desde_tablero(
+                        tk_q,
+                        cuadro_est,
+                        datos_ref_q,
+                        params,
+                        direccion_override=dir_q,
+                        posiciones_abiertas=posiciones_abiertas,
+                    )
+                    cap_sig_q = (
+                        round(float(capital_disponible_tab1), 2)
+                        if capital_disponible_tab1 is not None
+                        else None
+                    )
+                    k_tab1_qty = f"tab1_q_qty_{tk_q}_{dir_q}"
+                    def_tab1_qty = max(0.01, float(plan_q["cantidad"]))
+                    if st.session_state.get(f"_tab1_q_cap_sig_{tk_q}_{dir_q}") != cap_sig_q:
+                        st.session_state[f"_tab1_q_cap_sig_{tk_q}_{dir_q}"] = cap_sig_q
+                        st.session_state[k_tab1_qty] = def_tab1_qty
+                    else:
+                        q_t1_cur = st.session_state.get(k_tab1_qty, def_tab1_qty)
+                        st.session_state[k_tab1_qty] = max(
+                            0.0001, float(def_tab1_qty if q_t1_cur is None else q_t1_cur)
+                        )
+                    px_q = q2.number_input(
+                        "Entrada ($)",
+                        min_value=0.01,
+                        value=max(0.01, round(float(plan_q["precio_entrada"]), 2)),
+                        step=0.05,
+                        format="%.2f",
+                        key=f"tab1_q_px_{tk_q}",
+                    )
+                    qty_q = q3.number_input(
+                        "Acciones",
+                        min_value=0.0001,
+                        step=1.0,
+                        format="%.2f",
+                        key=k_tab1_qty,
+                    )
+                    sl_q = q4.number_input(
+                        "SL ($ · 0=sin SL)",
+                        min_value=0.0,
+                        value=max(0.0, round(float(plan_q["sl"]), 2)),
+                        step=0.05,
+                        format="%.2f",
+                        key=f"tab1_q_sl_{tk_q}_{dir_q}",
+                    )
+                    tp_q = q5.number_input(
+                        "TP ($ · 0=sin TP)",
+                        min_value=0.0,
+                        value=max(0.0, round(float(plan_q["tp"]), 2)),
+                        step=0.05,
+                        format="%.2f",
+                        key=f"tab1_q_tp_{tk_q}_{dir_q}",
+                    )
+
+                    px_mkt_q = float(plan_q["precio_entrada"])
+                    errores_q = PositionManager.validar_niveles_posicion(
+                        direccion=dir_q,
+                        precio_entrada=float(px_q),
+                        sl=(float(sl_q) if sl_q > 0.0 else None),
+                        tp=(float(tp_q) if tp_q > 0.0 else None),
+                        cantidad=float(qty_q),
+                        es_apertura=True,
+                        precio_actual_ref=px_mkt_q,
+                    )
+                    errs_riesgo_q, _ = PositionManager.validar_riesgo_y_capital_posicion(
+                        direccion=dir_q,
+                        precio_entrada=float(px_q),
+                        cantidad=float(qty_q),
+                        sl=(float(sl_q) if sl_q > 0.0 else None),
+                        posiciones_abiertas=posiciones_abiertas,
+                        gestion_riesgo_activa=bool(params.get("gestion_riesgo_activa", True)),
+                        capital_cuenta=float(params.get("capital", 25000.0)),
+                        riesgo_pct=float(params.get("riesgo_pct", 0.005)),
+                        exposicion_max_pct=float(params.get("exposicion_max_pct", 50.0)),
+                        permitir_fraccionadas=bool(params.get("permitir_fraccionadas", False)),
+                        es_edicion=False,
+                    )
+                    if bool(params.get("gestion_riesgo_activa", True)):
+                        cap_q = PositionManager.calcular_capital_disponible(
+                            posiciones_abiertas,
+                            capital_cuenta=float(params.get("capital", 25000.0)),
+                        )
+                        tope_q = float(params.get("capital", 25000.0)) * (
+                            float(params.get("exposicion_max_pct", 50.0)) / 100.0
+                        )
+                        st.caption(
+                            f"💵 Inversión: **\\${float(px_q) * float(qty_q):,.2f}** · "
+                            f"Disponible: **\\${cap_q['capital_disponible']:,.2f}** · "
+                            f"Tope/op ({float(params.get('exposicion_max_pct', 50.0)):.0f}%): **\\${tope_q:,.2f}**"
+                        )
+                    errs_px_q, avisos_px_q = PositionManager.validar_coherencia_precio_mercado(
+                        precio_entrada=float(px_q),
+                        precio_ref=px_mkt_q,
+                        ticker=tk_q,
+                    )
+                    errores_q.extend(errs_px_q)
+                    for err_q in errores_q:
+                        st.error(f"⚠️ {err_q.replace('$', '\\$')}")
+                    for av_px_q in avisos_px_q:
+                        st.warning(f"⚠️ {av_px_q.replace('$', '\\$')}")
+                    forzar_riesgo_q = True
+                    if errs_riesgo_q:
+                        for err_rq in errs_riesgo_q:
+                            st.warning(f"⚠️ {err_rq.replace('$', '\\$')}")
+                        forzar_riesgo_q = st.checkbox(
+                            "Forzar registro superando límites de Gestión de Riesgo / Capital (orden ya ejecutada en bróker)",
+                            value=False,
+                            key=f"tab1_forzar_riesgo_{tk_q}",
+                        )
+
+                    existentes_q = [
+                        ev
+                        for ev in (posiciones_abiertas or [])
+                        if str(ev.get("ticker", "")).upper() == tk_q
+                    ]
+                    es_dup_exacta_q = PositionManager.es_duplicada_abierta(
+                        posiciones_abiertas,
+                        ticker=tk_q,
+                        direccion=dir_q,
+                        precio_entrada=float(px_q),
+                        cantidad=float(qty_q),
+                        sl=(float(sl_q) if sl_q > 0.0 else None),
+                        tp=(float(tp_q) if tp_q > 0.0 else None),
+                        entrada_ts=plan_q["entrada_ts"],
+                        exigir_misma_hora=True,
+                    )
+                    permitir_extra_q = True
+                    if es_dup_exacta_q:
+                        st.error(
+                            f"⚠️ Ya existe una posición abierta idéntica en **{tk_q} ({dir_q})** "
+                            "con el mismo precio, cantidad y niveles."
+                        )
+                        permitir_extra_q = False
+                    elif existentes_q:
+                        opuestas_q = [
+                            ev for ev in existentes_q if str(ev.get("direccion", "")).upper() != dir_q
+                        ]
+                        aviso_op_q = (
+                            f" (incluye dirección opuesta: **{opuestas_q[0]['direccion']}**)"
+                            if opuestas_q
+                            else ""
+                        )
+                        st.info(
+                            f"📌 Ya tienes **{len(existentes_q)}** posición(es) abierta(s) en **{tk_q}**{aviso_op_q}."
+                        )
+                        permitir_extra_q = st.checkbox(
+                            f"Confirmar añadir otra entrada en {tk_q}",
+                            value=False,
+                            key=f"tab1_allow_extra_{tk_q}_{len(existentes_q)}",
+                        )
+
+                    if st.button(
+                        f"📌 Tomar posición en {tk_q} ({dir_q})",
+                        key="btn_tab1_tomar_posicion",
+                        type="primary",
+                        disabled=bool(errores_q) or not permitir_extra_q or not forzar_riesgo_q,
+                        use_container_width=True,
+                    ):
+                        try:
+                            PositionManager.abrir_posicion(
+                                ticker=tk_q,
+                                direccion=dir_q,
+                                precio_entrada=float(px_q),
+                                cantidad=float(qty_q),
+                                sl=(float(sl_q) if sl_q > 0.0 else None),
+                                tp=(float(tp_q) if tp_q > 0.0 else None),
+                                marco=plan_q["marco"],
+                                setup=plan_q["setup"],
+                                entrada_ts=plan_q["entrada_ts"],
+                                params_riesgo=params,
+                                ignorar_limites_riesgo=bool(errs_riesgo_q and forzar_riesgo_q),
+                                permitir_duplicado=bool(existentes_q and permitir_extra_q),
+                            )
+                            msg_ok = (
+                                f"✅ Posición **{tk_q} ({dir_q})** registrada (@ \\${float(px_q):,.2f}). "
+                                "Puedes gestionarla en **5️⃣ Posiciones**."
+                            )
+                            st.session_state["_tab1_pos_feedback"] = ("success", msg_ok)
+                            st.session_state["_posiciones_feedback"] = ("success", msg_ok)
+                            try:
+                                st.rerun(scope="app")
+                            except TypeError:
+                                st.rerun()
+                        except ValueError as exc:
+                            st.error(f"⚠️ {str(exc).replace('$', '\\$')}")

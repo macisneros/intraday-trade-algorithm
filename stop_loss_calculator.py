@@ -302,6 +302,7 @@ def calcular_ejecucion_trade(
     delta_sl_pct: float | None = None,
     exposicion_max_pct: float = 100.0,
     permitir_fraccionadas: bool = False,
+    capital_disponible: float | None = None,
 ) -> dict[str, Any]:
     """Calcula Acciones, Inversión_$, SL, TP y Riesgo_$ solo cuando el veredicto es accionable."""
     direccion = normalizar_direccion_veredicto(veredicto)
@@ -315,6 +316,8 @@ def calcular_ejecucion_trade(
             "tp": None,
             "riesgo_usd": None,
             "stop_dist": 0.0,
+            "limitado_por_disponible": False,
+            "sin_capital_disponible": False,
         }
 
     stop_dist = calcular_distancia_stop_loss(
@@ -344,6 +347,8 @@ def calcular_ejecucion_trade(
             "tp": None,
             "riesgo_usd": None,
             "stop_dist": 0.0,
+            "limitado_por_disponible": False,
+            "sin_capital_disponible": False,
         }
 
     cap_val = max(0.0, _a_float_seguro(capital, 0.0))
@@ -352,31 +357,50 @@ def calcular_ejecucion_trade(
     exp_pct = float(np.clip(_a_float_seguro(exposicion_max_pct, 100.0), 5.0, 100.0))
 
     riesgo_presupuesto = cap_val * r_pct
-    poder_compra_trade = cap_val * (exp_pct / 100.0)
+    tope_exposicion = cap_val * (exp_pct / 100.0)
+    cap_disp_val = (
+        max(0.0, _a_float_seguro(capital_disponible, 0.0))
+        if capital_disponible is not None
+        else None
+    )
+    poder_compra_trade = (
+        min(tope_exposicion, cap_disp_val)
+        if cap_disp_val is not None
+        else tope_exposicion
+    )
+    limitado_por_disponible = bool(
+        cap_disp_val is not None and cap_disp_val < tope_exposicion - 1e-9
+    )
     usar_frac = bool(permitir_fraccionadas)
 
-    if usar_frac:
-        acciones_riesgo = (riesgo_presupuesto / stop_dist) if riesgo_presupuesto > 0.0 else 0.0
-        max_acciones_capital = (
-            (poder_compra_trade / precio_val)
-            if poder_compra_trade > 0.0 and precio_val > 0.0
-            else 0.0
-        )
-        acciones_brutas = min(acciones_riesgo, max_acciones_capital)
-        if acciones_brutas >= 1.0:
-            acciones = math.floor(acciones_brutas * 100.0 + 1e-9) / 100.0
-        else:
-            acciones = math.floor(acciones_brutas * 10000.0 + 1e-9) / 10000.0
-    else:
-        acciones_riesgo = int(riesgo_presupuesto // stop_dist) if riesgo_presupuesto > 0.0 else 0
-        max_acciones_capital = (
-            int(poder_compra_trade // precio_val)
-            if poder_compra_trade > 0.0 and precio_val > 0.0
+    def _calcular_acciones_con_tope(tope_usd: float):
+        if usar_frac:
+            acc_r = (riesgo_presupuesto / stop_dist) if riesgo_presupuesto > 0.0 else 0.0
+            max_acc_c = (
+                (tope_usd / precio_val)
+                if tope_usd > 0.0 and precio_val > 0.0
+                else 0.0
+            )
+            acc_b = min(acc_r, max_acc_c)
+            if acc_b >= 1.0:
+                return math.floor(acc_b * 100.0 + 1e-9) / 100.0
+            return math.floor(acc_b * 10000.0 + 1e-9) / 10000.0
+        acc_r = int(riesgo_presupuesto // stop_dist) if riesgo_presupuesto > 0.0 else 0
+        max_acc_c = (
+            int(tope_usd // precio_val)
+            if tope_usd > 0.0 and precio_val > 0.0
             else 0
         )
-        acciones = min(acciones_riesgo, max_acciones_capital)
+        return min(acc_r, max_acc_c)
+
+    acciones = _calcular_acciones_con_tope(poder_compra_trade)
 
     if acciones <= 0:
+        acciones_con_tope_full = (
+            _calcular_acciones_con_tope(tope_exposicion)
+            if limitado_por_disponible
+            else 0
+        )
         return {
             "accionable": False,
             "acciones": None,
@@ -385,6 +409,8 @@ def calcular_ejecucion_trade(
             "tp": None,
             "riesgo_usd": None,
             "stop_dist": stop_dist,
+            "limitado_por_disponible": limitado_por_disponible,
+            "sin_capital_disponible": bool(acciones_con_tope_full > 0),
         }
 
     if direccion == "COMPRA":
@@ -405,4 +431,6 @@ def calcular_ejecucion_trade(
         "tp": round(float(tp_precio), 2),
         "riesgo_usd": round(float(riesgo_real), 2),
         "stop_dist": float(stop_dist),
+        "limitado_por_disponible": limitado_por_disponible,
+        "sin_capital_disponible": False,
     }

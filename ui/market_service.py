@@ -19,6 +19,25 @@ _REGEX_TICKER_VALIDO = re.compile(r"^[A-Z0-9^][A-Z0-9.\-^=]{0,11}$")
 _TTL_DIARIO_DEFAULT = int(getattr(config, "TTL_HISTORICO_DIARIO_SEG", 1800))
 
 
+@st.cache_data(ttl=1800, show_spinner=False)
+def _descargar_diario_ref_yf(ticker_norm: str) -> pd.DataFrame:
+    """Descarga y cachea velas 1D para validar precios de referencia de tickers fuera del radar."""
+    try:
+        import yfinance as yf
+
+        hist = yf.Ticker(ticker_norm).history(
+            period="5y", interval="1d", auto_adjust=True
+        )
+        if not isinstance(hist, pd.DataFrame) or hist.empty:
+            return pd.DataFrame()
+        cols = [c for c in ("Open", "High", "Low", "Close") if c in hist.columns]
+        if "Close" not in cols:
+            return pd.DataFrame()
+        return hist[cols].dropna(subset=["Close"])
+    except Exception:
+        return pd.DataFrame()
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def _verificar_ticker_en_yf(ticker_norm: str) -> bool:
     """Comprueba rápidamente en Yahoo Finance si un ticker tiene velas recientes válidas."""
@@ -129,6 +148,114 @@ class MarketDataService:
         return False, "sin datos recientes"
 
     @classmethod
+    def obtener_referencia_precio_fecha(
+        cls,
+        ticker: str,
+        fecha_o_ts=None,
+        datos_mtf_raw: dict | None = None,
+    ) -> dict | None:
+        """
+        Devuelve {'precio_ref', 'low', 'high', 'fecha'} para cualquier ticker (en radar o fuera de radar)
+        en la fecha/hora NY indicada, para validar que el precio de entrada sea coherente con el mercado.
+        """
+        tk = str(ticker or "").strip().upper()
+        if not tk or not _REGEX_TICKER_VALIDO.match(tk):
+            return None
+
+        ts_ny = None
+        if fecha_o_ts is not None:
+            try:
+                ts_tmp = pd.Timestamp(fecha_o_ts)
+                if not pd.isna(ts_tmp):
+                    ts_ny = (
+                        ts_tmp.tz_localize("America/New_York")
+                        if ts_tmp.tzinfo is None
+                        else ts_tmp.tz_convert("America/New_York")
+                    )
+            except Exception:
+                ts_ny = None
+
+        def _extraer_de_df(df: pd.DataFrame, es_diario: bool) -> dict | None:
+            if not isinstance(df, pd.DataFrame) or df.empty or "Close" not in df.columns:
+                return None
+            idx = df.index
+            if not isinstance(idx, pd.DatetimeIndex):
+                return None
+            if idx.tz is None:
+                idx_ny = (
+                    idx.tz_localize("America/New_York")
+                    if es_diario
+                    else idx.tz_localize("UTC").tz_convert("America/New_York")
+                )
+            else:
+                idx_ny = idx.tz_convert("America/New_York")
+
+            closes = pd.to_numeric(df["Close"], errors="coerce")
+            valid = closes.notna() & (closes > 0.0)
+            if not valid.any():
+                return None
+            df_v = df.loc[valid]
+            idx_v = idx_ny[valid.to_numpy()]
+
+            if ts_ny is None:
+                pos = len(df_v) - 1
+            elif es_diario:
+                fechas_v = pd.Index(idx_v.date)
+                f_obj = ts_ny.date()
+                if f_obj in fechas_v:
+                    pos = int(fechas_v.get_loc(f_obj))
+                    if isinstance(pos, slice):
+                        pos = pos.stop - 1
+                    elif isinstance(pos, np.ndarray):
+                        pos = int(np.where(pos)[0][-1])
+                else:
+                    if (fechas_v[0] - f_obj).days > 10:
+                        return None
+                    pos = int(fechas_v.searchsorted(f_obj, side="right")) - 1
+                    pos = max(0, min(pos, len(df_v) - 1))
+            else:
+                if not (idx_v[0] <= ts_ny <= idx_v[-1]):
+                    return None
+                pos = int(idx_v.searchsorted(ts_ny, side="right")) - 1
+                pos = max(0, min(pos, len(df_v) - 1))
+
+            fila = df_v.iloc[pos]
+            px = float(fila["Close"])
+            if not np.isfinite(px) or px <= 0.0:
+                return None
+            low_v = pd.to_numeric(fila.get("Low"), errors="coerce") if "Low" in df_v.columns else np.nan
+            high_v = pd.to_numeric(fila.get("High"), errors="coerce") if "High" in df_v.columns else np.nan
+            return {
+                "precio_ref": round(px, 2 if px >= 1.0 else 4),
+                "low": round(float(low_v), 2 if float(low_v) >= 1.0 else 4) if np.isfinite(low_v) and float(low_v) > 0.0 else None,
+                "high": round(float(high_v), 2 if float(high_v) >= 1.0 else 4) if np.isfinite(high_v) and float(high_v) > 0.0 else None,
+                "fecha": idx_v[pos].strftime("%Y-%m-%d"),
+            }
+
+        info_tk = datos_mtf_raw.get(tk) if isinstance(datos_mtf_raw, dict) else None
+        if isinstance(info_tk, dict):
+            ref_intra = None
+            for m_i in ("5m", "15m", "1h", "4h"):
+                ref_intra = _extraer_de_df(info_tk.get(m_i), es_diario=False)
+                if ref_intra is not None:
+                    break
+            ref_1d = _extraer_de_df(info_tk.get("1D"), es_diario=True)
+            if ref_intra is not None:
+                if ref_1d is not None and ref_1d["fecha"] == ref_intra["fecha"]:
+                    ref_intra["low"] = ref_1d["low"]
+                    ref_intra["high"] = ref_1d["high"]
+                return ref_intra
+            if ref_1d is not None:
+                return ref_1d
+
+        if not _verificar_ticker_en_yf(tk):
+            return None
+        df_yf = _descargar_diario_ref_yf(tk)
+        if not df_yf.empty:
+            return _extraer_de_df(df_yf, es_diario=True)
+        return None
+
+    @classmethod
     def recortar_sesion_regular_mtf(
         cls,
         datos_mtf: dict[str, dict[str, pd.DataFrame]],
@@ -181,7 +308,11 @@ class MarketDataService:
         return salida
 
     @classmethod
-    def obtener_datos_mtf_con_meta(cls, params: dict) -> tuple[dict, dict]:
+    def obtener_datos_mtf_con_meta(
+        cls,
+        params: dict,
+        extra_tickers: list[str] | tuple[str, ...] | set[str] | None = None,
+    ) -> tuple[dict, dict]:
         tickers_sel = params["tickers"]
         auto_activo = bool(params.get("auto_refresh", True))
         modo_replay = bool(params.get("modo_replay", False))
@@ -274,7 +405,10 @@ class MarketDataService:
         tickers_tuple = tuple(
             sorted({str(t).strip().upper() for t in tickers_sel if str(t).strip()})
         )
-        requeridos = list(dict.fromkeys(list(tickers_tuple) + ["SPY"]))
+        extras_limpios = [
+            str(t).strip().upper() for t in (extra_tickers or []) if str(t).strip()
+        ]
+        requeridos = list(dict.fromkeys(list(tickers_tuple) + extras_limpios + ["SPY"]))
 
         # Nivel 1: Caché intradía (5m -> 15m/1h/4h) alineado al slot de cierre
         meta_intradia = (
@@ -574,3 +708,79 @@ class MarketDataService:
         )
 
         return advisor, cuadro_ind, cuadro_est
+
+    @classmethod
+    def evaluar_motor_para_posiciones(
+        cls,
+        *,
+        advisor: MultiTimeframeIntradayAdvisor,
+        posiciones: list[dict] | None,
+        datos_mtf_raw: dict | None,
+        cuadro_est_activo: pd.DataFrame | None = None,
+        marco_activo: str | None = None,
+        pares_extra: list[tuple[str, str]] | None = None,
+    ) -> dict[tuple[str, str], dict]:
+        """
+        Evalúa el motor Warren en el marco propio de cada posición abierta (y pares extra opcionales).
+        Reutiliza filas de `cuadro_est_activo` cuando el ticker y marco coinciden; solo calcula
+        bajo demanda marcos distintos o tickers fuera del radar actual.
+        """
+        salida: dict[tuple[str, str], dict] = {}
+        if not isinstance(datos_mtf_raw, dict):
+            return salida
+
+        marco_act = str(marco_activo or "").strip()
+        mapa_activo: dict[str, dict] = {}
+        if (
+            isinstance(cuadro_est_activo, pd.DataFrame)
+            and not cuadro_est_activo.empty
+            and "Ticker" in cuadro_est_activo.columns
+        ):
+            for _, fila in cuadro_est_activo.iterrows():
+                tk_f = str(fila.get("Ticker", "")).strip().upper()
+                if tk_f:
+                    mapa_activo[tk_f] = fila.to_dict()
+
+        pares_req: list[tuple[str, str]] = []
+        for p in posiciones or []:
+            if not isinstance(p, dict) or str(p.get("estado", "")).upper() != "ABIERTA":
+                continue
+            tk_p = str(p.get("ticker", "")).strip().upper()
+            m_p = str(p.get("marco", "5m") or "5m").strip() or "5m"
+            if tk_p:
+                pares_req.append((tk_p, m_p))
+                cond_p = p.get("condiciones_cierre")
+                if isinstance(cond_p, dict) and cond_p.get("activa"):
+                    m_cond = str(cond_p.get("marco_eval", "") or "").strip()
+                    if m_cond:
+                        pares_req.append((tk_p, m_cond))
+        for par in pares_extra or []:
+            if isinstance(par, (tuple, list)) and len(par) == 2:
+                tk_e = str(par[0] or "").strip().upper()
+                m_e = str(par[1] or "5m").strip() or "5m"
+                if tk_e:
+                    pares_req.append((tk_e, m_e))
+
+        faltantes_por_marco: dict[str, list[str]] = {}
+        for tk_p, m_p in dict.fromkeys(pares_req):
+            if m_p == marco_act and tk_p in mapa_activo:
+                salida[(tk_p, m_p)] = mapa_activo[tk_p]
+            elif tk_p in datos_mtf_raw:
+                faltantes_por_marco.setdefault(m_p, []).append(tk_p)
+
+        for m_p, tks_m in faltantes_por_marco.items():
+            try:
+                _, df_est_m = advisor.generar_tableros(datos_mtf_raw, tks_m, marco=m_p)
+                if (
+                    isinstance(df_est_m, pd.DataFrame)
+                    and not df_est_m.empty
+                    and "Ticker" in df_est_m.columns
+                ):
+                    for _, fila in df_est_m.iterrows():
+                        tk_f = str(fila.get("Ticker", "")).strip().upper()
+                        if tk_f:
+                            salida[(tk_f, m_p)] = fila.to_dict()
+            except Exception:
+                continue
+
+        return salida

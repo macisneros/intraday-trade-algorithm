@@ -170,6 +170,7 @@ SECCIONES_PRESET: dict[str, dict] = {
         "claves": (
             "ntfy_activo",
             "ntfy_alertar_desaceleracion",
+            "ntfy_alertar_posiciones",
             "ntfy_alertas_precio",
             "ntfy_tema",
             "ntfy_alcance",
@@ -178,6 +179,10 @@ SECCIONES_PRESET: dict[str, dict] = {
             "ntfy_tickers_especificos",
             "ntfy_reglas_tickers",
         ),
+    },
+    "condiciones_pos": {
+        "etiqueta": "⚡ Plantilla de Cierre por Motor (Posiciones)",
+        "claves": ("condiciones_cierre_default",),
     },
 }
 
@@ -331,9 +336,9 @@ class PresetManager:
         nom = str(nombre or "").strip()
         secs = cls.normalizar_secciones(secciones)
         if not nom:
-            raise ValueError("El nombre del perfil no puede estar vacío.")
+            raise ValueError("El nombre del Chunckie no puede estar vacío.")
         if not secs:
-            raise ValueError("Selecciona al menos una sección para guardar en el perfil.")
+            raise ValueError("Selecciona al menos una sección para guardar en el Chunckie.")
 
         claves_permitidas = {
             c for sec in secs for c in SECCIONES_PRESET[sec]["claves"]

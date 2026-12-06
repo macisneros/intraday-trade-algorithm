@@ -142,14 +142,23 @@ class TestPresetsParcialesYRestablecer(unittest.TestCase):
             )
 
         with tempfile.TemporaryDirectory() as tmp:
+            from ui.notifications_ntfy import NtfyNotifier
+
             csv_path = os.path.join(tmp, "cfg.csv")
             json_path = os.path.join(tmp, "presets.json")
+            pos_path = os.path.join(tmp, "positions.json")
             with patch.dict(
                 os.environ,
-                {"TRADING_CONFIG_CSV": csv_path, "TRADING_PRESETS_JSON": json_path},
+                {
+                    "TRADING_CONFIG_CSV": csv_path,
+                    "TRADING_PRESETS_JSON": json_path,
+                    "TRADING_POSITIONS_JSON": pos_path,
+                },
             ), patch.object(ms, "cargar_intradia_cacheado", side_effect=fake_intra), patch.object(
                 ms, "cargar_diario_semanal_cacheado", side_effect=fake_diario
-            ), patch.object(ms, "_verificar_ticker_en_yf", return_value=True):
+            ), patch.object(ms, "_verificar_ticker_en_yf", return_value=True), patch.object(
+                NtfyNotifier, "enviar", return_value=False
+            ):
                 # Pre-cargar 2 presets parciales disjuntos: uno solo toca radar, otro solo desaceleración
                 PresetManager.guardar_preset(
                     "Solo Semi",

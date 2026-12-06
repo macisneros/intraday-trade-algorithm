@@ -1,0 +1,2322 @@
+from __future__ import annotations
+
+from datetime import date, datetime, time as dt_time, timedelta
+import json
+import math
+import os
+import uuid
+from zoneinfo import ZoneInfo
+import numpy as np
+import pandas as pd
+import config
+
+
+TZ_NY = ZoneInfo("America/New_York")
+
+MOTIVOS_CIERRE_VALIDOS = (
+    "TP",
+    "SL",
+    "Breakeven",
+    "Desaceleración",
+    "Condición",
+    "Manual",
+)
+
+MARCOS_EVAL_CONDICION = ("5m", "15m", "1h", "4h", "1D", "1W")
+
+CONDICIONES_CIERRE_DEFAULT = {
+    "activa": False,
+    "marco_eval": "",  # "" = usa el marco de la posición; o uno de MARCOS_EVAL_CONDICION
+    "accion": "confirmar",  # siempre requiere confirmación antes de cerrar
+    "logica": "O",  # "O" (cualquiera) | "Y" (todas)
+    "en_desacelerando": False,
+    "en_neutral": False,
+    "en_senal_contraria": True,
+    "en_quiebre_brusco": False,
+    "usar_confluencia_min": False,
+    "confluencia_min": 4.0,
+    "usar_impulso_min": False,
+    "impulso_min": 40.0,
+    "solo_en_ganancia": False,
+}
+
+
+def normalizar_condiciones_cierre(raw: dict | None) -> dict:
+    """Devuelve un dict de condiciones de cierre por motor Warren saneado y completo."""
+    base = dict(CONDICIONES_CIERRE_DEFAULT)
+    if not isinstance(raw, dict):
+        return base
+    marco_raw = str(raw.get("marco_eval", "") or "").strip()
+    marco_eval = marco_raw if marco_raw in MARCOS_EVAL_CONDICION else ""
+    logica_raw = str(raw.get("logica", "O") or "O").strip().upper()
+    logica = "Y" if logica_raw in ("Y", "AND", "TODAS") else "O"
+
+    conf_min = _a_float_opt(raw.get("confluencia_min"))
+    if conf_min is None:
+        conf_min = float(CONDICIONES_CIERRE_DEFAULT["confluencia_min"])
+    conf_min = round(max(-10.0, min(20.0, float(conf_min))), 2)
+
+    imp_min = _a_float_opt(raw.get("impulso_min"))
+    if imp_min is None:
+        imp_min = float(CONDICIONES_CIERRE_DEFAULT["impulso_min"])
+    imp_min = round(max(0.0, min(100.0, float(imp_min))), 1)
+
+    return {
+        "activa": bool(raw.get("activa", False)),
+        "marco_eval": marco_eval,
+        "accion": "confirmar",
+        "logica": logica,
+        "en_desacelerando": bool(raw.get("en_desacelerando", False)),
+        "en_neutral": bool(raw.get("en_neutral", False)),
+        "en_senal_contraria": bool(
+            raw.get("en_senal_contraria", CONDICIONES_CIERRE_DEFAULT["en_senal_contraria"])
+            if "en_senal_contraria" in raw
+            else False
+        ),
+        "en_quiebre_brusco": bool(raw.get("en_quiebre_brusco", False)),
+        "usar_confluencia_min": bool(raw.get("usar_confluencia_min", False)),
+        "confluencia_min": conf_min,
+        "usar_impulso_min": bool(raw.get("usar_impulso_min", False)),
+        "impulso_min": imp_min,
+        "solo_en_ganancia": bool(raw.get("solo_en_ganancia", False)),
+    }
+
+
+def resumir_condiciones_cierre(cond_raw: dict | None, marco_fallback: str = "") -> str:
+    """Resumen compacto de las reglas activas de cierre condicional para tablas y badges."""
+    cond = normalizar_condiciones_cierre(cond_raw)
+    if not cond["activa"]:
+        return "-"
+    partes: list[str] = []
+    if cond["en_desacelerando"]:
+        partes.append("Desac.")
+    if cond["en_neutral"]:
+        partes.append("Neutral")
+    if cond["en_senal_contraria"]:
+        partes.append("Contraria")
+    if cond["en_quiebre_brusco"]:
+        partes.append("Quiebre")
+    if cond["usar_confluencia_min"]:
+        partes.append(f"Score<{cond['confluencia_min']:.1f}")
+    if cond["usar_impulso_min"]:
+        partes.append(f"Imp<{cond['impulso_min']:.0f}%")
+    if not partes:
+        return "-"
+    marco_etq = cond["marco_eval"] or str(marco_fallback or "").strip()
+    pref = f"{marco_etq} · " if marco_etq else ""
+    sep = f" {cond['logica']} "
+    suf = " (+PnL)" if cond["solo_en_ganancia"] else ""
+    return f"{pref}{sep.join(partes)}{suf}"
+
+
+def _a_float_opt(val) -> float | None:
+    if val is None or val == "":
+        return None
+    try:
+        num = float(val)
+        return num if np.isfinite(num) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _redondear_precio(val: float) -> float:
+    return round(float(val), 2 if abs(float(val)) >= 1.0 else 4)
+
+
+def _limpiar_cero(val: float) -> float:
+    return 0.0 if abs(float(val)) < 1e-9 else float(val)
+
+
+def _normalizar_direccion(val) -> str:
+    txt = str(val or "").strip().upper()
+    if txt in ("SHORT", "VENTA", "SELL", "S", "-1"):
+        return "SHORT"
+    return "LONG"
+
+
+def _normalizar_ts_ny(valor) -> pd.Timestamp | None:
+    if valor is None or valor == "":
+        return None
+    try:
+        ts = pd.Timestamp(valor)
+        if pd.isna(ts):
+            return None
+        if ts.tzinfo is None:
+            return ts.tz_localize("America/New_York")
+        return ts.tz_convert("America/New_York")
+    except Exception:
+        return None
+
+
+def _normalizar_indice_ny(df: pd.DataFrame, marco: str) -> pd.DatetimeIndex | None:
+    if not isinstance(df, pd.DataFrame) or df.empty or not isinstance(df.index, pd.DatetimeIndex):
+        return None
+    idx = df.index
+    if idx.tz is None:
+        if str(marco) in ("1D", "1W"):
+            return idx.tz_localize("America/New_York")
+        return idx.tz_localize("UTC").tz_convert("America/New_York")
+    return idx.tz_convert("America/New_York")
+
+
+def _formatear_ts_corto(ts: pd.Timestamp | None, solo_fecha: bool = False) -> str:
+    if ts is None or pd.isna(ts):
+        return "-"
+    try:
+        t_ny = ts.tz_convert("America/New_York") if ts.tzinfo is not None else ts.tz_localize("America/New_York")
+        return t_ny.strftime("%Y-%m-%d") if solo_fecha else t_ny.strftime("%Y-%m-%d %H:%M NY")
+    except Exception:
+        return str(ts)
+
+
+class PositionManager:
+    """Gestiona posiciones reales (abiertas/cerradas) y barrido completo de velas post-entrada."""
+
+    @classmethod
+    def ahora_ny(cls) -> datetime:
+        return datetime.now(TZ_NY)
+
+    @classmethod
+    def es_fin_de_semana_ny(cls, valor=None) -> bool:
+        if valor is None:
+            dt_ref = cls.ahora_ny()
+            return dt_ref.weekday() >= 5
+        if isinstance(valor, datetime):
+            ts = _normalizar_ts_ny(valor)
+            return (ts.weekday() if ts is not None else valor.weekday()) >= 5
+        if isinstance(valor, date):
+            return valor.weekday() >= 5
+        ts = _normalizar_ts_ny(valor)
+        return bool(ts is not None and ts.weekday() >= 5)
+
+    @classmethod
+    def ultimo_dia_habil_ny(cls, fecha_ref: date | None = None) -> date:
+        d = fecha_ref if isinstance(fecha_ref, date) else cls.ahora_ny().date()
+        while d.weekday() >= 5:
+            d = d - timedelta(days=1)
+        return d
+
+    @classmethod
+    def es_horario_bolsa_ny(
+        cls,
+        valor,
+        *,
+        horario_extendido: bool = False,
+    ) -> bool:
+        """Verifica si un timestamp/hora NY cae dentro del horario operativo de la bolsa."""
+        if isinstance(valor, dt_time):
+            t = valor
+        else:
+            ts = _normalizar_ts_ny(valor)
+            if ts is None:
+                return False
+            if ts.weekday() >= 5:
+                return False
+            t = ts.time()
+        inicio = dt_time(4, 0) if horario_extendido else dt_time(9, 30)
+        fin = dt_time(20, 0) if horario_extendido else dt_time(16, 0)
+        return inicio <= t <= fin
+
+    @classmethod
+    def obtener_precio_referencia_en_fecha(
+        cls,
+        datos_mtf: dict | None,
+        ticker: str,
+        ts_ref: str | pd.Timestamp | datetime | None = None,
+    ) -> float | None:
+        """Devuelve el precio de mercado más cercano a `ts_ref` (o el último cierre disponible)."""
+        tk = str(ticker or "").strip().upper()
+        if not isinstance(datos_mtf, dict) or not isinstance(datos_mtf.get(tk), dict):
+            return None
+        info_tk = datos_mtf[tk]
+        ts_obj = _normalizar_ts_ny(ts_ref)
+        if ts_obj is not None:
+            for m in ("5m", "15m", "1h", "4h", "1D"):
+                df = info_tk.get(m)
+                if isinstance(df, pd.DataFrame) and not df.empty and "Close" in df.columns:
+                    idx_ny = _normalizar_indice_ny(df, m)
+                    if idx_ny is None:
+                        continue
+                    closes = pd.to_numeric(df["Close"], errors="coerce")
+                    valid = closes.notna()
+                    if not valid.any():
+                        continue
+                    idx_v = idx_ny[valid.to_numpy()]
+                    vals_v = closes[valid].to_numpy(dtype=float)
+                    if idx_v[0] <= ts_obj <= idx_v[-1]:
+                        pos = int(idx_v.searchsorted(ts_obj, side="right")) - 1
+                        pos = max(0, min(pos, len(vals_v) - 1))
+                        return _redondear_precio(float(vals_v[pos]))
+        _, ult_px = cls.obtener_ultima_vela_ny(datos_mtf, tk)
+        return _redondear_precio(ult_px) if ult_px is not None else None
+
+    @classmethod
+    def ruta_archivo(cls) -> str:
+        env_ruta = os.environ.get("TRADING_POSITIONS_JSON", "").strip()
+        if env_ruta:
+            return os.path.abspath(env_ruta)
+
+        ruta_cfg = getattr(config, "ARCHIVO_POSICIONES_JSON", "")
+        if ruta_cfg:
+            if os.path.isabs(ruta_cfg):
+                return os.path.abspath(ruta_cfg)
+            base_dir = os.path.dirname(os.path.abspath(__file__))
+            return os.path.abspath(os.path.join(base_dir, ruta_cfg))
+
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        return os.path.abspath(os.path.join(base_dir, "user_positions.json"))
+
+    @classmethod
+    def _normalizar_registro(cls, raw: dict) -> dict | None:
+        if not isinstance(raw, dict):
+            return None
+        ticker = str(raw.get("ticker", "")).strip().upper()
+        p_entrada = _a_float_opt(raw.get("precio_entrada"))
+        cantidad = _a_float_opt(raw.get("cantidad"))
+        if not ticker or p_entrada is None or p_entrada <= 0.0 or cantidad is None or cantidad <= 0.0:
+            return None
+
+        direccion = _normalizar_direccion(raw.get("direccion"))
+        estado_raw = str(raw.get("estado", "ABIERTA")).strip().upper()
+        estado = "CERRADA" if estado_raw == "CERRADA" else "ABIERTA"
+
+        sl = _a_float_opt(raw.get("sl"))
+        sl = sl if (sl is not None and sl > 0.0) else None
+        sl_inicial = _a_float_opt(raw.get("sl_inicial"))
+        if sl_inicial is None or sl_inicial <= 0.0:
+            sl_inicial = sl
+
+        tp = _a_float_opt(raw.get("tp"))
+        tp = tp if (tp is not None and tp > 0.0) else None
+
+        entrada_ts = str(raw.get("entrada_ts", "") or "").strip()
+        if not entrada_ts:
+            entrada_ts = datetime.now(TZ_NY).replace(microsecond=0).isoformat()
+
+        sl_vig = str(raw.get("sl_vigilado_desde", "") or "").strip() or entrada_ts
+        tp_vig = str(raw.get("tp_vigilado_desde", "") or "").strip() or entrada_ts
+
+        reg = {
+            "id": str(raw.get("id", "")).strip() or f"pos_{uuid.uuid4().hex[:8]}",
+            "ticker": ticker,
+            "direccion": direccion,
+            "estado": estado,
+            "marco": str(raw.get("marco", "5m") or "5m").strip(),
+            "setup": str(raw.get("setup", "-") or "-").strip() or "-",
+            "cantidad": float(cantidad),
+            "precio_entrada": float(p_entrada),
+            "sl_inicial": sl_inicial,
+            "sl": sl,
+            "tp": tp,
+            "entrada_ts": entrada_ts,
+            "sl_vigilado_desde": sl_vig,
+            "tp_vigilado_desde": tp_vig,
+            "sl_ignorado_ts": str(raw.get("sl_ignorado_ts", "") or "").strip(),
+            "tp_ignorado_ts": str(raw.get("tp_ignorado_ts", "") or "").strip(),
+            "condiciones_cierre": normalizar_condiciones_cierre(raw.get("condiciones_cierre")),
+            "condicion_ignorada_ts": str(raw.get("condicion_ignorada_ts", "") or "").strip(),
+            "en_breakeven": bool(raw.get("en_breakeven", False)),
+            "nota": str(raw.get("nota", "") or ""),
+            "salida_ts": str(raw.get("salida_ts", "") or "").strip(),
+            "precio_salida": _a_float_opt(raw.get("precio_salida")),
+            "motivo_cierre": str(raw.get("motivo_cierre", "") or "").strip(),
+            "pnl_usd_realizado": _a_float_opt(raw.get("pnl_usd_realizado")),
+            "pnl_pct_realizado": _a_float_opt(raw.get("pnl_pct_realizado")),
+            "r_realizado": _a_float_opt(raw.get("r_realizado")),
+        }
+        return reg
+
+    @classmethod
+    def cargar_posiciones(cls) -> list[dict]:
+        ruta = cls.ruta_archivo()
+        if not os.path.exists(ruta):
+            return []
+        try:
+            with open(ruta, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+        except Exception:
+            return []
+
+        lista = raw.get("posiciones", []) if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+        salida: list[dict] = []
+        ids_vistos: set[str] = set()
+        for item in lista:
+            norm = cls._normalizar_registro(item)
+            if norm is None or norm["id"] in ids_vistos:
+                continue
+            ids_vistos.add(norm["id"])
+            salida.append(norm)
+        return salida
+
+    @classmethod
+    def guardar_posiciones(cls, posiciones: list[dict]) -> str:
+        ruta = cls.ruta_archivo()
+        carpeta = os.path.dirname(ruta)
+        if carpeta:
+            os.makedirs(carpeta, exist_ok=True)
+        limpias = [
+            norm for norm in (cls._normalizar_registro(p) for p in (posiciones or [])) if norm is not None
+        ]
+        payload = {"version": 1, "posiciones": limpias}
+        with open(ruta, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+        return ruta
+
+    @classmethod
+    def obtener_tickers_abiertos(cls, posiciones: list[dict] | None = None) -> list[str]:
+        lista = cls.cargar_posiciones() if posiciones is None else posiciones
+        return list(
+            dict.fromkeys(
+                str(p.get("ticker", "")).strip().upper()
+                for p in (lista or [])
+                if str(p.get("estado", "")).upper() == "ABIERTA"
+                and str(p.get("ticker", "")).strip()
+            )
+        )
+
+    @classmethod
+    def obtener_ultima_vela_ny(
+        cls,
+        datos_mtf: dict | None,
+        ticker: str,
+        marco_preferido: str = "5m",
+    ) -> tuple[pd.Timestamp | None, float | None]:
+        """Devuelve (timestamp_ny, ultimo_close) de la vela más reciente disponible para un ticker."""
+        tk = str(ticker or "").strip().upper()
+        if not isinstance(datos_mtf, dict) or not isinstance(datos_mtf.get(tk), dict):
+            return None, None
+        info_tk = datos_mtf[tk]
+        orden = list(dict.fromkeys(["5m", marco_preferido, "15m", "1h", "4h", "1D", "1W"]))
+        for m in orden:
+            df = info_tk.get(m)
+            if isinstance(df, pd.DataFrame) and not df.empty and "Close" in df.columns:
+                idx_ny = _normalizar_indice_ny(df, m)
+                s_close = pd.to_numeric(df["Close"], errors="coerce")
+                validos = s_close.dropna()
+                if not validos.empty and idx_ny is not None:
+                    pos_ult = df.index.get_loc(validos.index[-1])
+                    if isinstance(pos_ult, slice):
+                        pos_ult = pos_ult.stop - 1
+                    elif isinstance(pos_ult, np.ndarray):
+                        pos_ult = int(np.where(pos_ult)[0][-1])
+                    return idx_ny[int(pos_ult)], float(validos.iloc[-1])
+        return None, None
+
+    @classmethod
+    def calcular_riesgo_unitario_inicial(cls, pos: dict) -> float | None:
+        entrada = _a_float_opt(pos.get("precio_entrada"))
+        if entrada is None or entrada <= 0.0:
+            return None
+        direccion = _normalizar_direccion(pos.get("direccion"))
+        for campo in ("sl_inicial", "sl"):
+            sl_cand = _a_float_opt(pos.get(campo))
+            if sl_cand is None or sl_cand <= 0.0:
+                continue
+            dist = (entrada - sl_cand) if direccion == "LONG" else (sl_cand - entrada)
+            if dist > 1e-9:
+                return float(dist)
+        return None
+
+    @classmethod
+    def validar_niveles_posicion(
+        cls,
+        *,
+        direccion: str,
+        precio_entrada: float | None,
+        sl: float | None = None,
+        tp: float | None = None,
+        cantidad: float | None = None,
+        es_apertura: bool = True,
+        precio_actual_ref: float | None = None,
+    ) -> list[str]:
+        """Valida coherencia lógica entre dirección, precio de entrada, precio actual, SL, TP y cantidad."""
+        errores: list[str] = []
+        p_ent = _a_float_opt(precio_entrada)
+        if p_ent is None or p_ent <= 0.0:
+            errores.append("El precio de entrada debe ser mayor a 0.")
+            return errores
+
+        if cantidad is not None:
+            qty = _a_float_opt(cantidad)
+            if qty is None or qty <= 0.0:
+                errores.append("La cantidad de acciones debe ser mayor a 0.")
+
+        dir_norm = _normalizar_direccion(direccion)
+        sl_f = _a_float_opt(sl)
+        sl_f = sl_f if (sl_f is not None and sl_f > 0.0) else None
+        tp_f = _a_float_opt(tp)
+        tp_f = tp_f if (tp_f is not None and tp_f > 0.0) else None
+        p_act = _a_float_opt(precio_actual_ref)
+        p_act = p_act if (p_act is not None and p_act > 0.0) else None
+
+        if dir_norm == "LONG":
+            if es_apertura and sl_f is not None and sl_f >= p_ent:
+                errores.append(
+                    f"En una posición LONG, el SL ({sl_f:,.2f}) debe ser menor que el precio de entrada ({p_ent:,.2f})."
+                )
+            if p_act is not None and sl_f is not None and sl_f >= p_act:
+                errores.append(
+                    f"En una posición LONG, el SL ({sl_f:,.2f}) debe ser menor que el precio actual ({p_act:,.2f})."
+                )
+            if tp_f is not None and tp_f <= p_ent:
+                errores.append(
+                    f"En una posición LONG, el TP ({tp_f:,.2f}) debe ser mayor que el precio de entrada ({p_ent:,.2f})."
+                )
+            if sl_f is not None and tp_f is not None and sl_f >= tp_f:
+                errores.append(
+                    f"En una posición LONG, el SL ({sl_f:,.2f}) debe ser menor que el TP ({tp_f:,.2f})."
+                )
+        else:
+            if es_apertura and sl_f is not None and sl_f <= p_ent:
+                errores.append(
+                    f"En una posición SHORT, el SL ({sl_f:,.2f}) debe ser mayor que el precio de entrada ({p_ent:,.2f})."
+                )
+            if p_act is not None and sl_f is not None and sl_f <= p_act:
+                errores.append(
+                    f"En una posición SHORT, el SL ({sl_f:,.2f}) debe ser mayor que el precio actual ({p_act:,.2f})."
+                )
+            if tp_f is not None and tp_f >= p_ent:
+                errores.append(
+                    f"En una posición SHORT, el TP ({tp_f:,.2f}) debe ser menor que el precio de entrada ({p_ent:,.2f})."
+                )
+            if sl_f is not None and tp_f is not None and sl_f <= tp_f:
+                errores.append(
+                    f"En una posición SHORT, el SL ({sl_f:,.2f}) debe ser mayor que el TP ({tp_f:,.2f})."
+                )
+        return errores
+
+    @classmethod
+    def validar_condiciones_cierre(cls, condiciones_raw: dict | None) -> list[str]:
+        """Valida que las reglas de cierre por motor Warren sean coherentes y alcanzables (lógica O e Y)."""
+        cond = normalizar_condiciones_cierre(condiciones_raw)
+        if not cond["activa"]:
+            return []
+        errores: list[str] = []
+        alguna = any(
+            (
+                cond["en_desacelerando"],
+                cond["en_neutral"],
+                cond["en_senal_contraria"],
+                cond["en_quiebre_brusco"],
+                cond["usar_confluencia_min"],
+                cond["usar_impulso_min"],
+            )
+        )
+        if not alguna:
+            errores.append(
+                "Activa al menos una condición del motor Warren (Veredicto, Confluencia, Impulso o Quiebre brusco) "
+                "o desactiva el cierre condicional."
+            )
+            return errores
+
+        if cond["usar_impulso_min"] and float(cond["impulso_min"]) <= 0.0:
+            errores.append(
+                "El umbral de Impulso % debe ser mayor a 0% (el mínimo posible es 0%, por lo que '< 0%' nunca se cumpliría)."
+            )
+
+        if cond["logica"] == "Y":
+            estados_veredicto = []
+            if cond["en_desacelerando"]:
+                estados_veredicto.append("DESACELERANDO")
+            if cond["en_neutral"]:
+                estados_veredicto.append("NEUTRAL")
+            if cond["en_senal_contraria"]:
+                estados_veredicto.append("Señal contraria")
+            if len(estados_veredicto) >= 2:
+                errores.append(
+                    "Con lógica 'Y (todas a la vez)' no pueden cumplirse varios veredictos a la vez "
+                    f"({', '.join(estados_veredicto)} son excluyentes entre sí). "
+                    "Cambia a lógica 'O' o deja marcado solo uno de ellos."
+                )
+
+            if cond["en_quiebre_brusco"] and (
+                cond["en_desacelerando"] or cond["en_senal_contraria"]
+            ):
+                conflictos_q = []
+                if cond["en_desacelerando"]:
+                    conflictos_q.append("DESACELERANDO")
+                if cond["en_senal_contraria"]:
+                    conflictos_q.append("Señal contraria")
+                errores.append(
+                    "Con lógica 'Y (todas a la vez)' no puedes combinar 'Quiebre brusco' con "
+                    f"{' ni '.join(conflictos_q)} (un quiebre brusco siempre pasa directo a NEUTRAL). "
+                    "Cambia a lógica 'O' o desmarca una de las dos."
+                )
+
+        return errores
+
+    @classmethod
+    def advertencias_condiciones_cierre(cls, condiciones_raw: dict | None) -> list[str]:
+        """Detecta combinaciones válidas pero redundantes (tanto en lógica O como Y) para orientar al usuario."""
+        cond = normalizar_condiciones_cierre(condiciones_raw)
+        if not cond["activa"] or cls.validar_condiciones_cierre(cond):
+            return []
+
+        avisos: list[str] = []
+        if cond["en_quiebre_brusco"] and cond["en_neutral"]:
+            if cond["logica"] == "O":
+                avisos.append(
+                    "Con lógica 'O', 'Veredicto NEUTRAL' ya se dispara en todo 'Quiebre brusco' "
+                    "(puedes desmarcar 'Quiebre brusco' si ya cubres NEUTRAL)."
+                )
+            else:
+                avisos.append(
+                    "Con lógica 'Y', 'Quiebre brusco' ya implica 'Veredicto NEUTRAL' "
+                    "(la regla se comporta igual dejando solo 'Quiebre brusco')."
+                )
+
+        if cond["usar_impulso_min"]:
+            estados_imp_cero = []
+            if cond["en_neutral"]:
+                estados_imp_cero.append("NEUTRAL")
+            if cond["en_senal_contraria"]:
+                estados_imp_cero.append("Señal contraria")
+            if cond["en_quiebre_brusco"]:
+                estados_imp_cero.append("Quiebre brusco")
+            if estados_imp_cero:
+                lista_txt = ", ".join(estados_imp_cero)
+                if cond["logica"] == "O":
+                    avisos.append(
+                        f"Con lógica 'O', 'Impulso % < {cond['impulso_min']:.0f}%' ya cubre {lista_txt} "
+                        "(en esos estados el impulso a favor cae a 0%)."
+                    )
+                else:
+                    avisos.append(
+                        f"Con lógica 'Y', cuando se cumple {lista_txt} el impulso a favor ya es 0%, "
+                        f"por lo que 'Impulso % < {cond['impulso_min']:.0f}%' es redundante."
+                    )
+
+        return avisos
+
+    @classmethod
+    def evaluar_condiciones_cierre_motor(
+        cls,
+        *,
+        direccion: str,
+        precio_entrada: float,
+        condiciones_cierre: dict | None,
+        veredicto_motor: str = "-",
+        confluencia_motor: float | None = None,
+        impulso_pct_motor: float | None = None,
+        quiebre_brusco: bool = False,
+        estado_previo_motor: str = "",
+        precio_actual: float | None = None,
+    ) -> dict:
+        """Evalúa las condiciones de salida basadas en el motor Warren con lógica O / Y."""
+        cond = normalizar_condiciones_cierre(condiciones_cierre)
+        dir_norm = _normalizar_direccion(direccion)
+        ver_up = str(veredicto_motor or "-").strip().upper()
+        est_prev_up = str(estado_previo_motor or "").strip().upper()
+
+        conf_a_favor: float | None = None
+        if confluencia_motor is not None and np.isfinite(float(confluencia_motor)):
+            conf_a_favor = round(
+                float(confluencia_motor) if dir_norm == "LONG" else -float(confluencia_motor),
+                2,
+            )
+
+        quiebre_en_mi_dir = bool(
+            quiebre_brusco
+            and (
+                est_prev_up in ("", "COMPRA", "COMPRA DESACELERANDO")
+                if dir_norm == "LONG"
+                else est_prev_up in ("", "VENTA", "VENTA DESACELERANDO")
+            )
+        )
+
+        res_base = {
+            "activa": cond["activa"],
+            "accion": cond["accion"],
+            "logica": cond["logica"],
+            "cumplida": False,
+            "motivos_cumplidos": [],
+            "resumen_regla": resumir_condiciones_cierre(cond),
+            "confluencia_a_favor": conf_a_favor,
+            "impulso_pct": (
+                round(float(impulso_pct_motor), 1)
+                if impulso_pct_motor is not None and np.isfinite(float(impulso_pct_motor))
+                else None
+            ),
+            "quiebre_brusco": quiebre_en_mi_dir,
+        }
+        if not cond["activa"]:
+            return res_base
+
+        # Sin evaluación real del motor (ej. Modo Replay o sin datos del activo) -> no disparar
+        sin_motor = (
+            ver_up in ("", "-")
+            and conf_a_favor is None
+            and res_base["impulso_pct"] is None
+            and not quiebre_en_mi_dir
+        )
+        if sin_motor:
+            return res_base
+
+        if cond["solo_en_ganancia"]:
+            if precio_actual is None or precio_entrada <= 0.0:
+                return res_base
+            en_gan = (
+                float(precio_actual) > float(precio_entrada)
+                if dir_norm == "LONG"
+                else float(precio_actual) < float(precio_entrada)
+            )
+            if not en_gan:
+                return res_base
+
+        evaluaciones_reglas: list[tuple[bool, str]] = []
+
+        if cond["en_desacelerando"]:
+            hit_desac = (
+                ver_up == "COMPRA DESACELERANDO"
+                if dir_norm == "LONG"
+                else ver_up == "VENTA DESACELERANDO"
+            )
+            evaluaciones_reglas.append((hit_desac, f"Veredicto {veredicto_motor}"))
+
+        if cond["en_neutral"]:
+            hit_neu = ver_up in ("ESPERAR / NEUTRAL", "NEUTRAL")
+            evaluaciones_reglas.append((hit_neu, f"Veredicto {veredicto_motor}"))
+
+        if cond["en_senal_contraria"]:
+            hit_contra = (
+                ver_up.startswith("VENTA")
+                if dir_norm == "LONG"
+                else ver_up.startswith("COMPRA")
+            )
+            evaluaciones_reglas.append((hit_contra, f"Señal contraria ({veredicto_motor})"))
+
+        if cond["en_quiebre_brusco"]:
+            evaluaciones_reglas.append((quiebre_en_mi_dir, "Quiebre brusco de tendencia"))
+
+        if cond["usar_confluencia_min"]:
+            umbral_c = float(cond["confluencia_min"])
+            hit_conf = bool(conf_a_favor is not None and conf_a_favor < umbral_c)
+            etq_c = (
+                f"Confluencia a favor {conf_a_favor:+.2f} < {umbral_c:.2f}"
+                if conf_a_favor is not None
+                else f"Confluencia < {umbral_c:.2f}"
+            )
+            evaluaciones_reglas.append((hit_conf, etq_c))
+
+        if cond["usar_impulso_min"]:
+            umbral_i = float(cond["impulso_min"])
+            imp_val = res_base["impulso_pct"]
+            hit_imp = bool(imp_val is not None and imp_val < umbral_i)
+            etq_i = (
+                f"Impulso {imp_val:.0f}% < {umbral_i:.0f}%"
+                if imp_val is not None
+                else f"Impulso < {umbral_i:.0f}%"
+            )
+            evaluaciones_reglas.append((hit_imp, etq_i))
+
+        if not evaluaciones_reglas:
+            return res_base
+
+        if cond["logica"] == "Y":
+            cumplida = all(flag for flag, _ in evaluaciones_reglas)
+        else:
+            cumplida = any(flag for flag, _ in evaluaciones_reglas)
+
+        motivos_ok = [txt for flag, txt in evaluaciones_reglas if flag]
+        res_base["cumplida"] = bool(cumplida)
+        res_base["motivos_cumplidos"] = motivos_ok if cumplida else []
+        return res_base
+
+    @classmethod
+    def validar_coherencia_precio_mercado(
+        cls,
+        *,
+        precio_entrada: float | None,
+        precio_ref: float | None,
+        low_dia: float | None = None,
+        high_dia: float | None = None,
+        ticker: str = "",
+        fecha_txt: str = "",
+        max_desv_bloqueo: float = 0.50,
+        max_desv_aviso: float = 0.20,
+    ) -> tuple[list[str], list[str]]:
+        """
+        Compara el precio de entrada contra el precio real de mercado en la fecha indicada.
+        - Desviación > 50% -> error bloqueante (previene precios irreales/typos como $132,442,400 o $5,000 en un activo de $180).
+        - Desviación entre 20% y 50% -> aviso no bloqueante.
+        """
+        p_ent = _a_float_opt(precio_entrada)
+        p_ref = _a_float_opt(precio_ref)
+        if p_ent is None or p_ent <= 0.0 or p_ref is None or p_ref <= 0.0:
+            return [], []
+
+        desv = abs(p_ent - p_ref) / p_ref
+        desv_pct = desv * 100.0
+        tk_txt = f" para {ticker}" if str(ticker or "").strip() else ""
+        f_txt = f" ({fecha_txt})" if str(fecha_txt or "").strip() else ""
+        rango_txt = ""
+        low_f = _a_float_opt(low_dia)
+        high_f = _a_float_opt(high_dia)
+        if low_f is not None and high_f is not None and low_f > 0.0 and high_f >= low_f:
+            rango_txt = f" · rango ${low_f:,.2f}–${high_f:,.2f}"
+
+        if desv > float(max_desv_bloqueo):
+            return (
+                [
+                    f"Precio de entrada irreal (${p_ent:,.2f}){tk_txt}{f_txt}: "
+                    f"difiere un {desv_pct:,.0f}% del precio real de mercado (${p_ref:,.2f}{rango_txt}). "
+                    "Verifica y corrige el precio antes de registrar."
+                ],
+                [],
+            )
+        if desv > float(max_desv_aviso):
+            return (
+                [],
+                [
+                    f"El precio de entrada (${p_ent:,.2f}) está alejado ({desv_pct:.0f}%) del precio "
+                    f"de referencia{tk_txt}{f_txt} (${p_ref:,.2f}{rango_txt})."
+                ],
+            )
+        return [], []
+
+    @classmethod
+    def calcular_capital_disponible(
+        cls,
+        posiciones: list[dict] | None,
+        *,
+        capital_cuenta: float,
+        excluir_pos_id: str | None = None,
+    ) -> dict:
+        """Calcula el capital invertido en posiciones abiertas y el capital libre disponible para operar."""
+        cap = max(0.0, float(capital_cuenta or 0.0))
+        abiertas = [
+            p
+            for p in (posiciones or [])
+            if isinstance(p, dict)
+            and str(p.get("estado", "ABIERTA")).upper() == "ABIERTA"
+            and (excluir_pos_id is None or str(p.get("id", "")) != str(excluir_pos_id))
+        ]
+        invertido = 0.0
+        for p in abiertas:
+            p_ent = _a_float_opt(p.get("precio_entrada"))
+            qty = _a_float_opt(p.get("cantidad"))
+            if p_ent is not None and qty is not None and p_ent > 0.0 and qty > 0.0:
+                invertido += p_ent * qty
+        disponible = max(0.0, cap - invertido)
+        deficit = max(0.0, invertido - cap)
+        pct_inv = (invertido / cap * 100.0) if cap > 0.0 else 0.0
+        pct_disp = (disponible / cap * 100.0) if cap > 0.0 else 0.0
+        return {
+            "capital_cuenta": round(cap, 2),
+            "n_abiertas": len(abiertas),
+            "capital_invertido": round(invertido, 2),
+            "capital_disponible": round(disponible, 2),
+            "deficit_capital": round(deficit, 2),
+            "pct_invertido": round(pct_inv, 1),
+            "pct_disponible": round(pct_disp, 1),
+        }
+
+    @classmethod
+    def validar_riesgo_y_capital_posicion(
+        cls,
+        *,
+        direccion: str,
+        precio_entrada: float | None,
+        cantidad: float | None,
+        sl: float | None = None,
+        posiciones_abiertas: list[dict] | None = None,
+        gestion_riesgo_activa: bool = True,
+        capital_cuenta: float = 25000.0,
+        riesgo_pct: float = 0.005,
+        exposicion_max_pct: float = 50.0,
+        permitir_fraccionadas: bool = False,
+        es_edicion: bool = False,
+        pos_id_actual: str | None = None,
+        cantidad_previa: float | None = None,
+        sl_previo: float | None = None,
+        precio_entrada_previo: float | None = None,
+    ) -> tuple[list[str], list[str]]:
+        """
+        Valida capital disponible, exposición máxima por operación, riesgo máximo (si hay SL)
+        y regla de acciones fraccionadas cuando Gestión de Riesgo está activa.
+        Devuelve (errores_bloqueantes, avisos_no_bloqueantes).
+        """
+        if not gestion_riesgo_activa:
+            return [], []
+
+        p_ent = _a_float_opt(precio_entrada)
+        qty = _a_float_opt(cantidad)
+        cap = _a_float_opt(capital_cuenta)
+        if (
+            p_ent is None
+            or p_ent <= 0.0
+            or qty is None
+            or qty <= 0.0
+            or cap is None
+            or cap <= 0.0
+        ):
+            return [], []
+
+        def _fmt_max_acc(monto: float, denom: float) -> str:
+            if monto <= 0.0 or denom <= 0.0:
+                return "0"
+            raw_acc = monto / denom
+            if not permitir_fraccionadas:
+                return f"{int(math.floor(raw_acc + 1e-9))}"
+            acc_dec = math.floor(raw_acc * 100.0 + 1e-9) / 100.0
+            return f"{acc_dec:.2f}"
+
+        errores: list[str] = []
+        avisos: list[str] = []
+
+        # 1) Regla de acciones fraccionadas
+        if not permitir_fraccionadas and abs(qty - round(qty)) > 1e-4:
+            cambio_qty = (
+                not es_edicion
+                or cantidad_previa is None
+                or abs(qty - float(cantidad_previa)) > 1e-4
+            )
+            msg_frac = (
+                "Las acciones fraccionadas están desactivadas en 💼 Gestión de Riesgo. "
+                "Ingresa una cantidad entera (o activa 'Permitir acciones fraccionadas')."
+            )
+            if cambio_qty:
+                errores.append(msg_frac)
+            else:
+                avisos.append(msg_frac)
+
+        cap_info = cls.calcular_capital_disponible(
+            posiciones_abiertas,
+            capital_cuenta=cap,
+            excluir_pos_id=(pos_id_actual if es_edicion else None),
+        )
+        cap_disp = float(cap_info["capital_disponible"])
+        inv_op = float(p_ent) * float(qty)
+        p_ent_prev_f = _a_float_opt(precio_entrada_previo)
+        p_base_prev = (
+            float(p_ent_prev_f)
+            if (p_ent_prev_f is not None and p_ent_prev_f > 0.0)
+            else float(p_ent)
+        )
+        inv_prev = (
+            p_base_prev * float(cantidad_previa)
+            if (es_edicion and cantidad_previa is not None and float(cantidad_previa) > 0.0)
+            else 0.0
+        )
+        aumentando_tamano = (not es_edicion) or (inv_op > inv_prev + 0.01)
+
+        # 2) Capital disponible suficiente para operar
+        if inv_op > cap_disp + 0.01:
+            max_acc_cap = _fmt_max_acc(cap_disp, p_ent)
+            if cap_disp <= 0.01:
+                msg_cap = (
+                    f"Sin capital disponible para operar: ya tienes ${cap_info['capital_invertido']:,.2f} "
+                    f"invertidos de tu cuenta de ${cap:,.2f}. Cierra/reduce una posición o ajusta el Capital de Cuenta."
+                )
+            else:
+                msg_cap = (
+                    f"Capital disponible insuficiente: esta operación requiere ${inv_op:,.2f}, "
+                    f"pero solo tienes ${cap_disp:,.2f} disponibles "
+                    f"(de ${cap:,.2f} · ${cap_info['capital_invertido']:,.2f} invertidos). "
+                    f"Máximo a ${p_ent:,.2f}: {max_acc_cap} acc."
+                )
+            if aumentando_tamano:
+                errores.append(msg_cap)
+            else:
+                avisos.append(msg_cap)
+
+        # 3) Exposición máxima por operación (%)
+        exp_pct = max(1.0, min(100.0, float(exposicion_max_pct or 50.0)))
+        tope_exp = cap * (exp_pct / 100.0)
+        if inv_op > tope_exp + 0.01:
+            pct_op = (inv_op / cap) * 100.0
+            max_acc_exp = _fmt_max_acc(tope_exp, p_ent)
+            msg_exp = (
+                f"Excede la Exposición Máx. por Operación ({exp_pct:.0f}% = ${tope_exp:,.2f}): "
+                f"esta operación invierte ${inv_op:,.2f} ({pct_op:.1f}%). "
+                f"Máximo permitido a ${p_ent:,.2f}: {max_acc_exp} acc."
+            )
+            if aumentando_tamano:
+                errores.append(msg_exp)
+            else:
+                avisos.append(msg_exp)
+
+        # 4) Riesgo máximo por operación (%) cuando existe SL válido
+        dir_norm = _normalizar_direccion(direccion)
+        sl_f = _a_float_opt(sl)
+        r_pct = float(riesgo_pct or 0.0)
+        if r_pct > 0.5:
+            # Resguardo defensivo si algún llamador pasó porcentaje (ej. 1.0 en vez de 0.01)
+            r_pct = r_pct / 100.0
+        if sl_f is not None and sl_f > 0.0 and r_pct > 0.0:
+            r_unit = (p_ent - sl_f) if dir_norm == "LONG" else (sl_f - p_ent)
+            if r_unit > 1e-9:
+                riesgo_op = r_unit * qty
+                tope_riesgo = cap * r_pct
+                if riesgo_op > tope_riesgo + 0.01:
+                    pct_r_op = (riesgo_op / cap) * 100.0
+                    max_acc_r = _fmt_max_acc(tope_riesgo, r_unit)
+                    msg_r = (
+                        f"Excede el Riesgo Máx. por Operación ({r_pct * 100.0:.2f}% = ${tope_riesgo:,.2f}): "
+                        f"con SL en ${sl_f:,.2f} arriesgas ${riesgo_op:,.2f} ({pct_r_op:.2f}%). "
+                        f"Máximo con este SL: {max_acc_r} acc."
+                    )
+                    sl_prev_f = _a_float_opt(sl_previo)
+                    riesgo_prev = 0.0
+                    if es_edicion and sl_prev_f is not None and sl_prev_f > 0.0 and cantidad_previa:
+                        r_unit_p = (p_base_prev - sl_prev_f) if dir_norm == "LONG" else (sl_prev_f - p_base_prev)
+                        riesgo_prev = max(0.0, r_unit_p) * float(cantidad_previa)
+                    # Al abrir o aumentar cantidad/riesgo respecto a un SL previo -> bloquea;
+                    # al agregar un SL protector por primera vez a una posición sin SL -> advierte sin bloquear.
+                    if (not es_edicion) or aumentando_tamano or (
+                        sl_prev_f is not None and sl_prev_f > 0.0 and riesgo_op > riesgo_prev + 0.01
+                    ):
+                        errores.append(msg_r)
+                    else:
+                        avisos.append(msg_r)
+
+        return errores, avisos
+
+    @classmethod
+    def es_duplicada_abierta(
+        cls,
+        posiciones: list[dict] | None,
+        *,
+        ticker: str,
+        direccion: str,
+        precio_entrada: float,
+        cantidad: float,
+        sl: float | None = None,
+        tp: float | None = None,
+        entrada_ts: str | pd.Timestamp | None = None,
+        exigir_misma_hora: bool = False,
+    ) -> bool:
+        tk = str(ticker or "").strip().upper()
+        dir_norm = _normalizar_direccion(direccion)
+        ts_nuevo = _normalizar_ts_ny(entrada_ts)
+
+        def _eq_opt(a, b) -> bool:
+            fa = _a_float_opt(a)
+            fb = _a_float_opt(b)
+            if fa is None and fb is None:
+                return True
+            if fa is None or fb is None:
+                return False
+            return abs(fa - fb) < 1e-4
+
+        for p in (posiciones or []):
+            if str(p.get("estado", "")).upper() != "ABIERTA":
+                continue
+            if (
+                str(p.get("ticker", "")).strip().upper() == tk
+                and _normalizar_direccion(p.get("direccion")) == dir_norm
+                and _eq_opt(p.get("precio_entrada"), precio_entrada)
+                and _eq_opt(p.get("cantidad"), cantidad)
+                and _eq_opt(p.get("sl"), sl)
+                and _eq_opt(p.get("tp"), tp)
+            ):
+                if not exigir_misma_hora or ts_nuevo is None:
+                    return True
+                ts_ex = _normalizar_ts_ny(p.get("entrada_ts"))
+                if ts_ex is not None and abs((ts_nuevo - ts_ex).total_seconds()) < 60.0:
+                    return True
+        return False
+
+    @classmethod
+    def abrir_posicion(
+        cls,
+        *,
+        ticker: str,
+        direccion: str,
+        precio_entrada: float,
+        cantidad: float,
+        sl: float | None = None,
+        tp: float | None = None,
+        marco: str = "5m",
+        setup: str = "-",
+        entrada_ts: str | pd.Timestamp | None = None,
+        nota: str = "",
+        condiciones_cierre: dict | None = None,
+        params_riesgo: dict | None = None,
+        ignorar_limites_riesgo: bool = False,
+        permitir_duplicado: bool = False,
+        horario_extendido: bool = True,
+    ) -> dict:
+        tk = str(ticker or "").strip().upper()
+        p_ent = _a_float_opt(precio_entrada)
+        qty = _a_float_opt(cantidad)
+        if not tk:
+            raise ValueError("El ticker no puede estar vacío.")
+
+        dir_norm = _normalizar_direccion(direccion)
+        sl_f = _a_float_opt(sl)
+        sl_f = sl_f if (sl_f is not None and sl_f > 0.0) else None
+        tp_f = _a_float_opt(tp)
+        tp_f = tp_f if (tp_f is not None and tp_f > 0.0) else None
+
+        errores = cls.validar_niveles_posicion(
+            direccion=dir_norm,
+            precio_entrada=p_ent,
+            sl=sl_f,
+            tp=tp_f,
+            cantidad=qty,
+            es_apertura=True,
+        )
+        cond_norm = normalizar_condiciones_cierre(condiciones_cierre)
+        errores.extend(cls.validar_condiciones_cierre(cond_norm))
+        if errores:
+            raise ValueError(" ".join(errores))
+
+        ahora_ny_dt = cls.ahora_ny()
+        ahora_ny = pd.Timestamp(ahora_ny_dt)
+        ts_obj = _normalizar_ts_ny(entrada_ts)
+        if ts_obj is None:
+            ts_obj = pd.Timestamp(ahora_ny_dt.replace(microsecond=0))
+        if ts_obj > ahora_ny + pd.Timedelta(minutes=2):
+            raise ValueError(
+                "La fecha y hora de entrada no pueden estar en el futuro."
+            )
+        if cls.es_fin_de_semana_ny(ts_obj):
+            raise ValueError(
+                "La bolsa no opera los fines de semana (sábado/domingo). "
+                "Registra la entrada en un día hábil (lunes a viernes)."
+            )
+        if not cls.es_horario_bolsa_ny(ts_obj, horario_extendido=horario_extendido):
+            rango_h = "04:00–20:00 NY" if horario_extendido else "09:30–16:00 NY"
+            raise ValueError(
+                f"La bolsa no opera a las {ts_obj.strftime('%H:%M')} NY. "
+                f"Horario permitido: {rango_h}."
+            )
+        ts_iso = ts_obj.isoformat()
+
+        posiciones = cls.cargar_posiciones()
+        if (
+            not ignorar_limites_riesgo
+            and isinstance(params_riesgo, dict)
+            and bool(params_riesgo.get("gestion_riesgo_activa", False))
+        ):
+            errs_riesgo, _ = cls.validar_riesgo_y_capital_posicion(
+                direccion=dir_norm,
+                precio_entrada=float(p_ent),
+                cantidad=float(qty),
+                sl=sl_f,
+                posiciones_abiertas=posiciones,
+                gestion_riesgo_activa=True,
+                capital_cuenta=float(params_riesgo.get("capital", 25000.0)),
+                riesgo_pct=float(params_riesgo.get("riesgo_pct", 0.005)),
+                exposicion_max_pct=float(params_riesgo.get("exposicion_max_pct", 50.0)),
+                permitir_fraccionadas=bool(params_riesgo.get("permitir_fraccionadas", False)),
+                es_edicion=False,
+            )
+            if errs_riesgo:
+                raise ValueError(" ".join(errs_riesgo))
+        duplicada_exacta = cls.es_duplicada_abierta(
+            posiciones,
+            ticker=tk,
+            direccion=dir_norm,
+            precio_entrada=float(p_ent),
+            cantidad=float(qty),
+            sl=sl_f,
+            tp=tp_f,
+            entrada_ts=ts_iso,
+            exigir_misma_hora=bool(permitir_duplicado),
+        )
+        if duplicada_exacta:
+            raise ValueError(
+                f"Ya existe una posición abierta idéntica en {tk} ({dir_norm}). "
+                "Cambia el precio, la cantidad o la hora si deseas registrar otra entrada."
+            )
+
+        nueva = {
+            "id": f"pos_{uuid.uuid4().hex[:8]}",
+            "ticker": tk,
+            "direccion": dir_norm,
+            "estado": "ABIERTA",
+            "marco": str(marco or "5m").strip() or "5m",
+            "setup": str(setup or "-").strip() or "-",
+            "cantidad": float(qty),
+            "precio_entrada": float(p_ent),
+            "sl_inicial": sl_f,
+            "sl": sl_f,
+            "tp": tp_f,
+            "entrada_ts": ts_iso,
+            "sl_vigilado_desde": ts_iso,
+            "tp_vigilado_desde": ts_iso,
+            "sl_ignorado_ts": "",
+            "tp_ignorado_ts": "",
+            "condiciones_cierre": cond_norm,
+            "condicion_ignorada_ts": "",
+            "en_breakeven": False,
+            "nota": str(nota or "").strip(),
+            "salida_ts": "",
+            "precio_salida": None,
+            "motivo_cierre": "",
+            "pnl_usd_realizado": None,
+            "pnl_pct_realizado": None,
+            "r_realizado": None,
+        }
+        posiciones.append(nueva)
+        cls.guardar_posiciones(posiciones)
+        return nueva
+
+    @classmethod
+    def actualizar_posicion(
+        cls,
+        pos_id: str,
+        *,
+        precio_entrada: float | None = None,
+        sl: float | None = ...,
+        tp: float | None = ...,
+        cantidad: float | None = None,
+        nota: str | None = None,
+        en_breakeven: bool | None = None,
+        condiciones_cierre: dict | None = ...,
+        params_riesgo: dict | None = None,
+        ignorar_limites_riesgo: bool = False,
+        ts_referencia_iso: str | pd.Timestamp | None = None,
+    ) -> dict | None:
+        posiciones = cls.cargar_posiciones()
+        ts_ref_obj = _normalizar_ts_ny(ts_referencia_iso)
+        ts_ref_str = (
+            ts_ref_obj.isoformat()
+            if ts_ref_obj is not None
+            else datetime.now(TZ_NY).replace(microsecond=0).isoformat()
+        )
+
+        actualizada = None
+        for p in posiciones:
+            if p["id"] != pos_id:
+                continue
+            p_ent_prev = float(p["precio_entrada"])
+            p_ent_cand = p_ent_prev if precio_entrada is None else _a_float_opt(precio_entrada)
+            sl_cand = p.get("sl")
+            if sl is not ...:
+                sl_n = _a_float_opt(sl)
+                sl_cand = sl_n if (sl_n is not None and sl_n > 0.0) else None
+            tp_cand = p.get("tp")
+            if tp is not ...:
+                tp_n = _a_float_opt(tp)
+                tp_cand = tp_n if (tp_n is not None and tp_n > 0.0) else None
+            qty_cand = p.get("cantidad") if cantidad is None else _a_float_opt(cantidad)
+
+            errores = cls.validar_niveles_posicion(
+                direccion=str(p.get("direccion", "LONG")),
+                precio_entrada=p_ent_cand,
+                sl=sl_cand,
+                tp=tp_cand,
+                cantidad=qty_cand,
+                es_apertura=False,
+            )
+            cond_cand = None
+            if condiciones_cierre is not ...:
+                cond_cand = normalizar_condiciones_cierre(condiciones_cierre)
+                errores.extend(cls.validar_condiciones_cierre(cond_cand))
+            if (
+                not ignorar_limites_riesgo
+                and isinstance(params_riesgo, dict)
+                and bool(params_riesgo.get("gestion_riesgo_activa", False))
+            ):
+                errs_riesgo_e, _ = cls.validar_riesgo_y_capital_posicion(
+                    direccion=str(p.get("direccion", "LONG")),
+                    precio_entrada=p_ent_cand,
+                    cantidad=qty_cand,
+                    sl=sl_cand,
+                    posiciones_abiertas=posiciones,
+                    gestion_riesgo_activa=True,
+                    capital_cuenta=float(params_riesgo.get("capital", 25000.0)),
+                    riesgo_pct=float(params_riesgo.get("riesgo_pct", 0.005)),
+                    exposicion_max_pct=float(params_riesgo.get("exposicion_max_pct", 50.0)),
+                    permitir_fraccionadas=bool(params_riesgo.get("permitir_fraccionadas", False)),
+                    es_edicion=True,
+                    pos_id_actual=pos_id,
+                    cantidad_previa=float(p.get("cantidad") or 0.0),
+                    sl_previo=_a_float_opt(p.get("sl")),
+                    precio_entrada_previo=p_ent_prev,
+                )
+                errores.extend(errs_riesgo_e)
+            if errores:
+                raise ValueError(" ".join(errores))
+
+            if precio_entrada is not None and p_ent_cand is not None and p_ent_cand > 0.0:
+                p["precio_entrada"] = round(float(p_ent_cand), 4)
+            if sl is not ... and sl_cand != p.get("sl"):
+                p["sl"] = sl_cand
+                p["sl_vigilado_desde"] = ts_ref_str
+                p["sl_ignorado_ts"] = ""
+                if sl_cand is not None:
+                    dir_p = _normalizar_direccion(p.get("direccion"))
+                    p_ent_f = float(p["precio_entrada"])
+                    dist_cand = (p_ent_f - sl_cand) if dir_p == "LONG" else (sl_cand - p_ent_f)
+                    sl_ini_prev = _a_float_opt(p.get("sl_inicial"))
+                    dist_prev = (
+                        ((p_ent_f - sl_ini_prev) if dir_p == "LONG" else (sl_ini_prev - p_ent_f))
+                        if sl_ini_prev is not None
+                        else -1.0
+                    )
+                    if (sl_ini_prev is None or dist_prev <= 1e-9) and dist_cand > 1e-9:
+                        p["sl_inicial"] = sl_cand
+            if tp is not ... and tp_cand != p.get("tp"):
+                p["tp"] = tp_cand
+                p["tp_vigilado_desde"] = ts_ref_str
+                p["tp_ignorado_ts"] = ""
+            if cantidad is not None and qty_cand is not None and qty_cand > 0.0:
+                p["cantidad"] = float(qty_cand)
+            if nota is not None:
+                p["nota"] = str(nota).strip()
+            if en_breakeven is not None:
+                p["en_breakeven"] = bool(en_breakeven)
+            elif precio_entrada is not None:
+                p["en_breakeven"] = bool(
+                    p.get("sl") is not None
+                    and abs(float(p["sl"]) - float(p["precio_entrada"])) < 1e-4
+                )
+            if cond_cand is not None:
+                if cond_cand != normalizar_condiciones_cierre(p.get("condiciones_cierre")):
+                    p["condicion_ignorada_ts"] = ""
+                p["condiciones_cierre"] = cond_cand
+            actualizada = dict(p)
+            break
+
+        if actualizada is not None:
+            cls.guardar_posiciones(posiciones)
+        return actualizada
+
+    @classmethod
+    def anadir_a_posicion(
+        cls,
+        pos_id: str,
+        *,
+        cantidad_extra: float,
+        precio_extra: float,
+        nota_extra: str | None = None,
+        params_riesgo: dict | None = None,
+        ignorar_limites_riesgo: bool = False,
+        ts_referencia_iso: str | pd.Timestamp | None = None,
+    ) -> dict | None:
+        """Añade acciones (scale-in) a una posición abierta recalculando su precio promedio ponderado."""
+        qty_add = _a_float_opt(cantidad_extra)
+        px_add = _a_float_opt(precio_extra)
+        if qty_add is None or qty_add <= 0.0:
+            raise ValueError("La cantidad a añadir debe ser mayor a 0.")
+        if px_add is None or px_add <= 0.0:
+            raise ValueError("El precio de la adición debe ser mayor a 0.")
+
+        posiciones = cls.cargar_posiciones()
+        ts_obj = _normalizar_ts_ny(ts_referencia_iso)
+        ts_str = (
+            ts_obj.isoformat()
+            if ts_obj is not None
+            else datetime.now(TZ_NY).replace(microsecond=0).isoformat()
+        )
+
+        actualizada = None
+        for p in posiciones:
+            if p["id"] != pos_id or str(p.get("estado", "")).upper() != "ABIERTA":
+                continue
+            qty_prev = float(p["cantidad"])
+            px_prev = float(p["precio_entrada"])
+            qty_nueva = round(qty_prev + float(qty_add), 4)
+            px_prom = round(((qty_prev * px_prev) + (float(qty_add) * float(px_add))) / qty_nueva, 4)
+
+            errores = cls.validar_niveles_posicion(
+                direccion=str(p.get("direccion", "LONG")),
+                precio_entrada=px_prom,
+                sl=_a_float_opt(p.get("sl")),
+                tp=_a_float_opt(p.get("tp")),
+                cantidad=qty_nueva,
+                es_apertura=False,
+            )
+            if (
+                not ignorar_limites_riesgo
+                and isinstance(params_riesgo, dict)
+                and bool(params_riesgo.get("gestion_riesgo_activa", False))
+            ):
+                if (
+                    not bool(params_riesgo.get("permitir_fraccionadas", False))
+                    and abs(float(qty_add) - round(float(qty_add))) > 1e-4
+                ):
+                    errores.append(
+                        "Las acciones fraccionadas están desactivadas en 💼 Gestión de Riesgo. "
+                        "Ingresa una cantidad entera para añadir (o activa 'Permitir acciones fraccionadas')."
+                    )
+                errs_riesgo_s, _ = cls.validar_riesgo_y_capital_posicion(
+                    direccion=str(p.get("direccion", "LONG")),
+                    precio_entrada=px_prom,
+                    cantidad=qty_nueva,
+                    sl=_a_float_opt(p.get("sl")),
+                    posiciones_abiertas=posiciones,
+                    gestion_riesgo_activa=True,
+                    capital_cuenta=float(params_riesgo.get("capital", 25000.0)),
+                    riesgo_pct=float(params_riesgo.get("riesgo_pct", 0.005)),
+                    exposicion_max_pct=float(params_riesgo.get("exposicion_max_pct", 50.0)),
+                    permitir_fraccionadas=bool(params_riesgo.get("permitir_fraccionadas", False)),
+                    es_edicion=True,
+                    pos_id_actual=pos_id,
+                    cantidad_previa=qty_prev,
+                    sl_previo=_a_float_opt(p.get("sl")),
+                    precio_entrada_previo=px_prev,
+                )
+                for e_r in errs_riesgo_s:
+                    if e_r not in errores:
+                        errores.append(e_r)
+            if errores:
+                raise ValueError(" ".join(errores))
+
+            p["cantidad"] = qty_nueva
+            p["precio_entrada"] = px_prom
+            p["en_breakeven"] = bool(
+                p.get("sl") is not None and abs(float(p["sl"]) - px_prom) < 1e-4
+            )
+            hist_si = p.get("historial_scale_in")
+            if not isinstance(hist_si, list):
+                hist_si = []
+            hist_si.append(
+                {
+                    "ts": ts_str,
+                    "cantidad": round(float(qty_add), 4),
+                    "precio": round(float(px_add), 4),
+                    "precio_promedio": px_prom,
+                }
+            )
+            p["historial_scale_in"] = hist_si
+            if nota_extra is not None and str(nota_extra).strip():
+                nota_prev = str(p.get("nota", "") or "").strip()
+                nota_add = str(nota_extra).strip()
+                p["nota"] = f"{nota_prev} | {nota_add}" if nota_prev else nota_add
+            actualizada = dict(p)
+            break
+
+        if actualizada is not None:
+            cls.guardar_posiciones(posiciones)
+        return actualizada
+
+    @classmethod
+    def mover_sl_breakeven(
+        cls,
+        pos_id: str,
+        ts_referencia_iso: str | pd.Timestamp | None = None,
+    ) -> dict | None:
+        posiciones = cls.cargar_posiciones()
+        for p in posiciones:
+            if p["id"] == pos_id and p["estado"] == "ABIERTA":
+                return cls.actualizar_posicion(
+                    pos_id,
+                    sl=float(p["precio_entrada"]),
+                    en_breakeven=True,
+                    ts_referencia_iso=ts_referencia_iso,
+                )
+        return None
+
+    @classmethod
+    def ignorar_toque_nivel(
+        cls,
+        pos_id: str,
+        *,
+        nivel: str = "AMBOS",
+        hasta_ts_iso: str | pd.Timestamp | None = None,
+    ) -> dict | None:
+        """Avanza el cursor de vigilancia SL/TP hasta la vela indicada para no repetir un toque descartado."""
+        posiciones = cls.cargar_posiciones()
+        ts_obj = _normalizar_ts_ny(hasta_ts_iso)
+        ts_str = (
+            ts_obj.isoformat()
+            if ts_obj is not None
+            else datetime.now(TZ_NY).replace(microsecond=0).isoformat()
+        )
+        nv = str(nivel or "AMBOS").strip().upper()
+
+        actualizada = None
+        for p in posiciones:
+            if p["id"] != pos_id:
+                continue
+            if nv in ("SL", "AMBOS"):
+                p["sl_vigilado_desde"] = ts_str
+                p["sl_ignorado_ts"] = ts_str
+            if nv in ("TP", "AMBOS"):
+                p["tp_vigilado_desde"] = ts_str
+                p["tp_ignorado_ts"] = ts_str
+            actualizada = dict(p)
+            break
+
+        if actualizada is not None:
+            cls.guardar_posiciones(posiciones)
+        return actualizada
+
+    @classmethod
+    def ignorar_condicion_cierre(
+        cls,
+        pos_id: str,
+        *,
+        hasta_ts_iso: str | pd.Timestamp | None = None,
+    ) -> dict | None:
+        """Marca la condición de salida actual como revisada hasta la vela indicada."""
+        posiciones = cls.cargar_posiciones()
+        ts_obj = _normalizar_ts_ny(hasta_ts_iso)
+        ts_str = (
+            ts_obj.isoformat()
+            if ts_obj is not None
+            else datetime.now(TZ_NY).replace(microsecond=0).isoformat()
+        )
+        actualizada = None
+        for p in posiciones:
+            if p["id"] != pos_id:
+                continue
+            p["condicion_ignorada_ts"] = ts_str
+            actualizada = dict(p)
+            break
+        if actualizada is not None:
+            cls.guardar_posiciones(posiciones)
+        return actualizada
+
+    @classmethod
+    def ejecutar_cierres_automaticos_por_condicion(
+        cls,
+        evaluaciones_abiertas: list[dict] | None,
+    ) -> list[dict]:
+        """Cierra automáticamente las posiciones cuya condición de motor está en modo automático y se cumplió."""
+        cerradas_auto: list[dict] = []
+        for ev in evaluaciones_abiertas or []:
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("evento_critico") != "CONDICION_CIERRE":
+                continue
+            if str(ev.get("condicion_accion", "confirmar")) != "automatico":
+                continue
+            p_act = _a_float_opt(ev.get("precio_actual"))
+            if p_act is None or p_act <= 0.0:
+                continue
+            motivos = list(ev.get("condicion_motivos") or [])
+            detalle_mot = " · ".join(motivos) if motivos else ev.get("condicion_resumen", "Condición motor")
+            nota_base = str(ev.get("nota", "") or "").strip()
+            tag_nota = f"Auto-cierre ({ev.get('marco', '5m')}): {detalle_mot}"
+            nota_final = f"{nota_base} | {tag_nota}" if nota_base else tag_nota
+            cerr = cls.cerrar_posicion(
+                str(ev["id"]),
+                precio_salida=float(p_act),
+                motivo_cierre="Condición",
+                salida_ts=ev.get("ultima_vela_ts") or cls.ahora_ny().replace(microsecond=0).isoformat(),
+                nota=nota_final,
+            )
+            if cerr is not None:
+                cerr["condicion_motivos"] = motivos
+                cerr["condicion_detalle"] = detalle_mot
+                cerradas_auto.append(cerr)
+        return cerradas_auto
+
+    @classmethod
+    def cerrar_posicion(
+        cls,
+        pos_id: str,
+        *,
+        precio_salida: float,
+        motivo_cierre: str = "Manual",
+        salida_ts: str | pd.Timestamp | None = None,
+        nota: str | None = None,
+        cantidad_cerrar: float | None = None,
+    ) -> dict | None:
+        p_sal = _a_float_opt(precio_salida)
+        if p_sal is None or p_sal <= 0.0:
+            raise ValueError("El precio de salida debe ser mayor a 0.")
+
+        posiciones = cls.cargar_posiciones()
+        ts_obj = _normalizar_ts_ny(salida_ts)
+        ts_str = (
+            ts_obj.isoformat()
+            if ts_obj is not None
+            else datetime.now(TZ_NY).replace(microsecond=0).isoformat()
+        )
+        motivo = str(motivo_cierre or "Manual").strip() or "Manual"
+
+        cerrada = None
+        nueva_parcial = None
+        for p in posiciones:
+            if p["id"] != pos_id:
+                continue
+            p_ent = float(p["precio_entrada"])
+            qty_total = float(p["cantidad"])
+            qty_c = qty_total if cantidad_cerrar is None else _a_float_opt(cantidad_cerrar)
+            if qty_c is None or qty_c <= 0.0:
+                raise ValueError("La cantidad a cerrar debe ser mayor a 0.")
+            if qty_c > qty_total + 1e-6:
+                raise ValueError(
+                    f"No puedes cerrar más acciones ({qty_c:g}) de las que tienes abiertas ({qty_total:g})."
+                )
+
+            es_parcial = qty_c < (qty_total - 1e-6)
+            qty_efectiva = round(float(qty_c), 4) if es_parcial else qty_total
+            dir_norm = _normalizar_direccion(p.get("direccion"))
+            diff = (p_sal - p_ent) if dir_norm == "LONG" else (p_ent - p_sal)
+            pnl_usd = diff * qty_efectiva
+            pnl_pct = (diff / p_ent) * 100.0 if p_ent > 0.0 else 0.0
+            r_unit = cls.calcular_riesgo_unitario_inicial(p)
+            r_val = (diff / r_unit) if (r_unit is not None and r_unit > 0.0) else None
+
+            if es_parcial:
+                qty_restante = round(qty_total - qty_efectiva, 4)
+                p["cantidad"] = qty_restante
+                nota_parc = (
+                    str(nota).strip()
+                    if nota is not None
+                    else str(p.get("nota", "") or "").strip()
+                )
+                nueva_parcial = dict(p)
+                nueva_parcial["id"] = f"pos_{uuid.uuid4().hex[:8]}"
+                nueva_parcial["estado"] = "CERRADA"
+                nueva_parcial["es_parcial"] = True
+                nueva_parcial["posicion_origen_id"] = pos_id
+                nueva_parcial["cantidad"] = qty_efectiva
+                nueva_parcial["salida_ts"] = ts_str
+                nueva_parcial["precio_salida"] = round(float(p_sal), 4)
+                nueva_parcial["motivo_cierre"] = motivo
+                nueva_parcial["pnl_usd_realizado"] = round(float(pnl_usd), 2)
+                nueva_parcial["pnl_pct_realizado"] = round(float(pnl_pct), 2)
+                nueva_parcial["r_realizado"] = round(float(r_val), 2) if r_val is not None else None
+                nueva_parcial["nota"] = nota_parc
+                cerrada = dict(nueva_parcial)
+                cerrada["cantidad_restante"] = qty_restante
+            else:
+                p["estado"] = "CERRADA"
+                p["salida_ts"] = ts_str
+                p["precio_salida"] = round(float(p_sal), 4)
+                p["motivo_cierre"] = motivo
+                p["pnl_usd_realizado"] = round(float(pnl_usd), 2)
+                p["pnl_pct_realizado"] = round(float(pnl_pct), 2)
+                p["r_realizado"] = round(float(r_val), 2) if r_val is not None else None
+                if nota is not None:
+                    p["nota"] = str(nota).strip()
+                cerrada = dict(p)
+                cerrada["es_parcial"] = False
+                cerrada["cantidad_restante"] = 0.0
+            break
+
+        if nueva_parcial is not None:
+            posiciones.append(nueva_parcial)
+        if cerrada is not None:
+            cls.guardar_posiciones(posiciones)
+        return cerrada
+
+    @classmethod
+    def actualizar_posicion_cerrada(
+        cls,
+        pos_id: str,
+        *,
+        motivo_cierre: str | None = None,
+        nota: str | None = None,
+    ) -> dict | None:
+        """Permite corregir el motivo de cierre y/o nota de una operación ya cerrada en el diario."""
+        posiciones = cls.cargar_posiciones()
+        actualizada = None
+        for p in posiciones:
+            if p["id"] != pos_id or str(p.get("estado", "")).upper() != "CERRADA":
+                continue
+            if motivo_cierre is not None and str(motivo_cierre).strip():
+                p["motivo_cierre"] = str(motivo_cierre).strip()
+            if nota is not None:
+                p["nota"] = str(nota).strip()
+            actualizada = dict(p)
+            break
+        if actualizada is not None:
+            cls.guardar_posiciones(posiciones)
+        return actualizada
+
+    @classmethod
+    def eliminar_posiciones_cerradas(cls, pos_ids: list[str] | set[str]) -> int:
+        """Elimina en lote únicamente posiciones cerradas cuyos IDs coincidan (nunca toca abiertas)."""
+        objetivos = {str(pid) for pid in (pos_ids or []) if str(pid).strip()}
+        if not objetivos:
+            return 0
+        posiciones = cls.cargar_posiciones()
+        nuevas = [
+            p
+            for p in posiciones
+            if not (str(p.get("id")) in objetivos and str(p.get("estado", "")).upper() == "CERRADA")
+        ]
+        eliminadas = len(posiciones) - len(nuevas)
+        if eliminadas > 0:
+            cls.guardar_posiciones(nuevas)
+        return eliminadas
+
+    @classmethod
+    def eliminar_posicion(cls, pos_id: str) -> bool:
+        posiciones = cls.cargar_posiciones()
+        nuevas = [p for p in posiciones if p["id"] != pos_id]
+        if len(nuevas) == len(posiciones):
+            return False
+        cls.guardar_posiciones(nuevas)
+        return True
+
+    @classmethod
+    def _construir_serie_velas_barrido(
+        cls,
+        info_tk: dict,
+        ts_inicio: pd.Timestamp | None,
+    ) -> tuple[pd.DataFrame, str]:
+        """
+        Construye una serie ordenada cronológicamente de velas OHLC posteriores a `ts_inicio`.
+        Usa 5m para máxima precisión; si `ts_inicio` antecede a la primera vela de 5m,
+        antepone velas diarias (1D) anteriores al inicio de 5m para no perder toques en swing.
+        """
+        if not isinstance(info_tk, dict):
+            return pd.DataFrame(), ""
+
+        df_5m = info_tk.get("5m")
+        df_1d = info_tk.get("1D")
+
+        if isinstance(df_5m, pd.DataFrame) and not df_5m.empty:
+            idx_5m = _normalizar_indice_ny(df_5m, "5m")
+            if idx_5m is not None:
+                base_5m = pd.DataFrame(
+                    {
+                        "High": pd.to_numeric(df_5m["High"], errors="coerce"),
+                        "Low": pd.to_numeric(df_5m["Low"], errors="coerce"),
+                        "Close": pd.to_numeric(df_5m["Close"], errors="coerce"),
+                        "_solo_fecha": False,
+                    },
+                    index=idx_5m,
+                ).dropna(subset=["High", "Low", "Close"])
+                base_5m = base_5m[~base_5m.index.duplicated(keep="last")].sort_index()
+
+                partes = []
+                if (
+                    ts_inicio is not None
+                    and not base_5m.empty
+                    and ts_inicio < base_5m.index[0]
+                    and isinstance(df_1d, pd.DataFrame)
+                    and not df_1d.empty
+                ):
+                    idx_1d = _normalizar_indice_ny(df_1d, "1D")
+                    if idx_1d is not None:
+                        base_1d = pd.DataFrame(
+                            {
+                                "High": pd.to_numeric(df_1d["High"], errors="coerce"),
+                                "Low": pd.to_numeric(df_1d["Low"], errors="coerce"),
+                                "Close": pd.to_numeric(df_1d["Close"], errors="coerce"),
+                                "_solo_fecha": True,
+                            },
+                            index=idx_1d,
+                        ).dropna(subset=["High", "Low", "Close"])
+                        fecha_corte_5m = base_5m.index[0].normalize()
+                        mask_1d = (base_1d.index > ts_inicio) & (base_1d.index < fecha_corte_5m)
+                        if mask_1d.any():
+                            partes.append(base_1d.loc[mask_1d])
+
+                if not base_5m.empty:
+                    partes.append(base_5m)
+
+                if partes:
+                    combinado = pd.concat(partes).sort_index()
+                    combinado = combinado[~combinado.index.duplicated(keep="last")]
+                    return combinado, "5m"
+
+        for m_alt in ("15m", "1h", "4h", "1D", "1W"):
+            df_alt = info_tk.get(m_alt)
+            if isinstance(df_alt, pd.DataFrame) and not df_alt.empty:
+                idx_alt = _normalizar_indice_ny(df_alt, m_alt)
+                if idx_alt is not None:
+                    base_alt = pd.DataFrame(
+                        {
+                            "High": pd.to_numeric(df_alt["High"], errors="coerce"),
+                            "Low": pd.to_numeric(df_alt["Low"], errors="coerce"),
+                            "Close": pd.to_numeric(df_alt["Close"], errors="coerce"),
+                            "_solo_fecha": m_alt in ("1D", "1W"),
+                        },
+                        index=idx_alt,
+                    ).dropna(subset=["High", "Low", "Close"])
+                    base_alt = base_alt[~base_alt.index.duplicated(keep="last")].sort_index()
+                    if not base_alt.empty:
+                        return base_alt, m_alt
+
+        return pd.DataFrame(), ""
+
+    @classmethod
+    def evaluar_posicion_con_velas(
+        cls,
+        pos: dict,
+        datos_mtf: dict | None,
+        *,
+        cuadro_est: pd.DataFrame | None = None,
+        motor_por_tk_marco: dict | None = None,
+        tickers_radar: set[str] | list[str] | None = None,
+    ) -> dict:
+        """
+        Evalúa una posición abierta contra el histórico real de velas:
+        - Calcula PnL flotante ($ / % / R), riesgo abierto real, MFE/MAE y distancias.
+        - Barre TODAS las velas posteriores a la entrada (y cursores de vigilancia SL/TP)
+          para detectar toques de SL o TP aunque el precio haya rebotado después.
+        """
+        tk = str(pos.get("ticker", "")).strip().upper()
+        direccion = _normalizar_direccion(pos.get("direccion"))
+        p_entrada = float(pos["precio_entrada"])
+        cantidad = float(pos["cantidad"])
+        sl = _a_float_opt(pos.get("sl"))
+        tp = _a_float_opt(pos.get("tp"))
+        r_unit_ini = cls.calcular_riesgo_unitario_inicial(pos)
+        inversion_usd = p_entrada * cantidad
+
+        ts_entrada = _normalizar_ts_ny(pos.get("entrada_ts"))
+        ts_sl_desde = _normalizar_ts_ny(pos.get("sl_vigilado_desde")) or ts_entrada
+        ts_tp_desde = _normalizar_ts_ny(pos.get("tp_vigilado_desde")) or ts_entrada
+        ts_min_barrido = min(
+            [t for t in (ts_entrada, ts_sl_desde, ts_tp_desde) if t is not None],
+            default=None,
+        )
+
+        # Riesgo abierto real (0 si el SL ya está en breakeven o asegurando ganancia)
+        riesgo_abierto_usd: float | None = None
+        if sl is not None and sl > 0.0:
+            riesgo_unit_actual = (p_entrada - sl) if direccion == "LONG" else (sl - p_entrada)
+            riesgo_abierto_usd = round(max(0.0, riesgo_unit_actual) * cantidad, 2)
+
+        set_radar = (
+            {str(t).strip().upper() for t in tickers_radar if str(t).strip()}
+            if tickers_radar is not None
+            else None
+        )
+        fuera_de_radar = bool(set_radar is not None and tk not in set_radar)
+
+        info_tk = datos_mtf.get(tk) if isinstance(datos_mtf, dict) else None
+        serie_velas, marco_barrido = cls._construir_serie_velas_barrido(
+            info_tk if isinstance(info_tk, dict) else {},
+            ts_min_barrido,
+        )
+
+        precio_actual: float | None = None
+        ultima_vela_ts: pd.Timestamp | None = None
+        pnl_usd: float | None = None
+        pnl_pct: float | None = None
+        r_actual: float | None = None
+        dist_sl_pct: float | None = None
+        dist_tp_pct: float | None = None
+        mfe_pct: float | None = None
+        mae_pct: float | None = None
+        mfe_r: float | None = None
+        mae_r: float | None = None
+        velas_barridas = 0
+
+        sl_tocado = False
+        sl_tocado_ts: pd.Timestamp | None = None
+        sl_tocado_solo_fecha = False
+        sl_extremo_vela: float | None = None
+        sl_extremo: float | None = None
+
+        tp_tocado = False
+        tp_tocado_ts: pd.Timestamp | None = None
+        tp_tocado_solo_fecha = False
+        tp_extremo_vela: float | None = None
+        tp_extremo: float | None = None
+
+        if not serie_velas.empty:
+            ultima_vela_ts = serie_velas.index[-1]
+            precio_actual = _redondear_precio(float(serie_velas["Close"].iloc[-1]))
+
+            diff_act = (precio_actual - p_entrada) if direccion == "LONG" else (p_entrada - precio_actual)
+            pnl_usd = _limpiar_cero(round(diff_act * cantidad, 2))
+            pnl_pct = _limpiar_cero(round((diff_act / p_entrada) * 100.0, 2)) if p_entrada > 0.0 else 0.0
+            if r_unit_ini is not None and r_unit_ini > 0.0:
+                r_actual = _limpiar_cero(round(diff_act / r_unit_ini, 2))
+
+            if sl is not None and sl > 0.0 and precio_actual > 0.0:
+                dist_sl = (precio_actual - sl) if direccion == "LONG" else (sl - precio_actual)
+                dist_sl_pct = round((dist_sl / precio_actual) * 100.0, 2)
+            if tp is not None and tp > 0.0 and precio_actual > 0.0:
+                dist_tp = (tp - precio_actual) if direccion == "LONG" else (precio_actual - tp)
+                dist_tp_pct = round((dist_tp / precio_actual) * 100.0, 2)
+
+            # MFE / MAE sobre todas las velas posteriores a la entrada
+            velas_post_entrada = (
+                serie_velas.loc[serie_velas.index > ts_entrada]
+                if ts_entrada is not None
+                else serie_velas
+            )
+            velas_barridas = int(len(velas_post_entrada))
+            if not velas_post_entrada.empty:
+                max_h = float(velas_post_entrada["High"].max())
+                min_l = float(velas_post_entrada["Low"].min())
+                if direccion == "LONG":
+                    fav_abs = max(0.0, max_h - p_entrada)
+                    adv_abs = max(0.0, p_entrada - min_l)
+                else:
+                    fav_abs = max(0.0, p_entrada - min_l)
+                    adv_abs = max(0.0, max_h - p_entrada)
+                mfe_pct = round((fav_abs / p_entrada) * 100.0, 2) if p_entrada > 0.0 else 0.0
+                mae_pct = round((adv_abs / p_entrada) * 100.0, 2) if p_entrada > 0.0 else 0.0
+                if r_unit_ini is not None and r_unit_ini > 0.0:
+                    mfe_r = round(fav_abs / r_unit_ini, 2)
+                    mae_r = round(adv_abs / r_unit_ini, 2)
+
+            # Barrido de SL desde sl_vigilado_desde (más detección si el precio actual ya cruzó el SL)
+            ts_sl_ign = _normalizar_ts_ny(pos.get("sl_ignorado_ts"))
+            if sl is not None and sl > 0.0:
+                velas_sl = (
+                    serie_velas.loc[serie_velas.index > ts_sl_desde]
+                    if ts_sl_desde is not None
+                    else serie_velas
+                )
+                if not velas_sl.empty:
+                    if direccion == "LONG":
+                        hits_sl = velas_sl.loc[velas_sl["Low"] <= sl + 1e-9]
+                        if not hits_sl.empty:
+                            sl_tocado = True
+                            sl_tocado_ts = hits_sl.index[0]
+                            sl_tocado_solo_fecha = bool(hits_sl["_solo_fecha"].iloc[0])
+                            sl_extremo_vela = round(float(hits_sl["Low"].iloc[0]), 4)
+                            sl_extremo = round(float(hits_sl["Low"].min()), 4)
+                    else:
+                        hits_sl = velas_sl.loc[velas_sl["High"] >= sl - 1e-9]
+                        if not hits_sl.empty:
+                            sl_tocado = True
+                            sl_tocado_ts = hits_sl.index[0]
+                            sl_tocado_solo_fecha = bool(hits_sl["_solo_fecha"].iloc[0])
+                            sl_extremo_vela = round(float(hits_sl["High"].iloc[0]), 4)
+                            sl_extremo = round(float(hits_sl["High"].max()), 4)
+
+                if (
+                    not sl_tocado
+                    and precio_actual is not None
+                    and ultima_vela_ts is not None
+                    and (ts_sl_ign is None or ultima_vela_ts > ts_sl_ign)
+                ):
+                    cruce_actual_sl = (
+                        (precio_actual <= sl + 1e-9)
+                        if direccion == "LONG"
+                        else (precio_actual >= sl - 1e-9)
+                    )
+                    if cruce_actual_sl:
+                        sl_tocado = True
+                        sl_tocado_ts = ultima_vela_ts
+                        sl_tocado_solo_fecha = bool(serie_velas["_solo_fecha"].iloc[-1])
+                        sl_extremo_vela = precio_actual
+                        sl_extremo = precio_actual
+
+            # Barrido de TP desde tp_vigilado_desde (más detección si el precio actual ya alcanzó el TP)
+            ts_tp_ign = _normalizar_ts_ny(pos.get("tp_ignorado_ts"))
+            if tp is not None and tp > 0.0:
+                velas_tp = (
+                    serie_velas.loc[serie_velas.index > ts_tp_desde]
+                    if ts_tp_desde is not None
+                    else serie_velas
+                )
+                if not velas_tp.empty:
+                    if direccion == "LONG":
+                        hits_tp = velas_tp.loc[velas_tp["High"] >= tp - 1e-9]
+                        if not hits_tp.empty:
+                            tp_tocado = True
+                            tp_tocado_ts = hits_tp.index[0]
+                            tp_tocado_solo_fecha = bool(hits_tp["_solo_fecha"].iloc[0])
+                            tp_extremo_vela = round(float(hits_tp["High"].iloc[0]), 4)
+                            tp_extremo = round(float(hits_tp["High"].max()), 4)
+                    else:
+                        hits_tp = velas_tp.loc[velas_tp["Low"] <= tp + 1e-9]
+                        if not hits_tp.empty:
+                            tp_tocado = True
+                            tp_tocado_ts = hits_tp.index[0]
+                            tp_tocado_solo_fecha = bool(hits_tp["_solo_fecha"].iloc[0])
+                            tp_extremo_vela = round(float(hits_tp["Low"].iloc[0]), 4)
+                            tp_extremo = round(float(hits_tp["Low"].min()), 4)
+
+                if (
+                    not tp_tocado
+                    and precio_actual is not None
+                    and ultima_vela_ts is not None
+                    and (ts_tp_ign is None or ultima_vela_ts > ts_tp_ign)
+                ):
+                    cruce_actual_tp = (
+                        (precio_actual >= tp - 1e-9)
+                        if direccion == "LONG"
+                        else (precio_actual <= tp + 1e-9)
+                    )
+                    if cruce_actual_tp:
+                        tp_tocado = True
+                        tp_tocado_ts = ultima_vela_ts
+                        tp_tocado_solo_fecha = bool(serie_velas["_solo_fecha"].iloc[-1])
+                        tp_extremo_vela = precio_actual
+                        tp_extremo = precio_actual
+
+        # Determinar evento crítico prioritario respetando orden cronológico de velas
+        en_ganancia_actual = bool(
+            precio_actual is not None
+            and (
+                (precio_actual > p_entrada)
+                if direccion == "LONG"
+                else (precio_actual < p_entrada)
+            )
+        )
+        alcanzo_1r = bool(
+            (r_actual is not None and r_actual >= 1.0)
+            or (mfe_r is not None and mfe_r >= 1.0)
+        )
+        listo_breakeven = bool(
+            alcanzo_1r
+            and en_ganancia_actual
+            and not sl_tocado
+            and not tp_tocado
+            and not bool(pos.get("en_breakeven", False))
+            and riesgo_abierto_usd is not None
+            and riesgo_abierto_usd > 0.0
+        )
+
+        # Diagnóstico en vivo del motor (en el marco elegido para la condición o el marco de la posición)
+        marco_pos = str(pos.get("marco", "5m") or "5m").strip() or "5m"
+        cond_norm = normalizar_condiciones_cierre(pos.get("condiciones_cierre"))
+        marco_eval_motor = (
+            cond_norm["marco_eval"]
+            if (cond_norm["activa"] and cond_norm["marco_eval"])
+            else marco_pos
+        )
+        fila_m = None
+        if isinstance(motor_por_tk_marco, dict):
+            fila_m = (
+                motor_por_tk_marco.get((tk, marco_eval_motor))
+                or motor_por_tk_marco.get((tk, marco_pos))
+                or motor_por_tk_marco.get(tk)
+            )
+        if fila_m is None and isinstance(cuadro_est, pd.DataFrame) and not cuadro_est.empty and "Ticker" in cuadro_est.columns:
+            coinc = cuadro_est[cuadro_est["Ticker"].astype(str).str.upper() == tk]
+            if not coinc.empty:
+                fila_m = coinc.iloc[0].to_dict()
+
+        veredicto_motor = "-"
+        confluencia_motor: float | None = None
+        impulso_motor = "-"
+        impulso_pct_motor: float | None = None
+        quiebre_brusco_motor = False
+        estado_previo_motor = ""
+        desacelerando_en_mi_dir = False
+        en_contra_motor = False
+        if isinstance(fila_m, dict):
+            veredicto_motor = str(fila_m.get("Veredicto", "-")).strip() or "-"
+            confluencia_motor = _a_float_opt(fila_m.get("Score_Total"))
+            impulso_motor = str(fila_m.get("Impulso", "-") or "-").strip()
+            quiebre_brusco_motor = bool(fila_m.get("Quiebre_Brusco", False))
+            estado_previo_motor = str(fila_m.get("Estado_Previo", "") or "").strip()
+            ver_up = veredicto_motor.upper()
+            if direccion == "LONG":
+                desacelerando_en_mi_dir = ver_up == "COMPRA DESACELERANDO"
+                en_contra_ver = ver_up.startswith("VENTA")
+                en_mi_dir_ver = ver_up in ("COMPRA", "COMPRA DESACELERANDO")
+                en_contra_motor = en_contra_ver or (
+                    confluencia_motor is not None and confluencia_motor <= -3.0
+                )
+            else:
+                desacelerando_en_mi_dir = ver_up == "VENTA DESACELERANDO"
+                en_contra_ver = ver_up.startswith("COMPRA")
+                en_mi_dir_ver = ver_up in ("VENTA", "VENTA DESACELERANDO")
+                en_contra_motor = en_contra_ver or (
+                    confluencia_motor is not None and confluencia_motor >= 3.0
+                )
+
+            imp_raw = _a_float_opt(fila_m.get("Impulso_%"))
+            decel_raw = _a_float_opt(fila_m.get("Desaceleracion_%"))
+            est_prev_up = estado_previo_motor.upper()
+            quiebre_en_mi_dir = bool(
+                quiebre_brusco_motor
+                and (
+                    est_prev_up in ("", "COMPRA", "COMPRA DESACELERANDO")
+                    if direccion == "LONG"
+                    else est_prev_up in ("", "VENTA", "VENTA DESACELERANDO")
+                )
+            )
+            if quiebre_en_mi_dir or en_contra_ver:
+                impulso_pct_motor = 0.0
+            elif en_mi_dir_ver:
+                if imp_raw is not None:
+                    impulso_pct_motor = max(0.0, min(100.0, float(imp_raw)))
+                elif impulso_motor != "-" and decel_raw is not None:
+                    impulso_pct_motor = max(0.0, min(100.0, 100.0 - float(decel_raw)))
+                elif decel_raw is not None and decel_raw > 0.0:
+                    impulso_pct_motor = max(0.0, min(100.0, 100.0 - float(decel_raw)))
+            elif ver_up in ("ESPERAR / NEUTRAL", "NEUTRAL"):
+                impulso_pct_motor = 0.0
+
+        # Evaluar condiciones de salida basadas en el motor Warren
+        cond_eval = cls.evaluar_condiciones_cierre_motor(
+            direccion=direccion,
+            precio_entrada=p_entrada,
+            condiciones_cierre=pos.get("condiciones_cierre"),
+            veredicto_motor=veredicto_motor,
+            confluencia_motor=confluencia_motor,
+            impulso_pct_motor=impulso_pct_motor,
+            quiebre_brusco=quiebre_brusco_motor,
+            estado_previo_motor=estado_previo_motor,
+            precio_actual=precio_actual,
+        )
+        ts_cond_ign = _normalizar_ts_ny(pos.get("condicion_ignorada_ts"))
+        cond_ignorada = bool(
+            ts_cond_ign is not None
+            and ultima_vela_ts is not None
+            and ultima_vela_ts <= ts_cond_ign
+        )
+        condicion_cumplida = bool(cond_eval["cumplida"] and not cond_ignorada)
+
+        evento_critico = "OK"
+        if sl_tocado and tp_tocado:
+            if sl_tocado_ts is not None and tp_tocado_ts is not None:
+                if sl_tocado_ts < tp_tocado_ts:
+                    evento_critico = "SL_TOCADO"
+                elif tp_tocado_ts < sl_tocado_ts:
+                    evento_critico = "TP_TOCADO"
+                else:
+                    evento_critico = "SL_Y_TP_MISMA_VELA"
+            else:
+                evento_critico = "SL_Y_TP_MISMA_VELA"
+        elif sl_tocado:
+            evento_critico = "SL_TOCADO"
+        elif tp_tocado:
+            evento_critico = "TP_TOCADO"
+        elif condicion_cumplida:
+            evento_critico = "CONDICION_CIERRE"
+        elif listo_breakeven:
+            evento_critico = "LISTO_BREAKEVEN"
+
+        # Detectar si hubo rebote después de tocar SL o TP
+        reboto_tras_sl = False
+        if sl_tocado and sl is not None and precio_actual is not None:
+            reboto_tras_sl = (precio_actual > sl) if direccion == "LONG" else (precio_actual < sl)
+        retrocedio_tras_tp = False
+        if tp_tocado and tp is not None and precio_actual is not None:
+            retrocedio_tras_tp = (precio_actual < tp) if direccion == "LONG" else (precio_actual > tp)
+
+        return {
+            **pos,
+            "fuera_de_radar": fuera_de_radar,
+            "marco_barrido": marco_barrido,
+            "velas_barridas": velas_barridas,
+            "precio_actual": round(precio_actual, 4) if precio_actual is not None else None,
+            "ultima_vela_ts": ultima_vela_ts.isoformat() if ultima_vela_ts is not None else "",
+            "inversion_usd": round(inversion_usd, 2),
+            "riesgo_abierto_usd": riesgo_abierto_usd,
+            "pnl_usd": pnl_usd,
+            "pnl_pct": pnl_pct,
+            "r_actual": r_actual,
+            "dist_sl_pct": dist_sl_pct,
+            "dist_tp_pct": dist_tp_pct,
+            "mfe_pct": mfe_pct,
+            "mae_pct": mae_pct,
+            "mfe_r": mfe_r,
+            "mae_r": mae_r,
+            "alcanzo_1r": alcanzo_1r,
+            "listo_breakeven": listo_breakeven,
+            "sl_tocado": sl_tocado,
+            "sl_tocado_ts": sl_tocado_ts.isoformat() if sl_tocado_ts is not None else "",
+            "sl_tocado_etq": _formatear_ts_corto(sl_tocado_ts, sl_tocado_solo_fecha) if sl_tocado else "",
+            "sl_extremo_vela": sl_extremo_vela,
+            "sl_extremo": sl_extremo,
+            "reboto_tras_sl": reboto_tras_sl,
+            "tp_tocado": tp_tocado,
+            "tp_tocado_ts": tp_tocado_ts.isoformat() if tp_tocado_ts is not None else "",
+            "tp_tocado_etq": _formatear_ts_corto(tp_tocado_ts, tp_tocado_solo_fecha) if tp_tocado else "",
+            "tp_extremo_vela": tp_extremo_vela,
+            "tp_extremo": tp_extremo,
+            "retrocedio_tras_tp": retrocedio_tras_tp,
+            "evento_critico": evento_critico,
+            "veredicto_motor": veredicto_motor,
+            "confluencia_motor": round(confluencia_motor, 2) if confluencia_motor is not None else None,
+            "impulso_motor": impulso_motor,
+            "impulso_pct_motor": cond_eval["impulso_pct"],
+            "quiebre_brusco_motor": cond_eval["quiebre_brusco"],
+            "desacelerando_en_mi_dir": desacelerando_en_mi_dir,
+            "en_contra_motor": en_contra_motor,
+            "condicion_activa": cond_eval["activa"],
+            "condicion_marco": marco_eval_motor,
+            "condicion_accion": "confirmar",
+            "condicion_logica": cond_eval["logica"],
+            "condicion_resumen": resumir_condiciones_cierre(cond_norm, marco_fallback=marco_pos),
+            "condicion_cumplida": condicion_cumplida,
+            "condicion_cumplida_bruta": cond_eval["cumplida"],
+            "condicion_motivos": cond_eval["motivos_cumplidos"] if condicion_cumplida else [],
+        }
+
+    @classmethod
+    def evaluar_posiciones_abiertas(
+        cls,
+        posiciones: list[dict] | None,
+        datos_mtf: dict | None,
+        *,
+        cuadro_est: pd.DataFrame | None = None,
+        motor_por_tk_marco: dict | None = None,
+        tickers_radar: set[str] | list[str] | None = None,
+    ) -> list[dict]:
+        abiertas = [
+            p for p in (posiciones or []) if str(p.get("estado", "")).upper() == "ABIERTA"
+        ]
+        return [
+            cls.evaluar_posicion_con_velas(
+                p,
+                datos_mtf,
+                cuadro_est=cuadro_est,
+                motor_por_tk_marco=motor_por_tk_marco,
+                tickers_radar=tickers_radar,
+            )
+            for p in abiertas
+        ]
+
+    @classmethod
+    def _normalizar_fecha_ny(cls, valor) -> date | None:
+        if valor is None or valor == "":
+            return None
+        if isinstance(valor, datetime):
+            ts = _normalizar_ts_ny(valor)
+            return ts.date() if ts is not None else valor.date()
+        if isinstance(valor, date):
+            return valor
+        ts = _normalizar_ts_ny(valor)
+        return ts.date() if ts is not None else None
+
+    @classmethod
+    def filtrar_cerradas_por_fechas(
+        cls,
+        posiciones_cerradas: list[dict] | None,
+        *,
+        fecha_desde: date | datetime | str | None = None,
+        fecha_hasta: date | datetime | str | None = None,
+    ) -> list[dict]:
+        """Filtra posiciones cerradas por fecha NY de cierre (rango inclusivo [desde, hasta])."""
+        lista = list(posiciones_cerradas or [])
+        if not lista:
+            return []
+        d_ini = cls._normalizar_fecha_ny(fecha_desde)
+        d_fin = cls._normalizar_fecha_ny(fecha_hasta)
+        if d_ini is not None and d_fin is not None and d_ini > d_fin:
+            d_ini, d_fin = d_fin, d_ini
+        if d_ini is None and d_fin is None:
+            return lista
+
+        salida: list[dict] = []
+        for p in lista:
+            f_pos = cls._normalizar_fecha_ny(p.get("salida_ts") or p.get("entrada_ts"))
+            if f_pos is None:
+                continue
+            if d_ini is not None and f_pos < d_ini:
+                continue
+            if d_fin is not None and f_pos > d_fin:
+                continue
+            salida.append(p)
+        return salida
+
+    @classmethod
+    def filtrar_cerradas(
+        cls,
+        posiciones_cerradas: list[dict] | None,
+        *,
+        fecha_desde: date | datetime | str | None = None,
+        fecha_hasta: date | datetime | str | None = None,
+        tickers: list[str] | set[str] | None = None,
+        motivos: list[str] | set[str] | None = None,
+    ) -> list[dict]:
+        """Filtra operaciones cerradas por rango de fechas NY, tickers y motivos de cierre."""
+        salida = cls.filtrar_cerradas_por_fechas(
+            posiciones_cerradas,
+            fecha_desde=fecha_desde,
+            fecha_hasta=fecha_hasta,
+        )
+        tks_norm = {str(t).strip().upper() for t in (tickers or []) if str(t).strip()}
+        if tks_norm:
+            salida = [
+                p for p in salida if str(p.get("ticker", "")).strip().upper() in tks_norm
+            ]
+        mots_norm = {str(m).strip().upper() for m in (motivos or []) if str(m).strip()}
+        if mots_norm:
+            salida = [
+                p for p in salida if str(p.get("motivo_cierre", "")).strip().upper() in mots_norm
+            ]
+        return salida
+
+    @classmethod
+    def resumir_portafolio(
+        cls,
+        evaluaciones_abiertas: list[dict],
+        posiciones_cerradas: list[dict],
+        capital_cuenta: float = 25000.0,
+    ) -> dict:
+        inv_total = sum(float(e.get("inversion_usd") or 0.0) for e in evaluaciones_abiertas)
+        pnl_flot = sum(float(e.get("pnl_usd") or 0.0) for e in evaluaciones_abiertas if e.get("pnl_usd") is not None)
+        riesgo_abierto = sum(
+            float(e.get("riesgo_abierto_usd") or 0.0)
+            for e in evaluaciones_abiertas
+            if e.get("riesgo_abierto_usd") is not None
+        )
+        riesgo_pct = (riesgo_abierto / capital_cuenta * 100.0) if capital_cuenta > 0.0 else 0.0
+        n_alertas = sum(
+            1
+            for e in evaluaciones_abiertas
+            if e.get("evento_critico") in ("SL_TOCADO", "TP_TOCADO", "SL_Y_TP_MISMA_VELA")
+        )
+        n_alertas_cond = sum(
+            1
+            for e in evaluaciones_abiertas
+            if e.get("evento_critico") == "CONDICION_CIERRE"
+        )
+
+        n_cerr = len(posiciones_cerradas)
+        pnls = [
+            float(p["pnl_usd_realizado"])
+            for p in posiciones_cerradas
+            if p.get("pnl_usd_realizado") is not None
+        ]
+        rs = [
+            float(p["r_realizado"])
+            for p in posiciones_cerradas
+            if p.get("r_realizado") is not None
+        ]
+        n_gan = sum(1 for x in pnls if x > 0.01)
+        n_per = sum(1 for x in pnls if x < -0.01)
+        n_be = n_cerr - n_gan - n_per
+        win_rate = (n_gan / (n_gan + n_per) * 100.0) if (n_gan + n_per) > 0 else np.nan
+        pnl_real_total = sum(pnls) if pnls else 0.0
+        gan_bruta = sum(x for x in pnls if x > 0.0)
+        per_bruta = abs(sum(x for x in pnls if x < 0.0))
+        if per_bruta > 0.0:
+            profit_factor = gan_bruta / per_bruta
+        elif gan_bruta > 0.0:
+            profit_factor = float("inf")
+        else:
+            profit_factor = np.nan
+
+        return {
+            "n_abiertas": len(evaluaciones_abiertas),
+            "inversion_total_usd": round(inv_total, 2),
+            "capital_disponible_usd": round(max(0.0, float(capital_cuenta) - inv_total), 2),
+            "deficit_capital_usd": round(max(0.0, inv_total - float(capital_cuenta)), 2),
+            "pnl_flotante_usd": round(pnl_flot, 2),
+            "riesgo_abierto_usd": round(riesgo_abierto, 2),
+            "riesgo_abierto_pct": round(riesgo_pct, 2),
+            "n_alertas_sl_tp": int(n_alertas),
+            "n_alertas_condicion": int(n_alertas_cond),
+            "n_alertas_salida": int(n_alertas + n_alertas_cond),
+            "n_cerradas": n_cerr,
+            "n_ganadoras": n_gan,
+            "n_perdedoras": n_per,
+            "n_breakeven": n_be,
+            "win_rate_pct": round(win_rate, 1) if np.isfinite(win_rate) else np.nan,
+            "ganancia_bruta_usd": round(gan_bruta, 2),
+            "perdida_bruta_usd": round(per_bruta, 2),
+            "ganancia_neta_usd": round(gan_bruta - per_bruta, 2),
+            "pnl_realizado_total_usd": round(pnl_real_total, 2),
+            "r_total": round(sum(rs), 2) if rs else np.nan,
+            "r_promedio": round(float(np.mean(rs)), 2) if rs else np.nan,
+            "profit_factor": round(profit_factor, 2) if np.isfinite(profit_factor) else profit_factor,
+        }
+
+    @classmethod
+    def resumen_cerradas_por_setup(cls, posiciones_cerradas: list[dict]) -> pd.DataFrame:
+        if not posiciones_cerradas:
+            return pd.DataFrame()
+        df = pd.DataFrame(posiciones_cerradas)
+        df["setup"] = df.get("setup", "-").fillna("-").astype(str).replace("", "-")
+        filas = []
+        for setup_val, grp in df.groupby("setup", dropna=False):
+            pnls = pd.to_numeric(grp.get("pnl_usd_realizado"), errors="coerce").dropna()
+            rs = pd.to_numeric(grp.get("r_realizado"), errors="coerce").dropna()
+            n_gan = int((pnls > 0.01).sum())
+            n_per = int((pnls < -0.01).sum())
+            wr = (n_gan / (n_gan + n_per) * 100.0) if (n_gan + n_per) > 0 else np.nan
+            gan_b = float(pnls[pnls > 0.0].sum())
+            per_b = abs(float(pnls[pnls < 0.0].sum()))
+            pf = (gan_b / per_b) if per_b > 0.0 else (float("inf") if gan_b > 0.0 else np.nan)
+            filas.append(
+                {
+                    "Setup": str(setup_val),
+                    "Ops": int(len(grp)),
+                    "Win Rate": f"{wr:.1f}%" if np.isfinite(wr) else "-",
+                    "R prom.": f"{float(rs.mean()):+.2f}R" if not rs.empty else "-",
+                    "R total": f"{float(rs.sum()):+.2f}R" if not rs.empty else "-",
+                    "Profit Factor": "∞" if pf == float("inf") else (f"{pf:.2f}" if np.isfinite(pf) else "-"),
+                    "PnL $": round(float(pnls.sum()), 2) if not pnls.empty else 0.0,
+                }
+            )
+        return pd.DataFrame(filas).sort_values("Ops", ascending=False).reset_index(drop=True)

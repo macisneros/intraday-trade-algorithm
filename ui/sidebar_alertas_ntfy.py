@@ -140,6 +140,10 @@ def render_notificaciones(
         st.session_state["ntfy_alertar_desaceleracion"] = bool(
             cfg.get("ntfy_alertar_desaceleracion", True)
         )
+    if "ntfy_alertar_posiciones" not in st.session_state:
+        st.session_state["ntfy_alertar_posiciones"] = bool(
+            cfg.get("ntfy_alertar_posiciones", True)
+        )
 
     alcance_ntfy_opciones = ["General", "Solo favoritos", "Activos específicos"]
     if "ntfy_alcance_radio" not in st.session_state:
@@ -213,6 +217,12 @@ def render_notificaciones(
             disabled=deshab_senales,
             help="Envía alertas cuando una señal activa entra en COMPRA/VENTA DESACELERANDO o sufre un quiebre brusco directo a NEUTRAL.",
         )
+        ntfy_alertar_posiciones = st.checkbox(
+            "Alertar SL, TP, +1R y desaceleración en posiciones",
+            key="ntfy_alertar_posiciones",
+            disabled=deshab_senales,
+            help="Envía alertas prioritarias cuando una de tus posiciones abiertas toca SL/TP, alcanza +1R (listo para breakeven) o entra en desaceleración.",
+        )
         ntfy_alcance = st.radio(
             "Enviar notificaciones a:",
             options=alcance_ntfy_opciones,
@@ -283,6 +293,7 @@ def render_notificaciones(
     return {
         "ntfy_activo": bool(ntfy_activo),
         "ntfy_alertar_desaceleracion": bool(ntfy_alertar_desaceleracion),
+        "ntfy_alertar_posiciones": bool(ntfy_alertar_posiciones),
         "ntfy_tema": str(ntfy_tema or "").strip(),
         "ntfy_alcance": str(ntfy_alcance),
         "ntfy_solo_favoritos": bool(ntfy_alcance == "Solo favoritos"),

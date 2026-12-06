@@ -300,10 +300,10 @@ El bloque **🌐 Contexto Macro y Eventos** modula el puntaje (`Mult_Macro`) y p
 * **📓 Historial y Replay:**
   * Switch **`🔴 Grabar señales`** (apagado por defecto para no ensuciar el historial mientras pruebas parámetros) y contador de señales guardadas.
   * Switch **`⏪ Modo Replay`**: permite regresar a cualquier fecha/hora disponible (`5m/15m/1h/4h` hasta `60d`, `1D` hasta `2y`, `1W` hasta `5y`) recortando todos los marcos sin fuga futura (reconstruyendo velas parciales de `15m/1h/4h/1D/1W`), con botones **`⏮️ -1`**, **`⏭️ +1`**, salto rápido (**`+1h` / `+1d` / `+1s` / `+1m`**) y **`⏹️ Vivo`**. Pausa automáticamente `ntfy`, la grabación de señales y el auto-refresco (mostrando sus switches en gris sin perder sus preferencias) y persiste su estado y fecha/hora al pulsar **`💾 Guardar Configuración`**.
-* **🧩 Perfiles Modulares:** guarda perfiles eligiendo únicamente las secciones del sidebar que deseas capturar (persistidos en `user_presets.json`), permite **aplicar uno o varios perfiles a la vez** en orden (cada uno modifica solo sus bloques sin alterar el resto del sidebar), avisa si hay solapamientos e incluye **`↩️ Deshacer último cambio`**.
-* **Botones de acción:** **`🔄 Actualizar Datos Ahora`** (limpia caché una sola vez sin invalidar interacciones posteriores), **`💾 Guardar Configuración`** (escribe en `user_config.csv`) y **`↩️ Restablecer por Defecto`** (vuelve toda la barra lateral a los valores iniciales de fábrica sin borrar tus perfiles guardados ni el historial, con deshacer en 1 clic).
+* **🧩 Chunckies:** guarda pedazos de configuración eligiendo únicamente las secciones del sidebar que deseas capturar (persistidos en `user_presets.json`), permite **aplicar uno o varios Chunckies a la vez** en orden (cada uno modifica solo sus bloques sin alterar el resto del sidebar), avisa si hay solapamientos e incluye **`↩️ Deshacer último cambio`**.
+* **Botones de acción:** **`🔄 Actualizar Datos Ahora`** (limpia caché una sola vez sin invalidar interacciones posteriores), **`💾 Guardar Configuración`** (escribe en `user_config.csv`) y **`↩️ Restablecer por Defecto`** (vuelve toda la barra lateral a los valores iniciales de fábrica sin borrar tus Chunckies guardados, tus posiciones ni el historial, con deshacer en 1 clic).
 
-### Las 4 Pestañas Principales
+### Las 5 Pestañas Principales
 1. **1️⃣ Tablero de Decisión:**
    * **5 tarjetas KPI superiores:** Marco Temporal, Compras Accionables, Ventas Accionables, Líder Actividad (RVOL) y Riesgo por Operación (con detalle y aviso de riesgo simultáneo cuando hay señales activas).
    * **Mapas de calor lado a lado:** Matriz de Votos de Estrategias (`E1_ORB` a `E6_PB`) y Matriz de Salud de Indicadores (`I1_EMA` a `I4_BB`).
@@ -321,6 +321,10 @@ El bloque **🌐 Contexto Macro y Eventos** modula el puntaje (`Mult_Macro`) y p
    * Guarda además un *snapshot* completo de la configuración avanzada y del contexto macro activo en cada señal (inspeccionable desde **`🔎 Detalle de configuración grabada por señal`** y exportable en el CSV).
    * Evalúa automáticamente contra las velas posteriores el **`Precio Actual`**, **`Var %`** (en dirección de la señal), **`Máx. a favor %`**, **`Máx. en contra %`** y **`Estado`** (`A favor` / `En contra` / `Plano` / `Reciente`).
    * Incluye filtros, edición instantánea de **`Operada`** y **`Nota`**, borrado selectivo o total con confirmación, exportación a CSV y tabla de **Resumen por Setup**.
+5. **5️⃣ Posiciones:**
+   * **Seguimiento real de posiciones abiertas** (registrables en 1 clic desde **`1️⃣ Tablero de Decisión`**, desde el radar o de forma manual con fecha/hora NY) persistidas en `user_positions.json` (aisladas de *Chunckies* y *Restablecer por Defecto*).
+   * **Barrido completo de velas post-entrada:** evalúa el `High`/`Low` de **todas** las velas posteriores a la entrada (`5m`, con respaldo `1D` para swing) para detectar toques de **`SL`** o **`TP`** incluso si el precio rebotó después, estuviste en **Modo Replay** o cerraste el navegador. Nunca cierra silenciosamente: avisa con hora exacta y extremo alcanzado, permitiendo **confirmar el cierre con precio real del bróker** o **ignorar el toque** (avanzando el cursor de vigilancia solo a velas futuras).
+   * **Gestión activa y diario:** métricas de `PnL $/%/R`, riesgo abierto real, MFE/MAE, **Mover SL a Breakeven** en 1 clic (conservando el `R` original), líneas de `Entrada`/`SL`/`TP` en **`3️⃣ Gráfico de Velas`**, alertas `ntfy` dedicadas (`SL`, `TP`, `+1R`, desaceleración), descarga en segundo plano de posiciones fuera del radar y diario de operaciones cerradas con **filtro configurable por fechas** (*Todo*, *Hoy*, *Últimos 2/7/30 días* o *Rango personalizado Desde → Hasta*), **Ganancia Neta (Ganancias − Pérdidas)**, **Win Rate**, **`R` neto/promedio**, **Profit Factor** y **Resumen por Setup**.
 
 ---
 

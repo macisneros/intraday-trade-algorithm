@@ -2,8 +2,20 @@ from __future__ import annotations
 
 import copy
 import streamlit as st
+from positions_manager import (
+    PositionManager,
+    normalizar_condiciones_cierre,
+    resumir_condiciones_cierre,
+)
 from ui.presets_manager import ORDEN_SECCIONES_PRESET, PresetManager
 from ui.state_manager import IntradayStateManager
+
+
+def _resumen_cond_pos_chunckie(cond_raw) -> str:
+    cond = normalizar_condiciones_cierre(cond_raw)
+    if not cond.get("activa"):
+        return "Desactivada"
+    return resumir_condiciones_cierre(cond)
 
 
 def _etiquetas_cortas(secciones: list[str]) -> str:
@@ -56,7 +68,7 @@ def procesar_accion_config_pendiente() -> None:
         if not parche or not secciones:
             st.session_state["_preset_feedback"] = (
                 "warning",
-                "⚠️ No se encontraron cambios válidos en los perfiles seleccionados.",
+                "⚠️ No se encontraron cambios válidos en los Chunckies seleccionados.",
             )
             return
 
@@ -65,25 +77,32 @@ def procesar_accion_config_pendiente() -> None:
             backup_parcial = {
                 k: copy.deepcopy(v) for k, v in backup.items() if k in parche
             }
-            etq_perfiles = (
-                f"perfil ({nombres[0]})"
+            etq_chunckies = (
+                f"Chunckie ({nombres[0]})"
                 if len(nombres) == 1
-                else f"perfiles ({', '.join(nombres)})"
+                else f"Chunckies ({', '.join(nombres)})"
             )
             st.session_state["_preset_undo_snapshot"] = {
                 "completo": False,
                 "secciones": list(secciones),
                 "datos": backup_parcial,
-                "etiqueta": etq_perfiles,
+                "etiqueta": etq_chunckies,
             }
 
         aplicadas = IntradayStateManager.aplicar_parche_a_session_state(
-            parche, secciones=secciones
+            parche, secciones=secciones, desde_chunckie=True
         )
+        suf_cond = ""
+        if "condiciones_pos" in aplicadas and "condiciones_cierre_default" in parche:
+            cond_ap = normalizar_condiciones_cierre(parche.get("condiciones_cierre_default"))
+            if cond_ap.get("activa"):
+                suf_cond = f" · ⚡ **{resumir_condiciones_cierre(cond_ap)}**"
+            else:
+                suf_cond = " · ⚠️ Plantilla guardada como **Desactivada** (desactivó el cierre condicional)"
         st.session_state["_preset_feedback"] = (
             "success",
             f"✅ Aplicado: **{', '.join(nombres)}** ({len(aplicadas)} "
-            f"{'sección' if len(aplicadas) == 1 else 'secciones'}).",
+            f"{'sección' if len(aplicadas) == 1 else 'secciones'}){suf_cond}.",
         )
         return
 
@@ -112,7 +131,7 @@ def procesar_accion_config_pendiente() -> None:
             st.session_state.pop("_replay_snapshot_cache", None)
         else:
             IntradayStateManager.aplicar_parche_a_session_state(
-                snap["datos"], secciones=snap.get("secciones")
+                snap["datos"], secciones=snap.get("secciones"), desde_chunckie=True
             )
         origen = str(snap.get("etiqueta", "último cambio"))
         msg = f"↩️ Deshecho: se restauró el estado previo a **{origen}**."
@@ -131,12 +150,13 @@ def procesar_accion_config_pendiente() -> None:
         st.session_state["_preset_feedback"] = (
             "info",
             f"✏️ Cargado **{nom}** para actualizar ({len(secs)} "
-            f"{'sección' if len(secs) == 1 else 'secciones'}). Ajusta el sidebar y pulsa Guardar perfil.",
+            f"{'sección' if len(secs) == 1 else 'secciones'}). Ajusta el sidebar y pulsa Guardar Chunckie.",
         )
         return
 
     if tipo == "limpiar_form_preset":
         st.session_state["input_nombre_preset"] = ""
+        st.session_state["presets_secciones_multiselect"] = []
         return
 
     if tipo == "seleccionar_secciones_preset":
@@ -147,11 +167,11 @@ def procesar_accion_config_pendiente() -> None:
 
 
 def render_presets_parciales(params_actuales: dict) -> None:
-    """Renderiza el panel de Perfiles Modulares en el sidebar."""
+    """Renderiza el panel de Chunckies (piezas de configuración) en el sidebar."""
     presets = PresetManager.cargar_presets()
     nombres_presets = list(presets.keys())
 
-    with st.sidebar.expander("🧩 Perfiles Modulares", expanded=False):
+    with st.sidebar.expander("🧩 Chunckies", expanded=False):
         feedback = st.session_state.pop("_preset_feedback", None)
         if isinstance(feedback, (tuple, list)) and len(feedback) == 2:
             nivel, msg = feedback
@@ -162,10 +182,10 @@ def render_presets_parciales(params_actuales: dict) -> None:
             else:
                 st.info(msg)
 
-        st.markdown("**Aplicar perfiles**")
+        st.markdown("**Aplicar Chunckies**")
         if not nombres_presets:
             st.caption(
-                "Aún no tienes perfiles guardados. Crea uno abajo eligiendo solo las secciones del sidebar que quieres modificar."
+                "Aún no tienes Chunckies guardados. Crea uno abajo eligiendo solo las secciones del sidebar que quieres modificar."
             )
         else:
             sel_prev = list(st.session_state.get("presets_aplicar_multiselect", []))
@@ -175,19 +195,33 @@ def render_presets_parciales(params_actuales: dict) -> None:
 
             seleccionados = list(
                 st.multiselect(
-                    "Elige uno o varios perfiles (se aplican en orden):",
+                    "Elige uno o varios Chunckies (se aplican en orden):",
                     options=nombres_presets,
                     key="presets_aplicar_multiselect",
                     placeholder="Ej: Lista Tech + Salidas rápidas...",
-                    help="Puedes combinar varios perfiles a la vez; cada uno modifica solo sus secciones sin tocar el resto del sidebar.",
+                    help="Puedes combinar varios Chunckies a la vez; cada uno modifica solo sus secciones sin tocar el resto del sidebar.",
                 )
             )
             if seleccionados:
-                _, secs_comb, solapadas = PresetManager.componer_presets(
+                parche_prev, secs_comb, solapadas = PresetManager.componer_presets(
                     seleccionados, presets=presets
                 )
                 if secs_comb:
                     st.caption(f"Modificará: **{_etiquetas_cortas(secs_comb)}**")
+                if "condiciones_pos" in secs_comb and "condiciones_cierre_default" in parche_prev:
+                    cond_prev_ap = normalizar_condiciones_cierre(
+                        parche_prev["condiciones_cierre_default"]
+                    )
+                    if cond_prev_ap.get("activa"):
+                        st.caption(
+                            f"⚡ Plantilla a aplicar: **{resumir_condiciones_cierre(cond_prev_ap)}**"
+                        )
+                    else:
+                        st.warning(
+                            "⚠️ La plantilla de cierre en este Chunckie está **Desactivada** "
+                            "(al aplicarlo desmarcará *⚡ Activar cierre por condiciones*). "
+                            "Para guardarle reglas activas, actívalas en **5️⃣ Posiciones** y actualízalo abajo."
+                        )
                 if solapadas:
                     st.caption(
                         f"⚠️ Solapamiento en {_etiquetas_cortas(solapadas)} (prevalece el último elegido)."
@@ -221,9 +255,9 @@ def render_presets_parciales(params_actuales: dict) -> None:
 
         st.divider()
 
-        st.markdown("**Crear o actualizar perfil**")
+        st.markdown("**Crear o actualizar Chunckie**")
         nombre_nuevo = st.text_input(
-            "Nombre del perfil",
+            "Nombre del Chunckie",
             placeholder="Ej: Lista Tech, Salidas rápidas, Día FOMC",
             key="input_nombre_preset",
         )
@@ -257,23 +291,47 @@ def render_presets_parciales(params_actuales: dict) -> None:
                 options=list(ORDEN_SECCIONES_PRESET),
                 format_func=PresetManager.etiqueta_seccion,
                 key="presets_secciones_multiselect",
-                placeholder="Elige qué secciones del sidebar guardará este perfil...",
+                placeholder="Elige qué secciones del sidebar guardará este Chunckie...",
             )
         )
 
+        cond_pos_invalidas_ch: list[str] = []
+        if "condiciones_pos" in secciones_sel:
+            cond_vivo_ch = normalizar_condiciones_cierre(
+                params_actuales.get("condiciones_cierre_default")
+            )
+            st.session_state["_sidebar_cond_vivo_mostrado"] = dict(cond_vivo_ch)
+            cond_pos_invalidas_ch = PositionManager.validar_condiciones_cierre(cond_vivo_ch)
+            if cond_pos_invalidas_ch:
+                st.warning(
+                    "⚠️ Las reglas activas de cierre en **5️⃣ Posiciones** tienen un error "
+                    f"({cond_pos_invalidas_ch[0]}). Corrígelas antes de guardar este Chunckie."
+                )
+            elif cond_vivo_ch.get("activa"):
+                st.caption(
+                    f"⚡ Capturará: **{resumir_condiciones_cierre(cond_vivo_ch)}**"
+                )
+            else:
+                st.warning(
+                    "⚠️ Capturará: **Desactivada**. Si guardas ahora, este Chunckie "
+                    "desactivará *⚡ Activar cierre por condiciones* al aplicarlo. "
+                    "Marca primero las reglas en **5️⃣ Posiciones** (*Gestionar Posición Abierta* o *Registrar Nueva Posición*)."
+                )
+
         etq_guardar = (
-            "💾 Actualizar perfil"
+            "💾 Actualizar Chunckie"
             if nombre_nuevo.strip() in presets
-            else "💾 Guardar perfil"
+            else "💾 Guardar Chunckie"
         )
         if st.button(
             etq_guardar,
             key="btn_guardar_preset_parcial",
+            disabled=bool(cond_pos_invalidas_ch),
             use_container_width=True,
         ):
             nom_limpio = str(nombre_nuevo or "").strip()
             if not nom_limpio:
-                st.warning("⚠️ Escribe un nombre para el perfil.")
+                st.warning("⚠️ Escribe un nombre para el Chunckie.")
             elif not secciones_sel:
                 st.warning("⚠️ Elige al menos una sección del sidebar para incluir.")
             else:
@@ -289,7 +347,7 @@ def render_presets_parciales(params_actuales: dict) -> None:
                 )
                 st.session_state["_preset_feedback"] = (
                     "success",
-                    f"✅ Perfil **{nom_limpio}** guardado ({len(secciones_sel)} "
+                    f"✅ Chunckie **{nom_limpio}** guardado ({len(secciones_sel)} "
                     f"{'sección' if len(secciones_sel) == 1 else 'secciones'}).",
                 )
                 st.session_state["_pending_cfg_action"] = {"tipo": "limpiar_form_preset"}
@@ -297,9 +355,9 @@ def render_presets_parciales(params_actuales: dict) -> None:
 
         if nombres_presets:
             st.divider()
-            st.markdown("**Perfiles guardados**")
+            st.markdown("**Chunckies guardados**")
             preset_admin = st.selectbox(
-                "Inspeccionar o eliminar perfil:",
+                "Inspeccionar o eliminar Chunckie:",
                 options=nombres_presets,
                 key="preset_admin_sel",
             )
@@ -308,13 +366,17 @@ def render_presets_parciales(params_actuales: dict) -> None:
             fecha_admin = info_admin.get("actualizado_en", "")
             suf_fecha = f" · {fecha_admin}" if fecha_admin else ""
             st.caption(f"{_etiquetas_cortas(secs_admin)}{suf_fecha}")
+            if "condiciones_pos" in secs_admin and isinstance(info_admin.get("datos"), dict):
+                cond_adm = info_admin["datos"].get("condiciones_cierre_default")
+                if cond_adm is not None:
+                    st.caption(f"⚡ Plantilla: **{_resumen_cond_pos_chunckie(cond_adm)}**")
 
             ca1, ca2 = st.columns(2)
             if ca1.button(
                 "✏️ Cargar",
                 key="btn_cargar_edit_preset",
                 use_container_width=True,
-                help="Carga nombre y secciones arriba para actualizar este perfil con tu configuración actual.",
+                help="Carga nombre y secciones arriba para actualizar este Chunckie con tu configuración actual.",
             ):
                 st.session_state["_pending_cfg_action"] = {
                     "tipo": "cargar_edicion_preset",
@@ -330,6 +392,6 @@ def render_presets_parciales(params_actuales: dict) -> None:
                 PresetManager.eliminar_preset(preset_admin)
                 st.session_state["_preset_feedback"] = (
                     "info",
-                    f"🗑️ Perfil **{preset_admin}** eliminado.",
+                    f"🗑️ Chunckie **{preset_admin}** eliminado.",
                 )
                 st.rerun()

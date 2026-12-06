@@ -229,6 +229,7 @@ def recalcular_fila_ejecucion(
     orb_high: float | None = None,
     orb_low: float | None = None,
     params: dict[str, Any] | None = None,
+    capital_disponible: float | None = None,
 ) -> dict[str, Any]:
     """Recalcula una fila de ejecución leyendo los valores actuales de los controles."""
     if not es_veredicto_accionable(veredicto):
@@ -240,6 +241,8 @@ def recalcular_fila_ejecucion(
             "tp": None,
             "riesgo_usd": None,
             "stop_dist": 0.0,
+            "limitado_por_disponible": False,
+            "sin_capital_disponible": False,
         }
 
     sl_cfg = obtener_parametros_sl_activos(params)
@@ -265,4 +268,5 @@ def recalcular_fila_ejecucion(
         delta_sl_pct=sl_cfg["delta_sl_pct"],
         exposicion_max_pct=sl_cfg["exposicion_max_pct"],
         permitir_fraccionadas=sl_cfg["permitir_fraccionadas"],
+        capital_disponible=capital_disponible,
     )

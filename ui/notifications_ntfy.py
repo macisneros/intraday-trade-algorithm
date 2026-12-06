@@ -1,11 +1,22 @@
 from datetime import datetime
 import json
 from pathlib import Path
+import threading
+import time
 from zoneinfo import ZoneInfo
 import base64
 import pandas as pd
 import requests
 import streamlit as st
+
+
+_NTFY_RED_LOCK = threading.Lock()
+_NTFY_HIST_LOCK = threading.Lock()
+_NTFY_COOLDOWN_HASTA: dict[str, float] = {}
+_NTFY_ULTIMO_DIAG: dict[str, str] = {}
+_NTFY_ENVIOS_EN_CURSO: set[tuple[str, str, str]] = set()
+_NTFY_COOLDOWN_SEG = 60.0
+_NTFY_TIMEOUT = (2.0, 4.0)
 
 
 def _codificar_header_ntfy(valor: str) -> str:
@@ -35,8 +46,11 @@ class NtfyNotifier:
         tipo_senal: str = "Ambas",
         reglas_tickers: dict[str, str] | None = None,
         alertar_desaceleracion: bool = True,
+        alertar_posiciones: bool = True,
+        modo_async: bool = False,
         ruta_historial: str = ".ntfy_historial.json",
         ruta_historial_alertas: str = ".ntfy_alertas_precio_historial.json",
+        ruta_historial_posiciones: str = ".ntfy_posiciones_historial.json",
     ):
         self.tema = (tema or "").strip()
         self.base_url = base_url.rstrip("/")
@@ -65,39 +79,165 @@ class NtfyNotifier:
                     self.reglas_tickers[tk] = reg
                     self.tickers_especificos.add(tk)
         self.alertar_desaceleracion = bool(alertar_desaceleracion)
+        self.alertar_posiciones = bool(alertar_posiciones)
+        self.modo_async = bool(modo_async)
         self.ruta_historial = Path(ruta_historial)
         self.ruta_historial_alertas = Path(ruta_historial_alertas)
+        self.ruta_historial_posiciones = Path(ruta_historial_posiciones)
+
+    @classmethod
+    def reiniciar_estado_red(cls) -> None:
+        """Limpia cooldowns y tokens en curso (útil en pruebas unitarias)."""
+        with _NTFY_RED_LOCK:
+            _NTFY_COOLDOWN_HASTA.clear()
+            _NTFY_ULTIMO_DIAG.clear()
+            _NTFY_ENVIOS_EN_CURSO.clear()
+
+    def _segundos_cooldown_restantes(self) -> float:
+        with _NTFY_RED_LOCK:
+            hasta = _NTFY_COOLDOWN_HASTA.get(self.base_url, 0.0)
+        return max(0.0, hasta - time.monotonic())
+
+    def _registrar_fallo_red(self, detalle: str) -> None:
+        with _NTFY_RED_LOCK:
+            _NTFY_COOLDOWN_HASTA[self.base_url] = time.monotonic() + _NTFY_COOLDOWN_SEG
+            _NTFY_ULTIMO_DIAG[self.base_url] = detalle
+
+    def _registrar_exito_red(self, detalle: str) -> None:
+        with _NTFY_RED_LOCK:
+            _NTFY_COOLDOWN_HASTA.pop(self.base_url, None)
+            _NTFY_ULTIMO_DIAG[self.base_url] = detalle
+
+    def _sincronizar_diagnostico_sesion(self) -> None:
+        with _NTFY_RED_LOCK:
+            diag = _NTFY_ULTIMO_DIAG.get(self.base_url)
+        if diag:
+            try:
+                st.session_state["ntfy_ultimo_diagnostico"] = diag
+            except Exception:
+                pass
+
+    def _persistir_entrada_historial_hilo(self, ruta: Path, clave: str, valor) -> None:
+        with _NTFY_HIST_LOCK:
+            data = {}
+            if ruta.exists():
+                try:
+                    raw = json.loads(ruta.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        data = raw
+                except Exception:
+                    data = {}
+            data[clave] = valor
+            try:
+                ruta.write_text(
+                    json.dumps(data, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
+
+    def _despachar_async(
+        self,
+        *,
+        ruta_hist: Path,
+        clave_hist: str,
+        valor_hist,
+        firma_dedup: str,
+        mensaje: str,
+        titulo: str,
+        prioridad: str = "default",
+        tags: str | None = None,
+    ) -> bool:
+        """Envía una notificación ntfy en segundo plano sin bloquear el hilo de UI de Streamlit."""
+        if not mensaje or not self.esta_configurado:
+            return False
+        if getattr(self.enviar, "__func__", None) is not NtfyNotifier.enviar:
+            return bool(
+                self.enviar(
+                    mensaje=mensaje,
+                    titulo=titulo,
+                    prioridad=prioridad,
+                    tags=tags,
+                )
+            )
+        rest = self._segundos_cooldown_restantes()
+        if rest > 0.0:
+            self._sincronizar_diagnostico_sesion()
+            return False
+
+        token = (str(ruta_hist), str(clave_hist), str(firma_dedup))
+        with _NTFY_RED_LOCK:
+            if token in _NTFY_ENVIOS_EN_CURSO:
+                return False
+            _NTFY_ENVIOS_EN_CURSO.add(token)
+
+        url = f"{self.base_url}/{self.tema}"
+        headers = {
+            "Title": _codificar_header_ntfy(titulo),
+            "Priority": prioridad,
+        }
+        if tags:
+            headers["Tags"] = _codificar_header_ntfy(tags)
+        payload = mensaje.encode("utf-8")
+
+        def _worker():
+            try:
+                if self._segundos_cooldown_restantes() > 0.0:
+                    return
+                resp = requests.post(
+                    url,
+                    data=payload,
+                    headers=headers,
+                    timeout=_NTFY_TIMEOUT,
+                )
+                if 200 <= resp.status_code < 300:
+                    self._registrar_exito_red(f"HTTP {resp.status_code} -> {url}")
+                    self._persistir_entrada_historial_hilo(ruta_hist, clave_hist, valor_hist)
+                else:
+                    self._registrar_fallo_red(f"HTTP {resp.status_code} -> {url}")
+            except Exception as exc:
+                self._registrar_fallo_red(f"Error red ntfy (pausa {int(_NTFY_COOLDOWN_SEG)}s): {exc}")
+            finally:
+                with _NTFY_RED_LOCK:
+                    _NTFY_ENVIOS_EN_CURSO.discard(token)
+
+        threading.Thread(target=_worker, daemon=True, name="ntfy-dispatch").start()
+        return True
 
     @property
     def esta_configurado(self) -> bool:
         return bool(self.tema)
 
     def _cargar_historial_archivo(self, ruta: Path, estado_key: str) -> dict:
+        data_disco = {}
+        with _NTFY_HIST_LOCK:
+            if ruta.exists():
+                try:
+                    raw = json.loads(ruta.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        data_disco = raw
+                except Exception:
+                    data_disco = {}
+
         if estado_key in st.session_state and isinstance(
             st.session_state[estado_key], dict
         ):
+            if self.modo_async and data_disco:
+                st.session_state[estado_key].update(data_disco)
             return st.session_state[estado_key]
 
-        data = {}
-        if ruta.exists():
-            try:
-                raw = json.loads(ruta.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    data = raw
-            except Exception:
-                data = {}
-
-        st.session_state[estado_key] = data
-        return data
+        st.session_state[estado_key] = data_disco
+        return data_disco
 
     def _guardar_historial_archivo(self, ruta: Path, historial: dict) -> None:
-        try:
-            ruta.write_text(
-                json.dumps(historial, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-        except Exception:
-            pass
+        with _NTFY_HIST_LOCK:
+            try:
+                ruta.write_text(
+                    json.dumps(historial, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
 
     def _cargar_historial(self, estado_key: str) -> dict:
         return self._cargar_historial_archivo(self.ruta_historial, estado_key)
@@ -131,6 +271,7 @@ class NtfyNotifier:
         titulo: str = "Alerta Trading",
         prioridad: str = "default",
         tags: str | None = None,
+        ignorar_cooldown: bool = False,
     ) -> bool:
         if not mensaje:
             st.session_state["ntfy_ultimo_diagnostico"] = "Mensaje vacío"
@@ -141,6 +282,14 @@ class NtfyNotifier:
                 "Sin tema configurado (revisa ntfy_tema o NTFY_TOPIC)"
             )
             return False
+
+        if not ignorar_cooldown:
+            rest = self._segundos_cooldown_restantes()
+            if rest > 0.0:
+                st.session_state["ntfy_ultimo_diagnostico"] = (
+                    f"ntfy temporalmente inaccesible (reintento en {int(rest) + 1}s)"
+                )
+                return False
 
         url = f"{self.base_url}/{self.tema}"
         headers = {
@@ -154,15 +303,20 @@ class NtfyNotifier:
                 url,
                 data=mensaje.encode("utf-8"),
                 headers=headers,
-                timeout=8,
+                timeout=_NTFY_TIMEOUT,
             )
             ok = 200 <= resp.status_code < 300
-            st.session_state["ntfy_ultimo_diagnostico"] = (
-                f"HTTP {resp.status_code} -> {url}"
-            )
+            diag = f"HTTP {resp.status_code} -> {url}"
+            if ok:
+                self._registrar_exito_red(diag)
+            else:
+                self._registrar_fallo_red(diag)
+            st.session_state["ntfy_ultimo_diagnostico"] = diag
             return ok
         except Exception as exc:
-            st.session_state["ntfy_ultimo_diagnostico"] = f"Error red ntfy: {exc}"
+            diag = f"Error red ntfy: {exc}"
+            self._registrar_fallo_red(diag)
+            st.session_state["ntfy_ultimo_diagnostico"] = diag
             return False
 
     @staticmethod
@@ -460,20 +614,33 @@ class NtfyNotifier:
                     f"{veredicto} en {ticker} ({marco})\n"
                     f"Confluencia: {confluencia_txt} | RVOL: {rvol_txt}"
                 )
-                if self.enviar(
+                nuevo_val_hist = {
+                    "veredicto": veredicto,
+                    "ultima_vela": vela_actual,
+                }
+                tags_sig = (
+                    "chart_with_downwards_trend"
+                    if veredicto == "VENTA"
+                    else "rocket"
+                )
+                if self.modo_async:
+                    if self._despachar_async(
+                        ruta_hist=self.ruta_historial,
+                        clave_hist=clave_estado,
+                        valor_hist=nuevo_val_hist,
+                        firma_dedup=f"{veredicto}:{vela_actual}",
+                        mensaje=texto,
+                        titulo=f"Warren Strategy · {ticker}",
+                        tags=tags_sig,
+                    ):
+                        enviados += 1
+                elif self.enviar(
                     mensaje=texto,
                     titulo=f"Warren Strategy · {ticker}",
-                    tags=(
-                        "chart_with_downwards_trend"
-                        if veredicto == "VENTA"
-                        else "rocket"
-                    ),
+                    tags=tags_sig,
                 ):
                     enviados += 1
-                    historial[clave_estado] = {
-                        "veredicto": veredicto,
-                        "ultima_vela": vela_actual,
-                    }
+                    historial[clave_estado] = nuevo_val_hist
                     hubo_cambios = True
             elif es_desaceleracion:
                 dir_base = "COMPRA" if veredicto.startswith("COMPRA") else "VENTA"
@@ -491,20 +658,33 @@ class NtfyNotifier:
                     f"Confluencia: {confluencia_txt} | Impulso: {impulso_txt}\n"
                     f"Revisar salida / ajustar SL"
                 )
-                if self.enviar(
+                nuevo_val_hist = {
+                    "veredicto": veredicto,
+                    "ultima_vela": vela_actual,
+                }
+                tags_des = (
+                    "warning,chart_with_downwards_trend"
+                    if dir_base == "COMPRA"
+                    else "warning,chart_with_upwards_trend"
+                )
+                if self.modo_async:
+                    if self._despachar_async(
+                        ruta_hist=self.ruta_historial,
+                        clave_hist=clave_estado,
+                        valor_hist=nuevo_val_hist,
+                        firma_dedup=f"{veredicto}:{vela_actual}",
+                        mensaje=texto,
+                        titulo=f"⚠️ Desaceleración · {ticker}",
+                        tags=tags_des,
+                    ):
+                        enviados += 1
+                elif self.enviar(
                     mensaje=texto,
                     titulo=f"⚠️ Desaceleración · {ticker}",
-                    tags=(
-                        "warning,chart_with_downwards_trend"
-                        if dir_base == "COMPRA"
-                        else "warning,chart_with_upwards_trend"
-                    ),
+                    tags=tags_des,
                 ):
                     enviados += 1
-                    historial[clave_estado] = {
-                        "veredicto": veredicto,
-                        "ultima_vela": vela_actual,
-                    }
+                    historial[clave_estado] = nuevo_val_hist
                     hubo_cambios = True
             elif es_quiebre_brusco:
                 if not self._senal_permitida(ticker, previo_veredicto):
@@ -521,17 +701,30 @@ class NtfyNotifier:
                     f"Confluencia: {confluencia_txt} | RVOL: {rvol_txt}\n"
                     f"Cambio brusco sin desaceleración previa — revisar salida inmediata"
                 )
-                if self.enviar(
+                nuevo_val_hist = {
+                    "veredicto": veredicto,
+                    "ultima_vela": vela_actual,
+                }
+                if self.modo_async:
+                    if self._despachar_async(
+                        ruta_hist=self.ruta_historial,
+                        clave_hist=clave_estado,
+                        valor_hist=nuevo_val_hist,
+                        firma_dedup=f"QUIEBRE:{veredicto}:{vela_actual}",
+                        mensaje=texto,
+                        titulo=f"🚨 Quiebre de Tendencia · {ticker}",
+                        prioridad="high",
+                        tags="rotating_light",
+                    ):
+                        enviados += 1
+                elif self.enviar(
                     mensaje=texto,
                     titulo=f"🚨 Quiebre de Tendencia · {ticker}",
                     prioridad="high",
                     tags="rotating_light",
                 ):
                     enviados += 1
-                    historial[clave_estado] = {
-                        "veredicto": veredicto,
-                        "ultima_vela": vela_actual,
-                    }
+                    historial[clave_estado] = nuevo_val_hist
                     hubo_cambios = True
             elif previo_veredicto != veredicto or (
                 vela_actual and vela_actual != previa_vela
@@ -542,8 +735,242 @@ class NtfyNotifier:
                 }
                 hubo_cambios = True
 
+        if self.modo_async:
+            self._sincronizar_diagnostico_sesion()
         if hubo_cambios:
             st.session_state[estado_key] = historial
             self._guardar_historial(historial)
 
+        return enviados
+
+    def procesar_posiciones_abiertas(
+        self,
+        evaluaciones_abiertas: list[dict] | None,
+        marco: str = "5m",
+        estado_key: str = "ntfy_posiciones_enviadas",
+    ) -> int:
+        """Envía alertas prioritarias de SL, TP, +1R y desaceleración para posiciones abiertas sin duplicados."""
+        if (
+            not self.esta_configurado
+            or not self.alertar_posiciones
+            or not evaluaciones_abiertas
+        ):
+            return 0
+
+        historial = self._cargar_historial_archivo(
+            self.ruta_historial_posiciones, estado_key
+        )
+        enviados = 0
+        hubo_cambios = False
+
+        for ev in evaluaciones_abiertas:
+            if not isinstance(ev, dict):
+                continue
+            pid = str(ev.get("id", "")).strip()
+            tk = str(ev.get("ticker", "")).strip().upper()
+            dir_txt = str(ev.get("direccion", "LONG")).strip().upper()
+            if not pid or not tk:
+                continue
+
+            p_act = ev.get("precio_actual")
+            p_act_txt = f"${float(p_act):,.2f}" if p_act is not None else "-"
+            crit = str(ev.get("evento_critico", "OK"))
+
+            eventos_enviar: list[tuple[str, str, str, str, str, str]] = []
+            if crit == "SL_Y_TP_MISMA_VELA":
+                fp = f"AMBOS:{ev.get('sl')}:{ev.get('tp')}:{ev.get('sl_tocado_ts')}"
+                eventos_enviar.append(
+                    (
+                        f"{pid}|SL_TP",
+                        fp,
+                        f"🚨 Posición {tk} ({dir_txt}) · SL y TP tocados",
+                        (
+                            f"⚠️ {tk} ({dir_txt}) cruzó SL (${ev.get('sl')}) y TP (${ev.get('tp')}) "
+                            f"en la vela {ev.get('sl_tocado_etq')}\n"
+                            f"Precio actual: {p_act_txt} · Revisa tu ejecución en el bróker"
+                        ),
+                        "high",
+                        "rotating_light",
+                    )
+                )
+            elif crit == "SL_TOCADO":
+                fp = f"SL:{ev.get('sl')}:{ev.get('sl_tocado_ts')}"
+                reb = " (rebotó después)" if ev.get("reboto_tras_sl") else ""
+                sl_v = ev.get("sl_extremo_vela")
+                sl_g = ev.get("sl_extremo")
+                if sl_v is not None and sl_g is not None and abs(float(sl_v) - float(sl_g)) >= 0.005:
+                    ext_txt = f"Vela: ${float(sl_v):,.2f} · Extremo posterior: ${float(sl_g):,.2f}"
+                else:
+                    ext_val = sl_v if sl_v is not None else (sl_g or 0.0)
+                    ext_txt = f"Extremo vela: ${float(ext_val):,.2f}"
+                eventos_enviar.append(
+                    (
+                        f"{pid}|SL",
+                        fp,
+                        f"🚨 SL tocado · {tk} ({dir_txt})",
+                        (
+                            f"🚨 {tk} ({dir_txt}) cruzó tu SL (${float(ev.get('sl') or 0):,.2f}) "
+                            f"en vela {ev.get('sl_tocado_etq')}\n"
+                            f"{ext_txt} | Actual: {p_act_txt}{reb}"
+                        ),
+                        "high",
+                        "rotating_light,octagonal_sign",
+                    )
+                )
+            elif crit == "TP_TOCADO":
+                fp = f"TP:{ev.get('tp')}:{ev.get('tp_tocado_ts')}"
+                ret = " (retrocedió después)" if ev.get("retrocedio_tras_tp") else ""
+                tp_v = ev.get("tp_extremo_vela")
+                tp_g = ev.get("tp_extremo")
+                if tp_v is not None and tp_g is not None and abs(float(tp_v) - float(tp_g)) >= 0.005:
+                    ext_txt = f"Vela: ${float(tp_v):,.2f} · Extremo posterior: ${float(tp_g):,.2f}"
+                else:
+                    ext_val = tp_v if tp_v is not None else (tp_g or 0.0)
+                    ext_txt = f"Extremo vela: ${float(ext_val):,.2f}"
+                eventos_enviar.append(
+                    (
+                        f"{pid}|TP",
+                        fp,
+                        f"🎯 TP alcanzado · {tk} ({dir_txt})",
+                        (
+                            f"🎯 {tk} ({dir_txt}) alcanzó tu TP (${float(ev.get('tp') or 0):,.2f}) "
+                            f"en vela {ev.get('tp_tocado_etq')}\n"
+                            f"{ext_txt} | Actual: {p_act_txt}{ret}"
+                        ),
+                        "high",
+                        "dart,moneybag",
+                    )
+                )
+            elif crit == "CONDICION_CIERRE":
+                motivos_c = list(ev.get("condicion_motivos") or [])
+                detalle_c = " · ".join(motivos_c) if motivos_c else str(ev.get("condicion_resumen", "Condición"))
+                marco_c = ev.get("condicion_marco") or ev.get("marco", marco)
+                fp = f"COND:{marco_c}:{ev.get('ultima_vela_ts')}:{detalle_c}"
+                eventos_enviar.append(
+                    (
+                        f"{pid}|COND",
+                        fp,
+                        f"⚡ Condición de salida · {tk} ({dir_txt})",
+                        (
+                            f"⚡ {tk} ({dir_txt}) cumplió tu condición de salida en {marco_c} "
+                            f"({ev.get('condicion_logica', 'O')}): {detalle_c}\n"
+                            f"Precio actual: {p_act_txt} · Confirma cierre o mantén abierta en 5️⃣ Posiciones"
+                        ),
+                        "high",
+                        "zap,rotating_light",
+                    )
+                )
+
+            if ev.get("listo_breakeven"):
+                r_txt = f"{float(ev.get('r_actual') or 0):+.2f}R"
+                eventos_enviar.append(
+                    (
+                        f"{pid}|1R",
+                        "1R_REACHED",
+                        f"🛡️ +1R alcanzado · {tk} ({dir_txt})",
+                        (
+                            f"🛡️ Tu posición en {tk} ({dir_txt}) alcanzó +1R (actual {r_txt}, {p_act_txt}).\n"
+                            f"Considera mover SL a Breakeven (${float(ev.get('precio_entrada') or 0):,.2f})."
+                        ),
+                        "default",
+                        "shield",
+                    )
+                )
+
+            if ev.get("desacelerando_en_mi_dir"):
+                dia_vela = str(ev.get("ultima_vela_ts") or "")[:13]
+                eventos_enviar.append(
+                    (
+                        f"{pid}|DESAC",
+                        f"DESAC:{marco}:{dia_vela}",
+                        f"⚠️ Posición desacelerando · {tk} ({dir_txt})",
+                        (
+                            f"⚠️ {tk} ({dir_txt}) entró en {ev.get('veredicto_motor')} ({marco})\n"
+                            f"Actual: {p_act_txt} | Impulso: {ev.get('impulso_motor', '-')} · Revisar salida/SL"
+                        ),
+                        "default",
+                        "warning",
+                    )
+                )
+
+            for clave_ev, fp_ev, titulo_ev, msg_ev, prio_ev, tags_ev in eventos_enviar:
+                if historial.get(clave_ev) == fp_ev:
+                    continue
+                if self.modo_async:
+                    if self._despachar_async(
+                        ruta_hist=self.ruta_historial_posiciones,
+                        clave_hist=clave_ev,
+                        valor_hist=fp_ev,
+                        firma_dedup=fp_ev,
+                        mensaje=msg_ev,
+                        titulo=titulo_ev,
+                        prioridad=prio_ev,
+                        tags=tags_ev,
+                    ):
+                        enviados += 1
+                elif self.enviar(
+                    mensaje=msg_ev,
+                    titulo=titulo_ev,
+                    prioridad=prio_ev,
+                    tags=tags_ev,
+                ):
+                    historial[clave_ev] = fp_ev
+                    enviados += 1
+                    hubo_cambios = True
+
+        if self.modo_async:
+            self._sincronizar_diagnostico_sesion()
+        if hubo_cambios:
+            st.session_state[estado_key] = historial
+            self._guardar_historial_archivo(self.ruta_historial_posiciones, historial)
+
+        return enviados
+
+    def procesar_cierres_automaticos_posiciones(
+        self,
+        cierres_auto: list[dict] | None,
+        *,
+        estado_key: str = "ntfy_historial_posiciones",
+    ) -> int:
+        """Envía alertas ntfy deduplicadas cuando una posición se cierra automáticamente por condición."""
+        if not self.esta_configurado or not self.alertar_posiciones or not cierres_auto:
+            return 0
+        historial = self._cargar_historial_archivo(
+            self.ruta_historial_posiciones, estado_key
+        )
+        enviados = 0
+        hubo_cambios = False
+        for c in cierres_auto:
+            if not isinstance(c, dict):
+                continue
+            pid = str(c.get("id", "")).strip()
+            tk = str(c.get("ticker", "")).strip().upper()
+            dir_txt = str(c.get("direccion", "LONG")).strip().upper()
+            if not pid or not tk:
+                continue
+            clave = f"{pid}|AUTO_COND"
+            fp = f"AUTO:{c.get('salida_ts')}:{c.get('precio_salida')}"
+            if historial.get(clave) == fp:
+                continue
+            px_sal = float(c.get("precio_salida") or 0.0)
+            pnl_u = float(c.get("pnl_usd_realizado") or 0.0)
+            r_v = c.get("r_realizado")
+            r_txt = f" ({float(r_v):+.2f}R)" if r_v is not None else ""
+            detalle = str(c.get("condicion_detalle") or c.get("nota") or "Condición motor Warren")
+            if self.enviar(
+                mensaje=(
+                    f"⚡ {tk} ({dir_txt}) cerrada automáticamente a ${px_sal:,.2f}\n"
+                    f"Motivo: {detalle}\n"
+                    f"PnL: {pnl_u:+,.2f} USD{r_txt}"
+                ),
+                titulo=f"⚡ Cierre automático · {tk} ({dir_txt})",
+                prioridad="high",
+                tags="zap,white_check_mark",
+            ):
+                historial[clave] = fp
+                enviados += 1
+                hubo_cambios = True
+        if hubo_cambios:
+            st.session_state[estado_key] = historial
+            self._guardar_historial_archivo(self.ruta_historial_posiciones, historial)
         return enviados

@@ -952,6 +952,12 @@ class MultiTimeframeIntradayAdvisor(
             "Score_Total": score_total,
             "Sesgo": sesgo_pct,
             "Desaceleracion_%": fsm_info["desaceleracion_pct"],
+            "Impulso_%": (
+                round(float(fsm_info["impulso_pct"]), 1)
+                if "impulso_pct" in fsm_info and self.deteccion_desaceleracion_activa
+                else None
+            ),
+            "Estado_Previo": str(fsm_info.get("estado_previo", "NEUTRAL")),
             "Motivos_Desac": fsm_info["motivos_desaceleracion"],
             "Impulso": fsm_info["estado_impulso"],
             "Quiebre_Brusco": bool(fsm_info["quiebre_brusco"]),

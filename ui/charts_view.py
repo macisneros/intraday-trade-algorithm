@@ -123,6 +123,7 @@ class IntradayChartsView:
         orb_high: float | None = None,
         orb_low: float | None = None,
         niveles_clave: dict[str, float] | None = None,
+        posiciones_ticker: list[dict] | None = None,
     ) -> go.Figure:
         """Gráfico técnico completo con Velas, Referencia/VWAP, EMAs, SuperTrend, Volumen y Squeeze."""
         df_plot = df.tail(120).copy()
@@ -296,6 +297,57 @@ class IntradayChartsView:
                     col=1,
                 )
 
+        if isinstance(posiciones_ticker, list) and posiciones_ticker:
+            for pos in posiciones_ticker:
+                if not isinstance(pos, dict):
+                    continue
+                dir_p = str(pos.get("direccion", "LONG")).upper()
+                p_ent = pos.get("precio_entrada")
+                p_sl = pos.get("sl")
+                p_tp = pos.get("tp")
+                if p_ent is not None and pd.notna(p_ent) and float(p_ent) > 0.0:
+                    v_ent = float(p_ent)
+                    fig.add_hline(
+                        y=v_ent,
+                        line_dash="solid",
+                        line_color="#2979ff",
+                        line_width=2.0,
+                        annotation_text=f"📌 Entrada {dir_p} ${v_ent:,.2f}",
+                        annotation_position="top left",
+                        annotation_font_size=10,
+                        annotation_font_color="#82b1ff",
+                        row=1,
+                        col=1,
+                    )
+                if p_sl is not None and pd.notna(p_sl) and float(p_sl) > 0.0:
+                    v_sl = float(p_sl)
+                    fig.add_hline(
+                        y=v_sl,
+                        line_dash="dash",
+                        line_color="#ff5252",
+                        line_width=1.8,
+                        annotation_text=f"🛑 SL Pos. ${v_sl:,.2f}",
+                        annotation_position="bottom left",
+                        annotation_font_size=10,
+                        annotation_font_color="#ff8a80",
+                        row=1,
+                        col=1,
+                    )
+                if p_tp is not None and pd.notna(p_tp) and float(p_tp) > 0.0:
+                    v_tp = float(p_tp)
+                    fig.add_hline(
+                        y=v_tp,
+                        line_dash="dash",
+                        line_color="#00e676",
+                        line_width=1.8,
+                        annotation_text=f"🎯 TP Pos. ${v_tp:,.2f}",
+                        annotation_position="top left",
+                        annotation_font_size=10,
+                        annotation_font_color="#69f0ae",
+                        row=1,
+                        col=1,
+                    )
+
         colores_vol = [
             "#26a69a" if c >= o else "#ef5350"
             for c, o in zip(df_plot["Close"], df_plot["Open"])
@@ -344,4 +396,77 @@ class IntradayChartsView:
             legend=dict(orientation="h", yanchor="bottom", y=1.06, xanchor="center", x=0.5),
         )
         fig.update_xaxes(type="category", nticks=15)
+        return fig
+
+    @staticmethod
+    def graficar_curva_ganancia_diario(posiciones_cerradas: list[dict]) -> go.Figure | None:
+        """Genera una curva compacta de ganancia neta acumulada (Equity Curve) cronológica."""
+        if not posiciones_cerradas:
+            return None
+
+        cerradas_ord = sorted(
+            [
+                p
+                for p in posiciones_cerradas
+                if isinstance(p, dict) and p.get("pnl_usd_realizado") is not None
+            ],
+            key=lambda p: str(p.get("salida_ts") or p.get("entrada_ts") or ""),
+        )
+        if not cerradas_ord:
+            return None
+
+        etiquetas = ["Inicio"]
+        acumulados = [0.0]
+        hovers = ["Inicio del periodo<br>Ganancia acumulada: $0.00"]
+        acum = 0.0
+        for idx_op, p in enumerate(cerradas_ord, start=1):
+            pnl = float(p.get("pnl_usd_realizado") or 0.0)
+            acum = round(acum + pnl, 2)
+            ts_raw = str(p.get("salida_ts") or p.get("entrada_ts") or "")
+            ts_corto = ts_raw[5:16].replace("T", " ") if len(ts_raw) >= 16 else f"Op {idx_op}"
+            tk = str(p.get("ticker", "-")).upper()
+            dir_p = str(p.get("direccion", "")).upper()
+            mot = str(p.get("motivo_cierre", "-"))
+            parcial_tag = " (Parcial)" if p.get("es_parcial") else ""
+            etiquetas.append(f"#{idx_op} {tk}")
+            acumulados.append(acum)
+            signo_pnl = "+" if pnl >= 0 else "-"
+            signo_ac = "+" if acum >= 0 else "-"
+            hovers.append(
+                f"<b>#{idx_op} {tk} ({dir_p})</b>{parcial_tag}<br>"
+                f"Salida: {ts_corto} NY · Motivo: {mot}<br>"
+                f"PnL operación: {signo_pnl}${abs(pnl):,.2f}<br>"
+                f"<b>Acumulado: {signo_ac}${abs(acum):,.2f}</b>"
+            )
+
+        es_positivo = acum >= 0.0
+        color_linea = "#00c853" if es_positivo else "#ff1744"
+        color_fill = "rgba(0, 200, 83, 0.14)" if es_positivo else "rgba(255, 23, 68, 0.14)"
+
+        fig = go.Figure()
+        fig.add_hline(y=0.0, line_dash="dot", line_color="rgba(160, 170, 185, 0.5)", line_width=1)
+        fig.add_trace(
+            go.Scatter(
+                x=etiquetas,
+                y=acumulados,
+                mode="lines+markers",
+                name="Ganancia Neta Acumulada",
+                line=dict(color=color_linea, width=2.4),
+                marker=dict(size=6, color=color_linea),
+                fill="tozeroy",
+                fillcolor=color_fill,
+                hoverinfo="text",
+                hovertext=hovers,
+            )
+        )
+        fig.update_layout(
+            height=230,
+            margin=dict(l=12, r=12, t=28, b=12),
+            title=dict(text="📈 Curva de Ganancia Acumulada (Equity Curve)", font=dict(size=13)),
+            showlegend=False,
+            yaxis=dict(tickprefix="$", separatethousands=True, zeroline=False),
+            xaxis=dict(type="category", tickangle=-25 if len(etiquetas) > 8 else 0),
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+        )
         return fig

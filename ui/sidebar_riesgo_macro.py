@@ -1,5 +1,6 @@
 import numpy as np
 import streamlit as st
+from positions_manager import PositionManager
 from stop_loss_calculator import METODOS_SL_VALIDOS, normalizar_metodo_sl
 from ui.sidebar_helpers import (
     ALIAS_ESCENAS_MACRO,
@@ -259,6 +260,29 @@ def render_gestion_riesgo(cfg: dict) -> dict:
                 f"Objetivo ({float(ratio_rr):.1f}x): **\\${objetivo_usd_est:,.2f}** · "
                 f"Tope/op: **\\${tope_inv_usd:,.0f}**"
             )
+            cap_live = PositionManager.calcular_capital_disponible(
+                PositionManager.cargar_posiciones(),
+                capital_cuenta=float(capital),
+            )
+            cap_disp_live = float(cap_live["capital_disponible"])
+            cap_inv_live = float(cap_live["capital_invertido"])
+            n_ab_live = int(cap_live["n_abiertas"])
+            st.caption(
+                f"💰 Disponible: **\\${cap_disp_live:,.2f}** ({cap_live['pct_disponible']:.1f}%) · "
+                f"Invertido: **\\${cap_inv_live:,.2f}** ({n_ab_live} pos.)"
+            )
+            st.progress(min(1.0, max(0.0, float(cap_live["pct_invertido"]) / 100.0)))
+            if float(cap_live["deficit_capital"]) > 0.01:
+                st.error(
+                    f"🚨 Capital invertido (\\${cap_inv_live:,.2f}) supera tu Capital de Cuenta "
+                    f"(\\${float(capital):,.2f}) por \\${float(cap_live['deficit_capital']):,.2f}."
+                )
+            elif cap_disp_live <= 0.01 and n_ab_live > 0:
+                st.warning("⛔ Sin capital disponible para abrir nuevas operaciones.")
+            elif cap_disp_live < tope_inv_usd:
+                st.caption(
+                    f"Tope efectivo próxima op.: **\\${cap_disp_live:,.2f}** (limitado por disponible)"
+                )
             if riesgo_pct_ui >= exposicion_max_pct:
                 st.warning(
                     "⚠️ Tu riesgo máximo es mayor o igual que tu exposición máxima por operación; "
