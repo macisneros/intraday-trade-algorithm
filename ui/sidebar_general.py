@@ -1,5 +1,5 @@
 import streamlit as st
-from ui.sidebar_helpers import OPCIONES_MARCO, estilo_activo
+from ui.sidebar_helpers import OPCIONES_MARCO, estilo_activo, expander_persistente
 from ui.state_manager import IntradayStateManager
 
 
@@ -9,7 +9,9 @@ def _al_cambiar_horario_extendido() -> None:
 
 
 def render_config_y_radar(cfg: dict, modo_replay_activo: bool = False) -> dict:
-    with st.sidebar.expander("⚙️ Configuración", expanded=False):
+    with expander_persistente(
+        "⚙️ Configuración", key="exp_sb_config", short_id="cfg", sidebar=True
+    ):
         if "radio_marco_global" not in st.session_state:
             marco_init = str(cfg.get("marco", "5m")).strip()
             st.session_state["radio_marco_global"] = (
@@ -96,7 +98,9 @@ def render_config_y_radar(cfg: dict, modo_replay_activo: bool = False) -> dict:
     sin_datos_actuales = [
         t for t in st.session_state.get("tickers_sin_datos", []) if t in tickers_actuales
     ]
-    with st.sidebar.expander("📡 Activos en Radar", expanded=False):
+    with expander_persistente(
+        "📡 Activos en Radar", key="exp_sb_radar", short_id="rad", sidebar=True
+    ):
         c_inp, c_add = st.columns([3.2, 1], vertical_alignment="bottom")
         c_inp.text_input(
             "Agregar tickers",
@@ -226,8 +230,14 @@ def render_vistas(
     gestion_riesgo_activa: bool = True,
     contexto_macro_activo: bool = True,
 ) -> dict:
-    with st.sidebar.expander("👁️ Vistas", expanded=False):
-        vista_ticker = st.checkbox("Ticker", key="vista_col_ticker")
+    with expander_persistente(
+        "👁️ Vistas", key="exp_sb_vistas", short_id="vis", sidebar=True
+    ):
+        vista_ticker = st.checkbox(
+            "Ticker",
+            key="vista_col_ticker",
+            help="Muestra el símbolo del activo (Ticker).",
+        )
         if "vista_col_contexto" not in st.session_state:
             st.session_state["vista_col_contexto"] = bool(
                 st.session_state.get("mem_vista_col_contexto", True)
@@ -237,14 +247,18 @@ def render_vistas(
             key="vista_col_contexto",
             disabled=not contexto_macro_activo,
             help=(
-                None
+                "Muestra el multiplicador de Contexto Macro y Eventos (Contexto)."
                 if contexto_macro_activo
-                else "Activa primero 'Activar contexto macro' en 🌐 Contexto Macro y Eventos."
+                else "Muestra el multiplicador de Contexto Macro y Eventos. Activa primero 'Activar contexto macro' en 🌐 Contexto Macro y Eventos."
             ),
         )
         st.session_state["mem_vista_col_contexto"] = bool(vista_contexto_ui)
         vista_contexto = bool(vista_contexto_ui) if contexto_macro_activo else False
-        vista_mtf = st.checkbox("MTF", key="vista_col_mtf")
+        vista_mtf = st.checkbox(
+            "MTF",
+            key="vista_col_mtf",
+            help="Muestra la alineación Multi-Timeframe: MTF Corto y MTF Largo.",
+        )
         vista_estructura = st.checkbox(
             "Estructura",
             key="vista_col_estructura",
@@ -259,9 +273,9 @@ def render_vistas(
             key="vista_col_gestion_riesgo",
             disabled=not gestion_riesgo_activa,
             help=(
-                None
+                "Muestra Acciones, Inversión $, SL, TP y Riesgo $."
                 if gestion_riesgo_activa
-                else "Activa primero 'Activar gestión de riesgo' en 💼 Gestión de Riesgo."
+                else "Muestra Acciones, Inversión $, SL, TP y Riesgo $. Activa primero 'Activar gestión de riesgo' en 💼 Gestión de Riesgo."
             ),
         )
         st.session_state["mem_vista_col_gestion_riesgo"] = bool(vista_gestion_riesgo_ui)
@@ -273,7 +287,14 @@ def render_vistas(
             key="vista_col_volumen",
             help="Muestra RVOL, Rango_ORB_% y ATR ($).",
         )
-        vista_veredicto = st.checkbox("Veredicto", key="vista_col_veredicto")
+        vista_veredicto = st.checkbox(
+            "Veredicto",
+            key="vista_col_veredicto",
+            help=(
+                "Muestra Confluencia, Prob. Éxito (se calibra en 4️⃣ Señales y Calibración → "
+                "Calibrar con velas actuales) y Veredicto final."
+            ),
+        )
         vista_metricas = st.checkbox(
             "Métricas",
             key="vista_col_metricas",
@@ -282,10 +303,12 @@ def render_vistas(
         ocultar_cuadro_ejecucion = st.checkbox(
             "Ocultar Cuadro Detallado de Ejecución y Sizing",
             key="vista_ocultar_cuadro_ejecucion",
+            help="Oculta la tabla completa de ejecución y sizing en 1️⃣ Radar y Decisión.",
         )
         ocultar_favoritos = st.checkbox(
             "Ocultar Sección de Favoritos",
             key="vista_ocultar_favoritos",
+            help="Oculta el selector y la tabla rápida de Favoritos en 1️⃣ Radar y Decisión.",
         )
 
         vistas_sel = {

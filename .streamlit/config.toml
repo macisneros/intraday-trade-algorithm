@@ -1,2 +1,6 @@
 [client]
 toolbarMode = "minimal"
+
+[server]
+runOnSave = true
+fileWatcherType = "auto"

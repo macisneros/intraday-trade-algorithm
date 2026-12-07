@@ -17,6 +17,7 @@ from ui.sidebar_riesgo_macro import (
     render_gestion_riesgo,
 )
 from ui.state_manager import IntradayStateManager
+from ui.table_controls import TABLAS_CON_MENU, leer_estado_menu_tabla
 
 
 class IntradaySidebarView:
@@ -138,6 +139,129 @@ class IntradaySidebarView:
         completo["hm_subconjuntos_estados"] = normalizar_subconjuntos_hm(
             st.session_state.get("hm_subconjuntos_estados", [])
         )
+        completo["hm_filtro_estados_activo"] = bool(completo["hm_subconjuntos_estados"])
+        completo["hm_orden_metricas"] = str(
+            st.session_state.get(
+                "hm_orden_metricas",
+                completo.get("hm_orden_metricas", "Sin ordenamiento"),
+            )
+            or "Sin ordenamiento"
+        )
+        for _tkey_tc, _meta_tc in TABLAS_CON_MENU.items():
+            _k_tc = _meta_tc["clave_cfg"]
+            completo[_k_tc] = leer_estado_menu_tabla(
+                _tkey_tc,
+                session_state=st.session_state,
+                fallback=completo.get(_k_tc),
+            )
+        completo["premarket_universo_modo"] = str(
+            st.session_state.get(
+                "premarket_universo_modo",
+                st.session_state.get(
+                    "_mem_premarket_universo_modo",
+                    completo.get(
+                        "premarket_universo_modo", "Radar + Líderes líquidos (~35)"
+                    ),
+                ),
+            )
+        )
+        completo["premarket_tickers_extra"] = str(
+            st.session_state.get(
+                "premarket_tickers_extra",
+                st.session_state.get(
+                    "_mem_premarket_tickers_extra",
+                    completo.get("premarket_tickers_extra", ""),
+                ),
+            )
+            or ""
+        ).strip()
+        completo["premarket_filtro_dir"] = str(
+            st.session_state.get(
+                "premarket_filtro_dir",
+                st.session_state.get(
+                    "_mem_premarket_filtro_dir",
+                    completo.get("premarket_filtro_dir", "Todos"),
+                ),
+            )
+        )
+        completo["premarket_filtro_gap_min"] = float(
+            st.session_state.get(
+                "premarket_filtro_gap_min",
+                st.session_state.get(
+                    "_mem_premarket_filtro_gap_min",
+                    completo.get("premarket_filtro_gap_min", 0.0),
+                ),
+            )
+        )
+        completo["premarket_filtro_vol_min"] = int(
+            st.session_state.get(
+                "premarket_filtro_vol_min",
+                st.session_state.get(
+                    "_mem_premarket_filtro_vol_min",
+                    completo.get("premarket_filtro_vol_min", 0),
+                ),
+            )
+        )
+        completo["premarket_solo_recomendados"] = bool(
+            st.session_state.get(
+                "premarket_solo_recomendados",
+                st.session_state.get(
+                    "_mem_premarket_solo_recomendados",
+                    completo.get("premarket_solo_recomendados", False),
+                ),
+            )
+        )
+        completo["replay_operaciones_ficticias"] = bool(
+            st.session_state.get(
+                "_mem_replay_operaciones_ficticias",
+                st.session_state.get(
+                    "chk_replay_operaciones_ficticias",
+                    completo.get("replay_operaciones_ficticias", False),
+                ),
+            )
+        )
+        completo["ntfy_movil_senales"] = bool(
+            st.session_state.get(
+                "ntfy_movil_senales",
+                completo.get("ntfy_movil_senales", True),
+            )
+        )
+        completo["ntfy_movil_alertas"] = bool(
+            st.session_state.get(
+                "ntfy_movil_alertas",
+                completo.get("ntfy_movil_alertas", True),
+            )
+        )
+        completo["browser_notif_senales"] = bool(
+            st.session_state.get(
+                "browser_notif_senales",
+                completo.get("browser_notif_senales", False),
+            )
+        )
+        completo["browser_sonido_senales"] = bool(
+            st.session_state.get(
+                "_mem_browser_sonido_senales",
+                st.session_state.get(
+                    "browser_sonido_senales",
+                    completo.get("browser_sonido_senales", True),
+                ),
+            )
+        )
+        completo["browser_notif_alertas"] = bool(
+            st.session_state.get(
+                "browser_notif_alertas",
+                completo.get("browser_notif_alertas", False),
+            )
+        )
+        completo["browser_sonido_alertas"] = bool(
+            st.session_state.get(
+                "_mem_browser_sonido_alertas",
+                st.session_state.get(
+                    "browser_sonido_alertas",
+                    completo.get("browser_sonido_alertas", True),
+                ),
+            )
+        )
         return completo
 
     def render(self) -> dict:
@@ -182,6 +306,9 @@ class IntradaySidebarView:
                 cfg,
                 todos_los_activos,
                 modo_replay_activo=modo_replay_actual,
+                deteccion_desaceleracion_activa=bool(
+                    params.get("deteccion_desaceleracion_activa", True)
+                ),
             )
         )
         params.update(

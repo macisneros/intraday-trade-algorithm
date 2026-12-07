@@ -1,5 +1,6 @@
 import numpy as np
 import streamlit as st
+from ui.ticker_cache import render_boton_cargar_cache
 from positions_manager import PositionManager
 from stop_loss_calculator import METODOS_SL_VALIDOS, normalizar_metodo_sl
 from ui.sidebar_helpers import (
@@ -9,9 +10,9 @@ from ui.sidebar_helpers import (
     ETIQUETAS_SESGO_MACRO,
     ahora_ny_str,
     escena_desde_cfg,
+    expander_persistente,
     normalizar_df_eventos,
-    render_controles_filtro_estados_heatmaps,
-    render_controles_filtro_filas_tablas,
+    normalizar_subconjuntos_hm,
     restablecer_estado_macro_normal,
 )
 
@@ -143,7 +144,9 @@ def _sincronizar_memoria_sl(
 
 
 def render_gestion_riesgo(cfg: dict) -> dict:
-    with st.sidebar.expander("💼 Gestión de Riesgo", expanded=False):
+    with expander_persistente(
+        "💼 Gestión de Riesgo", key="exp_sb_riesgo", short_id="rsk", sidebar=True
+    ):
         if "chk_gestion_riesgo_activa" not in st.session_state:
             st.session_state["chk_gestion_riesgo_activa"] = bool(
                 cfg.get("gestion_riesgo_activa", True)
@@ -504,6 +507,93 @@ def render_gestion_riesgo(cfg: dict) -> dict:
             tipo_delta_sl=str(tipo_delta_sl),
         )
 
+        st.divider()
+        st.markdown("**🛑 Límite de Pérdida Diaria**")
+        if "chk_limite_perdida_diaria" not in st.session_state:
+            st.session_state["chk_limite_perdida_diaria"] = bool(
+                cfg.get("limite_perdida_diaria_activo", False)
+            )
+        limite_diario_activo = bool(
+            st.checkbox(
+                "Activar freno de pérdida diaria",
+                key="chk_limite_perdida_diaria",
+                disabled=deshab,
+                help=(
+                    "Muestra un aviso global y exige confirmación obligatoria antes de registrar "
+                    "nuevas posiciones si alcanzas tu tope de pérdida diaria o racha de pérdidas hoy."
+                ),
+            )
+        )
+        deshab_lim = deshab or not limite_diario_activo
+        if "sel_limite_perdida_diaria_tipo" not in st.session_state:
+            t_lim_init = str(cfg.get("limite_perdida_diaria_tipo", "%"))
+            st.session_state["sel_limite_perdida_diaria_tipo"] = (
+                t_lim_init if t_lim_init in ("%", "$") else "%"
+            )
+        if "num_limite_perdida_diaria_valor" not in st.session_state:
+            st.session_state["num_limite_perdida_diaria_valor"] = max(
+                0.1, float(cfg.get("limite_perdida_diaria_valor", 2.0))
+            )
+        if "num_limite_perdidas_seguidas" not in st.session_state:
+            st.session_state["num_limite_perdidas_seguidas"] = max(
+                0, int(cfg.get("limite_perdidas_seguidas", 0))
+            )
+        if "chk_limite_perdida_incluir_flotante" not in st.session_state:
+            st.session_state["chk_limite_perdida_incluir_flotante"] = bool(
+                cfg.get("limite_perdida_incluir_flotante", True)
+            )
+
+        col_lim_val, col_lim_tipo = st.columns([3, 1])
+        with col_lim_val:
+            lim_valor = float(
+                st.number_input(
+                    "Tope diario de pérdida",
+                    min_value=0.1,
+                    max_value=1_000_000.0,
+                    step=0.5 if st.session_state.get("sel_limite_perdida_diaria_tipo", "%") == "%" else 50.0,
+                    format="%.2f",
+                    disabled=deshab_lim,
+                    key="num_limite_perdida_diaria_valor",
+                )
+            )
+        with col_lim_tipo:
+            lim_tipo = str(
+                st.selectbox(
+                    "Unidad",
+                    options=["%", "$"],
+                    disabled=deshab_lim,
+                    key="sel_limite_perdida_diaria_tipo",
+                )
+            )
+        lim_seguidas = int(
+            st.number_input(
+                "Máx. pérdidas seguidas hoy (0 = sin tope)",
+                min_value=0,
+                max_value=20,
+                step=1,
+                disabled=deshab_lim,
+                key="num_limite_perdidas_seguidas",
+                help="Si encadenas este número de operaciones perdedoras en el día NY, activa el freno.",
+            )
+        )
+        lim_flotante = bool(
+            st.checkbox(
+                "Incluir PnL flotante de posiciones abiertas",
+                disabled=deshab_lim,
+                key="chk_limite_perdida_incluir_flotante",
+                help="Si está marcado, suma tu pérdida no realizada actual a las pérdidas cerradas de hoy.",
+            )
+        )
+        if not deshab_lim:
+            lim_usd_prev = lim_valor if lim_tipo == "$" else float(capital) * (lim_valor / 100.0)
+            st.caption(f"Freno diario efectivo: **\\${lim_usd_prev:,.2f}**")
+
+        cfg["limite_perdida_diaria_activo"] = limite_diario_activo
+        cfg["limite_perdida_diaria_tipo"] = lim_tipo
+        cfg["limite_perdida_diaria_valor"] = lim_valor
+        cfg["limite_perdidas_seguidas"] = lim_seguidas
+        cfg["limite_perdida_incluir_flotante"] = lim_flotante
+
     return {
         "gestion_riesgo_activa": gestion_riesgo_activa,
         "capital": capital,
@@ -523,6 +613,11 @@ def render_gestion_riesgo(cfg: dict) -> dict:
         "delta_sl_valor": float(delta_sl_valor),
         "tipo_delta_sl": str(tipo_delta_sl),
         "delta_sl_pct": float(delta_sl_pct),
+        "limite_perdida_diaria_activo": limite_diario_activo,
+        "limite_perdida_diaria_tipo": lim_tipo,
+        "limite_perdida_diaria_valor": lim_valor,
+        "limite_perdidas_seguidas": lim_seguidas,
+        "limite_perdida_incluir_flotante": lim_flotante,
     }
 
 
@@ -541,7 +636,9 @@ def render_contexto_macro(
     cfg: dict,
     activos_disponibles: list[str] | None = None,
 ) -> dict:
-    with st.sidebar.expander("🌐 Contexto Macro y Eventos", expanded=False):
+    with expander_persistente(
+        "🌐 Contexto Macro y Eventos", key="exp_sb_macro", short_id="mac", sidebar=True
+    ):
         if "chk_contexto_macro_activo" not in st.session_state:
             st.session_state["chk_contexto_macro_activo"] = bool(
                 cfg.get("contexto_macro_activo", True)
@@ -673,12 +770,21 @@ def render_contexto_macro(
                 st.session_state["macro_tickers_pausa_sel"] = [
                     t for t in st.session_state["macro_tickers_pausa_sel"] if t in opciones_pausa
                 ]
-            sel_pausa = st.multiselect(
+            cm_p1, cm_p2 = st.columns([3.4, 0.75], vertical_alignment="bottom")
+            sel_pausa = cm_p1.multiselect(
                 "Activos pausados por noticia",
                 options=opciones_pausa,
                 key="macro_tickers_pausa_sel",
                 disabled=deshab_macro,
                 placeholder="Selecciona uno o más tickers...",
+            )
+            render_boton_cargar_cache(
+                cm_p2,
+                key="btn_cache_load_macro_pausa",
+                destino_widget_key="macro_tickers_pausa_sel",
+                modo="multiselect",
+                opciones=opciones_pausa,
+                disabled=deshab_macro,
             )
             tickers_pausa_noticia = ", ".join(sel_pausa)
             st.session_state["mem_tickers_pausa_noticia"] = tickers_pausa_noticia
@@ -800,15 +906,53 @@ def render_ajustes_avanzados(
     gestion_riesgo_activa: bool = True,
     marco_activo: str = "5m",
 ) -> dict:
-    with st.sidebar.expander("🔧 Ajustes Avanzados", expanded=False):
-        filtro_filas_info = render_controles_filtro_filas_tablas(
-            activos_disponibles=activos_disponibles or [],
-            cfg=cfg,
+    modo_hm_actual = str(
+        st.session_state.get(
+            "filtro_filas_modo",
+            cfg.get("filtro_filas_modo", "Todos los activos"),
         )
-        filtro_estados_info = render_controles_filtro_estados_heatmaps(cfg=cfg)
+    ).strip()
+    esp_hm_actual = list(
+        st.session_state.get(
+            "filtro_filas_especificos",
+            cfg.get("filtro_filas_especificos", []),
+        )
+        or []
+    )
+    subs_hm_actual = normalizar_subconjuntos_hm(
+        st.session_state.get(
+            "hm_subconjuntos_estados",
+            cfg.get("hm_subconjuntos_estados", []),
+        )
+    )
+    activo_hm_actual = bool(subs_hm_actual) if "hm_subconjuntos_estados" in st.session_state else bool(
+        cfg.get("hm_filtro_estados_activo", False) and subs_hm_actual
+    )
+    filtro_filas_info = {
+        "filtro_filas_modo": modo_hm_actual,
+        "filtro_filas_especificos": esp_hm_actual,
+        "filtro_filas": {"modo": modo_hm_actual, "tickers": esp_hm_actual},
+    }
+    filtro_estados_info = {
+        "activo": activo_hm_actual,
+        "hm_filtro_estados_activo": activo_hm_actual,
+        "long_alcista": bool(st.session_state.get("hm_chk_long_alcista", cfg.get("hm_chk_long_alcista", True))),
+        "neutral": bool(st.session_state.get("hm_chk_neutral", cfg.get("hm_chk_neutral", True))),
+        "short_bajista": bool(st.session_state.get("hm_chk_short_bajista", cfg.get("hm_chk_short_bajista", True))),
+        "subconjuntos": subs_hm_actual,
+        "hm_subconjuntos_estados": subs_hm_actual,
+        "hm_orden_metricas": str(
+            st.session_state.get(
+                "hm_orden_metricas",
+                cfg.get("hm_orden_metricas", "Sin ordenamiento"),
+            )
+            or "Sin ordenamiento"
+        ),
+    }
 
-        st.divider()
-
+    with expander_persistente(
+        "🔧 Ajustes Avanzados", key="exp_sb_avanzados", short_id="adv", sidebar=True
+    ):
         st.markdown("**Umbral de Confluencia**")
         if "chk_umbral_confluencia" not in st.session_state:
             st.session_state["chk_umbral_confluencia"] = bool(
@@ -883,14 +1027,38 @@ def render_ajustes_avanzados(
 
         st.divider()
 
-        st.markdown("**Anti-Chasing (Extensión VWAP)**")
+        st.markdown("**Mercado lateral y anti-chasing**")
         if "chk_filtro_anti_chasing" not in st.session_state:
             st.session_state["chk_filtro_anti_chasing"] = bool(
                 cfg.get("filtro_anti_chasing", True)
             )
-        filtro_anti_chasing = st.checkbox(
+        if "chk_filtro_regimen_chop" not in st.session_state:
+            st.session_state["chk_filtro_regimen_chop"] = bool(
+                cfg.get("filtro_regimen_chop", True)
+            )
+        if "chk_chasing_chop_activo" not in st.session_state:
+            st.session_state["chk_chasing_chop_activo"] = bool(
+                cfg.get(
+                    "chasing_chop_activo",
+                    st.session_state["chk_filtro_anti_chasing"]
+                    or st.session_state["chk_filtro_regimen_chop"],
+                )
+            )
+        chasing_chop_activo = st.checkbox(
+            "Activar mercado lateral y anti-chasing",
+            key="chk_chasing_chop_activo",
+            help="Habilita o deshabilita en bloque el bloqueo de rupturas en mercado lateral (CHOP) y el filtro anti-chasing (extensión VWAP).",
+        )
+        chop_sel = st.checkbox(
+            "Bloquear rupturas en mercado lateral",
+            key="chk_filtro_regimen_chop",
+            disabled=not chasing_chop_activo,
+            help="Evita falsas rupturas cuando el Choppiness Index indica mercado lateral (permite liberaciones reales de TTM Squeeze).",
+        )
+        anti_chasing_sel = st.checkbox(
             "Activar filtro anti-chasing (extensión VWAP)",
             key="chk_filtro_anti_chasing",
+            disabled=not chasing_chop_activo,
             help="Evita entrar tarde marcando ESPERAR (EXTENDIDO) cuando el precio se aleja demasiado del VWAP.",
         )
         _asegurar_estado_slider(
@@ -902,22 +1070,11 @@ def render_ajustes_avanzados(
             min_value=1.0,
             max_value=5.0,
             step=0.25,
-            disabled=not filtro_anti_chasing,
+            disabled=not (chasing_chop_activo and anti_chasing_sel),
             key="slider_max_ext_vwap_atr",
         )
-
-        st.divider()
-
-        st.markdown("**Mercado Lateral (CHOP)**")
-        if "chk_filtro_regimen_chop" not in st.session_state:
-            st.session_state["chk_filtro_regimen_chop"] = bool(
-                cfg.get("filtro_regimen_chop", True)
-            )
-        filtro_regimen_chop = st.checkbox(
-            "Bloquear rupturas en mercado lateral",
-            key="chk_filtro_regimen_chop",
-            help="Evita falsas rupturas cuando el Choppiness Index indica mercado lateral (permite liberaciones reales de TTM Squeeze).",
-        )
+        filtro_regimen_chop = bool(chasing_chop_activo and chop_sel)
+        filtro_anti_chasing = bool(chasing_chop_activo and anti_chasing_sel)
 
         st.divider()
 
@@ -1021,29 +1178,40 @@ def render_ajustes_avanzados(
 
         st.divider()
 
-        st.markdown("**Calidad de Vela (Anti-Rechazo)**")
+        st.markdown("**Espacio a niveles clave y calidad de vela**")
         if "chk_filtro_calidad_vela" not in st.session_state:
             st.session_state["chk_filtro_calidad_vela"] = bool(
                 cfg.get("filtro_calidad_vela", True)
             )
-        filtro_calidad_vela = st.checkbox(
-            "Exigir calidad de vela",
-            key="chk_filtro_calidad_vela",
-            help="Filtra rupturas y señales contra velas con mecha de rechazo dominante o cierre débil.",
-        )
-
-        st.divider()
-
-        st.markdown("**Espacio a Niveles Clave**")
         if "chk_filtro_espacio_niveles" not in st.session_state:
             st.session_state["chk_filtro_espacio_niveles"] = bool(
                 cfg.get("filtro_espacio_niveles", True)
             )
-        filtro_espacio_niveles = st.checkbox(
+        if "chk_espacio_solo_veredicto" not in st.session_state:
+            st.session_state["chk_espacio_solo_veredicto"] = bool(
+                cfg.get("espacio_solo_con_veredicto", False)
+            )
+        if "chk_espacio_niveles_activo" not in st.session_state:
+            st.session_state["chk_espacio_niveles_activo"] = bool(
+                cfg.get(
+                    "espacio_niveles_activo",
+                    st.session_state["chk_filtro_calidad_vela"]
+                    or st.session_state["chk_filtro_espacio_niveles"]
+                    or st.session_state["chk_espacio_solo_veredicto"],
+                )
+            )
+        espacio_niveles_activo = st.checkbox(
+            "Activar espacio a niveles clave y calidad de vela",
+            key="chk_espacio_niveles_activo",
+            help="Habilita o deshabilita en bloque el filtro de espacio a niveles clave y el filtro de calidad de vela (anti-rechazo).",
+        )
+        espacio_niveles_sel = st.checkbox(
             "Exigir espacio libre a niveles clave",
             key="chk_filtro_espacio_niveles",
+            disabled=not espacio_niveles_activo,
             help="Evita entrar justo contra un techo o piso clave (máximo, mínimo o cierre de ayer, pre-market o semana anterior) antes de alcanzar tu objetivo.",
         )
+        filtro_espacio_niveles = bool(espacio_niveles_activo and espacio_niveles_sel)
         if gestion_riesgo_activa:
             _asegurar_estado_slider(
                 "slider_espacio_min_tp_pct",
@@ -1106,15 +1274,22 @@ def render_ajustes_avanzados(
                 )
             )
 
-        if "chk_espacio_solo_veredicto" not in st.session_state:
-            st.session_state["chk_espacio_solo_veredicto"] = bool(
-                cfg.get("espacio_solo_con_veredicto", False)
-            )
-        espacio_solo_con_veredicto = st.checkbox(
+        espacio_solo_veredicto_sel = st.checkbox(
             "Solo calcular Espacio cuando hay veredicto",
             key="chk_espacio_solo_veredicto",
+            disabled=not espacio_niveles_activo,
             help="Si está activado, Espacio muestra '-' en filas ESPERAR / NEUTRAL y solo se calcula cuando hay señal o aviso específico.",
         )
+        espacio_solo_con_veredicto = bool(
+            espacio_niveles_activo and espacio_solo_veredicto_sel
+        )
+        calidad_vela_sel = st.checkbox(
+            "Exigir calidad de vela",
+            key="chk_filtro_calidad_vela",
+            disabled=not espacio_niveles_activo,
+            help="Filtra rupturas y señales contra velas con mecha de rechazo dominante o cierre débil.",
+        )
+        filtro_calidad_vela = bool(espacio_niveles_activo and calidad_vela_sel)
 
         st.divider()
 
@@ -1451,9 +1626,12 @@ def render_ajustes_avanzados(
         "rvol_min_senal": rvol_min_senal,
         "rvol_min_ruptura": rvol_min_ruptura,
         "rango_orb_min_pct": rango_orb_min_pct,
+        "chasing_chop_activo": bool(chasing_chop_activo),
         "filtro_anti_chasing": filtro_anti_chasing,
+        "filtro_anti_chasing_guardado": bool(anti_chasing_sel),
         "max_ext_vwap_atr": float(max_ext_vwap_atr),
         "filtro_regimen_chop": filtro_regimen_chop,
+        "filtro_regimen_chop_guardado": bool(chop_sel),
         "moduladores_confluencia_activos": bool(moduladores_confluencia_activos),
         "mod_confluencia_regimen": mod_confluencia_regimen,
         "mod_confluencia_setup": mod_confluencia_setup,
@@ -1465,10 +1643,14 @@ def render_ajustes_avanzados(
         "mod_confluencia_ext_espacio_guardado": bool(mod_ext_esp_sel),
         "mult_estructura_activo": mult_estructura_activo,
         "filtro_calidad_vela": filtro_calidad_vela,
+        "filtro_calidad_vela_guardado": bool(calidad_vela_sel),
+        "espacio_niveles_activo": bool(espacio_niveles_activo),
         "filtro_espacio_niveles": filtro_espacio_niveles,
+        "filtro_espacio_niveles_guardado": bool(espacio_niveles_sel),
         "espacio_min_tp_pct": float(espacio_min_tp_pct),
         "espacio_min_atr": float(espacio_min_atr),
         "espacio_solo_con_veredicto": bool(espacio_solo_con_veredicto),
+        "espacio_solo_con_veredicto_guardado": bool(espacio_solo_veredicto_sel),
         "exigir_alineacion_mtf": exigir_alineacion_mtf,
         "mtf_modo_seleccion": mtf_modo_seleccion,
         "marcos_consenso_mtf": marcos_consenso_mtf,

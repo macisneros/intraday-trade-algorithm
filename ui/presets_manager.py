@@ -5,6 +5,13 @@ from datetime import datetime
 import json
 import os
 import config
+from positions_manager import normalizar_condiciones_cierre
+from ui.table_controls import (
+    CLAVE_CFG_A_TABLA_KEY,
+    TABLAS_CON_MENU,
+    leer_estado_menu_tabla,
+    normalizar_estado_menu_tabla,
+)
 
 
 # Registro canónico de secciones capturables como presets parciales componibles.
@@ -52,6 +59,11 @@ SECCIONES_PRESET: dict[str, dict] = {
             "delta_sl_pct",
             "delta_sl_valor",
             "tipo_delta_sl",
+            "limite_perdida_diaria_activo",
+            "limite_perdida_diaria_tipo",
+            "limite_perdida_diaria_valor",
+            "limite_perdidas_seguidas",
+            "limite_perdida_incluir_flotante",
         ),
     },
     "macro": {
@@ -80,6 +92,7 @@ SECCIONES_PRESET: dict[str, dict] = {
             "hm_chk_neutral",
             "hm_chk_short_bajista",
             "hm_subconjuntos_estados",
+            "hm_orden_metricas",
         ),
     },
     "umbral": {
@@ -100,8 +113,9 @@ SECCIONES_PRESET: dict[str, dict] = {
         ),
     },
     "chasing_chop": {
-        "etiqueta": "🛡️ Anti-Chasing y Mercado Lateral",
+        "etiqueta": "🛡️ Mercado lateral y anti-chasing",
         "claves": (
+            "chasing_chop_activo",
             "filtro_anti_chasing",
             "max_ext_vwap_atr",
             "filtro_regimen_chop",
@@ -119,8 +133,9 @@ SECCIONES_PRESET: dict[str, dict] = {
         ),
     },
     "vela_espacio": {
-        "etiqueta": "🕯️ Calidad de Vela y Espacio a Niveles",
+        "etiqueta": "🕯️ Espacio a niveles clave y calidad de vela",
         "claves": (
+            "espacio_niveles_activo",
             "filtro_calidad_vela",
             "filtro_espacio_niveles",
             "espacio_min_tp_pct",
@@ -166,12 +181,14 @@ SECCIONES_PRESET: dict[str, dict] = {
         ),
     },
     "ntfy": {
-        "etiqueta": "🔔 Notificaciones (ntfy)",
+        "etiqueta": "🔔 Notificaciones (ntfy y navegador)",
         "claves": (
             "ntfy_activo",
             "ntfy_alertar_desaceleracion",
             "ntfy_alertar_posiciones",
-            "ntfy_alertas_precio",
+            "ntfy_movil_senales",
+            "browser_notif_senales",
+            "browser_sonido_senales",
             "ntfy_tema",
             "ntfy_alcance",
             "ntfy_solo_favoritos",
@@ -180,13 +197,220 @@ SECCIONES_PRESET: dict[str, dict] = {
             "ntfy_reglas_tickers",
         ),
     },
+    "alertas": {
+        "etiqueta": "🎯 Alertas (Precio, móvil y navegador)",
+        "claves": (
+            "ntfy_alertas_precio",
+            "ntfy_movil_alertas",
+            "browser_notif_alertas",
+            "browser_sonido_alertas",
+            "alertas_precio_activas",
+        ),
+    },
     "condiciones_pos": {
         "etiqueta": "⚡ Plantilla de Cierre por Motor (Posiciones)",
         "claves": ("condiciones_cierre_default",),
     },
+    "premarket": {
+        "etiqueta": "🌅 Escáner Pre-Market de Gappers",
+        "claves": (
+            "premarket_universo_modo",
+            "premarket_tickers_extra",
+            "premarket_filtro_dir",
+            "premarket_filtro_gap_min",
+            "premarket_filtro_vol_min",
+            "premarket_solo_recomendados",
+        ),
+    },
+    **{
+        meta["sec_id"]: {
+            "etiqueta": meta["etiqueta_chunckie"],
+            "claves": (meta["clave_cfg"],),
+        }
+        for meta in TABLAS_CON_MENU.values()
+    },
 }
 
 ORDEN_SECCIONES_PRESET: tuple[str, ...] = tuple(SECCIONES_PRESET.keys())
+
+# Secciones que poseen un checkbox habilitador en la UI:
+# - No se pueden guardar en un Chunckie mientras estén desactivadas.
+# - Al aplicar/cargar un Chunckie con alguna de estas secciones desactivadas,
+#   se pregunta al usuario si desea activar el menú y aplicar los cambios.
+SECCIONES_CHECKBOX_HABILITAR: dict[str, dict] = {
+    "riesgo": {
+        "claves_params": ("gestion_riesgo_activa",),
+        "claves_ss": ("chk_gestion_riesgo_activa",),
+        "activar_parche": {"gestion_riesgo_activa": True},
+        "nombre_check": "Activar gestión de riesgo",
+    },
+    "macro": {
+        "claves_params": ("contexto_macro_activo",),
+        "claves_ss": ("chk_contexto_macro_activo",),
+        "activar_parche": {"contexto_macro_activo": True},
+        "nombre_check": "Activar contexto macro",
+    },
+    "umbral": {
+        "claves_params": ("usar_umbral_personalizado",),
+        "claves_ss": ("chk_umbral_confluencia",),
+        "activar_parche": {
+            "usar_umbral_personalizado": True,
+            "umbral_confluencia_habilitado": True,
+        },
+        "nombre_check": "Personalizar umbral de confluencia",
+    },
+    "combustible": {
+        "claves_params": ("filtros_combustible_activos",),
+        "claves_ss": ("chk_filtros_combustible",),
+        "activar_parche": {"filtros_combustible_activos": True},
+        "nombre_check": "Activar filtros de combustible y ruptura",
+    },
+    "chasing_chop": {
+        "claves_params": ("chasing_chop_activo",),
+        "claves_ss": ("chk_chasing_chop_activo",),
+        "activar_parche": {"chasing_chop_activo": True},
+        "nombre_check": "Activar mercado lateral y anti-chasing",
+    },
+    "moduladores": {
+        "claves_params": ("moduladores_confluencia_activos",),
+        "claves_ss": ("chk_moduladores_confluencia_activos",),
+        "activar_parche": {"moduladores_confluencia_activos": True},
+        "nombre_check": "Activar moduladores de Confluencia",
+    },
+    "vela_espacio": {
+        "claves_params": ("espacio_niveles_activo",),
+        "claves_ss": ("chk_espacio_niveles_activo",),
+        "activar_parche": {"espacio_niveles_activo": True},
+        "nombre_check": "Activar espacio a niveles clave y calidad de vela",
+    },
+    "mtf": {
+        "claves_params": ("exigir_alineacion_mtf",),
+        "claves_ss": ("chk_exigir_mtf",),
+        "activar_parche": {"exigir_alineacion_mtf": True},
+        "nombre_check": "Exigir alineación MTF en señales",
+    },
+    "ponderacion": {
+        "claves_params": ("ponderacion_personalizada_activa",),
+        "claves_ss": ("chk_ponderacion_score",),
+        "activar_parche": {"ponderacion_personalizada_activa": True},
+        "nombre_check": "Activar ponderación personalizada",
+    },
+    "busqueda_1d": {
+        "claves_params": ("busqueda_direccional_1d",),
+        "claves_ss": ("busqueda_direccional_1d_cb",),
+        "activar_parche": {"busqueda_direccional_1d": True},
+        "nombre_check": "Búsqueda direccional en 1D",
+    },
+    "desaceleracion": {
+        "claves_params": ("deteccion_desaceleracion_activa",),
+        "claves_ss": ("chk_deteccion_desaceleracion",),
+        "activar_parche": {"deteccion_desaceleracion_activa": True},
+        "nombre_check": "Activar estado intermedio DESACELERANDO",
+    },
+    "ntfy": {
+        "claves_params": ("ntfy_activo",),
+        "claves_ss": ("ntfy_activo",),
+        "activar_parche": {"ntfy_activo": True},
+        "nombre_check": "Activar notificaciones",
+    },
+    "alertas": {
+        "claves_params": ("ntfy_alertas_precio",),
+        "claves_ss": ("ntfy_alertas_precio",),
+        "activar_parche": {"ntfy_alertas_precio": True},
+        "nombre_check": "Activar alertas",
+    },
+    "condiciones_pos": {
+        "claves_params": ("condiciones_cierre_default",),
+        "claves_ss": ("condiciones_cierre_default",),
+        "activar_parche": None,
+        "nombre_check": "Activar cierre por condiciones del motor Warren",
+    },
+}
+
+
+def seccion_esta_activada(
+    sec_id: str,
+    params: dict | None = None,
+    session_state=None,
+) -> bool:
+    """
+    Indica si una sección con checkbox habilitador está actualmente activada en la UI.
+    Para secciones sin checkbox habilitador devuelve siempre True.
+    """
+    info = SECCIONES_CHECKBOX_HABILITAR.get(str(sec_id))
+    if not isinstance(info, dict):
+        return True
+    p = params if isinstance(params, dict) else {}
+    ss = session_state if session_state is not None else {}
+    cfg_ini = ss.get("cfg_inicial") if hasattr(ss, "get") else {}
+    if not isinstance(cfg_ini, dict):
+        cfg_ini = {}
+
+    if sec_id == "condiciones_pos":
+        raw_cond = (
+            p.get("condiciones_cierre_default")
+            if "condiciones_cierre_default" in p
+            else (
+                ss.get("condiciones_cierre_default")
+                if hasattr(ss, "get") and "condiciones_cierre_default" in ss
+                else cfg_ini.get("condiciones_cierre_default")
+            )
+        )
+        return bool(normalizar_condiciones_cierre(raw_cond).get("activa", False))
+
+    claves_ss = info.get("claves_ss") or ()
+    claves_p = info.get("claves_params") or ()
+    valores: list[bool] = []
+    for idx, k_p in enumerate(claves_p):
+        k_ss = claves_ss[idx] if idx < len(claves_ss) else None
+        if k_ss and hasattr(ss, "__contains__") and k_ss in ss:
+            valores.append(bool(ss.get(k_ss, False)))
+        elif k_p in p:
+            valores.append(bool(p.get(k_p, False)))
+        elif k_p in cfg_ini:
+            valores.append(bool(cfg_ini.get(k_p, False)))
+        else:
+            valores.append(False)
+    return any(valores)
+
+
+def detectar_secciones_inactivas_en_ui(
+    secciones: list[str] | tuple[str, ...],
+    params: dict | None = None,
+    session_state=None,
+) -> list[str]:
+    """Devuelve las secciones (en orden canónico) cuyo checkbox habilitador está desactivado."""
+    secs = PresetManager.normalizar_secciones(secciones)
+    return [
+        sec
+        for sec in secs
+        if not seccion_esta_activada(sec, params=params, session_state=session_state)
+    ]
+
+
+def asegurar_secciones_activadas_en_parche(
+    parche: dict,
+    secciones: list[str] | tuple[str, ...],
+) -> dict:
+    """
+    Garantiza que las secciones confirmadas para activarse tengan al menos su checkbox
+    habilitador en True dentro del parche (preservando sub-opciones ya activas del Chunckie).
+    """
+    out = copy.deepcopy(parche) if isinstance(parche, dict) else {}
+    for sec in PresetManager.normalizar_secciones(secciones):
+        info = SECCIONES_CHECKBOX_HABILITAR.get(sec)
+        if not isinstance(info, dict):
+            continue
+        if sec == "condiciones_pos":
+            cond = normalizar_condiciones_cierre(out.get("condiciones_cierre_default"))
+            cond["activa"] = True
+            out["condiciones_cierre_default"] = cond
+            continue
+        claves_p = info.get("claves_params") or ()
+        if not any(bool(out.get(k, False)) for k in claves_p):
+            for k_act, v_act in (info.get("activar_parche") or {}).items():
+                out[k_act] = v_act
+    return out
 
 
 class PresetManager:
@@ -250,6 +474,11 @@ class PresetManager:
                     )
                     datos[clave] = float(val)
                 elif clave in (
+                    "filtro_anti_chasing",
+                    "filtro_regimen_chop",
+                    "filtro_calidad_vela",
+                    "filtro_espacio_niveles",
+                    "espacio_solo_con_veredicto",
                     "mod_confluencia_regimen",
                     "mod_confluencia_setup",
                     "mod_confluencia_rvol",
@@ -269,6 +498,21 @@ class PresetManager:
                     if not params.get("contexto_macro_activo", True) and "mem_vista_col_contexto" in ss:
                         vistas_base["contexto"] = bool(ss["mem_vista_col_contexto"])
                     datos[clave] = copy.deepcopy(vistas_base)
+                elif clave == "alertas_precio_activas":
+                    raw_al = ss.get(
+                        "alertas_precio_activas",
+                        params.get("alertas_precio_activas", []),
+                    )
+                    datos[clave] = (
+                        copy.deepcopy(list(raw_al)) if isinstance(raw_al, list) else []
+                    )
+                elif clave in CLAVE_CFG_A_TABLA_KEY:
+                    tkey = CLAVE_CFG_A_TABLA_KEY[clave]
+                    datos[clave] = leer_estado_menu_tabla(
+                        tkey,
+                        session_state=ss,
+                        fallback=params.get(clave),
+                    )
                 elif clave in params:
                     datos[clave] = copy.deepcopy(params[clave])
 

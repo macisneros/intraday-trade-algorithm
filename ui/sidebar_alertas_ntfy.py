@@ -8,7 +8,8 @@ from replay_engine import (
     obtener_instantes_disponibles,
 )
 from signal_history import SignalHistoryManager
-from ui.sidebar_helpers import ahora_ny_str
+from ui.sidebar_helpers import ahora_ny_str, expander_persistente
+from ui.ticker_cache import render_boton_cargar_cache
 
 
 def _leer_secret_seguro(clave: str, default: str = "") -> str:
@@ -128,6 +129,7 @@ def render_notificaciones(
     cfg: dict,
     todos_los_activos: list[str],
     modo_replay_activo: bool = False,
+    deteccion_desaceleracion_activa: bool = True,
 ) -> dict:
     tema_default = _leer_secret_seguro("NTFY_TOPIC", "")
     ntfy_tema = str(
@@ -143,6 +145,14 @@ def render_notificaciones(
     if "ntfy_alertar_posiciones" not in st.session_state:
         st.session_state["ntfy_alertar_posiciones"] = bool(
             cfg.get("ntfy_alertar_posiciones", True)
+        )
+    if "ntfy_movil_senales" not in st.session_state:
+        st.session_state["ntfy_movil_senales"] = bool(
+            cfg.get("ntfy_movil_senales", True)
+        )
+    if "browser_notif_senales" not in st.session_state:
+        st.session_state["browser_notif_senales"] = bool(
+            cfg.get("browser_notif_senales", False)
         )
 
     alcance_ntfy_opciones = ["General", "Solo favoritos", "Activos específicos"]
@@ -190,7 +200,9 @@ def render_notificaciones(
 
     st.session_state.setdefault("ntfy_aviso_duplicado", "")
 
-    with st.sidebar.expander("🔔 Notificaciones", expanded=False):
+    with expander_persistente(
+        "🔔 Notificaciones", key="exp_sb_ntfy", short_id="ntf", sidebar=True
+    ):
         ntfy_activo = st.checkbox(
             "Activar notificaciones",
             key="ntfy_activo",
@@ -211,11 +223,38 @@ def render_notificaciones(
             slot_replay_ntfy.empty()
 
         deshab_senales = (not ntfy_activo) or modo_replay_activo
+        ntfy_movil_senales = bool(
+            st.checkbox(
+                "📱 Notificar en la app móvil",
+                key="ntfy_movil_senales",
+                disabled=deshab_senales,
+                help="Envía las notificaciones a tu app móvil mediante ntfy (requiere topic configurado).",
+            )
+        )
+        browser_notif_senales = bool(
+            st.checkbox(
+                "🌐 Notificar en el navegador (con sonido)",
+                key="browser_notif_senales",
+                disabled=deshab_senales,
+                help=(
+                    "Muestra notificaciones de escritorio y reproduce un tono distinto por evento "
+                    "(Compra, Venta, Desaceleración, SL/TP) mientras esta pestaña esté abierta. "
+                    "Funciona incluso sin topic de ntfy configurado."
+                ),
+            )
+        )
+        if ntfy_activo and not modo_replay_activo and not ntfy_movil_senales and not browser_notif_senales:
+            st.caption("ℹ️ Activa al menos un canal (app móvil o navegador) para recibir notificaciones.")
+
         ntfy_alertar_desaceleracion = st.checkbox(
             "Alertar desaceleración y quiebres de salida",
             key="ntfy_alertar_desaceleracion",
-            disabled=deshab_senales,
-            help="Envía alertas cuando una señal activa entra en COMPRA/VENTA DESACELERANDO o sufre un quiebre brusco directo a NEUTRAL.",
+            disabled=(deshab_senales or not deteccion_desaceleracion_activa),
+            help=(
+                "Envía alertas cuando una señal activa entra en COMPRA/VENTA DESACELERANDO o sufre un quiebre brusco directo a NEUTRAL."
+                if deteccion_desaceleracion_activa
+                else "Activa primero 'Activar estado intermedio DESACELERANDO' en 🔧 Ajustes Avanzados para habilitar estas alertas."
+            ),
         )
         ntfy_alertar_posiciones = st.checkbox(
             "Alertar SL, TP, +1R y desaceleración en posiciones",
@@ -245,13 +284,24 @@ def render_notificaciones(
                     st.session_state[widget_key] = [
                         tk for tk in st.session_state[widget_key] if tk in set_disponibles
                     ]
-                st.multiselect(
+                cn_1, cn_2 = st.columns([3.4, 0.75], vertical_alignment="bottom")
+                cn_1.multiselect(
                     label,
                     options=todos_los_activos,
                     key=widget_key,
                     disabled=deshab_senales,
                     on_change=_on_cambio_caja_ntfy,
                     args=(caja,),
+                )
+                render_boton_cargar_cache(
+                    cn_2,
+                    key=f"btn_cache_load_ntfy_{caja}",
+                    destino_widget_key=widget_key,
+                    modo="multiselect",
+                    opciones=todos_los_activos,
+                    disabled=deshab_senales,
+                    callback_post=_on_cambio_caja_ntfy,
+                    callback_args=(caja,),
                 )
 
             slot_aviso_dup = st.empty()
@@ -285,15 +335,20 @@ def render_notificaciones(
 
         if ntfy_tema:
             st.caption(f"📡 Topic: `{ntfy_tema}`")
-        else:
+        elif ntfy_movil_senales:
             st.warning(
-                "⚠️ Sin topic configurado. Define `NTFY_TOPIC` en `.streamlit/secrets.toml`."
+                "⚠️ Sin topic configurado para app móvil. Define `NTFY_TOPIC` en `.streamlit/secrets.toml`."
             )
+        elif browser_notif_senales:
+            st.caption("🌐 Modo navegador activo (app móvil desactivada).")
 
     return {
         "ntfy_activo": bool(ntfy_activo),
         "ntfy_alertar_desaceleracion": bool(ntfy_alertar_desaceleracion),
         "ntfy_alertar_posiciones": bool(ntfy_alertar_posiciones),
+        "ntfy_movil_senales": bool(ntfy_movil_senales),
+        "browser_notif_senales": bool(browser_notif_senales),
+        "browser_sonido_senales": True,
         "ntfy_tema": str(ntfy_tema or "").strip(),
         "ntfy_alcance": str(ntfy_alcance),
         "ntfy_solo_favoritos": bool(ntfy_alcance == "Solo favoritos"),
@@ -387,10 +442,20 @@ def render_seccion_alertas(
         st.session_state["ntfy_alertas_precio"] = bool(
             (cfg or {}).get("ntfy_alertas_precio", True)
         )
+    if "ntfy_movil_alertas" not in st.session_state:
+        st.session_state["ntfy_movil_alertas"] = bool(
+            (cfg or {}).get("ntfy_movil_alertas", True)
+        )
+    if "browser_notif_alertas" not in st.session_state:
+        st.session_state["browser_notif_alertas"] = bool(
+            (cfg or {}).get("browser_notif_alertas", False)
+        )
 
     opciones_alerta = list(dict.fromkeys(todos_los_activos)) or ["SPY"]
 
-    with st.sidebar.expander("🎯 Alertas", expanded=False):
+    with expander_persistente(
+        "🎯 Alertas", key="exp_sb_alertas", short_id="alr", sidebar=True
+    ):
         alertas_activas_on = st.checkbox(
             "Activar alertas",
             key="ntfy_alertas_precio",
@@ -410,6 +475,27 @@ def render_seccion_alertas(
             slot_replay_alertas.empty()
 
         deshab_alertas = (not alertas_activas_on) or modo_replay_activo
+        ntfy_movil_alertas = bool(
+            st.checkbox(
+                "📱 Notificar en la app móvil",
+                key="ntfy_movil_alertas",
+                disabled=deshab_alertas,
+                help="Envía las alertas de precio a tu app móvil mediante ntfy (requiere topic configurado).",
+            )
+        )
+        browser_notif_alertas = bool(
+            st.checkbox(
+                "🌐 Notificar alertas en el navegador (con sonido)",
+                key="browser_notif_alertas",
+                disabled=deshab_alertas,
+                help=(
+                    "Muestra una notificación del navegador y reproduce un timbre cuando el precio "
+                    "alcanza alguna de tus alertas objetivo. Funciona incluso sin topic de ntfy."
+                ),
+            )
+        )
+        if alertas_activas_on and not modo_replay_activo and not ntfy_movil_alertas and not browser_notif_alertas:
+            st.caption("ℹ️ Activa al menos un canal (app móvil o navegador) para recibir alertas.")
 
         col_tk, col_op = st.columns([1.3, 1])
         alerta_tk = col_tk.selectbox(
@@ -837,6 +923,9 @@ def render_seccion_alertas(
 
     return {
         "ntfy_alertas_precio": bool(alertas_activas_on),
+        "ntfy_movil_alertas": bool(ntfy_movil_alertas),
+        "browser_notif_alertas": bool(browser_notif_alertas),
+        "browser_sonido_alertas": True,
         "alertas_precio_activas": list(st.session_state.get("alertas_precio_activas", [])),
         "alertas_precio_disparadas": list(st.session_state.get("alertas_precio_disparadas", [])),
     }
@@ -849,6 +938,8 @@ def render_registro_senales(
 ) -> dict:
     if "toggle_grabar_senales" not in st.session_state:
         st.session_state["toggle_grabar_senales"] = bool(cfg.get("grabar_senales", False))
+    if "toggle_grabar_retrospectiva" not in st.session_state:
+        st.session_state["toggle_grabar_retrospectiva"] = False
     if "toggle_modo_replay" not in st.session_state:
         st.session_state["toggle_modo_replay"] = bool(cfg.get("modo_replay", False))
     if "replay_ts_iso" not in st.session_state:
@@ -859,19 +950,47 @@ def render_registro_senales(
     prev_grabar = bool(
         st.session_state.get("_prev_grabar_senales", st.session_state["toggle_grabar_senales"])
     )
+    prev_grabar_retro = bool(st.session_state.get("_prev_grabar_retrospectiva", False))
     replay_ts_iso: str | None = None
+    retro_fin_ts_iso: str = ""
 
-    with st.sidebar.expander("📓 Historial y Replay", expanded=False):
+    with expander_persistente(
+        "📓 Historial y Replay",
+        key="exp_sb_historial_replay",
+        short_id="rep",
+        sidebar=True,
+    ):
         modo_replay_prev = bool(st.session_state.get("toggle_modo_replay", False))
+
+        # Si el usuario acaba de salir de Modo Replay con grabación retrospectiva activa,
+        # encolamos el barrido pendiente desde la última vela adelantada hasta el fin o el presente,
+        # apagamos el toggle retrospectivo y preservamos el estado previo de 'Grabar señales en vivo'.
+        if not modo_replay_prev:
+            sesion_retro_prev = st.session_state.pop("_retro_sesion", None)
+            if isinstance(sesion_retro_prev, dict) and sesion_retro_prev.get("activa"):
+                st.session_state["_retro_barrido_pendiente"] = {
+                    "inicio_ts_iso": str(sesion_retro_prev.get("inicio_ts_iso", "") or ""),
+                    "max_ts_iso": str(
+                        sesion_retro_prev.get("max_ts_iso")
+                        or sesion_retro_prev.get("inicio_ts_iso")
+                        or ""
+                    ),
+                    "fin_ts_iso": str(sesion_retro_prev.get("fin_ts_iso", "") or ""),
+                    "inicial_evaluada": bool(sesion_retro_prev.get("inicial_evaluada", False)),
+                    "marco": str(sesion_retro_prev.get("marco") or marco_activo),
+                }
+            st.session_state["toggle_grabar_retrospectiva"] = False
+            st.session_state.pop("chk_retro_definir_fin", None)
+
         grabar_senales = bool(
             st.toggle(
-                "🔴 Grabar señales",
+                "🔴 Grabar señales en vivo",
                 key="toggle_grabar_senales",
                 disabled=modo_replay_prev,
                 help=(
-                    "Actívalo solo cuando quieras guardar en el historial las señales nuevas "
+                    "Actívalo solo cuando quieras guardar en el historial las señales nuevas en vivo "
                     "de COMPRA o VENTA (sin datos de gestión de capital y sin duplicados por día/marco). "
-                    "Mantenlo apagado mientras pruebas parámetros."
+                    "Se pausa automáticamente durante Modo Replay y conserva su estado al salir."
                 ),
             )
         )
@@ -879,11 +998,32 @@ def render_registro_senales(
             st.session_state["_senales_suprimidas"] = set()
         st.session_state["_prev_grabar_senales"] = grabar_senales
 
+        grabar_retro = bool(
+            st.toggle(
+                "📼 Grabar señales retrospectivas",
+                key="toggle_grabar_retrospectiva",
+                disabled=not modo_replay_prev,
+                help=(
+                    "Solo disponible desde Modo Replay. Registra las señales conforme avanzas hacia adelante "
+                    "en el tiempo (marcadas como Retrospectiva; retroceder no capta señales). "
+                    "Si sales de Replay con este toggle activo, completará el barrido desde la última vela "
+                    "adelantada hasta el fin indicado (o hasta el presente si no se definió fin)."
+                ),
+            )
+        )
+        if not modo_replay_prev:
+            grabar_retro = False
+        if grabar_retro and not prev_grabar_retro and modo_replay_prev:
+            st.session_state["_senales_suprimidas"] = set()
+        st.session_state["_prev_grabar_retrospectiva"] = grabar_retro
+
         n_grabadas = len(SignalHistoryManager.cargar_historial())
-        if modo_replay_prev:
-            st.caption(f"⏸️ Grabación pausada en Replay · Guardadas: **{n_grabadas}**")
+        if modo_replay_prev and grabar_retro:
+            st.caption(f"📼 Grabación retrospectiva activa · Guardadas: **{n_grabadas}**")
+        elif modo_replay_prev:
+            st.caption(f"⏸️ Grabación en vivo pausada en Replay · Guardadas: **{n_grabadas}**")
         elif grabar_senales:
-            st.caption(f"🟢 Grabación activa · Señales guardadas: **{n_grabadas}**")
+            st.caption(f"🟢 Grabación en vivo activa · Señales guardadas: **{n_grabadas}**")
         else:
             st.caption(f"⏸️ Grabación apagada · Señales guardadas: **{n_grabadas}**")
 
@@ -895,12 +1035,25 @@ def render_registro_senales(
                 key="toggle_modo_replay",
                 help=(
                     "Congela todos los marcos en una fecha/hora pasada sin ver datos futuros "
-                    "para practicar entradas y probar parámetros. Pausa notificaciones ntfy y grabación."
+                    "para practicar entradas y probar parámetros. Pausa notificaciones ntfy y grabación en vivo."
                 ),
             )
         )
 
-        if modo_replay:
+        prev_modo_replay = bool(st.session_state.get("_prev_modo_replay_fict", False))
+        replay_ficticias_pref = bool(
+            st.session_state.get(
+                "_mem_replay_operaciones_ficticias",
+                cfg.get("replay_operaciones_ficticias", False),
+            )
+        )
+        replay_ficticias = False
+
+        if not modo_replay:
+            # Al salir de Replay, limpiamos la clave del widget para que al reactivar Replay
+            # se restaure siempre desde `_mem_replay_operaciones_ficticias` (y no quede en False).
+            st.session_state.pop("chk_replay_operaciones_ficticias", None)
+        else:
             datos_raw = (
                 st.session_state.get("ultimo_datos_mtf_raw")
                 or st.session_state.get("ultimo_datos_mtf")
@@ -908,6 +1061,8 @@ def render_registro_senales(
             instantes = obtener_instantes_disponibles(
                 datos_raw, marco=marco_activo, tickers=tickers
             )
+            ts_actual = None
+            es_intradia = str(marco_activo) in ("5m", "15m", "1h", "4h")
             if not instantes:
                 replay_ts_iso = str(st.session_state.get("replay_ts_iso", "") or "").strip() or None
                 st.session_state["_replay_sidebar_pendiente"] = True
@@ -926,7 +1081,6 @@ def render_registro_senales(
                 )
                 fecha_actual_str = ts_actual.strftime("%Y-%m-%d")
                 hora_actual_str = ts_actual.strftime("%H:%M")
-                es_intradia = str(marco_activo) in ("5m", "15m", "1h", "4h")
 
                 st.session_state["replay_fecha_sel"] = (
                     fecha_actual_str if fecha_actual_str in fechas_desc else fechas_desc[0]
@@ -1056,12 +1210,207 @@ def render_registro_senales(
                     f"📍 Vela **{idx_actual + 1}/{len(instantes)}** · **{etq_ts}**"
                 )
 
+            # Gestión de sesión retrospectiva dentro de Modo Replay
+            if not grabar_retro:
+                # Si el usuario apagó la grabación retrospectiva en Modo Replay,
+                # cancelamos la sesión para NO barrer hasta el presente al salir.
+                st.session_state.pop("_retro_sesion", None)
+                st.session_state.pop("_retro_barrido_pendiente", None)
+                st.session_state.pop("chk_retro_definir_fin", None)
+            else:
+                sesion_r = st.session_state.get("_retro_sesion")
+                if (
+                    not isinstance(sesion_r, dict)
+                    or not sesion_r.get("activa")
+                    or str(sesion_r.get("marco") or "") != str(marco_activo)
+                ):
+                    sesion_r = {
+                        "activa": True,
+                        "inicio_ts_iso": replay_ts_iso or "",
+                        "max_ts_iso": replay_ts_iso or "",
+                        "fin_ts_iso": "",
+                        "inicial_evaluada": False,
+                        "marco": str(marco_activo),
+                    }
+                    st.session_state["_retro_sesion"] = sesion_r
+                elif not sesion_r.get("inicio_ts_iso") and replay_ts_iso:
+                    sesion_r["inicio_ts_iso"] = replay_ts_iso
+                    sesion_r["max_ts_iso"] = replay_ts_iso
+
+                if instantes and ts_actual is not None:
+                    ini_obj = (
+                        SignalHistoryManager._normalizar_ts_ny_seguro(
+                            sesion_r.get("inicio_ts_iso")
+                        )
+                        or ts_actual
+                    )
+                    max_obj = (
+                        SignalHistoryManager._normalizar_ts_ny_seguro(
+                            sesion_r.get("max_ts_iso")
+                        )
+                        or ini_obj
+                    )
+                    instantes_fin = [t for t in instantes if t >= ini_obj] or [ts_actual]
+                    definir_fin = bool(
+                        st.checkbox(
+                            "⏱️ Definir fin de grabación retrospectiva",
+                            key="chk_retro_definir_fin",
+                            help=(
+                                "Si lo marcas, la grabación se detendrá en ese instante (también al salir de Replay). "
+                                "Si queda desmarcado, al salir de Replay completará hasta el presente."
+                            ),
+                        )
+                    )
+                    if definir_fin:
+                        fin_prev_obj = SignalHistoryManager._normalizar_ts_ny_seguro(
+                            sesion_r.get("fin_ts_iso")
+                        )
+                        if fin_prev_obj is None or fin_prev_obj < ini_obj:
+                            fin_target = instantes_fin[-1]
+                        else:
+                            idx_fin = buscar_indice_instante(
+                                instantes_fin, fin_prev_obj.isoformat()
+                            )
+                            fin_target = instantes_fin[idx_fin]
+                        fechas_fin_desc = list(
+                            dict.fromkeys(
+                                t.strftime("%Y-%m-%d") for t in reversed(instantes_fin)
+                            )
+                        )
+                        f_fin_def = fin_target.strftime("%Y-%m-%d")
+                        if (
+                            "retro_fin_fecha_sel" not in st.session_state
+                            or st.session_state["retro_fin_fecha_sel"] not in fechas_fin_desc
+                        ):
+                            st.session_state["retro_fin_fecha_sel"] = (
+                                f_fin_def if f_fin_def in fechas_fin_desc else fechas_fin_desc[0]
+                            )
+                        if es_intradia:
+                            rf1, rf2 = st.columns([1.25, 1.0])
+                            f_fin_sel = rf1.selectbox(
+                                "Fecha fin",
+                                options=fechas_fin_desc,
+                                key="retro_fin_fecha_sel",
+                            )
+                            horas_fin = [
+                                t.strftime("%H:%M")
+                                for t in instantes_fin
+                                if t.strftime("%Y-%m-%d") == f_fin_sel
+                            ]
+                            h_fin_def = fin_target.strftime("%H:%M")
+                            if (
+                                "retro_fin_hora_sel" not in st.session_state
+                                or st.session_state["retro_fin_hora_sel"] not in horas_fin
+                            ):
+                                st.session_state["retro_fin_hora_sel"] = (
+                                    h_fin_def if h_fin_def in horas_fin else (horas_fin[-1] if horas_fin else h_fin_def)
+                                )
+                            h_fin_sel = rf2.selectbox(
+                                "Hora NY fin",
+                                options=horas_fin or [h_fin_def],
+                                key="retro_fin_hora_sel",
+                            )
+                            ts_fin_elig = next(
+                                (
+                                    t
+                                    for t in instantes_fin
+                                    if t.strftime("%Y-%m-%d") == f_fin_sel
+                                    and t.strftime("%H:%M") == h_fin_sel
+                                ),
+                                instantes_fin[-1],
+                            )
+                        else:
+                            f_fin_sel = st.selectbox(
+                                "Fecha fin",
+                                options=fechas_fin_desc,
+                                key="retro_fin_fecha_sel",
+                            )
+                            ts_fin_elig = next(
+                                (
+                                    t
+                                    for t in reversed(instantes_fin)
+                                    if t.strftime("%Y-%m-%d") == f_fin_sel
+                                ),
+                                instantes_fin[-1],
+                            )
+                        retro_fin_ts_iso = ts_fin_elig.isoformat()
+                        sesion_r["fin_ts_iso"] = retro_fin_ts_iso
+                    else:
+                        retro_fin_ts_iso = ""
+                        sesion_r["fin_ts_iso"] = ""
+
+                    fmt_etq_r = "%Y-%m-%d" if not es_intradia else "%Y-%m-%d %H:%M NY"
+                    etq_max_r = max_obj.strftime(fmt_etq_r)
+                    if ts_actual < max_obj:
+                        st.caption(
+                            f"⏪ Retrocediste en el tiempo: no se graban velas hasta superar **{etq_max_r}**."
+                        )
+                    elif retro_fin_ts_iso:
+                        fin_obj_v = SignalHistoryManager._normalizar_ts_ny_seguro(
+                            retro_fin_ts_iso
+                        )
+                        etq_fin_r = fin_obj_v.strftime(fmt_etq_r) if fin_obj_v is not None else retro_fin_ts_iso
+                        if fin_obj_v is not None and ts_actual >= fin_obj_v:
+                            st.caption(
+                                f"🏁 Límite de grabación alcanzado (**{etq_fin_r}**)."
+                            )
+                        else:
+                            st.caption(
+                                f"📼 Máx. grabada: **{etq_max_r}** · Fin: **{etq_fin_r}**"
+                            )
+                    else:
+                        st.caption(
+                            f"📼 Máx. grabada: **{etq_max_r}** · Sin fin (al salir de Replay completará hasta el presente)."
+                        )
+
+            def _sync_mem_replay_ficticias() -> None:
+                st.session_state["_mem_replay_operaciones_ficticias"] = bool(
+                    st.session_state.get("chk_replay_operaciones_ficticias", False)
+                )
+
+            if (not prev_modo_replay) or ("chk_replay_operaciones_ficticias" not in st.session_state):
+                st.session_state["chk_replay_operaciones_ficticias"] = replay_ficticias_pref
+            replay_ficticias = bool(
+                st.checkbox(
+                    "🧪 Habilitar operaciones ficticias (Backtesting)",
+                    key="chk_replay_operaciones_ficticias",
+                    on_change=_sync_mem_replay_ficticias,
+                    help=(
+                        "Permite abrir, gestionar y cerrar operaciones simuladas usando las velas y la hora "
+                        "del Modo Replay. Todas quedarán marcadas como 🧪 Ficticia en tablas, gráficos y diario, "
+                        "sin afectar tu límite de pérdida diaria ni tu capital real."
+                    ),
+                )
+            )
+            st.session_state["_mem_replay_operaciones_ficticias"] = replay_ficticias
+            if replay_ficticias:
+                en_ultima_vela_rep = bool(
+                    instantes and idx_actual >= len(instantes) - 1
+                )
+                if en_ultima_vela_rep:
+                    st.warning(
+                        "⚠️ Estás en la **última vela disponible** del Replay: retrocede en **Fecha / Hora NY** "
+                        "(o pulsa **⏮️**) antes de abrir una operación ficticia para poder avanzar velas (**⏭️ / +1h**) y ver su PnL."
+                    )
+                else:
+                    st.caption(
+                        "🧪 **Backtesting activo:** abre una posición y avanza con **⏭️ / +1h** para ver evolucionar su PnL."
+                    )
+
+        st.session_state["_prev_modo_replay_fict"] = modo_replay
+
     grabar_efectivo = False if modo_replay else grabar_senales
     cfg["grabar_senales"] = grabar_senales
     cfg["modo_replay"] = modo_replay
     cfg["replay_ts_iso"] = replay_ts_iso or ""
+    cfg["replay_operaciones_ficticias"] = bool(
+        st.session_state.get("_mem_replay_operaciones_ficticias", replay_ficticias_pref)
+    )
     return {
         "grabar_senales": grabar_efectivo,
+        "grabar_retrospectiva": bool(modo_replay and grabar_retro),
+        "retro_fin_ts_iso": retro_fin_ts_iso if (modo_replay and grabar_retro) else "",
         "modo_replay": modo_replay,
         "replay_ts_iso": replay_ts_iso,
+        "replay_operaciones_ficticias": bool(modo_replay and replay_ficticias),
     }

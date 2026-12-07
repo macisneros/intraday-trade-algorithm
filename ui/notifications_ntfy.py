@@ -8,6 +8,7 @@ import base64
 import pandas as pd
 import requests
 import streamlit as st
+from ui.browser_notifications import BrowserNotifier
 
 
 _NTFY_RED_LOCK = threading.Lock()
@@ -48,6 +49,12 @@ class NtfyNotifier:
         alertar_desaceleracion: bool = True,
         alertar_posiciones: bool = True,
         modo_async: bool = False,
+        ntfy_movil_senales: bool = True,
+        ntfy_movil_alertas: bool = True,
+        browser_senales: bool = False,
+        browser_sonido_senales: bool = True,
+        browser_alertas: bool = False,
+        browser_sonido_alertas: bool = True,
         ruta_historial: str = ".ntfy_historial.json",
         ruta_historial_alertas: str = ".ntfy_alertas_precio_historial.json",
         ruta_historial_posiciones: str = ".ntfy_posiciones_historial.json",
@@ -81,6 +88,12 @@ class NtfyNotifier:
         self.alertar_desaceleracion = bool(alertar_desaceleracion)
         self.alertar_posiciones = bool(alertar_posiciones)
         self.modo_async = bool(modo_async)
+        self.ntfy_movil_senales = bool(ntfy_movil_senales)
+        self.ntfy_movil_alertas = bool(ntfy_movil_alertas)
+        self.browser_senales = bool(browser_senales)
+        self.browser_sonido_senales = bool(browser_sonido_senales)
+        self.browser_alertas = bool(browser_alertas)
+        self.browser_sonido_alertas = bool(browser_sonido_alertas)
         self.ruta_historial = Path(ruta_historial)
         self.ruta_historial_alertas = Path(ruta_historial_alertas)
         self.ruta_historial_posiciones = Path(ruta_historial_posiciones)
@@ -207,6 +220,104 @@ class NtfyNotifier:
     @property
     def esta_configurado(self) -> bool:
         return bool(self.tema)
+
+    @property
+    def ntfy_senales_activo(self) -> bool:
+        return bool(self.esta_configurado and self.ntfy_movil_senales)
+
+    @property
+    def ntfy_alertas_activo(self) -> bool:
+        return bool(self.esta_configurado and self.ntfy_movil_alertas)
+
+    @property
+    def puede_entregar_senales(self) -> bool:
+        return bool(self.ntfy_senales_activo or self.browser_senales)
+
+    @property
+    def puede_entregar_alertas(self) -> bool:
+        return bool(self.ntfy_alertas_activo or self.browser_alertas)
+
+    def _notificar_navegador(
+        self,
+        *,
+        titulo: str,
+        mensaje: str,
+        tags: str | None = None,
+        es_alerta_precio: bool = False,
+        tag_id: str = "",
+    ) -> bool:
+        if es_alerta_precio:
+            if not self.browser_alertas:
+                return False
+            BrowserNotifier.encolar_evento(
+                titulo=titulo,
+                cuerpo=mensaje,
+                tono="price",
+                sonido=self.browser_sonido_alertas,
+                tag=tag_id or f"warren-alerta-{titulo}",
+            )
+            return True
+        if not self.browser_senales:
+            return False
+        BrowserNotifier.encolar_evento(
+            titulo=titulo,
+            cuerpo=mensaje,
+            tono=BrowserNotifier.inferir_tono(titulo, mensaje, tags or ""),
+            sonido=self.browser_sonido_senales,
+            tag=tag_id or f"warren-notif-{titulo}",
+        )
+        return True
+
+    def _despachar_evento_canal(
+        self,
+        *,
+        ruta_hist: Path,
+        historial: dict,
+        clave_hist: str,
+        valor_hist,
+        firma_dedup: str,
+        mensaje: str,
+        titulo: str,
+        prioridad: str = "default",
+        tags: str | None = None,
+    ) -> tuple[bool, bool]:
+        """Despacha a ntfy y/o navegador. Devuelve (entregado_alguno, persistir_hist_sync)."""
+        nav_ok = self._notificar_navegador(
+            titulo=titulo,
+            mensaje=mensaje,
+            tags=tags,
+            es_alerta_precio=False,
+            tag_id=f"warren-{clave_hist}",
+        )
+        ntfy_ok = False
+        persistir_sync = False
+        if self.ntfy_senales_activo:
+            if self.modo_async:
+                ntfy_ok = self._despachar_async(
+                    ruta_hist=ruta_hist,
+                    clave_hist=clave_hist,
+                    valor_hist=valor_hist,
+                    firma_dedup=firma_dedup,
+                    mensaje=mensaje,
+                    titulo=titulo,
+                    prioridad=prioridad,
+                    tags=tags,
+                )
+            else:
+                ntfy_ok = self.enviar(
+                    mensaje=mensaje,
+                    titulo=titulo,
+                    prioridad=prioridad,
+                    tags=tags,
+                )
+                if ntfy_ok:
+                    persistir_sync = True
+        if nav_ok and not persistir_sync:
+            # Si solo despachó al navegador (o ntfy corre en segundo plano), marcar en memoria
+            # para evitar repetir el sonido en el siguiente refresco inmediato.
+            historial[clave_hist] = valor_hist
+            persistir_sync = not self.ntfy_senales_activo
+        return bool(ntfy_ok or nav_ok), persistir_sync
 
     def _cargar_historial_archivo(self, ruta: Path, estado_key: str) -> dict:
         data_disco = {}
@@ -444,19 +555,32 @@ class NtfyNotifier:
             ya_notificada_esta_firma = historial_alertas.get(aid) == firma_disparo
 
             if cumplida and not ya_notificada_esta_firma:
-                if self.esta_configurado:
+                if self.puede_entregar_alertas:
                     mensaje_alerta = (
                         f"🎯 PRECIO OBJETIVO ALCANZADO ({ticker})\n"
                         f"Condición: {condicion} ${precio_obj:,.2f}\n"
                         f"Precio actual: ${precio_actual:,.2f} [{marco}]\n"
                         f"Hora NY: {ahora_ny}"
                     )
-                    notifico_ok = self.enviar(
-                        mensaje=mensaje_alerta,
-                        titulo=f"⚡ Alerta Precio · {ticker}",
-                        prioridad="high",
-                        tags="bell,dart",
+                    titulo_alerta = f"⚡ Alerta Precio · {ticker}"
+                    ntfy_ok = (
+                        self.enviar(
+                            mensaje=mensaje_alerta,
+                            titulo=titulo_alerta,
+                            prioridad="high",
+                            tags="bell,dart",
+                        )
+                        if self.ntfy_alertas_activo
+                        else False
                     )
+                    nav_ok = self._notificar_navegador(
+                        titulo=titulo_alerta,
+                        mensaje=mensaje_alerta,
+                        tags="bell,dart",
+                        es_alerta_precio=True,
+                        tag_id=f"warren-alerta-{aid}",
+                    )
+                    notifico_ok = bool(ntfy_ok or nav_ok)
                     if notifico_ok:
                         enviados += 1
                         historial_alertas[aid] = firma_disparo
@@ -473,7 +597,7 @@ class NtfyNotifier:
                         aun_activas.append(alerta)
                 else:
                     st.session_state["ntfy_ultimo_diagnostico"] = (
-                        "Sin tema configurado: alerta no enviada a ntfy"
+                        "Sin tema configurado ni alertas en navegador: alerta no enviada"
                     )
                     aun_activas.append(alerta)
             else:
@@ -499,7 +623,7 @@ class NtfyNotifier:
         datos_mtf: dict | None = None,
         estado_key: str = "ntfy_ultimo_veredicto",
     ) -> int:
-        if not self.esta_configurado or cuadro_est is None or cuadro_est.empty:
+        if not self.puede_entregar_senales or cuadro_est is None or cuadro_est.empty:
             return 0
 
         historial = self._cargar_historial(estado_key)
@@ -623,25 +747,21 @@ class NtfyNotifier:
                     if veredicto == "VENTA"
                     else "rocket"
                 )
-                if self.modo_async:
-                    if self._despachar_async(
-                        ruta_hist=self.ruta_historial,
-                        clave_hist=clave_estado,
-                        valor_hist=nuevo_val_hist,
-                        firma_dedup=f"{veredicto}:{vela_actual}",
-                        mensaje=texto,
-                        titulo=f"Warren Strategy · {ticker}",
-                        tags=tags_sig,
-                    ):
-                        enviados += 1
-                elif self.enviar(
+                entregado_s, persistir_s = self._despachar_evento_canal(
+                    ruta_hist=self.ruta_historial,
+                    historial=historial,
+                    clave_hist=clave_estado,
+                    valor_hist=nuevo_val_hist,
+                    firma_dedup=f"{veredicto}:{vela_actual}",
                     mensaje=texto,
                     titulo=f"Warren Strategy · {ticker}",
                     tags=tags_sig,
-                ):
+                )
+                if entregado_s:
                     enviados += 1
-                    historial[clave_estado] = nuevo_val_hist
-                    hubo_cambios = True
+                    if persistir_s:
+                        historial[clave_estado] = nuevo_val_hist
+                        hubo_cambios = True
             elif es_desaceleracion:
                 dir_base = "COMPRA" if veredicto.startswith("COMPRA") else "VENTA"
                 if not self._senal_permitida(ticker, dir_base):
@@ -667,25 +787,21 @@ class NtfyNotifier:
                     if dir_base == "COMPRA"
                     else "warning,chart_with_upwards_trend"
                 )
-                if self.modo_async:
-                    if self._despachar_async(
-                        ruta_hist=self.ruta_historial,
-                        clave_hist=clave_estado,
-                        valor_hist=nuevo_val_hist,
-                        firma_dedup=f"{veredicto}:{vela_actual}",
-                        mensaje=texto,
-                        titulo=f"⚠️ Desaceleración · {ticker}",
-                        tags=tags_des,
-                    ):
-                        enviados += 1
-                elif self.enviar(
+                entregado_d, persistir_d = self._despachar_evento_canal(
+                    ruta_hist=self.ruta_historial,
+                    historial=historial,
+                    clave_hist=clave_estado,
+                    valor_hist=nuevo_val_hist,
+                    firma_dedup=f"{veredicto}:{vela_actual}",
                     mensaje=texto,
                     titulo=f"⚠️ Desaceleración · {ticker}",
                     tags=tags_des,
-                ):
+                )
+                if entregado_d:
                     enviados += 1
-                    historial[clave_estado] = nuevo_val_hist
-                    hubo_cambios = True
+                    if persistir_d:
+                        historial[clave_estado] = nuevo_val_hist
+                        hubo_cambios = True
             elif es_quiebre_brusco:
                 if not self._senal_permitida(ticker, previo_veredicto):
                     historial[clave_estado] = {
@@ -705,27 +821,22 @@ class NtfyNotifier:
                     "veredicto": veredicto,
                     "ultima_vela": vela_actual,
                 }
-                if self.modo_async:
-                    if self._despachar_async(
-                        ruta_hist=self.ruta_historial,
-                        clave_hist=clave_estado,
-                        valor_hist=nuevo_val_hist,
-                        firma_dedup=f"QUIEBRE:{veredicto}:{vela_actual}",
-                        mensaje=texto,
-                        titulo=f"🚨 Quiebre de Tendencia · {ticker}",
-                        prioridad="high",
-                        tags="rotating_light",
-                    ):
-                        enviados += 1
-                elif self.enviar(
+                entregado_q, persistir_q = self._despachar_evento_canal(
+                    ruta_hist=self.ruta_historial,
+                    historial=historial,
+                    clave_hist=clave_estado,
+                    valor_hist=nuevo_val_hist,
+                    firma_dedup=f"QUIEBRE:{veredicto}:{vela_actual}",
                     mensaje=texto,
                     titulo=f"🚨 Quiebre de Tendencia · {ticker}",
                     prioridad="high",
                     tags="rotating_light",
-                ):
+                )
+                if entregado_q:
                     enviados += 1
-                    historial[clave_estado] = nuevo_val_hist
-                    hubo_cambios = True
+                    if persistir_q:
+                        historial[clave_estado] = nuevo_val_hist
+                        hubo_cambios = True
             elif previo_veredicto != veredicto or (
                 vela_actual and vela_actual != previa_vela
             ):
@@ -751,7 +862,7 @@ class NtfyNotifier:
     ) -> int:
         """Envía alertas prioritarias de SL, TP, +1R y desaceleración para posiciones abiertas sin duplicados."""
         if (
-            not self.esta_configurado
+            not self.puede_entregar_senales
             or not self.alertar_posiciones
             or not evaluaciones_abiertas
         ):
@@ -765,6 +876,8 @@ class NtfyNotifier:
 
         for ev in evaluaciones_abiertas:
             if not isinstance(ev, dict):
+                continue
+            if bool(ev.get("ficticia", False)):
                 continue
             pid = str(ev.get("id", "")).strip()
             tk = str(ev.get("ticker", "")).strip().upper()
@@ -854,7 +967,7 @@ class NtfyNotifier:
                         (
                             f"⚡ {tk} ({dir_txt}) cumplió tu condición de salida en {marco_c} "
                             f"({ev.get('condicion_logica', 'O')}): {detalle_c}\n"
-                            f"Precio actual: {p_act_txt} · Confirma cierre o mantén abierta en 5️⃣ Posiciones"
+                            f"Precio actual: {p_act_txt} · Confirma cierre o mantén abierta en 5️⃣ Posiciones y Diario"
                         ),
                         "high",
                         "zap,rotating_light",
@@ -896,27 +1009,22 @@ class NtfyNotifier:
             for clave_ev, fp_ev, titulo_ev, msg_ev, prio_ev, tags_ev in eventos_enviar:
                 if historial.get(clave_ev) == fp_ev:
                     continue
-                if self.modo_async:
-                    if self._despachar_async(
-                        ruta_hist=self.ruta_historial_posiciones,
-                        clave_hist=clave_ev,
-                        valor_hist=fp_ev,
-                        firma_dedup=fp_ev,
-                        mensaje=msg_ev,
-                        titulo=titulo_ev,
-                        prioridad=prio_ev,
-                        tags=tags_ev,
-                    ):
-                        enviados += 1
-                elif self.enviar(
+                entregado_p, persistir_p = self._despachar_evento_canal(
+                    ruta_hist=self.ruta_historial_posiciones,
+                    historial=historial,
+                    clave_hist=clave_ev,
+                    valor_hist=fp_ev,
+                    firma_dedup=fp_ev,
                     mensaje=msg_ev,
                     titulo=titulo_ev,
                     prioridad=prio_ev,
                     tags=tags_ev,
-                ):
-                    historial[clave_ev] = fp_ev
+                )
+                if entregado_p:
                     enviados += 1
-                    hubo_cambios = True
+                    if persistir_p:
+                        historial[clave_ev] = fp_ev
+                        hubo_cambios = True
 
         if self.modo_async:
             self._sincronizar_diagnostico_sesion()
@@ -933,7 +1041,7 @@ class NtfyNotifier:
         estado_key: str = "ntfy_historial_posiciones",
     ) -> int:
         """Envía alertas ntfy deduplicadas cuando una posición se cierra automáticamente por condición."""
-        if not self.esta_configurado or not self.alertar_posiciones or not cierres_auto:
+        if not self.puede_entregar_senales or not self.alertar_posiciones or not cierres_auto:
             return 0
         historial = self._cargar_historial_archivo(
             self.ruta_historial_posiciones, estado_key
@@ -957,16 +1065,30 @@ class NtfyNotifier:
             r_v = c.get("r_realizado")
             r_txt = f" ({float(r_v):+.2f}R)" if r_v is not None else ""
             detalle = str(c.get("condicion_detalle") or c.get("nota") or "Condición motor Warren")
-            if self.enviar(
-                mensaje=(
-                    f"⚡ {tk} ({dir_txt}) cerrada automáticamente a ${px_sal:,.2f}\n"
-                    f"Motivo: {detalle}\n"
-                    f"PnL: {pnl_u:+,.2f} USD{r_txt}"
-                ),
-                titulo=f"⚡ Cierre automático · {tk} ({dir_txt})",
-                prioridad="high",
+            msg_auto_c = (
+                f"⚡ {tk} ({dir_txt}) cerrada automáticamente a ${px_sal:,.2f}\n"
+                f"Motivo: {detalle}\n"
+                f"PnL: {pnl_u:+,.2f} USD{r_txt}"
+            )
+            tit_auto_c = f"⚡ Cierre automático · {tk} ({dir_txt})"
+            ntfy_auto_ok = (
+                self.enviar(
+                    mensaje=msg_auto_c,
+                    titulo=tit_auto_c,
+                    prioridad="high",
+                    tags="zap,white_check_mark",
+                )
+                if self.ntfy_senales_activo
+                else False
+            )
+            nav_auto_ok = self._notificar_navegador(
+                titulo=tit_auto_c,
+                mensaje=msg_auto_c,
                 tags="zap,white_check_mark",
-            ):
+                es_alerta_precio=False,
+                tag_id=f"warren-{clave}",
+            )
+            if ntfy_auto_ok or nav_auto_ok:
                 historial[clave] = fp
                 enviados += 1
                 hubo_cambios = True

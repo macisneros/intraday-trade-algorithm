@@ -1,14 +1,25 @@
 from datetime import datetime
 import json
+import math
 from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
+from ui.ticker_cache import render_boton_cargar_cache
 
 
 MARCOS_INTRADIA = ["5m", "15m", "1h"]
 MARCOS_SWING = ["4h", "1D", "1W"]
 OPCIONES_MARCO = MARCOS_INTRADIA + MARCOS_SWING
 OPCIONES_FILTRO_FILAS = ["Todos los activos", "Solo favoritos", "Activos en específico"]
+OPCIONES_ORDEN_HEATMAPS = (
+    "Sin ordenamiento",
+    "Mayor cantidad de métricas en verde",
+    "Menor cantidad de métricas en verde",
+    "Mayor cantidad de métricas en rojo",
+    "Menor cantidad de métricas en rojo",
+    "Mayor cantidad de métricas en gris",
+    "Menor cantidad de métricas en gris",
+)
 
 ESTADOS_LONG_ALCISTA = {"LONG", "ALCISTA"}
 ESTADOS_SHORT_BAJISTA = {"SHORT", "BAJISTA"}
@@ -27,6 +38,7 @@ CLAVES_FILTRO_ESTADOS_HM = (
     "hm_chk_neutral",
     "hm_chk_short_bajista",
     "hm_subconjuntos_estados",
+    "hm_orden_metricas",
 )
 
 ESCENAS_MACRO = {
@@ -58,6 +70,439 @@ ETIQUETAS_SESGO_MACRO = {
 
 def estilo_activo(marco: str) -> str:
     return "Swing Trading" if marco in MARCOS_SWING else "Day Trading"
+
+
+def _leer_mapa_expanders_qp() -> dict[str, bool]:
+    """Lee el mapa compactado `exp` desde `st.query_params` (ej. `cfg:1,pm:1`)."""
+    try:
+        raw = st.query_params.get("exp")
+    except Exception:
+        return {}
+    if isinstance(raw, list):
+        raw = raw[0] if raw else ""
+    txt = str(raw or "").strip()
+    if not txt:
+        return {}
+    res: dict[str, bool] = {}
+    for token in txt.split(","):
+        token = token.strip()
+        if ":" not in token:
+            continue
+        cid, val = token.split(":", 1)
+        cid = cid.strip()
+        val_l = val.strip().lower()
+        if cid and val_l in ("1", "true", "yes"):
+            res[cid] = True
+        elif cid and val_l in ("0", "false", "no"):
+            res[cid] = False
+    return res
+
+
+def _guardar_estado_expander_qp(
+    short_id: str,
+    abierto: bool,
+    *,
+    legacy_qp_key: str | None = None,
+) -> None:
+    """Guarda en `st.query_params` el estado de un expander para sobrevivir recargas F5."""
+    try:
+        mapa = _leer_mapa_expanders_qp()
+        mapa[str(short_id)] = bool(abierto)
+        st.query_params["exp"] = ",".join(
+            f"{k}:{'1' if v else '0'}" for k, v in sorted(mapa.items())
+        )
+        if legacy_qp_key:
+            st.query_params[legacy_qp_key] = "1" if abierto else "0"
+    except Exception:
+        pass
+
+
+def expander_persistente(
+    label: str,
+    *,
+    key: str,
+    short_id: str,
+    default_expanded: bool = False,
+    sidebar: bool = False,
+    forzar_abierto: bool = False,
+    legacy_qp_key: str | None = None,
+):
+    """
+    Crea un `st.expander` (o `st.sidebar.expander`) que conserva su estado abierto/cerrado
+    tanto ante reruns/auto-refrescos de Streamlit como ante recargas completas del navegador (F5).
+    """
+    mem_key = f"_mem_{key}"
+
+    def _sync_cb() -> None:
+        val = bool(st.session_state.get(key, False))
+        st.session_state[mem_key] = val
+        _guardar_estado_expander_qp(short_id, val, legacy_qp_key=legacy_qp_key)
+
+    if forzar_abierto:
+        st.session_state[key] = True
+        st.session_state[mem_key] = True
+    elif key not in st.session_state:
+        if mem_key in st.session_state:
+            init_val = bool(st.session_state[mem_key])
+        else:
+            qp_val = _leer_mapa_expanders_qp().get(short_id)
+            if qp_val is None and legacy_qp_key:
+                try:
+                    raw_leg = st.query_params.get(legacy_qp_key)
+                    if isinstance(raw_leg, list):
+                        raw_leg = raw_leg[0] if raw_leg else None
+                    if raw_leg is not None:
+                        txt_leg = str(raw_leg).strip().lower()
+                        if txt_leg in ("1", "true", "yes"):
+                            qp_val = True
+                        elif txt_leg in ("0", "false", "no"):
+                            qp_val = False
+                except Exception:
+                    qp_val = None
+            init_val = qp_val if qp_val is not None else bool(default_expanded)
+        st.session_state[key] = init_val
+        st.session_state[mem_key] = init_val
+
+    contenedor = st.sidebar if sidebar else st
+    try:
+        exp = contenedor.expander(
+            label,
+            key=key,
+            on_change=_sync_cb,
+        )
+    except TypeError:
+        exp = contenedor.expander(
+            label,
+            expanded=bool(st.session_state.get(key, default_expanded)),
+        )
+    st.session_state[mem_key] = bool(st.session_state.get(key, default_expanded))
+    return exp
+
+
+def _leer_mapa_ui_qp() -> dict[str, int]:
+    """Lee el mapa compactado `ui` desde `st.query_params` (ej. `pma:1,pmt:1,t1t:1`)."""
+    try:
+        raw = st.query_params.get("ui")
+    except Exception:
+        return {}
+    if isinstance(raw, list):
+        raw = raw[0] if raw else ""
+    txt = str(raw or "").strip()
+    if not txt:
+        return {}
+    res: dict[str, int] = {}
+    for token in txt.split(","):
+        token = token.strip()
+        if ":" not in token:
+            continue
+        cid, val = token.split(":", 1)
+        cid = cid.strip()
+        try:
+            idx = int(val.strip())
+        except (TypeError, ValueError):
+            continue
+        if cid and idx >= 0:
+            res[cid] = idx
+    return res
+
+
+def _guardar_estado_ui_qp(short_id: str, indice: int) -> None:
+    """Guarda en `st.query_params['ui']` la selección de un control para sobrevivir recargas F5."""
+    try:
+        mapa = _leer_mapa_ui_qp()
+        mapa[str(short_id)] = max(0, int(indice))
+        st.query_params["ui"] = ",".join(
+            f"{k}:{v}" for k, v in sorted(mapa.items())
+        )
+    except Exception:
+        pass
+
+
+def radio_persistente(
+    label: str,
+    options: list[str] | tuple[str, ...],
+    *,
+    key: str,
+    short_id: str,
+    horizontal: bool = True,
+    default_index: int = 0,
+    help: str | None = None,
+) -> str:
+    """
+    Renderiza un `st.radio` que conserva su selección ante reruns, desmontajes temporales
+    y recargas completas del navegador (F5) mediante `st.query_params['ui']`.
+    """
+    opts = list(options)
+    if not opts:
+        raise ValueError("radio_persistente requiere al menos una opción.")
+    def_idx = max(0, min(int(default_index), len(opts) - 1))
+    mem_key = f"_mem_{key}"
+
+    def _sync_radio_cb() -> None:
+        val = st.session_state.get(key)
+        if val in opts:
+            st.session_state[mem_key] = val
+            _guardar_estado_ui_qp(short_id, opts.index(val))
+
+    if key not in st.session_state or st.session_state.get(key) not in opts:
+        if mem_key in st.session_state and st.session_state.get(mem_key) in opts:
+            init_val = st.session_state[mem_key]
+        else:
+            qp_idx = _leer_mapa_ui_qp().get(short_id)
+            if qp_idx is not None and 0 <= qp_idx < len(opts):
+                init_val = opts[qp_idx]
+            else:
+                init_val = opts[def_idx]
+        st.session_state[key] = init_val
+        st.session_state[mem_key] = init_val
+
+    elegido = st.radio(
+        label,
+        options=opts,
+        horizontal=horizontal,
+        key=key,
+        help=help,
+        on_change=_sync_radio_cb,
+    )
+    if elegido in opts:
+        st.session_state[mem_key] = elegido
+    return str(elegido)
+
+
+MAX_FILAS_PAGINACION = 10
+OPCIONES_TAMANO_PAGINACION = (5, 10)
+_PAG_MEM_MIRROR = True
+
+
+def calcular_rango_paginacion(
+    total_filas: int,
+    *,
+    pagina: int = 1,
+    tamano_pagina: int = MAX_FILAS_PAGINACION,
+    ver_todos: bool = False,
+) -> tuple[int, int, int, int, int]:
+    """
+    Calcula `(inicio, fin, pagina_clamped, total_paginas, tam_efectivo)` para paginar
+    una secuencia de `total_filas` respetando `MAX_FILAS_PAGINACION = 10`.
+    """
+    n = max(0, int(total_filas))
+    tam = max(1, min(int(tamano_pagina or MAX_FILAS_PAGINACION), MAX_FILAS_PAGINACION))
+    if n == 0:
+        return 0, 0, 1, 1, tam
+    if ver_todos:
+        return 0, n, 1, 1, tam
+    total_pags = max(1, int(math.ceil(n / float(tam))))
+    pag = max(1, min(int(pagina or 1), total_pags))
+    inicio = (pag - 1) * tam
+    fin = min(n, inicio + tam)
+    return inicio, fin, pag, total_pags, tam
+
+
+def _normalizar_opciones_pag(
+    opciones_tamano: tuple[int, ...] = OPCIONES_TAMANO_PAGINACION,
+    default_tamano: int = MAX_FILAS_PAGINACION,
+) -> tuple[list[int], int]:
+    opts = sorted(
+        {
+            max(1, min(int(x), MAX_FILAS_PAGINACION))
+            for x in (opciones_tamano or OPCIONES_TAMANO_PAGINACION)
+        }
+    )
+    if not opts:
+        opts = [5, MAX_FILAS_PAGINACION]
+    def_t = max(1, min(int(default_tamano or MAX_FILAS_PAGINACION), MAX_FILAS_PAGINACION))
+    if def_t not in opts:
+        def_t = opts[-1]
+    return opts, def_t
+
+
+def preparar_paginacion(
+    total_filas: int,
+    *,
+    key: str,
+    permitir_todos: bool = False,
+    default_tamano: int = MAX_FILAS_PAGINACION,
+    opciones_tamano: tuple[int, ...] = OPCIONES_TAMANO_PAGINACION,
+) -> dict:
+    """
+    Lee y normaliza el estado actual de paginación desde `st.session_state` ANTES de
+    recortar y renderizar una tabla o gráfico. Compatible con colocar la barra arriba o abajo.
+    """
+    opts, def_t = _normalizar_opciones_pag(opciones_tamano, default_tamano)
+    k_tam = f"pag_tam_{key}"
+    k_pag = f"pag_num_{key}"
+    k_all = f"pag_all_{key}"
+    k_tam_mem = f"_mem_{k_tam}"
+    k_all_mem = f"_mem_{k_all}"
+
+    if k_tam not in st.session_state and k_tam_mem in st.session_state:
+        st.session_state[k_tam] = st.session_state[k_tam_mem]
+    tam_raw = st.session_state.get(k_tam, def_t)
+    try:
+        tam_val = int(tam_raw)
+    except (TypeError, ValueError):
+        tam_val = def_t
+    if tam_val not in opts:
+        tam_val = def_t
+    st.session_state[k_tam] = tam_val
+    st.session_state[k_tam_mem] = tam_val
+
+    if permitir_todos:
+        if k_all not in st.session_state and k_all_mem in st.session_state:
+            st.session_state[k_all] = bool(st.session_state[k_all_mem])
+        st.session_state.setdefault(k_all, False)
+        ver_todos = bool(st.session_state.get(k_all, False))
+        st.session_state[k_all_mem] = ver_todos
+    else:
+        ver_todos = False
+
+    pag_raw = st.session_state.get(k_pag, 1)
+    try:
+        pag_val = int(pag_raw)
+    except (TypeError, ValueError):
+        pag_val = 1
+
+    inicio, fin, pag_ok, total_pags, tam_ok = calcular_rango_paginacion(
+        total_filas,
+        pagina=pag_val,
+        tamano_pagina=tam_val,
+        ver_todos=ver_todos,
+    )
+    st.session_state[k_pag] = pag_ok
+    return {
+        "key": key,
+        "total": max(0, int(total_filas)),
+        "inicio": inicio,
+        "fin": fin,
+        "pagina": pag_ok,
+        "total_paginas": total_pags,
+        "tamano": tam_ok,
+        "ver_todos": ver_todos,
+        "opciones_tamano": opts,
+        "permitir_todos": bool(permitir_todos),
+    }
+
+
+def render_barra_paginacion(
+    estado: dict,
+    *,
+    etiqueta_todos: str = "Ver todos",
+    etiqueta_items: str = "filas",
+) -> None:
+    """Renderiza una barra compacta de paginación (máx. 10 filas/pág. y opción 'Ver todos' si aplica)."""
+    total = int(estado.get("total", 0))
+    if total <= 0:
+        return
+
+    key = str(estado["key"])
+    k_tam = f"pag_tam_{key}"
+    k_pag = f"pag_num_{key}"
+    k_all = f"pag_all_{key}"
+    opts = list(estado.get("opciones_tamano") or [5, MAX_FILAS_PAGINACION])
+    permitir_todos = bool(estado.get("permitir_todos", False))
+    ver_todos = bool(estado.get("ver_todos", False)) and permitir_todos
+    pag = int(estado.get("pagina", 1))
+    total_pags = int(estado.get("total_paginas", 1))
+    inicio = int(estado.get("inicio", 0))
+    fin = int(estado.get("fin", total))
+
+    def _ir_pagina_cb(nueva_pag: int) -> None:
+        st.session_state[k_pag] = max(1, int(nueva_pag))
+
+    def _reset_pag_cb() -> None:
+        st.session_state[k_pag] = 1
+        if k_tam in st.session_state:
+            st.session_state[f"_mem_{k_tam}"] = st.session_state[k_tam]
+        if permitir_todos and k_all in st.session_state:
+            st.session_state[f"_mem_{k_all}"] = bool(st.session_state[k_all])
+
+    if ver_todos:
+        resumen_txt = f"Mostrando <strong>{total}</strong> de <strong>{total}</strong> {etiqueta_items} (todos)"
+    else:
+        resumen_txt = (
+            f"Mostrando <strong>{inicio + 1}–{fin}</strong> de <strong>{total}</strong> {etiqueta_items} · "
+            f"Pág. <strong>{pag}/{total_pags}</strong>"
+        )
+
+    if permitir_todos:
+        c_tam, c_all, c_prev, c_info, c_next = st.columns(
+            [1.25, 1.35, 0.55, 1.85, 0.55], vertical_alignment="center"
+        )
+        c_tam.selectbox(
+            "Filas por página",
+            options=opts,
+            format_func=lambda n: f"{n} {etiqueta_items} / pág.",
+            key=k_tam,
+            disabled=ver_todos,
+            label_visibility="collapsed",
+            on_change=_reset_pag_cb,
+        )
+        c_all.checkbox(
+            etiqueta_todos,
+            key=k_all,
+            on_change=_reset_pag_cb,
+        )
+    else:
+        c_tam, c_prev, c_info, c_next = st.columns(
+            [1.4, 0.55, 2.2, 0.55], vertical_alignment="center"
+        )
+        c_tam.selectbox(
+            "Filas por página",
+            options=opts,
+            format_func=lambda n: f"{n} {etiqueta_items} / pág.",
+            key=k_tam,
+            label_visibility="collapsed",
+            on_change=_reset_pag_cb,
+        )
+
+    c_prev.button(
+        "◀️",
+        key=f"pag_prev_{key}",
+        disabled=ver_todos or pag <= 1,
+        use_container_width=True,
+        help="Página anterior",
+        on_click=_ir_pagina_cb,
+        args=(pag - 1,),
+    )
+    c_info.markdown(
+        f"<div style='text-align:center; font-size:0.86rem; opacity:0.85;'>{resumen_txt}</div>",
+        unsafe_allow_html=True,
+    )
+    c_next.button(
+        "▶️",
+        key=f"pag_next_{key}",
+        disabled=ver_todos or pag >= total_pags,
+        use_container_width=True,
+        help="Página siguiente",
+        on_click=_ir_pagina_cb,
+        args=(pag + 1,),
+    )
+
+
+def paginar_tabla(
+    total_filas: int,
+    *,
+    key: str,
+    permitir_todos: bool = False,
+    etiqueta_todos: str = "Ver todos",
+    default_tamano: int = MAX_FILAS_PAGINACION,
+    opciones_tamano: tuple[int, ...] = OPCIONES_TAMANO_PAGINACION,
+    etiqueta_items: str = "filas",
+) -> dict:
+    """Prepara la paginación y renderiza la barra de controles inmediatamente arriba del bloque."""
+    estado = preparar_paginacion(
+        total_filas,
+        key=key,
+        permitir_todos=permitir_todos,
+        default_tamano=default_tamano,
+        opciones_tamano=opciones_tamano,
+    )
+    render_barra_paginacion(
+        estado,
+        etiqueta_todos=etiqueta_todos,
+        etiqueta_items=etiqueta_items,
+    )
+    return estado
 
 
 def escena_desde_cfg(cfg: dict) -> str:
@@ -282,13 +727,14 @@ def _sincronizar_filtro_filas_a_cfg() -> None:
     modo = str(st.session_state.get("filtro_filas_modo", "Todos los activos")).strip()
     if modo not in OPCIONES_FILTRO_FILAS:
         modo = "Todos los activos"
-    especificos = [
-        str(t).strip().upper()
-        for t in st.session_state.get("filtro_filas_especificos", [])
-        if str(t).strip()
-    ]
     cfg["filtro_filas_modo"] = modo
-    cfg["filtro_filas_especificos"] = list(dict.fromkeys(especificos))
+    if "filtro_filas_especificos" in st.session_state:
+        especificos = [
+            str(t).strip().upper()
+            for t in st.session_state.get("filtro_filas_especificos", [])
+            if str(t).strip()
+        ]
+        cfg["filtro_filas_especificos"] = list(dict.fromkeys(especificos))
     st.session_state["cfg_inicial"] = cfg
 
 
@@ -297,6 +743,12 @@ def _sincronizar_filtro_estados_hm_a_cfg() -> None:
         st.session_state.get("hm_subconjuntos_estados", [])
     )
     st.session_state["hm_subconjuntos_estados"] = subconjuntos
+
+    orden_hm = str(
+        st.session_state.get("hm_orden_metricas", "Sin ordenamiento") or "Sin ordenamiento"
+    ).strip()
+    if orden_hm not in OPCIONES_ORDEN_HEATMAPS:
+        orden_hm = "Sin ordenamiento"
 
     estado_actual = {
         "hm_filtro_estados_activo": bool(
@@ -312,6 +764,7 @@ def _sincronizar_filtro_estados_hm_a_cfg() -> None:
             st.session_state.get("hm_chk_short_bajista", True)
         ),
         "hm_subconjuntos_estados": [list(s) for s in subconjuntos],
+        "hm_orden_metricas": orden_hm,
     }
     st.session_state["_hm_filtro_estados_cache"] = dict(estado_actual)
 
@@ -558,6 +1011,348 @@ def render_controles_filtro_estados_heatmaps(cfg: dict) -> dict:
             st.session_state.get("hm_subconjuntos_estados", [])
         ),
     }
+
+
+def render_barra_filtros_mapas_calor(
+    activos_disponibles: list[str],
+    cfg: dict | None = None,
+    key_pag: str = "hm_tab1",
+) -> dict:
+    """
+    Barra horizontal minimalista debajo del paginador de los mapas de calor:
+    - Lista desplegable para 'Mostrar filas de:' (+ multiselect inline si es 'Activos en específico').
+    - Selector horizontal de subgrupos de estados con botón ➕ y chips removibles (✕ / Limpiar),
+      igual que los filtros de tablas: solo filtran los subgrupos agregados.
+    """
+    cfg_actual = cfg if isinstance(cfg, dict) else st.session_state.get("cfg_inicial", {})
+
+    modo_cfg = str(cfg_actual.get("filtro_filas_modo", "Todos los activos")).strip()
+    if modo_cfg not in OPCIONES_FILTRO_FILAS:
+        modo_cfg = "Todos los activos"
+    esp_cfg = [
+        str(t).strip().upper()
+        for t in cfg_actual.get("filtro_filas_especificos", [])
+        if str(t).strip()
+    ]
+
+    if "filtro_filas_modo" not in st.session_state:
+        st.session_state["filtro_filas_modo"] = modo_cfg
+    elif st.session_state["filtro_filas_modo"] not in OPCIONES_FILTRO_FILAS:
+        st.session_state["filtro_filas_modo"] = modo_cfg
+
+    if "filtro_filas_especificos" not in st.session_state:
+        st.session_state["filtro_filas_especificos"] = list(dict.fromkeys(esp_cfg))
+
+    opciones_seguras = list(
+        dict.fromkeys(
+            [str(t).strip().upper() for t in activos_disponibles if str(t).strip()]
+            + [
+                str(t).strip().upper()
+                for t in st.session_state["filtro_filas_especificos"]
+                if str(t).strip()
+            ]
+        )
+    )
+    set_disp = set(opciones_seguras)
+    st.session_state["filtro_filas_especificos"] = [
+        t for t in st.session_state["filtro_filas_especificos"] if t in set_disp
+    ]
+
+    if "hm_subconjuntos_estados" not in st.session_state:
+        activo_cfg = bool(cfg_actual.get("hm_filtro_estados_activo", False))
+        sub_cfg = normalizar_subconjuntos_hm(cfg_actual.get("hm_subconjuntos_estados", []))
+        if not activo_cfg:
+            sub_cfg = []
+        elif not sub_cfg:
+            sub_ini = normalizar_subconjunto_estados(
+                long_alcista=bool(cfg_actual.get("hm_chk_long_alcista", True)),
+                neutral=bool(cfg_actual.get("hm_chk_neutral", True)),
+                short_bajista=bool(cfg_actual.get("hm_chk_short_bajista", True)),
+            )
+            if sub_ini:
+                sub_cfg = [sub_ini]
+        st.session_state["hm_subconjuntos_estados"] = sub_cfg
+    else:
+        st.session_state["hm_subconjuntos_estados"] = normalizar_subconjuntos_hm(
+            st.session_state["hm_subconjuntos_estados"]
+        )
+
+    subconjuntos_actuales = list(st.session_state["hm_subconjuntos_estados"])
+    st.session_state["hm_filtro_estados_activo"] = bool(subconjuntos_actuales)
+    st.session_state.setdefault("hm_sub_borrador", [])
+
+    orden_cfg = str(cfg_actual.get("hm_orden_metricas", "Sin ordenamiento") or "Sin ordenamiento").strip()
+    if orden_cfg not in OPCIONES_ORDEN_HEATMAPS:
+        orden_cfg = "Sin ordenamiento"
+    if "hm_orden_metricas" not in st.session_state:
+        st.session_state["hm_orden_metricas"] = orden_cfg
+    elif st.session_state["hm_orden_metricas"] not in OPCIONES_ORDEN_HEATMAPS:
+        st.session_state["hm_orden_metricas"] = orden_cfg
+
+    def _on_cambio_filas() -> None:
+        st.session_state[f"pag_num_{key_pag}"] = 1
+        _sincronizar_filtro_filas_a_cfg()
+
+    def _on_cambio_orden_hm() -> None:
+        st.session_state[f"pag_num_{key_pag}"] = 1
+        _sincronizar_filtro_estados_hm_a_cfg()
+
+    def _agregar_subgrupo_cb() -> None:
+        raw_sel = list(st.session_state.get("hm_sub_borrador", []) or [])
+        sel_set = {str(e).strip().upper() for e in raw_sel}
+        sub_n = normalizar_subconjunto_estados(
+            long_alcista=("LONG_ALCISTA" in sel_set),
+            neutral=("NEUTRAL" in sel_set),
+            short_bajista=("SHORT_BAJISTA" in sel_set),
+        )
+        if not sub_n:
+            return
+        actuales = normalizar_subconjuntos_hm(
+            st.session_state.get("hm_subconjuntos_estados", [])
+        )
+        if sub_n not in actuales:
+            actuales.append(sub_n)
+        st.session_state["hm_subconjuntos_estados"] = actuales
+        st.session_state["hm_filtro_estados_activo"] = bool(actuales)
+        st.session_state["hm_sub_borrador"] = []
+        st.session_state[f"pag_num_{key_pag}"] = 1
+        _sincronizar_filtro_estados_hm_a_cfg()
+
+    modo_prev = str(st.session_state.get("filtro_filas_modo", modo_cfg)).strip()
+    if modo_prev == "Activos en específico":
+        c_mlbl, c_msel, c_esp, c_ecache, c_olbl, c_osel, c_slbl, c_ssel, c_sadd = st.columns(
+            [0.80, 1.30, 1.38, 0.36, 0.52, 1.80, 0.66, 1.55, 0.36],
+            vertical_alignment="center",
+        )
+    else:
+        c_mlbl, c_msel, c_olbl, c_osel, c_slbl, c_ssel, c_sadd = st.columns(
+            [0.85, 1.45, 0.55, 2.1, 0.72, 1.9, 0.38],
+            vertical_alignment="center",
+        )
+        c_esp = None
+        c_ecache = None
+
+    c_mlbl.caption("Mostrar filas de:")
+    modo = str(
+        c_msel.selectbox(
+            "Mostrar filas de:",
+            options=list(OPCIONES_FILTRO_FILAS),
+            key="filtro_filas_modo",
+            label_visibility="collapsed",
+            on_change=_on_cambio_filas,
+        )
+    )
+
+    seleccionados: list[str] = []
+    if c_esp is not None and modo == "Activos en específico":
+        c_esp.multiselect(
+            "Activos en específico",
+            options=opciones_seguras,
+            key="filtro_filas_especificos",
+            placeholder="Elige activos...",
+            label_visibility="collapsed",
+            on_change=_on_cambio_filas,
+        )
+        if c_ecache is not None:
+            render_boton_cargar_cache(
+                c_ecache,
+                key="btn_cache_load_hm_esp",
+                destino_widget_key="filtro_filas_especificos",
+                modo="multiselect",
+                opciones=opciones_seguras,
+                callback_post=_on_cambio_filas,
+            )
+        seleccionados = [
+            t for t in st.session_state.get("filtro_filas_especificos", []) if t in set_disp
+        ]
+    elif modo == "Activos en específico":
+        seleccionados = [
+            t for t in st.session_state.get("filtro_filas_especificos", []) if t in set_disp
+        ]
+
+    c_olbl.caption("Orden:")
+    orden_metricas = str(
+        c_osel.selectbox(
+            "Ordenar mapas de calor",
+            options=list(OPCIONES_ORDEN_HEATMAPS),
+            key="hm_orden_metricas",
+            label_visibility="collapsed",
+            on_change=_on_cambio_orden_hm,
+        )
+    )
+
+    c_slbl.caption("Subgrupos:")
+    borrador_sel = list(
+        c_ssel.multiselect(
+            "Subgrupo de estados",
+            options=list(ORDEN_ESTADOS_HM),
+            format_func=lambda e: ETIQUETAS_ESTADOS_HM.get(e, str(e)),
+            key="hm_sub_borrador",
+            placeholder="Elige estado(s) para subgrupo...",
+            label_visibility="collapsed",
+        )
+    )
+    c_sadd.button(
+        "➕",
+        key="btn_agregar_subconjunto_hm",
+        disabled=not bool(borrador_sel),
+        help="Agregar este subgrupo de estados al filtro de los mapas de calor.",
+        use_container_width=True,
+        on_click=_agregar_subgrupo_cb,
+    )
+
+    subconjuntos_actuales = normalizar_subconjuntos_hm(
+        st.session_state.get("hm_subconjuntos_estados", [])
+    )
+    st.session_state["hm_filtro_estados_activo"] = bool(subconjuntos_actuales)
+
+    if subconjuntos_actuales:
+        def _quitar_subgrupo_cb(idx_rm: int) -> None:
+            lst = normalizar_subconjuntos_hm(
+                st.session_state.get("hm_subconjuntos_estados", [])
+            )
+            if 0 <= idx_rm < len(lst):
+                lst.pop(idx_rm)
+            st.session_state["hm_subconjuntos_estados"] = lst
+            st.session_state["hm_filtro_estados_activo"] = bool(lst)
+            st.session_state[f"pag_num_{key_pag}"] = 1
+            _sincronizar_filtro_estados_hm_a_cfg()
+
+        def _limpiar_subgrupos_cb() -> None:
+            st.session_state["hm_subconjuntos_estados"] = []
+            st.session_state["hm_filtro_estados_activo"] = False
+            st.session_state["hm_sub_borrador"] = []
+            st.session_state[f"pag_num_{key_pag}"] = 1
+            _sincronizar_filtro_estados_hm_a_cfg()
+
+        n_subs = len(subconjuntos_actuales)
+        cols_chips = st.columns(
+            [0.85] + [1.85] * n_subs + [0.85],
+            vertical_alignment="center",
+        )
+        cols_chips[0].caption("Subgrupos:")
+        for idx_s, sub in enumerate(subconjuntos_actuales):
+            cols_chips[idx_s + 1].button(
+                f"✕ {formatear_subconjunto_estados(sub)}",
+                key=f"quitar_subconjunto_hm_{idx_s}",
+                use_container_width=True,
+                help="Quitar este subgrupo del filtro",
+                on_click=_quitar_subgrupo_cb,
+                args=(idx_s,),
+            )
+        cols_chips[-1].button(
+            "Limpiar",
+            key="btn_limpiar_subconjuntos_hm",
+            use_container_width=True,
+            help="Quitar todos los subgrupos de estados",
+            on_click=_limpiar_subgrupos_cb,
+        )
+
+    _sincronizar_filtro_filas_a_cfg()
+    _sincronizar_filtro_estados_hm_a_cfg()
+
+    return {
+        "filtro_filas_modo": modo,
+        "filtro_filas_especificos": seleccionados,
+        "filtro_filas": {"modo": modo, "tickers": seleccionados},
+        "activo": bool(subconjuntos_actuales),
+        "hm_filtro_estados_activo": bool(subconjuntos_actuales),
+        "subconjuntos": list(subconjuntos_actuales),
+        "hm_subconjuntos_estados": list(subconjuntos_actuales),
+        "hm_orden_metricas": orden_metricas,
+    }
+
+
+def ordenar_heatmaps_por_metricas(
+    df_est: pd.DataFrame | None,
+    df_ind: pd.DataFrame | None,
+    criterio: str = "Sin ordenamiento",
+    col_ticker: str = "Ticker",
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Ordena conjuntamente `df_est` y `df_ind` según la cantidad total de métricas en
+    verde (LONG/ALCISTA), rojo (SHORT/BAJISTA) o gris (NEUTRAL) a través de ambos
+    mapas de calor, manteniendo alineados ambos DataFrames fila a fila.
+    """
+    base_est = pd.DataFrame() if df_est is None else df_est.copy()
+    base_ind = pd.DataFrame() if df_ind is None else df_ind.copy()
+
+    crit = str(criterio or "Sin ordenamiento").strip()
+    if (
+        crit == "Sin ordenamiento"
+        or crit not in OPCIONES_ORDEN_HEATMAPS
+        or base_est.empty
+        or base_ind.empty
+        or col_ticker not in base_est.columns
+        or col_ticker not in base_ind.columns
+    ):
+        return base_est, base_ind
+
+    cols_est = [
+        c for c in base_est.columns
+        if c in ("E1_ORB", "E2_VWAP", "E3_ST", "E4_SQZ", "E5_VOL", "E6_PB")
+        or (str(c).startswith("E") and len(str(c)) > 1 and str(c)[1].isdigit())
+    ]
+    cols_ind = [
+        c for c in base_ind.columns
+        if c in ("I1_EMA", "I2_ADX", "I3_RSI", "I4_BB")
+        or (str(c).startswith("I") and len(str(c)) > 1 and str(c)[1].isdigit())
+    ]
+
+    if "verde" in crit:
+        objetivo_color = "verde"
+    elif "rojo" in crit:
+        objetivo_color = "rojo"
+    else:
+        objetivo_color = "gris"
+    desc = crit.startswith("Mayor")
+
+    def _contar_fila(fila: pd.Series, cols: list[str], verdes: set[str], rojos: set[str]) -> int:
+        cnt = 0
+        for c in cols:
+            v = str(fila.get(c, "") or "").strip().upper()
+            if objetivo_color == "verde":
+                if v in verdes:
+                    cnt += 1
+            elif objetivo_color == "rojo":
+                if v in rojos:
+                    cnt += 1
+            else:
+                if v not in verdes and v not in rojos:
+                    cnt += 1
+        return cnt
+
+    ind_por_tk: dict[str, pd.Series] = {}
+    for _, row_i in base_ind.iterrows():
+        tk = str(row_i[col_ticker]).strip().upper()
+        if tk and tk not in ind_por_tk:
+            ind_por_tk[tk] = row_i
+
+    puntajes: list[tuple[int, int, str]] = []
+    for idx_pos, (_, row_e) in enumerate(base_est.iterrows()):
+        tk = str(row_e[col_ticker]).strip().upper()
+        c_est = _contar_fila(row_e, cols_est, {"LONG"}, {"SHORT"})
+        row_i = ind_por_tk.get(tk)
+        c_ind = _contar_fila(row_i, cols_ind, {"ALCISTA"}, {"BAJISTA"}) if row_i is not None else 0
+        puntajes.append((c_est + c_ind, idx_pos, tk))
+
+    if desc:
+        puntajes.sort(key=lambda t: (-t[0], t[1]))
+    else:
+        puntajes.sort(key=lambda t: (t[0], t[1]))
+
+    orden_pos_est = [t[1] for t in puntajes]
+    orden_tks = [t[2] for t in puntajes]
+
+    est_ord = base_est.iloc[orden_pos_est].reset_index(drop=True)
+    ind_pos_map: dict[str, int] = {}
+    for idx_i, tk_raw in enumerate(base_ind[col_ticker].tolist()):
+        tk_u = str(tk_raw).strip().upper()
+        if tk_u and tk_u not in ind_pos_map:
+            ind_pos_map[tk_u] = idx_i
+    orden_pos_ind = [ind_pos_map[tk] for tk in orden_tks if tk in ind_pos_map]
+    ind_ord = base_ind.iloc[orden_pos_ind].reset_index(drop=True)
+    return est_ord, ind_ord
 
 
 def filtrar_df_por_ticker(

@@ -1,33 +1,716 @@
+from datetime import datetime, time as dt_time
+import re
 import pandas as pd
 import streamlit as st
+from advisor.calibracion_probabilidad import CalibradorProbabilidad
 from intraday_advisor import MultiTimeframeIntradayAdvisor
+from scanner import IntradayScanner, UNIVERSO_PREMARKET_DEFAULT
+from sync_scheduler import TZ_NY
 from ui.charts_view import IntradayChartsView
+from ui.market_service import MarketDataService, cargar_datos_premarket_cacheado
+from ui.sidebar_helpers import (
+    expander_persistente,
+    preparar_paginacion,
+    render_barra_paginacion,
+)
+from ui.tab_decision_view import AYUDA_COLUMNAS_TABLA, TabDecisionView
+from ui.table_controls import (
+    aplicar_orden_tabla,
+    contenedor_sin_orden_cabecera,
+    evaluar_filtros_tabla,
+    render_controles_tabla,
+)
+from ui.ticker_cache import (
+    render_barra_guardar_cache_tabla,
+    render_boton_cargar_cache,
+)
 
 
 class TabEscanerVelasView:
-    """Renderiza las pestañas de Escáner RVOL & Diagnóstico y Gráfico de Velas."""
+    """Renderiza las pestañas de Volumen e Indicadores y Gráfico y Estructura."""
 
     @staticmethod
-    def render_escaner_y_diagnostico(scanner_df: pd.DataFrame, cuadro_ind: pd.DataFrame):
-        st.subheader("1. Escáner de Volúmenes y Flujo Institucional (Apertura y RVOL)")
-        config_num_scanner = {
-            "Precio": st.column_config.NumberColumn(format="%.2f"),
-            "Var_Dia_%": st.column_config.NumberColumn(format="%.2f"),
-            "RVOL_Apertura": st.column_config.NumberColumn(format="%.2f"),
-            "RVOL_Actual": st.column_config.NumberColumn(format="%.2f"),
-            "Rango_ORB_%": st.column_config.NumberColumn(format="%.2f"),
-            "Score_Actividad": st.column_config.NumberColumn(format="%.2f"),
-        }
-        st.dataframe(
-            scanner_df,
-            column_config=config_num_scanner,
-            width="stretch",
-            hide_index=True,
+    def _estilo_gap_pct(val) -> str:
+        try:
+            num = float(val)
+        except (TypeError, ValueError):
+            return ""
+        if num >= 1.5:
+            return "color: #00e676; font-weight: 700;"
+        if num <= -1.5:
+            return "color: #ff5252; font-weight: 700;"
+        if num > 0.0:
+            return "color: #69f0ae;"
+        if num < 0.0:
+            return "color: #ff8a80;"
+        return ""
+
+    @staticmethod
+    def _estilo_lectura_pre(val) -> str:
+        txt = str(val or "").strip()
+        if txt.startswith("🔥") and "↑" in txt:
+            return "background-color: rgba(0, 230, 118, 0.16); color: #00e676; font-weight: 700;"
+        if txt.startswith("🔥"):
+            return "background-color: rgba(255, 82, 82, 0.16); color: #ff6e6e; font-weight: 700;"
+        if txt.startswith("🎯"):
+            return "background-color: rgba(41, 182, 246, 0.16); color: #4fc3f7; font-weight: 700;"
+        if txt.startswith("🔄"):
+            return "background-color: rgba(255, 213, 79, 0.16); color: #ffd54f; font-weight: 700;"
+        if txt.startswith("⚠️"):
+            return "background-color: rgba(255, 145, 0, 0.18); color: #ffab40; font-weight: 700;"
+        if txt.startswith("👀"):
+            return "color: #cfd8dc;"
+        if txt.startswith("⚪"):
+            return "color: #78909c;"
+        return ""
+
+    @classmethod
+    def render_escaner_premarket(
+        cls,
+        tickers_radar: list[str] | None = None,
+        tickers_favoritos: list[str] | None = None,
+        modo_replay: bool = False,
+        replay_ts_iso: str | None = None,
+        horario_extendido: bool = False,
+    ) -> None:
+        ahora_ny = datetime.now(TZ_NY)
+        corte_replay_ts: pd.Timestamp | None = None
+        if modo_replay and replay_ts_iso:
+            try:
+                t_rep = pd.Timestamp(replay_ts_iso)
+                if not pd.isna(t_rep):
+                    corte_replay_ts = (
+                        t_rep.tz_localize("America/New_York")
+                        if t_rep.tzinfo is None
+                        else t_rep.tz_convert("America/New_York")
+                    )
+            except Exception:
+                corte_replay_ts = None
+
+        ref_reloj_ny = corte_replay_ts.to_pydatetime() if corte_replay_ts is not None else ahora_ny
+        en_premarket = ref_reloj_ny.weekday() < 5 and dt_time(4, 0) <= ref_reloj_ny.time() < dt_time(9, 30)
+        en_horario_mercado = (
+            ref_reloj_ny.weekday() < 5
+            and dt_time(9, 30) <= ref_reloj_ny.time() <= dt_time(16, 0)
+        )
+        tickers_rad_norm = list(
+            dict.fromkeys(
+                str(t).strip().upper()
+                for t in (tickers_radar or [])
+                if str(t).strip()
+            )
+        )
+        favs_fuente = (
+            tickers_favoritos
+            if tickers_favoritos is not None
+            else st.session_state.get(
+                "multiselect_favoritos_ejecucion",
+                st.session_state.get("favoritos_ejecucion", []),
+            )
+        )
+        tickers_fav_norm = list(
+            dict.fromkeys(
+                str(t).strip().upper()
+                for t in (favs_fuente or [])
+                if str(t).strip()
+            )
         )
 
-        st.divider()
+        exp_pre = expander_persistente(
+            "🌅 Escáner Pre-Market de Gappers (04:00–09:29 NY)",
+            key="exp_premarket_gappers",
+            short_id="pm",
+            default_expanded=bool(en_premarket),
+            legacy_qp_key="pm_open",
+        )
 
-        st.subheader("2. Diagnóstico Numérico Puro")
+        with exp_pre:
+            if not horario_extendido:
+                if en_horario_mercado:
+                    hora_mkt_txt = ref_reloj_ny.strftime("%H:%M")
+                    st.warning(
+                        f"⏰ **Te encuentras en horario de mercado ({hora_mkt_txt} NY):** "
+                        "te aconsejamos habilitar **🌙 Incluir Horario Extendido (Pre / Post)** en **⚙️ Configuración** "
+                        "para incluir velas de pre y post-market y lograr un mejor análisis."
+                    )
+                else:
+                    st.info(
+                        "💡 **Consejo:** habilita **🌙 Incluir Horario Extendido (Pre / Post)** en **⚙️ Configuración** "
+                        "para incluir velas de pre y post-market y lograr un mejor análisis."
+                    )
+            if corte_replay_ts is not None:
+                st.caption(
+                    f"⏪ **Modo Replay activo:** el escáner pre-market usa únicamente velas hasta "
+                    f"**{corte_replay_ts.strftime('%Y-%m-%d %H:%M NY')}** (sin datos futuros)."
+                )
+            fb_pre = st.session_state.pop("_premarket_feedback", None)
+            if isinstance(fb_pre, (tuple, list)) and len(fb_pre) == 2:
+                lvl_p, msg_p = fb_pre
+                if lvl_p == "success":
+                    st.success(msg_p)
+                elif lvl_p == "warning":
+                    st.warning(msg_p)
+                else:
+                    st.info(msg_p)
+
+            opciones_universo = [
+                "Radar + Líderes líquidos (~35)",
+                "Solo Radar actual",
+                "Solo favoritos",
+            ]
+            if "premarket_universo_modo" not in st.session_state:
+                uni_mem = str(
+                    st.session_state.get(
+                        "_mem_premarket_universo_modo", opciones_universo[0]
+                    )
+                )
+                st.session_state["premarket_universo_modo"] = (
+                    uni_mem if uni_mem in opciones_universo else opciones_universo[0]
+                )
+            elif st.session_state["premarket_universo_modo"] not in opciones_universo:
+                st.session_state["premarket_universo_modo"] = opciones_universo[0]
+
+            if "premarket_tickers_extra" not in st.session_state:
+                st.session_state["premarket_tickers_extra"] = str(
+                    st.session_state.get("_mem_premarket_tickers_extra", "") or ""
+                )
+
+            cp_uni, cp_inp, cp_cache, cp_btn = st.columns(
+                [1.55, 1.75, 0.36, 1.05], vertical_alignment="bottom"
+            )
+            universo_modo = cp_uni.selectbox(
+                "Universo a escanear:",
+                options=opciones_universo,
+                key="premarket_universo_modo",
+            )
+            extras_txt = cp_inp.text_input(
+                "Tickers adicionales (opcional):",
+                placeholder="Ej: IONQ, RKLB, HOOD",
+                key="premarket_tickers_extra",
+            )
+            render_boton_cargar_cache(
+                cp_cache,
+                key="btn_cache_load_premarket_extra",
+                destino_widget_key="premarket_tickers_extra",
+                modo="text_csv",
+                mirror_keys=("_mem_premarket_tickers_extra",),
+            )
+            escanear_click = cp_btn.button(
+                "🔄 Escanear Pre-Market",
+                key="btn_escanear_premarket",
+                type="primary",
+                use_container_width=True,
+            )
+            st.session_state["_mem_premarket_universo_modo"] = str(universo_modo)
+            st.session_state["_mem_premarket_tickers_extra"] = str(extras_txt or "").strip()
+
+            opciones_dir = ["Todos", "Gap Up (+)", "Gap Down (-)"]
+            if "premarket_filtro_dir" not in st.session_state:
+                dir_mem = str(st.session_state.get("_mem_premarket_filtro_dir", "Todos"))
+                st.session_state["premarket_filtro_dir"] = (
+                    dir_mem if dir_mem in opciones_dir else "Todos"
+                )
+            elif st.session_state["premarket_filtro_dir"] not in opciones_dir:
+                st.session_state["premarket_filtro_dir"] = "Todos"
+
+            if "premarket_filtro_gap_min" not in st.session_state:
+                st.session_state["premarket_filtro_gap_min"] = float(
+                    st.session_state.get("_mem_premarket_filtro_gap_min", 0.0)
+                )
+            if "premarket_filtro_vol_min" not in st.session_state:
+                st.session_state["premarket_filtro_vol_min"] = int(
+                    st.session_state.get("_mem_premarket_filtro_vol_min", 0)
+                )
+            if "premarket_solo_recomendados" not in st.session_state:
+                st.session_state["premarket_solo_recomendados"] = bool(
+                    st.session_state.get("_mem_premarket_solo_recomendados", False)
+                )
+
+            fp1, fp2, fp3, fp4 = st.columns(
+                [1.2, 1.0, 1.0, 1.5], vertical_alignment="bottom"
+            )
+            dir_gap_f = fp1.selectbox(
+                "Dirección del Gap:",
+                options=opciones_dir,
+                key="premarket_filtro_dir",
+            )
+            min_gap_f = fp2.number_input(
+                "|Gap %| mínimo:",
+                min_value=0.0,
+                max_value=50.0,
+                step=0.25,
+                format="%.2f",
+                key="premarket_filtro_gap_min",
+            )
+            min_vol_f = fp3.number_input(
+                "Vol. Pre mínimo:",
+                min_value=0,
+                max_value=50_000_000,
+                step=10_000,
+                key="premarket_filtro_vol_min",
+            )
+            solo_rec_f = fp4.checkbox(
+                "Solo recomendados (🔥 / 🎯 / 🔄)",
+                key="premarket_solo_recomendados",
+                help=(
+                    "Filtra solo los candidatos más accionables: Continuación (🔥), "
+                    "Nivel clave cerca de Máx./Mín. ayer (🎯) y Posible Gap-Fill (🔄)."
+                ),
+            )
+            st.session_state["_mem_premarket_filtro_dir"] = str(dir_gap_f)
+            st.session_state["_mem_premarket_filtro_gap_min"] = float(min_gap_f)
+            st.session_state["_mem_premarket_filtro_vol_min"] = int(min_vol_f)
+            st.session_state["_mem_premarket_solo_recomendados"] = bool(solo_rec_f)
+
+            extras_list = list(
+                dict.fromkeys(
+                    tok.strip().upper()
+                    for tok in re.split(r"[\s,;]+", str(extras_txt or ""))
+                    if tok.strip()
+                )
+            )
+
+            scan_activo = isinstance(
+                st.session_state.get("_premarket_scan_df"), pd.DataFrame
+            )
+            universo_prev = st.session_state.get("_premarket_scan_universo")
+            cambio_universo_con_scan = bool(
+                scan_activo
+                and universo_prev is not None
+                and str(universo_prev) != str(universo_modo)
+            )
+            replay_sig_actual = (
+                bool(modo_replay and corte_replay_ts is not None),
+                corte_replay_ts.isoformat() if corte_replay_ts is not None else "",
+            )
+            cambio_replay_con_scan = bool(
+                scan_activo
+                and st.session_state.get("_premarket_scan_replay_sig") != replay_sig_actual
+            )
+            ejecutar_escaneo = bool(
+                escanear_click or cambio_universo_con_scan or cambio_replay_con_scan
+            )
+
+            if universo_modo == "Solo favoritos" and not tickers_fav_norm and not ejecutar_escaneo:
+                st.caption(
+                    "ℹ️ Aún no tienes favoritos marcados en **1️⃣ Radar y Decisión**; "
+                    "marca tus favoritos abajo o agrega tickers adicionales."
+                )
+
+            if universo_modo == "Solo favoritos":
+                base_universo = list(tickers_fav_norm)
+            elif universo_modo == "Solo Radar actual":
+                base_universo = list(tickers_rad_norm)
+            else:
+                base_universo = list(
+                    dict.fromkeys(tickers_rad_norm + list(UNIVERSO_PREMARKET_DEFAULT))
+                )
+            base_universo_set = set(base_universo)
+
+            if ejecutar_escaneo:
+                extras_ya_incluidos: list[str] = []
+                extras_validos: list[str] = []
+                extras_invalidos: list[str] = []
+                for tk_ex in extras_list:
+                    if tk_ex in base_universo_set:
+                        extras_ya_incluidos.append(tk_ex)
+                        continue
+                    ok_tk, _motivo_tk = MarketDataService.validar_ticker(tk_ex)
+                    if ok_tk:
+                        extras_validos.append(tk_ex)
+                    else:
+                        extras_invalidos.append(tk_ex)
+                st.session_state["_premarket_invalidos"] = list(extras_invalidos)
+                st.session_state["_premarket_ya_incluidos"] = list(extras_ya_incluidos)
+                st.session_state.pop("_premarket_sin_velas_extra", None)
+
+                universo_tks = list(dict.fromkeys(base_universo + extras_validos))
+
+                if not universo_tks:
+                    st.session_state.pop("_premarket_scan_df", None)
+                    st.session_state.pop("_premarket_scan_ts", None)
+                    st.session_state.pop("_premarket_scan_universo", None)
+                    st.session_state.pop("_premarket_scan_replay_sig", None)
+                    st.session_state.pop("_premarket_datos_raw", None)
+                    st.session_state.pop("_premarket_datos_sig", None)
+                    if extras_invalidos:
+                        st.warning(
+                            "⚠️ Activo(s) adicional(es) no encontrado(s) o inválido(s): "
+                            f"**{', '.join(extras_invalidos)}** (no existen o sin datos en Yahoo Finance)."
+                        )
+                    if universo_modo == "Solo favoritos" and not tickers_fav_norm:
+                        st.warning(
+                            "⚠️ Aún no tienes favoritos marcados para escanear (o agrega tickers adicionales)."
+                        )
+                    elif not extras_invalidos:
+                        st.warning("⚠️ Agrega al menos un ticker para escanear.")
+                    return
+
+                periodo_5m_req = "5d"
+                periodo_1d_req = "1mo"
+                if corte_replay_ts is not None:
+                    dias_atras = max(0, (ahora_ny.date() - corte_replay_ts.date()).days)
+                    if dias_atras > 26:
+                        periodo_5m_req = "60d"
+                        periodo_1d_req = "6mo"
+                    elif dias_atras > 8:
+                        periodo_5m_req = "1mo"
+                        periodo_1d_req = "3mo"
+                    elif dias_atras > 3:
+                        periodo_5m_req = "10d"
+                        periodo_1d_req = "2mo"
+
+                datos_sig_req = (tuple(universo_tks), periodo_5m_req, periodo_1d_req)
+                reutilizar_raw = bool(
+                    not escanear_click
+                    and isinstance(st.session_state.get("_premarket_datos_raw"), dict)
+                    and st.session_state.get("_premarket_datos_sig") == datos_sig_req
+                )
+                if reutilizar_raw:
+                    datos_pre = st.session_state["_premarket_datos_raw"]
+                else:
+                    nonce = int(st.session_state.get("_premarket_scan_nonce", 0))
+                    if escanear_click or nonce == 0:
+                        nonce += 1
+                        st.session_state["_premarket_scan_nonce"] = nonce
+                    if periodo_5m_req == "5d" and periodo_1d_req == "1mo":
+                        datos_pre = cargar_datos_premarket_cacheado(
+                            tuple(universo_tks), nonce=nonce
+                        )
+                    else:
+                        datos_pre = cargar_datos_premarket_cacheado(
+                            tuple(universo_tks),
+                            nonce=nonce,
+                            periodo_5m=periodo_5m_req,
+                            periodo_1d=periodo_1d_req,
+                        )
+                    st.session_state["_premarket_datos_raw"] = datos_pre
+                    st.session_state["_premarket_datos_sig"] = datos_sig_req
+
+                df_pre = IntradayScanner.generar_escaner_premarket(
+                    datos_pre,
+                    corte_ts=corte_replay_ts,
+                )
+                st.session_state["_premarket_scan_df"] = df_pre
+                st.session_state["_premarket_scan_ts"] = (
+                    corte_replay_ts.strftime("%Y-%m-%d %H:%M NY")
+                    if corte_replay_ts is not None
+                    else ahora_ny.strftime("%H:%M:%S NY")
+                )
+                st.session_state["_premarket_scan_universo"] = str(universo_modo)
+                st.session_state["_premarket_scan_replay_sig"] = replay_sig_actual
+                presentes_pre = (
+                    set(df_pre["Ticker"].astype(str).str.upper().tolist())
+                    if isinstance(df_pre, pd.DataFrame) and not df_pre.empty
+                    else set()
+                )
+                sin_velas_ex = [tk for tk in extras_validos if tk not in presentes_pre]
+                if sin_velas_ex:
+                    st.session_state["_premarket_sin_velas_extra"] = sin_velas_ex
+
+            invalidos_prev = [
+                tk
+                for tk in (st.session_state.get("_premarket_invalidos") or [])
+                if tk in extras_list
+            ]
+            if not invalidos_prev and "_premarket_invalidos" in st.session_state:
+                st.session_state.pop("_premarket_invalidos", None)
+            if invalidos_prev:
+                st.warning(
+                    "⚠️ Activo(s) adicional(es) no encontrado(s) o inválido(s): "
+                    f"**{', '.join(invalidos_prev)}** (no se incluyeron en el escaneo)."
+                )
+            ya_incluidos_prev = [
+                tk
+                for tk in (st.session_state.get("_premarket_ya_incluidos") or [])
+                if tk in extras_list and tk in base_universo_set
+            ]
+            if not ya_incluidos_prev and "_premarket_ya_incluidos" in st.session_state:
+                st.session_state.pop("_premarket_ya_incluidos", None)
+            if ya_incluidos_prev:
+                st.info(
+                    f"ℹ️ Activo(s) adicional(es) ya incluido(s) en **{universo_modo}**: "
+                    f"**{', '.join(ya_incluidos_prev)}** (ya forma parte de las filas escaneadas)."
+                )
+            sin_velas_prev = list(st.session_state.get("_premarket_sin_velas_extra") or [])
+            if sin_velas_prev:
+                st.caption(
+                    "ℹ️ Sin velas pre-market (04:00–09:29 NY) en la última sesión para: "
+                    f"**{', '.join(sin_velas_prev)}**."
+                )
+
+            df_pre_guardado = st.session_state.get("_premarket_scan_df")
+            ts_pre = st.session_state.get("_premarket_scan_ts", "")
+            if not isinstance(df_pre_guardado, pd.DataFrame):
+                st.caption(
+                    "Pulsa **🔄 Escanear Pre-Market** para rankear gaps (04:00–09:29 NY), "
+                    "volumen pre-market y cercanía a Máx./Mín. de la sesión anterior, y mandar los mejores directo a tu Radar."
+                )
+                return
+
+            if df_pre_guardado.empty:
+                st.info(
+                    "No se encontraron velas pre-market (04:00–09:29 NY) para el universo consultado."
+                )
+                return
+
+            df_vis = df_pre_guardado.copy()
+            if dir_gap_f == "Gap Up (+)":
+                df_vis = df_vis[df_vis["Gap_%"] >= 0.0]
+            elif dir_gap_f == "Gap Down (-)":
+                df_vis = df_vis[df_vis["Gap_%"] < 0.0]
+            df_vis = df_vis[
+                (df_vis["Gap_%"].abs() >= float(min_gap_f))
+                & (df_vis["Vol_Pre"] >= int(min_vol_f))
+            ]
+            if solo_rec_f and "Lectura_Pre" in df_vis.columns:
+                df_vis = df_vis[
+                    df_vis["Lectura_Pre"].apply(IntradayScanner.es_lectura_pre_recomendada)
+                ]
+            df_vis = df_vis.reset_index(drop=True)
+
+            ses_txt = str(df_pre_guardado["Sesion"].iloc[0]) if "Sesion" in df_pre_guardado.columns else "-"
+            hora_pre_ult = (
+                str(df_pre_guardado["Hora_Pre"].iloc[0])
+                if "Hora_Pre" in df_pre_guardado.columns
+                and str(df_pre_guardado["Hora_Pre"].iloc[0] or "").strip()
+                else ""
+            )
+            uni_esc_txt = str(
+                st.session_state.get("_premarket_scan_universo", universo_modo)
+            )
+            rec_caption = ""
+            if "Lectura_Pre" in df_pre_guardado.columns:
+                n_rec = int(
+                    df_pre_guardado["Lectura_Pre"]
+                    .apply(IntradayScanner.es_lectura_pre_recomendada)
+                    .sum()
+                )
+                rec_caption = f" · Recomendados (🔥/🎯/🔄): **{n_rec}**"
+            etq_hora_scan = (
+                f"Corte Replay: **{ts_pre}**"
+                if corte_replay_ts is not None
+                else f"Escaneado: **{ts_pre}**"
+            )
+            suf_hora_pre = f" (hasta **{hora_pre_ult}**)" if (corte_replay_ts is not None and hora_pre_ult) else ""
+            st.caption(
+                f"Universo: **{uni_esc_txt}** · Sesión pre-market: **{ses_txt}**{suf_hora_pre} · {etq_hora_scan} · "
+                f"Mostrando **{len(df_vis)}** de {len(df_pre_guardado)} activos{rec_caption}"
+            )
+            if df_vis.empty:
+                st.info(
+                    "Ningún activo cumple los filtros actuales de Gap %, Volumen Pre-Market y Lectura Pre."
+                )
+                return
+            if "Vol_Pre" in df_vis.columns and int(df_vis["Vol_Pre"].max()) == 0:
+                st.caption(
+                    "ℹ️ Yahoo Finance no reportó volumen en las velas pre-market de esta sesión (Vol. Pre = 0); "
+                    "el ranking prioriza **Gap %** y cercanía/ruptura de **Máx./Mín. ayer**."
+                )
+
+            df_vis["En_Radar"] = df_vis["Ticker"].apply(
+                lambda tk: "✅" if str(tk).upper() in tickers_rad_norm else ""
+            )
+            cols_ord = [
+                "Ticker",
+                "En_Radar",
+                "Lectura_Pre",
+                "Precio_Pre",
+                "Cierre_Ayer",
+                "Gap_%",
+                "Vol_Pre",
+                "Vol_Pre_%_1D",
+                "Pos_Rango_Pre_%",
+                "Cercania_Ayer",
+                "Score_Gap",
+            ]
+            cols_ok = [c for c in cols_ord if c in df_vis.columns]
+            etq_pre = {
+                "En_Radar": "Radar",
+                "Lectura_Pre": "Lectura Pre",
+                "Precio_Pre": "Precio Pre",
+                "Cierre_Ayer": "Cierre Ayer",
+                "Gap_%": "Gap %",
+                "Vol_Pre": "Vol. Pre",
+                "Vol_Pre_%_1D": "Vol % 1D",
+                "Pos_Rango_Pre_%": "Rango Pre %",
+                "Cercania_Ayer": "Cercanía Máx/Mín Ayer",
+                "Score_Gap": "Score Gap",
+            }
+            render_controles_tabla(
+                df_vis,
+                key="premarket_scan",
+                columnas=cols_ok,
+                etiquetas=etq_pre,
+                key_pag="premarket_scan",
+            )
+            mask_pre = evaluar_filtros_tabla(
+                df_vis, key="premarket_scan", columnas=cols_ok
+            )
+            df_vis_vista = aplicar_orden_tabla(
+                df_vis.loc[mask_pre], key="premarket_scan", columnas=cols_ok
+            )
+            if df_vis_vista.empty:
+                st.info("Ningún activo cumple el filtro de tabla actual en el Escáner Pre-Market.")
+                pag_pre = None
+            else:
+                pag_pre = preparar_paginacion(
+                    len(df_vis_vista),
+                    key="premarket_scan",
+                    permitir_todos=False,
+                )
+                df_vis_pag = df_vis_vista.iloc[pag_pre["inicio"] : pag_pre["fin"]]
+                styler_pre = df_vis_pag[cols_ok].style.map(cls._estilo_gap_pct, subset=["Gap_%"])
+                if "Lectura_Pre" in cols_ok:
+                    styler_pre = styler_pre.map(cls._estilo_lectura_pre, subset=["Lectura_Pre"])
+            cfg_pre = {
+                "Ticker": st.column_config.TextColumn(
+                    "Ticker",
+                    help="Símbolo bursátil del activo escaneado en la sesión pre-market.",
+                ),
+                "En_Radar": st.column_config.TextColumn(
+                    "Radar",
+                    width="small",
+                    help="Indica con ✅ si este activo ya está en tu Radar principal.",
+                ),
+                "Lectura_Pre": st.column_config.TextColumn(
+                    "Lectura Pre",
+                    width="medium",
+                    help=(
+                        "Semáforo objetivo para priorizar qué mandar al Radar:\n"
+                        "- **🔥 Vigilar (Cont. ↑/↓)**: gap 1.5%–8%, ya rompió Máx./Mín. ayer y cierra pegado al extremo pre-market.\n"
+                        "- **🎯 Nivel clave**: gap 1.0%–8%, aún sin romper y a ≤ 0.5% de Máx./Mín. ayer.\n"
+                        "- **🔄 Posible Gap-Fill**: gap 1.5%–8% con fuerte retroceso/rebote en el rango pre-market.\n"
+                        "- **⚠️ Muy extendido**: |Gap %| ≥ 8% (alto riesgo de latigazo en apertura).\n"
+                        "- **👀 Observar**: gap intermedio (≥ 1%) o volumen pre-market alto (≥ 3% del diario).\n"
+                        "- **⚪ Ruido**: movimiento pequeño (< 1%) sin volumen inusual."
+                    ),
+                ),
+                "Precio_Pre": st.column_config.NumberColumn(
+                    "Precio Pre",
+                    format="$%.2f",
+                    help="Último precio registrado durante el horario pre-market (04:00–09:29 NY).",
+                ),
+                "Cierre_Ayer": st.column_config.NumberColumn(
+                    "Cierre Ayer",
+                    format="$%.2f",
+                    help="Precio de cierre oficial de la sesión regular anterior (base para calcular el Gap %).",
+                ),
+                "Gap_%": st.column_config.NumberColumn(
+                    "Gap %",
+                    format="%+.2f%%",
+                    help=(
+                        "Salto porcentual entre el Cierre Ayer y el Precio Pre:\n"
+                        "- **Positivo (+)**: Gap Up (abre más arriba que ayer).\n"
+                        "- **Negativo (-)**: Gap Down (abre más abajo que ayer).\n"
+                        "- Gaps de **1.5% a 8%** suelen ofrecer las mejores jugadas de apertura."
+                    ),
+                ),
+                "Vol_Pre": st.column_config.NumberColumn(
+                    "Vol. Pre",
+                    format="%d",
+                    help=(
+                        "Acciones negociadas acumuladas en pre-market (04:00–09:29 NY).\n"
+                        "- Nota: Yahoo Finance a veces reporta 0 en velas pre-market; en ese caso el ranking prioriza Gap % y ruptura de niveles de ayer."
+                    ),
+                ),
+                "Vol_Pre_%_1D": st.column_config.NumberColumn(
+                    "Vol % 1D",
+                    format="%.1f%%",
+                    help=(
+                        "Volumen pre-market expresado como % del volumen diario promedio (20 días):\n"
+                        "- **≥ 3%**: interés institucional inusual antes de la apertura.\n"
+                        "- **0.0%**: sin reporte de volumen pre-market desde Yahoo Finance."
+                    ),
+                ),
+                "Pos_Rango_Pre_%": st.column_config.NumberColumn(
+                    "Rango Pre %",
+                    format="%.0f%%",
+                    help=(
+                        "Dónde está el precio dentro del rango Mín–Máx del pre-market (0% = mínimo, 100% = máximo):\n"
+                        "- En **Gap Up**: ≥ 70% confirma fuerza compradora; ≤ 35% sugiere retroceso (Gap-Fill).\n"
+                        "- En **Gap Down**: ≤ 30% confirma presión vendedora; ≥ 65% sugiere rebote (Gap-Fill)."
+                    ),
+                ),
+                "Cercania_Ayer": st.column_config.TextColumn(
+                    "Cercanía Máx/Mín Ayer",
+                    width="medium",
+                    help=(
+                        "Posición del precio pre-market respecto al Máximo o Mínimo de la sesión anterior:\n"
+                        "- **Sobre Máx. ayer / Bajo Mín. ayer**: ya rompió el rango previo (favorables para continuación).\n"
+                        "- **≤ 0.50% de distancia**: pegado a un nivel clave listo para quiebre o rechazo a las 9:30."
+                    ),
+                ),
+                "Score_Gap": st.column_config.NumberColumn(
+                    "Score Gap",
+                    format="%.2f",
+                    help=(
+                        "Puntaje de ordenamiento del escáner pre-market:\n"
+                        "- Combina magnitud del **|Gap %|**, impulso por **Vol % 1D** y bono **1.25×** si ya rompió el Máx./Mín. de ayer."
+                    ),
+                ),
+            }
+            if pag_pre is not None:
+                with contenedor_sin_orden_cabecera("premarket_scan"):
+                    st.dataframe(
+                        styler_pre,
+                        column_config=cfg_pre,
+                        width="stretch",
+                        hide_index=True,
+                    )
+                render_barra_paginacion(pag_pre, etiqueta_items="activos")
+                render_barra_guardar_cache_tabla(
+                    df_vis_pag,
+                    df_vis_vista,
+                    key="premarket_scan",
+                    etiqueta_origen="Escáner Pre-Market",
+                )
+
+            candidatos_enviar = [
+                str(t).upper()
+                for t in df_vis["Ticker"].tolist()
+                if str(t).upper() not in tickers_rad_norm
+            ]
+            if candidatos_enviar:
+                cs1, cs_c, cs2 = st.columns([2.85, 0.36, 1.2], vertical_alignment="bottom")
+                sel_enviar = cs1.multiselect(
+                    "Enviar gappers al Radar:",
+                    options=candidatos_enviar,
+                    default=[],
+                    placeholder="Selecciona los tickers que deseas enviar al Radar...",
+                    key="premarket_enviar_radar_sel",
+                )
+                render_boton_cargar_cache(
+                    cs_c,
+                    key="btn_cache_load_premarket_enviar",
+                    destino_widget_key="premarket_enviar_radar_sel",
+                    modo="multiselect",
+                    opciones=candidatos_enviar,
+                )
+                if cs2.button(
+                    f"➕ Enviar al Radar ({len(sel_enviar)})",
+                    key="btn_premarket_enviar_radar",
+                    disabled=not sel_enviar,
+                    use_container_width=True,
+                ):
+                    st.session_state["_pending_cfg_action"] = {
+                        "tipo": "agregar_tickers_radar",
+                        "tickers": list(sel_enviar),
+                    }
+                    try:
+                        st.rerun(scope="app")
+                    except TypeError:
+                        st.rerun()
+            else:
+                st.caption("Todos los gappers filtrados ya están en tu Radar.")
+
+    @classmethod
+    def render_escaner_y_diagnostico(
+        cls,
+        scanner_df: pd.DataFrame,
+        cuadro_ind: pd.DataFrame,
+        tickers_radar: list[str] | None = None,
+    ):
         cols_numericas = [
             "Ticker",
             "Marco",
@@ -55,48 +738,341 @@ class TabEscanerVelasView:
             "Ind_Neto",
             "Impulso",
         ]
+        cols_scan = list(scanner_df.columns)
         cols_presentes = [c for c in cols_numericas if c in cuadro_ind.columns]
+
+        # Join interno por Ticker para que UN solo menú de filtros/ordenamientos
+        # (colocado sobre el título '1. Escáner de Volúmenes...') afecte a ambas tablas
+        # manteniendo el mismo conjunto de activos y el mismo orden en la UI.
+        cols_extra_diag = [c for c in cols_presentes if c not in cols_scan]
+        if "Ticker" in scanner_df.columns and "Ticker" in cuadro_ind.columns:
+            df_s_tmp = scanner_df.copy()
+            df_s_tmp["_tk_join"] = df_s_tmp["Ticker"].astype(str).str.strip().str.upper()
+            df_d_tmp = cuadro_ind[["Ticker"] + cols_extra_diag].copy()
+            df_d_tmp["_tk_join"] = df_d_tmp["Ticker"].astype(str).str.strip().str.upper()
+            df_d_tmp = df_d_tmp.drop_duplicates(subset=["_tk_join"], keep="first")
+            df_join = df_s_tmp.merge(
+                df_d_tmp.drop(columns=["Ticker"]),
+                on="_tk_join",
+                how="left",
+                sort=False,
+            )
+            # Incluir cualquier ticker presente solo en cuadro_ind (si existiera)
+            tks_en_scan = set(df_s_tmp["_tk_join"].tolist())
+            solo_diag = cuadro_ind[
+                ~cuadro_ind["Ticker"].astype(str).str.strip().str.upper().isin(tks_en_scan)
+            ]
+            if not solo_diag.empty:
+                df_extra = solo_diag[cols_presentes].copy()
+                df_extra["_tk_join"] = df_extra["Ticker"].astype(str).str.strip().str.upper()
+                df_join = pd.concat([df_join, df_extra], ignore_index=True, sort=False)
+            df_join = df_join.drop(columns=["_tk_join"], errors="ignore")
+        else:
+            df_join = pd.concat(
+                [
+                    scanner_df.reset_index(drop=True),
+                    cuadro_ind[cols_extra_diag].reset_index(drop=True),
+                ],
+                axis=1,
+            )
+
+        cols_join = [c for c in (cols_scan + cols_extra_diag) if c in df_join.columns]
+        etq_join = {
+            "Regimen": "Régimen",
+            "Ext_ATR": "Dist. VWAP",
+            "Plus_DI": "+DI",
+            "Minus_DI": "-DI",
+            "CHOP_14": "CHOP",
+            "ER_10": "ER",
+            "Cierre_Vela_%": "Cierre Vela %",
+        }
+        render_controles_tabla(
+            df_join,
+            key="tab2_vol_diag",
+            columnas=cols_join,
+            etiquetas=etq_join,
+            key_pag="tab2_vol_diag",
+        )
+        mask_join = evaluar_filtros_tabla(
+            df_join, key="tab2_vol_diag", columnas=cols_join
+        )
+        df_join_vista = aplicar_orden_tabla(
+            df_join.loc[mask_join], key="tab2_vol_diag", columnas=cols_join
+        )
+        pag_tab2 = (
+            preparar_paginacion(
+                len(df_join_vista),
+                key="tab2_vol_diag",
+                permitir_todos=False,
+            )
+            if not df_join_vista.empty
+            else None
+        )
+        df_join_pag = (
+            df_join_vista.iloc[pag_tab2["inicio"] : pag_tab2["fin"]]
+            if pag_tab2 is not None
+            else df_join_vista
+        )
+        df_scan_pag = df_join_pag[[c for c in cols_scan if c in df_join_pag.columns]]
+        df_diag_pag = df_join_pag[[c for c in cols_presentes if c in df_join_pag.columns]]
+
+        st.subheader("1. Escáner de Volúmenes y Flujo Institucional (Apertura y RVOL)")
+        config_num_scanner = {
+            "Ticker": st.column_config.TextColumn("Ticker", help=AYUDA_COLUMNAS_TABLA["Ticker"]),
+            "Sesion": st.column_config.TextColumn("Sesion", help=AYUDA_COLUMNAS_TABLA["Sesion"]),
+            "Precio": st.column_config.NumberColumn(
+                "Precio", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Precio"]
+            ),
+            "Var_Dia_%": st.column_config.NumberColumn(
+                "Var_Dia_%", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Var_Dia_%"]
+            ),
+            "RVOL_Apertura": st.column_config.NumberColumn(
+                "RVOL_Apertura", format="%.2f", help=AYUDA_COLUMNAS_TABLA["RVOL_Apertura"]
+            ),
+            "RVOL_Actual": st.column_config.NumberColumn(
+                "RVOL_Actual", format="%.2f", help=AYUDA_COLUMNAS_TABLA["RVOL_Actual"]
+            ),
+            "Rango_ORB_%": st.column_config.NumberColumn(
+                "Rango_ORB_%", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Rango_ORB_%"]
+            ),
+            "Score_Actividad": st.column_config.NumberColumn(
+                "Score_Actividad", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Score_Actividad"]
+            ),
+        }
+        if pag_tab2 is None:
+            st.info("Ningún activo cumple los filtros actuales.")
+        else:
+            with contenedor_sin_orden_cabecera("tab2_scanner_vol"):
+                st.dataframe(
+                    df_scan_pag,
+                    column_config=config_num_scanner,
+                    width="stretch",
+                    hide_index=True,
+                )
+
+        st.divider()
+
+        st.subheader("2. Diagnóstico Numérico Puro")
         config_num_diag = {
-            "Regimen": st.column_config.TextColumn("Régimen"),
-            "Espacio": st.column_config.TextColumn("Espacio", width="medium"),
-            "Precio": st.column_config.NumberColumn(format="%.2f"),
-            "VWAP": st.column_config.NumberColumn(format="%.2f"),
+            "Ticker": st.column_config.TextColumn("Ticker", help=AYUDA_COLUMNAS_TABLA["Ticker"]),
+            "Marco": st.column_config.TextColumn("Marco", help=AYUDA_COLUMNAS_TABLA["Marco"]),
+            "Hora_NY": st.column_config.TextColumn("Hora_NY", help=AYUDA_COLUMNAS_TABLA["Hora_NY"]),
+            "Regimen": st.column_config.TextColumn("Régimen", help=AYUDA_COLUMNAS_TABLA["Regimen"]),
+            "Espacio": st.column_config.TextColumn(
+                "Espacio", width="medium", help=AYUDA_COLUMNAS_TABLA["Espacio"]
+            ),
+            "Precio": st.column_config.NumberColumn(
+                "Precio", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Precio"]
+            ),
+            "Volumen": st.column_config.NumberColumn(
+                "Volumen", format="%d", help=AYUDA_COLUMNAS_TABLA["Volumen"]
+            ),
+            "VWAP": st.column_config.NumberColumn(
+                "VWAP", format="%.2f", help=AYUDA_COLUMNAS_TABLA["VWAP"]
+            ),
             "ATR": st.column_config.NumberColumn(
-                "ATR",
-                format="$%.2f",
-                help="Volatilidad promedio por vela (ATR_14 Wilder) en el marco activo.",
+                "ATR", format="$%.2f", help=AYUDA_COLUMNAS_TABLA["ATR"]
             ),
             "Ext_ATR": st.column_config.NumberColumn(
-                "Dist. VWAP",
-                format="%+.2f ATR",
-                help="Distancia entre el precio actual y el VWAP (o Ref Vol 20 en swing) medida en múltiplos de ATR_14.",
+                "Dist. VWAP", format="%+.2f ATR", help=AYUDA_COLUMNAS_TABLA["Ext_ATR"]
             ),
-            "EMA_9": st.column_config.NumberColumn(format="%.2f"),
-            "EMA_21": st.column_config.NumberColumn(format="%.2f"),
-            "BB_%B": st.column_config.NumberColumn(format="%.2f"),
-            "RSI_Val": st.column_config.NumberColumn(format="%.2f"),
-            "ADX_Val": st.column_config.NumberColumn(format="%.2f"),
-            "Plus_DI": st.column_config.NumberColumn("+DI", format="%.1f"),
-            "Minus_DI": st.column_config.NumberColumn("-DI", format="%.1f"),
-            "CHOP_14": st.column_config.NumberColumn("CHOP", format="%.1f"),
-            "ER_10": st.column_config.NumberColumn("ER", format="%.2f"),
-            "Cierre_Vela_%": st.column_config.NumberColumn("Cierre Vela %", format="%.0f%%"),
-            "CMF_Val": st.column_config.NumberColumn(format="%.2f"),
-            "Alpha_%": st.column_config.NumberColumn(format="%.2f"),
+            "EMA_9": st.column_config.NumberColumn(
+                "EMA_9", format="%.2f", help=AYUDA_COLUMNAS_TABLA["EMA_9"]
+            ),
+            "EMA_21": st.column_config.NumberColumn(
+                "EMA_21", format="%.2f", help=AYUDA_COLUMNAS_TABLA["EMA_21"]
+            ),
+            "SuperTrend": st.column_config.TextColumn(
+                "SuperTrend", help=AYUDA_COLUMNAS_TABLA["SuperTrend"]
+            ),
+            "BB_%B": st.column_config.NumberColumn(
+                "BB_%B", format="%.2f", help=AYUDA_COLUMNAS_TABLA["BB_%B"]
+            ),
+            "RSI_Val": st.column_config.NumberColumn(
+                "RSI_Val", format="%.2f", help=AYUDA_COLUMNAS_TABLA["RSI_Val"]
+            ),
+            "ADX_Val": st.column_config.NumberColumn(
+                "ADX_Val", format="%.2f", help=AYUDA_COLUMNAS_TABLA["ADX_Val"]
+            ),
+            "Plus_DI": st.column_config.NumberColumn(
+                "+DI", format="%.1f", help=AYUDA_COLUMNAS_TABLA["Plus_DI"]
+            ),
+            "Minus_DI": st.column_config.NumberColumn(
+                "-DI", format="%.1f", help=AYUDA_COLUMNAS_TABLA["Minus_DI"]
+            ),
+            "CHOP_14": st.column_config.NumberColumn(
+                "CHOP", format="%.1f", help=AYUDA_COLUMNAS_TABLA["CHOP_14"]
+            ),
+            "ER_10": st.column_config.NumberColumn(
+                "ER", format="%.2f", help=AYUDA_COLUMNAS_TABLA["ER_10"]
+            ),
+            "Cierre_Vela_%": st.column_config.NumberColumn(
+                "Cierre Vela %", format="%.0f%%", help=AYUDA_COLUMNAS_TABLA["Cierre_Vela_%"]
+            ),
+            "CMF_Val": st.column_config.NumberColumn(
+                "CMF_Val", format="%.2f", help=AYUDA_COLUMNAS_TABLA["CMF_Val"]
+            ),
+            "Alpha_%": st.column_config.NumberColumn(
+                "Alpha_%", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Alpha_%"]
+            ),
+            "Ind_Neto": st.column_config.NumberColumn(
+                "Ind_Neto", format="%d", help=AYUDA_COLUMNAS_TABLA["Ind_Neto"]
+            ),
+            "Impulso": st.column_config.TextColumn(
+                "Impulso", width="medium", help=AYUDA_COLUMNAS_TABLA["Impulso"]
+            ),
         }
-        st.dataframe(
-            cuadro_ind[cols_presentes],
-            column_config=config_num_diag,
-            width="stretch",
-            hide_index=True,
-        )
+        if pag_tab2 is None:
+            st.info("Ningún activo cumple los filtros actuales.")
+        else:
+            with contenedor_sin_orden_cabecera("tab2_diag_num"):
+                st.dataframe(
+                    df_diag_pag,
+                    column_config=config_num_diag,
+                    width="stretch",
+                    hide_index=True,
+                )
+            render_barra_paginacion(pag_tab2, etiqueta_items="activos")
+            render_barra_guardar_cache_tabla(
+                df_join_pag,
+                df_join_vista,
+                key="tab2_vol_diag",
+                etiqueta_origen="Volúmenes y Diagnóstico",
+            )
 
-    @staticmethod
+    COLUMNAS_RESUMEN_GRAFICO = [
+        "Regimen",
+        "Setup",
+        "Ext_ATR",
+        "Espacio",
+        "Impulso",
+        "RVOL",
+        "ATR",
+        "Confluencia",
+        "Prob_1R",
+        "Veredicto",
+    ]
+
+    @classmethod
+    def construir_fila_resumen_grafico(
+        cls,
+        cuadro_est: pd.DataFrame | None,
+        ticker: str,
+        modelo_calibracion: dict | None = None,
+    ) -> pd.DataFrame:
+        """Construye una tabla de una fila con estructura, volatilidad, confluencia y veredicto."""
+        if (
+            not isinstance(cuadro_est, pd.DataFrame)
+            or cuadro_est.empty
+            or "Ticker" not in cuadro_est.columns
+        ):
+            return pd.DataFrame()
+
+        ticker_norm = str(ticker).strip().upper()
+        mascara = (
+            cuadro_est["Ticker"].astype(str).str.strip().str.upper() == ticker_norm
+        )
+        filas = cuadro_est.loc[mascara]
+        if filas.empty:
+            return pd.DataFrame()
+
+        fila = filas.iloc[[0]].copy()
+        if "Confluencia" not in fila.columns and "Score_Total" in fila.columns:
+            fila["Confluencia"] = fila["Score_Total"]
+        if "Confluencia" in fila.columns:
+            fila["Prob_1R"] = TabDecisionView.formatear_prob_exito(
+                modelo_calibracion, fila["Confluencia"].iloc[0]
+            )
+
+        cols_presentes = [c for c in cls.COLUMNAS_RESUMEN_GRAFICO if c in fila.columns]
+        if not cols_presentes:
+            return pd.DataFrame()
+        return fila[cols_presentes].reset_index(drop=True)
+
+    @classmethod
+    def _render_resumen_activo_grafico(
+        cls,
+        cuadro_est: pd.DataFrame | None,
+        ticker: str,
+        params: dict | None = None,
+        modelo_calibracion: dict | None = None,
+    ) -> None:
+        df_resumen = cls.construir_fila_resumen_grafico(
+            cuadro_est, ticker, modelo_calibracion=modelo_calibracion
+        )
+        if df_resumen.empty:
+            return
+
+        cfg_params = params if isinstance(params, dict) else {}
+        umbral_espacio_pct = float(cfg_params.get("espacio_min_tp_pct", 50.0))
+        umbral_espacio_atr = float(cfg_params.get("espacio_min_atr", 1.50))
+
+        estilo = df_resumen.style
+        if "Regimen" in df_resumen.columns:
+            estilo = estilo.map(TabDecisionView._estilizar_regimen, subset=["Regimen"])
+        if "Espacio" in df_resumen.columns:
+            estilo = estilo.map(
+                lambda v: TabDecisionView._estilizar_espacio(
+                    v, umbral_espacio_pct, umbral_espacio_atr
+                ),
+                subset=["Espacio"],
+            )
+        if "Prob_1R" in df_resumen.columns:
+            estilo = estilo.map(
+                TabDecisionView._estilizar_prob_exito, subset=["Prob_1R"]
+            )
+        if "Veredicto" in df_resumen.columns:
+            estilo = estilo.map(
+                TabDecisionView._estilizar_veredicto, subset=["Veredicto"]
+            )
+
+        config_resumen = {
+            "Regimen": st.column_config.TextColumn("Régimen", help=AYUDA_COLUMNAS_TABLA["Regimen"]),
+            "Setup": st.column_config.TextColumn("Setup", help=AYUDA_COLUMNAS_TABLA["Setup"]),
+            "Ext_ATR": st.column_config.NumberColumn(
+                "Dist. VWAP", format="%+.2f ATR", help=AYUDA_COLUMNAS_TABLA["Ext_ATR"]
+            ),
+            "Espacio": st.column_config.TextColumn(
+                "Espacio", width="medium", help=AYUDA_COLUMNAS_TABLA["Espacio"]
+            ),
+            "Impulso": st.column_config.TextColumn(
+                "Impulso", width="medium", help=AYUDA_COLUMNAS_TABLA["Impulso"]
+            ),
+            "RVOL": st.column_config.NumberColumn(
+                "RVOL", format="%.2f", help=AYUDA_COLUMNAS_TABLA["RVOL"]
+            ),
+            "ATR": st.column_config.NumberColumn(
+                "ATR", format="$%.2f", help=AYUDA_COLUMNAS_TABLA["ATR"]
+            ),
+            "Confluencia": st.column_config.NumberColumn(
+                "Confluencia", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Confluencia"]
+            ),
+            "Prob_1R": st.column_config.TextColumn(
+                "Prob. Éxito", help=AYUDA_COLUMNAS_TABLA["Prob_1R"]
+            ),
+            "Veredicto": st.column_config.TextColumn(
+                "Veredicto", help=AYUDA_COLUMNAS_TABLA["Veredicto"]
+            ),
+        }
+
+        with contenedor_sin_orden_cabecera("tab3_resumen_grafico"):
+            st.dataframe(
+                estilo,
+                column_config=config_resumen,
+                width="stretch",
+                hide_index=True,
+            )
+
+    @classmethod
     def render_grafico_velas(
+        cls,
         datos_mtf: dict,
         marco_activo: str,
         es_swing: bool,
         posiciones_abiertas: list[dict] | None = None,
+        cuadro_est: pd.DataFrame | None = None,
+        params: dict | None = None,
+        modelo_calibracion: dict | None = None,
     ):
         st.subheader("Inspección Visual de Estructura")
         opciones_grafico = [
@@ -114,6 +1090,13 @@ class TabEscanerVelasView:
             "Selecciona el Activo:",
             options=opciones_grafico,
             key="ticker_grafico_activo",
+        )
+
+        cls._render_resumen_activo_grafico(
+            cuadro_est=cuadro_est,
+            ticker=ticker_chart,
+            params=params,
+            modelo_calibracion=modelo_calibracion,
         )
 
         orb_h = None

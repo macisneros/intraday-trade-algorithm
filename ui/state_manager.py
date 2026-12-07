@@ -8,7 +8,18 @@ import config
 from positions_manager import CONDICIONES_CIERRE_DEFAULT, normalizar_condiciones_cierre
 from stop_loss_calculator import METODOS_SL_VALIDOS as _METODOS_SL_VALIDOS, normalizar_metodo_sl
 from ui.presets_manager import ORDEN_SECCIONES_PRESET, SECCIONES_PRESET, PresetManager
-from ui.sidebar_helpers import escena_desde_cfg, normalizar_subconjuntos_hm
+from ui.sidebar_helpers import (
+    OPCIONES_ORDEN_HEATMAPS,
+    escena_desde_cfg,
+    normalizar_subconjuntos_hm,
+)
+from ui.table_controls import (
+    SEC_ID_A_TABLA_KEY,
+    TABLAS_CON_MENU,
+    aplicar_estado_menu_tabla,
+    leer_estado_menu_tabla,
+    normalizar_estado_menu_tabla,
+)
 
 
 class IntradayStateManager:
@@ -21,6 +32,12 @@ class IntradayStateManager:
     MODOS_FILTRO_FILAS_VALIDOS = ["Todos los activos", "Solo favoritos", "Activos en específico"]
     METODOS_SL_VALIDOS = list(_METODOS_SL_VALIDOS)
     SENSIBILIDADES_DESACELERACION_VALIDAS = ["Sensible", "Balanceada", "Alta precisión"]
+    PREMARKET_UNIVERSOS_VALIDOS = [
+        "Radar + Líderes líquidos (~35)",
+        "Solo Radar actual",
+        "Solo favoritos",
+    ]
+    PREMARKET_DIRS_VALIDAS = ["Todos", "Gap Up (+)", "Gap Down (-)"]
 
     @classmethod
     def _ruta_csv(cls) -> str:
@@ -54,6 +71,26 @@ class IntradayStateManager:
         if txt in ("false", "0", "no"):
             return False
         return default
+
+    @staticmethod
+    def _parsear_float(raw_val, default: float = 0.0) -> float:
+        if raw_val is None or (isinstance(raw_val, float) and pd.isna(raw_val)):
+            return float(default)
+        try:
+            val = float(raw_val)
+            return float(default) if pd.isna(val) else val
+        except (TypeError, ValueError):
+            return float(default)
+
+    @staticmethod
+    def _parsear_int(raw_val, default: int = 0) -> int:
+        if raw_val is None or (isinstance(raw_val, float) and pd.isna(raw_val)):
+            return int(default)
+        try:
+            val = float(raw_val)
+            return int(default) if pd.isna(val) else int(val)
+        except (TypeError, ValueError):
+            return int(default)
 
     @staticmethod
     def _parsear_lista_tickers(raw_val) -> list[str]:
@@ -198,6 +235,11 @@ class IntradayStateManager:
             "hm_chk_neutral": True,
             "hm_chk_short_bajista": True,
             "hm_subconjuntos_estados": [],
+            "hm_orden_metricas": "Sin ordenamiento",
+            **{
+                meta["clave_cfg"]: {"ord": [], "flt": []}
+                for meta in TABLAS_CON_MENU.values()
+            },
             "vistas": {
                 "ticker": True,
                 "contexto": True,
@@ -227,6 +269,11 @@ class IntradayStateManager:
             "delta_sl_pct": float(getattr(config, "DELTA_SL_PCT", 0.10)),
             "delta_sl_valor": float(getattr(config, "DELTA_SL_PCT", 0.10)),
             "tipo_delta_sl": str(getattr(config, "TIPO_DELTA_SL", "%")),
+            "limite_perdida_diaria_activo": False,
+            "limite_perdida_diaria_tipo": "%",
+            "limite_perdida_diaria_valor": 2.0,
+            "limite_perdidas_seguidas": 0,
+            "limite_perdida_incluir_flotante": True,
             "usar_umbral_personalizado": False,
             "umbral_confluencia_habilitado": False,
             "umbral_veredicto": float(config.UMBRAL_VEREDICTO),
@@ -258,6 +305,10 @@ class IntradayStateManager:
             "rvol_min_senal": float(getattr(config, "RVOL_MIN_SENAL", 1.10)),
             "rvol_min_ruptura": float(getattr(config, "RVOL_MIN_RUPTURA", 1.25)),
             "rango_orb_min_pct": float(getattr(config, "RANGO_ORB_MIN_PCT", 0.25)),
+            "chasing_chop_activo": bool(
+                getattr(config, "FILTRO_ANTI_CHASING", True)
+                or getattr(config, "FILTRO_REGIMEN_CHOP", True)
+            ),
             "filtro_anti_chasing": bool(getattr(config, "FILTRO_ANTI_CHASING", True)),
             "max_ext_vwap_atr": float(getattr(config, "MAX_EXT_VWAP_ATR", 2.50)),
             "filtro_regimen_chop": bool(getattr(config, "FILTRO_REGIMEN_CHOP", True)),
@@ -270,6 +321,11 @@ class IntradayStateManager:
             "mod_confluencia_ext_espacio": bool(getattr(config, "MOD_CONFLUENCIA_EXT_ESPACIO", True)),
             "mult_estructura_activo": bool(getattr(config, "MULT_ESTRUCTURA_ACTIVO", True)),
             "filtro_calidad_vela": bool(getattr(config, "FILTRO_CALIDAD_VELA", True)),
+            "espacio_niveles_activo": bool(
+                getattr(config, "FILTRO_CALIDAD_VELA", True)
+                or getattr(config, "FILTRO_ESPACIO_NIVELES", True)
+                or getattr(config, "ESPACIO_SOLO_CON_VEREDICTO", False)
+            ),
             "filtro_espacio_niveles": bool(getattr(config, "FILTRO_ESPACIO_NIVELES", True)),
             "espacio_min_tp_pct": float(getattr(config, "ESPACIO_MIN_TP_PCT", 50.0)),
             "espacio_min_atr": float(getattr(config, "ESPACIO_MIN_ATR", 1.50)),
@@ -292,6 +348,12 @@ class IntradayStateManager:
                 getattr(config, "NTFY_ALERTAR_POSICIONES", True)
             ),
             "ntfy_alertas_precio": True,
+            "ntfy_movil_senales": True,
+            "ntfy_movil_alertas": True,
+            "browser_notif_senales": False,
+            "browser_sonido_senales": True,
+            "browser_notif_alertas": False,
+            "browser_sonido_alertas": True,
             "ntfy_tema": str(getattr(config, "NTFY_TOPIC", "")),
             "ntfy_alcance": "General",
             "ntfy_solo_favoritos": False,
@@ -299,11 +361,18 @@ class IntradayStateManager:
             "ntfy_tickers_especificos": [],
             "ntfy_reglas_tickers": {},
             "condiciones_cierre_default": dict(CONDICIONES_CIERRE_DEFAULT),
+            "premarket_universo_modo": "Radar + Líderes líquidos (~35)",
+            "premarket_tickers_extra": "",
+            "premarket_filtro_dir": "Todos",
+            "premarket_filtro_gap_min": 0.0,
+            "premarket_filtro_vol_min": 0,
+            "premarket_solo_recomendados": False,
             "alertas_precio_activas": [],
             "alertas_precio_disparadas": [],
             "grabar_senales": bool(getattr(config, "GRABAR_SENALES", False)),
             "modo_replay": False,
             "replay_ts_iso": "",
+            "replay_operaciones_ficticias": False,
             "contexto_macro_activo": bool(getattr(config, "CONTEXTO_MACRO_ACTIVO", True)),
             "escena_macro": "Día normal",
             "modo_macro": str(getattr(config, "MODO_MACRO", "NORMAL")),
@@ -386,6 +455,12 @@ class IntradayStateManager:
                 cfg["hm_subconjuntos_estados"] = normalizar_subconjuntos_hm(
                     mapa["hm_subconjuntos_estados"]
                 )
+            if "hm_orden_metricas" in mapa and str(mapa["hm_orden_metricas"]).strip() in OPCIONES_ORDEN_HEATMAPS:
+                cfg["hm_orden_metricas"] = str(mapa["hm_orden_metricas"]).strip()
+            for _meta_tc in TABLAS_CON_MENU.values():
+                _k_tc = _meta_tc["clave_cfg"]
+                if _k_tc in mapa:
+                    cfg[_k_tc] = normalizar_estado_menu_tabla(mapa[_k_tc])
             if "vistas" in mapa and mapa["vistas"]:
                 parsed_vistas = json.loads(mapa["vistas"])
                 if isinstance(parsed_vistas, dict):
@@ -437,6 +512,24 @@ class IntradayStateManager:
                 cfg["delta_sl_valor"] = float(mapa["delta_sl_valor"])
             if "tipo_delta_sl" in mapa and mapa["tipo_delta_sl"] in ("%", "$"):
                 cfg["tipo_delta_sl"] = mapa["tipo_delta_sl"]
+            if "limite_perdida_diaria_activo" in mapa:
+                cfg["limite_perdida_diaria_activo"] = cls._parsear_bool(
+                    mapa["limite_perdida_diaria_activo"], False
+                )
+            if "limite_perdida_diaria_tipo" in mapa and mapa["limite_perdida_diaria_tipo"] in ("%", "$"):
+                cfg["limite_perdida_diaria_tipo"] = mapa["limite_perdida_diaria_tipo"]
+            if "limite_perdida_diaria_valor" in mapa and mapa["limite_perdida_diaria_valor"]:
+                cfg["limite_perdida_diaria_valor"] = max(
+                    0.1, float(mapa["limite_perdida_diaria_valor"])
+                )
+            if "limite_perdidas_seguidas" in mapa and mapa["limite_perdidas_seguidas"]:
+                cfg["limite_perdidas_seguidas"] = max(
+                    0, int(float(mapa["limite_perdidas_seguidas"]))
+                )
+            if "limite_perdida_incluir_flotante" in mapa:
+                cfg["limite_perdida_incluir_flotante"] = cls._parsear_bool(
+                    mapa["limite_perdida_incluir_flotante"], True
+                )
             if "usar_umbral_personalizado" in mapa:
                 umbral_hab = cls._parsear_bool(
                     mapa["usar_umbral_personalizado"], cfg["usar_umbral_personalizado"]
@@ -474,6 +567,14 @@ class IntradayStateManager:
             if "filtro_regimen_chop" in mapa:
                 cfg["filtro_regimen_chop"] = cls._parsear_bool(
                     mapa["filtro_regimen_chop"], cfg["filtro_regimen_chop"]
+                )
+            if "chasing_chop_activo" in mapa:
+                cfg["chasing_chop_activo"] = cls._parsear_bool(
+                    mapa["chasing_chop_activo"], cfg["chasing_chop_activo"]
+                )
+            else:
+                cfg["chasing_chop_activo"] = bool(
+                    cfg["filtro_anti_chasing"] or cfg["filtro_regimen_chop"]
                 )
             if "mult_estructura_activo" in mapa:
                 mult_est_leg = cls._parsear_bool(
@@ -536,6 +637,16 @@ class IntradayStateManager:
                 cfg["espacio_solo_con_veredicto"] = cls._parsear_bool(
                     mapa["espacio_solo_con_veredicto"], cfg["espacio_solo_con_veredicto"]
                 )
+            if "espacio_niveles_activo" in mapa:
+                cfg["espacio_niveles_activo"] = cls._parsear_bool(
+                    mapa["espacio_niveles_activo"], cfg["espacio_niveles_activo"]
+                )
+            else:
+                cfg["espacio_niveles_activo"] = bool(
+                    cfg["filtro_calidad_vela"]
+                    or cfg["filtro_espacio_niveles"]
+                    or cfg["espacio_solo_con_veredicto"]
+                )
             if "ponderacion_personalizada_activa" in mapa:
                 cfg["ponderacion_personalizada_activa"] = cls._parsear_bool(
                     mapa["ponderacion_personalizada_activa"], cfg["ponderacion_personalizada_activa"]
@@ -574,6 +685,16 @@ class IntradayStateManager:
                 cfg["ntfy_alertas_precio"] = cls._parsear_bool(
                     mapa["ntfy_alertas_precio"], cfg["ntfy_alertas_precio"]
                 )
+            for _k_bn in (
+                "ntfy_movil_senales",
+                "ntfy_movil_alertas",
+                "browser_notif_senales",
+                "browser_sonido_senales",
+                "browser_notif_alertas",
+                "browser_sonido_alertas",
+            ):
+                if _k_bn in mapa:
+                    cfg[_k_bn] = cls._parsear_bool(mapa[_k_bn], cfg[_k_bn])
             if "ntfy_tema" in mapa:
                 cfg["ntfy_tema"] = mapa["ntfy_tema"]
             if "ntfy_alcance" in mapa and mapa["ntfy_alcance"] in cls.ALCANCES_NTFY_VALIDOS:
@@ -596,6 +717,38 @@ class IntradayStateManager:
                 cfg["condiciones_cierre_default"] = cls._parsear_condiciones_cierre_default(
                     mapa["condiciones_cierre_default"]
                 )
+            if (
+                "premarket_universo_modo" in mapa
+                and mapa["premarket_universo_modo"] in cls.PREMARKET_UNIVERSOS_VALIDOS
+            ):
+                cfg["premarket_universo_modo"] = mapa["premarket_universo_modo"]
+            if "premarket_tickers_extra" in mapa:
+                cfg["premarket_tickers_extra"] = str(mapa["premarket_tickers_extra"]).strip()
+            if (
+                "premarket_filtro_dir" in mapa
+                and mapa["premarket_filtro_dir"] in cls.PREMARKET_DIRS_VALIDAS
+            ):
+                cfg["premarket_filtro_dir"] = mapa["premarket_filtro_dir"]
+            if "premarket_filtro_gap_min" in mapa:
+                cfg["premarket_filtro_gap_min"] = float(
+                    np.clip(
+                        cls._parsear_float(mapa["premarket_filtro_gap_min"], 0.0),
+                        0.0,
+                        50.0,
+                    )
+                )
+            if "premarket_filtro_vol_min" in mapa:
+                cfg["premarket_filtro_vol_min"] = int(
+                    np.clip(
+                        cls._parsear_int(mapa["premarket_filtro_vol_min"], 0),
+                        0,
+                        50_000_000,
+                    )
+                )
+            if "premarket_solo_recomendados" in mapa:
+                cfg["premarket_solo_recomendados"] = cls._parsear_bool(
+                    mapa["premarket_solo_recomendados"], False
+                )
             if "alertas_precio_activas" in mapa:
                 cfg["alertas_precio_activas"] = cls._parsear_lista_alertas(
                     mapa["alertas_precio_activas"]
@@ -614,6 +767,11 @@ class IntradayStateManager:
                 )
             if "replay_ts_iso" in mapa:
                 cfg["replay_ts_iso"] = str(mapa["replay_ts_iso"]).strip()
+            if "replay_operaciones_ficticias" in mapa:
+                cfg["replay_operaciones_ficticias"] = cls._parsear_bool(
+                    mapa["replay_operaciones_ficticias"],
+                    cfg["replay_operaciones_ficticias"],
+                )
             if "contexto_macro_activo" in mapa:
                 cfg["contexto_macro_activo"] = cls._parsear_bool(
                     mapa["contexto_macro_activo"], cfg["contexto_macro_activo"]
@@ -1018,6 +1176,30 @@ class IntradayStateManager:
                 "parametro": "hm_subconjuntos_estados",
                 "valor": json.dumps(hm_subconjuntos_guardar, ensure_ascii=False),
             },
+            {
+                "parametro": "hm_orden_metricas",
+                "valor": str(
+                    params.get(
+                        "hm_orden_metricas",
+                        st.session_state.get("hm_orden_metricas", "Sin ordenamiento"),
+                    )
+                    or "Sin ordenamiento"
+                ),
+            },
+            *[
+                {
+                    "parametro": _meta_tc["clave_cfg"],
+                    "valor": json.dumps(
+                        leer_estado_menu_tabla(
+                            _tkey_tc,
+                            session_state=st.session_state,
+                            fallback=params.get(_meta_tc["clave_cfg"]),
+                        ),
+                        ensure_ascii=False,
+                    ),
+                }
+                for _tkey_tc, _meta_tc in TABLAS_CON_MENU.items()
+            ],
             {"parametro": "vistas", "valor": vistas_json},
             {"parametro": "ocultar_favoritos", "valor": str(ocultar_fav)},
             {
@@ -1043,6 +1225,59 @@ class IntradayStateManager:
             {"parametro": "tipo_piso_sl", "valor": tipo_piso_sl_val},
             {"parametro": "sl_pct_fijo", "valor": str(sl_pct_fijo_val)},
             {"parametro": "lookback_estructura_sl", "valor": str(lookback_sl_val)},
+            {
+                "parametro": "limite_perdida_diaria_activo",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "limite_perdida_diaria_activo",
+                            st.session_state.get("chk_limite_perdida_diaria", False),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "limite_perdida_diaria_tipo",
+                "valor": str(
+                    params.get(
+                        "limite_perdida_diaria_tipo",
+                        st.session_state.get("sel_limite_perdida_diaria_tipo", "%"),
+                    )
+                ),
+            },
+            {
+                "parametro": "limite_perdida_diaria_valor",
+                "valor": str(
+                    float(
+                        params.get(
+                            "limite_perdida_diaria_valor",
+                            st.session_state.get("num_limite_perdida_diaria_valor", 2.0),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "limite_perdidas_seguidas",
+                "valor": str(
+                    int(
+                        params.get(
+                            "limite_perdidas_seguidas",
+                            st.session_state.get("num_limite_perdidas_seguidas", 0),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "limite_perdida_incluir_flotante",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "limite_perdida_incluir_flotante",
+                            st.session_state.get("chk_limite_perdida_incluir_flotante", True),
+                        )
+                    )
+                ),
+            },
             {"parametro": "mult_rango_sl", "valor": str(mult_rango_sl_val)},
             {"parametro": "delta_sl_pct", "valor": str(delta_sl_pct_val)},
             {"parametro": "delta_sl_valor", "valor": str(delta_sl_valor_val)},
@@ -1085,9 +1320,33 @@ class IntradayStateManager:
             {"parametro": "rvol_min_senal", "valor": str(float(params.get("rvol_min_senal", 1.10)))},
             {"parametro": "rvol_min_ruptura", "valor": str(float(params.get("rvol_min_ruptura", 1.25)))},
             {"parametro": "rango_orb_min_pct", "valor": str(float(params.get("rango_orb_min_pct", 0.25)))},
-            {"parametro": "filtro_anti_chasing", "valor": str(bool(params.get("filtro_anti_chasing", True)))},
+            {
+                "parametro": "chasing_chop_activo",
+                "valor": str(bool(params.get("chasing_chop_activo", True))),
+            },
+            {
+                "parametro": "filtro_anti_chasing",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "filtro_anti_chasing_guardado",
+                            params.get("filtro_anti_chasing", True),
+                        )
+                    )
+                ),
+            },
             {"parametro": "max_ext_vwap_atr", "valor": str(float(params.get("max_ext_vwap_atr", 2.50)))},
-            {"parametro": "filtro_regimen_chop", "valor": str(bool(params.get("filtro_regimen_chop", True)))},
+            {
+                "parametro": "filtro_regimen_chop",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "filtro_regimen_chop_guardado",
+                            params.get("filtro_regimen_chop", True),
+                        )
+                    )
+                ),
+            },
             {
                 "parametro": "moduladores_confluencia_activos",
                 "valor": str(
@@ -1162,11 +1421,45 @@ class IntradayStateManager:
                     )
                 ),
             },
-            {"parametro": "filtro_calidad_vela", "valor": str(bool(params.get("filtro_calidad_vela", True)))},
-            {"parametro": "filtro_espacio_niveles", "valor": str(bool(params.get("filtro_espacio_niveles", True)))},
+            {
+                "parametro": "filtro_calidad_vela",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "filtro_calidad_vela_guardado",
+                            params.get("filtro_calidad_vela", True),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "espacio_niveles_activo",
+                "valor": str(bool(params.get("espacio_niveles_activo", True))),
+            },
+            {
+                "parametro": "filtro_espacio_niveles",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "filtro_espacio_niveles_guardado",
+                            params.get("filtro_espacio_niveles", True),
+                        )
+                    )
+                ),
+            },
             {"parametro": "espacio_min_tp_pct", "valor": str(float(params.get("espacio_min_tp_pct", 50.0)))},
             {"parametro": "espacio_min_atr", "valor": str(float(params.get("espacio_min_atr", 1.50)))},
-            {"parametro": "espacio_solo_con_veredicto", "valor": str(bool(params.get("espacio_solo_con_veredicto", False)))},
+            {
+                "parametro": "espacio_solo_con_veredicto",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "espacio_solo_con_veredicto_guardado",
+                            params.get("espacio_solo_con_veredicto", False),
+                        )
+                    )
+                ),
+            },
             {"parametro": "ponderacion_personalizada_activa", "valor": str(bool(params.get("ponderacion_personalizada_activa", False)))},
             {"parametro": "peso_estrategias", "valor": str(float(params.get("peso_estrategias", 0.50)))},
             {"parametro": "peso_indicadores", "valor": str(float(params.get("peso_indicadores", 0.30)))},
@@ -1286,6 +1579,78 @@ class IntradayStateManager:
                     )
                 ),
             },
+            {
+                "parametro": "ntfy_movil_senales",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "ntfy_movil_senales",
+                            st.session_state.get("ntfy_movil_senales", True),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "ntfy_movil_alertas",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "ntfy_movil_alertas",
+                            st.session_state.get("ntfy_movil_alertas", True),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "browser_notif_senales",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "browser_notif_senales",
+                            st.session_state.get("browser_notif_senales", False),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "browser_sonido_senales",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "browser_sonido_senales",
+                            st.session_state.get(
+                                "_mem_browser_sonido_senales",
+                                st.session_state.get("browser_sonido_senales", True),
+                            ),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "browser_notif_alertas",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "browser_notif_alertas",
+                            st.session_state.get("browser_notif_alertas", False),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "browser_sonido_alertas",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "browser_sonido_alertas",
+                            st.session_state.get(
+                                "_mem_browser_sonido_alertas",
+                                st.session_state.get("browser_sonido_alertas", True),
+                            ),
+                        )
+                    )
+                ),
+            },
             {"parametro": "ntfy_tema", "valor": str(params.get("ntfy_tema", "")).strip()},
             {"parametro": "ntfy_alcance", "valor": ntfy_alcance_val},
             {"parametro": "ntfy_solo_favoritos", "valor": str(bool(ntfy_alcance_val == "Solo favoritos"))},
@@ -1298,6 +1663,137 @@ class IntradayStateManager:
             {
                 "parametro": "condiciones_cierre_default",
                 "valor": json.dumps(cond_pos_guardar, ensure_ascii=False),
+            },
+            {
+                "parametro": "premarket_universo_modo",
+                "valor": (
+                    str(
+                        params.get(
+                            "premarket_universo_modo",
+                            st.session_state.get(
+                                "premarket_universo_modo",
+                                st.session_state.get(
+                                    "_mem_premarket_universo_modo",
+                                    "Radar + Líderes líquidos (~35)",
+                                ),
+                            ),
+                        )
+                    ).strip()
+                    if str(
+                        params.get(
+                            "premarket_universo_modo",
+                            st.session_state.get(
+                                "premarket_universo_modo",
+                                st.session_state.get(
+                                    "_mem_premarket_universo_modo",
+                                    "Radar + Líderes líquidos (~35)",
+                                ),
+                            ),
+                        )
+                    ).strip()
+                    in cls.PREMARKET_UNIVERSOS_VALIDOS
+                    else "Radar + Líderes líquidos (~35)"
+                ),
+            },
+            {
+                "parametro": "premarket_tickers_extra",
+                "valor": str(
+                    params.get(
+                        "premarket_tickers_extra",
+                        st.session_state.get(
+                            "premarket_tickers_extra",
+                            st.session_state.get("_mem_premarket_tickers_extra", ""),
+                        ),
+                    )
+                    or ""
+                ).strip(),
+            },
+            {
+                "parametro": "premarket_filtro_dir",
+                "valor": (
+                    str(
+                        params.get(
+                            "premarket_filtro_dir",
+                            st.session_state.get(
+                                "premarket_filtro_dir",
+                                st.session_state.get("_mem_premarket_filtro_dir", "Todos"),
+                            ),
+                        )
+                    ).strip()
+                    if str(
+                        params.get(
+                            "premarket_filtro_dir",
+                            st.session_state.get(
+                                "premarket_filtro_dir",
+                                st.session_state.get("_mem_premarket_filtro_dir", "Todos"),
+                            ),
+                        )
+                    ).strip()
+                    in cls.PREMARKET_DIRS_VALIDAS
+                    else "Todos"
+                ),
+            },
+            {
+                "parametro": "premarket_filtro_gap_min",
+                "valor": str(
+                    float(
+                        np.clip(
+                            cls._parsear_float(
+                                params.get(
+                                    "premarket_filtro_gap_min",
+                                    st.session_state.get(
+                                        "premarket_filtro_gap_min",
+                                        st.session_state.get(
+                                            "_mem_premarket_filtro_gap_min", 0.0
+                                        ),
+                                    ),
+                                ),
+                                0.0,
+                            ),
+                            0.0,
+                            50.0,
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "premarket_filtro_vol_min",
+                "valor": str(
+                    int(
+                        np.clip(
+                            cls._parsear_int(
+                                params.get(
+                                    "premarket_filtro_vol_min",
+                                    st.session_state.get(
+                                        "premarket_filtro_vol_min",
+                                        st.session_state.get(
+                                            "_mem_premarket_filtro_vol_min", 0
+                                        ),
+                                    ),
+                                ),
+                                0,
+                            ),
+                            0,
+                            50_000_000,
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "premarket_solo_recomendados",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "premarket_solo_recomendados",
+                            st.session_state.get(
+                                "premarket_solo_recomendados",
+                                st.session_state.get(
+                                    "_mem_premarket_solo_recomendados", False
+                                ),
+                            ),
+                        )
+                    )
+                ),
             },
             {
                 "parametro": "alertas_precio_activas",
@@ -1346,6 +1842,22 @@ class IntradayStateManager:
                         )
                     )
                     else ""
+                ),
+            },
+            {
+                "parametro": "replay_operaciones_ficticias",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "replay_operaciones_ficticias",
+                            st.session_state.get(
+                                "chk_replay_operaciones_ficticias",
+                                st.session_state.get(
+                                    "_mem_replay_operaciones_ficticias", False
+                                ),
+                            ),
+                        )
+                    )
                 ),
             },
             {
@@ -1475,6 +1987,22 @@ class IntradayStateManager:
             st.session_state["mem_delta_sl_valor"] = max(0.0, delta_cfg)
             st.session_state["mem_tipo_delta_sl"] = tipo_delta_cfg
             st.session_state["mem_delta_sl_pct"] = delta_cfg if tipo_delta_cfg == "%" else 0.0
+            st.session_state["chk_limite_perdida_diaria"] = bool(
+                cfg.get("limite_perdida_diaria_activo", False)
+            )
+            tipo_lim_d = str(cfg.get("limite_perdida_diaria_tipo", "%"))
+            if tipo_lim_d not in ("%", "$"):
+                tipo_lim_d = "%"
+            st.session_state["sel_limite_perdida_diaria_tipo"] = tipo_lim_d
+            st.session_state["num_limite_perdida_diaria_valor"] = max(
+                0.1, float(cfg.get("limite_perdida_diaria_valor", 2.0))
+            )
+            st.session_state["num_limite_perdidas_seguidas"] = max(
+                0, int(cfg.get("limite_perdidas_seguidas", 0))
+            )
+            st.session_state["chk_limite_perdida_incluir_flotante"] = bool(
+                cfg.get("limite_perdida_incluir_flotante", True)
+            )
 
         if "radar" in sec_set:
             tks_radar = cls._parsear_lista_tickers(cfg.get("tickers", [])) or list(config.WATCHLIST)
@@ -1503,9 +2031,7 @@ class IntradayStateManager:
                 cfg.get("filtro_filas_especificos", [])
             )
 
-            st.session_state["hm_filtro_estados_activo"] = bool(
-                cfg.get("hm_filtro_estados_activo", False)
-            )
+            activo_hm_cfg = bool(cfg.get("hm_filtro_estados_activo", False))
             st.session_state["hm_chk_long_alcista"] = bool(
                 cfg.get("hm_chk_long_alcista", True)
             )
@@ -1516,7 +2042,9 @@ class IntradayStateManager:
                 cfg.get("hm_chk_short_bajista", True)
             )
             sub_cargados = normalizar_subconjuntos_hm(cfg.get("hm_subconjuntos_estados", []))
-            if not sub_cargados and bool(cfg.get("hm_filtro_estados_activo", False)):
+            if not activo_hm_cfg and "hm_filtro_estados_activo" in cfg:
+                sub_cargados = []
+            elif activo_hm_cfg and not sub_cargados:
                 from ui.sidebar_helpers import normalizar_subconjunto_estados
 
                 sub_ini = normalizar_subconjunto_estados(
@@ -1527,7 +2055,14 @@ class IntradayStateManager:
                 if sub_ini:
                     sub_cargados = [sub_ini]
             st.session_state["hm_subconjuntos_estados"] = sub_cargados
+            st.session_state["hm_filtro_estados_activo"] = bool(sub_cargados)
+            ord_hm_cfg = str(cfg.get("hm_orden_metricas", "Sin ordenamiento") or "Sin ordenamiento").strip()
+            if ord_hm_cfg not in OPCIONES_ORDEN_HEATMAPS:
+                ord_hm_cfg = "Sin ordenamiento"
+            st.session_state["hm_orden_metricas"] = ord_hm_cfg
+            st.session_state["hm_sub_borrador"] = []
             st.session_state["hm_aviso_subconjunto"] = ""
+            st.session_state["pag_num_hm_tab1"] = 1
             st.session_state.pop("_hm_filtro_estados_cache", None)
             st.session_state.pop("_hm_ultima_seleccion_estados", None)
 
@@ -1604,15 +2139,16 @@ class IntradayStateManager:
             )
 
         if "chasing_chop" in sec_set:
-            st.session_state["chk_filtro_anti_chasing"] = bool(
-                cfg.get("filtro_anti_chasing", True)
+            ac_init = bool(cfg.get("filtro_anti_chasing", True))
+            chop_init = bool(cfg.get("filtro_regimen_chop", True))
+            st.session_state["chk_chasing_chop_activo"] = bool(
+                cfg.get("chasing_chop_activo", ac_init or chop_init)
             )
+            st.session_state["chk_filtro_anti_chasing"] = ac_init
             st.session_state["slider_max_ext_vwap_atr"] = float(
                 np.clip(float(cfg.get("max_ext_vwap_atr", 2.50)), 1.0, 5.0)
             )
-            st.session_state["chk_filtro_regimen_chop"] = bool(
-                cfg.get("filtro_regimen_chop", True)
-            )
+            st.session_state["chk_filtro_regimen_chop"] = chop_init
 
         if "moduladores" in sec_set:
             mod_reg_init = bool(
@@ -1635,21 +2171,21 @@ class IntradayStateManager:
             st.session_state["chk_mod_confluencia_ext_espacio"] = mod_ext_esp_init
 
         if "vela_espacio" in sec_set:
-            st.session_state["chk_filtro_calidad_vela"] = bool(
-                cfg.get("filtro_calidad_vela", True)
+            cal_vela_init = bool(cfg.get("filtro_calidad_vela", True))
+            esp_niv_init = bool(cfg.get("filtro_espacio_niveles", True))
+            esp_ver_init = bool(cfg.get("espacio_solo_con_veredicto", False))
+            st.session_state["chk_espacio_niveles_activo"] = bool(
+                cfg.get("espacio_niveles_activo", cal_vela_init or esp_niv_init or esp_ver_init)
             )
-            st.session_state["chk_filtro_espacio_niveles"] = bool(
-                cfg.get("filtro_espacio_niveles", True)
-            )
+            st.session_state["chk_filtro_calidad_vela"] = cal_vela_init
+            st.session_state["chk_filtro_espacio_niveles"] = esp_niv_init
             esp_tp_val = float(np.clip(float(cfg.get("espacio_min_tp_pct", 50.0)), 20.0, 95.0))
             st.session_state["slider_espacio_min_tp_pct"] = esp_tp_val
             st.session_state["mem_espacio_min_tp_pct"] = esp_tp_val
             esp_atr_val = float(np.clip(float(cfg.get("espacio_min_atr", 1.50)), 0.50, 3.00))
             st.session_state["slider_espacio_min_atr"] = esp_atr_val
             st.session_state["mem_espacio_min_atr"] = esp_atr_val
-            st.session_state["chk_espacio_solo_veredicto"] = bool(
-                cfg.get("espacio_solo_con_veredicto", False)
-            )
+            st.session_state["chk_espacio_solo_veredicto"] = esp_ver_init
 
         if "ponderacion" in sec_set:
             st.session_state["chk_ponderacion_score"] = bool(
@@ -1737,7 +2273,13 @@ class IntradayStateManager:
             st.session_state["ntfy_alertar_posiciones"] = bool(
                 cfg.get("ntfy_alertar_posiciones", True)
             )
-            st.session_state["ntfy_alertas_precio"] = bool(cfg.get("ntfy_alertas_precio", True))
+            st.session_state["ntfy_movil_senales"] = bool(cfg.get("ntfy_movil_senales", True))
+            st.session_state["browser_notif_senales"] = bool(
+                cfg.get("browser_notif_senales", False)
+            )
+            bs_s = bool(cfg.get("browser_sonido_senales", True))
+            st.session_state["browser_sonido_senales"] = bs_s
+            st.session_state["_mem_browser_sonido_senales"] = bs_s
             st.session_state["ntfy_tema"] = str(cfg.get("ntfy_tema", ""))
             alcance_cfg = str(cfg.get("ntfy_alcance", "General")).strip()
             if alcance_cfg not in cls.ALCANCES_NTFY_VALIDOS:
@@ -1775,6 +2317,34 @@ class IntradayStateManager:
             st.session_state["_ntfy_venta_sel"] = list(st.session_state["ntfy_solo_venta_tickers"])
             st.session_state["_ntfy_ambas_sel"] = list(st.session_state["ntfy_ambas_tickers"])
 
+        if "alertas" in sec_set:
+            st.session_state["ntfy_alertas_precio"] = bool(
+                cfg.get("ntfy_alertas_precio", True)
+            )
+            st.session_state["ntfy_movil_alertas"] = bool(
+                cfg.get("ntfy_movil_alertas", True)
+            )
+            st.session_state["browser_notif_alertas"] = bool(
+                cfg.get("browser_notif_alertas", False)
+            )
+            bs_a = bool(cfg.get("browser_sonido_alertas", True))
+            st.session_state["browser_sonido_alertas"] = bs_a
+            st.session_state["_mem_browser_sonido_alertas"] = bs_a
+            if "alertas_precio_activas" in cfg:
+                alertas_norm = cls._parsear_lista_alertas(
+                    cfg.get("alertas_precio_activas", [])
+                )
+                st.session_state["alertas_precio_activas"] = alertas_norm
+                ids_act = {a["id"] for a in alertas_norm}
+                st.session_state["alertas_pausadas_ids"] = [
+                    aid
+                    for aid in st.session_state.get("alertas_pausadas_ids", [])
+                    if aid in ids_act
+                ]
+            st.session_state["alerta_editando_id"] = None
+            st.session_state["alerta_editando_estado"] = None
+            st.session_state["alerta_pausa_previa_edicion"] = None
+
         if "condiciones_pos" in secs:
             st.session_state["condiciones_cierre_default"] = cls._parsear_condiciones_cierre_default(
                 cfg.get("condiciones_cierre_default", CONDICIONES_CIERRE_DEFAULT)
@@ -1793,6 +2363,64 @@ class IntradayStateManager:
             ):
                 st.session_state.pop(_k_ed, None)
 
+        if "premarket" in secs:
+            pm_uni = str(
+                cfg.get("premarket_universo_modo", "Radar + Líderes líquidos (~35)")
+            ).strip()
+            if pm_uni not in cls.PREMARKET_UNIVERSOS_VALIDOS:
+                pm_uni = "Radar + Líderes líquidos (~35)"
+            pm_ext = str(cfg.get("premarket_tickers_extra", "") or "").strip()
+            pm_dir = str(cfg.get("premarket_filtro_dir", "Todos")).strip()
+            if pm_dir not in cls.PREMARKET_DIRS_VALIDAS:
+                pm_dir = "Todos"
+            pm_gap = float(
+                np.clip(
+                    cls._parsear_float(cfg.get("premarket_filtro_gap_min", 0.0), 0.0),
+                    0.0,
+                    50.0,
+                )
+            )
+            pm_vol = int(
+                np.clip(
+                    cls._parsear_int(cfg.get("premarket_filtro_vol_min", 0), 0),
+                    0,
+                    50_000_000,
+                )
+            )
+            pm_rec = bool(cfg.get("premarket_solo_recomendados", False))
+
+            st.session_state["premarket_universo_modo"] = pm_uni
+            st.session_state["_mem_premarket_universo_modo"] = pm_uni
+            st.session_state["premarket_tickers_extra"] = pm_ext
+            st.session_state["_mem_premarket_tickers_extra"] = pm_ext
+            st.session_state["premarket_filtro_dir"] = pm_dir
+            st.session_state["_mem_premarket_filtro_dir"] = pm_dir
+            st.session_state["premarket_filtro_gap_min"] = pm_gap
+            st.session_state["_mem_premarket_filtro_gap_min"] = pm_gap
+            st.session_state["premarket_filtro_vol_min"] = pm_vol
+            st.session_state["_mem_premarket_filtro_vol_min"] = pm_vol
+            st.session_state["premarket_solo_recomendados"] = pm_rec
+            st.session_state["_mem_premarket_solo_recomendados"] = pm_rec
+            st.session_state.pop("_premarket_invalidos", None)
+            st.session_state.pop("_premarket_ya_incluidos", None)
+            st.session_state.pop("_premarket_sin_velas_extra", None)
+            if (
+                st.session_state.get("_premarket_scan_universo") is not None
+                and st.session_state.get("_premarket_scan_universo") != pm_uni
+            ):
+                st.session_state.pop("_premarket_scan_df", None)
+                st.session_state.pop("_premarket_scan_ts", None)
+                st.session_state.pop("_premarket_scan_universo", None)
+
+        for _sec_tc, _tkey_tc in SEC_ID_A_TABLA_KEY.items():
+            if _sec_tc in sec_set:
+                _k_tc = TABLAS_CON_MENU[_tkey_tc]["clave_cfg"]
+                aplicar_estado_menu_tabla(
+                    _tkey_tc,
+                    cfg.get(_k_tc, {"ord": [], "flt": []}),
+                    session_state=st.session_state,
+                )
+
         if es_completo:
             st.session_state["alertas_precio_activas"] = cls._parsear_lista_alertas(
                 cfg.get("alertas_precio_activas", [])
@@ -1803,6 +2431,9 @@ class IntradayStateManager:
             st.session_state["alerta_editando_id"] = None
             st.session_state["toggle_grabar_senales"] = bool(cfg.get("grabar_senales", False))
             st.session_state["toggle_modo_replay"] = bool(cfg.get("modo_replay", False))
+            fict_cfg = bool(cfg.get("replay_operaciones_ficticias", False))
+            st.session_state["chk_replay_operaciones_ficticias"] = fict_cfg
+            st.session_state["_mem_replay_operaciones_ficticias"] = fict_cfg
             replay_iso_cfg = str(cfg.get("replay_ts_iso", "") or "").strip()
             if replay_iso_cfg:
                 st.session_state["replay_ts_iso"] = replay_iso_cfg

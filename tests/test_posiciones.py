@@ -730,8 +730,19 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 at.run()
                 self.assertEqual(len(at.exception), 0)
 
-                # Etiqueta de pestaña 5 estática (sin contador dinámico)
-                self.assertEqual(at.tabs[4].label, "5️⃣ Posiciones")
+                # Etiquetas de pestañas estáticas (sin contadores dinámicos)
+                self.assertEqual(
+                    [t.label for t in at.tabs],
+                    [
+                        "1️⃣ Radar y Decisión",
+                        "2️⃣ Volumen e Indicadores",
+                        "3️⃣ Gráfico y Estructura",
+                        "4️⃣ Señales y Calibración",
+                        "5️⃣ Posiciones y Diario",
+                    ],
+                )
+                # Seleccionar la posición abierta en Gestionar Posición Abierta
+                at.selectbox(key="pos_gestion_sel_id").set_value(p_loss["id"]).run()
                 # Botón SL a BE deshabilitado en pérdida
                 self.assertTrue(at.button(key=f"btn_be_pos_{p_loss['id']}").disabled)
 
@@ -843,6 +854,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 self.assertTrue(at.session_state["exp_pos_registrar_nueva"])
 
                 # Precio de cierre atípico ($10 vs ~$222) deshabilita botón hasta marcar confirmación
+                at.selectbox(key="pos_gestion_sel_id").set_value(p_aapl["id"]).run()
                 at.number_input(key=f"pos_cerrar_px_{p_aapl['id']}").set_value(10.0).run()
                 self.assertTrue(at.button(key=f"btn_cerrar_pos_{p_aapl['id']}").disabled)
                 at.checkbox(key=f"pos_cerrar_confirm_atip_{p_aapl['id']}").set_value(True).run()
@@ -1039,7 +1051,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 self.assertEqual(at.session_state["pos_man_ticker"], "")
                 self.assertEqual(at.session_state["pos_man_px"], 100.0)
                 self.assertEqual(at.session_state["pos_man_qty"], 10.0)
-                self.assertFalse(at.session_state["exp_pos_registrar_nueva"])
+                self.assertTrue(at.session_state["exp_pos_registrar_nueva"])
 
     def test_regresiones_video5_extremo_vela_listo_be_selector_y_reset_manual(self):
         from datetime import datetime
@@ -1172,13 +1184,16 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                     f"La alerta SL debe distinguir mínimo vela y mínimo posterior. Recibido: {textos_err}",
                 )
 
-                # Selector de gestión debe mostrar etiquetas distintas incluyendo SL
+                # Selector de gestión incluye opción "ninguna" por defecto + 2 etiquetas distintas con SL
                 sb_sel = at.selectbox(key="pos_gestion_sel_id")
+                self.assertEqual(sb_sel.value, "")
                 etiquetas_visibles = list(sb_sel.options)
-                self.assertEqual(len(etiquetas_visibles), 2)
-                self.assertEqual(len(set(etiquetas_visibles)), 2)
+                self.assertEqual(len(etiquetas_visibles), 3)
+                self.assertEqual(len(set(etiquetas_visibles)), 3)
+                self.assertIn("Ninguna", etiquetas_visibles[0])
                 self.assertTrue(any("SL -" in etq for etq in etiquetas_visibles))
                 self.assertTrue(any("SL $119.00" in etq for etq in etiquetas_visibles))
+                self.assertFalse(any(str(b.key).startswith("btn_cerrar_pos_") for b in at.button))
 
     def test_condiciones_cierre_motor_warren_logica_o_y_direccion_y_auto_cierre(self):
         from datetime import datetime
@@ -1512,6 +1527,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 )
 
                 # Cambiar el marco temporal a evaluar de 15m -> 1h (donde está DESACELERANDO + Score 2.5 < 4.0)
+                at.selectbox(key="pos_gestion_sel_id").set_value(pos_aapl["id"]).run()
                 at.selectbox(key=f"pos_edit_cond_{pos_aapl['id']}_marco").set_value("1h").run()
                 at.button(key=f"btn_upd_pos_{pos_aapl['id']}").click().run()
                 self.assertEqual(len(at.exception), 0)
@@ -2347,7 +2363,8 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 at.run()
                 self.assertEqual(len(at.exception), 0)
 
-                # Vista rápida del motor presente en Gestionar Posición Abierta
+                # Vista rápida del motor presente en Gestionar Posición Abierta al seleccionar la posición
+                at.selectbox(key="pos_gestion_sel_id").set_value(pos["id"]).run()
                 self.assertTrue(
                     any("Motor (" in str(c.value) and "Confluencia:" in str(c.value) and "Impulso:" in str(c.value) for c in at.caption),
                     "Debe mostrarse la vista rápida del motor en Gestionar Posición Abierta.",
@@ -2518,8 +2535,14 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 self.assertEqual(p3_upd["motivo_cierre"], "Manual")
                 self.assertEqual(p3_upd["nota"], "Editada desde diario")
 
-                # Limpiar en lote (solo las del filtro actual: AMD) requiere confirmación
+                # Limpiar en lote (solo las del filtro actual: AMD) deshabilita multiselect y requiere confirmación
+                self.assertFalse(at.multiselect(key="pos_diario_bulk_sel").disabled)
                 at.checkbox(key="pos_diario_bulk_all").set_value(True).run()
+                self.assertTrue(at.multiselect(key="pos_diario_bulk_sel").disabled)
+                at.checkbox(key="pos_diario_bulk_all").set_value(False).run()
+                self.assertFalse(at.multiselect(key="pos_diario_bulk_sel").disabled)
+                at.checkbox(key="pos_diario_bulk_all").set_value(True).run()
+                self.assertTrue(at.multiselect(key="pos_diario_bulk_sel").disabled)
                 self.assertTrue(at.button(key="btn_bulk_borrar_cerradas").disabled)
                 at.checkbox(key="pos_diario_bulk_confirm").set_value(True).run()
                 self.assertFalse(at.button(key="btn_bulk_borrar_cerradas").disabled)
@@ -2607,11 +2630,11 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                     "Con el checkbox desmarcado, el sidebar debe advertir que capturará Desactivada.",
                 )
                 # Marcar el checkbox en 5️⃣ Posiciones (dentro de @st.fragment) debe refrescar el sidebar en vivo
-                # y NO debe resucitar valores fantasma (4.0 / use_conf=False): conserva 4.5 y use_conf=True.
+                # y conservar el último estado editado (4.75 y use_conf=True) sin resucitar valores fantasma (4.0).
                 at.checkbox(key="pos_man_cond_activa").set_value(True).run()
                 self.assertTrue(at.checkbox(key="pos_man_cond_use_conf").value)
                 self.assertAlmostEqual(
-                    float(at.number_input(key="pos_man_cond_conf_min").value), 4.5, places=2
+                    float(at.number_input(key="pos_man_cond_conf_min").value), 4.75, places=2
                 )
                 at.checkbox(key="pos_man_cond_desac").set_value(True).run()
                 at.number_input(key="pos_man_cond_conf_min").set_value(4.75).run()
@@ -2632,6 +2655,8 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 # Desactivar el checkbox manualmente y aplicar 'Chunckie Vivo' -> debe reactivar todo
                 at.checkbox(key="pos_man_cond_activa").set_value(False).run()
                 self.assertFalse(at.checkbox(key="pos_man_cond_activa").value)
+                pid_ab = p_ab["id"]
+                at.selectbox(key="pos_gestion_sel_id").set_value(pid_ab).run()
                 at.sidebar.multiselect(key="presets_aplicar_multiselect").set_value(
                     ["Chunckie Vivo"]
                 ).run()
@@ -2647,7 +2672,6 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 # Regresión Gestionar Posición Abierta: el editor de AAPL abierta también recibe el
                 # Chunckie aplicado (sin modificar disco hasta pulsar 💾 Actualizar) y sus ediciones
                 # vivas son capturadas al guardar un nuevo Chunckie.
-                pid_ab = p_ab["id"]
                 self.assertTrue(at.checkbox(key=f"pos_edit_cond_{pid_ab}_activa").value)
                 self.assertTrue(at.checkbox(key=f"pos_edit_cond_{pid_ab}_desac").value)
                 pos_ab_disk = next(p for p in PositionManager.cargar_posiciones() if p["id"] == pid_ab)
@@ -2655,7 +2679,19 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                     pos_ab_disk["condiciones_cierre"]["activa"],
                     "Aplicar un Chunckie no debe sobrescribir la posición abierta en disco hasta pulsar Actualizar.",
                 )
+                self.assertTrue(
+                    any("Plantilla cargada en este editor" in str(c.value) for c in at.caption),
+                    "Tras aplicar un Chunckie debe mostrarse el aviso de plantilla cargada en el editor.",
+                )
                 at.checkbox(key=f"pos_edit_cond_{pid_ab}_quiebre").set_value(True).run()
+                self.assertFalse(
+                    any("Plantilla cargada en este editor" in str(c.value) for c in at.caption),
+                    "Al editar manualmente una casilla debe desaparecer el aviso de plantilla cargada.",
+                )
+                self.assertTrue(
+                    any("Plantilla activa en sesión:" in str(c.value) for c in at.caption),
+                    "Cuando el editor difiere de la plantilla activa debe mostrarse qué plantilla cargará el botón.",
+                )
                 at.number_input(key=f"pos_edit_cond_{pid_ab}_conf_min").set_value(5.25).run()
                 at.sidebar.text_input(key="input_nombre_preset").set_value("Chunckie Desde Abierta").run()
                 at.sidebar.multiselect(key="presets_secciones_multiselect").set_value(
@@ -2715,6 +2751,1292 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                     float(at.number_input(key="pos_man_cond_imp_min").value), 40.0, places=1
                 )
                 self.assertTrue(at.number_input(key="pos_man_cond_imp_min").proto.set_value)
+
+    def test_trailing_sl_sugerido_y_aplicacion_long_y_short(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta_pos = os.path.join(tmp, "pos_trailing.json")
+            with patch.dict(os.environ, {"TRADING_POSITIONS_JSON": ruta_pos}):
+                pos_l = PositionManager.abrir_posicion(
+                    ticker="AAPL",
+                    direccion="LONG",
+                    precio_entrada=100.0,
+                    cantidad=10.0,
+                    sl=95.0,
+                    tp=120.0,
+                    marco="5m",
+                    entrada_ts="2026-12-03T10:00:00-05:00",
+                )
+                idx = pd.date_range("2026-12-03 10:00", periods=3, freq="5min", tz="America/New_York")
+                df_l = pd.DataFrame(
+                    {
+                        "Open": [100.0, 104.0, 108.0],
+                        "High": [104.5, 109.0, 111.0],
+                        "Low": [99.5, 103.5, 106.5],
+                        "Close": [104.0, 108.5, 110.0],
+                        "EMA_9": [101.0, 104.5, 107.25],
+                        "EMA_21": [99.8, 101.2, 103.40],
+                        "SuperTrend": [96.0, 100.5, 104.0],
+                        "SuperTrend_Dir": [1, 1, 1],
+                    },
+                    index=idx,
+                )
+
+                # Si no está en ganancia, no sugiere trailing
+                self.assertEqual(
+                    PositionManager.calcular_niveles_trailing_sl(
+                        pos_l, df_marco=df_l, precio_actual=99.0
+                    ),
+                    [],
+                )
+
+                # En ganancia (+2R en $110): sugiere +1R ($105), SuperTrend ($104), EMA 9 ($107.25), EMA 21 ($103.40), Mín. vela ($106.50)
+                sugs_l = PositionManager.calcular_niveles_trailing_sl(
+                    pos_l, df_marco=df_l, precio_actual=110.0
+                )
+                por_id_l = {s["id"]: s for s in sugs_l}
+                self.assertEqual(
+                    list(por_id_l.keys()),
+                    ["mas_1r", "supertrend", "ema_9", "ema_21", "ultima_vela"],
+                )
+                self.assertAlmostEqual(por_id_l["mas_1r"]["sl"], 105.0, places=2)
+                self.assertTrue(por_id_l["mas_1r"]["bloquea_ganancia"])
+                self.assertAlmostEqual(por_id_l["mas_1r"]["r_protegido"], 1.0, places=2)
+                self.assertAlmostEqual(por_id_l["mas_1r"]["pnl_protegido_usd"], 50.0, places=2)
+                self.assertAlmostEqual(por_id_l["ema_9"]["sl"], 107.25, places=2)
+                self.assertEqual(por_id_l["ultima_vela"]["etiqueta"], "Mín. vela")
+                self.assertAlmostEqual(por_id_l["ultima_vela"]["sl"], 106.50, places=2)
+
+                # Aplicar Trailing SL a EMA 9 ($107.25) conserva sl_inicial=$95 y bloquea retroceso
+                upd_l = PositionManager.aplicar_trailing_sl(
+                    pos_l["id"],
+                    nuevo_sl=107.25,
+                    precio_actual_ref=110.0,
+                    ts_referencia_iso="2026-12-03T10:15:00-05:00",
+                )
+                self.assertAlmostEqual(float(upd_l["sl"]), 107.25, places=2)
+                self.assertAlmostEqual(float(upd_l["sl_inicial"]), 95.0, places=2)
+                self.assertFalse(upd_l["en_breakeven"])
+
+                # No permite mover SL hacia atrás ni por encima del precio actual
+                with self.assertRaises(ValueError):
+                    PositionManager.aplicar_trailing_sl(
+                        pos_l["id"], nuevo_sl=105.0, precio_actual_ref=110.0
+                    )
+                with self.assertRaises(ValueError):
+                    PositionManager.aplicar_trailing_sl(
+                        pos_l["id"], nuevo_sl=111.0, precio_actual_ref=110.0
+                    )
+
+                # Tras mover SL a 107.25, ninguno de los niveles <= 107.25 debe volver a sugerirse
+                self.assertEqual(
+                    PositionManager.calcular_niveles_trailing_sl(
+                        upd_l, df_marco=df_l, precio_actual=110.0
+                    ),
+                    [],
+                )
+
+                # SHORT en ganancia: valida dirección invertida, SuperTrend bajista y Máx. vela
+                pos_s = PositionManager.abrir_posicion(
+                    ticker="TSLA",
+                    direccion="SHORT",
+                    precio_entrada=200.0,
+                    cantidad=5.0,
+                    sl=210.0,
+                    tp=170.0,
+                    marco="5m",
+                    entrada_ts="2026-12-03T10:00:00-05:00",
+                )
+                df_s = pd.DataFrame(
+                    {
+                        "Open": [200.0, 192.0, 186.0],
+                        "High": [201.0, 194.0, 188.5],
+                        "Low": [191.0, 185.0, 181.0],
+                        "Close": [192.0, 186.0, 182.0],
+                        "EMA_9": [197.0, 193.0, 187.4],
+                        "EMA_21": [199.0, 197.5, 195.0],
+                        "SuperTrend": [206.0, 198.0, 192.0],
+                        "SuperTrend_Dir": [-1, -1, -1],
+                    },
+                    index=idx,
+                )
+                sugs_s = PositionManager.calcular_niveles_trailing_sl(
+                    pos_s, df_marco=df_s, precio_actual=182.0
+                )
+                por_id_s = {s["id"]: s for s in sugs_s}
+                self.assertIn("mas_1r", por_id_s)
+                self.assertAlmostEqual(por_id_s["mas_1r"]["sl"], 190.0, places=2)
+                self.assertIn("supertrend", por_id_s)
+                self.assertEqual(por_id_s["ultima_vela"]["etiqueta"], "Máx. vela")
+                self.assertAlmostEqual(por_id_s["ultima_vela"]["sl"], 188.5, places=2)
+
+                upd_s = PositionManager.aplicar_trailing_sl(
+                    pos_s["id"],
+                    nuevo_sl=190.0,
+                    precio_actual_ref=182.0,
+                    ts_referencia_iso="2026-12-03T10:15:00-05:00",
+                )
+                self.assertAlmostEqual(float(upd_s["sl"]), 190.0, places=2)
+                with self.assertRaises(ValueError):
+                    PositionManager.aplicar_trailing_sl(
+                        pos_s["id"], nuevo_sl=195.0, precio_actual_ref=182.0
+                    )
+
+    def test_cierre_masivo_flat_eod_y_omision_sin_precio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta_pos = os.path.join(tmp, "pos_eod.json")
+            with patch.dict(os.environ, {"TRADING_POSITIONS_JSON": ruta_pos}):
+                p1 = PositionManager.abrir_posicion(
+                    ticker="AAPL",
+                    direccion="LONG",
+                    precio_entrada=100.0,
+                    cantidad=10.0,
+                    sl=95.0,
+                    tp=115.0,
+                    nota="Setup ORB",
+                    entrada_ts="2026-12-03T09:45:00-05:00",
+                )
+                p2 = PositionManager.abrir_posicion(
+                    ticker="NVDA",
+                    direccion="SHORT",
+                    precio_entrada=150.0,
+                    cantidad=4.0,
+                    sl=155.0,
+                    tp=135.0,
+                    entrada_ts="2026-12-03T10:00:00-05:00",
+                )
+                p3 = PositionManager.abrir_posicion(
+                    ticker="MSFT",
+                    direccion="LONG",
+                    precio_entrada=400.0,
+                    cantidad=2.0,
+                    sl=390.0,
+                    tp=420.0,
+                    entrada_ts="2026-12-03T10:30:00-05:00",
+                )
+                evaluaciones = [
+                    {**p1, "precio_actual": 106.0},  # +$60.00 (+1.2R)
+                    {**p2, "precio_actual": 145.0},  # +$20.00 (+1.0R)
+                    {**p3, "precio_actual": None},   # sin precio -> se omite
+                ]
+
+                res = PositionManager.cerrar_todas_posiciones_abiertas(
+                    evaluaciones,
+                    motivo_cierre="Cierre EOD",
+                    salida_ts="2026-12-03T15:55:00-05:00",
+                    nota="Flat antes cierre",
+                )
+                self.assertEqual(res["n_cerradas"], 2)
+                self.assertEqual(res["n_omitidas"], 1)
+                self.assertEqual(res["omitidas"][0]["ticker"], "MSFT")
+                self.assertAlmostEqual(res["pnl_total_usd"], 80.0, places=2)
+
+                todas = PositionManager.cargar_posiciones()
+                por_tk = {p["ticker"]: p for p in todas}
+                self.assertEqual(por_tk["AAPL"]["estado"], "CERRADA")
+                self.assertEqual(por_tk["AAPL"]["motivo_cierre"], "Cierre EOD")
+                self.assertAlmostEqual(float(por_tk["AAPL"]["pnl_usd_realizado"]), 60.0, places=2)
+                self.assertAlmostEqual(float(por_tk["AAPL"]["r_realizado"]), 1.2, places=2)
+                self.assertEqual(por_tk["AAPL"]["nota"], "Setup ORB | Flat antes cierre")
+
+                self.assertEqual(por_tk["NVDA"]["estado"], "CERRADA")
+                self.assertAlmostEqual(float(por_tk["NVDA"]["pnl_usd_realizado"]), 20.0, places=2)
+                self.assertAlmostEqual(float(por_tk["NVDA"]["r_realizado"]), 1.0, places=2)
+                self.assertEqual(por_tk["NVDA"]["nota"], "Flat antes cierre")
+
+                # MSFT sin precio sigue abierta intacta
+                self.assertEqual(por_tk["MSFT"]["estado"], "ABIERTA")
+
+    def test_expander_registrar_nueva_posicion_no_se_cierra_sin_accion_usuario(self):
+        from datetime import datetime
+        from streamlit.testing.v1 import AppTest
+        import ui.market_service as ms
+        from positions_manager import TZ_NY
+        from ui.presets_manager import PresetManager
+
+        viernes_ny = datetime(2026, 12, 4, 15, 0, tzinfo=TZ_NY)
+        pool = _crear_pool_sintetico_con_rebote_sl()
+
+        def fake_intra(tickers_tuple, **kw):
+            return (
+                {
+                    t: {k: v for k, v in pool[t].items() if k in ("5m", "15m", "1h", "4h")}
+                    for t in tickers_tuple
+                    if t in pool
+                },
+                1700000000.0,
+            )
+
+        def fake_diario(tickers_tuple, **kw):
+            return (
+                {
+                    t: {k: v for k, v in pool[t].items() if k in ("1D", "1W")}
+                    for t in tickers_tuple
+                    if t in pool
+                },
+                1700000000.0,
+            )
+
+        def _toggle_expander_como_navegador(at_inst, abierto: bool):
+            exp = next(e for e in at_inst.expander if "Registrar Nueva" in str(e.label))
+            exp_id = exp.proto.id
+            ws = at_inst._tree.get_widget_states()
+            for w in ws.widgets:
+                if w.id == exp_id:
+                    w.bool_value = abierto
+                    break
+            else:
+                w_new = ws.widgets.add()
+                w_new.id = exp_id
+                w_new.bool_value = abierto
+            at_inst._run(ws, timeout=25)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {
+                "TRADING_CONFIG_CSV": os.path.join(tmp, "cfg.csv"),
+                "TRADING_PRESETS_JSON": os.path.join(tmp, "presets.json"),
+                "TRADING_POSITIONS_JSON": os.path.join(tmp, "positions.json"),
+            }
+            with patch.dict(os.environ, env), patch.object(
+                ms, "cargar_intradia_cacheado", side_effect=fake_intra
+            ), patch.object(
+                ms, "cargar_diario_semanal_cacheado", side_effect=fake_diario
+            ), patch.object(
+                PositionManager, "ahora_ny", return_value=viernes_ny
+            ):
+                p_ab = PositionManager.abrir_posicion(
+                    ticker="AAPL",
+                    direccion="LONG",
+                    precio_entrada=220.0,
+                    cantidad=5.0,
+                    entrada_ts="2026-12-03T10:00:00-05:00",
+                    ignorar_limites_riesgo=True,
+                )
+                PresetManager.guardar_preset(
+                    "test",
+                    ["condiciones_pos"],
+                    {
+                        "condiciones_cierre_default": {
+                            "activa": True,
+                            "marco_eval": "5m",
+                            "accion": "confirmar",
+                            "logica": "O",
+                            "en_neutral": True,
+                            "en_quiebre_brusco": True,
+                            "en_senal_contraria": False,
+                        }
+                    },
+                )
+                at = AppTest.from_file(
+                    os.path.join(ROOT_DIR, "ui", "app.py"), default_timeout=25
+                )
+                at.run()
+                self.assertEqual(len(at.exception), 0)
+                self.assertFalse(at.session_state["exp_pos_registrar_nueva"])
+
+                # 1) Usuario abre el expander como en navegador real
+                _toggle_expander_como_navegador(at, True)
+                self.assertTrue(at.session_state["exp_pos_registrar_nueva"])
+
+                # 2) Aplicar Chunckie en sidebar (dispara st.rerun() antes de tab5) -> sigue abierto
+                at.sidebar.multiselect(key="presets_aplicar_multiselect").set_value(
+                    ["test"]
+                ).run()
+                at.sidebar.button(key="btn_aplicar_presets_parciales").click().run()
+                self.assertEqual(len(at.exception), 0)
+                self.assertTrue(at.session_state["exp_pos_registrar_nueva"])
+
+                # 3) Deshacer Chunckie en sidebar -> sigue abierto
+                at.sidebar.button(key="btn_deshacer_preset").click().run()
+                self.assertEqual(len(at.exception), 0)
+                self.assertTrue(at.session_state["exp_pos_registrar_nueva"])
+
+                # 4) Volver a aplicar Chunckie y pulsar Actualizar en posición abierta (rerun arriba del form) -> sigue abierto
+                at.sidebar.multiselect(key="presets_aplicar_multiselect").set_value(
+                    ["test"]
+                ).run()
+                at.sidebar.button(key="btn_aplicar_presets_parciales").click().run()
+                at.selectbox(key="pos_gestion_sel_id").set_value(p_ab["id"]).run()
+                at.button(key=f"btn_upd_pos_{p_ab['id']}").click().run()
+                self.assertEqual(len(at.exception), 0)
+                self.assertTrue(at.session_state["exp_pos_registrar_nueva"])
+
+                # 5) Guardar plantilla dentro de Registrar Nueva Posición -> sigue abierto
+                at.radio(key="pos_modo_alta_radio").set_value(
+                    "Entrada manual (ticker y fecha/hora)"
+                ).run()
+                at.button(key="btn_guardar_tpl_cond_man").click().run()
+                self.assertEqual(len(at.exception), 0)
+                self.assertTrue(at.session_state["exp_pos_registrar_nueva"])
+
+                # 6) Usuario cierra explícitamente el expander -> queda cerrado tras reruns
+                _toggle_expander_como_navegador(at, False)
+                self.assertFalse(at.session_state["exp_pos_registrar_nueva"])
+                at.sidebar.button(key="btn_aplicar_presets_parciales").click().run()
+                self.assertFalse(at.session_state["exp_pos_registrar_nueva"])
+
+                # 7) Último estado de checkboxes se conserva al desactivar/reactivar (incluso todos sin marcar)
+                _toggle_expander_como_navegador(at, True)
+                at.checkbox(key="pos_man_cond_desac").set_value(True).run()
+                at.checkbox(key="pos_man_cond_contraria").set_value(True).run()
+                at.checkbox(key="pos_man_cond_neutral").set_value(False).run()
+                at.checkbox(key="pos_man_cond_quiebre").set_value(False).run()
+                at.checkbox(key="pos_man_cond_activa").set_value(False).run()
+                at.checkbox(key="pos_man_cond_activa").set_value(True).run()
+                self.assertTrue(at.checkbox(key="pos_man_cond_desac").value)
+                self.assertTrue(at.checkbox(key="pos_man_cond_contraria").value)
+                self.assertFalse(at.checkbox(key="pos_man_cond_neutral").value)
+                self.assertFalse(at.checkbox(key="pos_man_cond_quiebre").value)
+
+                # Dejar TODOS los checkboxes sin marcar y desactivar/reactivar -> vuelven TODOS sin marcar
+                at.checkbox(key="pos_man_cond_desac").set_value(False).run()
+                at.checkbox(key="pos_man_cond_contraria").set_value(False).run()
+                at.checkbox(key="pos_man_cond_activa").set_value(False).run()
+                at.checkbox(key="pos_man_cond_activa").set_value(True).run()
+                self.assertFalse(at.checkbox(key="pos_man_cond_desac").value)
+                self.assertFalse(at.checkbox(key="pos_man_cond_contraria").value)
+                self.assertFalse(at.checkbox(key="pos_man_cond_neutral").value)
+                self.assertFalse(at.checkbox(key="pos_man_cond_quiebre").value)
+                self.assertFalse(at.checkbox(key="pos_man_cond_use_conf").value)
+                self.assertFalse(at.checkbox(key="pos_man_cond_use_imp").value)
+                self.assertFalse(at.checkbox(key="pos_man_cond_solo_gan").value)
+
+                # 8) Expander de 'Registrar posición rápida desde el tablero' (Tab 1) tampoco se cierra solo
+                exp_t1 = next(e for e in at.expander if "Registrar posición rápida" in str(e.label))
+                ws_t1 = at._tree.get_widget_states()
+                for w in ws_t1.widgets:
+                    if w.id == exp_t1.proto.id:
+                        w.bool_value = True
+                        break
+                else:
+                    w_n = ws_t1.widgets.add()
+                    w_n.id = exp_t1.proto.id
+                    w_n.bool_value = True
+                at._run(ws_t1, timeout=25)
+                self.assertTrue(at.session_state["exp_tab1_pos_rapida"])
+                at.sidebar.button(key="btn_aplicar_presets_parciales").click().run()
+                self.assertTrue(at.session_state["exp_tab1_pos_rapida"])
+                at.sidebar.button(key="btn_deshacer_preset").click().run()
+                self.assertTrue(at.session_state["exp_tab1_pos_rapida"])
+
+                # Cerrar explícitamente el expander de Tab 1 -> permanece cerrado
+                exp_t1_c = next(e for e in at.expander if "Registrar posición rápida" in str(e.label))
+                ws_t1_c = at._tree.get_widget_states()
+                for w in ws_t1_c.widgets:
+                    if w.id == exp_t1_c.proto.id:
+                        w.bool_value = False
+                        break
+                else:
+                    w_c = ws_t1_c.widgets.add()
+                    w_c.id = exp_t1_c.proto.id
+                    w_c.bool_value = False
+                at._run(ws_t1_c, timeout=25)
+                self.assertFalse(at.session_state["exp_tab1_pos_rapida"])
+                at.sidebar.button(key="btn_aplicar_presets_parciales").click().run()
+                self.assertFalse(at.session_state["exp_tab1_pos_rapida"])
+
+    def test_eliminar_posiciones_abiertas_en_lote_y_cierre_masivo_sin_desplegable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pos_path = os.path.join(tmp, "pos_lote_ab.json")
+            with patch.dict(os.environ, {"TRADING_POSITIONS_JSON": pos_path}):
+                p1 = PositionManager.abrir_posicion(
+                    ticker="NVDA",
+                    direccion="LONG",
+                    precio_entrada=120.0,
+                    cantidad=10.0,
+                    entrada_ts="2026-12-04T10:00:00-05:00",
+                    ignorar_limites_riesgo=True,
+                )
+                p2 = PositionManager.abrir_posicion(
+                    ticker="PLTR",
+                    direccion="LONG",
+                    precio_entrada=50.0,
+                    cantidad=5.0,
+                    entrada_ts="2026-12-04T10:05:00-05:00",
+                    ignorar_limites_riesgo=True,
+                )
+                p3 = PositionManager.abrir_posicion(
+                    ticker="AAPL",
+                    direccion="LONG",
+                    precio_entrada=200.0,
+                    cantidad=2.0,
+                    entrada_ts="2026-12-04T10:10:00-05:00",
+                    ignorar_limites_riesgo=True,
+                )
+                PositionManager.cerrar_posicion(
+                    p3["id"],
+                    precio_salida=205.0,
+                    motivo_cierre="Manual",
+                    salida_ts="2026-12-04T11:00:00-05:00",
+                )
+
+                # Intentar borrar p1 (abierta) y p3 (cerrada): solo borra p1, nunca toca cerradas ni p2
+                n_del = PositionManager.eliminar_posiciones_abiertas([p1["id"], p3["id"]])
+                self.assertEqual(n_del, 1)
+                restantes = PositionManager.cargar_posiciones()
+                ids_rest = {p["id"] for p in restantes}
+                self.assertNotIn(p1["id"], ids_rest)
+                self.assertIn(p2["id"], ids_rest)
+                self.assertIn(p3["id"], ids_rest)
+
+    def test_operaciones_ficticias_ciclo_aislamiento_riesgo_y_replay(self):
+        from ui.charts_view import IntradayChartsView
+        from ui.notifications_ntfy import NtfyNotifier
+        from replay_engine import recortar_datos_mtf_en_instante
+
+        pool = _crear_pool_sintetico_con_rebote_sl()
+        df_5m = pool["NVDA"]["5m"]
+        ts_entrada_fict = df_5m.index[-8].isoformat()
+        ts_corte_replay = df_5m.index[-4].isoformat()  # Antes de la vela -3 que toca SL
+
+        datos_replay = recortar_datos_mtf_en_instante(
+            pool, ts_corte_replay, marco_activo="5m"
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pos_path = os.path.join(tmp, "pos_fict.json")
+            with patch.dict(os.environ, {"TRADING_POSITIONS_JSON": pos_path}):
+                # 1) Abrir una posición real y una ficticia sobre el mismo ticker
+                p_real = PositionManager.abrir_posicion(
+                    ticker="NVDA",
+                    direccion="LONG",
+                    precio_entrada=120.0,
+                    cantidad=10.0,
+                    sl=119.0,
+                    tp=123.0,
+                    marco="5m",
+                    setup="PULLBACK",
+                    entrada_ts=df_5m.index[-6].isoformat(),
+                    ficticia=False,
+                )
+                p_fict = PositionManager.abrir_posicion(
+                    ticker="NVDA",
+                    direccion="LONG",
+                    precio_entrada=120.0,
+                    cantidad=10.0,
+                    sl=119.0,
+                    tp=123.0,
+                    marco="5m",
+                    setup="PULLBACK",
+                    entrada_ts=ts_entrada_fict,
+                    ficticia=True,
+                )
+                self.assertFalse(p_real["ficticia"])
+                self.assertTrue(p_fict["ficticia"])
+
+                # 2) Aislamiento de capital disponible entre reales y ficticias
+                todas = PositionManager.cargar_posiciones()
+                cap_real = PositionManager.calcular_capital_disponible(
+                    todas, capital_cuenta=10000.0, solo_ficticias=False
+                )
+                cap_fict = PositionManager.calcular_capital_disponible(
+                    todas, capital_cuenta=10000.0, solo_ficticias=True
+                )
+                self.assertEqual(cap_real["n_abiertas"], 1)
+                self.assertEqual(cap_real["capital_invertido"], 1200.0)
+                self.assertEqual(cap_fict["n_abiertas"], 1)
+                self.assertEqual(cap_fict["capital_invertido"], 1200.0)
+
+                # 3) Evaluación dual: real contra datos_mtf_raw (SL tocado en -3), ficticia contra Replay -4 (sin SL tocado aún)
+                evals = PositionManager.evaluar_posiciones_abiertas(
+                    todas,
+                    pool,
+                    datos_mtf_ficticias=datos_replay,
+                )
+                ev_real = next(e for e in evals if e["id"] == p_real["id"])
+                ev_fict = next(e for e in evals if e["id"] == p_fict["id"])
+                self.assertFalse(ev_real["ficticia"])
+                self.assertTrue(ev_fict["ficticia"])
+                self.assertTrue(ev_real["sl_tocado"])
+                self.assertFalse(ev_fict["sl_tocado"])
+
+                # 4) Gráfico de velas etiqueta las líneas de la posición ficticia
+                fig = IntradayChartsView.graficar_velas_mtf(
+                    df_5m.tail(30),
+                    "NVDA",
+                    "5m",
+                    posiciones_ticker=[ev_fict],
+                )
+                anotaciones = [str(getattr(a, "text", "")) for a in (fig.layout.annotations or [])]
+                self.assertTrue(
+                    any("Ficticia" in txt and "Entrada" in txt for txt in anotaciones),
+                    f"Falta etiqueta Ficticia en gráfico: {anotaciones}",
+                )
+
+                # 5) Notificador ntfy ignora posiciones ficticias
+                notificador = NtfyNotifier(
+                    tema="test_topic_fict",
+                    alertar_posiciones=True,
+                    modo_async=False,
+                )
+                ev_fict_alerta = dict(ev_fict, evento_critico="SL_TOCADO", sl_tocado=True)
+                with patch.object(notificador, "enviar", return_value=True) as mock_env:
+                    env_n = notificador.procesar_posiciones_abiertas(
+                        [ev_fict_alerta],
+                        marco="5m",
+                        estado_key="test_ntfy_fict_skip",
+                    )
+                    self.assertEqual(env_n, 0)
+                    self.assertEqual(mock_env.call_count, 0)
+
+                # 6) Cierre parcial y cierre masivo solo_ficticias conservan ficticia=True y no tocan la real
+                parc = PositionManager.cerrar_posicion(
+                    p_fict["id"],
+                    precio_salida=110.0,
+                    motivo_cierre="SL",
+                    salida_ts="2026-12-04T11:00:00-05:00",
+                    cantidad_cerrar=4.0,
+                )
+                self.assertTrue(parc["ficticia"])
+                self.assertTrue(parc["es_parcial"])
+
+                evals_post = PositionManager.evaluar_posiciones_abiertas(
+                    PositionManager.cargar_posiciones(),
+                    pool,
+                    datos_mtf_ficticias=datos_replay,
+                )
+                res_bulk = PositionManager.cerrar_todas_posiciones_abiertas(
+                    evals_post,
+                    motivo_cierre="Cierre EOD",
+                    salida_ts=ts_corte_replay,
+                    solo_ficticias=True,
+                )
+                self.assertEqual(res_bulk["n_cerradas"], 1)
+                self.assertTrue(res_bulk["cerradas"][0]["ficticia"])
+
+                finales = PositionManager.cargar_posiciones()
+                ab_final = [p for p in finales if p["estado"] == "ABIERTA"]
+                cerr_final = [p for p in finales if p["estado"] == "CERRADA"]
+                self.assertEqual(len(ab_final), 1)
+                self.assertEqual(ab_final[0]["id"], p_real["id"])  # La real sigue intacta
+                self.assertEqual(len(cerr_final), 2)
+                self.assertTrue(all(p["ficticia"] for p in cerr_final))
+
+                # 7) Límite de pérdida diaria ignora por completo pérdidas ficticias
+                lim = PositionManager.evaluar_limite_perdida_diaria(
+                    [],
+                    cerr_final,
+                    capital_cuenta=1000.0,
+                    activo=True,
+                    tipo_limite="$",
+                    valor_limite=10.0,
+                    fecha_ref=pd.Timestamp("2026-12-04").date(),
+                )
+                self.assertFalse(lim["alcanzado"])
+                self.assertEqual(lim["perdida_hoy_usd"], 0.0)
+
+                # 8) Filtro del diario separa reales vs ficticias
+                self.assertEqual(
+                    len(PositionManager.filtrar_cerradas(cerr_final, tipo_operacion="Solo ficticias")),
+                    2,
+                )
+                self.assertEqual(
+                    len(PositionManager.filtrar_cerradas(cerr_final, tipo_operacion="Solo reales")),
+                    0,
+                )
+
+    def test_flujo_ui_operaciones_ficticias_backtesting_en_replay(self):
+        from streamlit.testing.v1 import AppTest
+        import ui.market_service as ms
+
+        pool = _crear_pool_sintetico_con_rebote_sl()
+
+        def fake_intra(tickers_tuple, **kw):
+            return (
+                {t: {k: v for k, v in pool[t].items() if k in ("5m", "15m", "1h", "4h")} for t in tickers_tuple if t in pool},
+                1700000000.0,
+            )
+
+        def fake_diario(tickers_tuple, **kw):
+            return (
+                {t: {k: v for k, v in pool[t].items() if k in ("1D", "1W")} for t in tickers_tuple if t in pool},
+                1700000000.0,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = os.path.join(tmp, "cfg.csv")
+            presets_path = os.path.join(tmp, "presets.json")
+            pos_path = os.path.join(tmp, "positions.json")
+            # Simular fin de semana (sábado) para comprobar que Backtesting en Replay sí permite abrir ficticias
+            sabado_ny = pd.Timestamp("2026-12-05 14:30", tz="America/New_York").to_pydatetime()
+            with patch.dict(
+                os.environ,
+                {
+                    "TRADING_CONFIG_CSV": csv_path,
+                    "TRADING_PRESETS_JSON": presets_path,
+                    "TRADING_POSITIONS_JSON": pos_path,
+                },
+            ), patch.object(ms, "cargar_intradia_cacheado", side_effect=fake_intra), patch.object(
+                ms, "cargar_diario_semanal_cacheado", side_effect=fake_diario
+            ), patch.object(ms, "_verificar_ticker_en_yf", return_value=True), patch.object(
+                PositionManager, "ahora_ny", return_value=sabado_ny
+            ):
+                at = AppTest.from_file(os.path.join(ROOT_DIR, "ui", "app.py"), default_timeout=25)
+                at.run()
+                self.assertEqual(len(at.exception), 0)
+
+                # Activar Modo Replay: debe aparecer checkbox de operaciones ficticias (apagado por defecto)
+                at.sidebar.toggle(key="toggle_modo_replay").set_value(True).run()
+                self.assertEqual(len(at.exception), 0)
+                chk_fict = at.sidebar.checkbox(key="chk_replay_operaciones_ficticias")
+                self.assertFalse(chk_fict.value)
+
+                # Retroceder 2 velas para poder avanzar luego
+                at.sidebar.button(key="btn_replay_prev").click().run()
+                at.sidebar.button(key="btn_replay_prev").click().run()
+                ts_replay_apertura = str(at.session_state["replay_ts_iso"])
+
+                # Activar checkbox de operaciones ficticias (Backtesting)
+                at.sidebar.checkbox(key="chk_replay_operaciones_ficticias").set_value(True).run()
+                self.assertEqual(len(at.exception), 0)
+
+                # Abrir posición ficticia desde Tab 1 (debe funcionar incluso en sábado y llevar etiqueta FICTICIA)
+                btn_t1 = at.button(key="btn_tab1_tomar_posicion")
+                self.assertIn("FICTICIA", str(btn_t1.label))
+                btn_t1.click().run()
+                self.assertEqual(len(at.exception), 0)
+
+                pos_guardadas = PositionManager.cargar_posiciones()
+                self.assertEqual(len(pos_guardadas), 1)
+                pos_f = pos_guardadas[0]
+                self.assertTrue(pos_f["ficticia"])
+                self.assertEqual(pos_f["entrada_ts"], ts_replay_apertura)
+
+                # Verificar marca "🧪 Ficticia" en tabla de Posiciones Abiertas, chip de Tab 1 y selector de gestión
+                tbl_ab = next(
+                    df.value
+                    for df in at.dataframe
+                    if isinstance(df.value, pd.DataFrame) and "Tipo" in df.value.columns and "Estado" in df.value.columns
+                )
+                self.assertEqual(tbl_ab.iloc[0]["Tipo"], "🧪 Ficticia")
+                self.assertTrue(
+                    any("🧪 Ficticia" in str(c.value) for c in at.caption),
+                    "Falta marca 🧪 Ficticia en el chip de Tab 1.",
+                )
+
+                # Avanzar 1 vela en Replay y cerrar la posición ficticia desde Tab 5
+                at.sidebar.button(key="btn_replay_next").click().run()
+                self.assertEqual(len(at.exception), 0)
+                ts_replay_cierre = str(at.session_state["replay_ts_iso"])
+                self.assertNotEqual(ts_replay_cierre, ts_replay_apertura)
+
+                at.selectbox(key="pos_gestion_sel_id").set_value(pos_f["id"]).run()
+                self.assertEqual(len(at.exception), 0)
+                at.button(key=f"btn_cerrar_pos_{pos_f['id']}").click().run()
+                self.assertEqual(len(at.exception), 0)
+
+                pos_post = PositionManager.cargar_posiciones()
+                self.assertEqual(pos_post[0]["estado"], "CERRADA")
+                self.assertTrue(pos_post[0]["ficticia"])
+                self.assertEqual(pos_post[0]["salida_ts"], ts_replay_cierre)
+
+                # Diario debe mostrar "🧪 Ficticia" y filtrar correctamente por tipo
+                tbl_diario = next(
+                    df.value
+                    for df in at.dataframe
+                    if isinstance(df.value, pd.DataFrame) and "Tipo" in df.value.columns and "Salida NY" in df.value.columns
+                )
+                self.assertEqual(tbl_diario.iloc[0]["Tipo"], "🧪 Ficticia")
+
+                at.selectbox(key="pos_diario_filtro_tipo").set_value("Solo reales").run()
+                self.assertEqual(len(at.exception), 0)
+                self.assertTrue(
+                    any("No hay operaciones cerradas que coincidan con el filtro" in str(i.value) for i in at.info)
+                )
+
+    def test_persistencia_global_expanders_al_refrescar_pagina(self):
+        from streamlit.testing.v1 import AppTest
+        import ui.market_service as ms
+
+        pool = _crear_pool_sintetico_con_rebote_sl()
+
+        def fake_intra(tickers_tuple, **kw):
+            return (
+                {t: {k: v for k, v in pool[t].items() if k in ("5m", "15m", "1h", "4h")} for t in tickers_tuple if t in pool},
+                1700000000.0,
+            )
+
+        def fake_diario(tickers_tuple, **kw):
+            return (
+                {t: {k: v for k, v in pool[t].items() if k in ("1D", "1W")} for t in tickers_tuple if t in pool},
+                1700000000.0,
+            )
+
+        def _toggle_exp(at_inst, container, label_substr: str, abierto: bool):
+            exp = next(e for e in container.expander if label_substr in str(e.label))
+            ws = at_inst._tree.get_widget_states()
+            for w in ws.widgets:
+                if w.id == exp.proto.id:
+                    w.bool_value = abierto
+                    break
+            else:
+                w_n = ws.widgets.add()
+                w_n.id = exp.proto.id
+                w_n.bool_value = abierto
+            at_inst._run(ws, timeout=25)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = os.path.join(tmp, "cfg.csv")
+            presets_path = os.path.join(tmp, "presets.json")
+            pos_path = os.path.join(tmp, "positions.json")
+            with patch.dict(
+                os.environ,
+                {
+                    "TRADING_CONFIG_CSV": csv_path,
+                    "TRADING_PRESETS_JSON": presets_path,
+                    "TRADING_POSITIONS_JSON": pos_path,
+                },
+            ), patch.object(ms, "cargar_intradia_cacheado", side_effect=fake_intra), patch.object(
+                ms, "cargar_diario_semanal_cacheado", side_effect=fake_diario
+            ), patch.object(ms, "_verificar_ticker_en_yf", return_value=True):
+                at = AppTest.from_file(os.path.join(ROOT_DIR, "ui", "app.py"), default_timeout=25)
+                at.run()
+                self.assertEqual(len(at.exception), 0)
+
+                # Abrir varios expanders del sidebar y de pestañas principales
+                _toggle_exp(at, at.sidebar, "Configuración", True)
+                _toggle_exp(at, at.sidebar, "Historial y Replay", True)
+                _toggle_exp(at, at, "Registrar posición rápida", True)
+                self.assertTrue(at.session_state["exp_sb_config"])
+                self.assertTrue(at.session_state["exp_sb_historial_replay"])
+                self.assertTrue(at.session_state["exp_tab1_pos_rapida"])
+
+                exp_qp = at.query_params.get("exp")
+                exp_qp_str = exp_qp[0] if isinstance(exp_qp, list) else str(exp_qp or "")
+                self.assertIn("cfg:1", exp_qp_str)
+                self.assertIn("rep:1", exp_qp_str)
+                self.assertIn("t1p:1", exp_qp_str)
+
+                # Simular F5 (recarga completa de navegador conservando query_params)
+                at_reload = AppTest.from_file(os.path.join(ROOT_DIR, "ui", "app.py"), default_timeout=25)
+                at_reload.query_params["exp"] = exp_qp_str
+                at_reload.run()
+                self.assertEqual(len(at_reload.exception), 0)
+                self.assertTrue(at_reload.session_state["exp_sb_config"])
+                self.assertTrue(at_reload.session_state["exp_sb_historial_replay"])
+                self.assertTrue(at_reload.session_state["exp_tab1_pos_rapida"])
+                self.assertFalse(at_reload.session_state["exp_sb_riesgo"])
+
+    def test_abrir_posicion_por_monto_usd_en_tres_formularios(self):
+        from streamlit.testing.v1 import AppTest
+        import ui.market_service as ms
+        from ui.tab_posiciones_view import calcular_cantidad_desde_monto
+
+        # 1) Pruebas unitarias de conversión Monto ($) -> Acciones
+        c_ent = calcular_cantidad_desde_monto(
+            1000.0, 60.0, permitir_fraccionadas=False, gestion_riesgo_activa=True
+        )
+        self.assertIsNone(c_ent["error"])
+        self.assertEqual(c_ent["cantidad"], 16.0)
+        self.assertEqual(c_ent["inversion_real"], 960.0)
+        self.assertEqual(c_ent["sobrante_usd"], 40.0)
+
+        c_insuf = calcular_cantidad_desde_monto(
+            50.0, 60.0, permitir_fraccionadas=False, gestion_riesgo_activa=True
+        )
+        self.assertEqual(c_insuf["cantidad"], 0.0)
+        self.assertIn("no alcanza para comprar 1 acción entera", str(c_insuf["error"]))
+
+        c_frac = calcular_cantidad_desde_monto(
+            1000.0, 60.0, permitir_fraccionadas=True, gestion_riesgo_activa=True
+        )
+        self.assertIsNone(c_frac["error"])
+        self.assertAlmostEqual(c_frac["cantidad"], 16.6667, places=4)
+
+        # 2) Pruebas UI en Tab 1 (rápida), Tab 5 (radar) y Tab 5 (manual)
+        pool = _crear_pool_sintetico_con_rebote_sl()
+
+        def fake_intra(tickers_tuple, **kw):
+            return (
+                {t: {k: v for k, v in pool[t].items() if k in ("5m", "15m", "1h", "4h")} for t in tickers_tuple if t in pool},
+                1700000000.0,
+            )
+
+        def fake_diario(tickers_tuple, **kw):
+            return (
+                {t: {k: v for k, v in pool[t].items() if k in ("1D", "1W")} for t in tickers_tuple if t in pool},
+                1700000000.0,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = os.path.join(tmp, "cfg.csv")
+            presets_path = os.path.join(tmp, "presets.json")
+            pos_path = os.path.join(tmp, "positions.json")
+            with patch.dict(
+                os.environ,
+                {
+                    "TRADING_CONFIG_CSV": csv_path,
+                    "TRADING_PRESETS_JSON": presets_path,
+                    "TRADING_POSITIONS_JSON": pos_path,
+                },
+            ), patch.object(ms, "cargar_intradia_cacheado", side_effect=fake_intra), patch.object(
+                ms, "cargar_diario_semanal_cacheado", side_effect=fake_diario
+            ), patch.object(ms, "_verificar_ticker_en_yf", return_value=True), patch.object(
+                PositionManager,
+                "ahora_ny",
+                return_value=pd.Timestamp("2026-12-04 14:30", tz="America/New_York").to_pydatetime(),
+            ):
+                at = AppTest.from_file(os.path.join(ROOT_DIR, "ui", "app.py"), default_timeout=25)
+                at.run()
+                self.assertEqual(len(at.exception), 0)
+
+                # A) Tab 1: Registrar posición rápida usando Monto ($)
+                at.radio(key="tab1_q_modo_tamano").set_value("Monto ($)").run()
+                self.assertEqual(len(at.exception), 0)
+                tk_t1 = str(at.selectbox(key="tab1_pos_rapida_ticker").value)
+                dir_t1 = str(at.selectbox(key=f"tab1_q_dir_{tk_t1}").value)
+                px_t1 = float(at.number_input(key=f"tab1_q_px_{tk_t1}").value)
+                at.number_input(key=f"tab1_q_sl_{tk_t1}_{dir_t1}").set_value(0.0).run()
+                at.number_input(key=f"tab1_q_monto_{tk_t1}_{dir_t1}").set_value(1000.0).run()
+                at.button(key="btn_tab1_tomar_posicion").click().run()
+                self.assertEqual(len(at.exception), 0)
+                pos_list = PositionManager.cargar_posiciones()
+                self.assertEqual(len(pos_list), 1)
+                self.assertEqual(pos_list[0]["cantidad"], float(int(1000.0 // px_t1)))
+
+                # B) Tab 5: Entrada manual usando Monto ($)
+                at.radio(key="pos_modo_alta_radio").set_value("Entrada manual (ticker y fecha/hora)").run()
+                at.radio(key="pos_man_modo_tamano").set_value("Monto ($)").run()
+                at.text_input(key="pos_man_ticker").set_value("NVDA").run()
+                at.number_input(key="pos_man_px").set_value(120.0).run()
+                # Monto insuficiente (< 1 acción entera con fraccionadas OFF) -> botón deshabilitado
+                at.number_input(key="pos_man_monto").set_value(50.0).run()
+                self.assertTrue(at.button(key="btn_abrir_pos_manual").disabled)
+                # Monto $1,000 a $120 -> 8 acciones enteras
+                at.number_input(key="pos_man_monto").set_value(1000.0).run()
+                self.assertFalse(at.button(key="btn_abrir_pos_manual").disabled)
+                at.button(key="btn_abrir_pos_manual").click().run()
+                self.assertEqual(len(at.exception), 0)
+                pos_list2 = PositionManager.cargar_posiciones()
+                self.assertEqual(len(pos_list2), 2)
+                self.assertEqual(pos_list2[1]["ticker"], "NVDA")
+                self.assertEqual(pos_list2[1]["cantidad"], 8.0)
+
+                # C) Tab 5: Desde señal / radar usando Monto ($)
+                at.radio(key="pos_modo_alta_radio").set_value("Desde señal / radar").run()
+                at.radio(key="pos_rad_modo_tamano").set_value("Monto ($)").run()
+                tk_r = str(at.selectbox(key="pos_alta_radar_ticker").value)
+                dir_r = str(at.selectbox(key=f"pos_new_dir_{tk_r}").value)
+                px_r = float(at.number_input(key=f"pos_new_px_{tk_r}").value)
+                at.number_input(key=f"pos_new_sl_{tk_r}_{dir_r}").set_value(0.0).run()
+                at.number_input(key=f"pos_new_monto_{tk_r}_{dir_r}").set_value(600.0).run()
+                at.button(key="btn_abrir_pos_radar").click().run()
+                self.assertEqual(len(at.exception), 0)
+                pos_list3 = PositionManager.cargar_posiciones()
+                self.assertEqual(len(pos_list3), 3)
+                self.assertEqual(pos_list3[2]["cantidad"], float(int(600.0 // px_r)))
+
+    def test_selector_activo_rapido_y_radar_no_salta_al_cambiar_veredictos_y_orden(self):
+        """
+        Regresión: al avanzar/retroceder velas en Replay (o en auto-refresh) y cambiar los
+        veredictos/orden del radar (ej. AAPL pasa a VENTA y sube al índice 0, o cambia la
+        etiqueta de AMD), el selector 'Activo a operar' (Tab 1) y 'Activo del radar' (Tab 5)
+        NO deben saltar de AMD a AAPL, y deben sincronizar proto.set_value/raw_value con
+        la nueva etiqueta de AMD. Además, cambiar manualmente a otro activo debe funcionar.
+        """
+        from streamlit.testing.v1 import AppTest
+
+        app_src = f"""
+import sys
+sys.path.insert(0, {ROOT_DIR!r})
+import pandas as pd
+import streamlit as st
+from positions_manager import PositionManager
+from ui.tab_decision_view import TabDecisionView
+from ui.tab_posiciones_view import TabPosicionesView
+
+step = int(st.session_state.get("_test_step", 0))
+idx = pd.date_range("2026-12-03 09:30", periods=30, freq="5min", tz="America/New_York")
+def _df(px):
+    return pd.DataFrame(
+        {{"Open": px, "High": px + 1.0, "Low": px - 1.0, "Close": px, "Volume": 1000}},
+        index=idx,
+    )
+
+datos_mtf = {{
+    "AAPL": {{"5m": _df(345.0)}},
+    "AMD": {{"5m": _df(210.0)}},
+    "NVDA": {{"5m": _df(140.0)}},
+}}
+def _fila(tk, ver, px, setup="NINGUNO", score=0.0):
+    return {{
+        "Ticker": tk,
+        "Est_Neto": 0.0,
+        "Ind_Neto": 0.0,
+        "Est_Pos": 0.0,
+        "Est_Neg": 0.0,
+        "Est_Neu": 100.0,
+        "Confianza %": 50.0,
+        "Alineacion": "NEUTRAL",
+        "Flujo_Inst": 0.0,
+        "Mult_Macro": 1.0,
+        "MTF_Corto": "NEUTRAL",
+        "MTF_Largo": "NEUTRAL",
+        "RVOL": 1.0,
+        "Rango_ORB_%": 1.0,
+        "Score_Total": score,
+        "Acciones": "-",
+        "SL": "-",
+        "TP": "-",
+        "Veredicto": ver,
+        "Precio": px,
+        "Setup": setup,
+        "Score": score,
+        "Impulso %": 50.0,
+    }}
+if step == 0:
+    filas = [
+        _fila("AAPL", "ESPERAR / NEUTRAL", 345.0),
+        _fila("AMD", "ESPERAR / NEUTRAL", 210.0),
+        _fila("NVDA", "ESPERAR / NEUTRAL", 140.0),
+    ]
+elif step == 1:
+    # AAPL cambia a VENTA (sube a índice 0) y AMD cambia su etiqueta a COMPRA
+    filas = [
+        _fila("AAPL", "VENTA", 345.21, "RUPTURA", 8.0),
+        _fila("AMD", "COMPRA", 211.50, "RUPTURA", 7.5),
+        _fila("NVDA", "ESPERAR / NEUTRAL", 140.0),
+    ]
+elif step == 2:
+    # NVDA pasa a VENTA (sube a índice 0) y AMD vuelve a ESPERAR / NEUTRAL
+    filas = [
+        _fila("NVDA", "VENTA", 139.0, "RUPTURA", 8.5),
+        _fila("AAPL", "ESPERAR / NEUTRAL", 345.0),
+        _fila("AMD", "ESPERAR / NEUTRAL", 210.5),
+    ]
+else:
+    # AAPL sale del radar -> debe caer limpiamente al primer ticker disponible
+    filas = [
+        _fila("NVDA", "VENTA", 139.0, "RUPTURA", 8.5),
+        _fila("AMD", "ESPERAR / NEUTRAL", 210.5),
+    ]
+
+cuadro_est = pd.DataFrame(filas)
+cuadro_ind = pd.DataFrame([
+    {{"Ticker": f["Ticker"], "Ind_Neto": 0.0, "Precio": f["Precio"]}}
+    for f in filas
+])
+params = {{
+    "marco": "5m",
+    "capital": 25000.0,
+    "riesgo_pct": 0.5,
+    "ratio_rr": 2.0,
+    "exposicion_max_pct": 50.0,
+    "permitir_fraccionadas": False,
+    "metodo_sl": "ATR + Piso mínimo",
+    "mult_atr_sl": 1.5,
+    "piso_sl_pct": 0.2,
+    "modo_replay": True,
+    "replay_operaciones_ficticias": True,
+    "replay_ts_iso": idx[-1].isoformat(),
+    "vistas": {{"ocultar_cuadro_ejecucion": True, "ocultar_favoritos": True}},
+    "favoritos_ejecucion": [],
+    "tickers": [f["Ticker"] for f in filas],
+}}
+TabDecisionView().render(
+    params=params,
+    datos_mtf=datos_mtf,
+    cuadro_ind=cuadro_ind,
+    cuadro_est=cuadro_est,
+    posiciones_abiertas=[],
+    datos_mtf_raw=datos_mtf,
+)
+resumen_port = PositionManager.resumir_portafolio(
+    [], [], capital_cuenta=25000.0
+)
+TabPosicionesView().render(
+    params=params,
+    datos_mtf_raw=datos_mtf,
+    cuadro_est=cuadro_est,
+    evaluaciones_abiertas=[],
+    posiciones_cerradas=[],
+    resumen_portafolio=resumen_port,
+    modo_replay=True,
+    datos_mtf=datos_mtf,
+    replay_ts_iso=idx[-1].isoformat(),
+)
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(
+                os.environ,
+                {
+                    "TRADING_CONFIG_CSV": os.path.join(tmp, "cfg.csv"),
+                    "TRADING_PRESETS_JSON": os.path.join(tmp, "presets.json"),
+                    "TRADING_POSITIONS_JSON": os.path.join(tmp, "positions.json"),
+                },
+            ), patch.object(
+                PositionManager,
+                "ahora_ny",
+                return_value=pd.Timestamp("2026-12-03 10:00", tz="America/New_York").to_pydatetime(),
+            ):
+                at = AppTest.from_string(app_src, default_timeout=25).run()
+                self.assertEqual(len(at.exception), 0, f"Excepciones init: {list(at.exception)}")
+                self.assertEqual(len(at.warning), 0)
+
+                # Usuario elige AMD en ambos selectores
+                at.selectbox(key="tab1_pos_rapida_ticker").set_value("AMD")
+                at.selectbox(key="pos_alta_radar_ticker").set_value("AMD").run()
+                self.assertEqual(len(at.exception), 0)
+                self.assertEqual(at.selectbox(key="tab1_pos_rapida_ticker").value, "AMD")
+                self.assertEqual(at.selectbox(key="pos_alta_radar_ticker").value, "AMD")
+
+                # Paso 1: AAPL -> VENTA (índice 0) y AMD -> COMPRA (cambia su etiqueta)
+                at.session_state["_test_step"] = 1
+                at.run()
+                self.assertEqual(len(at.exception), 0)
+                sb1_s1 = at.selectbox(key="tab1_pos_rapida_ticker")
+                sb5_s1 = at.selectbox(key="pos_alta_radar_ticker")
+                self.assertEqual(sb1_s1.value, "AMD")
+                self.assertEqual(sb5_s1.value, "AMD")
+                self.assertTrue(sb1_s1.proto.set_value)
+                self.assertEqual(sb1_s1.proto.raw_value, "AMD — COMPRA")
+                self.assertTrue(sb5_s1.proto.set_value)
+                self.assertEqual(sb5_s1.proto.raw_value, "AMD — COMPRA")
+
+                # Paso 2: NVDA -> VENTA (índice 0) y AMD vuelve a ESPERAR / NEUTRAL
+                at.session_state["_test_step"] = 2
+                at.run()
+                self.assertEqual(len(at.exception), 0)
+                sb1_s2 = at.selectbox(key="tab1_pos_rapida_ticker")
+                sb5_s2 = at.selectbox(key="pos_alta_radar_ticker")
+                self.assertEqual(sb1_s2.value, "AMD")
+                self.assertEqual(sb5_s2.value, "AMD")
+                self.assertTrue(sb1_s2.proto.set_value)
+                self.assertEqual(sb1_s2.proto.raw_value, "AMD — ESPERAR / NEUTRAL")
+                self.assertTrue(sb5_s2.proto.set_value)
+                self.assertEqual(sb5_s2.proto.raw_value, "AMD — ESPERAR / NEUTRAL")
+
+                # Usuario cambia manualmente a AAPL -> debe respetarse
+                at.selectbox(key="tab1_pos_rapida_ticker").set_value("AAPL")
+                at.selectbox(key="pos_alta_radar_ticker").set_value("AAPL").run()
+                self.assertEqual(at.selectbox(key="tab1_pos_rapida_ticker").value, "AAPL")
+                self.assertEqual(at.selectbox(key="pos_alta_radar_ticker").value, "AAPL")
+
+                # Paso 3: AAPL sale del radar -> fallback limpio al primero disponible (NVDA)
+                at.session_state["_test_step"] = 3
+                at.run()
+                self.assertEqual(len(at.exception), 0)
+                self.assertEqual(at.selectbox(key="tab1_pos_rapida_ticker").value, "NVDA")
+                self.assertEqual(at.selectbox(key="pos_alta_radar_ticker").value, "NVDA")
+
+    def test_salida_ts_ficticia_fuera_de_replay_y_cierre_eod_usan_ultima_vela_no_hoy(self):
+        """
+        Regresión: cerrar una posición ficticia manualmente (o en lote) con Replay desactivado
+        en fin de semana debe registrar la fecha/hora de la última vela del activo (ej. viernes
+        15:55 NY), NO la fecha/hora del reloj actual (domingo).
+        """
+        from streamlit.testing.v1 import AppTest
+        import ui.market_service as ms
+
+        pool = _crear_pool_sintetico_con_rebote_sl()
+        ult_vela_aapl = pool["AAPL"]["5m"].index[-1].tz_convert("America/New_York").isoformat()
+
+        def fake_intra(tickers_tuple, **kw):
+            return (
+                {t: {k: v for k, v in pool[t].items() if k in ("5m", "15m", "1h", "4h")} for t in tickers_tuple if t in pool},
+                1700000000.0,
+            )
+
+        def fake_diario(tickers_tuple, **kw):
+            return (
+                {t: {k: v for k, v in pool[t].items() if k in ("1D", "1W")} for t in tickers_tuple if t in pool},
+                1700000000.0,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pos_path = os.path.join(tmp, "positions.json")
+            with patch.dict(
+                os.environ,
+                {
+                    "TRADING_CONFIG_CSV": os.path.join(tmp, "cfg.csv"),
+                    "TRADING_PRESETS_JSON": os.path.join(tmp, "presets.json"),
+                    "TRADING_POSITIONS_JSON": pos_path,
+                },
+            ), patch.object(ms, "cargar_intradia_cacheado", side_effect=fake_intra), patch.object(
+                ms, "cargar_diario_semanal_cacheado", side_effect=fake_diario
+            ), patch.object(ms, "_verificar_ticker_en_yf", return_value=True), patch.object(
+                PositionManager,
+                "ahora_ny",
+                return_value=pd.Timestamp("2026-12-06 21:30", tz="America/New_York").to_pydatetime(),
+            ):
+                p_fict = PositionManager.abrir_posicion(
+                    ticker="AAPL",
+                    direccion="LONG",
+                    precio_entrada=220.0,
+                    cantidad=5.0,
+                    sl=210.0,
+                    tp=250.0,
+                    marco="5m",
+                    entrada_ts="2026-12-04T10:00:00-05:00",
+                    ficticia=True,
+                )
+                # 1) Cierre manual en UI con Replay OFF en domingo -> usa ult_vela_aapl, NO 2026-12-06
+                at = AppTest.from_file(os.path.join(ROOT_DIR, "ui", "app.py"), default_timeout=25).run()
+                self.assertEqual(len(at.exception), 0)
+                at.selectbox(key="pos_gestion_sel_id").set_value(p_fict["id"]).run()
+                at.button(key=f"btn_cerrar_pos_{p_fict['id']}").click().run()
+                self.assertEqual(len(at.exception), 0)
+                pos_post = PositionManager.cargar_posiciones()
+                self.assertEqual(pos_post[0]["estado"], "CERRADA")
+                self.assertEqual(pos_post[0]["salida_ts"], ult_vela_aapl)
+                self.assertNotIn("2026-12-06", pos_post[0]["salida_ts"])
+
+                # 2) Cierre masivo EOD de ficticias con salida_ts=None -> usa ultima_vela_ts
+                p_fict2 = PositionManager.abrir_posicion(
+                    ticker="AAPL",
+                    direccion="LONG",
+                    precio_entrada=220.0,
+                    cantidad=5.0,
+                    sl=210.0,
+                    tp=250.0,
+                    marco="5m",
+                    entrada_ts="2026-12-04T10:00:00-05:00",
+                    ficticia=True,
+                )
+                evs = PositionManager.evaluar_posiciones_abiertas(
+                    PositionManager.cargar_posiciones(), pool
+                )
+                res_eod = PositionManager.cerrar_todas_posiciones_abiertas(
+                    evs,
+                    motivo_cierre="Cierre EOD",
+                    salida_ts=None,
+                    solo_ficticias=True,
+                )
+                self.assertEqual(res_eod["n_cerradas"], 1)
+                self.assertEqual(res_eod["cerradas"][0]["salida_ts"], ult_vela_aapl)
+
+    def test_radios_formularios_posicion_persisten_tras_recarga_f5(self):
+        """
+        Regresión: los radio buttons 'Origen de la entrada' y 'Definir tamaño por'
+        en Registrar Nueva Posición (radar y manual) y en Registrar posición rápida
+        desde el tablero deben conservar su valor tras una recarga F5 del navegador.
+        """
+        from streamlit.testing.v1 import AppTest
+
+        app_src = f"""
+import sys
+sys.path.insert(0, {ROOT_DIR!r})
+import pandas as pd
+import streamlit as st
+from positions_manager import PositionManager
+from ui.tab_decision_view import TabDecisionView
+from ui.tab_posiciones_view import TabPosicionesView
+
+idx = pd.date_range("2026-12-03 09:30", periods=30, freq="5min", tz="America/New_York")
+datos_mtf = {{"AAPL": {{"5m": pd.DataFrame({{"Open": 220.0, "High": 221.0, "Low": 219.0, "Close": 220.5, "Volume": 1000}}, index=idx)}}}}
+cuadro_est = pd.DataFrame([{{
+    "Ticker": "AAPL", "Est_Neto": 0.0, "Ind_Neto": 0.0, "Est_Pos": 0.0, "Est_Neg": 0.0, "Est_Neu": 100.0,
+    "Confianza %": 50.0, "Alineacion": "NEUTRAL", "Flujo_Inst": 0.0, "Mult_Macro": 1.0,
+    "MTF_Corto": "NEUTRAL", "MTF_Largo": "NEUTRAL", "RVOL": 1.0, "Rango_ORB_%": 1.0,
+    "Score_Total": 0.0, "Acciones": "-", "SL": "-", "TP": "-",
+    "Veredicto": "ESPERAR / NEUTRAL", "Precio": 220.5, "Setup": "NINGUNO", "Score": 0.0, "Impulso %": 50.0,
+}}])
+cuadro_ind = pd.DataFrame([{{"Ticker": "AAPL", "Ind_Neto": 0.0, "Precio": 220.5}}])
+params = {{
+    "marco": "5m", "capital": 25000.0, "riesgo_pct": 0.5, "ratio_rr": 2.0,
+    "exposicion_max_pct": 50.0, "permitir_fraccionadas": False, "metodo_sl": "ATR + Piso mínimo",
+    "mult_atr_sl": 1.5, "piso_sl_pct": 0.2, "modo_replay": True,
+    "replay_operaciones_ficticias": True, "replay_ts_iso": idx[-1].isoformat(),
+    "vistas": {{"ocultar_cuadro_ejecucion": True, "ocultar_favoritos": True}},
+    "favoritos_ejecucion": [], "tickers": ["AAPL"],
+}}
+TabDecisionView().render(
+    params=params, datos_mtf=datos_mtf, cuadro_ind=cuadro_ind, cuadro_est=cuadro_est,
+    posiciones_abiertas=[], datos_mtf_raw=datos_mtf,
+)
+res_p = PositionManager.resumir_portafolio([], [], capital_cuenta=25000.0)
+TabPosicionesView().render(
+    params=params, datos_mtf_raw=datos_mtf, cuadro_est=cuadro_est,
+    evaluaciones_abiertas=[], posiciones_cerradas=[], resumen_portafolio=res_p,
+    modo_replay=True, datos_mtf=datos_mtf, replay_ts_iso=idx[-1].isoformat(),
+)
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(
+                os.environ,
+                {
+                    "TRADING_CONFIG_CSV": os.path.join(tmp, "cfg.csv"),
+                    "TRADING_PRESETS_JSON": os.path.join(tmp, "presets.json"),
+                    "TRADING_POSITIONS_JSON": os.path.join(tmp, "positions.json"),
+                },
+            ), patch.object(
+                PositionManager,
+                "ahora_ny",
+                return_value=pd.Timestamp("2026-12-03 10:00", tz="America/New_York").to_pydatetime(),
+            ):
+                # Sesión 1: usuario cambia todos los radios a Monto ($) y Entrada manual
+                at1 = AppTest.from_string(app_src, default_timeout=20).run()
+                self.assertEqual(len(at1.exception), 0)
+                at1.radio(key="tab1_q_modo_tamano").set_value("Monto ($)").run()
+                at1.radio(key="pos_rad_modo_tamano").set_value("Monto ($)").run()
+                at1.radio(key="pos_modo_alta_radio").set_value("Entrada manual (ticker y fecha/hora)").run()
+                at1.radio(key="pos_man_modo_tamano").set_value("Monto ($)").run()
+                self.assertEqual(len(at1.exception), 0)
+
+                qp_ui = str(at1.query_params["ui"][0] if isinstance(at1.query_params["ui"], list) else at1.query_params["ui"])
+                self.assertIn("pma:1", qp_ui)
+                self.assertIn("pmt:1", qp_ui)
+                self.assertIn("prt:1", qp_ui)
+                self.assertIn("t1t:1", qp_ui)
+
+                # Sesión 2 (simula F5 completo con session_state vacío pero conservando query_params de la URL)
+                at2 = AppTest.from_string(app_src, default_timeout=20)
+                at2.query_params["ui"] = qp_ui
+                at2.run()
+                self.assertEqual(len(at2.exception), 0)
+                self.assertEqual(at2.radio(key="tab1_q_modo_tamano").value, "Monto ($)")
+                self.assertEqual(at2.radio(key="pos_modo_alta_radio").value, "Entrada manual (ticker y fecha/hora)")
+                self.assertEqual(at2.radio(key="pos_man_modo_tamano").value, "Monto ($)")
+
+                # Cambiar a Desde señal / radar tras F5 también recuerda Monto ($) en radar
+                at2.radio(key="pos_modo_alta_radio").set_value("Desde señal / radar").run()
+                self.assertEqual(len(at2.exception), 0)
+                self.assertEqual(at2.radio(key="pos_rad_modo_tamano").value, "Monto ($)")
+
+    def test_grafico_velas_muestra_solo_precio_y_lineas_horizontales_por_defecto(self):
+        from ui.charts_view import IntradayChartsView
+
+        pool = _crear_pool_sintetico_con_rebote_sl()
+        df5 = pool["AAPL"]["5m"]
+        fig = IntradayChartsView.graficar_velas_mtf(
+            df5,
+            "AAPL",
+            "5m",
+            orb_high=225.0,
+            orb_low=218.0,
+            posiciones_ticker=[
+                {
+                    "ticker": "AAPL",
+                    "direccion": "LONG",
+                    "precio_entrada": 220.0,
+                    "sl": 217.0,
+                    "tp": 226.0,
+                    "ficticia": False,
+                }
+            ],
+        )
+        trazas = {t.name: t.visible for t in fig.data}
+        # Precio y Volumen visibles por defecto
+        self.assertIn(trazas["Precio"], (None, True))
+        self.assertIn(trazas["Volumen"], (None, True))
+        # Overlays y osciladores ocultos en leyenda por defecto (1 clic para activar)
+        for nombre in (
+            "VWAP",
+            "VWAP +2σ",
+            "VWAP -2σ",
+            "EMA 9",
+            "EMA 21",
+            "SuperTrend (+)",
+            "SuperTrend (-)",
+            "Squeeze Mom",
+            "Squeeze On/Off",
+        ):
+            self.assertEqual(
+                trazas.get(nombre),
+                "legendonly",
+                f"La traza {nombre!r} debe iniciar en visible='legendonly'.",
+            )
+        # Líneas horizontales (ORB + posición) siguen activas en layout.shapes
+        self.assertGreaterEqual(len(fig.layout.shapes), 5)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ MOTIVOS_CIERRE_VALIDOS = (
     "Breakeven",
     "Desaceleración",
     "Condición",
+    "Cierre EOD",
     "Manual",
 )
 
@@ -301,6 +302,7 @@ class PositionManager:
             "ticker": ticker,
             "direccion": direccion,
             "estado": estado,
+            "ficticia": bool(raw.get("ficticia", False)),
             "marco": str(raw.get("marco", "5m") or "5m").strip(),
             "setup": str(raw.get("setup", "-") or "-").strip() or "-",
             "cantidad": float(cantidad),
@@ -781,6 +783,7 @@ class PositionManager:
         *,
         capital_cuenta: float,
         excluir_pos_id: str | None = None,
+        solo_ficticias: bool | None = None,
     ) -> dict:
         """Calcula el capital invertido en posiciones abiertas y el capital libre disponible para operar."""
         cap = max(0.0, float(capital_cuenta or 0.0))
@@ -790,6 +793,10 @@ class PositionManager:
             if isinstance(p, dict)
             and str(p.get("estado", "ABIERTA")).upper() == "ABIERTA"
             and (excluir_pos_id is None or str(p.get("id", "")) != str(excluir_pos_id))
+            and (
+                solo_ficticias is None
+                or bool(p.get("ficticia", False)) == bool(solo_ficticias)
+            )
         ]
         invertido = 0.0
         for p in abiertas:
@@ -830,6 +837,7 @@ class PositionManager:
         cantidad_previa: float | None = None,
         sl_previo: float | None = None,
         precio_entrada_previo: float | None = None,
+        solo_ficticias: bool | None = None,
     ) -> tuple[list[str], list[str]]:
         """
         Valida capital disponible, exposición máxima por operación, riesgo máximo (si hay SL)
@@ -884,6 +892,7 @@ class PositionManager:
             posiciones_abiertas,
             capital_cuenta=cap,
             excluir_pos_id=(pos_id_actual if es_edicion else None),
+            solo_ficticias=solo_ficticias,
         )
         cap_disp = float(cap_info["capital_disponible"])
         inv_op = float(p_ent) * float(qty)
@@ -985,6 +994,7 @@ class PositionManager:
         tp: float | None = None,
         entrada_ts: str | pd.Timestamp | None = None,
         exigir_misma_hora: bool = False,
+        ficticia: bool | None = None,
     ) -> bool:
         tk = str(ticker or "").strip().upper()
         dir_norm = _normalizar_direccion(direccion)
@@ -1002,6 +1012,8 @@ class PositionManager:
         for p in (posiciones or []):
             if str(p.get("estado", "")).upper() != "ABIERTA":
                 continue
+            if ficticia is not None and bool(p.get("ficticia", False)) != bool(ficticia):
+                continue
             if (
                 str(p.get("ticker", "")).strip().upper() == tk
                 and _normalizar_direccion(p.get("direccion")) == dir_norm
@@ -1016,6 +1028,37 @@ class PositionManager:
                 if ts_ex is not None and abs((ts_nuevo - ts_ex).total_seconds()) < 60.0:
                     return True
         return False
+
+    @classmethod
+    def evaluar_horario_mercado_ny(cls, valor=None) -> dict:
+        """
+        Evalúa si `valor` (o la hora actual NY si es None) cae dentro del horario
+        regular de mercado (lunes a viernes, 09:30–16:00 NY).
+        """
+        ts = _normalizar_ts_ny(valor) if valor is not None else pd.Timestamp(cls.ahora_ny())
+        if ts is None:
+            ts = pd.Timestamp(cls.ahora_ny())
+        hora_txt = ts.strftime("%Y-%m-%d %H:%M NY")
+        es_fds = bool(ts.weekday() >= 5)
+        en_reg = bool((not es_fds) and dt_time(9, 30) <= ts.time() <= dt_time(16, 0))
+        if en_reg:
+            motivo = ""
+        elif es_fds:
+            motivo = (
+                f"Fuera de horario de mercado ({hora_txt} · fin de semana). "
+                "La bolsa opera de lunes a viernes, 09:30–16:00 NY."
+            )
+        else:
+            motivo = (
+                f"Fuera de horario regular de mercado ({hora_txt}). "
+                "La sesión regular es de 09:30–16:00 NY (lunes a viernes)."
+            )
+        return {
+            "en_horario_regular": en_reg,
+            "es_fin_de_semana": es_fds,
+            "hora_ny_txt": hora_txt,
+            "motivo": motivo,
+        }
 
     @classmethod
     def abrir_posicion(
@@ -1036,6 +1079,8 @@ class PositionManager:
         ignorar_limites_riesgo: bool = False,
         permitir_duplicado: bool = False,
         horario_extendido: bool = True,
+        permitir_fuera_mercado: bool = False,
+        ficticia: bool = False,
     ) -> dict:
         tk = str(ticker or "").strip().upper()
         p_ent = _a_float_opt(precio_entrada)
@@ -1071,17 +1116,18 @@ class PositionManager:
             raise ValueError(
                 "La fecha y hora de entrada no pueden estar en el futuro."
             )
-        if cls.es_fin_de_semana_ny(ts_obj):
-            raise ValueError(
-                "La bolsa no opera los fines de semana (sábado/domingo). "
-                "Registra la entrada en un día hábil (lunes a viernes)."
-            )
-        if not cls.es_horario_bolsa_ny(ts_obj, horario_extendido=horario_extendido):
-            rango_h = "04:00–20:00 NY" if horario_extendido else "09:30–16:00 NY"
-            raise ValueError(
-                f"La bolsa no opera a las {ts_obj.strftime('%H:%M')} NY. "
-                f"Horario permitido: {rango_h}."
-            )
+        if not permitir_fuera_mercado:
+            if cls.es_fin_de_semana_ny(ts_obj):
+                raise ValueError(
+                    "La bolsa no opera los fines de semana (sábado/domingo). "
+                    "Registra la entrada en un día hábil (lunes a viernes) o habilita operación fuera de mercado."
+                )
+            if not cls.es_horario_bolsa_ny(ts_obj, horario_extendido=horario_extendido):
+                rango_h = "04:00–20:00 NY" if horario_extendido else "09:30–16:00 NY"
+                raise ValueError(
+                    f"La bolsa no opera a las {ts_obj.strftime('%H:%M')} NY. "
+                    f"Horario permitido: {rango_h}."
+                )
         ts_iso = ts_obj.isoformat()
 
         posiciones = cls.cargar_posiciones()
@@ -1102,6 +1148,7 @@ class PositionManager:
                 exposicion_max_pct=float(params_riesgo.get("exposicion_max_pct", 50.0)),
                 permitir_fraccionadas=bool(params_riesgo.get("permitir_fraccionadas", False)),
                 es_edicion=False,
+                solo_ficticias=bool(ficticia),
             )
             if errs_riesgo:
                 raise ValueError(" ".join(errs_riesgo))
@@ -1115,10 +1162,12 @@ class PositionManager:
             tp=tp_f,
             entrada_ts=ts_iso,
             exigir_misma_hora=bool(permitir_duplicado),
+            ficticia=bool(ficticia),
         )
         if duplicada_exacta:
+            etq_dup = " ficticia" if ficticia else ""
             raise ValueError(
-                f"Ya existe una posición abierta idéntica en {tk} ({dir_norm}). "
+                f"Ya existe una posición abierta{etq_dup} idéntica en {tk} ({dir_norm}). "
                 "Cambia el precio, la cantidad o la hora si deseas registrar otra entrada."
             )
 
@@ -1127,6 +1176,7 @@ class PositionManager:
             "ticker": tk,
             "direccion": dir_norm,
             "estado": "ABIERTA",
+            "ficticia": bool(ficticia),
             "marco": str(marco or "5m").strip() or "5m",
             "setup": str(setup or "-").strip() or "-",
             "cantidad": float(qty),
@@ -1227,6 +1277,7 @@ class PositionManager:
                     cantidad_previa=float(p.get("cantidad") or 0.0),
                     sl_previo=_a_float_opt(p.get("sl")),
                     precio_entrada_previo=p_ent_prev,
+                    solo_ficticias=bool(p.get("ficticia", False)),
                 )
                 errores.extend(errs_riesgo_e)
             if errores:
@@ -1350,6 +1401,7 @@ class PositionManager:
                     cantidad_previa=qty_prev,
                     sl_previo=_a_float_opt(p.get("sl")),
                     precio_entrada_previo=px_prev,
+                    solo_ficticias=bool(p.get("ficticia", False)),
                 )
                 for e_r in errs_riesgo_s:
                     if e_r not in errores:
@@ -1401,6 +1453,178 @@ class PositionManager:
                     ts_referencia_iso=ts_referencia_iso,
                 )
         return None
+
+    @classmethod
+    def calcular_niveles_trailing_sl(
+        cls,
+        pos: dict | None,
+        *,
+        df_marco: pd.DataFrame | None = None,
+        precio_actual: float | None = None,
+    ) -> list[dict]:
+        """
+        Calcula niveles dinámicos/estructurales sugeridos de Trailing Stop (+1R, SuperTrend,
+        EMA 9, EMA 21 y Mín./Máx. de la última vela) cuando la posición va a favor y el nivel
+        mejora (ajusta) estrictamente el SL actual sin cruzar el precio actual ni el TP.
+        """
+        if not isinstance(pos, dict):
+            return []
+
+        p_ent = _a_float_opt(pos.get("precio_entrada"))
+        p_act = _a_float_opt(
+            precio_actual if precio_actual is not None else pos.get("precio_actual")
+        )
+        if p_ent is None or p_ent <= 0.0 or p_act is None or p_act <= 0.0:
+            return []
+
+        dir_norm = _normalizar_direccion(pos.get("direccion"))
+        en_ganancia = (p_act > p_ent + 1e-6) if dir_norm == "LONG" else (p_act < p_ent - 1e-6)
+        if not en_ganancia:
+            return []
+
+        sl_actual = _a_float_opt(pos.get("sl"))
+        sl_actual = sl_actual if (sl_actual is not None and sl_actual > 0.0) else None
+        tp_actual = _a_float_opt(pos.get("tp"))
+        tp_actual = tp_actual if (tp_actual is not None and tp_actual > 0.0) else None
+        qty = _a_float_opt(pos.get("cantidad"))
+        r_unit = cls.calcular_riesgo_unitario_inicial(pos)
+
+        def _ultimo_val(col: str) -> float | None:
+            if not isinstance(df_marco, pd.DataFrame) or df_marco.empty or col not in df_marco.columns:
+                return None
+            serie = pd.to_numeric(df_marco[col], errors="coerce").dropna()
+            if serie.empty:
+                return None
+            return _a_float_opt(serie.iloc[-1])
+
+        candidatos_raw: list[tuple[str, str, float | None]] = []
+
+        if r_unit is not None and r_unit > 1e-9:
+            nivel_1r = (p_ent + r_unit) if dir_norm == "LONG" else (p_ent - r_unit)
+            candidatos_raw.append(("mas_1r", "+1R", nivel_1r))
+
+        st_val = _ultimo_val("SuperTrend")
+        st_dir = _ultimo_val("SuperTrend_Dir")
+        st_ok = st_val is not None and (
+            st_dir is None
+            or (dir_norm == "LONG" and st_dir > 0)
+            or (dir_norm == "SHORT" and st_dir < 0)
+        )
+        if st_ok:
+            candidatos_raw.append(("supertrend", "SuperTrend", st_val))
+
+        candidatos_raw.append(("ema_9", "EMA 9", _ultimo_val("EMA_9")))
+        candidatos_raw.append(("ema_21", "EMA 21", _ultimo_val("EMA_21")))
+
+        if dir_norm == "LONG":
+            candidatos_raw.append(("ultima_vela", "Mín. vela", _ultimo_val("Low")))
+        else:
+            candidatos_raw.append(("ultima_vela", "Máx. vela", _ultimo_val("High")))
+
+        sugerencias: list[dict] = []
+        for cid, etq, raw_val in candidatos_raw:
+            if raw_val is None or raw_val <= 0.0:
+                continue
+            nivel = round(float(raw_val), 2)
+            if nivel <= 0.0:
+                continue
+            if dir_norm == "LONG":
+                if nivel >= p_act - 1e-4:
+                    continue
+                if tp_actual is not None and nivel >= tp_actual - 1e-4:
+                    continue
+                if sl_actual is not None and nivel <= sl_actual + 0.005:
+                    continue
+                diff_ent = nivel - p_ent
+                bloquea_ganancia = nivel >= p_ent - 1e-4
+            else:
+                if nivel <= p_act + 1e-4:
+                    continue
+                if tp_actual is not None and nivel <= tp_actual + 1e-4:
+                    continue
+                if sl_actual is not None and nivel >= sl_actual - 0.005:
+                    continue
+                diff_ent = p_ent - nivel
+                bloquea_ganancia = nivel <= p_ent + 1e-4
+
+            r_prot = (
+                round(diff_ent / r_unit, 2)
+                if (r_unit is not None and r_unit > 1e-9)
+                else None
+            )
+            pnl_prot = (
+                round(diff_ent * float(qty), 2)
+                if (qty is not None and qty > 0.0)
+                else None
+            )
+            sugerencias.append(
+                {
+                    "id": cid,
+                    "etiqueta": etq,
+                    "sl": nivel,
+                    "bloquea_ganancia": bool(bloquea_ganancia),
+                    "r_protegido": r_prot,
+                    "pnl_protegido_usd": pnl_prot,
+                }
+            )
+        return sugerencias
+
+    @classmethod
+    def aplicar_trailing_sl(
+        cls,
+        pos_id: str,
+        *,
+        nuevo_sl: float,
+        precio_actual_ref: float | None = None,
+        ts_referencia_iso: str | pd.Timestamp | None = None,
+    ) -> dict | None:
+        """Aplica un nuevo SL por trailing verificando que solo ajuste a favor sin retroceder."""
+        sl_f = _a_float_opt(nuevo_sl)
+        if sl_f is None or sl_f <= 0.0:
+            raise ValueError("El nuevo Stop Loss de trailing debe ser mayor a 0.")
+        sl_rnd = round(float(sl_f), 2)
+
+        posiciones = cls.cargar_posiciones()
+        objetivo = next(
+            (p for p in posiciones if p["id"] == pos_id and p["estado"] == "ABIERTA"),
+            None,
+        )
+        if objetivo is None:
+            return None
+
+        dir_norm = _normalizar_direccion(objetivo.get("direccion"))
+        p_ent = float(objetivo["precio_entrada"])
+        sl_prev = _a_float_opt(objetivo.get("sl"))
+        tp_prev = _a_float_opt(objetivo.get("tp"))
+
+        errores = cls.validar_niveles_posicion(
+            direccion=dir_norm,
+            precio_entrada=p_ent,
+            sl=sl_rnd,
+            tp=tp_prev,
+            cantidad=float(objetivo.get("cantidad") or 0.0),
+            es_apertura=False,
+            precio_actual_ref=precio_actual_ref,
+        )
+        if sl_prev is not None and sl_prev > 0.0:
+            if dir_norm == "LONG" and sl_rnd <= sl_prev + 1e-4:
+                errores.append(
+                    f"El Trailing SL ({sl_rnd:,.2f}) debe ser superior al SL actual ({sl_prev:,.2f}) en LONG."
+                )
+            elif dir_norm == "SHORT" and sl_rnd >= sl_prev - 1e-4:
+                errores.append(
+                    f"El Trailing SL ({sl_rnd:,.2f}) debe ser inferior al SL actual ({sl_prev:,.2f}) en SHORT."
+                )
+        if errores:
+            raise ValueError(" ".join(errores))
+
+        es_be = abs(sl_rnd - p_ent) < 1e-4
+        return cls.actualizar_posicion(
+            pos_id,
+            sl=sl_rnd,
+            en_breakeven=es_be,
+            ts_referencia_iso=ts_referencia_iso,
+        )
 
     @classmethod
     def ignorar_toque_nivel(
@@ -1557,6 +1781,7 @@ class PositionManager:
                 nueva_parcial = dict(p)
                 nueva_parcial["id"] = f"pos_{uuid.uuid4().hex[:8]}"
                 nueva_parcial["estado"] = "CERRADA"
+                nueva_parcial["ficticia"] = bool(p.get("ficticia", False))
                 nueva_parcial["es_parcial"] = True
                 nueva_parcial["posicion_origen_id"] = pos_id
                 nueva_parcial["cantidad"] = qty_efectiva
@@ -1571,6 +1796,7 @@ class PositionManager:
                 cerrada["cantidad_restante"] = qty_restante
             else:
                 p["estado"] = "CERRADA"
+                p["ficticia"] = bool(p.get("ficticia", False))
                 p["salida_ts"] = ts_str
                 p["precio_salida"] = round(float(p_sal), 4)
                 p["motivo_cierre"] = motivo
@@ -1589,6 +1815,122 @@ class PositionManager:
         if cerrada is not None:
             cls.guardar_posiciones(posiciones)
         return cerrada
+
+    @classmethod
+    def cerrar_todas_posiciones_abiertas(
+        cls,
+        evaluaciones_abiertas: list[dict] | None,
+        *,
+        motivo_cierre: str = "Cierre EOD",
+        salida_ts: str | pd.Timestamp | None = None,
+        nota: str | None = None,
+        solo_con_precio_mercado: bool = True,
+        solo_ficticias: bool | None = None,
+    ) -> dict:
+        """
+        Cierra en lote todas las posiciones abiertas usando el precio de mercado actual
+        de cada evaluación (ideal para Flat EOD antes del cierre de sesión).
+        Omite posiciones sin precio actual válido cuando `solo_con_precio_mercado=True`.
+        """
+        precios_por_id: dict[str, float] = {}
+        ts_por_id: dict[str, str] = {}
+        for ev in evaluaciones_abiertas or []:
+            if not isinstance(ev, dict):
+                continue
+            pid = str(ev.get("id", "")).strip()
+            if not pid:
+                continue
+            p_act = _a_float_opt(ev.get("precio_actual"))
+            if p_act is not None and p_act > 0.0:
+                precios_por_id[pid] = float(p_act)
+            if ev.get("ultima_vela_ts"):
+                ts_por_id[pid] = str(ev["ultima_vela_ts"])
+
+        posiciones = cls.cargar_posiciones()
+        ts_obj = _normalizar_ts_ny(salida_ts)
+        ts_global = (
+            ts_obj.isoformat()
+            if ts_obj is not None
+            else datetime.now(TZ_NY).replace(microsecond=0).isoformat()
+        )
+        motivo = str(motivo_cierre or "Cierre EOD").strip() or "Cierre EOD"
+        nota_extra = str(nota).strip() if nota is not None else ""
+
+        cerradas: list[dict] = []
+        omitidas: list[dict] = []
+        pnl_total_usd = 0.0
+
+        for p in posiciones:
+            if str(p.get("estado", "")).upper() != "ABIERTA":
+                continue
+            if solo_ficticias is not None and bool(p.get("ficticia", False)) != bool(solo_ficticias):
+                continue
+            pid = str(p.get("id", ""))
+            p_sal = precios_por_id.get(pid)
+            if p_sal is None or p_sal <= 0.0:
+                if solo_con_precio_mercado:
+                    omitidas.append(
+                        {
+                            "id": pid,
+                            "ticker": str(p.get("ticker", "")).upper(),
+                            "motivo": "Sin precio de mercado actual",
+                        }
+                    )
+                    continue
+                p_sal = _a_float_opt(p.get("precio_entrada"))
+                if p_sal is None or p_sal <= 0.0:
+                    omitidas.append(
+                        {
+                            "id": pid,
+                            "ticker": str(p.get("ticker", "")).upper(),
+                            "motivo": "Sin precio válido",
+                        }
+                    )
+                    continue
+
+            p_ent = float(p["precio_entrada"])
+            qty_total = float(p["cantidad"])
+            dir_norm = _normalizar_direccion(p.get("direccion"))
+            diff = (p_sal - p_ent) if dir_norm == "LONG" else (p_ent - p_sal)
+            pnl_usd = diff * qty_total
+            pnl_pct = (diff / p_ent) * 100.0 if p_ent > 0.0 else 0.0
+            r_unit = cls.calcular_riesgo_unitario_inicial(p)
+            r_val = (diff / r_unit) if (r_unit is not None and r_unit > 0.0) else None
+
+            p["estado"] = "CERRADA"
+            if ts_obj is not None:
+                ts_item = ts_global
+            elif bool(p.get("ficticia", False)) and ts_por_id.get(pid):
+                ts_item_obj = _normalizar_ts_ny(ts_por_id[pid])
+                ts_item = ts_item_obj.isoformat() if ts_item_obj is not None else ts_global
+            else:
+                ts_item = ts_global
+            p["salida_ts"] = ts_item
+            p["precio_salida"] = round(float(p_sal), 4)
+            p["motivo_cierre"] = motivo
+            p["pnl_usd_realizado"] = round(float(pnl_usd), 2)
+            p["pnl_pct_realizado"] = round(float(pnl_pct), 2)
+            p["r_realizado"] = round(float(r_val), 2) if r_val is not None else None
+            if nota_extra:
+                nota_prev = str(p.get("nota", "") or "").strip()
+                p["nota"] = f"{nota_prev} | {nota_extra}" if nota_prev else nota_extra
+
+            reg_c = dict(p)
+            reg_c["es_parcial"] = False
+            reg_c["cantidad_restante"] = 0.0
+            cerradas.append(reg_c)
+            pnl_total_usd += float(p["pnl_usd_realizado"])
+
+        if cerradas:
+            cls.guardar_posiciones(posiciones)
+
+        return {
+            "cerradas": cerradas,
+            "omitidas": omitidas,
+            "n_cerradas": len(cerradas),
+            "n_omitidas": len(omitidas),
+            "pnl_total_usd": round(pnl_total_usd, 2),
+        }
 
     @classmethod
     def actualizar_posicion_cerrada(
@@ -1625,6 +1967,23 @@ class PositionManager:
             p
             for p in posiciones
             if not (str(p.get("id")) in objetivos and str(p.get("estado", "")).upper() == "CERRADA")
+        ]
+        eliminadas = len(posiciones) - len(nuevas)
+        if eliminadas > 0:
+            cls.guardar_posiciones(nuevas)
+        return eliminadas
+
+    @classmethod
+    def eliminar_posiciones_abiertas(cls, pos_ids: list[str] | set[str]) -> int:
+        """Elimina en lote únicamente posiciones abiertas cuyos IDs coincidan (nunca toca cerradas)."""
+        objetivos = {str(pid) for pid in (pos_ids or []) if str(pid).strip()}
+        if not objetivos:
+            return 0
+        posiciones = cls.cargar_posiciones()
+        nuevas = [
+            p
+            for p in posiciones
+            if not (str(p.get("id")) in objetivos and str(p.get("estado", "")).upper() == "ABIERTA")
         ]
         eliminadas = len(posiciones) - len(nuevas)
         if eliminadas > 0:
@@ -1865,11 +2224,13 @@ class PositionManager:
                             sl_extremo_vela = round(float(hits_sl["High"].iloc[0]), 4)
                             sl_extremo = round(float(hits_sl["High"].max()), 4)
 
+                es_fict_eval = bool(pos.get("ficticia", False))
                 if (
                     not sl_tocado
                     and precio_actual is not None
                     and ultima_vela_ts is not None
                     and (ts_sl_ign is None or ultima_vela_ts > ts_sl_ign)
+                    and (not es_fict_eval or ts_entrada is None or ultima_vela_ts >= ts_entrada)
                 ):
                     cruce_actual_sl = (
                         (precio_actual <= sl + 1e-9)
@@ -1909,11 +2270,13 @@ class PositionManager:
                             tp_extremo_vela = round(float(hits_tp["Low"].iloc[0]), 4)
                             tp_extremo = round(float(hits_tp["Low"].min()), 4)
 
+                es_fict_eval_tp = bool(pos.get("ficticia", False))
                 if (
                     not tp_tocado
                     and precio_actual is not None
                     and ultima_vela_ts is not None
                     and (ts_tp_ign is None or ultima_vela_ts > ts_tp_ign)
+                    and (not es_fict_eval_tp or ts_entrada is None or ultima_vela_ts >= ts_entrada)
                 ):
                     cruce_actual_tp = (
                         (precio_actual >= tp - 1e-9)
@@ -2073,6 +2436,7 @@ class PositionManager:
 
         return {
             **pos,
+            "ficticia": bool(pos.get("ficticia", False)),
             "fuera_de_radar": fuera_de_radar,
             "marco_barrido": marco_barrido,
             "velas_barridas": velas_barridas,
@@ -2130,20 +2494,28 @@ class PositionManager:
         cuadro_est: pd.DataFrame | None = None,
         motor_por_tk_marco: dict | None = None,
         tickers_radar: set[str] | list[str] | None = None,
+        datos_mtf_ficticias: dict | None = None,
+        cuadro_est_ficticias: pd.DataFrame | None = None,
+        motor_por_tk_marco_ficticias: dict | None = None,
     ) -> list[dict]:
         abiertas = [
             p for p in (posiciones or []) if str(p.get("estado", "")).upper() == "ABIERTA"
         ]
-        return [
-            cls.evaluar_posicion_con_velas(
-                p,
-                datos_mtf,
-                cuadro_est=cuadro_est,
-                motor_por_tk_marco=motor_por_tk_marco,
-                tickers_radar=tickers_radar,
+        resultado: list[dict] = []
+        for p in abiertas:
+            usar_fict = bool(p.get("ficticia", False)) and datos_mtf_ficticias is not None
+            resultado.append(
+                cls.evaluar_posicion_con_velas(
+                    p,
+                    datos_mtf_ficticias if usar_fict else datos_mtf,
+                    cuadro_est=(cuadro_est_ficticias if usar_fict else cuadro_est),
+                    motor_por_tk_marco=(
+                        motor_por_tk_marco_ficticias if usar_fict else motor_por_tk_marco
+                    ),
+                    tickers_radar=tickers_radar,
+                )
             )
-            for p in abiertas
-        ]
+        return resultado
 
     @classmethod
     def _normalizar_fecha_ny(cls, valor) -> date | None:
@@ -2197,8 +2569,9 @@ class PositionManager:
         fecha_hasta: date | datetime | str | None = None,
         tickers: list[str] | set[str] | None = None,
         motivos: list[str] | set[str] | None = None,
+        tipo_operacion: str = "Todas",
     ) -> list[dict]:
-        """Filtra operaciones cerradas por rango de fechas NY, tickers y motivos de cierre."""
+        """Filtra operaciones cerradas por rango de fechas NY, tickers, motivos de cierre y tipo (real/ficticia)."""
         salida = cls.filtrar_cerradas_por_fechas(
             posiciones_cerradas,
             fecha_desde=fecha_desde,
@@ -2214,6 +2587,11 @@ class PositionManager:
             salida = [
                 p for p in salida if str(p.get("motivo_cierre", "")).strip().upper() in mots_norm
             ]
+        tipo_norm = str(tipo_operacion or "Todas").strip().lower()
+        if "real" in tipo_norm:
+            salida = [p for p in salida if not bool(p.get("ficticia", False))]
+        elif "fictic" in tipo_norm:
+            salida = [p for p in salida if bool(p.get("ficticia", False))]
         return salida
 
     @classmethod
@@ -2290,6 +2668,126 @@ class PositionManager:
             "r_total": round(sum(rs), 2) if rs else np.nan,
             "r_promedio": round(float(np.mean(rs)), 2) if rs else np.nan,
             "profit_factor": round(profit_factor, 2) if np.isfinite(profit_factor) else profit_factor,
+        }
+
+    @classmethod
+    def evaluar_limite_perdida_diaria(
+        cls,
+        evaluaciones_abiertas: list[dict] | None,
+        posiciones_cerradas: list[dict] | None,
+        *,
+        capital_cuenta: float = 25000.0,
+        activo: bool = False,
+        tipo_limite: str = "%",
+        valor_limite: float = 2.0,
+        max_perdidas_seguidas: int = 0,
+        incluir_flotante: bool = True,
+        fecha_ref: date | None = None,
+    ) -> dict:
+        """
+        Evalúa si se alcanzó el límite diario de pérdida (en $ o % de cuenta)
+        o la racha máxima de operaciones perdedoras consecutivas del día (hora NY).
+        Los cierres parciales de una misma posición se agrupan para no duplicar la racha.
+        """
+        hoy = fecha_ref if isinstance(fecha_ref, date) else cls.ahora_ny().date()
+        cerradas_hoy = [
+            p
+            for p in (posiciones_cerradas or [])
+            if isinstance(p, dict)
+            and not bool(p.get("ficticia", False))
+            and cls._normalizar_fecha_ny(p.get("salida_ts") or p.get("entrada_ts")) == hoy
+        ]
+        pnl_realizado_hoy = round(
+            sum(float(p.get("pnl_usd_realizado") or 0.0) for p in cerradas_hoy), 2
+        )
+        pnl_flotante_abiertas = round(
+            sum(
+                float(ev.get("pnl_usd") or 0.0)
+                for ev in (evaluaciones_abiertas or [])
+                if isinstance(ev, dict)
+                and not bool(ev.get("ficticia", False))
+                and ev.get("pnl_usd") is not None
+            ),
+            2,
+        )
+        pnl_efectivo_hoy = round(
+            pnl_realizado_hoy + (pnl_flotante_abiertas if incluir_flotante else 0.0), 2
+        )
+        perdida_hoy_usd = max(0.0, round(-pnl_efectivo_hoy, 2))
+
+        tipo_norm = "$" if str(tipo_limite or "%").strip() == "$" else "%"
+        val_lim = max(0.0, float(valor_limite or 0.0))
+        cap = max(0.0, float(capital_cuenta or 0.0))
+        limite_usd = round(val_lim if tipo_norm == "$" else (cap * (val_lim / 100.0)), 2)
+
+        pct_consumido = (
+            round((perdida_hoy_usd / limite_usd) * 100.0, 1) if limite_usd > 0.0 else 0.0
+        )
+        restante_usd = max(0.0, round(limite_usd - perdida_hoy_usd, 2)) if limite_usd > 0.0 else 0.0
+
+        # Racha de pérdidas consecutivas de hoy (agrupando parciales por posición origen)
+        grupos_hoy: dict[str, dict] = {}
+        for p in cerradas_hoy:
+            gid = str(p.get("posicion_origen_id") or p.get("id") or "")
+            ts_s = str(p.get("salida_ts") or p.get("entrada_ts") or "")
+            pnl_p = float(p.get("pnl_usd_realizado") or 0.0)
+            if gid not in grupos_hoy:
+                grupos_hoy[gid] = {"pnl": pnl_p, "ts": ts_s}
+            else:
+                grupos_hoy[gid]["pnl"] += pnl_p
+                if ts_s > grupos_hoy[gid]["ts"]:
+                    grupos_hoy[gid]["ts"] = ts_s
+
+        orden_grupos = sorted(
+            grupos_hoy.values(), key=lambda g: g["ts"], reverse=True
+        )
+        perdidas_seguidas = 0
+        for g in orden_grupos:
+            if float(g["pnl"]) < -1e-6:
+                perdidas_seguidas += 1
+            else:
+                break
+
+        max_seg = max(0, int(max_perdidas_seguidas or 0))
+        motivos: list[str] = []
+        if activo:
+            if limite_usd > 0.0 and perdida_hoy_usd >= limite_usd - 1e-6:
+                etq_lim = (
+                    f"${limite_usd:,.2f}"
+                    if tipo_norm == "$"
+                    else f"{val_lim:.1f}% (${limite_usd:,.2f})"
+                )
+                motivos.append(
+                    f"Pérdida diaria (${perdida_hoy_usd:,.2f}) alcanzó el tope de {etq_lim}"
+                )
+            if max_seg > 0 and perdidas_seguidas >= max_seg:
+                motivos.append(
+                    f"Racha de {perdidas_seguidas} pérdidas seguidas hoy (tope: {max_seg})"
+                )
+
+        alcanzado = bool(activo and len(motivos) > 0)
+        alerta_preventiva = bool(
+            activo and not alcanzado and limite_usd > 0.0 and pct_consumido >= 80.0
+        )
+
+        return {
+            "activo": bool(activo),
+            "alcanzado": alcanzado,
+            "alerta_preventiva": alerta_preventiva,
+            "motivos": motivos,
+            "fecha_ny": hoy.isoformat(),
+            "pnl_realizado_hoy": pnl_realizado_hoy,
+            "pnl_flotante_abiertas": pnl_flotante_abiertas,
+            "pnl_efectivo_hoy": pnl_efectivo_hoy,
+            "perdida_hoy_usd": perdida_hoy_usd,
+            "limite_usd": limite_usd,
+            "tipo_limite": tipo_norm,
+            "valor_limite": val_lim,
+            "pct_consumido": pct_consumido,
+            "restante_usd": restante_usd,
+            "perdidas_seguidas_hoy": perdidas_seguidas,
+            "max_perdidas_seguidas": max_seg,
+            "incluir_flotante": bool(incluir_flotante),
         }
 
     @classmethod

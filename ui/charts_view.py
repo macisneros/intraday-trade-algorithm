@@ -2,6 +2,8 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+_CHARTS_SOLO_PRECIO_DEFECTO = True
+
 
 class IntradayChartsView:
     """Genera visualizaciones interactivas con Plotly para Day Trading y Swing Trading."""
@@ -59,6 +61,7 @@ class IntradayChartsView:
             height=max(320, len(df_est) * 42 + 100),
             margin=dict(l=20, r=20, t=50, b=20),
             xaxis_side="top",
+            yaxis=dict(autorange="reversed"),
             template="plotly_dark",
         )
         return fig
@@ -110,6 +113,7 @@ class IntradayChartsView:
             height=max(320, len(df_ind) * 42 + 100),
             margin=dict(l=20, r=20, t=50, b=20),
             xaxis_side="top",
+            yaxis=dict(autorange="reversed"),
             template="plotly_dark",
         )
         return fig
@@ -166,7 +170,13 @@ class IntradayChartsView:
         nombre_vwap = "Ref Vol (20)" if es_swing else "VWAP"
         if "VWAP" in df_plot.columns:
             fig.add_trace(
-                go.Scatter(x=fechas_str, y=df_plot["VWAP"], name=nombre_vwap, line=dict(color="#ff9800", width=2)),
+                go.Scatter(
+                    x=fechas_str,
+                    y=df_plot["VWAP"],
+                    name=nombre_vwap,
+                    line=dict(color="#ff9800", width=2),
+                    visible="legendonly",
+                ),
                 row=1,
                 col=1,
             )
@@ -177,6 +187,7 @@ class IntradayChartsView:
                     y=df_plot["VWAP_Upper_2"],
                     name="VWAP +2σ",
                     line=dict(color="rgba(255, 152, 0, 0.45)", width=1, dash="dash"),
+                    visible="legendonly",
                 ),
                 row=1,
                 col=1,
@@ -187,19 +198,32 @@ class IntradayChartsView:
                     y=df_plot["VWAP_Lower_2"],
                     name="VWAP -2σ",
                     line=dict(color="rgba(255, 152, 0, 0.45)", width=1, dash="dash"),
+                    visible="legendonly",
                 ),
                 row=1,
                 col=1,
             )
         if "EMA_9" in df_plot.columns:
             fig.add_trace(
-                go.Scatter(x=fechas_str, y=df_plot["EMA_9"], name="EMA 9", line=dict(color="#29b6f6", width=1.2)),
+                go.Scatter(
+                    x=fechas_str,
+                    y=df_plot["EMA_9"],
+                    name="EMA 9",
+                    line=dict(color="#29b6f6", width=1.2),
+                    visible="legendonly",
+                ),
                 row=1,
                 col=1,
             )
         if "EMA_21" in df_plot.columns:
             fig.add_trace(
-                go.Scatter(x=fechas_str, y=df_plot["EMA_21"], name="EMA 21", line=dict(color="#ab47bc", width=1.2)),
+                go.Scatter(
+                    x=fechas_str,
+                    y=df_plot["EMA_21"],
+                    name="EMA 21",
+                    line=dict(color="#ab47bc", width=1.2),
+                    visible="legendonly",
+                ),
                 row=1,
                 col=1,
             )
@@ -208,12 +232,24 @@ class IntradayChartsView:
             st_alcista = df_plot["SuperTrend"].where(df_plot["SuperTrend_Dir"] == 1)
             st_bajista = df_plot["SuperTrend"].where(df_plot["SuperTrend_Dir"] == -1)
             fig.add_trace(
-                go.Scatter(x=fechas_str, y=st_alcista, name="SuperTrend (+)", line=dict(color="#00e676", width=1.5, dash="dot")),
+                go.Scatter(
+                    x=fechas_str,
+                    y=st_alcista,
+                    name="SuperTrend (+)",
+                    line=dict(color="#00e676", width=1.5, dash="dot"),
+                    visible="legendonly",
+                ),
                 row=1,
                 col=1,
             )
             fig.add_trace(
-                go.Scatter(x=fechas_str, y=st_bajista, name="SuperTrend (-)", line=dict(color="#ff1744", width=1.5, dash="dot")),
+                go.Scatter(
+                    x=fechas_str,
+                    y=st_bajista,
+                    name="SuperTrend (-)",
+                    line=dict(color="#ff1744", width=1.5, dash="dot"),
+                    visible="legendonly",
+                ),
                 row=1,
                 col=1,
             )
@@ -302,6 +338,7 @@ class IntradayChartsView:
                 if not isinstance(pos, dict):
                     continue
                 dir_p = str(pos.get("direccion", "LONG")).upper()
+                es_fict = bool(pos.get("ficticia", False))
                 p_ent = pos.get("precio_entrada")
                 p_sl = pos.get("sl")
                 p_tp = pos.get("tp")
@@ -309,13 +346,17 @@ class IntradayChartsView:
                     v_ent = float(p_ent)
                     fig.add_hline(
                         y=v_ent,
-                        line_dash="solid",
-                        line_color="#2979ff",
+                        line_dash=("dot" if es_fict else "solid"),
+                        line_color=("#ba68c8" if es_fict else "#2979ff"),
                         line_width=2.0,
-                        annotation_text=f"📌 Entrada {dir_p} ${v_ent:,.2f}",
+                        annotation_text=(
+                            f"🧪 Entrada {dir_p} (Ficticia) ${v_ent:,.2f}"
+                            if es_fict
+                            else f"📌 Entrada {dir_p} ${v_ent:,.2f}"
+                        ),
                         annotation_position="top left",
                         annotation_font_size=10,
-                        annotation_font_color="#82b1ff",
+                        annotation_font_color=("#e1bee7" if es_fict else "#82b1ff"),
                         row=1,
                         col=1,
                     )
@@ -323,10 +364,14 @@ class IntradayChartsView:
                     v_sl = float(p_sl)
                     fig.add_hline(
                         y=v_sl,
-                        line_dash="dash",
+                        line_dash=("dot" if es_fict else "dash"),
                         line_color="#ff5252",
                         line_width=1.8,
-                        annotation_text=f"🛑 SL Pos. ${v_sl:,.2f}",
+                        annotation_text=(
+                            f"🛑 SL Ficticia ${v_sl:,.2f}"
+                            if es_fict
+                            else f"🛑 SL Pos. ${v_sl:,.2f}"
+                        ),
                         annotation_position="bottom left",
                         annotation_font_size=10,
                         annotation_font_color="#ff8a80",
@@ -337,10 +382,14 @@ class IntradayChartsView:
                     v_tp = float(p_tp)
                     fig.add_hline(
                         y=v_tp,
-                        line_dash="dash",
+                        line_dash=("dot" if es_fict else "dash"),
                         line_color="#00e676",
                         line_width=1.8,
-                        annotation_text=f"🎯 TP Pos. ${v_tp:,.2f}",
+                        annotation_text=(
+                            f"🎯 TP Ficticia ${v_tp:,.2f}"
+                            if es_fict
+                            else f"🎯 TP Pos. ${v_tp:,.2f}"
+                        ),
                         annotation_position="top left",
                         annotation_font_size=10,
                         annotation_font_color="#69f0ae",
@@ -368,7 +417,13 @@ class IntradayChartsView:
                 else:
                     colores_sqz.append("#ff1744" if val_s <= prev_s else "#8e2438")
             fig.add_trace(
-                go.Bar(x=fechas_str, y=df_plot["Squeeze_Mom"], name="Squeeze Mom", marker_color=colores_sqz),
+                go.Bar(
+                    x=fechas_str,
+                    y=df_plot["Squeeze_Mom"],
+                    name="Squeeze Mom",
+                    marker_color=colores_sqz,
+                    visible="legendonly",
+                ),
                 row=3,
                 col=1,
             )
@@ -383,6 +438,7 @@ class IntradayChartsView:
                         mode="markers",
                         name="Squeeze On/Off",
                         marker=dict(color=colores_dots, size=5, symbol="circle"),
+                        visible="legendonly",
                     ),
                     row=3,
                     col=1,
@@ -466,6 +522,98 @@ class IntradayChartsView:
             showlegend=False,
             yaxis=dict(tickprefix="$", separatethousands=True, zeroline=False),
             xaxis=dict(type="category", tickangle=-25 if len(etiquetas) > 8 else 0),
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+        )
+        return fig
+
+    @staticmethod
+    def graficar_curva_calibracion(modelo: dict | None) -> go.Figure | None:
+        """Gráfico dual: probabilidad calibrada (+1R) y empírica vs |Confluencia| + barras de muestra N."""
+        if not isinstance(modelo, dict):
+            return None
+        bins = modelo.get("bins") or []
+        if not bins:
+            return None
+
+        rangos = [str(b["rango"]) for b in bins]
+        ns = [int(b["n"]) for b in bins]
+        p_emp = [float(b["prob_emp_pct"]) for b in bins]
+        p_cal = [float(b["prob_calibrada_pct"]) for b in bins]
+        err_sup = [max(0.0, float(b["ic_sup_pct"]) - float(b["prob_emp_pct"])) for b in bins]
+        err_inf = [max(0.0, float(b["prob_emp_pct"]) - float(b["ic_inf_pct"])) for b in bins]
+
+        fig = make_subplots(specs=[[{"secondary_y": True}]])
+        fig.add_trace(
+            go.Bar(
+                x=rangos,
+                y=ns,
+                name="Muestra (N)",
+                marker_color="rgba(100, 149, 237, 0.28)",
+                hovertemplate="Rango %{x}<br>Señales resueltas: %{y}<extra></extra>",
+            ),
+            secondary_y=True,
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=rangos,
+                y=p_emp,
+                mode="markers",
+                name="Empírica (+1R)",
+                marker=dict(size=8, color="#90caf9", symbol="circle-open"),
+                error_y=dict(
+                    type="data",
+                    symmetric=False,
+                    array=err_sup,
+                    arrayminus=err_inf,
+                    color="rgba(144, 202, 249, 0.45)",
+                    thickness=1.2,
+                ),
+                hovertemplate="Rango %{x}<br>Empírica: %{y:.1f}%<extra></extra>",
+            ),
+            secondary_y=False,
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=rangos,
+                y=p_cal,
+                mode="lines+markers+text",
+                name="Calibrada (PAVA)",
+                line=dict(color="#00e676", width=2.5),
+                marker=dict(size=8, color="#00e676"),
+                text=[f"{v:.0f}%" for v in p_cal],
+                textposition="top center",
+                hovertemplate="Rango %{x}<br><b>Prob. calibrada +1R: %{y:.1f}%</b><extra></extra>",
+            ),
+            secondary_y=False,
+        )
+        fig.add_hline(
+            y=50.0,
+            line_dash="dot",
+            line_color="rgba(255, 255, 255, 0.35)",
+            secondary_y=False,
+        )
+        fig.update_yaxes(
+            title_text="Prob. alcanzar +1R (%)",
+            range=[0, 105],
+            ticksuffix="%",
+            secondary_y=False,
+        )
+        fig.update_yaxes(
+            title_text="Muestra (N)",
+            showgrid=False,
+            rangemode="tozero",
+            secondary_y=True,
+        )
+        fig.update_layout(
+            height=300,
+            margin=dict(l=16, r=16, t=42, b=16),
+            title=dict(
+                text=f"🎯 Curva de Calibración: |Confluencia| → Probabilidad real de +1R ({modelo.get('marco', 'Todos')})",
+                font=dict(size=13),
+            ),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+            template="plotly_dark",
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="rgba(0,0,0,0)",
         )

@@ -428,6 +428,67 @@ class TestModuladoresConfluencia(unittest.TestCase):
         self.assertTrue(snap["mod_confluencia_rvol"])
         self.assertTrue(snap["mod_confluencia_ext_espacio"])
 
+    def test_resumen_activo_en_grafico_velas_una_fila_y_orden(self):
+        from ui.tab_escaner_velas_view import TabEscanerVelasView
+
+        df_est = pd.DataFrame(
+            [
+                {
+                    "Ticker": "AAPL",
+                    "Regimen": "TENDENCIA",
+                    "Setup": "PULLBACK",
+                    "Ext_ATR": -1.25,
+                    "Espacio": "Libre",
+                    "Impulso": "Firme",
+                    "RVOL": 1.85,
+                    "ATR": 0.92,
+                    "Score_Total": -6.45,
+                    "Veredicto": "VENTA",
+                },
+                {
+                    "Ticker": "NVDA",
+                    "Regimen": "LATERAL",
+                    "Setup": "-",
+                    "Ext_ATR": 0.10,
+                    "Espacio": "Cerca: 0.4 ATR (Máx. ayer)",
+                    "Impulso": "Neutro",
+                    "RVOL": 0.90,
+                    "ATR": 1.40,
+                    "Score_Total": 1.15,
+                    "Veredicto": "ESPERAR / NEUTRAL",
+                },
+            ]
+        )
+
+        fila = TabEscanerVelasView.construir_fila_resumen_grafico(df_est, "aapl")
+        self.assertEqual(len(fila), 1)
+        self.assertEqual(
+            list(fila.columns),
+            [
+                "Regimen",
+                "Setup",
+                "Ext_ATR",
+                "Espacio",
+                "Impulso",
+                "RVOL",
+                "ATR",
+                "Confluencia",
+                "Prob_1R",
+                "Veredicto",
+            ],
+        )
+        self.assertEqual(fila.iloc[0]["Regimen"], "TENDENCIA")
+        self.assertAlmostEqual(float(fila.iloc[0]["Confluencia"]), -6.45, places=2)
+        self.assertEqual(fila.iloc[0]["Prob_1R"], "⚪ Sin calibrar")
+        self.assertEqual(fila.iloc[0]["Veredicto"], "VENTA")
+
+        self.assertTrue(
+            TabEscanerVelasView.construir_fila_resumen_grafico(df_est, "MSFT").empty
+        )
+        self.assertTrue(
+            TabEscanerVelasView.construir_fila_resumen_grafico(None, "AAPL").empty
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

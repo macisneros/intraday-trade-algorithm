@@ -35,6 +35,7 @@ COLUMNAS_HISTORIAL = [
     "ticker",
     "marco",
     "veredicto",
+    "origen",
     "precio_senal",
     "confluencia",
     "setup",
@@ -46,7 +47,23 @@ COLUMNAS_HISTORIAL = [
     "config_snapshot",
     "operada",
     "nota",
+    "atr_senal",
+    "sl_senal",
+    "tp_senal",
+    "exito_1r",
+    "mfe_r_final",
+    "mae_r_final",
+    "evaluada_definitiva",
 ]
+
+_SIGNAL_HISTORY_RETRO_REV = 1
+
+
+def normalizar_origen_senal(val) -> str:
+    txt = str(val or "").strip().lower()
+    if txt.startswith("retro"):
+        return "Retrospectiva"
+    return "En vivo"
 
 
 def _parsear_bool(val, default: bool = False) -> bool:
@@ -128,6 +145,7 @@ class SignalHistoryManager:
         df["ticker"] = df["ticker"].astype(str).str.strip().str.upper()
         df["marco"] = df["marco"].astype(str).str.strip()
         df["veredicto"] = df["veredicto"].astype(str).str.strip().str.upper()
+        df["origen"] = df["origen"].apply(normalizar_origen_senal)
         df["precio_senal"] = pd.to_numeric(df["precio_senal"], errors="coerce")
         df["confluencia"] = pd.to_numeric(df["confluencia"], errors="coerce")
         df["rvol"] = pd.to_numeric(df["rvol"], errors="coerce")
@@ -136,6 +154,15 @@ class SignalHistoryManager:
         df["ajustes_avanzados"] = df["ajustes_avanzados"].fillna("").astype(str)
         df["config_snapshot"] = df["config_snapshot"].fillna("").astype(str)
         df["nota"] = df["nota"].astype(str)
+        df["atr_senal"] = pd.to_numeric(df["atr_senal"], errors="coerce")
+        df["sl_senal"] = pd.to_numeric(df["sl_senal"], errors="coerce")
+        df["tp_senal"] = pd.to_numeric(df["tp_senal"], errors="coerce")
+        df["mfe_r_final"] = pd.to_numeric(df["mfe_r_final"], errors="coerce")
+        df["mae_r_final"] = pd.to_numeric(df["mae_r_final"], errors="coerce")
+        df["evaluada_definitiva"] = df["evaluada_definitiva"].apply(lambda v: _parsear_bool(v, False))
+        df["exito_1r"] = df["exito_1r"].astype(str).str.strip().apply(
+            lambda v: v if v in ("0", "1") else ""
+        )
         df = df[df["ticker"] != ""].reset_index(drop=True)
         return df
 
@@ -152,7 +179,14 @@ class SignalHistoryManager:
                 salida[col] = ""
         salida = salida[COLUMNAS_HISTORIAL].copy()
         if not salida.empty:
+            salida["origen"] = salida["origen"].apply(normalizar_origen_senal)
             salida["operada"] = salida["operada"].apply(lambda v: bool(_parsear_bool(v, False)))
+            salida["evaluada_definitiva"] = salida["evaluada_definitiva"].apply(
+                lambda v: bool(_parsear_bool(v, False))
+            )
+            salida["exito_1r"] = salida["exito_1r"].astype(str).str.strip().apply(
+                lambda v: v if v in ("0", "1") else ""
+            )
             salida["nota"] = salida["nota"].fillna("").astype(str)
         salida.to_csv(ruta, index=False)
         return ruta
@@ -456,6 +490,7 @@ class SignalHistoryManager:
         grabar_activo: bool = False,
         claves_suprimidas: set[tuple[str, str, str, str]] | None = None,
         params: dict | None = None,
+        origen: str = "En vivo",
     ) -> int:
         """Graba nuevas señales COMPRA/VENTA (sin datos de capital/sizing) solo si grabar_activo=True."""
         if not grabar_activo:
@@ -464,6 +499,7 @@ class SignalHistoryManager:
             return 0
         if "Ticker" not in cuadro_est.columns or "Veredicto" not in cuadro_est.columns:
             return 0
+        origen_norm = normalizar_origen_senal(origen)
 
         hist = cls.cargar_historial()
         claves_existentes: set[tuple[str, str, str, str]] = set()
@@ -510,6 +546,30 @@ class SignalHistoryManager:
                 fila.get("Score_Total", fila.get("Confluencia", np.nan)), np.nan
             )
             rvol = _a_float(fila.get("RVOL", np.nan), np.nan)
+            atr_senal = _a_float(fila.get("ATR", np.nan), np.nan)
+            if not (np.isfinite(atr_senal) and atr_senal > 0.0):
+                df_m_atr = (
+                    datos_mtf.get(ticker, {}).get(marco_str)
+                    if isinstance(datos_mtf, dict) and isinstance(datos_mtf.get(ticker), dict)
+                    else None
+                )
+                if isinstance(df_m_atr, pd.DataFrame) and not df_m_atr.empty:
+                    for col_a in ("ATR", "ATR_14"):
+                        if col_a in df_m_atr.columns:
+                            s_a = pd.to_numeric(df_m_atr[col_a], errors="coerce").dropna()
+                            if not s_a.empty and float(s_a.iloc[-1]) > 0.0:
+                                atr_senal = float(s_a.iloc[-1])
+                                break
+            sl_senal = _a_float(fila.get("SL", np.nan), np.nan)
+            tp_senal = _a_float(fila.get("TP", np.nan), np.nan)
+            if not (np.isfinite(sl_senal) and sl_senal > 0.0) and np.isfinite(atr_senal) and atr_senal > 0.0:
+                mult_atr_fb = float((params or {}).get("mult_atr_sl", 1.50) or 1.50)
+                dist_fb = max(precio_senal * 0.002, mult_atr_fb * atr_senal)
+                sl_senal = (
+                    max(0.01, precio_senal - dist_fb)
+                    if direccion == "COMPRA"
+                    else precio_senal + dist_fb
+                )
             setup = str(fila.get("Setup", "-") or "-").strip()
             regimen = str(fila.get("Regimen", "-") or "-").strip()
             espacio = str(fila.get("Espacio", "-") or "-").strip()
@@ -529,6 +589,7 @@ class SignalHistoryManager:
                     "ticker": ticker,
                     "marco": marco_str,
                     "veredicto": direccion,
+                    "origen": origen_norm,
                     "precio_senal": round(float(precio_senal), 4),
                     "confluencia": round(float(confluencia), 2) if np.isfinite(confluencia) else np.nan,
                     "setup": setup,
@@ -540,6 +601,13 @@ class SignalHistoryManager:
                     "config_snapshot": cfg_json,
                     "operada": False,
                     "nota": "",
+                    "atr_senal": round(float(atr_senal), 4) if (np.isfinite(atr_senal) and atr_senal > 0.0) else np.nan,
+                    "sl_senal": round(float(sl_senal), 4) if (np.isfinite(sl_senal) and sl_senal > 0.0) else np.nan,
+                    "tp_senal": round(float(tp_senal), 4) if (np.isfinite(tp_senal) and tp_senal > 0.0) else np.nan,
+                    "exito_1r": "",
+                    "mfe_r_final": np.nan,
+                    "mae_r_final": np.nan,
+                    "evaluada_definitiva": False,
                 }
             )
 
@@ -551,22 +619,254 @@ class SignalHistoryManager:
         cls.guardar_historial(combinado)
         return len(nuevas_filas)
 
+    @staticmethod
+    def _normalizar_ts_ny_seguro(valor) -> pd.Timestamp | None:
+        if valor is None or valor == "":
+            return None
+        try:
+            ts = pd.Timestamp(valor)
+            if pd.isna(ts):
+                return None
+            if ts.tzinfo is None:
+                return ts.tz_localize("America/New_York")
+            return ts.tz_convert("America/New_York")
+        except Exception:
+            return None
+
+    @classmethod
+    def seleccionar_instantes_retrospectivos(
+        cls,
+        instantes: list[pd.Timestamp] | tuple[pd.Timestamp, ...],
+        *,
+        desde_ts_iso: str,
+        hasta_ts_iso: str | None = None,
+        incluir_desde: bool = False,
+    ) -> list[pd.Timestamp]:
+        """
+        Devuelve los instantes en orden cronológico estricto comprendidos entre
+        `desde_ts_iso` (inclusivo o exclusivo) y `hasta_ts_iso` (inclusivo, o hasta el final si es None).
+        """
+        if not instantes:
+            return []
+        ts_desde = cls._normalizar_ts_ny_seguro(desde_ts_iso)
+        if ts_desde is None:
+            return []
+        ts_hasta = cls._normalizar_ts_ny_seguro(hasta_ts_iso) if hasta_ts_iso else None
+
+        norm_list: list[pd.Timestamp] = []
+        for raw_ts in instantes:
+            ts_n = cls._normalizar_ts_ny_seguro(raw_ts)
+            if ts_n is not None:
+                norm_list.append(ts_n)
+        norm_list.sort()
+
+        salida: list[pd.Timestamp] = []
+        for ts_n in norm_list:
+            if incluir_desde:
+                if ts_n < ts_desde:
+                    continue
+            else:
+                if ts_n <= ts_desde:
+                    continue
+            if ts_hasta is not None and ts_n > ts_hasta:
+                continue
+            salida.append(ts_n)
+        return salida
+
+    @classmethod
+    def ejecutar_barrido_retrospectivo(
+        cls,
+        *,
+        instantes: list[pd.Timestamp] | tuple[pd.Timestamp, ...],
+        datos_mtf_raw: dict,
+        marco: str,
+        params: dict,
+        desde_ts_iso: str,
+        hasta_ts_iso: str | None = None,
+        incluir_desde: bool = False,
+        claves_suprimidas: set[tuple[str, str, str, str]] | None = None,
+        recortador_fn=None,
+        evaluador_fn=None,
+        snapshot_actual: tuple[str, pd.DataFrame, pd.DataFrame, dict] | None = None,
+    ) -> dict:
+        """
+        Recorre cronológicamente las velas hacia adelante desde `desde_ts_iso` hasta
+        `hasta_ts_iso` (o la última vela disponible si no se indica fin) y registra
+        las señales nuevas marcadas como `Retrospectiva` con deduplicación compartida.
+        """
+        objetivo = cls.seleccionar_instantes_retrospectivos(
+            instantes,
+            desde_ts_iso=desde_ts_iso,
+            hasta_ts_iso=hasta_ts_iso,
+            incluir_desde=incluir_desde,
+        )
+        if not objetivo or not isinstance(datos_mtf_raw, dict) or not datos_mtf_raw:
+            return {"velas_evaluadas": 0, "senales_nuevas": 0, "ultimo_ts_iso": None}
+
+        if recortador_fn is None:
+            from replay_utils import recortar_datos_mtf_en_instante
+
+            recortador_fn = recortar_datos_mtf_en_instante
+        if evaluador_fn is None:
+            from ui.market_service import MarketDataService
+
+            evaluador_fn = MarketDataService.construir_advisor_y_tableros
+
+        snap_ts_ny = None
+        if (
+            isinstance(snapshot_actual, tuple)
+            and len(snapshot_actual) == 4
+            and snapshot_actual[0]
+        ):
+            snap_ts_ny = cls._normalizar_ts_ny_seguro(snapshot_actual[0])
+
+        velas_eval = 0
+        senales_nuevas = 0
+        ultimo_ts_iso: str | None = None
+        for ts_obj in objetivo:
+            ts_iso = ts_obj.isoformat()
+            if snap_ts_ny is not None and ts_obj == snap_ts_ny:
+                cuadro_est_t = snapshot_actual[1]
+                cuadro_ind_t = snapshot_actual[2]
+                datos_t = snapshot_actual[3]
+            else:
+                datos_t = recortador_fn(datos_mtf_raw, ts_iso, marco_activo=marco)
+                if not datos_t:
+                    continue
+                _, cuadro_ind_t, cuadro_est_t = evaluador_fn(
+                    params=params, datos_mtf=datos_t
+                )
+            velas_eval += 1
+            ultimo_ts_iso = ts_iso
+            senales_nuevas += cls.registrar_senales_desde_cuadro(
+                cuadro_est=cuadro_est_t,
+                marco=marco,
+                datos_mtf=datos_t,
+                cuadro_ind=cuadro_ind_t,
+                grabar_activo=True,
+                claves_suprimidas=claves_suprimidas,
+                params=params,
+                origen="Retrospectiva",
+            )
+
+        return {
+            "velas_evaluadas": velas_eval,
+            "senales_nuevas": senales_nuevas,
+            "ultimo_ts_iso": ultimo_ts_iso,
+        }
+
+    @staticmethod
+    def evaluar_resultado_1r_en_velas(
+        direccion: str,
+        precio_senal: float,
+        r_unit: float,
+        post_df: pd.DataFrame,
+    ) -> dict:
+        """
+        Evalúa en orden cronológico vela por vela si el precio alcanza +1R antes de tocar -1R.
+        Si ambos se tocan en la misma vela, aplica criterio conservador (exito_1r = 0).
+        """
+        if (
+            not isinstance(post_df, pd.DataFrame)
+            or post_df.empty
+            or not np.isfinite(precio_senal)
+            or precio_senal <= 0.0
+            or not np.isfinite(r_unit)
+            or r_unit <= 1e-9
+            or direccion not in ("COMPRA", "VENTA")
+        ):
+            return {"resuelta": False, "exito_1r": None, "mfe_r": np.nan, "mae_r": np.nan}
+
+        if direccion == "COMPRA":
+            objetivo_1r = precio_senal + r_unit
+            stop_1r = precio_senal - r_unit
+        else:
+            objetivo_1r = precio_senal - r_unit
+            stop_1r = precio_senal + r_unit
+
+        highs = pd.to_numeric(post_df["High"], errors="coerce").to_numpy(dtype=float)
+        lows = pd.to_numeric(post_df["Low"], errors="coerce").to_numpy(dtype=float)
+
+        mfe_r = 0.0
+        mae_r = 0.0
+        for h_v, l_v in zip(highs, lows):
+            if not (np.isfinite(h_v) and np.isfinite(l_v)):
+                continue
+            if direccion == "COMPRA":
+                fav_r = max(0.0, (h_v - precio_senal) / r_unit)
+                adv_r = max(0.0, (precio_senal - l_v) / r_unit)
+                toco_sl = l_v <= stop_1r + 1e-9
+                toco_1r = h_v >= objetivo_1r - 1e-9
+            else:
+                fav_r = max(0.0, (precio_senal - l_v) / r_unit)
+                adv_r = max(0.0, (h_v - precio_senal) / r_unit)
+                toco_sl = h_v >= stop_1r - 1e-9
+                toco_1r = l_v <= objetivo_1r + 1e-9
+            mfe_r = max(mfe_r, fav_r)
+            mae_r = max(mae_r, adv_r)
+            if toco_sl and toco_1r:
+                return {
+                    "resuelta": True,
+                    "exito_1r": 0,
+                    "mfe_r": round(mfe_r, 2),
+                    "mae_r": round(mae_r, 2),
+                }
+            if toco_sl:
+                return {
+                    "resuelta": True,
+                    "exito_1r": 0,
+                    "mfe_r": round(mfe_r, 2),
+                    "mae_r": round(mae_r, 2),
+                }
+            if toco_1r:
+                return {
+                    "resuelta": True,
+                    "exito_1r": 1,
+                    "mfe_r": round(mfe_r, 2),
+                    "mae_r": round(mae_r, 2),
+                }
+        return {
+            "resuelta": False,
+            "exito_1r": None,
+            "mfe_r": round(mfe_r, 2),
+            "mae_r": round(mae_r, 2),
+        }
+
     @classmethod
     def evaluar_historial_con_datos(
         cls,
         df_hist: pd.DataFrame | None,
         datos_mtf: dict | None,
+        *,
+        persistir_resueltas: bool = False,
     ) -> pd.DataFrame:
-        """Agrega seguimiento puro de precio (Precio Actual, Var %, Máx. a favor/en contra, Estado)."""
+        """Agrega seguimiento de precio y congela el resultado cronológico +1R/-1R."""
         if df_hist is None or df_hist.empty:
             return cls.df_vacio()
 
         out = df_hist.copy().reset_index(drop=True)
+        for col_extra, val_def in (
+            ("atr_senal", np.nan),
+            ("sl_senal", np.nan),
+            ("tp_senal", np.nan),
+            ("exito_1r", ""),
+            ("mfe_r_final", np.nan),
+            ("mae_r_final", np.nan),
+            ("evaluada_definitiva", False),
+        ):
+            if col_extra not in out.columns:
+                out[col_extra] = val_def
+
         precios_actuales: list[float] = []
         vars_pct: list[float] = []
         max_favor_list: list[float] = []
         max_contra_list: list[float] = []
         estados: list[str] = []
+        exitos_1r: list[str] = []
+        mfes_r: list[float] = []
+        maes_r: list[float] = []
+        definitivas: list[bool] = []
+        hubo_nuevas_resueltas = False
 
         for _, row in out.iterrows():
             ticker = str(row.get("ticker", "")).strip().upper()
@@ -574,6 +874,24 @@ class SignalHistoryManager:
             direccion = normalizar_direccion_veredicto(row.get("veredicto"))
             p_senal = _a_float(row.get("precio_senal"), np.nan)
             vela_ts_raw = str(row.get("vela_ts", "")).strip()
+
+            exito_prev = str(row.get("exito_1r", "") or "").strip()
+            ya_def = _parsear_bool(row.get("evaluada_definitiva", False)) and exito_prev in ("0", "1")
+            mfe_r_val = _a_float(row.get("mfe_r_final"), np.nan)
+            mae_r_val = _a_float(row.get("mae_r_final"), np.nan)
+            exito_val = exito_prev if ya_def else ""
+            es_def = ya_def
+
+            atr_s = _a_float(row.get("atr_senal"), np.nan)
+            sl_s = _a_float(row.get("sl_senal"), np.nan)
+            r_unit = np.nan
+            if np.isfinite(p_senal) and p_senal > 0.0:
+                if np.isfinite(sl_s) and sl_s > 0.0:
+                    d_sl = (p_senal - sl_s) if direccion == "COMPRA" else (sl_s - p_senal)
+                    if d_sl > 1e-6:
+                        r_unit = float(d_sl)
+                if not np.isfinite(r_unit) and np.isfinite(atr_s) and atr_s > 0.0:
+                    r_unit = max(p_senal * 0.002, 1.5 * atr_s)
 
             precio_act = np.nan
             var_pct = np.nan
@@ -585,7 +903,6 @@ class SignalHistoryManager:
             marco_eval = marco
             if isinstance(datos_mtf, dict) and isinstance(datos_mtf.get(ticker), dict):
                 info_tk = datos_mtf[ticker]
-                # Para intradía, usar 5m si está disponible da el máximo/mínimo más preciso tras la señal
                 orden_busqueda = (
                     ["5m", marco, "15m", "1h", "4h", "1D", "1W"]
                     if marco in ("5m", "15m", "1h", "4h")
@@ -632,6 +949,13 @@ class SignalHistoryManager:
                     if mask_post.any():
                         post_df = df_eval.loc[mask_post]
 
+                if not np.isfinite(r_unit) and "ATR" in df_eval.columns:
+                    s_a_fb = pd.to_numeric(df_eval["ATR"], errors="coerce").dropna()
+                    if not s_a_fb.empty and float(s_a_fb.iloc[-1]) > 0.0:
+                        r_unit = max(p_senal * 0.002, 1.5 * float(s_a_fb.iloc[-1]))
+                if not np.isfinite(r_unit):
+                    r_unit = max(0.01, p_senal * 0.005)
+
                 if post_df.empty:
                     estado = "Reciente"
                     var_pct = np.nan
@@ -654,6 +978,23 @@ class SignalHistoryManager:
                             max_fav = max(0.0, ((p_senal - float(lows.min())) / p_senal) * 100.0)
                             max_con = max(0.0, ((float(highs.max()) - p_senal) / p_senal) * 100.0)
 
+                    if not ya_def:
+                        res_1r = cls.evaluar_resultado_1r_en_velas(
+                            direccion=direccion,
+                            precio_senal=p_senal,
+                            r_unit=r_unit,
+                            post_df=post_df,
+                        )
+                        if res_1r["resuelta"] and res_1r["exito_1r"] in (0, 1):
+                            exito_val = str(res_1r["exito_1r"])
+                            mfe_r_val = res_1r["mfe_r"]
+                            mae_r_val = res_1r["mae_r"]
+                            es_def = True
+                            hubo_nuevas_resueltas = True
+                        else:
+                            mfe_r_val = res_1r["mfe_r"]
+                            mae_r_val = res_1r["mae_r"]
+
                     if np.isfinite(var_pct):
                         if var_pct > 0.10:
                             estado = "A favor"
@@ -667,10 +1008,24 @@ class SignalHistoryManager:
             max_favor_list.append(round(max_fav, 2) if np.isfinite(max_fav) else np.nan)
             max_contra_list.append(round(max_con, 2) if np.isfinite(max_con) else np.nan)
             estados.append(estado)
+            exitos_1r.append(exito_val)
+            mfes_r.append(round(mfe_r_val, 2) if np.isfinite(mfe_r_val) else np.nan)
+            maes_r.append(round(mae_r_val, 2) if np.isfinite(mae_r_val) else np.nan)
+            definitivas.append(bool(es_def))
 
         out["precio_actual"] = precios_actuales
         out["var_pct"] = vars_pct
         out["max_favor_pct"] = max_favor_list
         out["max_contra_pct"] = max_contra_list
         out["estado"] = estados
+        out["exito_1r"] = exitos_1r
+        out["mfe_r_final"] = mfes_r
+        out["mae_r_final"] = maes_r
+        out["evaluada_definitiva"] = definitivas
+
+        if persistir_resueltas and hubo_nuevas_resueltas:
+            try:
+                cls.guardar_historial(out[COLUMNAS_HISTORIAL])
+            except Exception:
+                pass
         return out

@@ -21,7 +21,23 @@ from sl_live_sync import (
 )
 from ui.charts_view import IntradayChartsView
 from ui.market_service import MarketDataService, _REGEX_TICKER_VALIDO
+from ui.sidebar_helpers import (
+    expander_persistente,
+    preparar_paginacion,
+    radio_persistente,
+    render_barra_paginacion,
+)
 from ui.state_manager import IntradayStateManager
+from ui.table_controls import (
+    aplicar_orden_tabla,
+    contenedor_sin_orden_cabecera,
+    evaluar_filtros_tabla,
+    render_controles_tabla,
+)
+from ui.ticker_cache import (
+    render_barra_guardar_cache_tabla,
+    render_boton_cargar_cache,
+)
 
 
 def _rerun_app() -> None:
@@ -133,6 +149,158 @@ def _fmt_fecha_ny(ts_iso: str) -> str:
         return ts.strftime("%m-%d %H:%M")
     except Exception:
         return str(ts_iso)[:16]
+
+
+def calcular_cantidad_desde_monto(
+    monto_usd: float,
+    precio_entrada: float,
+    *,
+    permitir_fraccionadas: bool,
+    gestion_riesgo_activa: bool,
+) -> dict:
+    """
+    Convierte un monto de inversión en dólares a cantidad de acciones según el precio de entrada.
+    - Si Gestión de Riesgo está activa y las acciones fraccionadas están desactivadas, redondea hacia abajo a acciones enteras.
+    - Si se permiten fraccionadas (o Gestión de Riesgo está desactivada), calcula hasta 4 decimales.
+    """
+    monto = float(monto_usd or 0.0)
+    px = float(precio_entrada or 0.0)
+    solo_enteras = bool(gestion_riesgo_activa and not permitir_fraccionadas)
+    if monto <= 0.0 or px <= 0.0:
+        return {
+            "cantidad": 0.0,
+            "inversion_real": 0.0,
+            "sobrante_usd": round(max(0.0, monto), 2),
+            "solo_enteras": solo_enteras,
+            "error": "El monto de inversión y el precio de entrada deben ser mayores a 0.",
+        }
+    raw_qty = monto / px
+    if solo_enteras:
+        qty_int = int(math.floor(raw_qty + 1e-9))
+        if qty_int <= 0:
+            return {
+                "cantidad": 0.0,
+                "inversion_real": 0.0,
+                "sobrante_usd": round(monto, 2),
+                "solo_enteras": True,
+                "error": (
+                    f"El monto (${monto:,.2f}) no alcanza para comprar 1 acción entera a ${px:,.2f}. "
+                    "Aumenta el monto o activa 'Permitir acciones fraccionadas' en 💼 Gestión de Riesgo."
+                ),
+            }
+        qty = float(qty_int)
+        inv_real = round(qty * px, 2)
+        sobrante = round(max(0.0, monto - inv_real), 2)
+    else:
+        qty = round(raw_qty, 4)
+        if qty <= 0.0:
+            return {
+                "cantidad": 0.0,
+                "inversion_real": 0.0,
+                "sobrante_usd": round(monto, 2),
+                "solo_enteras": False,
+                "error": f"El monto (${monto:,.2f}) es demasiado bajo para el precio ${px:,.2f}.",
+            }
+        inv_real = round(qty * px, 2)
+        sobrante = 0.0
+    return {
+        "cantidad": qty,
+        "inversion_real": inv_real,
+        "sobrante_usd": sobrante,
+        "solo_enteras": solo_enteras,
+        "error": None,
+    }
+
+
+def render_campo_tamano_posicion(
+    *,
+    col_campo,
+    modo_tamano: str,
+    key_modo: str,
+    key_qty: str,
+    key_monto: str,
+    precio_entrada: float,
+    default_qty: float,
+    label_qty: str = "Cantidad",
+    permitir_fraccionadas: bool = False,
+    gestion_riesgo_activa: bool = True,
+    forzar_sync_monto: bool = False,
+) -> tuple[float, str | None, str | None]:
+    """
+    Renderiza el campo de tamaño de posición en modo 'Acciones' o 'Monto ($)' y devuelve
+    (cantidad_acciones, error_monto_o_None, caption_conversion_o_None).
+    """
+    prev_key = f"_prev_modo_{key_modo}"
+    last_qty_key = f"_last_qty_{key_modo}"
+    prev_modo = str(st.session_state.get(prev_key, "Acciones"))
+    st.session_state[prev_key] = modo_tamano
+    px_f = max(0.01, float(precio_entrada or 0.01))
+    def_q = max(0.0001, float(default_qty or 1.0))
+
+    if modo_tamano == "Monto ($)":
+        if (
+            forzar_sync_monto
+            or prev_modo != "Monto ($)"
+            or key_monto not in st.session_state
+        ):
+            q_base = float(st.session_state.get(key_qty, def_q) or def_q)
+            st.session_state[key_monto] = max(1.0, round(q_base * px_f, 2))
+        else:
+            m_cur = st.session_state.get(key_monto)
+            st.session_state[key_monto] = max(
+                1.0, float(round(def_q * px_f, 2) if m_cur is None else m_cur)
+            )
+        monto_val = float(
+            col_campo.number_input(
+                "Inversión ($)",
+                min_value=1.0,
+                step=50.0,
+                format="%.2f",
+                key=key_monto,
+                help="Monto total en dólares que deseas invertir; la app calcula automáticamente las acciones según el precio de entrada.",
+            )
+        )
+        conv = calcular_cantidad_desde_monto(
+            monto_val,
+            px_f,
+            permitir_fraccionadas=permitir_fraccionadas,
+            gestion_riesgo_activa=gestion_riesgo_activa,
+        )
+        qty_calc = float(conv["cantidad"])
+        if qty_calc > 0.0:
+            st.session_state[last_qty_key] = qty_calc
+        if conv["error"]:
+            return 0.0, str(conv["error"]), None
+        if conv["solo_enteras"] and float(conv["sobrante_usd"]) >= 0.01:
+            cap_txt = (
+                f"🧮 **\\${monto_val:,.2f}** ÷ \\${px_f:,.2f} = **{_fmt_qty(qty_calc)} acc.** enteras · "
+                f"Inversión real: **\\${conv['inversion_real']:,.2f}** (sobrante: \\${conv['sobrante_usd']:,.2f})"
+            )
+        else:
+            cap_txt = (
+                f"🧮 **\\${monto_val:,.2f}** ÷ \\${px_f:,.2f} = **{_fmt_qty(qty_calc)} acc.** · "
+                f"Inversión: **\\${conv['inversion_real']:,.2f}**"
+            )
+        return qty_calc, None, cap_txt
+
+    # Modo "Acciones"
+    if prev_modo == "Monto ($)":
+        last_q = st.session_state.get(last_qty_key)
+        if last_q is not None and float(last_q) > 0.0:
+            st.session_state[key_qty] = max(0.0001, float(last_q))
+    q_cur = st.session_state.get(key_qty, def_q)
+    st.session_state[key_qty] = max(0.0001, float(def_q if q_cur is None else q_cur))
+    qty_val = float(
+        col_campo.number_input(
+            label_qty,
+            min_value=0.0001,
+            step=1.0,
+            format="%.2f",
+            key=key_qty,
+        )
+    )
+    st.session_state[last_qty_key] = qty_val
+    return qty_val, None, None
 
 
 def extraer_plan_ticker_desde_tablero(
@@ -408,13 +576,18 @@ def _resolver_accion_posicion_existente(
     tp: float | None,
     entrada_ts: str,
     evaluaciones_abiertas: list[dict],
+    ficticia: bool = False,
 ) -> dict:
     """
-    Si ya existen posiciones abiertas en el mismo ticker, permite elegir entre
+    Si ya existen posiciones abiertas en el mismo ticker (del mismo tipo real/ficticia), permite elegir entre
     promediar (scale-in) con una posición abierta en la misma dirección o abrir una entrada separada.
     """
     existentes = [
-        e for e in (evaluaciones_abiertas or []) if ticker and str(e.get("ticker", "")).upper() == ticker
+        e
+        for e in (evaluaciones_abiertas or [])
+        if ticker
+        and str(e.get("ticker", "")).upper() == ticker
+        and bool(e.get("ficticia", False)) == bool(ficticia)
     ]
     if not existentes:
         return {
@@ -435,8 +608,9 @@ def _resolver_accion_posicion_existente(
     aviso_op = (
         f" (incluye dirección opuesta: **{opuestas[0]['direccion']}**)" if opuestas else ""
     )
+    etq_fict_ex = " ficticia(s)" if ficticia else ""
     st.info(
-        f"📌 Ya tienes **{len(existentes)}** posición(es) abierta(s) en **{ticker}**{aviso_op}."
+        f"📌 Ya tienes **{len(existentes)}** posición(es){etq_fict_ex} abierta(s) en **{ticker}**{aviso_op}."
     )
 
     modo_exist = "Añadir como posición separada"
@@ -455,7 +629,7 @@ def _resolver_accion_posicion_existente(
             etq_base = [
                 (
                     e["id"],
-                    f"{e['ticker']} · {e['direccion']} ({_fmt_qty(e['cantidad'])} @ "
+                    f"{'🧪 [Ficticia] ' if e.get('ficticia') else ''}{e['ticker']} · {e['direccion']} ({_fmt_qty(e['cantidad'])} @ "
                     f"{_fmt_precio(e['precio_entrada'])} · SL {_fmt_precio(e.get('sl'))} · "
                     f"TP {_fmt_precio(e.get('tp'))} · {_fmt_fecha_ny(e.get('entrada_ts', ''))})",
                 )
@@ -510,11 +684,13 @@ def _resolver_accion_posicion_existente(
             tp=tp,
             entrada_ts=entrada_ts,
             exigir_misma_hora=True,
+            ficticia=ficticia,
         )
     )
     if es_dup_exacta:
+        etq_dup_f = " ficticia" if ficticia else ""
         st.error(
-            f"⚠️ Ya existe una posición abierta idéntica en **{ticker} ({direccion})** "
+            f"⚠️ Ya existe una posición abierta{etq_dup_f} idéntica en **{ticker} ({direccion})** "
             "con el mismo precio, cantidad y hora. Cambia algún valor o elige **➕ Promediar con posición abierta**."
         )
         return {
@@ -526,17 +702,12 @@ def _resolver_accion_posicion_existente(
             "existentes": existentes,
         }
 
-    permitir_extra = st.checkbox(
-        f"Confirmar añadir otra entrada en {ticker}",
-        value=False,
-        key=f"{prefijo}_allow_extra_{ticker}_{len(existentes)}",
-    )
     return {
         "es_promediar": False,
         "pos_objetivo": None,
         "qty_total": float(cantidad),
         "px_prom": float(precio_entrada),
-        "permitir": bool(permitir_extra),
+        "permitir": True,
         "existentes": existentes,
     }
 
@@ -605,16 +776,31 @@ def _render_editor_condiciones_cierre(
     if marco_def not in opc_marcos:
         marco_def = "5m"
     opc_log = ["O (la primera que se cumpla)", "Y (todas a la vez)"]
-    logica_def = opc_log[1] if cond_ini["logica"] == "Y" else opc_log[0]
+    k_mem = f"_mem_cond_{prefijo_key}"
 
     if forzar_sincronizacion:
         _escribir_condiciones_en_session_state(
             prefijo_key, cond_ini, marco_default=marco_def
         )
+        cond_mem_init = dict(cond_ini)
+        cond_mem_init["marco_eval"] = marco_def
+        st.session_state[k_mem] = cond_mem_init
+        cond_base = cond_mem_init
     else:
-        st.session_state[f"{prefijo_key}_activa"] = bool(
-            st.session_state.get(f"{prefijo_key}_activa", cond_ini["activa"])
+        mem_prev = st.session_state.get(k_mem)
+        cond_base = (
+            normalizar_condiciones_cierre(mem_prev)
+            if isinstance(mem_prev, dict)
+            else cond_ini
         )
+        st.session_state[f"{prefijo_key}_activa"] = bool(
+            st.session_state.get(f"{prefijo_key}_activa", cond_base["activa"])
+        )
+
+    marco_base = cond_base["marco_eval"] or marco_def
+    if marco_base not in opc_marcos:
+        marco_base = marco_def
+    logica_base = opc_log[1] if cond_base["logica"] == "Y" else opc_log[0]
 
     activa = st.checkbox(
         "⚡ Activar cierre por condiciones del motor Warren",
@@ -625,58 +811,60 @@ def _render_editor_condiciones_cierre(
         ),
     )
     if not activa:
+        cond_off = dict(cond_base)
+        cond_off["activa"] = False
+        cond_off["marco_eval"] = marco_base
+        st.session_state[k_mem] = dict(cond_off)
         for _suf in _COND_KEYS_SUFIJOS:
             if _suf != "activa":
                 st.session_state.pop(f"{prefijo_key}_{_suf}", None)
-        cond_off = dict(cond_ini)
-        cond_off["activa"] = False
         return cond_off, []
 
     if not forzar_sincronizacion:
         marco_cur = st.session_state.get(f"{prefijo_key}_marco")
         st.session_state[f"{prefijo_key}_marco"] = (
-            marco_cur if marco_cur in opc_marcos else marco_def
+            marco_cur if marco_cur in opc_marcos else marco_base
         )
         log_cur = st.session_state.get(f"{prefijo_key}_logica")
         st.session_state[f"{prefijo_key}_logica"] = (
-            log_cur if log_cur in opc_log else logica_def
+            log_cur if log_cur in opc_log else logica_base
         )
         st.session_state[f"{prefijo_key}_desac"] = bool(
-            st.session_state.get(f"{prefijo_key}_desac", cond_ini["en_desacelerando"])
+            st.session_state.get(f"{prefijo_key}_desac", cond_base["en_desacelerando"])
         )
         st.session_state[f"{prefijo_key}_neutral"] = bool(
-            st.session_state.get(f"{prefijo_key}_neutral", cond_ini["en_neutral"])
+            st.session_state.get(f"{prefijo_key}_neutral", cond_base["en_neutral"])
         )
         st.session_state[f"{prefijo_key}_contraria"] = bool(
-            st.session_state.get(f"{prefijo_key}_contraria", cond_ini["en_senal_contraria"])
+            st.session_state.get(f"{prefijo_key}_contraria", cond_base["en_senal_contraria"])
         )
         st.session_state[f"{prefijo_key}_quiebre"] = bool(
-            st.session_state.get(f"{prefijo_key}_quiebre", cond_ini["en_quiebre_brusco"])
+            st.session_state.get(f"{prefijo_key}_quiebre", cond_base["en_quiebre_brusco"])
         )
         st.session_state[f"{prefijo_key}_use_conf"] = bool(
-            st.session_state.get(f"{prefijo_key}_use_conf", cond_ini["usar_confluencia_min"])
+            st.session_state.get(f"{prefijo_key}_use_conf", cond_base["usar_confluencia_min"])
         )
         conf_cur = st.session_state.get(
-            f"{prefijo_key}_conf_min", float(cond_ini["confluencia_min"])
+            f"{prefijo_key}_conf_min", float(cond_base["confluencia_min"])
         )
         if conf_cur is None:
-            conf_cur = float(cond_ini["confluencia_min"])
+            conf_cur = float(cond_base["confluencia_min"])
         st.session_state[f"{prefijo_key}_conf_min"] = max(
             -10.0, min(20.0, float(conf_cur))
         )
         st.session_state[f"{prefijo_key}_use_imp"] = bool(
-            st.session_state.get(f"{prefijo_key}_use_imp", cond_ini["usar_impulso_min"])
+            st.session_state.get(f"{prefijo_key}_use_imp", cond_base["usar_impulso_min"])
         )
         imp_cur = st.session_state.get(
-            f"{prefijo_key}_imp_min", max(1.0, float(cond_ini["impulso_min"]))
+            f"{prefijo_key}_imp_min", max(1.0, float(cond_base["impulso_min"]))
         )
         if imp_cur is None:
-            imp_cur = max(1.0, float(cond_ini["impulso_min"]))
+            imp_cur = max(1.0, float(cond_base["impulso_min"]))
         st.session_state[f"{prefijo_key}_imp_min"] = max(
             1.0, min(100.0, float(imp_cur))
         )
         st.session_state[f"{prefijo_key}_solo_gan"] = bool(
-            st.session_state.get(f"{prefijo_key}_solo_gan", cond_ini["solo_en_ganancia"])
+            st.session_state.get(f"{prefijo_key}_solo_gan", cond_base["solo_en_ganancia"])
         )
 
     dir_norm = str(direccion or "LONG").strip().upper()
@@ -770,6 +958,7 @@ def _render_editor_condiciones_cierre(
             "solo_en_ganancia": solo_gan,
         }
     )
+    st.session_state[k_mem] = dict(cond_res)
 
     errores_cond = PositionManager.validar_condiciones_cierre(cond_res)
     for err_c in errores_cond:
@@ -839,11 +1028,21 @@ def _etiqueta_estado_abierta(ev: dict) -> str:
     elif ev.get("desacelerando_en_mi_dir"):
         partes.append("🟡 Desacelerando")
     elif ev.get("en_contra_motor"):
-        partes.append("🔴 Motor en contra")
+        partes.append("🔴 Veredicto en contra")
     elif crit == "LISTO_BREAKEVEN":
         partes.append("🛡️ +1R (listo BE)")
     elif ev.get("en_breakeven"):
         partes.append("🛡️ En BE")
+    elif (
+        ev.get("sl") is not None
+        and ev.get("precio_entrada") is not None
+        and (
+            (float(ev["sl"]) > float(ev["precio_entrada"]) + 1e-4)
+            if str(ev.get("direccion", "LONG")).upper() == "LONG"
+            else (float(ev["sl"]) < float(ev["precio_entrada"]) - 1e-4)
+        )
+    ):
+        partes.append("🛡️ SL en ganancia")
     elif ev.get("precio_actual") is None:
         partes.append("⏳ Sin datos")
     else:
@@ -883,6 +1082,13 @@ class TabPosicionesView:
             return "background-color: #1b4f72; color: #e3f2fd; font-weight: 700;"
         return ""
 
+    @staticmethod
+    def _estilo_tipo_col(val) -> str:
+        txt = str(val or "")
+        if "Ficticia" in txt:
+            return "background-color: #4a235a; color: #f3e5f5; font-weight: 700;"
+        return "color: #b0bec5;"
+
     def render(
         self,
         *,
@@ -895,12 +1101,54 @@ class TabPosicionesView:
         modo_replay: bool = False,
         motor_por_tk_marco: dict | None = None,
         advisor_activo=None,
+        limite_diario: dict | None = None,
+        datos_mtf: dict | None = None,
+        replay_ts_iso: str | None = None,
     ) -> None:
         st.subheader("💼 Posiciones Activas y Diario de Operaciones")
         desac_activa_cfg = bool(params.get("deteccion_desaceleracion_activa", True))
         marco_activo_cfg = str(params.get("marco", "5m") or "5m")
+        replay_ficticias = bool(
+            modo_replay and params.get("replay_operaciones_ficticias", False)
+        )
+        replay_ts_iso_eff = (
+            str(replay_ts_iso or params.get("replay_ts_iso") or "").strip() or None
+        )
+        etq_replay_ny = ""
+        if modo_replay and replay_ts_iso_eff:
+            try:
+                etq_replay_ny = (
+                    pd.Timestamp(replay_ts_iso_eff)
+                    .tz_convert("America/New_York")
+                    .strftime("%Y-%m-%d %H:%M NY")
+                )
+            except Exception:
+                etq_replay_ny = replay_ts_iso_eff
+        if limite_diario is None:
+            limite_diario = PositionManager.evaluar_limite_perdida_diaria(
+                evaluaciones_abiertas,
+                posiciones_cerradas,
+                capital_cuenta=float(params.get("capital", 25000.0)),
+                activo=bool(
+                    params.get("gestion_riesgo_activa", True)
+                    and params.get("limite_perdida_diaria_activo", False)
+                ),
+                tipo_limite=str(params.get("limite_perdida_diaria_tipo", "%")),
+                valor_limite=float(params.get("limite_perdida_diaria_valor", 2.0)),
+                max_perdidas_seguidas=int(params.get("limite_perdidas_seguidas", 0)),
+                incluir_flotante=bool(params.get("limite_perdida_incluir_flotante", True)),
+            )
+        limite_diario_alcanzado = bool(
+            isinstance(limite_diario, dict) and limite_diario.get("alcanzado")
+        )
 
-        if modo_replay:
+        if modo_replay and replay_ficticias:
+            st.info(
+                f"⏪ **Modo Replay + 🧪 Backtesting activo ({etq_replay_ny or 'Replay'})** — "
+                "Tus posiciones reales permanecen protegidas con los últimos precios descargados. "
+                "Las posiciones marcadas como **🧪 Ficticia** se abren, evalúan paso a paso y cierran usando las velas del Replay."
+            )
+        elif modo_replay:
             st.info(
                 "⏪ **Modo Replay activo** — Tus posiciones reales se muestran con los últimos precios descargados "
                 "(sin mezclarse con las velas históricas del Replay). El auto-refresco y las notificaciones `ntfy` "
@@ -941,6 +1189,8 @@ class TabPosicionesView:
                 pid = ev["id"]
                 tk = ev["ticker"]
                 dir_txt = ev["direccion"]
+                es_fict_al = bool(ev.get("ficticia", False))
+                pref_fict_al = "🧪 [Ficticia] " if es_fict_al else ""
                 crit = ev["evento_critico"]
                 p_act = ev.get("precio_actual")
                 ult_ts = ev.get("ultima_vela_ts") or None
@@ -948,7 +1198,7 @@ class TabPosicionesView:
 
                 if crit == "SL_Y_TP_MISMA_VELA":
                     st.error(
-                        f"⚠️ **{tk} ({dir_txt})** cruzó tanto tu **SL ({_fmt_precio_md(ev.get('sl'))})** como tu "
+                        f"⚠️ {pref_fict_al}**{tk} ({dir_txt})** cruzó tanto tu **SL ({_fmt_precio_md(ev.get('sl'))})** como tu "
                         f"**TP ({_fmt_precio_md(ev.get('tp'))})** en la misma vela **{ev.get('sl_tocado_etq')}** "
                         f"(precio actual: {_fmt_precio_md(p_act)}). Verifica tu ejecución real en el bróker."
                     )
@@ -972,7 +1222,7 @@ class TabPosicionesView:
                     else:
                         detalle_ext = f"{extr_txt} vela {_fmt_precio_md(ext_vela if ext_vela is not None else ext_global)}"
                     st.error(
-                        f"🚨 **{tk} ({dir_txt})** cruzó tu **SL ({_fmt_precio_md(ev.get('sl'))})** en la vela "
+                        f"🚨 {pref_fict_al}**{tk} ({dir_txt})** cruzó tu **SL ({_fmt_precio_md(ev.get('sl'))})** en la vela "
                         f"**{ev.get('sl_tocado_etq')}** ({detalle_ext} · "
                         f"precio actual {_fmt_precio_md(p_act)}{reb_txt})."
                     )
@@ -996,7 +1246,7 @@ class TabPosicionesView:
                     else:
                         detalle_ext = f"{extr_txt} vela {_fmt_precio_md(ext_vela if ext_vela is not None else ext_global)}"
                     st.success(
-                        f"🎯 **{tk} ({dir_txt})** alcanzó tu **TP ({_fmt_precio_md(ev.get('tp'))})** en la vela "
+                        f"🎯 {pref_fict_al}**{tk} ({dir_txt})** alcanzó tu **TP ({_fmt_precio_md(ev.get('tp'))})** en la vela "
                         f"**{ev.get('tp_tocado_etq')}** ({detalle_ext} · "
                         f"precio actual {_fmt_precio_md(p_act)}{ret_txt})."
                     )
@@ -1008,7 +1258,7 @@ class TabPosicionesView:
                     detalle_c = " · ".join(motivos_c) if motivos_c else str(ev.get("condicion_resumen", "Condición"))
                     marco_c = ev.get("condicion_marco") or ev.get("marco", marco_activo_cfg)
                     st.warning(
-                        f"⚡ **{tk} ({dir_txt})** cumplió tu condición de salida en **{marco_c}** "
+                        f"⚡ {pref_fict_al}**{tk} ({dir_txt})** cumplió tu condición de salida en **{marco_c}** "
                         f"(`{ev.get('condicion_logica', 'O')}`): **{detalle_c}** "
                         f"(precio actual {_fmt_precio_md(p_act)})."
                     )
@@ -1022,7 +1272,7 @@ class TabPosicionesView:
                 ca1, ca2, ca3 = st.columns([1.2, 1.5, 1.5])
                 with ca1:
                     precio_cierre_alerta = st.number_input(
-                        f"Precio real de cierre ({tk})",
+                        f"Precio {'simulado' if es_fict_al else 'real'} de cierre ({tk})",
                         min_value=0.01,
                         value=max(0.01, round(precio_sug, 2)),
                         step=0.05,
@@ -1040,7 +1290,14 @@ class TabPosicionesView:
                         if motivo_sug == "TP":
                             ts_evento = ev.get("tp_tocado_ts")
                         elif motivo_sug == "Condición":
-                            ts_evento = datetime.now(TZ_NY).replace(microsecond=0).isoformat()
+                            ts_evento = (
+                                replay_ts_iso_eff
+                                if (modo_replay and es_fict_al and replay_ts_iso_eff)
+                                else (
+                                    ult_ts
+                                    or datetime.now(TZ_NY).replace(microsecond=0).isoformat()
+                                )
+                            )
                         else:
                             ts_evento = ev.get("sl_tocado_ts")
                         cerr = PositionManager.cerrar_posicion(
@@ -1053,7 +1310,7 @@ class TabPosicionesView:
                         if cerr:
                             st.session_state["_posiciones_feedback"] = (
                                 "success",
-                                f"✅ Posición **{tk}** cerrada por **{motivo_sug}** a {_fmt_precio_md(precio_cierre_alerta)} "
+                                f"✅ {pref_fict_al}Posición **{tk}** cerrada por **{motivo_sug}** a {_fmt_precio_md(precio_cierre_alerta)} "
                                 f"(PnL: {_fmt_signed_usd_md(cerr.get('pnl_usd_realizado'))} · {_fmt_r(cerr.get('r_realizado'))}).",
                             )
                         _rerun_app()
@@ -1100,17 +1357,21 @@ class TabPosicionesView:
         # 2) KPIs de posiciones abiertas
         k1, k2, k3, k4 = st.columns(4)
         n_ab = int(resumen_portafolio.get("n_abiertas", 0))
+        n_fict_ab = sum(1 for e in evaluaciones_abiertas if bool(e.get("ficticia", False)))
         n_al_sltp = int(resumen_portafolio.get("n_alertas_sl_tp", 0))
         n_al_cond = int(resumen_portafolio.get("n_alertas_condicion", 0))
         n_al_tot = int(resumen_portafolio.get("n_alertas_salida", n_al_sltp + n_al_cond))
-        delta_ab = None
+        partes_delta_ab = []
         if n_al_tot > 0:
             if n_al_cond > 0 and n_al_sltp == 0:
-                delta_ab = f"⚡ {n_al_cond} alerta(s) condición"
+                partes_delta_ab.append(f"⚡ {n_al_cond} alerta(s) condición")
             elif n_al_cond > 0:
-                delta_ab = f"⚠️ {n_al_tot} alerta(s) salida"
+                partes_delta_ab.append(f"⚠️ {n_al_tot} alerta(s) salida")
             else:
-                delta_ab = f"⚠️ {n_al_sltp} alerta(s) SL/TP"
+                partes_delta_ab.append(f"⚠️ {n_al_sltp} alerta(s) SL/TP")
+        if n_fict_ab > 0:
+            partes_delta_ab.append(f"🧪 {n_fict_ab} ficticia(s)")
+        delta_ab = " · ".join(partes_delta_ab) if partes_delta_ab else None
         _metric_sin_flecha(
             k1,
             "Posiciones Abiertas",
@@ -1169,13 +1430,14 @@ class TabPosicionesView:
             )
         else:
             st.markdown("#### 📌 Posiciones Abiertas")
-            filas_ab = []
+            filas_ab_todas = []
             for ev in evaluaciones_abiertas:
                 mfe_txt = _fmt_signed_pct(ev.get("mfe_pct")) if ev.get("mfe_pct") is not None else "-"
                 mae_txt = f"-{float(ev['mae_pct']):.2f}%" if ev.get("mae_pct") is not None else "-"
-                filas_ab.append(
+                filas_ab_todas.append(
                     {
                         "Ticker": ev["ticker"],
+                        "Tipo": "🧪 Ficticia" if ev.get("ficticia") else "Real",
                         "Dir.": ev["direccion"],
                         "Entrada NY": _fmt_fecha_ny(ev.get("entrada_ts", "")),
                         "Setup": ev.get("setup", "-"),
@@ -1189,40 +1451,377 @@ class TabPosicionesView:
                         "R": _fmt_r(ev.get("r_actual")),
                         "Riesgo $": _fmt_precio(ev.get("riesgo_abierto_usd")),
                         "MFE / MAE": f"{mfe_txt} / {mae_txt}" if ev.get("velas_barridas", 0) > 0 else "Reciente",
-                        "Motor": ev.get("veredicto_motor", "-"),
+                        "Veredicto": ev.get("veredicto_motor", "-"),
                         "Salida Cond.": ev.get("condicion_resumen", "-"),
                         "Estado": _etiqueta_estado_abierta(ev),
                     }
                 )
-            df_ab = pd.DataFrame(filas_ab)
-            styler_ab = df_ab.style.map(
-                self._estilo_pnl_col, subset=["PnL $", "PnL %", "R"]
-            ).map(self._estilo_estado_col, subset=["Estado"])
-            col_cfg_ab = {
-                "Entrada": st.column_config.TextColumn("Entrada", width=95),
-                "Actual": st.column_config.TextColumn("Actual", width=95),
-                "SL": st.column_config.TextColumn("SL", width=95),
-                "TP": st.column_config.TextColumn("TP", width=95),
-                "PnL $": st.column_config.TextColumn("PnL $", width=100),
-                "PnL %": st.column_config.TextColumn("PnL %", width=85),
-                "R": st.column_config.TextColumn("R", width=80),
-                "Riesgo $": st.column_config.TextColumn("Riesgo $", width=100),
-                "Salida Cond.": st.column_config.TextColumn("Salida Cond.", width="medium"),
-                "Estado": st.column_config.TextColumn("Estado", width="medium"),
-            }
-            st.dataframe(
-                styler_ab,
-                width="stretch",
-                hide_index=True,
-                column_config=col_cfg_ab,
+            df_ab_todas = pd.DataFrame(filas_ab_todas)
+            cols_ab_ctrl = list(df_ab_todas.columns)
+            render_controles_tabla(
+                df_ab_todas,
+                key="pos_abiertas",
+                columnas=cols_ab_ctrl,
+                key_pag="pos_abiertas",
             )
+            mask_ab = evaluar_filtros_tabla(
+                df_ab_todas, key="pos_abiertas", columnas=cols_ab_ctrl
+            )
+            df_ab_vista = aplicar_orden_tabla(
+                df_ab_todas.loc[mask_ab], key="pos_abiertas", columnas=cols_ab_ctrl
+            )
+            if df_ab_vista.empty:
+                st.info("Ninguna posición abierta cumple los filtros actuales.")
+                evs_ab_pag = []
+                evento_tbl_ab = None
+            else:
+                pag_ab = preparar_paginacion(
+                    len(df_ab_vista),
+                    key="pos_abiertas",
+                    permitir_todos=False,
+                )
+                df_ab = df_ab_vista.iloc[pag_ab["inicio"] : pag_ab["fin"]]
+                evs_ab_pag = [evaluaciones_abiertas[int(i)] for i in df_ab.index.tolist()]
+                styler_ab = (
+                    df_ab.style.map(
+                        self._estilo_pnl_col, subset=["PnL $", "PnL %", "R"]
+                    )
+                    .map(self._estilo_tipo_col, subset=["Tipo"])
+                    .map(self._estilo_estado_col, subset=["Estado"])
+                )
+            col_cfg_ab = {
+                "Ticker": st.column_config.TextColumn(
+                    "Ticker",
+                    help="Símbolo bursátil del activo de esta posición abierta.",
+                ),
+                "Tipo": st.column_config.TextColumn(
+                    "Tipo",
+                    help=(
+                        "Origen de la operación:\n"
+                        "- **Real**: posición registrada en modo en vivo.\n"
+                        "- **🧪 Ficticia**: operación simulada de Backtesting en Modo Replay (no afecta tu límite diario real ni envía ntfy)."
+                    ),
+                ),
+                "Dir.": st.column_config.TextColumn(
+                    "Dir.",
+                    help=(
+                        "Dirección de la operación:\n"
+                        "- **LONG**: ganas si el precio sube.\n"
+                        "- **SHORT**: ganas si el precio baja."
+                    ),
+                ),
+                "Entrada NY": st.column_config.TextColumn(
+                    "Entrada NY",
+                    help="Fecha y hora de apertura de la posición (huso horario de Nueva York).",
+                ),
+                "Setup": st.column_config.TextColumn(
+                    "Setup",
+                    help="Patrón o estrategia registrada al abrir la operación (ej. PULLBACK, RUPTURA, SQUEEZE).",
+                ),
+                "Cant.": st.column_config.TextColumn(
+                    "Cant.",
+                    help="Cantidad de acciones actualmente abiertas en esta posición.",
+                ),
+                "Entrada": st.column_config.TextColumn(
+                    "Entrada",
+                    width=95,
+                    help="Precio promedio de entrada de la posición (en dólares).",
+                ),
+                "Actual": st.column_config.TextColumn(
+                    "Actual",
+                    width=95,
+                    help="Último precio de mercado disponible para el activo (en dólares).",
+                ),
+                "SL": st.column_config.TextColumn(
+                    "SL",
+                    width=95,
+                    help="Nivel actual de Stop Loss configurado (- = sin Stop Loss definido).",
+                ),
+                "TP": st.column_config.TextColumn(
+                    "TP",
+                    width=95,
+                    help="Nivel objetivo de Take Profit configurado (- = sin Take Profit definido).",
+                ),
+                "PnL $": st.column_config.TextColumn(
+                    "PnL $",
+                    width=100,
+                    help=(
+                        "Ganancia o pérdida flotante actual en dólares frente al precio de entrada:\n"
+                        "- **Verde (+)**: en ganancia · **Rojo (-)**: en pérdida."
+                    ),
+                ),
+                "PnL %": st.column_config.TextColumn(
+                    "PnL %",
+                    width=85,
+                    help="Variación porcentual flotante actual respecto al precio de entrada.",
+                ),
+                "R": st.column_config.TextColumn(
+                    "R",
+                    width=80,
+                    help=(
+                        "Resultado en múltiplos de tu riesgo inicial (1R = distancia entre Entrada y Stop Loss):\n"
+                        "- **+1.00R**: ganas lo mismo que arriesgaste (relación 1:1).\n"
+                        "- **+2.00R**: ganas el doble de tu riesgo.\n"
+                        "- **-1.00R**: pérdida igual a tu Stop Loss inicial."
+                    ),
+                ),
+                "Riesgo $": st.column_config.TextColumn(
+                    "Riesgo $",
+                    width=100,
+                    help=(
+                        "Pérdida máxima estimada en dólares si el precio toca tu Stop Loss actual "
+                        "($0.00 si tu SL ya protege breakeven o ganancia)."
+                    ),
+                ),
+                "MFE / MAE": st.column_config.TextColumn(
+                    "MFE / MAE",
+                    help=(
+                        "Recorrido máximo desde tu entrada en las velas barridas:\n"
+                        "- **MFE (Máximo a Favor)**: mayor % de ganancia que alcanzó la operación.\n"
+                        "- **MAE (Máximo en Contra)**: mayor % de retroceso en contra que sufrió.\n"
+                        "- **Reciente**: aún no hay velas posteriores cerradas."
+                    ),
+                ),
+                "Veredicto": st.column_config.TextColumn(
+                    "Veredicto",
+                    help="Veredicto actual para este activo en su marco de seguimiento (COMPRA, VENTA, DESACELERANDO o NEUTRAL).",
+                ),
+                "Salida Cond.": st.column_config.TextColumn(
+                    "Salida Cond.",
+                    width="medium",
+                    help="Regla de cierre condicional por motor Warren activa para esta posición (- = sin cierre condicional).",
+                ),
+                "Estado": st.column_config.TextColumn(
+                    "Estado",
+                    width="medium",
+                    help=(
+                        "Situación actual de la posición:\n"
+                        "- **Abierta**: en curso normal.\n"
+                        "- **🛡️ SL en ganancia / Breakeven**: tu Stop Loss ya protege ganancias o tu entrada.\n"
+                        "- **⚡ Condición / 🚨 SL / 🎯 TP**: alerta de salida o nivel alcanzado."
+                    ),
+                ),
+            }
+            if not df_ab_vista.empty:
+                with contenedor_sin_orden_cabecera("pos_abiertas"):
+                    evento_tbl_ab = st.dataframe(
+                        styler_ab,
+                        width="stretch",
+                        hide_index=True,
+                        column_config=col_cfg_ab,
+                        on_select="rerun",
+                        selection_mode="multi-row",
+                        key=f"tabla_posiciones_abiertas_p{pag_ab['pagina']}",
+                    )
+                render_barra_paginacion(pag_ab, etiqueta_items="posiciones")
+                render_barra_guardar_cache_tabla(
+                    df_ab,
+                    df_ab_vista,
+                    key="pos_abiertas",
+                    etiqueta_origen="Posiciones Abiertas",
+                )
+
+            # Borrar posiciones abiertas seleccionadas directamente desde la tabla
+            if st.session_state.pop("_pos_ab_del_reset", False):
+                st.session_state["pos_ab_del_confirmar"] = False
+            filas_sel_ab = list(
+                getattr(getattr(evento_tbl_ab, "selection", None), "rows", None) or []
+            )
+            ids_ab_sel = [
+                evs_ab_pag[int(idx_f)]["id"]
+                for idx_f in filas_sel_ab
+                if 0 <= int(idx_f) < len(evs_ab_pag)
+            ]
+            bd_col1, bd_col2 = st.columns([2.4, 1.2], vertical_alignment="center")
+            confirmar_del_ab = False
+            if ids_ab_sel:
+                confirmar_del_ab = bd_col1.checkbox(
+                    f"Confirmo borrar permanentemente {len(ids_ab_sel)} posición(es) abierta(s) seleccionada(s) (sin registrar en el diario)",
+                    key="pos_ab_del_confirmar",
+                )
+            else:
+                st.session_state["pos_ab_del_confirmar"] = False
+                bd_col1.caption(
+                    "Marca una o varias filas en la tabla superior para borrarlas permanentemente (sin registrar en el diario)."
+                )
+            if bd_col2.button(
+                f"🗑️ Borrar posiciones seleccionadas ({len(ids_ab_sel)})",
+                key="btn_borrar_pos_abiertas_sel",
+                disabled=(not ids_ab_sel) or (not confirmar_del_ab),
+                use_container_width=True,
+                help="Elimina las posiciones abiertas marcadas en la tabla sin registrarlas en el diario de cerradas.",
+            ):
+                n_del_ab = PositionManager.eliminar_posiciones_abiertas(ids_ab_sel)
+                st.session_state["_pos_ab_del_reset"] = True
+                if st.session_state.get("pos_gestion_sel_id") in set(ids_ab_sel):
+                    st.session_state["pos_gestion_sel_id"] = ""
+                    st.session_state["_mem_pos_gestion_sel_id"] = ""
+                st.session_state["_posiciones_feedback"] = (
+                    "info",
+                    f"🗑️ Se eliminaron **{n_del_ab}** posición(es) abierta(s) seleccionada(s).",
+                )
+                _rerun_app()
+
+            # Aviso sutil cerca del cierre NY (15:45-16:00) si hay operaciones intradía abiertas
+            ahora_eod = datetime.now(TZ_NY)
+            abiertas_intradia_eod = [
+                ev
+                for ev in evaluaciones_abiertas
+                if str(ev.get("marco", "5m") or "5m") in ("5m", "15m", "1h")
+            ]
+            en_ventana_eod = (
+                not modo_replay
+                and ahora_eod.weekday() < 5
+                and dt_time(15, 45) <= ahora_eod.time() <= dt_time(16, 0)
+                and len(abiertas_intradia_eod) > 0
+            )
+            if en_ventana_eod:
+                st.warning(
+                    f"⏰ Cerca del cierre de mercado NY (16:00): tienes **{len(abiertas_intradia_eod)}** "
+                    "posición(es) intradía abierta(s). Puedes cerrar todo de una vez con **Cierre masivo (Flat EOD)** abajo."
+                )
+
+            # Cierre masivo (Flat EOD) a precio de mercado actual (visible directamente sin desplegable)
+            if st.session_state.pop("_pos_eod_reset", False):
+                st.session_state["pos_eod_confirmar"] = False
+                st.session_state["pos_eod_nota"] = ""
+            solo_fict_eod = True if (modo_replay and replay_ficticias) else None
+            evs_objetivo_eod = (
+                [ev for ev in evaluaciones_abiertas if bool(ev.get("ficticia", False))]
+                if solo_fict_eod
+                else evaluaciones_abiertas
+            )
+            cerrables_eod = [
+                ev
+                for ev in evs_objetivo_eod
+                if ev.get("precio_actual") is not None and float(ev["precio_actual"]) > 0.0
+            ]
+            sin_precio_eod = [
+                str(ev.get("ticker", "")).upper()
+                for ev in evs_objetivo_eod
+                if ev.get("precio_actual") is None or float(ev.get("precio_actual") or 0.0) <= 0.0
+            ]
+            pnl_est_eod = sum(
+                float(ev.get("pnl_usd") or 0.0) for ev in cerrables_eod
+            )
+            titulo_eod = (
+                f"**🧹 Cierre masivo de ficticias / Replay ({len(cerrables_eod)}/{len(evs_objetivo_eod)} ficticias abiertas · "
+                f"PnL est. {_fmt_signed_usd_md(pnl_est_eod)})**"
+                if solo_fict_eod
+                else (
+                    f"**🧹 Cierre masivo / Flat EOD ({len(cerrables_eod)}/{len(evs_objetivo_eod)} abiertas · "
+                    f"PnL est. {_fmt_signed_usd_md(pnl_est_eod)})**"
+                )
+            )
+            st.markdown(titulo_eod)
+            st.caption(
+                (
+                    "En Replay Backtesting, este cierre masivo solo cierra tus posiciones **🧪 Ficticias** "
+                    f"al precio y hora de la vela actual (**{etq_replay_ny or 'Replay'}**), sin tocar posiciones reales."
+                    if solo_fict_eod
+                    else "Cierra todas las posiciones abiertas con cotización vigente usando su **precio actual de mercado** "
+                    "y las registra automáticamente en el Diario."
+                )
+            )
+            if sin_precio_eod:
+                st.warning(
+                    f"⚠️ Sin cotización actual para **{', '.join(sin_precio_eod)}**: "
+                    "esas posiciones se omitirán del cierre masivo."
+                )
+            eo1, eo2 = st.columns([1.2, 2.0])
+            idx_mot_eod = (
+                list(MOTIVOS_CIERRE_VALIDOS).index("Cierre EOD")
+                if "Cierre EOD" in MOTIVOS_CIERRE_VALIDOS
+                else list(MOTIVOS_CIERRE_VALIDOS).index("Manual")
+            )
+            motivo_eod = eo1.selectbox(
+                "Motivo de cierre masivo",
+                options=list(MOTIVOS_CIERRE_VALIDOS),
+                index=idx_mot_eod,
+                key="pos_eod_motivo",
+            )
+            nota_eod = eo2.text_input(
+                "Nota adicional (opcional)",
+                placeholder="Ej: Flat EOD antes de las 16:00 NY",
+                key="pos_eod_nota",
+            )
+            confirmar_eod = False
+            if cerrables_eod:
+                n_fict_eod = sum(1 for e in cerrables_eod if bool(e.get("ficticia", False)))
+                tag_fict_eod = (
+                    " ficticia(s) al precio del Replay"
+                    if solo_fict_eod
+                    else (
+                        f" (incluye {n_fict_eod} 🧪 ficticia(s))"
+                        if n_fict_eod > 0
+                        else " a precio de mercado actual"
+                    )
+                )
+                confirmar_eod = st.checkbox(
+                    f"Confirmo cerrar {len(cerrables_eod)} posición(es) abierta(s){tag_fict_eod} "
+                    f"(PnL est. {_fmt_signed_usd(pnl_est_eod)})",
+                    value=False,
+                    key="pos_eod_confirmar",
+                )
+            lbl_btn_eod = (
+                f"🧹 Cerrar ficticias abiertas ({len(cerrables_eod)})"
+                if solo_fict_eod
+                else f"🧹 Cerrar todas las abiertas ({len(cerrables_eod)})"
+            )
+            if st.button(
+                lbl_btn_eod,
+                key="btn_cerrar_todas_eod",
+                type="primary",
+                disabled=(not cerrables_eod) or (not confirmar_eod),
+                use_container_width=True,
+            ):
+                ts_cierre_eod = (
+                    replay_ts_iso_eff
+                    if (solo_fict_eod and replay_ts_iso_eff)
+                    else (
+                        None
+                        if solo_fict_eod
+                        else datetime.now(TZ_NY).replace(microsecond=0).isoformat()
+                    )
+                )
+                res_eod = PositionManager.cerrar_todas_posiciones_abiertas(
+                    evs_objetivo_eod,
+                    motivo_cierre=motivo_eod,
+                    salida_ts=ts_cierre_eod,
+                    nota=nota_eod,
+                    solo_con_precio_mercado=True,
+                    solo_ficticias=solo_fict_eod,
+                )
+                st.session_state["_pos_eod_reset"] = True
+                n_c_eod = int(res_eod.get("n_cerradas", 0))
+                n_o_eod = int(res_eod.get("n_omitidas", 0))
+                pnl_c_eod = float(res_eod.get("pnl_total_usd", 0.0))
+                if n_c_eod > 0:
+                    suf_om = (
+                        f" · Omitidas sin precio: {', '.join(o['ticker'] for o in res_eod['omitidas'])}"
+                        if n_o_eod > 0
+                        else ""
+                    )
+                    st.session_state["_posiciones_feedback"] = (
+                        "success",
+                        f"🧹 **Cierre masivo ({motivo_eod})**: cerradas **{n_c_eod}** posición(es) · "
+                        f"PnL neto realizado: **{_fmt_signed_usd_md(pnl_c_eod)}**{suf_om}.",
+                    )
+                else:
+                    st.session_state["_posiciones_feedback"] = (
+                        "warning",
+                        "⚠️ No se pudo cerrar ninguna posición abierta por falta de precio de mercado actual.",
+                    )
+                _rerun_app()
+
+            st.divider()
 
             # Panel de gestión rápida de la posición seleccionada
             st.markdown("#### ⚙️ Gestionar Posición Abierta")
             etiquetas_base = [
                 (
                     ev["id"],
-                    f"{ev['ticker']} · {ev['direccion']} ({_fmt_qty(ev['cantidad'])} @ "
+                    f"{'🧪 [Ficticia] ' if ev.get('ficticia') else ''}{ev['ticker']} · {ev['direccion']} ({_fmt_qty(ev['cantidad'])} @ "
                     f"{_fmt_precio(ev['precio_entrada'])} · SL {_fmt_precio(ev.get('sl'))} · "
                     f"TP {_fmt_precio(ev.get('tp'))} · {_fmt_fecha_ny(ev.get('entrada_ts', ''))})",
                 )
@@ -1232,530 +1831,713 @@ class TabPosicionesView:
             for _, etq_b in etiquetas_base:
                 conteo_etq[etq_b] = conteo_etq.get(etq_b, 0) + 1
             opciones_pos = {
-                pid: (f"{etq_b} · #{pid[-4:]}" if conteo_etq[etq_b] > 1 else etq_b)
-                for pid, etq_b in etiquetas_base
+                "": "— Ninguna posición seleccionada —",
+                **{
+                    pid: (f"{etq_b} · #{pid[-4:]}" if conteo_etq[etq_b] > 1 else etq_b)
+                    for pid, etq_b in etiquetas_base
+                },
             }
+            def _sync_mem_pos_gestion_sel() -> None:
+                st.session_state["_mem_pos_gestion_sel_id"] = str(
+                    st.session_state.get("pos_gestion_sel_id", "") or ""
+                )
+
+            mem_sel = str(st.session_state.get("_mem_pos_gestion_sel_id", "") or "")
+            cur_sel = str(st.session_state.get("pos_gestion_sel_id", "") or "")
+            target_sel = (
+                mem_sel
+                if mem_sel in opciones_pos
+                else (cur_sel if cur_sel in opciones_pos else "")
+            )
+            fmt_sig_pos = tuple(opciones_pos.items())
+            prev_sig_pos = st.session_state.get("_sig_pos_gestion_sel_id")
+            if (
+                "pos_gestion_sel_id" not in st.session_state
+                or st.session_state.get("pos_gestion_sel_id") != target_sel
+                or prev_sig_pos != fmt_sig_pos
+            ):
+                st.session_state["pos_gestion_sel_id"] = target_sel
+            st.session_state["_sig_pos_gestion_sel_id"] = fmt_sig_pos
             pos_sel_id = st.selectbox(
                 "Selecciona una posición abierta:",
                 options=list(opciones_pos.keys()),
                 format_func=lambda pid: opciones_pos[pid],
                 key="pos_gestion_sel_id",
+                on_change=_sync_mem_pos_gestion_sel,
             )
-            ev_sel = next((e for e in evaluaciones_abiertas if e["id"] == pos_sel_id), evaluaciones_abiertas[0])
-            ult_ts_sel = ev_sel.get("ultima_vela_ts") or None
-            p_act_sel = ev_sel.get("precio_actual")
-            dir_sel_e = str(ev_sel.get("direccion", "LONG")).upper()
-            p_ent_sel = float(ev_sel["precio_entrada"])
-            qty_abierta_sel = float(ev_sel.get("cantidad") or 0.0)
-            marco_sel_e = str(ev_sel.get("marco", marco_activo_cfg) or marco_activo_cfg)
-
-            # Vista rápida del motor Warren para esta posición (sin salir de la pestaña)
-            ver_m_q = str(ev_sel.get("veredicto_motor", "-") or "-")
-            conf_m_q = ev_sel.get("confluencia_motor")
-            imp_m_q = str(ev_sel.get("impulso_motor", "-") or "-")
-            imp_pct_m_q = ev_sel.get("impulso_pct_motor")
-            marco_m_q = str(ev_sel.get("condicion_marco") or marco_sel_e)
-            score_m_txt = f"{float(conf_m_q):+.2f}" if conf_m_q is not None else "-"
-            imp_m_txt = (
-                f"{float(imp_pct_m_q):.0f}% ({imp_m_q})"
-                if imp_pct_m_q is not None
-                else imp_m_q
+            st.session_state["_mem_pos_gestion_sel_id"] = str(pos_sel_id or "")
+            ev_sel = (
+                next((e for e in evaluaciones_abiertas if e["id"] == pos_sel_id), None)
+                if pos_sel_id
+                else None
             )
-            if ev_sel.get("condicion_cumplida"):
-                cond_badge_q = " · ⚡ **Condición cumplida**"
-            elif ev_sel.get("condicion_activa"):
-                cond_badge_q = f" · ✅ Regla activa: {ev_sel.get('condicion_resumen', '')}"
+            if ev_sel is None:
+                st.caption(
+                    "Selecciona una posición abierta arriba si deseas cerrarla, editar niveles o aplicar Trailing Stop."
+                )
             else:
-                cond_badge_q = " · Sin cierre condicional"
-            st.caption(
-                f"📡 **Motor ({marco_m_q})**: **{ver_m_q}** · "
-                f"Confluencia: **{score_m_txt}** · Impulso: **{imp_m_txt}**{cond_badge_q}"
-            )
-
-            col_cerrar, col_editar = st.columns(2)
-            with col_cerrar:
-                st.markdown("**🔒 Cerrar posición (total o parcial)**")
-                p_default_cierre = float(p_act_sel or p_ent_sel)
-                key_qty_cerrar = f"pos_cerrar_qty_{pos_sel_id}"
-                sig_qty_cerrar_k = f"_sig_qty_cerrar_{pos_sel_id}"
-                qty_ab_rnd = max(0.0001, round(qty_abierta_sel, 4))
-                pending_qc = st.session_state.pop(f"_pending_qty_cerrar_{pos_sel_id}", None)
-                if st.session_state.get(sig_qty_cerrar_k) != qty_ab_rnd:
-                    st.session_state[sig_qty_cerrar_k] = qty_ab_rnd
-                    st.session_state[key_qty_cerrar] = (
-                        min(max(0.0001, float(pending_qc)), qty_ab_rnd)
-                        if pending_qc is not None
-                        else qty_ab_rnd
+                ult_ts_sel = ev_sel.get("ultima_vela_ts") or None
+                p_act_sel = ev_sel.get("precio_actual")
+                dir_sel_e = str(ev_sel.get("direccion", "LONG")).upper()
+                es_fict_sel = bool(ev_sel.get("ficticia", False))
+                pref_fict_sel = "🧪 [Ficticia] " if es_fict_sel else ""
+                p_ent_sel = float(ev_sel["precio_entrada"])
+                qty_abierta_sel = float(ev_sel.get("cantidad") or 0.0)
+                marco_sel_e = str(ev_sel.get("marco", marco_activo_cfg) or marco_activo_cfg)
+                if es_fict_sel:
+                    st.info(
+                        "🧪 **Operación Ficticia (Backtesting)** — Al cerrar o editar esta posición "
+                        f"se conservará su marca de ficticia{' (hora de cierre: ' + etq_replay_ny + ')' if (modo_replay and etq_replay_ny) else ''}."
                     )
-                elif pending_qc is not None:
-                    st.session_state[key_qty_cerrar] = min(max(0.0001, float(pending_qc)), qty_ab_rnd)
-                elif key_qty_cerrar not in st.session_state:
-                    st.session_state[key_qty_cerrar] = qty_ab_rnd
+
+                # Vista rápida del motor Warren para esta posición (sin salir de la pestaña)
+                ver_m_q = str(ev_sel.get("veredicto_motor", "-") or "-")
+                conf_m_q = ev_sel.get("confluencia_motor")
+                imp_m_q = str(ev_sel.get("impulso_motor", "-") or "-")
+                imp_pct_m_q = ev_sel.get("impulso_pct_motor")
+                marco_m_q = str(ev_sel.get("condicion_marco") or marco_sel_e)
+                score_m_txt = f"{float(conf_m_q):+.2f}" if conf_m_q is not None else "-"
+                imp_m_txt = (
+                    f"{float(imp_pct_m_q):.0f}% ({imp_m_q})"
+                    if imp_pct_m_q is not None
+                    else imp_m_q
+                )
+                if ev_sel.get("condicion_cumplida"):
+                    cond_badge_q = " · ⚡ **Condición cumplida**"
+                elif ev_sel.get("condicion_activa"):
+                    cond_badge_q = f" · ✅ Regla activa: {ev_sel.get('condicion_resumen', '')}"
                 else:
-                    st.session_state[key_qty_cerrar] = min(
-                        max(0.0001, float(st.session_state[key_qty_cerrar])),
-                        qty_ab_rnd,
-                    )
-
-                cc1, cc2, cc3 = st.columns(3)
-                precio_sal = cc1.number_input(
-                    "Precio salida ($)",
-                    min_value=0.01,
-                    value=max(0.01, round(p_default_cierre, 2)),
-                    step=0.05,
-                    format="%.2f",
-                    key=f"pos_cerrar_px_{pos_sel_id}",
-                )
-                qty_cerrar = cc2.number_input(
-                    "Cant. a cerrar",
-                    min_value=0.0001,
-                    max_value=qty_ab_rnd,
-                    step=1.0 if qty_ab_rnd >= 2.0 else 0.1,
-                    format="%.2f",
-                    key=key_qty_cerrar,
-                    help="Deja el 100% para cierre total o ingresa menos acciones para un cierre parcial (scale-out).",
-                )
-                motivo_sal = cc3.selectbox(
-                    "Motivo de cierre",
-                    options=list(MOTIVOS_CIERRE_VALIDOS),
-                    index=list(MOTIVOS_CIERRE_VALIDOS).index("Manual"),
-                    key=f"pos_cerrar_motivo_{pos_sel_id}",
+                    cond_badge_q = " · Sin cierre condicional"
+                st.caption(
+                    f"📡 **Motor ({marco_m_q})**: **{ver_m_q}** · "
+                    f"Confluencia: **{score_m_txt}** · Impulso: **{imp_m_txt}**{cond_badge_q}"
                 )
 
-                permitir_frac_cfg = bool(params.get("permitir_fraccionadas", False))
-                if qty_ab_rnd > 0.01:
-                    qb1, qb2, qb3 = st.columns(3)
-                    for q_col, pct_lbl, frac_v in (
-                        (qb1, "✂️ 25%", 0.25),
-                        (qb2, "✂️ 50%", 0.50),
-                        (qb3, "100%", 1.00),
-                    ):
-                        if q_col.button(
-                            pct_lbl,
-                            key=f"btn_pct_cerr_{int(frac_v * 100)}_{pos_sel_id}",
-                            use_container_width=True,
-                        ):
-                            if frac_v >= 0.999:
-                                val_q_p = qty_ab_rnd
-                            elif not permitir_frac_cfg and qty_ab_rnd >= 2.0:
-                                val_q_p = float(max(1, min(int(qty_ab_rnd), int(round(qty_ab_rnd * frac_v)))))
-                            else:
-                                val_q_p = round(max(0.01, qty_ab_rnd * frac_v), 2)
-                            st.session_state[f"_pending_qty_cerrar_{pos_sel_id}"] = min(qty_ab_rnd, val_q_p)
-                            _rerun_app()
-
-                es_parcial_ui = float(qty_cerrar) < (qty_ab_rnd - 1e-6)
-                if es_parcial_ui:
-                    qty_rest_ui = max(0.0, round(qty_ab_rnd - float(qty_cerrar), 4))
-                    pct_cerr_ui = (float(qty_cerrar) / qty_ab_rnd) * 100.0
-                    diff_parc = (
-                        (float(precio_sal) - p_ent_sel)
-                        if dir_sel_e == "LONG"
-                        else (p_ent_sel - float(precio_sal))
-                    )
-                    pnl_parc_est = diff_parc * float(qty_cerrar)
-                    st.caption(
-                        f"✂️ **Cierre parcial ({pct_cerr_ui:.0f}%)**: cierras **{_fmt_qty(qty_cerrar)}** acc · "
-                        f"quedan **{_fmt_qty(qty_rest_ui)}** acc abiertas · "
-                        f"PnL parcial est.: **{_fmt_signed_usd_md(pnl_parc_est)}**"
-                    )
-
-                nota_cierre = st.text_input(
-                    "Nota de cierre (opcional)",
-                    value=str(ev_sel.get("nota", "") or ""),
-                    key=f"pos_cerrar_nota_{pos_sel_id}",
-                )
-                p_act_cierre = p_act_sel
-                cierre_atipico = bool(
-                    p_act_cierre is not None
-                    and float(p_act_cierre) > 0.0
-                    and abs(float(precio_sal) - float(p_act_cierre)) / float(p_act_cierre) > 0.25
-                )
-                confirmar_cierre_ok = True
-                if cierre_atipico:
-                    desv_pct = (
-                        abs(float(precio_sal) - float(p_act_cierre))
-                        / float(p_act_cierre)
-                        * 100.0
-                    )
-                    st.warning(
-                        f"⚠️ El precio de salida ({_fmt_precio_md(precio_sal)}) difiere un "
-                        f"**{desv_pct:.0f}%** del precio actual de mercado ({_fmt_precio_md(p_act_cierre)})."
-                    )
-                    confirmar_cierre_ok = st.checkbox(
-                        f"Confirmar cierre a precio atípico ({_fmt_precio(precio_sal)})",
-                        value=False,
-                        key=f"pos_cerrar_confirm_atip_{pos_sel_id}",
-                    )
-                btn_lbl_cerr = (
-                    f"✂️ Cerrar parcial {ev_sel['ticker']} ({_fmt_qty(qty_cerrar)}/{_fmt_qty(qty_ab_rnd)})"
-                    if es_parcial_ui
-                    else f"🔒 Cerrar {ev_sel['ticker']}"
-                )
-                if st.button(
-                    btn_lbl_cerr,
-                    key=f"btn_cerrar_pos_{pos_sel_id}",
-                    type="primary",
-                    disabled=not confirmar_cierre_ok,
-                    use_container_width=True,
-                ):
-                    try:
-                        cerr = PositionManager.cerrar_posicion(
-                            pos_sel_id,
-                            precio_salida=float(precio_sal),
-                            motivo_cierre=motivo_sal,
-                            salida_ts=datetime.now(TZ_NY).replace(microsecond=0).isoformat(),
-                            nota=nota_cierre,
-                            cantidad_cerrar=float(qty_cerrar),
+                col_cerrar, col_editar = st.columns(2)
+                with col_cerrar:
+                    st.markdown("**🔒 Cerrar posición (total o parcial)**")
+                    p_default_cierre = float(p_act_sel or p_ent_sel)
+                    key_qty_cerrar = f"pos_cerrar_qty_{pos_sel_id}"
+                    sig_qty_cerrar_k = f"_sig_qty_cerrar_{pos_sel_id}"
+                    qty_ab_rnd = max(0.0001, round(qty_abierta_sel, 4))
+                    pending_qc = st.session_state.pop(f"_pending_qty_cerrar_{pos_sel_id}", None)
+                    if st.session_state.get(sig_qty_cerrar_k) != qty_ab_rnd:
+                        st.session_state[sig_qty_cerrar_k] = qty_ab_rnd
+                        st.session_state[key_qty_cerrar] = (
+                            min(max(0.0001, float(pending_qc)), qty_ab_rnd)
+                            if pending_qc is not None
+                            else qty_ab_rnd
                         )
-                        if cerr:
-                            if cerr.get("es_parcial"):
-                                st.session_state["_posiciones_feedback"] = (
-                                    "success",
-                                    f"✂️ Cierre parcial en **{ev_sel['ticker']}**: cerradas **{_fmt_qty(cerr.get('cantidad'))}** acc "
-                                    f"a {_fmt_precio_md(precio_sal)} ({motivo_sal}) · PnL parcial: "
-                                    f"{_fmt_signed_usd_md(cerr.get('pnl_usd_realizado'))} ({_fmt_r(cerr.get('r_realizado'))}) · "
-                                    f"Quedan **{_fmt_qty(cerr.get('cantidad_restante'))}** acc abiertas.",
+                    elif pending_qc is not None:
+                        st.session_state[key_qty_cerrar] = min(max(0.0001, float(pending_qc)), qty_ab_rnd)
+                    elif key_qty_cerrar not in st.session_state:
+                        st.session_state[key_qty_cerrar] = qty_ab_rnd
+                    else:
+                        st.session_state[key_qty_cerrar] = min(
+                            max(0.0001, float(st.session_state[key_qty_cerrar])),
+                            qty_ab_rnd,
+                        )
+
+                    cc1, cc2, cc3 = st.columns(3)
+                    key_px_cerrar = f"pos_cerrar_px_{pos_sel_id}"
+                    def_px_cerrar = max(0.01, round(p_default_cierre, 2))
+                    if es_fict_sel and modo_replay:
+                        sig_cerr_rep = (replay_ts_iso_eff, def_px_cerrar)
+                        if st.session_state.get(f"_sig_cerr_px_rep_{pos_sel_id}") != sig_cerr_rep:
+                            st.session_state[f"_sig_cerr_px_rep_{pos_sel_id}"] = sig_cerr_rep
+                            st.session_state[key_px_cerrar] = def_px_cerrar
+                    st.session_state.setdefault(key_px_cerrar, def_px_cerrar)
+                    precio_sal = cc1.number_input(
+                        "Precio salida ($)",
+                        min_value=0.01,
+                        step=0.05,
+                        format="%.2f",
+                        key=key_px_cerrar,
+                    )
+                    qty_cerrar = cc2.number_input(
+                        "Cant. a cerrar",
+                        min_value=0.0001,
+                        max_value=qty_ab_rnd,
+                        step=1.0 if qty_ab_rnd >= 2.0 else 0.1,
+                        format="%.2f",
+                        key=key_qty_cerrar,
+                        help="Deja el 100% para cierre total o ingresa menos acciones para un cierre parcial (scale-out).",
+                    )
+                    motivo_sal = cc3.selectbox(
+                        "Motivo de cierre",
+                        options=list(MOTIVOS_CIERRE_VALIDOS),
+                        index=list(MOTIVOS_CIERRE_VALIDOS).index("Manual"),
+                        key=f"pos_cerrar_motivo_{pos_sel_id}",
+                    )
+
+                    permitir_frac_cfg = bool(params.get("permitir_fraccionadas", False))
+                    if qty_ab_rnd > 0.01:
+                        qb1, qb2, qb3 = st.columns(3)
+                        for q_col, pct_lbl, frac_v in (
+                            (qb1, "✂️ 25%", 0.25),
+                            (qb2, "✂️ 50%", 0.50),
+                            (qb3, "100%", 1.00),
+                        ):
+                            if q_col.button(
+                                pct_lbl,
+                                key=f"btn_pct_cerr_{int(frac_v * 100)}_{pos_sel_id}",
+                                use_container_width=True,
+                            ):
+                                if frac_v >= 0.999:
+                                    val_q_p = qty_ab_rnd
+                                elif not permitir_frac_cfg and qty_ab_rnd >= 2.0:
+                                    val_q_p = float(max(1, min(int(qty_ab_rnd), int(round(qty_ab_rnd * frac_v)))))
+                                else:
+                                    val_q_p = round(max(0.01, qty_ab_rnd * frac_v), 2)
+                                st.session_state[f"_pending_qty_cerrar_{pos_sel_id}"] = min(qty_ab_rnd, val_q_p)
+                                _rerun_app()
+
+                    es_parcial_ui = float(qty_cerrar) < (qty_ab_rnd - 1e-6)
+                    if es_parcial_ui:
+                        qty_rest_ui = max(0.0, round(qty_ab_rnd - float(qty_cerrar), 4))
+                        pct_cerr_ui = (float(qty_cerrar) / qty_ab_rnd) * 100.0
+                        diff_parc = (
+                            (float(precio_sal) - p_ent_sel)
+                            if dir_sel_e == "LONG"
+                            else (p_ent_sel - float(precio_sal))
+                        )
+                        pnl_parc_est = diff_parc * float(qty_cerrar)
+                        st.caption(
+                            f"✂️ **Cierre parcial ({pct_cerr_ui:.0f}%)**: cierras **{_fmt_qty(qty_cerrar)}** acc · "
+                            f"quedan **{_fmt_qty(qty_rest_ui)}** acc abiertas · "
+                            f"PnL parcial est.: **{_fmt_signed_usd_md(pnl_parc_est)}**"
+                        )
+
+                    nota_cierre = st.text_input(
+                        "Nota de cierre (opcional)",
+                        value=str(ev_sel.get("nota", "") or ""),
+                        key=f"pos_cerrar_nota_{pos_sel_id}",
+                    )
+                    p_act_cierre = p_act_sel
+                    cierre_atipico = bool(
+                        p_act_cierre is not None
+                        and float(p_act_cierre) > 0.0
+                        and abs(float(precio_sal) - float(p_act_cierre)) / float(p_act_cierre) > 0.25
+                    )
+                    confirmar_cierre_ok = True
+                    if cierre_atipico:
+                        desv_pct = (
+                            abs(float(precio_sal) - float(p_act_cierre))
+                            / float(p_act_cierre)
+                            * 100.0
+                        )
+                        st.warning(
+                            f"⚠️ El precio de salida ({_fmt_precio_md(precio_sal)}) difiere un "
+                            f"**{desv_pct:.0f}%** del precio actual de mercado ({_fmt_precio_md(p_act_cierre)})."
+                        )
+                        confirmar_cierre_ok = st.checkbox(
+                            f"Confirmar cierre a precio atípico ({_fmt_precio(precio_sal)})",
+                            value=False,
+                            key=f"pos_cerrar_confirm_atip_{pos_sel_id}",
+                        )
+                    btn_lbl_cerr = (
+                        f"✂️ Cerrar parcial {ev_sel['ticker']} ({_fmt_qty(qty_cerrar)}/{_fmt_qty(qty_ab_rnd)})"
+                        if es_parcial_ui
+                        else f"🔒 Cerrar {ev_sel['ticker']}"
+                    )
+                    if st.button(
+                        btn_lbl_cerr,
+                        key=f"btn_cerrar_pos_{pos_sel_id}",
+                        type="primary",
+                        disabled=not confirmar_cierre_ok,
+                        use_container_width=True,
+                    ):
+                        try:
+                            if motivo_sal == "TP" and ev_sel.get("tp_tocado_ts"):
+                                ts_sal_pos = ev_sel.get("tp_tocado_ts")
+                            elif motivo_sal == "SL" and ev_sel.get("sl_tocado_ts"):
+                                ts_sal_pos = ev_sel.get("sl_tocado_ts")
+                            elif es_fict_sel:
+                                ts_sal_pos = (
+                                    replay_ts_iso_eff
+                                    if (modo_replay and replay_ts_iso_eff)
+                                    else (
+                                        ult_ts_sel
+                                        or ev_sel.get("entrada_ts")
+                                        or datetime.now(TZ_NY).replace(microsecond=0).isoformat()
+                                    )
                                 )
                             else:
-                                st.session_state["_posiciones_feedback"] = (
-                                    "success",
-                                    f"🔒 **{ev_sel['ticker']}** cerrada a {_fmt_precio_md(precio_sal)} ({motivo_sal}) · "
-                                    f"PnL: {_fmt_signed_usd_md(cerr.get('pnl_usd_realizado'))} ({_fmt_r(cerr.get('r_realizado'))}).",
-                                )
-                        _rerun_app()
-                    except ValueError as exc:
-                        st.error(f"⚠️ {str(exc).replace('$', '\\$')}")
+                                ts_sal_pos = datetime.now(TZ_NY).replace(microsecond=0).isoformat()
+                            cerr = PositionManager.cerrar_posicion(
+                                pos_sel_id,
+                                precio_salida=float(precio_sal),
+                                motivo_cierre=motivo_sal,
+                                salida_ts=ts_sal_pos,
+                                nota=nota_cierre,
+                                cantidad_cerrar=float(qty_cerrar),
+                            )
+                            if cerr:
+                                if cerr.get("es_parcial"):
+                                    st.session_state["_posiciones_feedback"] = (
+                                        "success",
+                                        f"✂️ {pref_fict_sel}Cierre parcial en **{ev_sel['ticker']}**: cerradas **{_fmt_qty(cerr.get('cantidad'))}** acc "
+                                        f"a {_fmt_precio_md(precio_sal)} ({motivo_sal}) · PnL parcial: "
+                                        f"{_fmt_signed_usd_md(cerr.get('pnl_usd_realizado'))} ({_fmt_r(cerr.get('r_realizado'))}) · "
+                                        f"Quedan **{_fmt_qty(cerr.get('cantidad_restante'))}** acc abiertas.",
+                                    )
+                                else:
+                                    st.session_state["_posiciones_feedback"] = (
+                                        "success",
+                                        f"🔒 {pref_fict_sel}**{ev_sel['ticker']}** cerrada a {_fmt_precio_md(precio_sal)} ({motivo_sal}) · "
+                                        f"PnL: {_fmt_signed_usd_md(cerr.get('pnl_usd_realizado'))} ({_fmt_r(cerr.get('r_realizado'))}).",
+                                    )
+                            _rerun_app()
+                        except ValueError as exc:
+                            st.error(f"⚠️ {str(exc).replace('$', '\\$')}")
 
-            with col_editar:
-                st.markdown("**✏️ Ajustar entrada, niveles / Breakeven**")
-                sig_edit_vals = (
-                    round(p_ent_sel, 4),
-                    round(float(ev_sel.get("sl") or 0.0), 4),
-                    round(float(ev_sel.get("tp") or 0.0), 4),
-                    round(qty_abierta_sel, 4),
-                )
-                sig_edit_k = f"_sig_pos_edit_{pos_sel_id}"
-                k_ed_px = f"pos_edit_px_{pos_sel_id}"
-                k_ed_sl = f"pos_edit_sl_{pos_sel_id}"
-                k_ed_tp = f"pos_edit_tp_{pos_sel_id}"
-                k_ed_qty = f"pos_edit_qty_{pos_sel_id}"
-                def_ed_px = max(0.01, round(p_ent_sel, 2))
-                def_ed_sl = max(0.0, round(float(ev_sel.get("sl") or 0.0), 2))
-                def_ed_tp = max(0.0, round(float(ev_sel.get("tp") or 0.0), 2))
-                def_ed_qty = max(0.0001, round(qty_abierta_sel, 4))
-                if st.session_state.get(sig_edit_k) != sig_edit_vals:
-                    st.session_state[sig_edit_k] = sig_edit_vals
-                    st.session_state[k_ed_px] = def_ed_px
-                    st.session_state[k_ed_sl] = def_ed_sl
-                    st.session_state[k_ed_tp] = def_ed_tp
-                    st.session_state[k_ed_qty] = def_ed_qty
-                else:
-                    px_cur = st.session_state.get(k_ed_px, def_ed_px)
-                    sl_cur = st.session_state.get(k_ed_sl, def_ed_sl)
-                    tp_cur = st.session_state.get(k_ed_tp, def_ed_tp)
-                    qty_cur = st.session_state.get(k_ed_qty, def_ed_qty)
-                    st.session_state[k_ed_px] = max(
-                        0.01, float(def_ed_px if px_cur is None else px_cur)
+                with col_editar:
+                    st.markdown("**✏️ Ajustar entrada, niveles / Breakeven**")
+                    sig_edit_vals = (
+                        round(p_ent_sel, 4),
+                        round(float(ev_sel.get("sl") or 0.0), 4),
+                        round(float(ev_sel.get("tp") or 0.0), 4),
+                        round(qty_abierta_sel, 4),
                     )
-                    st.session_state[k_ed_sl] = max(
-                        0.0, float(def_ed_sl if sl_cur is None else sl_cur)
-                    )
-                    st.session_state[k_ed_tp] = max(
-                        0.0, float(def_ed_tp if tp_cur is None else tp_cur)
-                    )
-                    st.session_state[k_ed_qty] = max(
-                        0.0001, float(def_ed_qty if qty_cur is None else qty_cur)
-                    )
+                    sig_edit_k = f"_sig_pos_edit_{pos_sel_id}"
+                    k_ed_px = f"pos_edit_px_{pos_sel_id}"
+                    k_ed_sl = f"pos_edit_sl_{pos_sel_id}"
+                    k_ed_tp = f"pos_edit_tp_{pos_sel_id}"
+                    k_ed_qty = f"pos_edit_qty_{pos_sel_id}"
+                    def_ed_px = max(0.01, round(p_ent_sel, 2))
+                    def_ed_sl = max(0.0, round(float(ev_sel.get("sl") or 0.0), 2))
+                    def_ed_tp = max(0.0, round(float(ev_sel.get("tp") or 0.0), 2))
+                    def_ed_qty = max(0.0001, round(qty_abierta_sel, 4))
+                    if st.session_state.get(sig_edit_k) != sig_edit_vals:
+                        st.session_state[sig_edit_k] = sig_edit_vals
+                        st.session_state[k_ed_px] = def_ed_px
+                        st.session_state[k_ed_sl] = def_ed_sl
+                        st.session_state[k_ed_tp] = def_ed_tp
+                        st.session_state[k_ed_qty] = def_ed_qty
+                    else:
+                        px_cur = st.session_state.get(k_ed_px, def_ed_px)
+                        sl_cur = st.session_state.get(k_ed_sl, def_ed_sl)
+                        tp_cur = st.session_state.get(k_ed_tp, def_ed_tp)
+                        qty_cur = st.session_state.get(k_ed_qty, def_ed_qty)
+                        st.session_state[k_ed_px] = max(
+                            0.01, float(def_ed_px if px_cur is None else px_cur)
+                        )
+                        st.session_state[k_ed_sl] = max(
+                            0.0, float(def_ed_sl if sl_cur is None else sl_cur)
+                        )
+                        st.session_state[k_ed_tp] = max(
+                            0.0, float(def_ed_tp if tp_cur is None else tp_cur)
+                        )
+                        st.session_state[k_ed_qty] = max(
+                            0.0001, float(def_ed_qty if qty_cur is None else qty_cur)
+                        )
 
-                ce0, ce1, ce2, ce3 = st.columns(4)
-                px_edit = ce0.number_input(
-                    "Entrada ($)",
-                    min_value=0.01,
-                    step=0.05,
-                    format="%.2f",
-                    key=k_ed_px,
-                )
-                sl_edit = ce1.number_input(
-                    "SL ($ · 0=sin)",
-                    min_value=0.0,
-                    step=0.05,
-                    format="%.2f",
-                    key=k_ed_sl,
-                )
-                tp_edit = ce2.number_input(
-                    "TP ($ · 0=sin)",
-                    min_value=0.0,
-                    step=0.05,
-                    format="%.2f",
-                    key=k_ed_tp,
-                )
-                qty_edit = ce3.number_input(
-                    "Cantidad",
-                    min_value=0.0001,
-                    step=1.0,
-                    format="%.2f",
-                    key=k_ed_qty,
-                )
-                nota_edit = st.text_input(
-                    "Nota",
-                    value=str(ev_sel.get("nota", "") or ""),
-                    key=f"pos_edit_nota_{pos_sel_id}",
-                )
-                st.session_state.setdefault(
-                    f"_pos_edit_chunckie_ver_{pos_sel_id}", chunckie_cond_ver
-                )
-                forzar_sync_edit = bool(
-                    st.session_state.pop(f"_pos_edit_forzar_sync_tpl_{pos_sel_id}", False)
-                    or st.session_state.get(f"_pos_edit_chunckie_ver_{pos_sel_id}")
-                    != chunckie_cond_ver
-                )
-                st.session_state[f"_pos_edit_chunckie_ver_{pos_sel_id}"] = chunckie_cond_ver
-                if forzar_sync_edit:
-                    st.session_state[f"_pos_edit_tpl_aplicada_pend_{pos_sel_id}"] = True
-                cond_edit, errores_cond_edit = _render_editor_condiciones_cierre(
-                    prefijo_key=f"pos_edit_cond_{pos_sel_id}",
-                    valor_inicial=(
-                        cond_tpl_default
-                        if forzar_sync_edit
-                        else ev_sel.get("condiciones_cierre")
-                    ),
-                    direccion=dir_sel_e,
-                    precio_entrada=float(px_edit),
-                    precio_actual_ref=p_act_sel,
-                    ticker=ev_sel["ticker"],
-                    marco_default=marco_sel_e,
-                    motor_por_tk_marco=motor_por_tk_marco,
-                    cuadro_est=cuadro_est,
-                    marco_activo=marco_activo_cfg,
-                    advisor_activo=advisor_activo,
-                    datos_mtf_raw=datos_mtf_raw,
-                    modo_replay=modo_replay,
-                    desaceleracion_activa=desac_activa_cfg,
-                    forzar_sincronizacion=forzar_sync_edit,
-                )
-                IntradayStateManager.registrar_edicion_viva_condiciones(
-                    f"pos_edit_cond_{pos_sel_id}",
-                    cond_edit,
-                    tpl_ver_actual,
-                    forzar_sync=forzar_sync_edit,
-                )
-                if st.session_state.get(f"_pos_edit_tpl_aplicada_pend_{pos_sel_id}"):
-                    if cond_edit != normalizar_condiciones_cierre(
+                    ce0, ce1, ce2, ce3 = st.columns(4)
+                    px_edit = ce0.number_input(
+                        "Entrada ($)",
+                        min_value=0.01,
+                        step=0.05,
+                        format="%.2f",
+                        key=k_ed_px,
+                    )
+                    sl_edit = ce1.number_input(
+                        "SL ($ · 0=sin)",
+                        min_value=0.0,
+                        step=0.05,
+                        format="%.2f",
+                        key=k_ed_sl,
+                    )
+                    tp_edit = ce2.number_input(
+                        "TP ($ · 0=sin)",
+                        min_value=0.0,
+                        step=0.05,
+                        format="%.2f",
+                        key=k_ed_tp,
+                    )
+                    qty_edit = ce3.number_input(
+                        "Cantidad",
+                        min_value=0.0001,
+                        step=1.0,
+                        format="%.2f",
+                        key=k_ed_qty,
+                    )
+                    nota_edit = st.text_input(
+                        "Nota",
+                        value=str(ev_sel.get("nota", "") or ""),
+                        key=f"pos_edit_nota_{pos_sel_id}",
+                    )
+                    st.session_state.setdefault(
+                        f"_pos_edit_chunckie_ver_{pos_sel_id}", chunckie_cond_ver
+                    )
+                    forzar_sync_edit = bool(
+                        st.session_state.pop(f"_pos_edit_forzar_sync_tpl_{pos_sel_id}", False)
+                        or st.session_state.get(f"_pos_edit_chunckie_ver_{pos_sel_id}")
+                        != chunckie_cond_ver
+                    )
+                    st.session_state[f"_pos_edit_chunckie_ver_{pos_sel_id}"] = chunckie_cond_ver
+                    if forzar_sync_edit:
+                        st.session_state[f"_pos_edit_tpl_aplicada_pend_{pos_sel_id}"] = True
+                    cond_edit, errores_cond_edit = _render_editor_condiciones_cierre(
+                        prefijo_key=f"pos_edit_cond_{pos_sel_id}",
+                        valor_inicial=(
+                            cond_tpl_default
+                            if forzar_sync_edit
+                            else ev_sel.get("condiciones_cierre")
+                        ),
+                        direccion=dir_sel_e,
+                        precio_entrada=float(px_edit),
+                        precio_actual_ref=p_act_sel,
+                        ticker=ev_sel["ticker"],
+                        marco_default=marco_sel_e,
+                        motor_por_tk_marco=motor_por_tk_marco,
+                        cuadro_est=cuadro_est,
+                        marco_activo=marco_activo_cfg,
+                        advisor_activo=advisor_activo,
+                        datos_mtf_raw=datos_mtf_raw,
+                        modo_replay=modo_replay,
+                        desaceleracion_activa=desac_activa_cfg,
+                        forzar_sincronizacion=forzar_sync_edit,
+                    )
+                    IntradayStateManager.registrar_edicion_viva_condiciones(
+                        f"pos_edit_cond_{pos_sel_id}",
+                        cond_edit,
+                        tpl_ver_actual,
+                        forzar_sync=forzar_sync_edit,
+                    )
+                    cond_guardada_norm = normalizar_condiciones_cierre(
                         ev_sel.get("condiciones_cierre")
-                    ):
+                    )
+                    difiere_de_guardada = (
+                        cond_edit != cond_guardada_norm
+                        and (
+                            bool(cond_edit.get("activa"))
+                            or bool(cond_guardada_norm.get("activa"))
+                        )
+                    )
+                    if st.session_state.get(f"_pos_edit_tpl_aplicada_pend_{pos_sel_id}"):
+                        if (
+                            not errores_cond_edit
+                            and cond_edit == cond_tpl_default
+                            and difiere_de_guardada
+                        ):
+                            st.caption(
+                                f"⚡ Plantilla cargada en este editor — pulsa **💾 Actualizar** para guardarla en **{ev_sel['ticker']}**."
+                            )
+                        else:
+                            st.session_state.pop(
+                                f"_pos_edit_tpl_aplicada_pend_{pos_sel_id}", None
+                            )
+                    mostrar_cargar_tpl_ed = bool(
+                        cond_tpl_default.get("activa") and cond_edit != cond_tpl_default
+                    )
+                    mostrar_guardar_tpl_ed = bool(cond_edit.get("activa"))
+                    if mostrar_cargar_tpl_ed:
                         st.caption(
-                            f"⚡ Plantilla cargada en este editor — pulsa **💾 Actualizar** para guardarla en **{ev_sel['ticker']}**."
+                            f"📌 Plantilla activa en sesión: **{resumir_condiciones_cierre(cond_tpl_default)}**"
+                        )
+                    if mostrar_guardar_tpl_ed or mostrar_cargar_tpl_ed:
+                        te1, te2 = st.columns(2)
+                        if mostrar_guardar_tpl_ed and te1.button(
+                            "⭐ Guardar como plantilla",
+                            key=f"btn_guardar_tpl_cond_edit_{pos_sel_id}",
+                            disabled=bool(errores_cond_edit),
+                            use_container_width=True,
+                            help="Guarda estas reglas como plantilla por defecto y para capturarlas en 🧩 Chunckies.",
+                        ):
+                            IntradayStateManager.guardar_plantilla_condiciones_cierre(
+                                cond_edit, params_base=params
+                            )
+                            st.session_state["_posiciones_feedback"] = (
+                                "success",
+                                "⭐ Plantilla de condiciones de cierre guardada por defecto (también disponible en 🧩 Chunckies).",
+                            )
+                            _rerun_app()
+                        if mostrar_cargar_tpl_ed:
+                            col_cargar = te2 if mostrar_guardar_tpl_ed else te1
+                            if col_cargar.button(
+                                "📥 Cargar plantilla",
+                                key=f"btn_cargar_tpl_cond_edit_{pos_sel_id}",
+                                use_container_width=True,
+                                help=f"Carga la plantilla activa ({resumir_condiciones_cierre(cond_tpl_default)}) en este editor.",
+                            ):
+                                st.session_state[
+                                    f"_pos_edit_forzar_sync_tpl_{pos_sel_id}"
+                                ] = True
+                                _rerun_app()
+                    errores_edit = PositionManager.validar_niveles_posicion(
+                        direccion=dir_sel_e,
+                        precio_entrada=float(px_edit),
+                        sl=(float(sl_edit) if sl_edit > 0.0 else None),
+                        tp=(float(tp_edit) if tp_edit > 0.0 else None),
+                        cantidad=float(qty_edit),
+                        es_apertura=False,
+                        precio_actual_ref=p_act_sel,
+                    )
+                    avisos_px_edit: list[str] = []
+                    if abs(float(px_edit) - p_ent_sel) > 1e-4:
+                        ref_mkt_ed = MarketDataService.obtener_referencia_precio_fecha(
+                            ev_sel["ticker"], ev_sel.get("entrada_ts"), datos_mtf_raw=datos_mtf_raw
+                        )
+                        p_ref_ed = (
+                            ref_mkt_ed.get("precio_ref")
+                            if isinstance(ref_mkt_ed, dict) and ref_mkt_ed.get("precio_ref")
+                            else p_act_sel
+                        )
+                        if p_ref_ed is not None:
+                            errs_px_ed, avisos_px_edit = PositionManager.validar_coherencia_precio_mercado(
+                                precio_entrada=float(px_edit),
+                                precio_ref=float(p_ref_ed),
+                                low_dia=(ref_mkt_ed.get("low") if isinstance(ref_mkt_ed, dict) else None),
+                                high_dia=(ref_mkt_ed.get("high") if isinstance(ref_mkt_ed, dict) else None),
+                                ticker=ev_sel["ticker"],
+                                fecha_txt=(ref_mkt_ed.get("fecha", "") if isinstance(ref_mkt_ed, dict) else ""),
+                            )
+                            errores_edit.extend(errs_px_ed)
+                    errs_riesgo_edit, avisos_riesgo_edit = PositionManager.validar_riesgo_y_capital_posicion(
+                        direccion=dir_sel_e,
+                        precio_entrada=float(px_edit),
+                        cantidad=float(qty_edit),
+                        sl=(float(sl_edit) if sl_edit > 0.0 else None),
+                        posiciones_abiertas=evaluaciones_abiertas,
+                        gestion_riesgo_activa=gestion_riesgo_activa,
+                        capital_cuenta=float(params.get("capital", 25000.0)),
+                        riesgo_pct=float(params.get("riesgo_pct", 0.005)),
+                        exposicion_max_pct=float(params.get("exposicion_max_pct", 50.0)),
+                        permitir_fraccionadas=bool(params.get("permitir_fraccionadas", False)),
+                        es_edicion=True,
+                        pos_id_actual=pos_sel_id,
+                        cantidad_previa=qty_abierta_sel,
+                        sl_previo=ev_sel.get("sl"),
+                        precio_entrada_previo=p_ent_sel,
+                        solo_ficticias=es_fict_sel,
+                    )
+                    for err_e in errores_edit:
+                        st.error(f"⚠️ {err_e.replace('$', '\\$')}")
+                    for av_px_e in avisos_px_edit:
+                        st.warning(f"⚠️ {av_px_e.replace('$', '\\$')}")
+                    for err_re in errs_riesgo_edit:
+                        st.warning(f"⚠️ {err_re.replace('$', '\\$')}")
+                    for av_e in avisos_riesgo_edit:
+                        st.warning(f"⚠️ {av_e.replace('$', '\\$')}")
+                    forzar_riesgo_edit = True
+                    if errs_riesgo_edit:
+                        forzar_riesgo_edit = st.checkbox(
+                            "Forzar actualización superando límites de Gestión de Riesgo / Capital",
+                            value=False,
+                            key=f"pos_edit_forzar_riesgo_{pos_sel_id}",
+                        )
+
+                    en_ganancia_be = (
+                        p_act_sel is not None
+                        and (
+                            (float(p_act_sel) > p_ent_sel)
+                            if dir_sel_e == "LONG"
+                            else (float(p_act_sel) < p_ent_sel)
+                        )
+                    )
+                    tp_actual_ev = ev_sel.get("tp")
+                    tp_valido_be = (
+                        tp_actual_ev is None
+                        or (
+                            (float(tp_actual_ev) > p_ent_sel)
+                            if dir_sel_e == "LONG"
+                            else (float(tp_actual_ev) < p_ent_sel)
+                        )
+                    )
+                    sl_actual_ev = ev_sel.get("sl")
+                    sl_ya_en_ganancia = bool(
+                        sl_actual_ev is not None
+                        and float(sl_actual_ev) > 0.0
+                        and (
+                            (float(sl_actual_ev) > p_ent_sel + 1e-4)
+                            if dir_sel_e == "LONG"
+                            else (float(sl_actual_ev) < p_ent_sel - 1e-4)
+                        )
+                    )
+                    puede_be = (
+                        not bool(ev_sel.get("en_breakeven"))
+                        and not sl_ya_en_ganancia
+                        and en_ganancia_be
+                        and tp_valido_be
+                    )
+                    help_be = (
+                        "Mueve el Stop Loss exactamente al precio de entrada (riesgo abierto $0, conservando el R original)."
+                        if puede_be
+                        else (
+                            "Tu SL actual ya protege ganancia por encima del breakeven."
+                            if sl_ya_en_ganancia
+                            else (
+                                "Esta posición ya está en Breakeven."
+                                if bool(ev_sel.get("en_breakeven"))
+                                else "Disponible solo cuando la posición está en ganancia (precio actual a favor de la entrada) y con TP válido."
+                            )
+                        )
+                    )
+
+                    cb1, cb2, cb3 = st.columns(3)
+                    if cb1.button(
+                        "🛡️ SL a BE",
+                        key=f"btn_be_pos_{pos_sel_id}",
+                        disabled=not puede_be,
+                        use_container_width=True,
+                        help=help_be,
+                    ):
+                        try:
+                            PositionManager.mover_sl_breakeven(
+                                pos_sel_id, ts_referencia_iso=ult_ts_sel
+                            )
+                            st.session_state["_posiciones_feedback"] = (
+                                "success",
+                                f"🛡️ SL de **{ev_sel['ticker']}** movido a Breakeven ({_fmt_precio_md(ev_sel['precio_entrada'])}).",
+                            )
+                            _rerun_app()
+                        except ValueError as exc:
+                            st.error(f"⚠️ {str(exc).replace('$', '\\$')}")
+                    if cb2.button(
+                        "💾 Actualizar",
+                        key=f"btn_upd_pos_{pos_sel_id}",
+                        disabled=bool(errores_edit) or bool(errores_cond_edit) or not forzar_riesgo_edit,
+                        use_container_width=True,
+                    ):
+                        try:
+                            PositionManager.actualizar_posicion(
+                                pos_sel_id,
+                                precio_entrada=(
+                                    float(px_edit)
+                                    if abs(float(px_edit) - p_ent_sel) > 1e-4
+                                    else None
+                                ),
+                                sl=(float(sl_edit) if sl_edit > 0.0 else None),
+                                tp=(float(tp_edit) if tp_edit > 0.0 else None),
+                                cantidad=float(qty_edit),
+                                nota=nota_edit,
+                                en_breakeven=bool(
+                                    sl_edit > 0.0 and abs(float(sl_edit) - float(px_edit)) < 1e-4
+                                ),
+                                condiciones_cierre=cond_edit,
+                                params_riesgo=params,
+                                ignorar_limites_riesgo=bool(errs_riesgo_edit and forzar_riesgo_edit),
+                                ts_referencia_iso=ult_ts_sel,
+                            )
+                            st.session_state.pop(
+                                f"_pos_edit_tpl_aplicada_pend_{pos_sel_id}", None
+                            )
+                            st.session_state[f"_cond_prev_pos_edit_cond_{pos_sel_id}"] = (
+                                normalizar_condiciones_cierre(cond_edit)
+                            )
+                            st.session_state["_posiciones_feedback"] = (
+                                "success",
+                                f"💾 Posición **{ev_sel['ticker']}** actualizada.",
+                            )
+                            _rerun_app()
+                        except ValueError as exc:
+                            st.error(f"⚠️ {str(exc).replace('$', '\\$')}")
+                    if cb3.button(
+                        "🗑️ Eliminar",
+                        key=f"btn_del_pos_{pos_sel_id}",
+                        use_container_width=True,
+                        help="Elimina esta posición sin registrarla en el diario de cerradas.",
+                    ):
+                        PositionManager.eliminar_posicion(pos_sel_id)
+                        st.session_state["_posiciones_feedback"] = (
+                            "info",
+                            f"🗑️ Posición **{ev_sel['ticker']}** eliminada.",
+                        )
+                        _rerun_app()
+
+                    # Trailing Stop sugerido por estructura (+1R, SuperTrend, EMA 9/21, última vela)
+                    tk_trail = str(ev_sel.get("ticker", "")).strip().upper()
+                    datos_src_trail = (
+                        datos_mtf
+                        if (modo_replay and es_fict_sel and isinstance(datos_mtf, dict))
+                        else datos_mtf_raw
+                    )
+                    datos_tk_trail = (
+                        datos_src_trail.get(tk_trail, {})
+                        if isinstance(datos_src_trail, dict)
+                        else {}
+                    )
+                    marco_trail = marco_sel_e
+                    df_marco_trail = (
+                        datos_tk_trail.get(marco_trail)
+                        if isinstance(datos_tk_trail, dict)
+                        else None
+                    )
+                    if (
+                        not isinstance(df_marco_trail, pd.DataFrame)
+                        or df_marco_trail.empty
+                    ) and isinstance(datos_tk_trail, dict):
+                        df_alt = datos_tk_trail.get(marco_activo_cfg)
+                        if isinstance(df_alt, pd.DataFrame) and not df_alt.empty:
+                            df_marco_trail = df_alt
+                            marco_trail = marco_activo_cfg
+
+                    niveles_trail = PositionManager.calcular_niveles_trailing_sl(
+                        ev_sel,
+                        df_marco=df_marco_trail,
+                        precio_actual=p_act_sel,
+                    )
+                    if niveles_trail:
+                        st.caption(
+                            f"📈 **Trailing Stop sugerido ({marco_trail})** — mueve el SL a favor en un clic:"
+                        )
+                        for idx_fila_tr in range(0, len(niveles_trail), 3):
+                            lote_tr = niveles_trail[idx_fila_tr : idx_fila_tr + 3]
+                            cols_tr = st.columns(len(lote_tr))
+                            for col_tr, cand_tr in zip(cols_tr, lote_tr):
+                                icono_tr = "🔒" if cand_tr.get("bloquea_ganancia") else "📈"
+                                sl_tr_val = float(cand_tr["sl"])
+                                etq_tr = str(cand_tr["etiqueta"])
+                                partes_help_tr = [
+                                    f"Mover SL a ${sl_tr_val:,.2f} ({etq_tr})"
+                                ]
+                                if cand_tr.get("r_protegido") is not None:
+                                    r_p_tr = float(cand_tr["r_protegido"])
+                                    partes_help_tr.append(f"{r_p_tr:+.2f}R")
+                                if cand_tr.get("pnl_protegido_usd") is not None:
+                                    pnl_p_tr = float(cand_tr["pnl_protegido_usd"])
+                                    partes_help_tr.append(
+                                        f"protege {_fmt_signed_usd(pnl_p_tr)}"
+                                        if pnl_p_tr >= 0.0
+                                        else f"riesgo max {_fmt_signed_usd(pnl_p_tr)}"
+                                    )
+                                if col_tr.button(
+                                    f"{icono_tr} {etq_tr} · ${sl_tr_val:,.2f}",
+                                    key=f"btn_trail_{cand_tr['id']}_{pos_sel_id}",
+                                    use_container_width=True,
+                                    help=" · ".join(partes_help_tr),
+                                ):
+                                    try:
+                                        PositionManager.aplicar_trailing_sl(
+                                            pos_sel_id,
+                                            nuevo_sl=sl_tr_val,
+                                            precio_actual_ref=p_act_sel,
+                                            ts_referencia_iso=ult_ts_sel,
+                                        )
+                                        st.session_state["_posiciones_feedback"] = (
+                                            "success",
+                                            f"{icono_tr} Trailing SL de **{ev_sel['ticker']}** movido a **{_fmt_precio_md(sl_tr_val)}** ({etq_tr}).",
+                                        )
+                                        _rerun_app()
+                                    except ValueError as exc:
+                                        st.error(f"⚠️ {str(exc).replace('$', '\\$')}")
+                    elif not en_ganancia_be:
+                        st.caption(
+                            f"📈 **Trailing Stop ({marco_trail})**: disponible cuando la posición vaya a favor."
                         )
                     else:
-                        st.session_state.pop(
-                            f"_pos_edit_tpl_aplicada_pend_{pos_sel_id}", None
+                        st.caption(
+                            f"📈 **Trailing Stop ({marco_trail})**: ningún nivel dinámico (+1R, SuperTrend, EMAs, vela) mejora tu SL actual."
                         )
-                mostrar_cargar_tpl_ed = bool(
-                    cond_tpl_default.get("activa") and cond_edit != cond_tpl_default
-                )
-                mostrar_guardar_tpl_ed = bool(cond_edit.get("activa"))
-                if mostrar_guardar_tpl_ed or mostrar_cargar_tpl_ed:
-                    te1, te2 = st.columns(2)
-                    if mostrar_guardar_tpl_ed and te1.button(
-                        "⭐ Guardar como plantilla",
-                        key=f"btn_guardar_tpl_cond_edit_{pos_sel_id}",
-                        disabled=bool(errores_cond_edit),
-                        use_container_width=True,
-                        help="Guarda estas reglas como plantilla por defecto y para capturarlas en 🧩 Chunckies.",
-                    ):
-                        IntradayStateManager.guardar_plantilla_condiciones_cierre(
-                            cond_edit, params_base=params
-                        )
-                        st.session_state["_posiciones_feedback"] = (
-                            "success",
-                            "⭐ Plantilla de condiciones de cierre guardada por defecto (también disponible en 🧩 Chunckies).",
-                        )
-                        _rerun_app()
-                    if mostrar_cargar_tpl_ed:
-                        col_cargar = te2 if mostrar_guardar_tpl_ed else te1
-                        if col_cargar.button(
-                            "📥 Cargar plantilla",
-                            key=f"btn_cargar_tpl_cond_edit_{pos_sel_id}",
-                            use_container_width=True,
-                            help=f"Carga la plantilla activa ({resumir_condiciones_cierre(cond_tpl_default)}) en este editor.",
-                        ):
-                            st.session_state[
-                                f"_pos_edit_forzar_sync_tpl_{pos_sel_id}"
-                            ] = True
-                            _rerun_app()
-                errores_edit = PositionManager.validar_niveles_posicion(
-                    direccion=dir_sel_e,
-                    precio_entrada=float(px_edit),
-                    sl=(float(sl_edit) if sl_edit > 0.0 else None),
-                    tp=(float(tp_edit) if tp_edit > 0.0 else None),
-                    cantidad=float(qty_edit),
-                    es_apertura=False,
-                    precio_actual_ref=p_act_sel,
-                )
-                avisos_px_edit: list[str] = []
-                if abs(float(px_edit) - p_ent_sel) > 1e-4:
-                    ref_mkt_ed = MarketDataService.obtener_referencia_precio_fecha(
-                        ev_sel["ticker"], ev_sel.get("entrada_ts"), datos_mtf_raw=datos_mtf_raw
-                    )
-                    p_ref_ed = (
-                        ref_mkt_ed.get("precio_ref")
-                        if isinstance(ref_mkt_ed, dict) and ref_mkt_ed.get("precio_ref")
-                        else p_act_sel
-                    )
-                    if p_ref_ed is not None:
-                        errs_px_ed, avisos_px_edit = PositionManager.validar_coherencia_precio_mercado(
-                            precio_entrada=float(px_edit),
-                            precio_ref=float(p_ref_ed),
-                            low_dia=(ref_mkt_ed.get("low") if isinstance(ref_mkt_ed, dict) else None),
-                            high_dia=(ref_mkt_ed.get("high") if isinstance(ref_mkt_ed, dict) else None),
-                            ticker=ev_sel["ticker"],
-                            fecha_txt=(ref_mkt_ed.get("fecha", "") if isinstance(ref_mkt_ed, dict) else ""),
-                        )
-                        errores_edit.extend(errs_px_ed)
-                errs_riesgo_edit, avisos_riesgo_edit = PositionManager.validar_riesgo_y_capital_posicion(
-                    direccion=dir_sel_e,
-                    precio_entrada=float(px_edit),
-                    cantidad=float(qty_edit),
-                    sl=(float(sl_edit) if sl_edit > 0.0 else None),
-                    posiciones_abiertas=evaluaciones_abiertas,
-                    gestion_riesgo_activa=gestion_riesgo_activa,
-                    capital_cuenta=float(params.get("capital", 25000.0)),
-                    riesgo_pct=float(params.get("riesgo_pct", 0.005)),
-                    exposicion_max_pct=float(params.get("exposicion_max_pct", 50.0)),
-                    permitir_fraccionadas=bool(params.get("permitir_fraccionadas", False)),
-                    es_edicion=True,
-                    pos_id_actual=pos_sel_id,
-                    cantidad_previa=qty_abierta_sel,
-                    sl_previo=ev_sel.get("sl"),
-                    precio_entrada_previo=p_ent_sel,
-                )
-                for err_e in errores_edit:
-                    st.error(f"⚠️ {err_e.replace('$', '\\$')}")
-                for av_px_e in avisos_px_edit:
-                    st.warning(f"⚠️ {av_px_e.replace('$', '\\$')}")
-                for err_re in errs_riesgo_edit:
-                    st.warning(f"⚠️ {err_re.replace('$', '\\$')}")
-                for av_e in avisos_riesgo_edit:
-                    st.warning(f"⚠️ {av_e.replace('$', '\\$')}")
-                forzar_riesgo_edit = True
-                if errs_riesgo_edit:
-                    forzar_riesgo_edit = st.checkbox(
-                        "Forzar actualización superando límites de Gestión de Riesgo / Capital",
-                        value=False,
-                        key=f"pos_edit_forzar_riesgo_{pos_sel_id}",
-                    )
-
-                en_ganancia_be = (
-                    p_act_sel is not None
-                    and (
-                        (float(p_act_sel) > p_ent_sel)
-                        if dir_sel_e == "LONG"
-                        else (float(p_act_sel) < p_ent_sel)
-                    )
-                )
-                tp_actual_ev = ev_sel.get("tp")
-                tp_valido_be = (
-                    tp_actual_ev is None
-                    or (
-                        (float(tp_actual_ev) > p_ent_sel)
-                        if dir_sel_e == "LONG"
-                        else (float(tp_actual_ev) < p_ent_sel)
-                    )
-                )
-                puede_be = (
-                    not bool(ev_sel.get("en_breakeven"))
-                    and en_ganancia_be
-                    and tp_valido_be
-                )
-                help_be = (
-                    "Mueve el Stop Loss exactamente al precio de entrada (riesgo abierto $0, conservando el R original)."
-                    if puede_be
-                    else (
-                        "Esta posición ya está en Breakeven."
-                        if bool(ev_sel.get("en_breakeven"))
-                        else "Disponible solo cuando la posición está en ganancia (precio actual a favor de la entrada) y con TP válido."
-                    )
-                )
-
-                cb1, cb2, cb3 = st.columns(3)
-                if cb1.button(
-                    "🛡️ SL a BE",
-                    key=f"btn_be_pos_{pos_sel_id}",
-                    disabled=not puede_be,
-                    use_container_width=True,
-                    help=help_be,
-                ):
-                    try:
-                        PositionManager.mover_sl_breakeven(
-                            pos_sel_id, ts_referencia_iso=ult_ts_sel
-                        )
-                        st.session_state["_posiciones_feedback"] = (
-                            "success",
-                            f"🛡️ SL de **{ev_sel['ticker']}** movido a Breakeven ({_fmt_precio_md(ev_sel['precio_entrada'])}).",
-                        )
-                        _rerun_app()
-                    except ValueError as exc:
-                        st.error(f"⚠️ {str(exc).replace('$', '\\$')}")
-                if cb2.button(
-                    "💾 Actualizar",
-                    key=f"btn_upd_pos_{pos_sel_id}",
-                    disabled=bool(errores_edit) or bool(errores_cond_edit) or not forzar_riesgo_edit,
-                    use_container_width=True,
-                ):
-                    try:
-                        PositionManager.actualizar_posicion(
-                            pos_sel_id,
-                            precio_entrada=(
-                                float(px_edit)
-                                if abs(float(px_edit) - p_ent_sel) > 1e-4
-                                else None
-                            ),
-                            sl=(float(sl_edit) if sl_edit > 0.0 else None),
-                            tp=(float(tp_edit) if tp_edit > 0.0 else None),
-                            cantidad=float(qty_edit),
-                            nota=nota_edit,
-                            en_breakeven=bool(
-                                sl_edit > 0.0 and abs(float(sl_edit) - float(px_edit)) < 1e-4
-                            ),
-                            condiciones_cierre=cond_edit,
-                            params_riesgo=params,
-                            ignorar_limites_riesgo=bool(errs_riesgo_edit and forzar_riesgo_edit),
-                            ts_referencia_iso=ult_ts_sel,
-                        )
-                        st.session_state.pop(
-                            f"_pos_edit_tpl_aplicada_pend_{pos_sel_id}", None
-                        )
-                        st.session_state[f"_cond_prev_pos_edit_cond_{pos_sel_id}"] = (
-                            normalizar_condiciones_cierre(cond_edit)
-                        )
-                        st.session_state["_posiciones_feedback"] = (
-                            "success",
-                            f"💾 Posición **{ev_sel['ticker']}** actualizada.",
-                        )
-                        _rerun_app()
-                    except ValueError as exc:
-                        st.error(f"⚠️ {str(exc).replace('$', '\\$')}")
-                if cb3.button(
-                    "🗑️ Eliminar",
-                    key=f"btn_del_pos_{pos_sel_id}",
-                    use_container_width=True,
-                    help="Elimina esta posición sin registrarla en el diario de cerradas.",
-                ):
-                    PositionManager.eliminar_posicion(pos_sel_id)
-                    st.session_state["_posiciones_feedback"] = (
-                        "info",
-                        f"🗑️ Posición **{ev_sel['ticker']}** eliminada.",
-                    )
-                    _rerun_app()
 
         st.divider()
 
-        # 4) Abrir nueva posición (expander con key fijo para no colapsar al interactuar)
+        # 4) Abrir nueva posición (expander con memoria persistente para no colapsar en reruns ni al registrar)
         if st.session_state.pop("_pos_man_limpiar_form", False):
             st.session_state["pos_man_ticker"] = ""
             st.session_state["pos_man_px"] = 100.0
             st.session_state["pos_man_qty"] = 10.0
+            st.session_state["pos_man_monto"] = 1000.0
             st.session_state["pos_man_sl"] = 0.0
             st.session_state["pos_man_tp"] = 0.0
             st.session_state["pos_man_nota"] = ""
@@ -1769,50 +2551,53 @@ class TabPosicionesView:
             ):
                 st.session_state.pop(_k_pop, None)
             st.session_state["_pos_man_forzar_sync_cond"] = True
-            st.session_state["exp_pos_registrar_nueva"] = False
         if st.session_state.pop("_pos_rad_colapsar_form", False):
-            st.session_state["exp_pos_registrar_nueva"] = False
             st.session_state["_pos_rad_forzar_sync_cond"] = True
 
-        if "exp_pos_registrar_nueva" not in st.session_state:
-            st.session_state["exp_pos_registrar_nueva"] = (
-                len(evaluaciones_abiertas) == 0 and len(posiciones_cerradas) == 0
-            )
-        try:
-            exp_nueva = st.expander(
-                "➕ Registrar Nueva Posición",
-                key="exp_pos_registrar_nueva",
-                on_change="rerun",
-            )
-        except TypeError:
-            exp_nueva = st.expander(
-                "➕ Registrar Nueva Posición",
-                expanded=bool(st.session_state.get("exp_pos_registrar_nueva", False)),
-            )
+        default_exp_nueva = (
+            len(evaluaciones_abiertas) == 0 and len(posiciones_cerradas) == 0
+        )
+        exp_nueva = expander_persistente(
+            "➕ Registrar Nueva Posición",
+            key="exp_pos_registrar_nueva",
+            short_id="pnw",
+            default_expanded=default_exp_nueva,
+        )
         with exp_nueva:
+            es_alta_ficticia = bool(replay_ficticias)
+            datos_alta = (
+                datos_mtf
+                if (es_alta_ficticia and isinstance(datos_mtf, dict))
+                else datos_mtf_raw
+            )
+            pool_abiertas_alta = [
+                e
+                for e in evaluaciones_abiertas
+                if bool(e.get("ficticia", False)) == es_alta_ficticia
+            ]
+            if es_alta_ficticia:
+                st.info(
+                    f"🧪 **Modo Backtesting (Replay):** cualquier posición que registres aquí se guardará "
+                    f"marcada como **Ficticia** usando las velas y la hora del Replay (**{etq_replay_ny or 'Replay'}**)."
+                )
             opc_modo_alta = [
                 "Desde señal / radar",
                 "Entrada manual (ticker y fecha/hora)",
             ]
-            modo_alta_cur = st.session_state.get("pos_modo_alta_radio")
-            if modo_alta_cur not in opc_modo_alta:
-                modo_alta_cur = st.session_state.get("_mem_pos_modo_alta", opc_modo_alta[0])
-            if modo_alta_cur not in opc_modo_alta:
-                modo_alta_cur = opc_modo_alta[0]
-            st.session_state["pos_modo_alta_radio"] = modo_alta_cur
-            modo_alta = st.radio(
+            modo_alta = radio_persistente(
                 "Origen de la entrada:",
                 options=opc_modo_alta,
                 horizontal=True,
                 key="pos_modo_alta_radio",
+                short_id="pma",
             )
             st.session_state["_mem_pos_modo_alta"] = modo_alta
             if modo_alta == "Desde señal / radar":
-                if PositionManager.es_fin_de_semana_ny():
-                    st.info(
-                        "🏖️ **Mercado cerrado (fin de semana)** — La bolsa no opera sábados ni domingos; "
-                        "no se pueden abrir posiciones en vivo hoy. Cambia a **Entrada manual** para registrar "
-                        "una operación ejecutada en un día hábil anterior (lunes a viernes)."
+                if modo_replay and not es_alta_ficticia:
+                    st.caption(
+                        "⏪ Modo Replay activo. Sal a **⏹️ Vivo** para abrir posiciones reales, "
+                        "o activa **🧪 Habilitar operaciones ficticias (Backtesting)** en **📓 Historial y Replay** "
+                        "para abrir posiciones simuladas en esta vela."
                     )
                 else:
                     tickers_radar = []
@@ -1833,14 +2618,67 @@ class TabPosicionesView:
                     if not tickers_radar:
                         st.caption("No hay tickers disponibles en el radar actual. Usa 'Entrada manual'.")
                     else:
+                        def _sync_mem_pos_radar_tk() -> None:
+                            val_tk = str(
+                                st.session_state.get("pos_alta_radar_ticker", "") or ""
+                            ).strip().upper()
+                            if " — " in val_tk:
+                                val_tk = val_tk.split(" — ", 1)[0].strip()
+                            if val_tk:
+                                st.session_state["_mem_pos_alta_radar_ticker"] = val_tk
+
+                        mem_tk_rad = str(
+                            st.session_state.get("_mem_pos_alta_radar_ticker", "") or ""
+                        ).strip().upper()
+                        cur_tk_rad = str(
+                            st.session_state.get("pos_alta_radar_ticker", "") or ""
+                        ).strip().upper()
+                        if " — " in cur_tk_rad:
+                            cur_tk_rad = cur_tk_rad.split(" — ", 1)[0].strip()
+                        target_tk_rad = (
+                            mem_tk_rad
+                            if mem_tk_rad in tickers_radar
+                            else (
+                                cur_tk_rad
+                                if cur_tk_rad in tickers_radar
+                                else tickers_radar[0]
+                            )
+                        )
+                        fmt_sig_rad = tuple(
+                            f"{t} — {veredictos_map.get(t, 'NEUTRAL')}"
+                            for t in tickers_radar
+                        )
+                        prev_sig_rad = st.session_state.get(
+                            "_sig_pos_alta_radar_ticker"
+                        )
+                        if (
+                            "pos_alta_radar_ticker" not in st.session_state
+                            or st.session_state.get("pos_alta_radar_ticker")
+                            != target_tk_rad
+                            or prev_sig_rad != fmt_sig_rad
+                        ):
+                            st.session_state["pos_alta_radar_ticker"] = target_tk_rad
+                        st.session_state["_sig_pos_alta_radar_ticker"] = fmt_sig_rad
+
                         tk_sel = st.selectbox(
                             "Activo del radar:",
                             options=tickers_radar,
                             format_func=lambda t: f"{t} — {veredictos_map.get(t, 'NEUTRAL')}",
                             key="pos_alta_radar_ticker",
+                            on_change=_sync_mem_pos_radar_tk,
+                        )
+                        st.session_state["_mem_pos_alta_radar_ticker"] = (
+                            str(tk_sel).strip().upper()
                         )
                         plan_base = extraer_plan_ticker_desde_tablero(
-                            tk_sel, cuadro_est, datos_mtf_raw, params
+                            tk_sel, cuadro_est, datos_alta, params
+                        )
+                        modo_tam_rad = radio_persistente(
+                            "Definir tamaño por:",
+                            options=["Acciones", "Monto ($)"],
+                            horizontal=True,
+                            key="pos_rad_modo_tamano",
+                            short_id="prt",
                         )
                         r1, r2, r3, r4, r5 = st.columns(5)
                         dir_n = r1.selectbox(
@@ -1852,10 +2690,15 @@ class TabPosicionesView:
                         plan = extraer_plan_ticker_desde_tablero(
                             tk_sel,
                             cuadro_est,
-                            datos_mtf_raw,
+                            datos_alta,
                             params,
                             direccion_override=dir_n,
-                            posiciones_abiertas=evaluaciones_abiertas,
+                            posiciones_abiertas=pool_abiertas_alta,
+                        )
+                        entrada_ts_rad = (
+                            replay_ts_iso_eff
+                            if (es_alta_ficticia and replay_ts_iso_eff)
+                            else plan["entrada_ts"]
                         )
                         cap_sig_rad = (
                             round(
@@ -1867,6 +2710,7 @@ class TabPosicionesView:
                                                 "capital", params.get("capital", 25000.0)
                                             )
                                         ),
+                                        solo_ficticias=es_alta_ficticia,
                                     )["capital_disponible"]
                                 ),
                                 2,
@@ -1874,47 +2718,76 @@ class TabPosicionesView:
                             if gestion_riesgo_activa
                             else None
                         )
+                        rep_sig_rad = (
+                            es_alta_ficticia,
+                            replay_ts_iso_eff if es_alta_ficticia else "",
+                        )
                         k_rad_qty = f"pos_new_qty_{tk_sel}_{dir_n}"
+                        k_rad_monto = f"pos_new_monto_{tk_sel}_{dir_n}"
+                        k_rad_px = f"pos_new_px_{tk_sel}"
+                        k_rad_sl = f"pos_new_sl_{tk_sel}_{dir_n}"
+                        k_rad_tp = f"pos_new_tp_{tk_sel}_{dir_n}"
                         def_rad_qty = max(0.01, float(plan["cantidad"]))
-                        if st.session_state.get(f"_pos_rad_cap_sig_{tk_sel}_{dir_n}") != cap_sig_rad:
+                        def_rad_px = max(0.01, round(float(plan["precio_entrada"]), 2))
+                        def_rad_sl = max(0.0, round(float(plan["sl"]), 2))
+                        def_rad_tp = max(0.0, round(float(plan["tp"]), 2))
+                        sync_monto_rad = False
+                        if st.session_state.get(f"_pos_rad_rep_sig_{tk_sel}_{dir_n}") != rep_sig_rad:
+                            st.session_state[f"_pos_rad_rep_sig_{tk_sel}_{dir_n}"] = rep_sig_rad
+                            st.session_state[k_rad_px] = def_rad_px
+                            st.session_state[k_rad_sl] = def_rad_sl
+                            st.session_state[k_rad_tp] = def_rad_tp
+                            st.session_state[k_rad_qty] = def_rad_qty
+                            st.session_state[f"_pos_rad_cap_sig_{tk_sel}_{dir_n}"] = cap_sig_rad
+                            sync_monto_rad = True
+                        elif st.session_state.get(f"_pos_rad_cap_sig_{tk_sel}_{dir_n}") != cap_sig_rad:
                             st.session_state[f"_pos_rad_cap_sig_{tk_sel}_{dir_n}"] = cap_sig_rad
                             st.session_state[k_rad_qty] = def_rad_qty
+                            sync_monto_rad = True
                         else:
                             rq_cur = st.session_state.get(k_rad_qty, def_rad_qty)
                             st.session_state[k_rad_qty] = max(
                                 0.0001, float(def_rad_qty if rq_cur is None else rq_cur)
                             )
+                        st.session_state.setdefault(k_rad_px, def_rad_px)
+                        st.session_state.setdefault(k_rad_sl, def_rad_sl)
+                        st.session_state.setdefault(k_rad_tp, def_rad_tp)
                         px_n = r2.number_input(
                             "Entrada ($)",
                             min_value=0.01,
-                            value=max(0.01, round(float(plan["precio_entrada"]), 2)),
                             step=0.05,
                             format="%.2f",
-                            key=f"pos_new_px_{tk_sel}",
+                            key=k_rad_px,
                         )
-                        qty_n = r3.number_input(
-                            "Cantidad",
-                            min_value=0.0001,
-                            step=1.0,
-                            format="%.2f",
-                            key=k_rad_qty,
+                        qty_n, err_monto_rad, cap_conv_rad = render_campo_tamano_posicion(
+                            col_campo=r3,
+                            modo_tamano=modo_tam_rad,
+                            key_modo="pos_rad_modo_tamano",
+                            key_qty=k_rad_qty,
+                            key_monto=k_rad_monto,
+                            precio_entrada=float(px_n),
+                            default_qty=def_rad_qty,
+                            label_qty="Cantidad",
+                            permitir_fraccionadas=bool(params.get("permitir_fraccionadas", False)),
+                            gestion_riesgo_activa=gestion_riesgo_activa,
+                            forzar_sync_monto=sync_monto_rad,
                         )
                         sl_n = r4.number_input(
                             "SL ($ · 0=sin SL)",
                             min_value=0.0,
-                            value=max(0.0, round(float(plan["sl"]), 2)),
                             step=0.05,
                             format="%.2f",
-                            key=f"pos_new_sl_{tk_sel}_{dir_n}",
+                            key=k_rad_sl,
                         )
                         tp_n = r5.number_input(
                             "TP ($ · 0=sin TP)",
                             min_value=0.0,
-                            value=max(0.0, round(float(plan["tp"]), 2)),
                             step=0.05,
                             format="%.2f",
-                            key=f"pos_new_tp_{tk_sel}_{dir_n}",
+                            key=k_rad_tp,
                         )
+                        if cap_conv_rad:
+                            st.caption(cap_conv_rad)
                         nota_n = st.text_input(
                             "Nota (opcional)",
                             placeholder="Ej: Pullback limpio a VWAP con RVOL alto",
@@ -1929,8 +2802,9 @@ class TabPosicionesView:
                             cantidad=float(qty_n),
                             sl=(float(sl_n) if sl_n > 0.0 else None),
                             tp=(float(tp_n) if tp_n > 0.0 else None),
-                            entrada_ts=plan["entrada_ts"],
+                            entrada_ts=entrada_ts_rad,
                             evaluaciones_abiertas=evaluaciones_abiertas,
+                            ficticia=es_alta_ficticia,
                         )
                         es_prom_rad = bool(accion_exist_rad["es_promediar"])
                         pos_prom_rad = accion_exist_rad["pos_objetivo"]
@@ -1963,6 +2837,7 @@ class TabPosicionesView:
                                 cantidad_previa=float(pos_prom_rad.get("cantidad") or 0.0),
                                 sl_previo=pos_prom_rad.get("sl"),
                                 precio_entrada_previo=float(pos_prom_rad.get("precio_entrada") or 0.0),
+                                solo_ficticias=es_alta_ficticia,
                             )
                             if (
                                 gestion_riesgo_activa
@@ -1997,19 +2872,22 @@ class TabPosicionesView:
                                 exposicion_max_pct=float(params.get("exposicion_max_pct", 50.0)),
                                 permitir_fraccionadas=bool(params.get("permitir_fraccionadas", False)),
                                 es_edicion=False,
+                                solo_ficticias=es_alta_ficticia,
                             )
 
                         if gestion_riesgo_activa:
                             cap_rad = PositionManager.calcular_capital_disponible(
                                 evaluaciones_abiertas,
                                 capital_cuenta=float(params.get("capital", 25000.0)),
+                                solo_ficticias=es_alta_ficticia,
                             )
                             tope_rad = float(params.get("capital", 25000.0)) * (
                                 float(params.get("exposicion_max_pct", 50.0)) / 100.0
                             )
+                            etq_disp_rad = "Disponible (ficticio)" if es_alta_ficticia else "Disponible"
                             st.caption(
                                 f"💵 Inversión{' extra' if es_prom_rad else ''}: **\\${float(px_n) * float(qty_n):,.2f}** · "
-                                f"Disponible: **\\${cap_rad['capital_disponible']:,.2f}** · "
+                                f"{etq_disp_rad}: **\\${cap_rad['capital_disponible']:,.2f}** · "
                                 f"Tope/op ({float(params.get('exposicion_max_pct', 50.0)):.0f}%): **\\${tope_rad:,.2f}**"
                             )
                         errs_px_rad, avisos_px_rad = PositionManager.validar_coherencia_precio_mercado(
@@ -2018,6 +2896,11 @@ class TabPosicionesView:
                             ticker=tk_sel,
                         )
                         errores_rad.extend(errs_px_rad)
+                        if err_monto_rad:
+                            errores_rad = [
+                                e for e in errores_rad if "cantidad de acciones" not in e.lower()
+                            ]
+                            errores_rad.insert(0, err_monto_rad)
                         for err_r in errores_rad:
                             st.error(f"⚠️ {err_r.replace('$', '\\$')}")
                         for av_px_r in avisos_px_rad:
@@ -2030,6 +2913,31 @@ class TabPosicionesView:
                                 "Forzar registro superando límites de Gestión de Riesgo / Capital (orden ya ejecutada en bróker)",
                                 value=False,
                                 key=f"pos_rad_forzar_riesgo_{tk_sel}",
+                            )
+                        ts_ref_mkt_rad = (
+                            replay_ts_iso_eff
+                            if (es_alta_ficticia and replay_ts_iso_eff)
+                            else PositionManager.ahora_ny()
+                        )
+                        estado_mkt_rad = PositionManager.evaluar_horario_mercado_ny(ts_ref_mkt_rad)
+                        habilitar_fuera_mkt_rad = True
+                        if not estado_mkt_rad["en_horario_regular"]:
+                            st.warning(f"🕒 {estado_mkt_rad['motivo']}")
+                            habilitar_fuera_mkt_rad = st.checkbox(
+                                "🕒 Habilitar operación fuera de mercado",
+                                value=False,
+                                key=f"pos_rad_fuera_mercado_{tk_sel}",
+                                help="Permite abrir o promediar esta posición aunque el horario actual esté fuera de la sesión regular (L–V 09:30–16:00 NY).",
+                            )
+
+                        forzar_limite_diario_rad = True
+                        if not es_alta_ficticia and limite_diario_alcanzado:
+                            mot_ld_r = " · ".join(limite_diario.get("motivos") or []).replace("$", "\\$")
+                            st.error(f"🛑 Límite de pérdida diaria alcanzado: {mot_ld_r}.")
+                            forzar_limite_diario_rad = st.checkbox(
+                                "Confirmo abrir/promediar pese a haber alcanzado el límite de pérdida diaria",
+                                value=False,
+                                key=f"pos_rad_forzar_limite_diario_{tk_sel}",
                             )
 
                         cond_rad = cond_tpl_default
@@ -2105,9 +3013,17 @@ class TabPosicionesView:
                                 )
 
                         lbl_btn_rad = (
-                            f"➕ Promediar en {tk_sel} (+{_fmt_qty(qty_n)} acc → prom. {_fmt_precio(accion_exist_rad['px_prom'])})"
+                            (
+                                f"🧪 Promediar FICTICIA en {tk_sel} (+{_fmt_qty(qty_n)} acc → prom. {_fmt_precio(accion_exist_rad['px_prom'])})"
+                                if es_alta_ficticia
+                                else f"➕ Promediar en {tk_sel} (+{_fmt_qty(qty_n)} acc → prom. {_fmt_precio(accion_exist_rad['px_prom'])})"
+                            )
                             if es_prom_rad
-                            else f"📌 Abrir posición en {tk_sel} ({dir_n})"
+                            else (
+                                f"🧪 Abrir posición FICTICIA en {tk_sel} ({dir_n})"
+                                if es_alta_ficticia
+                                else f"📌 Abrir posición en {tk_sel} ({dir_n})"
+                            )
                         )
                         if st.button(
                             lbl_btn_rad,
@@ -2118,6 +3034,8 @@ class TabPosicionesView:
                                 or bool(errores_cond_rad)
                                 or not permitir_extra_rad
                                 or not forzar_riesgo_rad
+                                or not forzar_limite_diario_rad
+                                or not habilitar_fuera_mkt_rad
                             ),
                             use_container_width=True,
                         ):
@@ -2130,12 +3048,13 @@ class TabPosicionesView:
                                         nota_extra=nota_n,
                                         params_riesgo=params,
                                         ignorar_limites_riesgo=bool(errs_riesgo_rad and forzar_riesgo_rad),
-                                        ts_referencia_iso=plan["entrada_ts"],
+                                        ts_referencia_iso=entrada_ts_rad,
                                     )
                                     if upd_rad:
+                                        pref_f_r = "🧪 [Ficticia] " if es_alta_ficticia else ""
                                         st.session_state["_posiciones_feedback"] = (
                                             "success",
-                                            f"➕ Promediada posición **{tk_sel} ({dir_n})**: +{_fmt_qty(qty_n)} acc @ {_fmt_precio_md(px_n)} · "
+                                            f"➕ {pref_f_r}Promediada posición **{tk_sel} ({dir_n})**: +{_fmt_qty(qty_n)} acc @ {_fmt_precio_md(px_n)} · "
                                             f"Total: **{_fmt_qty(upd_rad['cantidad'])} acc** · "
                                             f"Nuevo promedio: **{_fmt_precio_md(upd_rad['precio_entrada'])}**.",
                                         )
@@ -2149,18 +3068,30 @@ class TabPosicionesView:
                                         tp=(float(tp_n) if tp_n > 0.0 else None),
                                         marco=plan["marco"],
                                         setup=plan["setup"],
-                                        entrada_ts=plan["entrada_ts"],
+                                        entrada_ts=entrada_ts_rad,
                                         nota=nota_n,
                                         condiciones_cierre=cond_rad,
                                         params_riesgo=params,
                                         ignorar_limites_riesgo=bool(errs_riesgo_rad and forzar_riesgo_rad),
                                         permitir_duplicado=bool(existentes_tk and permitir_extra_rad),
+                                        horario_extendido=False,
+                                        permitir_fuera_mercado=bool(
+                                            (not estado_mkt_rad["en_horario_regular"]) and habilitar_fuera_mkt_rad
+                                        ),
+                                        ficticia=es_alta_ficticia,
                                     )
-                                    st.session_state["_posiciones_feedback"] = (
-                                        "success",
-                                        f"📌 Posición **{tk_sel} ({dir_n})** abierta: {_fmt_qty(qty_n)} acc @ {_fmt_precio_md(px_n)} "
-                                        f"(SL {_fmt_precio_md(sl_n if sl_n > 0 else None)} · TP {_fmt_precio_md(tp_n if tp_n > 0 else None)}).",
-                                    )
+                                    if es_alta_ficticia:
+                                        st.session_state["_posiciones_feedback"] = (
+                                            "success",
+                                            f"🧪 Posición **FICTICIA** **{tk_sel} ({dir_n})** abierta: {_fmt_qty(qty_n)} acc @ {_fmt_precio_md(px_n)} "
+                                            f"(SL {_fmt_precio_md(sl_n if sl_n > 0 else None)} · TP {_fmt_precio_md(tp_n if tp_n > 0 else None)}).",
+                                        )
+                                    else:
+                                        st.session_state["_posiciones_feedback"] = (
+                                            "success",
+                                            f"📌 Posición **{tk_sel} ({dir_n})** abierta: {_fmt_qty(qty_n)} acc @ {_fmt_precio_md(px_n)} "
+                                            f"(SL {_fmt_precio_md(sl_n if sl_n > 0 else None)} · TP {_fmt_precio_md(tp_n if tp_n > 0 else None)}).",
+                                        )
                                 st.session_state["_pos_rad_colapsar_form"] = True
                                 _rerun_app()
                             except ValueError as exc:
@@ -2171,7 +3102,20 @@ class TabPosicionesView:
                 ultimo_habil = PositionManager.ultimo_dia_habil_ny(ahora_ny.date())
                 inicio_ses = dt_time(4, 0) if horario_ext_cfg else dt_time(9, 30)
                 fin_ses = dt_time(20, 0) if horario_ext_cfg else dt_time(16, 0)
-                if PositionManager.es_fin_de_semana_ny(ahora_ny):
+                if es_alta_ficticia and replay_ts_iso_eff:
+                    try:
+                        ts_rep_man = pd.Timestamp(replay_ts_iso_eff).tz_convert("America/New_York")
+                        fecha_def_man = ts_rep_man.date()
+                        hora_def_man = dt_time(ts_rep_man.hour, ts_rep_man.minute)
+                    except Exception:
+                        fecha_def_man = ultimo_habil
+                        hora_def_man = dt_time(15, 55)
+                    rep_man_sig = replay_ts_iso_eff
+                    if st.session_state.get("_pos_man_rep_ts_sig") != rep_man_sig:
+                        st.session_state["_pos_man_rep_ts_sig"] = rep_man_sig
+                        st.session_state["pos_man_fecha"] = fecha_def_man
+                        st.session_state["pos_man_hora"] = hora_def_man
+                elif PositionManager.es_fin_de_semana_ny(ahora_ny):
                     fecha_def_man = ultimo_habil
                     hora_def_man = dt_time(15, 55)
                 elif ahora_ny.time() < inicio_ses:
@@ -2191,11 +3135,24 @@ class TabPosicionesView:
                     and st.session_state["pos_man_fecha"] > ultimo_habil
                 ):
                     st.session_state["pos_man_fecha"] = ultimo_habil
-                m1, m2, m3, m4 = st.columns(4)
+                modo_tam_man = radio_persistente(
+                    "Definir tamaño por:",
+                    options=["Acciones", "Monto ($)"],
+                    horizontal=True,
+                    key="pos_man_modo_tamano",
+                    short_id="pmt",
+                )
+                m1, m1_c, m2, m3, m4 = st.columns([0.95, 0.32, 1.0, 1.0, 1.0], vertical_alignment="bottom")
                 tk_man_raw = m1.text_input(
                     "Ticker",
                     placeholder="Ej: NVDA, PLTR",
                     key="pos_man_ticker",
+                )
+                render_boton_cargar_cache(
+                    m1_c,
+                    key="btn_cache_load_pos_man_ticker",
+                    destino_widget_key="pos_man_ticker",
+                    modo="text_single",
                 )
                 tk_man = str(tk_man_raw or "").strip().upper()
                 dir_man = m2.selectbox(
@@ -2204,12 +3161,8 @@ class TabPosicionesView:
                     key="pos_man_dir",
                 )
                 px_m_cur = st.session_state.get("pos_man_px", 100.0)
-                qty_m_cur = st.session_state.get("pos_man_qty", 10.0)
                 st.session_state["pos_man_px"] = max(
                     0.01, float(100.0 if px_m_cur is None else px_m_cur)
-                )
-                st.session_state["pos_man_qty"] = max(
-                    0.0001, float(10.0 if qty_m_cur is None else qty_m_cur)
                 )
                 px_man = m3.number_input(
                     "Precio entrada ($)",
@@ -2218,13 +3171,20 @@ class TabPosicionesView:
                     format="%.2f",
                     key="pos_man_px",
                 )
-                qty_man = m4.number_input(
-                    "Cantidad",
-                    min_value=0.0001,
-                    step=1.0,
-                    format="%.2f",
-                    key="pos_man_qty",
+                qty_man, err_monto_man, cap_conv_man = render_campo_tamano_posicion(
+                    col_campo=m4,
+                    modo_tamano=modo_tam_man,
+                    key_modo="pos_man_modo_tamano",
+                    key_qty="pos_man_qty",
+                    key_monto="pos_man_monto",
+                    precio_entrada=float(px_man),
+                    default_qty=10.0,
+                    label_qty="Cantidad",
+                    permitir_fraccionadas=bool(params.get("permitir_fraccionadas", False)),
+                    gestion_riesgo_activa=gestion_riesgo_activa,
                 )
+                if cap_conv_man:
+                    st.caption(cap_conv_man)
                 sl_m_cur = st.session_state.get("pos_man_sl", 0.0)
                 tp_m_cur = st.session_state.get("pos_man_tp", 0.0)
                 st.session_state["pos_man_sl"] = max(
@@ -2276,7 +3236,7 @@ class TabPosicionesView:
                     key="pos_man_nota",
                 )
                 dt_ent_man = datetime.combine(fecha_man, hora_man, tzinfo=TZ_NY)
-                _, px_act_man = PositionManager.obtener_ultima_vela_ny(datos_mtf_raw, tk_man)
+                _, px_act_man = PositionManager.obtener_ultima_vela_ny(datos_alta, tk_man)
                 accion_exist_man = _resolver_accion_posicion_existente(
                     prefijo="pos_man",
                     ticker=tk_man,
@@ -2287,6 +3247,7 @@ class TabPosicionesView:
                     tp=(float(tp_man) if tp_man > 0.0 else None),
                     entrada_ts=dt_ent_man.isoformat(),
                     evaluaciones_abiertas=evaluaciones_abiertas,
+                    ficticia=es_alta_ficticia,
                 )
                 es_prom_man = bool(accion_exist_man["es_promediar"])
                 pos_prom_man = accion_exist_man["pos_objetivo"]
@@ -2322,25 +3283,7 @@ class TabPosicionesView:
                     errores_man.append(
                         "La fecha y hora de entrada (NY) no pueden estar en el futuro."
                     )
-                if PositionManager.es_fin_de_semana_ny(fecha_man):
-                    errores_man.append(
-                        "La bolsa no opera los fines de semana (sábado/domingo). "
-                        "Selecciona un día hábil (lunes a viernes)."
-                    )
-                elif not PositionManager.es_horario_bolsa_ny(
-                    hora_man, horario_extendido=True
-                ):
-                    errores_man.append(
-                        f"La bolsa no opera a las {hora_man.strftime('%H:%M')} NY. "
-                        "Horario permitido: 09:30–16:00 NY (o 04:00–20:00 NY con horario extendido)."
-                    )
-                elif not horario_ext_cfg and not PositionManager.es_horario_bolsa_ny(
-                    hora_man, horario_extendido=False
-                ):
-                    errores_man.append(
-                        f"La hora {hora_man.strftime('%H:%M')} NY está fuera de la sesión regular (09:30–16:00 NY). "
-                        "Activa 'Incluir horario extendido' en ⚙️ Configuración para pre/post-market (04:00–20:00 NY)."
-                    )
+                estado_mkt_man = PositionManager.evaluar_horario_mercado_ny(dt_ent_man)
                 if es_prom_man and isinstance(pos_prom_man, dict):
                     errs_riesgo_man, _ = PositionManager.validar_riesgo_y_capital_posicion(
                         direccion=dir_man,
@@ -2358,6 +3301,7 @@ class TabPosicionesView:
                         cantidad_previa=float(pos_prom_man.get("cantidad") or 0.0),
                         sl_previo=pos_prom_man.get("sl"),
                         precio_entrada_previo=float(pos_prom_man.get("precio_entrada") or 0.0),
+                        solo_ficticias=es_alta_ficticia,
                     )
                     if (
                         gestion_riesgo_activa
@@ -2383,6 +3327,7 @@ class TabPosicionesView:
                         exposicion_max_pct=float(params.get("exposicion_max_pct", 50.0)),
                         permitir_fraccionadas=bool(params.get("permitir_fraccionadas", False)),
                         es_edicion=False,
+                        solo_ficticias=es_alta_ficticia,
                     )
                 ref_mkt_man = None
                 avisos_px_man: list[str] = []
@@ -2415,15 +3360,22 @@ class TabPosicionesView:
                     cap_man = PositionManager.calcular_capital_disponible(
                         evaluaciones_abiertas,
                         capital_cuenta=float(params.get("capital", 25000.0)),
+                        solo_ficticias=es_alta_ficticia,
                     )
                     tope_man = float(params.get("capital", 25000.0)) * (
                         float(params.get("exposicion_max_pct", 50.0)) / 100.0
                     )
+                    etq_disp_man = "Disponible (ficticio)" if es_alta_ficticia else "Disponible"
                     st.caption(
                         f"💵 Inversión{' extra' if es_prom_man else ''}: **\\${float(px_man) * float(qty_man):,.2f}** · "
-                        f"Disponible: **\\${cap_man['capital_disponible']:,.2f}** · "
+                        f"{etq_disp_man}: **\\${cap_man['capital_disponible']:,.2f}** · "
                         f"Tope/op ({float(params.get('exposicion_max_pct', 50.0)):.0f}%): **\\${tope_man:,.2f}**"
                     )
+                if err_monto_man:
+                    errores_man = [
+                        e for e in errores_man if "cantidad de acciones" not in e.lower()
+                    ]
+                    errores_man.insert(0, err_monto_man)
                 for err_m in errores_man:
                     st.error(f"⚠️ {err_m.replace('$', '\\$')}")
                 for av_px_m in avisos_px_man:
@@ -2436,6 +3388,24 @@ class TabPosicionesView:
                         "Forzar registro superando límites de Gestión de Riesgo / Capital (orden ya ejecutada en bróker)",
                         value=False,
                         key="pos_man_forzar_riesgo",
+                    )
+                habilitar_fuera_mkt_man = True
+                if not estado_mkt_man["en_horario_regular"]:
+                    st.warning(f"🕒 {estado_mkt_man['motivo']}")
+                    habilitar_fuera_mkt_man = st.checkbox(
+                        "🕒 Habilitar operación fuera de mercado",
+                        value=False,
+                        key="pos_man_fuera_mercado",
+                        help="Permite registrar esta entrada manual aunque la fecha/hora elegida esté fuera de la sesión regular (L–V 09:30–16:00 NY).",
+                    )
+                forzar_limite_diario_man = True
+                if not es_alta_ficticia and limite_diario_alcanzado:
+                    mot_ld_m = " · ".join(limite_diario.get("motivos") or []).replace("$", "\\$")
+                    st.error(f"🛑 Límite de pérdida diaria alcanzado: {mot_ld_m}.")
+                    forzar_limite_diario_man = st.checkbox(
+                        "Confirmo registrar entrada manual pese a haber alcanzado el límite de pérdida diaria",
+                        value=False,
+                        key="pos_man_forzar_limite_diario",
                     )
 
                 cond_man = cond_tpl_default
@@ -2511,9 +3481,17 @@ class TabPosicionesView:
                         )
 
                 lbl_btn_man = (
-                    f"➕ Promediar en {tk_man} (+{_fmt_qty(qty_man)} acc → prom. {_fmt_precio(accion_exist_man['px_prom'])})"
+                    (
+                        f"🧪 Promediar FICTICIA en {tk_man} (+{_fmt_qty(qty_man)} acc → prom. {_fmt_precio(accion_exist_man['px_prom'])})"
+                        if es_alta_ficticia
+                        else f"➕ Promediar en {tk_man} (+{_fmt_qty(qty_man)} acc → prom. {_fmt_precio(accion_exist_man['px_prom'])})"
+                    )
                     if es_prom_man
-                    else "📌 Registrar posición manual"
+                    else (
+                        "🧪 Registrar posición manual FICTICIA"
+                        if es_alta_ficticia
+                        else "📌 Registrar posición manual"
+                    )
                 )
                 if st.button(
                     lbl_btn_man,
@@ -2525,6 +3503,8 @@ class TabPosicionesView:
                         or bool(errores_cond_man)
                         or not permitir_extra_man
                         or not forzar_riesgo_man
+                        or not forzar_limite_diario_man
+                        or not habilitar_fuera_mkt_man
                     ),
                     use_container_width=True,
                 ):
@@ -2547,9 +3527,10 @@ class TabPosicionesView:
                                     ts_referencia_iso=dt_ent.isoformat(),
                                 )
                                 if upd_man:
+                                    pref_f_m = "🧪 [Ficticia] " if es_alta_ficticia else ""
                                     st.session_state["_posiciones_feedback"] = (
                                         "success",
-                                        f"➕ Promediada posición **{tk_man} ({dir_man})**: +{_fmt_qty(qty_man)} acc @ {_fmt_precio_md(px_man)} · "
+                                        f"➕ {pref_f_m}Promediada posición **{tk_man} ({dir_man})**: +{_fmt_qty(qty_man)} acc @ {_fmt_precio_md(px_man)} · "
                                         f"Total: **{_fmt_qty(upd_man['cantidad'])} acc** · "
                                         f"Nuevo promedio: **{_fmt_precio_md(upd_man['precio_entrada'])}**.",
                                     )
@@ -2569,12 +3550,22 @@ class TabPosicionesView:
                                     params_riesgo=params,
                                     ignorar_limites_riesgo=bool(errs_riesgo_man and forzar_riesgo_man),
                                     permitir_duplicado=bool(existentes_man and permitir_extra_man),
-                                    horario_extendido=horario_ext_cfg,
+                                    horario_extendido=False,
+                                    permitir_fuera_mercado=bool(
+                                        (not estado_mkt_man["en_horario_regular"]) and habilitar_fuera_mkt_man
+                                    ),
+                                    ficticia=es_alta_ficticia,
                                 )
-                                st.session_state["_posiciones_feedback"] = (
-                                    "success",
-                                    f"📌 Posición manual **{tk_man} ({dir_man})** registrada desde {dt_ent.strftime('%Y-%m-%d %H:%M NY')}.",
-                                )
+                                if es_alta_ficticia:
+                                    st.session_state["_posiciones_feedback"] = (
+                                        "success",
+                                        f"🧪 Posición manual **FICTICIA** **{tk_man} ({dir_man})** registrada desde {dt_ent.strftime('%Y-%m-%d %H:%M NY')}.",
+                                    )
+                                else:
+                                    st.session_state["_posiciones_feedback"] = (
+                                        "success",
+                                        f"📌 Posición manual **{tk_man} ({dir_man})** registrada desde {dt_ent.strftime('%Y-%m-%d %H:%M NY')}.",
+                                    )
                             st.session_state["_pos_man_limpiar_form"] = True
                             _rerun_app()
                         except ValueError as exc:
@@ -2684,16 +3675,31 @@ class TabPosicionesView:
                 if str(p.get("motivo_cierre", "")).strip()
             }
         )
-        cf_t, cf_m = st.columns(2)
+        cf_t, cf_tc, cf_m, cf_tipo = st.columns(
+            [1.2, 0.28, 1.25, 1.0], vertical_alignment="bottom"
+        )
         tickers_filtro_d = cf_t.multiselect(
             "Filtrar por Ticker (vacío = todos):",
             options=tks_cerr_disp,
             key="pos_diario_filtro_tickers",
         )
+        render_boton_cargar_cache(
+            cf_tc,
+            key="btn_cache_load_diario_tickers",
+            destino_widget_key="pos_diario_filtro_tickers",
+            modo="multiselect",
+            opciones=tks_cerr_disp,
+        )
         motivos_filtro_d = cf_m.multiselect(
             "Filtrar por Motivo de cierre (vacío = todos):",
             options=mots_cerr_disp,
             key="pos_diario_filtro_motivos",
+        )
+        tipo_filtro_d = cf_tipo.selectbox(
+            "Tipo de operación:",
+            options=["Todas", "Solo reales", "Solo ficticias"],
+            key="pos_diario_filtro_tipo",
+            help="Separa tus estadísticas reales de tus pruebas de backtesting (🧪 Ficticia).",
         )
 
         cerradas_filtradas = PositionManager.filtrar_cerradas(
@@ -2702,6 +3708,7 @@ class TabPosicionesView:
             fecha_hasta=fecha_hasta_f,
             tickers=tickers_filtro_d,
             motivos=motivos_filtro_d,
+            tipo_operacion=tipo_filtro_d,
         )
         resumen_diario = PositionManager.resumir_portafolio(
             [],
@@ -2730,6 +3737,8 @@ class TabPosicionesView:
             filtros_extra_txt.append(f"Tickers: **{', '.join(tickers_filtro_d)}**")
         if motivos_filtro_d:
             filtros_extra_txt.append(f"Motivos: **{', '.join(motivos_filtro_d)}**")
+        if tipo_filtro_d != "Todas":
+            filtros_extra_txt.append(f"Tipo: **{tipo_filtro_d}**")
         extra_str_d = f" · {' · '.join(filtros_extra_txt)}" if filtros_extra_txt else ""
 
         st.caption(
@@ -2800,6 +3809,7 @@ class TabPosicionesView:
                 {
                     "Salida NY": _fmt_fecha_ny(p.get("salida_ts", "")),
                     "Ticker": p["ticker"],
+                    "Tipo": "🧪 Ficticia" if p.get("ficticia") else "Real",
                     "Dir.": p["direccion"],
                     "Setup": p.get("setup", "-"),
                     "Marco": p.get("marco", "-"),
@@ -2816,8 +3826,28 @@ class TabPosicionesView:
         df_cerr = pd.DataFrame(filas_cerr)
         styler_cerr = df_cerr.style.map(
             self._estilo_pnl_col, subset=["PnL $", "PnL %", "R"]
+        ).map(self._estilo_tipo_col, subset=["Tipo"])
+        st.dataframe(
+            styler_cerr,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "Tipo": st.column_config.TextColumn(
+                    "Tipo",
+                    help=(
+                        "Origen de la operación cerrada:\n"
+                        "- **Real**: operación registrada en vivo.\n"
+                        "- **🧪 Ficticia**: operación simulada de Backtesting en Modo Replay."
+                    ),
+                )
+            },
         )
-        st.dataframe(styler_cerr, width="stretch", hide_index=True)
+        render_barra_guardar_cache_tabla(
+            df_cerr,
+            df_cerr,
+            key="pos_cerradas",
+            etiqueta_origen="Diario de Operaciones",
+        )
 
         df_setups = PositionManager.resumen_cerradas_por_setup(cerradas_filtradas)
         if not df_setups.empty:
@@ -2835,7 +3865,10 @@ class TabPosicionesView:
                 hide_index=True,
             )
 
-        csv_bytes = pd.DataFrame(cerradas_ord).to_csv(index=False).encode("utf-8")
+        cerradas_csv = [
+            {**p, "ficticia": bool(p.get("ficticia", False))} for p in cerradas_ord
+        ]
+        csv_bytes = pd.DataFrame(cerradas_csv).to_csv(index=False).encode("utf-8")
         st.download_button(
             "⬇️ Exportar diario CSV",
             data=csv_bytes,
@@ -2846,7 +3879,7 @@ class TabPosicionesView:
         etq_cerr_base = [
             (
                 p["id"],
-                f"{_fmt_fecha_ny(p.get('salida_ts', ''))} · {p['ticker']} ({p['direccion']}) · "
+                f"{'🧪 [Ficticia] ' if p.get('ficticia') else ''}{_fmt_fecha_ny(p.get('salida_ts', ''))} · {p['ticker']} ({p['direccion']}) · "
                 f"{p.get('motivo_cierre', '-')} · {_fmt_signed_usd(p.get('pnl_usd_realizado'))}",
             )
             for p in cerradas_ord
@@ -2859,7 +3892,12 @@ class TabPosicionesView:
             for pid, eb_c in etq_cerr_base
         }
 
-        with st.expander("🛠️ Editar nota/motivo o limpiar operaciones cerradas", expanded=False):
+        with expander_persistente(
+            "🛠️ Editar nota/motivo o limpiar operaciones cerradas",
+            key="exp_pos_editar_cerradas",
+            short_id="pce",
+            default_expanded=False,
+        ):
             cg_ed, cg_limp = st.columns(2)
             with cg_ed:
                 st.markdown("**✏️ Editar operación cerrada**")
@@ -2937,11 +3975,13 @@ class TabPosicionesView:
                 st.session_state["pos_diario_bulk_sel"] = [
                     pid for pid in st.session_state["pos_diario_bulk_sel"] if pid in mapa_cerr
                 ]
+                bulk_all_activo = bool(st.session_state.get("pos_diario_bulk_all", False))
                 bulk_sel = st.multiselect(
                     "Selecciona operaciones a eliminar:",
                     options=list(mapa_cerr.keys()),
                     format_func=lambda pid: mapa_cerr[pid],
                     key="pos_diario_bulk_sel",
+                    disabled=bulk_all_activo,
                 )
                 bulk_all = st.checkbox(
                     f"Seleccionar todas las {len(cerradas_ord)} operación(es) del filtro actual",

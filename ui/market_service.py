@@ -115,6 +115,45 @@ def cargar_datos_cacheados(
     )
 
 
+@st.cache_data(ttl=150, show_spinner="Escaneando Pre-Market (04:00–09:29 NY)...")
+def cargar_datos_premarket_cacheado(
+    tickers_tuple: tuple[str, ...],
+    nonce: int = 0,
+    periodo_5m: str = "5d",
+    periodo_1d: str = "1mo",
+) -> dict[str, dict[str, pd.DataFrame]]:
+    """Descarga en lote velas 5m (prepost=True) y 1D para el escáner de gappers pre-market."""
+    tks = list(dict.fromkeys(str(t).strip().upper() for t in tickers_tuple if str(t).strip()))
+    if not tks:
+        return {}
+    provider = YFinanceMultiTimeframeHandler()
+    raw_5m = provider._descargar_lote_yf(
+        tks,
+        periodo=str(periodo_5m or "5d"),
+        intervalo="5m",
+        usar_prepost=True,
+        usar_threads=True,
+    )
+    raw_1d = provider._descargar_lote_yf(
+        tks,
+        periodo=str(periodo_1d or "1mo"),
+        intervalo="1d",
+        usar_prepost=False,
+        usar_threads=True,
+    )
+    unico = len(tks) == 1
+    salida: dict[str, dict[str, pd.DataFrame]] = {}
+    for tk in tks:
+        df_5m_raw = provider._extraer_df_ticker(raw_5m, tk, unico=unico)
+        df_5m = provider._preparar_intradia(df_5m_raw, usar_prepost=True)
+        if df_5m.empty:
+            continue
+        df_1d_raw = provider._extraer_df_ticker(raw_1d, tk, unico=unico)
+        df_1d = provider._preparar_diario_o_semanal(df_1d_raw)
+        salida[tk] = {"5m": df_5m, "1D": df_1d}
+    return salida
+
+
 class MarketDataService:
     """Gestiona caché, recorte de sesión regular, respaldo 1D y evaluación de señales."""
 
