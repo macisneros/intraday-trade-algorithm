@@ -88,6 +88,14 @@ with _RELOAD_LOCK:
         _sh_hist_prev = sys.modules.get("signal_history")
         if int(getattr(_sh_hist_prev, "_SIGNAL_HISTORY_RETRO_REV", 0)) < 1:
             _necesita_reload_stale = True
+    if not _necesita_reload_stale and "ui.browser_notifications" in sys.modules:
+        _bn_prev = sys.modules.get("ui.browser_notifications")
+        if int(getattr(_bn_prev, "_BROWSER_NOTIF_REV", 0)) < 3:
+            _necesita_reload_stale = True
+    if not _necesita_reload_stale and "ui.sidebar_riesgo_macro" in sys.modules:
+        _srm_prev = sys.modules.get("ui.sidebar_riesgo_macro")
+        if int(getattr(_srm_prev, "_SIDEBAR_RIESGO_REV", 0)) < 1:
+            _necesita_reload_stale = True
     if _necesita_reload_stale:
         importlib.invalidate_caches()
         for _mod_name in (
@@ -286,6 +294,12 @@ class IntradayDashboardApp:
                 marco=marco_activo,
                 datos_mtf=datos_mtf,
             )
+            if st.session_state.pop("_browser_notif_recien_activado", False):
+                notificador.emitir_senales_vigentes_browser(
+                    cuadro_est,
+                    marco=marco_activo,
+                    datos_mtf=datos_mtf,
+                )
             if evaluaciones_pos:
                 notificador.procesar_posiciones_abiertas(
                     evaluaciones_pos,
@@ -881,6 +895,8 @@ class IntradayDashboardApp:
             k: v for k, v in params.items() if k not in claves_ignorar_eval
         }
         for _k_ss in (
+            "chk_umbral_confluencia",
+            "slider_umbral_confluencia",
             "chk_ponderacion_score",
             "slider_peso_est",
             "slider_peso_ind",

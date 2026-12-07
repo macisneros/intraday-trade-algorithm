@@ -2114,15 +2114,19 @@ class IntradayStateManager:
             )
 
         if "umbral" in sec_set:
-            st.session_state["chk_umbral_confluencia"] = bool(
+            chk_umb_init = bool(
                 cfg.get(
                     "usar_umbral_personalizado",
                     cfg.get("umbral_confluencia_habilitado", False),
                 )
             )
-            st.session_state["slider_umbral_confluencia"] = float(
+            umb_init = float(
                 np.clip(float(cfg.get("umbral_veredicto", 7.0)), 2.0, 10.0)
             )
+            st.session_state["chk_umbral_confluencia"] = chk_umb_init
+            st.session_state["mem_chk_umbral_confluencia"] = chk_umb_init
+            st.session_state["slider_umbral_confluencia"] = umb_init
+            st.session_state["mem_umbral_veredicto"] = umb_init
 
         if "combustible" in sec_set:
             st.session_state["chk_filtros_combustible"] = bool(

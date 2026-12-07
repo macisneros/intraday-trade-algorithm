@@ -231,18 +231,27 @@ def render_notificaciones(
                 help="Envía las notificaciones a tu app móvil mediante ntfy (requiere topic configurado).",
             )
         )
+        prev_browser_sen = bool(
+            st.session_state.get(
+                "_prev_browser_notif_senales",
+                st.session_state.get("browser_notif_senales", False),
+            )
+        )
         browser_notif_senales = bool(
             st.checkbox(
                 "🌐 Notificar en el navegador (con sonido)",
                 key="browser_notif_senales",
                 disabled=deshab_senales,
                 help=(
-                    "Muestra notificaciones de escritorio y reproduce un tono distinto por evento "
-                    "(Compra, Venta, Desaceleración, SL/TP) mientras esta pestaña esté abierta. "
+                    "Muestra tarjetas de notificación al lado derecho (una por cada activo, cerrables con ✕) "
+                    "y reproduce un tono distinto por evento (Compra, Venta, Desaceleración, SL/TP) mientras esta pestaña esté abierta. "
                     "Funciona incluso sin topic de ntfy configurado."
                 ),
             )
         )
+        if browser_notif_senales and not prev_browser_sen and not deshab_senales:
+            st.session_state["_browser_notif_recien_activado"] = True
+        st.session_state["_prev_browser_notif_senales"] = browser_notif_senales
         if ntfy_activo and not modo_replay_activo and not ntfy_movil_senales and not browser_notif_senales:
             st.caption("ℹ️ Activa al menos un canal (app móvil o navegador) para recibir notificaciones.")
 

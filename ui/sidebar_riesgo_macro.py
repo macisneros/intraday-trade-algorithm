@@ -18,6 +18,7 @@ from ui.sidebar_helpers import (
 
 METODOS_SL_DISPONIBLES = list(METODOS_SL_VALIDOS)
 UMBRAL_CONFLUENCIA_DEFAULT = 7.0
+_SIDEBAR_RIESGO_REV = 1
 
 
 def _normalizar_riesgo_pct_ui(raw_riesgo, permitir_decimal: bool = True) -> float:
@@ -956,9 +957,12 @@ def render_ajustes_avanzados(
         st.markdown("**Umbral de Confluencia**")
         if "chk_umbral_confluencia" not in st.session_state:
             st.session_state["chk_umbral_confluencia"] = bool(
-                cfg.get(
-                    "usar_umbral_personalizado",
-                    cfg.get("umbral_confluencia_habilitado", False),
+                st.session_state.get(
+                    "mem_chk_umbral_confluencia",
+                    cfg.get(
+                        "usar_umbral_personalizado",
+                        cfg.get("umbral_confluencia_habilitado", False),
+                    ),
                 )
             )
         usar_umbral_personalizado = st.checkbox(
@@ -966,9 +970,21 @@ def render_ajustes_avanzados(
             key="chk_umbral_confluencia",
             help="Si está desactivado, el slider conserva su posición visual pero el cálculo usa internamente 7.0.",
         )
+        _umb_fallback = float(
+            np.clip(
+                float(
+                    st.session_state.get(
+                        "mem_umbral_veredicto",
+                        cfg.get("umbral_veredicto", UMBRAL_CONFLUENCIA_DEFAULT),
+                    )
+                ),
+                2.0,
+                10.0,
+            )
+        )
         _asegurar_estado_slider(
             "slider_umbral_confluencia",
-            float(cfg.get("umbral_veredicto", UMBRAL_CONFLUENCIA_DEFAULT)),
+            _umb_fallback,
         )
 
         valor_slider_umbral = st.slider(
@@ -979,11 +995,19 @@ def render_ajustes_avanzados(
             disabled=not usar_umbral_personalizado,
             key="slider_umbral_confluencia",
         )
+        st.session_state["mem_chk_umbral_confluencia"] = bool(usar_umbral_personalizado)
+        st.session_state["mem_umbral_veredicto"] = float(valor_slider_umbral)
         umbral_veredicto = (
             float(valor_slider_umbral)
             if usar_umbral_personalizado
             else UMBRAL_CONFLUENCIA_DEFAULT
         )
+        if usar_umbral_personalizado:
+            st.caption(f"Umbral activo: **±{umbral_veredicto:g}** (personalizado).")
+        else:
+            st.caption(
+                f"Umbral activo: **±{UMBRAL_CONFLUENCIA_DEFAULT:g}** (estándar; slider desactivado)."
+            )
 
         st.divider()
 

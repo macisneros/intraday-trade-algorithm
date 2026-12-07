@@ -6,6 +6,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 
+_BROWSER_NOTIF_REV = 3
 _QUEUE_KEY = "_browser_notif_queue"
 _UNLOCKER_KEY = "_browser_audio_unlocker_rendered"
 
@@ -187,6 +188,255 @@ class BrowserNotifier:
     hostWin.__warrenNotifSeen = new Set();
   }}
 
+  const ESTILOS_TONO = {{
+    buy:     {{ accent: "#00e676", icon: "🚀", badge: "COMPRA" }},
+    sell:    {{ accent: "#ff5252", icon: "📉", badge: "VENTA" }},
+    price:   {{ accent: "#29b6f6", icon: "🎯", badge: "ALERTA" }},
+    warning: {{ accent: "#ffb300", icon: "⚠️", badge: "AVISO" }},
+    urgent:  {{ accent: "#ff1744", icon: "🚨", badge: "URGENTE" }},
+    test:    {{ accent: "#7c4dff", icon: "🔔", badge: "PRUEBA" }}
+  }};
+
+  function ensureToastRuntime() {{
+    const doc = hostWin.document;
+    if (!doc || !doc.body || !doc.head) return null;
+    if (hostWin.__warrenToastRuntimeRev !== 3) {{
+      const oldStyle = doc.getElementById("warren-toast-styles");
+      if (oldStyle) oldStyle.remove();
+      const oldScript = doc.getElementById("warren-toast-runtime");
+      if (oldScript) oldScript.remove();
+
+      const style = doc.createElement("style");
+      style.id = "warren-toast-styles";
+      style.textContent = `
+        #warren-toast-stack {{
+          position: fixed;
+          top: 64px;
+          right: 18px;
+          z-index: 999999;
+          width: 340px;
+          max-width: calc(100vw - 28px);
+          max-height: calc(100vh - 84px);
+          overflow-y: auto;
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          pointer-events: none;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }}
+        #warren-toast-clear-all {{
+          pointer-events: auto;
+          align-self: flex-end;
+          background: rgba(24, 28, 38, 0.94);
+          color: #cfd8dc;
+          border: 1px solid rgba(255, 255, 255, 0.16);
+          border-radius: 6px;
+          padding: 4px 10px;
+          font-size: 11px;
+          cursor: pointer;
+          box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+          display: none;
+        }}
+        #warren-toast-clear-all:hover {{
+          background: rgba(45, 52, 68, 0.98);
+          color: #ffffff;
+        }}
+        .warren-toast-card {{
+          pointer-events: auto;
+          background: rgba(19, 23, 34, 0.96);
+          color: #f1f5f9;
+          border: 1px solid rgba(255, 255, 255, 0.14);
+          border-left: 4px solid #29b6f6;
+          border-radius: 8px;
+          padding: 11px 12px 11px 13px;
+          box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+          backdrop-filter: blur(8px);
+          animation: warrenToastIn 0.2s ease-out;
+        }}
+        .warren-toast-header {{
+          display: flex;
+          align-items: flex-start;
+          justify-content: space-between;
+          gap: 8px;
+          margin-bottom: 5px;
+        }}
+        .warren-toast-title {{
+          font-size: 13px;
+          font-weight: 700;
+          line-height: 1.3;
+          color: #ffffff;
+          word-break: break-word;
+        }}
+        .warren-toast-time {{
+          font-size: 10px;
+          color: #94a3b8;
+          font-weight: 500;
+          margin-left: 6px;
+          white-space: nowrap;
+        }}
+        .warren-toast-close {{
+          background: transparent;
+          border: none;
+          color: #94a3b8;
+          font-size: 15px;
+          line-height: 1;
+          padding: 2px 5px;
+          border-radius: 4px;
+          cursor: pointer;
+          flex-shrink: 0;
+        }}
+        .warren-toast-close:hover {{
+          background: rgba(255, 255, 255, 0.12);
+          color: #ffffff;
+        }}
+        .warren-toast-body {{
+          font-size: 12px;
+          line-height: 1.4;
+          color: #cbd5e1;
+          white-space: pre-line;
+          word-break: break-word;
+        }}
+        @keyframes warrenToastIn {{
+          from {{ opacity: 0; transform: translateX(20px); }}
+          to {{ opacity: 1; transform: translateX(0); }}
+        }}
+      `;
+      doc.head.appendChild(style);
+
+      // Instalar el manejador en el Realm de la ventana principal (hostWin),
+      // para que los botones ✕ y 'Cerrar todas' sigan funcionando aunque Streamlit destruya el iframe.
+      const rt = doc.createElement("script");
+      rt.id = "warren-toast-runtime";
+      rt.textContent = `
+        (function() {{
+          window.__warrenToastRuntimeRev = 3;
+          if (window.__warrenToastClickHandler) {{
+            try {{ document.removeEventListener("click", window.__warrenToastClickHandler, true); }} catch (e) {{}}
+          }}
+          function updateClearBtn(stack) {{
+            if (!stack) return;
+            var btn = stack.querySelector("#warren-toast-clear-all");
+            if (!btn) return;
+            var cards = stack.querySelectorAll(".warren-toast-card");
+            if (cards.length >= 2) {{
+              btn.style.display = "inline-block";
+              btn.textContent = "Cerrar todas (" + cards.length + ") ✕";
+            }} else {{
+              btn.style.display = "none";
+            }}
+          }}
+          function ensureStack() {{
+            var stack = document.getElementById("warren-toast-stack");
+            if (!stack) {{
+              stack = document.createElement("div");
+              stack.id = "warren-toast-stack";
+              var btnClear = document.createElement("button");
+              btnClear.id = "warren-toast-clear-all";
+              btnClear.type = "button";
+              btnClear.textContent = "Cerrar todas ✕";
+              stack.appendChild(btnClear);
+              document.body.appendChild(stack);
+            }}
+            return stack;
+          }}
+          window.__warrenToastClickHandler = function(e) {{
+            var target = e.target;
+            if (!target || typeof target.closest !== "function") return;
+            var btnClear = target.closest("#warren-toast-clear-all");
+            if (btnClear) {{
+              e.preventDefault();
+              e.stopPropagation();
+              var stack = document.getElementById("warren-toast-stack");
+              if (stack) {{
+                stack.querySelectorAll(".warren-toast-card").forEach(function(el) {{ el.remove(); }});
+                updateClearBtn(stack);
+              }}
+              return;
+            }}
+            var btnClose = target.closest(".warren-toast-close");
+            if (btnClose) {{
+              e.preventDefault();
+              e.stopPropagation();
+              var card = btnClose.closest(".warren-toast-card");
+              var stack2 = document.getElementById("warren-toast-stack");
+              if (card) card.remove();
+              updateClearBtn(stack2);
+            }}
+          }};
+          document.addEventListener("click", window.__warrenToastClickHandler, true);
+          window.__warrenToastEnsureStack = ensureStack;
+          window.__warrenToastUpdateClear = updateClearBtn;
+        }})();
+      `;
+      doc.head.appendChild(rt);
+    }}
+    return hostWin.__warrenToastEnsureStack ? hostWin.__warrenToastEnsureStack() : null;
+  }}
+
+  function showToastCard(ev) {{
+    const doc = hostWin.document;
+    const stack = ensureToastRuntime();
+    if (!doc || !stack) return;
+
+    const tagKey = String(ev.tag || ev.uid || "");
+    if (tagKey) {{
+      stack.querySelectorAll(".warren-toast-card").forEach(function(prev) {{
+        if (prev.getAttribute("data-warren-tag") === tagKey) {{
+          prev.remove();
+        }}
+      }});
+    }}
+
+    const meta = ESTILOS_TONO[ev.tone] || ESTILOS_TONO.price;
+    const card = doc.createElement("div");
+    card.className = "warren-toast-card";
+    card.style.borderLeftColor = meta.accent;
+    if (tagKey) {{
+      card.setAttribute("data-warren-tag", tagKey);
+    }}
+
+    const header = doc.createElement("div");
+    header.className = "warren-toast-header";
+
+    const titleWrap = doc.createElement("div");
+    titleWrap.className = "warren-toast-title";
+    const now = new Date();
+    const hhmm = now.toTimeString().slice(0, 5);
+    titleWrap.textContent = meta.icon + " " + String(ev.title || "Warren Strategy");
+    const timeSpan = doc.createElement("span");
+    timeSpan.className = "warren-toast-time";
+    timeSpan.textContent = hhmm;
+    titleWrap.appendChild(timeSpan);
+
+    const closeBtn = doc.createElement("button");
+    closeBtn.className = "warren-toast-close";
+    closeBtn.type = "button";
+    closeBtn.title = "Cerrar notificación";
+    closeBtn.setAttribute("aria-label", "Cerrar notificación");
+    closeBtn.textContent = "✕";
+
+    header.appendChild(titleWrap);
+    header.appendChild(closeBtn);
+    card.appendChild(header);
+
+    if (ev.body) {{
+      const body = doc.createElement("div");
+      body.className = "warren-toast-body";
+      body.textContent = String(ev.body);
+      card.appendChild(body);
+    }}
+
+    const btnClear = stack.querySelector("#warren-toast-clear-all");
+    if (btnClear && btnClear.nextSibling) {{
+      stack.insertBefore(card, btnClear.nextSibling);
+    }} else {{
+      stack.appendChild(card);
+    }}
+    if (hostWin.__warrenToastUpdateClear) {{
+      hostWin.__warrenToastUpdateClear(stack);
+    }}
+  }}
+
   function playTone(toneName) {{
     const ctx = getAudioCtx();
     if (!ctx) return;
@@ -256,6 +506,7 @@ class BrowserNotifier:
       const first = hostWin.__warrenNotifSeen.values().next().value;
       hostWin.__warrenNotifSeen.delete(first);
     }}
+    showToastCard(ev);
     showNotification(ev);
     if (ev.sound && !soundPlayed) {{
       soundPlayed = true;

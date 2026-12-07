@@ -20,6 +20,24 @@ _NTFY_COOLDOWN_SEG = 60.0
 _NTFY_TIMEOUT = (2.0, 4.0)
 
 
+def _es_estado_neutro_senal(veredicto: str) -> bool:
+    """Devuelve True si el veredicto representa estado neutro (habilita una nueva notificación)."""
+    ver_u = str(veredicto or "").strip().upper()
+    return ver_u not in (
+        "COMPRA",
+        "VENTA",
+        "COMPRA DESACELERANDO",
+        "VENTA DESACELERANDO",
+    )
+
+
+def _limpiar_bloqueo_browser_clave(clave_estado: str) -> None:
+    """Rearma el canal navegador para `clave_estado` cuando el activo vuelve a estado neutro."""
+    enviadas_nav = st.session_state.get("_browser_notif_enviadas")
+    if isinstance(enviadas_nav, dict):
+        enviadas_nav.pop(f"warren-{clave_estado}", None)
+
+
 def _codificar_header_ntfy(valor: str) -> str:
     """Codifica títulos con emojis/Unicode en RFC 2047 UTF-8 para evitar UnicodeEncodeError en latin-1."""
     texto = str(valor or "")
@@ -245,27 +263,41 @@ class NtfyNotifier:
         tags: str | None = None,
         es_alerta_precio: bool = False,
         tag_id: str = "",
+        firma_dedup: str = "",
     ) -> bool:
+        clave_nav = str(tag_id or f"warren-{'alerta' if es_alerta_precio else 'notif'}-{titulo}").strip()
+        firma_nav = str(firma_dedup or f"{titulo}|{mensaje}").strip()
+        enviadas_nav = st.session_state.get("_browser_notif_enviadas")
+        if not isinstance(enviadas_nav, dict):
+            enviadas_nav = {}
+            st.session_state["_browser_notif_enviadas"] = enviadas_nav
+
         if es_alerta_precio:
             if not self.browser_alertas:
+                return False
+            if enviadas_nav.get(clave_nav) == firma_nav:
                 return False
             BrowserNotifier.encolar_evento(
                 titulo=titulo,
                 cuerpo=mensaje,
                 tono="price",
                 sonido=self.browser_sonido_alertas,
-                tag=tag_id or f"warren-alerta-{titulo}",
+                tag=clave_nav,
             )
+            enviadas_nav[clave_nav] = firma_nav
             return True
         if not self.browser_senales:
+            return False
+        if enviadas_nav.get(clave_nav) == firma_nav:
             return False
         BrowserNotifier.encolar_evento(
             titulo=titulo,
             cuerpo=mensaje,
             tono=BrowserNotifier.inferir_tono(titulo, mensaje, tags or ""),
             sonido=self.browser_sonido_senales,
-            tag=tag_id or f"warren-notif-{titulo}",
+            tag=clave_nav,
         )
+        enviadas_nav[clave_nav] = firma_nav
         return True
 
     def _despachar_evento_canal(
@@ -288,6 +320,7 @@ class NtfyNotifier:
             tags=tags,
             es_alerta_precio=False,
             tag_id=f"warren-{clave_hist}",
+            firma_dedup=firma_dedup,
         )
         ntfy_ok = False
         persistir_sync = False
@@ -334,7 +367,15 @@ class NtfyNotifier:
             st.session_state[estado_key], dict
         ):
             if self.modo_async and data_disco:
-                st.session_state[estado_key].update(data_disco)
+                mem = st.session_state[estado_key]
+                for k_d, v_d in data_disco.items():
+                    if k_d not in mem:
+                        mem[k_d] = v_d
+                    elif isinstance(v_d, dict) and isinstance(mem.get(k_d), dict):
+                        vela_d = str(v_d.get("ultima_vela", "") or "")
+                        vela_m = str(mem[k_d].get("ultima_vela", "") or "")
+                        if vela_d and (not vela_m or vela_d > vela_m):
+                            mem[k_d] = v_d
             return st.session_state[estado_key]
 
         st.session_state[estado_key] = data_disco
@@ -643,6 +684,13 @@ class NtfyNotifier:
 
             previo_veredicto = str(registro_previo.get("veredicto", "")).strip().upper()
             previa_vela = str(registro_previo.get("ultima_vela", "")).strip()
+            if "habilitado_notificar" in registro_previo:
+                habilitado_notificar = bool(registro_previo.get("habilitado_notificar"))
+            else:
+                habilitado_notificar = _es_estado_neutro_senal(previo_veredicto)
+            es_neutro_actual = _es_estado_neutro_senal(veredicto)
+            if es_neutro_actual:
+                _limpiar_bloqueo_browser_clave(clave_estado)
 
             vela_actual = ""
             if isinstance(datos_mtf, dict):
@@ -651,12 +699,16 @@ class NtfyNotifier:
                     vela_actual = str(df_m.index[-1])
 
             if not self._permitido_por_alcance(ticker):
-                if previo_veredicto != veredicto or (
-                    vela_actual and vela_actual != previa_vela
+                nuevo_hab_alc = True if es_neutro_actual else habilitado_notificar
+                if (
+                    previo_veredicto != veredicto
+                    or nuevo_hab_alc != habilitado_notificar
+                    or (vela_actual and vela_actual != previa_vela)
                 ):
                     historial[clave_estado] = {
                         "veredicto": veredicto,
                         "ultima_vela": vela_actual,
+                        "habilitado_notificar": nuevo_hab_alc,
                     }
                     hubo_cambios = True
                 continue
@@ -722,13 +774,14 @@ class NtfyNotifier:
 
             if (
                 veredicto in ("COMPRA", "VENTA")
-                and veredicto != previo_veredicto
+                and habilitado_notificar
                 and not misma_vela_misma_senal
             ):
                 if not self._senal_permitida(ticker, veredicto):
                     historial[clave_estado] = {
                         "veredicto": veredicto,
                         "ultima_vela": vela_actual,
+                        "habilitado_notificar": habilitado_notificar,
                     }
                     hubo_cambios = True
                     continue
@@ -741,6 +794,7 @@ class NtfyNotifier:
                 nuevo_val_hist = {
                     "veredicto": veredicto,
                     "ultima_vela": vela_actual,
+                    "habilitado_notificar": False,
                 }
                 tags_sig = (
                     "chart_with_downwards_trend"
@@ -752,15 +806,15 @@ class NtfyNotifier:
                     historial=historial,
                     clave_hist=clave_estado,
                     valor_hist=nuevo_val_hist,
-                    firma_dedup=f"{veredicto}:{vela_actual}",
+                    firma_dedup="BLOQUEADO_HASTA_NEUTRAL",
                     mensaje=texto,
                     titulo=f"Warren Strategy · {ticker}",
                     tags=tags_sig,
                 )
                 if entregado_s:
                     enviados += 1
+                    historial[clave_estado] = nuevo_val_hist
                     if persistir_s:
-                        historial[clave_estado] = nuevo_val_hist
                         hubo_cambios = True
             elif es_desaceleracion:
                 dir_base = "COMPRA" if veredicto.startswith("COMPRA") else "VENTA"
@@ -768,6 +822,7 @@ class NtfyNotifier:
                     historial[clave_estado] = {
                         "veredicto": veredicto,
                         "ultima_vela": vela_actual,
+                        "habilitado_notificar": False,
                     }
                     hubo_cambios = True
                     continue
@@ -781,6 +836,7 @@ class NtfyNotifier:
                 nuevo_val_hist = {
                     "veredicto": veredicto,
                     "ultima_vela": vela_actual,
+                    "habilitado_notificar": False,
                 }
                 tags_des = (
                     "warning,chart_with_downwards_trend"
@@ -799,14 +855,15 @@ class NtfyNotifier:
                 )
                 if entregado_d:
                     enviados += 1
+                    historial[clave_estado] = nuevo_val_hist
                     if persistir_d:
-                        historial[clave_estado] = nuevo_val_hist
                         hubo_cambios = True
             elif es_quiebre_brusco:
                 if not self._senal_permitida(ticker, previo_veredicto):
                     historial[clave_estado] = {
                         "veredicto": veredicto,
                         "ultima_vela": vela_actual,
+                        "habilitado_notificar": True,
                     }
                     hubo_cambios = True
                     continue
@@ -820,6 +877,7 @@ class NtfyNotifier:
                 nuevo_val_hist = {
                     "veredicto": veredicto,
                     "ultima_vela": vela_actual,
+                    "habilitado_notificar": True,
                 }
                 entregado_q, persistir_q = self._despachar_evento_canal(
                     ruta_hist=self.ruta_historial,
@@ -834,17 +892,22 @@ class NtfyNotifier:
                 )
                 if entregado_q:
                     enviados += 1
+                    historial[clave_estado] = nuevo_val_hist
                     if persistir_q:
-                        historial[clave_estado] = nuevo_val_hist
                         hubo_cambios = True
-            elif previo_veredicto != veredicto or (
-                vela_actual and vela_actual != previa_vela
-            ):
-                historial[clave_estado] = {
-                    "veredicto": veredicto,
-                    "ultima_vela": vela_actual,
-                }
-                hubo_cambios = True
+            else:
+                nuevo_hab_def = True if es_neutro_actual else habilitado_notificar
+                if (
+                    previo_veredicto != veredicto
+                    or nuevo_hab_def != habilitado_notificar
+                    or (vela_actual and vela_actual != previa_vela)
+                ):
+                    historial[clave_estado] = {
+                        "veredicto": veredicto,
+                        "ultima_vela": vela_actual,
+                        "habilitado_notificar": nuevo_hab_def,
+                    }
+                    hubo_cambios = True
 
         if self.modo_async:
             self._sincronizar_diagnostico_sesion()
@@ -853,6 +916,80 @@ class NtfyNotifier:
             self._guardar_historial(historial)
 
         return enviados
+
+    def emitir_senales_vigentes_browser(
+        self,
+        cuadro_est,
+        marco: str,
+        datos_mtf: dict | None = None,
+    ) -> int:
+        """
+        Cuando el usuario recién activa las notificaciones del navegador, emite una tarjeta
+        por cada activo que ya tenga una señal vigente permitida por su alcance y tipo.
+        """
+        if not self.browser_senales or cuadro_est is None or cuadro_est.empty:
+            return 0
+
+        emitidos = 0
+        for _, fila in cuadro_est.iterrows():
+            ticker = str(fila.get("Ticker", "")).strip().upper()
+            veredicto = str(fila.get("Veredicto", "")).strip().upper()
+            if not ticker or not self._permitido_por_alcance(ticker):
+                continue
+            es_accionable = veredicto in ("COMPRA", "VENTA")
+            es_desac = (
+                self.alertar_desaceleracion
+                and veredicto in ("COMPRA DESACELERANDO", "VENTA DESACELERANDO")
+            )
+            if not (es_accionable or es_desac):
+                continue
+            dir_base = "COMPRA" if veredicto.startswith("COMPRA") else "VENTA"
+            if not self._senal_permitida(ticker, dir_base):
+                continue
+
+            vela_actual = ""
+            if isinstance(datos_mtf, dict):
+                df_m = datos_mtf.get(ticker, {}).get(marco)
+                if isinstance(df_m, pd.DataFrame) and not df_m.empty:
+                    vela_actual = str(df_m.index[-1])
+
+            conf_raw = fila.get("Score_Total", fila.get("Confluencia", "-"))
+            try:
+                conf_txt = f"{float(conf_raw):+.2f}" if pd.notna(conf_raw) else "-"
+            except (TypeError, ValueError):
+                conf_txt = str(conf_raw)
+            rvol_raw = fila.get("RVOL", "-")
+            try:
+                rvol_txt = f"{float(rvol_raw):.2f}x" if pd.notna(rvol_raw) else "-"
+            except (TypeError, ValueError):
+                rvol_txt = str(rvol_raw)
+
+            texto = f"{veredicto} en {ticker} ({marco})\nConfluencia: {conf_txt} | RVOL: {rvol_txt}"
+            tags_sig = (
+                "warning"
+                if es_desac
+                else ("chart_with_downwards_trend" if dir_base == "VENTA" else "rocket")
+            )
+            clave_estado = f"{marco}:{ticker}"
+            enviado_b = self._notificar_navegador(
+                titulo=f"Warren Strategy · {ticker}",
+                mensaje=texto,
+                tags=tags_sig,
+                es_alerta_precio=False,
+                tag_id=f"warren-{clave_estado}",
+                firma_dedup="BLOQUEADO_HASTA_NEUTRAL",
+            )
+            if enviado_b:
+                emitidos += 1
+                hist_vig = self._cargar_historial("ntfy_ultimo_veredicto")
+                hist_vig[clave_estado] = {
+                    "veredicto": veredicto,
+                    "ultima_vela": vela_actual,
+                    "habilitado_notificar": False,
+                }
+                st.session_state["ntfy_ultimo_veredicto"] = hist_vig
+                self._guardar_historial(hist_vig)
+        return emitidos
 
     def procesar_posiciones_abiertas(
         self,
