@@ -120,6 +120,44 @@ class IntradayChartsView:
         )
         return fig
 
+    @staticmethod
+    def sesiones_velas(df: pd.DataFrame) -> list:
+        """Fechas (sesiones) presentes en el marco, de la más reciente a la más antigua."""
+        if not isinstance(df, pd.DataFrame) or df.empty or not isinstance(df.index, pd.DatetimeIndex):
+            return []
+        return sorted(set(df.index.date), reverse=True)
+
+    @staticmethod
+    def horas_velas_sesion(df: pd.DataFrame, fecha) -> list[str]:
+        """Horas (HH:MM) de las velas de una sesión, en el paso del propio marco."""
+        if not isinstance(df, pd.DataFrame) or df.empty or not isinstance(df.index, pd.DatetimeIndex):
+            return []
+        idx_ses = df.index[df.index.date == fecha]
+        return list(dict.fromkeys(ts.strftime("%H:%M") for ts in idx_ses))
+
+    @staticmethod
+    def recortar_velas_visibles(
+        df: pd.DataFrame,
+        es_swing: bool,
+        hora_desde: tuple | None = None,
+        n_velas: int = 120,
+    ) -> pd.DataFrame:
+        """Velas a dibujar: desde (sesión, HH:MM) hasta la última vela, o las últimas N si no hay inicio."""
+        n = max(5, int(n_velas or 120))
+        if (
+            es_swing
+            or not hora_desde
+            or not isinstance(df.index, pd.DatetimeIndex)
+            or df.empty
+        ):
+            return df.tail(n)
+        fecha_ini, hhmm_ini = hora_desde
+        fechas = df.index.date
+        horas = df.index.strftime("%H:%M")
+        mascara = (fechas > fecha_ini) | ((fechas == fecha_ini) & (horas >= str(hhmm_ini)))
+        sel = df[mascara]
+        return sel if not sel.empty else df.tail(n)
+
     @classmethod
     def graficar_velas_mtf(
         cls,
@@ -130,10 +168,16 @@ class IntradayChartsView:
         orb_low: float | None = None,
         niveles_clave: dict[str, float] | None = None,
         posiciones_ticker: list[dict] | None = None,
+        hora_desde: tuple | None = None,
+        n_velas: int = 120,
     ) -> go.Figure:
-        """Gráfico técnico completo con Velas, Referencia/VWAP, EMAs, SuperTrend, Volumen y Squeeze."""
-        df_plot = df.tail(120).copy()
+        """Gráfico técnico completo con Velas, Referencia/VWAP, EMAs, SuperTrend, Volumen y Squeeze.
+
+        `hora_desde` / `n_velas` solo recortan lo que se DIBUJA: los indicadores ya vienen
+        calculados sobre el histórico completo, así que no cambia ningún cálculo.
+        """
         es_swing = str(marco) in cls.MARCOS_SWING
+        df_plot = cls.recortar_velas_visibles(df, es_swing, hora_desde, n_velas).copy()
         estilo = cls._etiqueta_estilo(marco)
 
         if marco in ("1D", "1W"):

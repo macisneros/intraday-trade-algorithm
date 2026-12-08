@@ -1,4 +1,5 @@
 from datetime import datetime, time as dt_time
+import math
 import re
 import pandas as pd
 import streamlit as st
@@ -14,6 +15,8 @@ from sync_scheduler import TZ_NY
 from ui.charts_view import IntradayChartsView
 from ui.market_service import MarketDataService, cargar_datos_premarket_cacheado
 from ui.sidebar_helpers import (
+    _guardar_estado_ui_qp,
+    _leer_mapa_ui_qp,
     expander_persistente,
     preparar_paginacion,
     radio_persistente,
@@ -35,7 +38,7 @@ from ui.ticker_cache import (
     render_boton_cargar_cache,
 )
 
-_TAB_ESCANER_VELAS_REV = 7
+_TAB_ESCANER_VELAS_REV = 14
 
 
 def _marcar_autoescaneo_premarket() -> None:
@@ -993,6 +996,7 @@ class TabEscanerVelasView:
         "Setup",
         "Ext_ATR",
         "Espacio",
+        "R_Espacio",
         "Impulso",
         "RVOL",
         "ATR",
@@ -1038,6 +1042,44 @@ class TabEscanerVelasView:
                 fila["Confluencia"].iloc[0],
             )
 
+        def _fmt_usd(valor) -> str:
+            try:
+                num = float(valor)
+            except (TypeError, ValueError):
+                return "-"
+            if not math.isfinite(num) or num <= 0.0:
+                return "-"
+            return f"${num:,.2f}"
+
+        # Cuadros antiguos (p. ej. publicados por el motor antes del cambio) no traen estas columnas.
+        if "Espacio" in fila.columns:
+            fila["R_Espacio"] = (
+                fila["R_Espacio"].map(_fmt_usd) if "R_Espacio" in fila.columns else "-"
+            )
+            # Solo en esta pestaña: el Espacio lleva su equivalente en dólares ("0.3R (Máx. Pre) - $0.12").
+            if "Espacio_USD" in fila.columns:
+                # Espacio en R con 3 decimales (distancia exacta en $ ÷ 1R), para que cuadre con el monto.
+                if "R_Espacio" in filas.columns:
+                    textos_esp = []
+                    for txt, dist, r_val in zip(
+                        fila["Espacio"].astype(str),
+                        pd.to_numeric(fila["Espacio_USD"], errors="coerce"),
+                        pd.to_numeric(filas["R_Espacio"].iloc[[0]], errors="coerce"),
+                    ):
+                        if (
+                            pd.notna(dist) and pd.notna(r_val) and float(r_val) > 0.0
+                            and re.search(r"\d+(?:\.\d+)?R \(", txt)
+                        ):
+                            room_3 = float(dist) / float(r_val)
+                            txt = re.sub(r"\d+(?:\.\d+)?R \(", f"{room_3:.3f}R (", txt, count=1)
+                        textos_esp.append(txt)
+                    fila["Espacio"] = textos_esp
+                esp_usd = fila["Espacio_USD"].map(_fmt_usd)
+                fila["Espacio"] = [
+                    f"{txt} - {usd}" if (usd != "-" and str(txt).strip() not in ("", "-")) else txt
+                    for txt, usd in zip(fila["Espacio"].astype(str), esp_usd)
+                ]
+
         cols_presentes = [c for c in cls.COLUMNAS_RESUMEN_GRAFICO if c in fila.columns]
         if not cols_presentes:
             return pd.DataFrame()
@@ -1067,7 +1109,7 @@ class TabEscanerVelasView:
         if "Espacio" in df_resumen.columns:
             estilo = estilo.map(
                 lambda v: TabDecisionView._estilizar_espacio(
-                    v, umbral_espacio_pct, umbral_espacio_atr
+                    str(v).split(" - $", 1)[0], umbral_espacio_pct, umbral_espacio_atr
                 ),
                 subset=["Espacio"],
             )
@@ -1102,6 +1144,12 @@ class TabEscanerVelasView:
                 f"(Gestión de Riesgo desactivada: **+R** tomado de **Objetivo (+R)** y **1R** con **{cfg_r_res['metodo_sl']}** en **4️⃣ Señales y Calibración**)."
             )
         )
+        help_esp_res += (
+            " Tras el guion va el mismo espacio en **dólares por acción** (Espacio en R × R). "
+            "Si es **Libre** sin ningún nivel clave delante, es la distancia hasta el **ORB High** "
+            "(compras, confluencia +) o el **ORB Low** (ventas, confluencia −) si aún queda por delante; "
+            "si tampoco hay ORB delante, no se muestra monto."
+        )
         help_prob_res = (
             f"Probabilidad calibrada de alcanzar **{etq_r_res}** antes de **-1R** "
             f"(1R calculado con **{cfg_r_res['metodo_sl']}** · Ratio R:R de **💼 Gestión de Riesgo**)."
@@ -1119,6 +1167,13 @@ class TabEscanerVelasView:
             ),
             "Espacio": st.column_config.TextColumn(
                 f"Espacio ({etq_r_esp_res})", width="medium", help=help_esp_res
+            ),
+            "R_Espacio": st.column_config.TextColumn(
+                "R",
+                help=(
+                    "1R: distancia en dólares por acción entre el precio y el Stop Loss "
+                    f"(calculado con **{cfg_r_res['metodo_sl']}**). Es la unidad con la que se mide el **Espacio**."
+                ),
             ),
             "Impulso": st.column_config.TextColumn(
                 "Impulso", width="medium", help=AYUDA_COLUMNAS_TABLA["Impulso"]
@@ -1148,6 +1203,119 @@ class TabEscanerVelasView:
                 width="stretch",
                 hide_index=True,
             )
+
+    _DIAS_ES = ("lun", "mar", "mié", "jue", "vie", "sáb", "dom")
+
+    @classmethod
+    def _render_control_velas_visibles(
+        cls, df_marco: pd.DataFrame, es_swing: bool, marco: str
+    ) -> tuple | None:
+        """Elige sesión y hora desde la que se dibuja el gráfico, en pasos del propio marco.
+
+        Solo cambia la vista: indicadores y señales se calculan con todo el histórico.
+        Devuelve (fecha, "HH:MM"); None solo si el marco no tiene velas con fecha (swing).
+        """
+        if es_swing:
+            return None
+        sesiones = IntradayChartsView.sesiones_velas(df_marco)
+        if not sesiones:
+            return None
+
+        def _etq_sesion(i: int, fecha) -> str:
+            base = f"{cls._DIAS_ES[fecha.weekday()]} {fecha.strftime('%d/%m')}"
+            return f"Hoy · {base}" if i == 0 else base
+
+        etq_sesiones = [_etq_sesion(i, f) for i, f in enumerate(sesiones)]
+        opciones_ses = etq_sesiones
+        ayuda_vista = (
+            "Solo cambia la **vista**: VWAP, EMAs, SuperTrend, Squeeze, ATR y las señales "
+            "se siguen calculando con todo el histórico del marco."
+        )
+
+        # Sesión: se recuerda como "sesiones atrás" (0 = la más reciente).
+        mem_ses = "_mem_tab3_sesion_atras"
+        atras = st.session_state.get(mem_ses)
+        if atras is None:
+            qp_val = _leer_mapa_ui_qp().get("t3sd")
+            atras = (qp_val - 1) if qp_val is not None else 0
+        idx_ses = min(max(0, int(atras)), len(sesiones) - 1)
+
+        col_ses, col_hora, _ = st.columns([1, 1, 2])
+        with col_ses:
+            eleccion_ses = st.selectbox(
+                "Mostrar desde la sesión:",
+                options=opciones_ses,
+                index=idx_ses,
+                help="Día desde el que empieza el gráfico (sigue hasta la última vela). " + ayuda_vista,
+            )
+        atras_nuevo = etq_sesiones.index(eleccion_ses)
+        if atras_nuevo != st.session_state.get(mem_ses):
+            st.session_state[mem_ses] = atras_nuevo
+            _guardar_estado_ui_qp("t3sd", atras_nuevo + 1)
+
+        fecha_sel = sesiones[atras_nuevo]
+        horas = IntradayChartsView.horas_velas_sesion(df_marco, fecha_sel)
+        if not horas:
+            return None
+
+        mem_key = "_mem_tab3_hora_desde"
+        hora_mem = st.session_state.get(mem_key)
+        if hora_mem is None:
+            min_qp = _leer_mapa_ui_qp().get("t3hd")
+            hora_mem = (
+                f"{min_qp // 60:02d}:{min_qp % 60:02d}"
+                if (min_qp is not None and min_qp < 24 * 60)
+                else "09:30"
+            )
+        if hora_mem in horas:
+            idx = horas.index(hora_mem)
+        else:
+            # Hora que no existe en este marco (p. ej. 09:35 en 15m): la vela anterior más cercana.
+            previas = [h for h in horas if h <= str(hora_mem)]
+            idx = horas.index(previas[-1]) if previas else 0
+
+        with col_hora:
+            eleccion = st.selectbox(
+                f"Desde la hora ({marco}):",
+                options=horas,
+                index=idx,
+                help=(
+                    "Hora de la sesión elegida desde la que se dibuja, en pasos del marco activo "
+                    "(5m → 09:30, 09:35, 09:40…). " + ayuda_vista
+                ),
+            )
+        if eleccion != st.session_state.get(mem_key):
+            st.session_state[mem_key] = eleccion
+            hh, mm = eleccion.split(":")
+            _guardar_estado_ui_qp("t3hd", int(hh) * 60 + int(mm))
+        return (fecha_sel, eleccion)
+
+    @staticmethod
+    def _preparar_seleccion_estable(key: str, mem_key: str, opciones: list[str]):
+        """Fija el activo del selector antes de dibujarlo, sin perder la elección del usuario.
+
+        La elección se guarda aparte (`_pref_<key>`) y solo cambia cuando el usuario elige otro
+        activo. Si en una recarga ese activo falta un momento en los datos (descarga parcial,
+        cambio de marco…), se muestra el primero de la lista SIN olvidar la elección, y se
+        vuelve a ella en cuanto reaparece. Devuelve el callback `on_change` del selector.
+        """
+        pref_key = f"_pref_{key}"
+        pref = st.session_state.get(pref_key)
+        if pref is None:
+            pref = st.session_state.get(key, st.session_state.get(mem_key))
+            if pref is not None:
+                st.session_state[pref_key] = pref
+        actual = st.session_state.get(key)
+        if pref in opciones:
+            if actual != pref:
+                st.session_state[key] = pref
+        elif actual not in opciones and opciones:
+            st.session_state[key] = opciones[0]
+
+        def _guardar_eleccion() -> None:
+            st.session_state[pref_key] = st.session_state.get(key)
+
+        return _guardar_eleccion
 
     @classmethod
     def render_grafico_velas(
@@ -1204,15 +1372,9 @@ class TabEscanerVelasView:
                 )
                 return
 
-            sel_fav_prev = (
-                st.session_state.get("ticker_grafico_fav_activo")
-                if "ticker_grafico_fav_activo" in st.session_state
-                else st.session_state.get("_mem_ticker_grafico_fav_activo")
+            cb_fav = cls._preparar_seleccion_estable(
+                "ticker_grafico_fav_activo", "_mem_ticker_grafico_fav_activo", favoritos_graf
             )
-            if sel_fav_prev not in favoritos_graf:
-                st.session_state["ticker_grafico_fav_activo"] = favoritos_graf[0]
-            elif "ticker_grafico_fav_activo" not in st.session_state:
-                st.session_state["ticker_grafico_fav_activo"] = sel_fav_prev
 
             if len(favoritos_graf) <= 12:
                 ticker_chart = st.radio(
@@ -1220,12 +1382,14 @@ class TabEscanerVelasView:
                     options=favoritos_graf,
                     horizontal=True,
                     key="ticker_grafico_fav_activo",
+                    on_change=cb_fav,
                 )
             else:
                 ticker_chart = st.selectbox(
                     "Selecciona el Activo de Favoritos:",
                     options=favoritos_graf,
                     key="ticker_grafico_fav_activo",
+                    on_change=cb_fav,
                 )
             st.session_state["_mem_ticker_grafico_fav_activo"] = ticker_chart
         elif modo_sel_grafico == "Lista personalizada":
@@ -1292,15 +1456,9 @@ class TabEscanerVelasView:
                 )
                 return
 
-            sel_lista_prev = (
-                st.session_state.get("ticker_grafico_lista_activo")
-                if "ticker_grafico_lista_activo" in st.session_state
-                else st.session_state.get("_mem_ticker_grafico_lista_activo")
+            cb_lista = cls._preparar_seleccion_estable(
+                "ticker_grafico_lista_activo", "_mem_ticker_grafico_lista_activo", lista_sel
             )
-            if sel_lista_prev not in lista_sel:
-                st.session_state["ticker_grafico_lista_activo"] = lista_sel[0]
-            elif "ticker_grafico_lista_activo" not in st.session_state:
-                st.session_state["ticker_grafico_lista_activo"] = sel_lista_prev
 
             if len(lista_sel) <= 12:
                 ticker_chart = st.radio(
@@ -1308,12 +1466,14 @@ class TabEscanerVelasView:
                     options=lista_sel,
                     horizontal=True,
                     key="ticker_grafico_lista_activo",
+                    on_change=cb_lista,
                 )
             else:
                 ticker_chart = st.selectbox(
                     "Selecciona el Activo de la lista:",
                     options=lista_sel,
                     key="ticker_grafico_lista_activo",
+                    on_change=cb_lista,
                 )
             st.session_state["_mem_ticker_grafico_lista_activo"] = ticker_chart
             sig_act = (tuple(lista_sel), str(ticker_chart or ""))
@@ -1321,19 +1481,14 @@ class TabEscanerVelasView:
                 guardar_lista_ui_en_disco("tab3_grafico", lista_sel, activo=str(ticker_chart or ""))
                 st.session_state["_disk_tab3_lista_sig"] = sig_act
         else:
-            sel_all_prev = (
-                st.session_state.get("ticker_grafico_activo")
-                if "ticker_grafico_activo" in st.session_state
-                else st.session_state.get("_mem_ticker_grafico_activo")
+            cb_all = cls._preparar_seleccion_estable(
+                "ticker_grafico_activo", "_mem_ticker_grafico_activo", opciones_grafico
             )
-            if sel_all_prev not in opciones_grafico:
-                st.session_state["ticker_grafico_activo"] = opciones_grafico[0]
-            elif "ticker_grafico_activo" not in st.session_state:
-                st.session_state["ticker_grafico_activo"] = sel_all_prev
             ticker_chart = st.selectbox(
                 "Selecciona el Activo:",
                 options=opciones_grafico,
                 key="ticker_grafico_activo",
+                on_change=cb_all,
             )
             st.session_state["_mem_ticker_grafico_activo"] = ticker_chart
 
@@ -1373,6 +1528,9 @@ class TabEscanerVelasView:
             for p in (posiciones_abiertas or [])
             if str(p.get("ticker", "")).strip().upper() == str(ticker_chart).strip().upper()
         ]
+        hora_desde = cls._render_control_velas_visibles(
+            datos_mtf[ticker_chart][marco_activo], es_swing, marco_activo
+        )
         fig_velas = IntradayChartsView.graficar_velas_mtf(
             df=datos_mtf[ticker_chart][marco_activo],
             ticker=ticker_chart,
@@ -1381,5 +1539,6 @@ class TabEscanerVelasView:
             orb_low=orb_l,
             niveles_clave=niveles_clave,
             posiciones_ticker=posiciones_ticker,
+            hora_desde=hora_desde,
         )
         st.plotly_chart(fig_velas, width="stretch")

@@ -633,6 +633,7 @@ class ContextoMercadoMixin:
                 "room_r": None,
                 "room_pct_tp": None,
                 "room_atr": None,
+                "stop_dist": None if modo_atr else round(float(stop_dist), 4),
                 "texto_espacio": "Libre",
             }
 
@@ -655,6 +656,7 @@ class ContextoMercadoMixin:
                 "room_r": None,
                 "room_pct_tp": None,
                 "room_atr": round(float(room_atr), 2),
+                "dist_usd": round(float(dist_min), 4),
                 "texto_espacio": texto,
             }
 
@@ -672,9 +674,9 @@ class ContextoMercadoMixin:
         if room_pct_tp >= 100.0:
             texto = "Libre"
         elif room_r < umbral_min_r:
-            texto = f"Cerca: {room_r:.1f}R ({nombre_obs})"
+            texto = f"Cerca: {room_r:.3f}R ({nombre_obs})"
         else:
-            texto = f"{room_r:.1f}R ({nombre_obs})"
+            texto = f"{room_r:.3f}R ({nombre_obs})"
 
         return {
             "obstaculo": nombre_obs,
@@ -682,6 +684,8 @@ class ContextoMercadoMixin:
             "room_r": round(float(room_r), 2),
             "room_pct_tp": round(float(room_pct_tp), 1),
             "room_atr": room_atr_opt,
+            "dist_usd": round(float(dist_min), 4),
+            "stop_dist": round(float(stop_dist), 4),
             "texto_espacio": texto,
         }
 
