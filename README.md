@@ -26,27 +26,39 @@ Plataforma interactiva de análisis técnico multi-timeframe (**`5m`**, **`15m`*
 
 ```text
 intraday-trade-algorithm/
-├── main.py                         # Entrada CLI (consola) y lanzador de la UI (--ui, reenvía flags de Streamlit)
+├── iniciar.sh                      # Arranque recomendado: motor en segundo plano + interfaz (Ctrl+C detiene ambos)
+├── motor.py                        # Motor en segundo plano: descarga por vela, grabación en vivo, ntfy y cola de trabajos
+├── main.py                         # Entrada CLI (consola) y lanzador de la UI (--ui: solo la interfaz, sin motor)
 ├── config.py                       # Valores por defecto del sistema (watchlist, riesgo, SL, filtros y macro)
 ├── market_data.py                  # Descarga 5m/1d/1wk en yfinance, remuestreo 15m/1h/4h e indicadores técnicos
 ├── scanner.py                      # Escáner de actividad intradía (RVOL de apertura, RVOL actual, ORB y score)
 ├── intraday_advisor.py             # Motor central de confluencia, filtros de calidad, sizing y veredicto
 ├── stop_loss_calculator.py         # Calculadora unificada de los 6 métodos de Stop Loss, Acciones, TP y Riesgo_$
 ├── sl_live_sync.py                 # Sincronización en vivo de parámetros de riesgo/SL con st.session_state
-├── signal_history.py               # Grabación explícita de señales (sin gestión de capital) y seguimiento de precio
+├── signal_history.py               # Grabación de señales en SQLite (exporta CSV), barrido retrospectivo y seguimiento
+├── sync_scheduler.py               # Bloques de sincronización alineados al cierre de vela y ventana de mercado
 ├── replay_engine.py                # Motor de Modo Replay (viaje en el tiempo) sin sesgo futuro en los 6 marcos
 ├── notifications.py                # Cliente ntfy legado (respaldo CLI)
 ├── user_config.csv                 # Persistencia local de todos los ajustes del usuario (no versionado)
-├── senales_historial.csv           # Registro histórico de señales grabadas (no versionado)
+├── senales_historial.db            # Historial de señales grabadas en SQLite (no versionado)
+├── senales_historial.csv           # Copia exportada del historial en cada guardado (no versionado)
+├── .motor/                         # Latido del motor, velas/Cuadro publicados, cola de trabajos y motor.log (no versionado)
 ├── requirements.txt                # Dependencias Python
 ├── Dockerfile                      # Imagen Python 3.12-slim en puerto 8502
 ├── docker-compose.yml              # Orquestación Docker con volumen persistente para user_config.csv
+├── nucleo/                         # Piezas sin interfaz, compartidas por el motor y la UI
+│   ├── motor_estado.py             # Latido del motor, configuración compartida con la UI y velas/Cuadro publicados
+│   ├── ciclo_vivo.py               # Ciclo en vivo: descargar → evaluar → grabar → notificar
+│   └── cola_trabajos.py            # Cola de trabajos en SQLite (grabaciones retrospectivas encargadas al motor)
 ├── advisor/
+│   ├── calibracion_probabilidad.py # Calibración de Prob. Éxito (isotónica + Wilson) por +R, método, activo y dirección
 │   ├── indicadores_estrategias.py  # Evaluación de 6 estrategias (E1..E6), 4 indicadores (I1..I4), régimen y velas
 │   └── contexto_evaluador.py       # Niveles clave, espacio libre al TP, alineación MTF, filtro 1D y eventos macro
 └── ui/
     ├── app.py                      # Controlador principal Streamlit, KPIs, pestañas y @st.fragment en vivo
-    ├── market_service.py           # Caché de datos (TTL 290s), recorte de sesión regular y armado de tableros
+    ├── market_service.py           # Caché de datos, descarga en segundo plano, velas del motor y armado de tableros
+    ├── retro_background.py         # Grabación retrospectiva en segundo plano (en el motor si está activo)
+    ├── tareas_fondo.py             # Tareas en segundo plano de la UI (p. ej. muestra de calibración)
     ├── state_manager.py            # Carga/guardado en user_config.csv y sincronización de st.session_state
     ├── sidebar_view.py             # Orquestador de la barra lateral y botones Actualizar / Guardar
     ├── sidebar_general.py          # Marco global, auto-refresco, horario extendido, radar (pills) y 👁️ Vistas
@@ -300,6 +312,12 @@ El bloque **🌐 Contexto Macro y Eventos** modula el puntaje (`Mult_Macro`) y p
 * **📓 Historial y Replay:**
   * Switch **`🔴 Grabar señales`** (apagado por defecto para no ensuciar el historial mientras pruebas parámetros) y contador de señales guardadas.
   * Switch **`⏪ Modo Replay`**: permite regresar a cualquier fecha/hora disponible (`5m/15m/1h/4h` hasta `60d`, `1D` hasta `2y`, `1W` hasta `5y`) recortando todos los marcos sin fuga futura (reconstruyendo velas parciales de `15m/1h/4h/1D/1W`), con botones **`⏮️ -1`**, **`⏭️ +1`**, salto rápido (**`+1h` / `+1d` / `+1s` / `+1m`**) y **`⏹️ Vivo`**. Pausa automáticamente `ntfy`, la grabación de señales y el auto-refresco (mostrando sus switches en gris sin perder sus preferencias) y persiste su estado y fecha/hora al pulsar **`💾 Guardar Configuración`**.
+* **📼 Grabación retrospectiva (en Modo Replay):**
+  * Graba desde la **vela actual del Replay**: primero mueve el Replay a la fecha inicial y después activa **`📼 Grabar señales retrospectivas`**. Al avanzar se graban las velas recorridas; puedes fijar una hora de fin opcional.
+  * Si retrocedes **antes del inicio** de la grabación, el sidebar avisa que esas velas no se graban. Para grabar desde ahí, apaga y vuelve a activar el toggle.
+  * Los saltos largos y el barrido al salir de Replay (hasta el fin o hasta el presente) corren **en segundo plano**, con barra de avance y botón **`⏹️ Cancelar`**; lo ya grabado se conserva. Al terminar aparece **«✅ Grabación de sesión retrospectiva exitosa»**.
+  * Mientras una grabación se procesa, no se puede iniciar otra (salvo que la canceles). No se duplican señales: una por ticker, día, marco y dirección.
+  * Con el motor activo, la grabación la procesa el motor (**«en el motor 🛰️»**) y sigue aunque cierres o recargues la ventana.
 * **🧩 Chunckies:** guarda pedazos de configuración eligiendo únicamente las secciones del sidebar que deseas capturar (persistidos en `user_presets.json`), permite **aplicar uno o varios Chunckies a la vez** en orden (cada uno modifica solo sus bloques sin alterar el resto del sidebar), avisa si hay solapamientos e incluye **`↩️ Deshacer último cambio`**.
 * **Botones de acción:** **`🔄 Actualizar Datos Ahora`** (limpia caché una sola vez sin invalidar interacciones posteriores), **`💾 Guardar Configuración`** (escribe en `user_config.csv`) y **`↩️ Restablecer por Defecto`** (vuelve toda la barra lateral a los valores iniciales de fábrica sin borrar tus Chunckies guardados, tus posiciones ni el historial, con deshacer en 1 clic).
 
@@ -311,6 +329,7 @@ El bloque **🌐 Contexto Macro y Eventos** modula el puntaje (`Mult_Macro`) y p
      `Ticker | Est_Neto | Ind_Neto | Flujo_Inst | Sesgo | MTF Corto | MTF Largo | Contexto | RVOL | Rango_ORB_% | ATR | Régimen | Setup | Dist. VWAP | Espacio | Impulso | Acciones | Inversión $ | SL | TP | Riesgo $ | Confluencia | Veredicto`.
 2. **2️⃣ Escáner RVOL & Diagnóstico:**
    * **Escáner de Actividad (`scanner.py`):** ordena los activos por `Score_Actividad = RVOL_Apertura × (1 + Rango_ORB_%)`, mostrando `Var_Dia_%`, `RVOL_Apertura`, `RVOL_Actual` y `Rango_ORB_%`.
+   * **Escáner Pre-Market:** con **Tickers precargados (caché)** activo, la memoria caché rellena *Tickers adicionales*, **escanea automáticamente** y aplica la regla de tabla `Ticker contiene <caché>` (si ya había una regla `Ticker contiene…`, la reemplaza en vez de duplicarla).
    * **Diagnóstico Numérico Puro:** tabla técnica con `Régimen`, `Espacio`, `Precio`, `Volumen`, `VWAP`, `ATR`, `Dist. VWAP`, `EMA_9`, `EMA_21`, `SuperTrend`, `BB_%B`, `RSI_Val`, `ADX_Val`, `+DI`, `-DI`, `CHOP`, `ER`, `Cierre Vela %`, `CMF_Val`, `Alpha_%` e `Ind_Neto`.
 3. **3️⃣ Gráfico de Velas:**
    * Panel 1: Velas, `VWAP` (o `Ref Vol (20)`), bandas **`VWAP +2σ / -2σ`** (intradía), `EMA 9`, `EMA 21`, `SuperTrend (+/-)`, líneas **`ORB High / Low`** (izquierda) y **niveles clave** (`Máx. ayer`, `Mín. ayer`, `Cierre ayer`, `Máx./Mín. Pre` o `Máx./Mín. semana`, derecha).
@@ -321,6 +340,8 @@ El bloque **🌐 Contexto Macro y Eventos** modula el puntaje (`Mult_Macro`) y p
    * Guarda además un *snapshot* completo de la configuración avanzada y del contexto macro activo en cada señal (inspeccionable desde **`🔎 Detalle de configuración grabada por señal`** y exportable en el CSV).
    * Evalúa automáticamente contra las velas posteriores el **`Precio Actual`**, **`Var %`** (en dirección de la señal), **`Máx. a favor %`**, **`Máx. en contra %`** y **`Estado`** (`A favor` / `En contra` / `Plano` / `Reciente`).
    * Incluye filtros, edición instantánea de **`Operada`** y **`Nota`**, borrado selectivo o total con confirmación, exportación a CSV y tabla de **Resumen por Setup**.
+   * **Calibración de Prob. Éxito:** curva de calibración con selectores alineados de *Ajustes Avanzados*, *Activo*, **Veredicto** (*Ambos* / *Compra* / *Venta*) y *Configuración de 1R grabada*. El botón discreto **`ℹ️ Cómo leer la gráfica`** explica la curva (punto de equilibrio `1/(1+R)`, expectativa `p·R − (1−p)`, curva plana y tramos con poca muestra). La muestra de velas se calcula en segundo plano.
+   * **Prob. Éxito por dirección:** en las tablas, la probabilidad se busca según el signo de la **Confluencia**: `> +1.5` usa la curva de compras, `< −1.5` la de ventas y entre `−1.5` y `+1.5` la de *Ambos*.
 5. **5️⃣ Posiciones:**
    * **Seguimiento real de posiciones abiertas** (registrables en 1 clic desde **`1️⃣ Tablero de Decisión`**, desde el radar o de forma manual con fecha/hora NY) persistidas en `user_positions.json` (aisladas de *Chunckies* y *Restablecer por Defecto*).
    * **Barrido completo de velas post-entrada:** evalúa el `High`/`Low` de **todas** las velas posteriores a la entrada (`5m`, con respaldo `1D` para swing) para detectar toques de **`SL`** o **`TP`** incluso si el precio rebotó después, estuviste en **Modo Replay** o cerraste el navegador. Nunca cierra silenciosamente: avisa con hora exacta y extremo alcanzado, permitiendo **confirmar el cierre con precio real del bróker** o **ignorar el toque** (avanzando el cursor de vigilancia solo a velas futuras).
@@ -337,6 +358,8 @@ El bloque **🌐 Contexto Macro y Eventos** modula el puntaje (`Mult_Macro`) y p
 * **Alertas de precio 1x (`🎯 Alertas`):**
   * Muestra el precio actual del ticker y permite crear alertas manualmente (`>=` / `<=`) o en **1 clic desde niveles clave** (`Máx./Mín./Cierre ayer`, `Pre-market`, `Semana`, `VWAP`, `EMA 9`, `EMA 21`), validando que el precio actual no cumpla ya la condición.
   * Se disparan una sola vez con prioridad alta, pasan de **Activas** a **Disparadas**, permiten edición, pausa temporal y reactivación (`↺`), y persisten en `user_config.csv` y `.ntfy_alertas_precio_historial.json`.
+
+* **Con el motor en segundo plano activo:** las notificaciones `ntfy` de **señales** las envía el motor (aunque cierres el navegador) usando la última configuración guardada por la interfaz y su propio historial anti-duplicados en `.motor/`. La interfaz sigue enviando las alertas de precio, las de posiciones y las notificaciones del navegador. Sin motor, todo lo envía la interfaz como siempre.
 
 > **Seguridad:** no subas `.streamlit/secrets.toml` a repositorios públicos (cualquier persona que conozca tu `NTFY_TOPIC` en `ntfy.sh` puede leer o publicar en ese canal).
 
@@ -369,7 +392,7 @@ El bloque **🌐 Contexto Macro y Eventos** modula el puntaje (`Mult_Macro`) y p
 | `BUSQUEDA_DIRECCIONAL_1D` / `MODO_BUSQUEDA_1D` | `False` / `"Solo compras"` | Filtro direccional diario |
 | `CONTEXTO_MACRO_ACTIVO` | `True` | Activa/desactiva ajustes y bloqueos macro junto con la vista `Contexto` |
 | `MODO_MACRO` / `SESGO_MACRO` / `MULT_EVENTO_MACRO` | `"NORMAL"` / `"NEUTRAL"` / `0.65` | Contexto macroeconómico base |
-| `GRABAR_SENALES` | `False` | Grabación de señales en `senales_historial.csv` (apagada por defecto) |
+| `GRABAR_SENALES` | `False` | Grabación de señales en vivo en `senales_historial.db` (apagada por defecto) |
 
 ---
 
@@ -384,17 +407,19 @@ source .venv/bin/activate
 # 2. Instalar dependencias
 pip install -r requirements.txt
 
-# 3. Iniciar la interfaz web (Streamlit)
-python main.py --ui
-# (Opcional: pasar puerto personalizado)
-python main.py --ui --server.port=8502
+# 3. Iniciar (recomendado): motor en segundo plano + interfaz web
+./iniciar.sh              # Ctrl+C detiene ambos
 ```
 
-Recomendado: interfaz + motor en segundo plano con un solo comando:
+> **¿`python main.py --ui` sigue funcionando?** Sí, pero **solo abre la interfaz, sin el motor**: la grabación en vivo y los `ntfy` de señales funcionan únicamente mientras la interfaz está abierta, las grabaciones retrospectivas corren dentro de Streamlit y la interfaz descarga sus propios datos. Equivale a `./iniciar.sh --sin-motor`.
+
 ```bash
-./iniciar.sh              # motor (motor.py) + interfaz; Ctrl+C detiene ambos
-./iniciar.sh --sin-motor  # solo la interfaz, como antes
+./iniciar.sh --sin-motor               # solo la interfaz (igual que antes del motor)
+python main.py --ui                    # solo la interfaz
+python main.py --ui --server.port=8502 # solo la interfaz, en otro puerto
 ```
+
+> La primera vez, abre la interfaz al menos una vez: el motor usa la configuración que ella guarda (activos, marco, ajustes, ntfy). Si cambias ajustes en Modo Replay, el motor sigue con la última configuración en vivo.
 
 **Motor en segundo plano (`motor.py`).** Corre aparte de Streamlit y, en cada cierre de vela de 5m:
 descarga las velas una sola vez, evalúa con la última configuración que dejó la interfaz, graba las
@@ -402,6 +427,8 @@ señales en vivo y envía las notificaciones ntfy de señales (aunque cierres el
 procesa la cola de grabaciones retrospectivas. La interfaz lee del disco las velas y el Cuadro que
 publica el motor (si coinciden vela, configuración y activos) en lugar de volver a descargarlos.
 Sin motor, la interfaz hace todo por su cuenta, igual que antes. Registro: `.motor/motor.log`.
+Solo descarga en ventana de mercado (lunes a viernes, 04:00–20:05 NY). Cuando está activo, el sidebar
+muestra **«🛰️ Motor en segundo plano activo»**.
 
 ```bash
 python motor.py            # solo el motor (bucle continuo)
@@ -430,7 +457,8 @@ touch user_config.csv
 docker compose up -d --build
 ```
 * Abre **`http://localhost:8502`** en tu navegador.
+* El contenedor ejecuta **solo la interfaz** (sin `motor.py`), igual que `python main.py --ui`.
 * Ver logs: `docker logs -f day-trading-advisor` · Detener: `docker compose down`.
 
-### Persistencia (`user_config.csv` y `senales_historial.csv`)
-Al pulsar **`💾 Guardar Configuración`** en la barra lateral, todos tus parámetros —watchlist, favoritos, vistas (incluida `Estructura`), marco, capital, riesgo `%`, `R:R`, exposición máxima `%`, acciones fraccionadas, método y unidades (`%`/`$`) de Stop Loss, filtros de Fase 1/2/3, consenso MTF, pesos, filtro `1D`, eventos macro, reglas `ntfy`, alertas de precio y estado del switch `Grabar señales`— se guardan en `user_config.csv` (o `TRADING_CONFIG_CSV`). El historial de señales grabadas se guarda aparte en `senales_historial.csv` (o `TRADING_SIGNALS_CSV`).
+### Persistencia (`user_config.csv` y `senales_historial.db`)
+Al pulsar **`💾 Guardar Configuración`** en la barra lateral, todos tus parámetros —watchlist, favoritos, vistas (incluida `Estructura`), marco, capital, riesgo `%`, `R:R`, exposición máxima `%`, acciones fraccionadas, método y unidades (`%`/`$`) de Stop Loss, filtros de Fase 1/2/3, consenso MTF, pesos, filtro `1D`, eventos macro, reglas `ntfy`, alertas de precio y estado del switch `Grabar señales`— se guardan en `user_config.csv` (o `TRADING_CONFIG_CSV`). El historial de señales grabadas se guarda aparte en la base SQLite `senales_historial.db` (junto al CSV, o `TRADING_DB_PATH`). La primera vez se migra solo desde `senales_historial.csv` (o `TRADING_SIGNALS_CSV`) dejando un respaldo `senales_historial.csv.respaldo_migracion_<fecha>`, y en cada guardado se sigue exportando el CSV para abrirlo en una hoja de cálculo o volver atrás. El motor y la interfaz pueden escribir a la vez sin pisarse.
