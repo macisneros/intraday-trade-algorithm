@@ -219,6 +219,7 @@ class IntradayStateManager:
         return {
             "marco": "5m",
             "auto_refresh": True,
+            "auto_guardar_config": False,
             "cache_precargada": False,
             "solo_velas_cerradas": bool(
                 getattr(config, "EVALUAR_SOLO_VELAS_CERRADAS", True)
@@ -426,6 +427,10 @@ class IntradayStateManager:
                 cfg["marco"] = mapa["marco"]
             if "auto_refresh" in mapa:
                 cfg["auto_refresh"] = cls._parsear_bool(mapa["auto_refresh"], cfg["auto_refresh"])
+            if "auto_guardar_config" in mapa:
+                cfg["auto_guardar_config"] = cls._parsear_bool(
+                    mapa["auto_guardar_config"], cfg["auto_guardar_config"]
+                )
             if "cache_precargada" in mapa:
                 cfg["cache_precargada"] = cls._parsear_bool(
                     mapa["cache_precargada"], cfg["cache_precargada"]
@@ -1185,6 +1190,17 @@ class IntradayStateManager:
             },
             {"parametro": "marco", "valor": params["marco"]},
             {"parametro": "auto_refresh", "valor": str(bool(params["auto_refresh"]))},
+            {
+                "parametro": "auto_guardar_config",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "auto_guardar_config",
+                            st.session_state.get("toggle_auto_guardar_config", False),
+                        )
+                    )
+                ),
+            },
             {
                 "parametro": "cache_precargada",
                 "valor": str(
@@ -2102,6 +2118,7 @@ class IntradayStateManager:
                 marco_cfg if marco_cfg in cls.MARCOS_VALIDOS else "5m"
             )
             st.session_state["toggle_auto_refresh"] = bool(cfg.get("auto_refresh", True))
+            st.session_state["toggle_auto_guardar_config"] = bool(cfg.get("auto_guardar_config", False))
             st.session_state["toggle_cache_precargada"] = bool(cfg.get("cache_precargada", False))
             st.session_state["toggle_solo_velas_cerradas"] = bool(
                 cfg.get(

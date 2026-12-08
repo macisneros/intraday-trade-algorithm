@@ -8,3 +8,11 @@ senales_historial.csv
 .ntfy_alertas_precio_historial.json
 .ntfy_posiciones_historial.json
 .ticker_cache.json
+senales_historial.db
+senales_historial.db-wal
+senales_historial.db-shm
+senales_historial.db.lock
+senales_historial.csv.respaldo_migracion_*
+.motor/
+__pycache__/
+*.pyc

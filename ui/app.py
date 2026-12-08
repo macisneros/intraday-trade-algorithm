@@ -1,7 +1,7 @@
 from datetime import datetime
 import importlib
-import inspect
 import json
+import os
 from pathlib import Path
 import sys
 import threading
@@ -14,6 +14,8 @@ if _RELOAD_LOCK is None:
     setattr(sys, "_warren_import_reload_lock", _RELOAD_LOCK)
 
 _ROOT_DIR = str(Path(__file__).resolve().parent.parent)
+# Saltos dentro de Replay con más velas que esto se graban en segundo plano
+_MAX_VELAS_RETRO_EN_LINEA = 3
 with _RELOAD_LOCK:
     if _ROOT_DIR not in sys.path:
         sys.path.insert(0, _ROOT_DIR)
@@ -24,134 +26,82 @@ with _RELOAD_LOCK:
             pass
         sys.path.insert(0, _ROOT_DIR)
 
-    _necesita_reload_stale = False
-    if "positions_manager" in sys.modules:
-        _pm_mod_prev = sys.modules.get("positions_manager")
-        _pm_cls_prev = getattr(_pm_mod_prev, "PositionManager", None)
-        _pm_eval_prev = getattr(_pm_cls_prev, "evaluar_posiciones_abiertas", None)
-        if _pm_eval_prev is not None and (
-            "datos_mtf_ficticias" not in inspect.signature(_pm_eval_prev).parameters
-        ):
-            _necesita_reload_stale = True
-    if not _necesita_reload_stale and "ui.notifications_ntfy" in sys.modules:
-        _ntfy_mod_prev = sys.modules.get("ui.notifications_ntfy")
-        _ntfy_cls_prev = getattr(_ntfy_mod_prev, "NtfyNotifier", None)
-        if _ntfy_cls_prev is not None and (
-            "ntfy_movil_senales" not in inspect.signature(_ntfy_cls_prev.__init__).parameters
-        ):
-            _necesita_reload_stale = True
-    if not _necesita_reload_stale and "ui.presets_manager" in sys.modules:
-        _pm_pres_prev = sys.modules.get("ui.presets_manager")
-        _secs_prev = getattr(_pm_pres_prev, "SECCIONES_PRESET", {})
-        if (
-            (isinstance(_secs_prev, dict) and "alertas" not in _secs_prev)
-            or not hasattr(_pm_pres_prev, "SECCIONES_CHECKBOX_HABILITAR")
-            or (
-                isinstance(_secs_prev, dict)
-                and "chasing_chop_activo" not in _secs_prev.get("chasing_chop", {}).get("claves", ())
-            )
-            or (
-                isinstance(_secs_prev, dict)
-                and "Espacio a niveles clave" not in str(_secs_prev.get("vela_espacio", {}).get("etiqueta", ""))
-            )
-        ):
-            _necesita_reload_stale = True
-    if not _necesita_reload_stale and "ui.sidebar_presets" in sys.modules:
-        _sp_prev = sys.modules.get("ui.sidebar_presets")
-        if not hasattr(_sp_prev, "detectar_secciones_deshabilitadas_chunckie") or int(getattr(_sp_prev, "_SIDEBAR_PRESETS_REV", 0)) < 8:
-            _necesita_reload_stale = True
-    if not _necesita_reload_stale and "ui.tab_historial_view" in sys.modules:
-        _th_prev = sys.modules.get("ui.tab_historial_view")
-        if not getattr(_th_prev, "_HIST_EDITOR_BASE_FREEZE", False) or int(getattr(_th_prev, "_TAB_HISTORIAL_REV", 0)) < 6:
-            _necesita_reload_stale = True
-    if not _necesita_reload_stale and "ui.sidebar_helpers" in sys.modules:
-        _sh_prev = sys.modules.get("ui.sidebar_helpers")
-        if not hasattr(_sh_prev, "paginar_tabla") or not hasattr(_sh_prev, "radio_persistente"):
-            _necesita_reload_stale = True
-    if not _necesita_reload_stale and "ui.charts_view" in sys.modules:
-        _cv_prev = sys.modules.get("ui.charts_view")
-        if not getattr(_cv_prev, "_CHARTS_SOLO_PRECIO_DEFECTO", False) or int(getattr(_cv_prev, "_CHARTS_CAL_R_REV", 0)) < 2:
-            _necesita_reload_stale = True
-    if not _necesita_reload_stale and "ui.tab_decision_view" in sys.modules:
-        _td_prev = sys.modules.get("ui.tab_decision_view")
-        _tc_prev = sys.modules.get("ui.table_controls")
-        if (
-            int(getattr(_td_prev, "_TAB_DECISION_REV", 0)) < 4
-            or _tc_prev is None
-            or int(getattr(_tc_prev, "_TABLE_CONTROLS_REV", 0)) < 13
-        ):
-            _necesita_reload_stale = True
-    if not _necesita_reload_stale and "ui.sidebar_helpers" in sys.modules:
-        _sh_prev2 = sys.modules.get("ui.sidebar_helpers")
-        if (
-            not hasattr(_sh_prev2, "render_barra_filtros_mapas_calor")
-            or not hasattr(_sh_prev2, "ordenar_heatmaps_por_metricas")
-            or not getattr(_sh_prev2, "_PAG_MEM_MIRROR", False)
-        ):
-            _necesita_reload_stale = True
-    if not _necesita_reload_stale and "signal_history" in sys.modules:
-        _sh_hist_prev = sys.modules.get("signal_history")
-        if int(getattr(_sh_hist_prev, "_SIGNAL_HISTORY_RETRO_REV", 0)) < 4:
-            _necesita_reload_stale = True
-    if not _necesita_reload_stale and "ui.browser_notifications" in sys.modules:
-        _bn_prev = sys.modules.get("ui.browser_notifications")
-        if int(getattr(_bn_prev, "_BROWSER_NOTIF_REV", 0)) < 4:
-            _necesita_reload_stale = True
-    if not _necesita_reload_stale and "ui.sidebar_riesgo_macro" in sys.modules:
-        _srm_prev = sys.modules.get("ui.sidebar_riesgo_macro")
-        if int(getattr(_srm_prev, "_SIDEBAR_RIESGO_REV", 0)) < 4:
-            _necesita_reload_stale = True
-    if not _necesita_reload_stale and "ui.tab_escaner_velas_view" in sys.modules:
-        _tev_prev = sys.modules.get("ui.tab_escaner_velas_view")
-        if int(getattr(_tev_prev, "_TAB_ESCANER_VELAS_REV", 0)) < 6:
-            _necesita_reload_stale = True
-    if not _necesita_reload_stale and "ui.ticker_cache" in sys.modules:
-        _tcache_prev = sys.modules.get("ui.ticker_cache")
-        if int(getattr(_tcache_prev, "_TICKER_CACHE_REV", 0)) < 5:
-            _necesita_reload_stale = True
-    if not _necesita_reload_stale and "ui.tab_posiciones_view" in sys.modules:
-        _tpv_prev = sys.modules.get("ui.tab_posiciones_view")
-        if int(getattr(_tpv_prev, "_TAB_POSICIONES_REV", 0)) < 4:
-            _necesita_reload_stale = True
-    if not _necesita_reload_stale and "advisor.calibracion_probabilidad" in sys.modules:
-        _cp_prev = sys.modules.get("advisor.calibracion_probabilidad")
-        if int(getattr(_cp_prev, "_CALIBRACION_REV", 0)) < 3:
-            _necesita_reload_stale = True
-    if not _necesita_reload_stale and "intraday_advisor" in sys.modules:
-        _ia_prev = sys.modules.get("intraday_advisor")
-        _ia_cls = getattr(_ia_prev, "MultiTimeframeIntradayAdvisor", None)
-        if _ia_cls is not None and (
-            "desac_umbral_bajar" not in inspect.signature(_ia_cls.__init__).parameters
-        ):
-            _necesita_reload_stale = True
-    if _necesita_reload_stale:
+
+    # Recarga automática de módulos: Streamlit solo vigila la carpeta de app.py (ui/), así que si
+    # cambia en disco cualquier .py del proyecto ya cargado (p. ej. signal_history.py), se recargan
+    # TODOS los módulos del proyecto en orden de dependencias. Antes esto se hacía a mano con
+    # números _REV que había que acordarse de subir; ahora se detecta por la fecha del archivo.
+    _ORDEN_RECARGA = (
+        # Base (sin dependencias internas)
+        "config",
+        "sync_scheduler",
+        "stop_loss_calculator",
+        "market_data",
+        "replay_engine",
+        "advisor.contexto_evaluador",
+        "advisor.desaceleracion",
+        "advisor.indicadores_estrategias",
+        "signal_history",
+        "advisor.calibracion_probabilidad",
+        "intraday_advisor",
+        "scanner",
+        "sl_live_sync",
+        "positions_manager",
+        "notifications",
+        # Núcleo e interfaz
+        "nucleo.motor_estado",
+        "nucleo.cola_trabajos",
+        "ui.market_service",
+        "nucleo.ciclo_vivo",
+        "ui.tareas_fondo",
+        "ui.retro_background",
+        "ui.ticker_cache",
+        "ui.sidebar_helpers",
+        "ui.table_controls",
+        "ui.presets_manager",
+        "ui.state_manager",
+        "ui.charts_view",
+        "ui.browser_notifications",
+        "ui.notifications_ntfy",
+        "ui.sidebar_general",
+        "ui.sidebar_riesgo_macro",
+        "ui.sidebar_alertas_ntfy",
+        "ui.sidebar_presets",
+        "ui.sidebar_view",
+        "ui.tab_posiciones_view",
+        "ui.tab_decision_view",
+        "ui.tab_escaner_velas_view",
+        "ui.tab_historial_view",
+    )
+
+    def _modulos_del_proyecto() -> dict:
+        """{nombre: fecha de modificación} de los módulos del proyecto ya cargados."""
+        out = {}
+        raiz = _ROOT_DIR + "/"
+        for _nombre, _mod in list(sys.modules.items()):
+            _arch = getattr(_mod, "__file__", None)
+            if not _arch or _nombre == "__main__" or not str(_arch).startswith(raiz):
+                continue
+            if "/.venv/" in str(_arch) or "/tests/" in str(_arch) or str(_arch).endswith("ui/app.py"):
+                continue
+            try:
+                out[_nombre] = os.stat(_arch).st_mtime_ns
+            except OSError:
+                continue
+        return out
+
+    _fechas_actuales = _modulos_del_proyecto()
+    _fechas_cargadas = getattr(sys, "_warren_fechas_modulos", None)
+    if not isinstance(_fechas_cargadas, dict):
+        _fechas_cargadas = {}
+        setattr(sys, "_warren_fechas_modulos", _fechas_cargadas)
+    _cambiados = [
+        n for n, f in _fechas_actuales.items() if n in _fechas_cargadas and _fechas_cargadas[n] != f
+    ]
+    if _cambiados:
         importlib.invalidate_caches()
-        for _mod_name in (
-            "config",
-            "advisor.desaceleracion",
-            "advisor.calibracion_probabilidad",
-            "intraday_advisor",
-            "positions_manager",
-            "signal_history",
-            "ui.market_service",
-            "ui.ticker_cache",
-            "ui.sidebar_helpers",
-            "ui.table_controls",
-            "ui.presets_manager",
-            "ui.state_manager",
-            "ui.charts_view",
-            "ui.browser_notifications",
-            "ui.notifications_ntfy",
-            "ui.sidebar_general",
-            "ui.sidebar_riesgo_macro",
-            "ui.sidebar_alertas_ntfy",
-            "ui.sidebar_presets",
-            "ui.sidebar_view",
-            "ui.tab_posiciones_view",
-            "ui.tab_decision_view",
-            "ui.tab_escaner_velas_view",
-            "ui.tab_historial_view",
-        ):
+        _resto = sorted(n for n in _fechas_actuales if n not in _ORDEN_RECARGA)
+        for _mod_name in _resto + list(_ORDEN_RECARGA):
             _mod_obj = sys.modules.get(_mod_name)
             if _mod_obj is not None:
                 try:
@@ -159,6 +109,11 @@ with _RELOAD_LOCK:
                 except KeyError:
                     importlib.invalidate_caches()
                     importlib.import_module(_mod_name)
+                except Exception:
+                    pass  # un módulo con error no debe tumbar la recarga del resto
+        _fechas_actuales = _modulos_del_proyecto()
+    _fechas_cargadas.clear()
+    _fechas_cargadas.update(_fechas_actuales)
 
 import pandas as pd
 import streamlit as st
@@ -187,11 +142,17 @@ with _RELOAD_LOCK:
                 proximo_cierre_epoch,
             )
             from ui.browser_notifications import BrowserNotifier
+            from ui import retro_background
+            from nucleo import motor_estado
             from ui.notifications_ntfy import NtfyNotifier
             from ui.sidebar_helpers import ETIQUETAS_MODO_MACRO, ETIQUETAS_SESGO_MACRO
             from ui.state_manager import IntradayStateManager
             from ui.sidebar_view import IntradaySidebarView
-            from ui.market_service import MarketDataService
+            from ui.market_service import (
+                MarketDataService,
+                cuadros_motor_si_coinciden,
+                estado_descarga_intradia_fondo,
+            )
             from ui.tab_decision_view import TabDecisionView
             from ui.tab_escaner_velas_view import TabEscanerVelasView
             from ui.tab_historial_view import TabHistorialView
@@ -281,6 +242,71 @@ class IntradayDashboardApp:
     def _estilo_de_marco(cls, marco: str) -> str:
         return "Swing Trading" if str(marco) in cls.MARCOS_SWING else "Day Trading"
 
+    @staticmethod
+    def _resolver_tema_ntfy(params: dict) -> str:
+        tema_secret = ""
+        try:
+            tema_secret = str(st.secrets.get("NTFY_TOPIC", ""))
+        except Exception:
+            tema_secret = ""
+        return str(params.get("ntfy_tema") or tema_secret).strip()
+
+    def _sincronizar_motor_segundo_plano(
+        self,
+        params: dict,
+        tickers_perm_vivo,
+        guardar_foto: bool = True,
+        firma_eval: str | None = None,
+        extra_tickers=None,
+    ) -> bool:
+        """Guarda la configuración para motor.py y devuelve si el motor está corriendo."""
+        try:
+            if guardar_foto:
+                favoritos_ntfy = list(
+                    dict.fromkeys(
+                        str(t).strip().upper()
+                        for t in st.session_state.get(
+                            "multiselect_favoritos_ejecucion",
+                            st.session_state.get("favoritos_ejecucion", []),
+                        )
+                        if str(t).strip()
+                    )
+                )
+                suprimidas = st.session_state.get("_senales_suprimidas")
+                motor_estado.guardar_foto_config(
+                    {
+                        "params": {
+                            k: v for k, v in params.items()
+                            if k not in ("forzar_recarga",) and not callable(v)
+                        },
+                        "estado_ui": {
+                            k: st.session_state[k]
+                            for k in retro_background.CLAVES_ESTADO_EVALUADOR
+                            if k in st.session_state
+                        },
+                        "tickers_permitidos_vivo": (
+                            None if tickers_perm_vivo is None else sorted(tickers_perm_vivo)
+                        ),
+                        "claves_suprimidas": (
+                            set(suprimidas) if isinstance(suprimidas, (set, list, tuple, dict)) else None
+                        ),
+                        "ntfy_tema": self._resolver_tema_ntfy(params),
+                        "favoritos_ntfy": favoritos_ntfy,
+                        # Para que el motor descargue lo mismo y su Cuadro sea reutilizable aquí
+                        "firma_eval": firma_eval,
+                        "extra_tickers": [str(t).strip().upper() for t in (extra_tickers or []) if str(t).strip()],
+                    }
+                )
+            activo = motor_estado.motor_activo()
+        except Exception:
+            activo = False
+        if activo:
+            st.sidebar.caption(
+                "🛰️ **Motor en segundo plano activo:** él graba las señales en vivo y envía las "
+                "notificaciones ntfy de señales, aunque cierres esta ventana."
+            )
+        return activo
+
     def _procesar_notificaciones(
         self,
         params: dict,
@@ -290,6 +316,7 @@ class IntradayDashboardApp:
         cuadro_est: pd.DataFrame,
         evaluaciones_pos: list[dict] | None = None,
         cierres_auto_pos: list[dict] | None = None,
+        motor_vivo: bool = False,
     ) -> None:
         ntfy_activo = bool(params.get("ntfy_activo", True))
         ntfy_alertas_precio = bool(params.get("ntfy_alertas_precio", True))
@@ -332,7 +359,8 @@ class IntradayDashboardApp:
                 params.get("ntfy_alertar_posiciones", True)
             ),
             modo_async=True,
-            ntfy_movil_senales=bool(params.get("ntfy_movil_senales", True)),
+            # Con el motor activo, él envía las señales por ntfy (la interfaz solo al navegador)
+            ntfy_movil_senales=bool(params.get("ntfy_movil_senales", True)) and not motor_vivo,
             ntfy_movil_alertas=bool(params.get("ntfy_movil_alertas", True)),
             browser_senales=bool(params.get("browser_notif_senales", False)),
             browser_sonido_senales=True,
@@ -597,7 +625,9 @@ class IntradayDashboardApp:
             )
             restante_txt = formatear_cuenta_regresiva(max(0.0, prox_ts - ahora_epoch))
             estado_auto = f"Alineado ({prox_hora_ny} NY · en {restante_txt})"
-            if prox_reint_ts is not None:
+            if estado.get("descarga_fondo_pendiente"):
+                badge_sync = " | **⏳ Descargando vela nueva en segundo plano…**"
+            elif prox_reint_ts is not None:
                 espera_reint = max(0, int(round(float(prox_reint_ts) - ahora_epoch)))
                 intento_sig = min(max_reintentos, intento_sync + 1)
                 badge_sync = (
@@ -725,6 +755,7 @@ class IntradayDashboardApp:
             "proximo_reintento_ts": sync_meta.get("proximo_reintento_ts"),
             "frescura": sync_meta.get("frescura", {}),
             "solo_velas_cerradas": bool(sync_meta.get("solo_velas_cerradas", True)),
+            "descarga_fondo_pendiente": bool(sync_meta.get("descarga_fondo_pendiente", False)),
         }
 
         if not datos_mtf_raw:
@@ -928,6 +959,7 @@ class IntradayDashboardApp:
             "tc_hist_senales",
             "tc_pos_abiertas",
             "auto_refresh",
+            "auto_guardar_config",
             "sync_buffer_seg",
             "grabar_senales",
             "grabar_vivo_alcance",
@@ -1050,10 +1082,28 @@ class IntradayDashboardApp:
             _, scanner_df, advisor_activo, cuadro_ind, cuadro_est = snap_tableros
         else:
             scanner_df = IntradayScanner.generar_ranking_actividad(datos_mtf_visibles)
-            advisor_activo, cuadro_ind, cuadro_est = MarketDataService.construir_advisor_y_tableros(
-                params=params,
-                datos_mtf=datos_mtf,
-            )
+            # Si el motor ya evaluó exactamente estas velas con esta misma configuración, se usa su Cuadro.
+            reuso_motor = None
+            if not modo_replay:
+                try:
+                    reuso_motor = cuadros_motor_si_coinciden(
+                        sync_meta.get("motor_datos_id"),
+                        firma_params_eval,
+                        {
+                            k: st.session_state[k]
+                            for k in retro_background.CLAVES_ESTADO_EVALUADOR
+                            if k in st.session_state
+                        },
+                    )
+                except Exception:
+                    reuso_motor = None
+            if reuso_motor is not None:
+                advisor_activo, cuadro_ind, cuadro_est = reuso_motor
+            else:
+                advisor_activo, cuadro_ind, cuadro_est = MarketDataService.construir_advisor_y_tableros(
+                    params=params,
+                    datos_mtf=datos_mtf,
+                )
             st.session_state["_tableros_eval_cache"] = (
                 cache_key_tableros,
                 scanner_df,
@@ -1289,6 +1339,15 @@ class IntradayDashboardApp:
             tickers_especificos=params.get("grabar_vivo_tickers", []),
             favoritos=favoritos_grabacion,
         )
+        # Motor en segundo plano (motor.py): la interfaz le deja su configuración vigente y,
+        # mientras esté activo, le cede la grabación en vivo y el envío ntfy de señales.
+        motor_vivo = self._sincronizar_motor_segundo_plano(
+            params,
+            tickers_perm_vivo,
+            guardar_foto=not modo_replay,
+            firma_eval=firma_params_eval,
+            extra_tickers=tickers_pos_abiertas,
+        )
         tickers_perm_retro = SignalHistoryManager.resolver_tickers_permitidos_grabacion(
             params.get("grabar_retro_alcance", "Todos los activos"),
             tickers_especificos=params.get("grabar_retro_tickers", []),
@@ -1298,9 +1357,13 @@ class IntradayDashboardApp:
         # 1) Si se salió de Modo Replay con la grabación retrospectiva activa,
         #    completar el barrido desde la última vela adelantada (o la inicial)
         #    hasta el instante de fin indicado (o hasta el presente si no se indicó fin).
+        #    El barrido se ejecuta en un hilo en segundo plano (ui/retro_background.py):
+        #    la interfaz no se bloquea y el avance se muestra en el sidebar (sección Replay).
+        retro_background.consumir_resultado_en_sesion(st.session_state)
+
         barrido_pend = (
-            st.session_state.pop("_retro_barrido_pendiente", None)
-            if not modo_replay
+            st.session_state.get("_retro_barrido_pendiente")
+            if not modo_replay and not retro_background.hay_trabajo_en_curso()
             else None
         )
         if isinstance(barrido_pend, dict) and barrido_pend.get("max_ts_iso"):
@@ -1309,24 +1372,10 @@ class IntradayDashboardApp:
                 datos_mtf_raw, marco=marco_bar, tickers=params.get("tickers")
             )
             fin_bar_iso = str(barrido_pend.get("fin_ts_iso") or "").strip() or None
-            incluir_ini_bar = not bool(barrido_pend.get("inicial_evaluada", False))
             tickers_perm_bar = SignalHistoryManager.resolver_tickers_permitidos_grabacion(
                 barrido_pend.get("alcance_retro", params.get("grabar_retro_alcance", "Todos los activos")),
                 tickers_especificos=barrido_pend.get("tickers_retro", params.get("grabar_retro_tickers", [])),
                 favoritos=barrido_pend.get("favoritos_retro", favoritos_grabacion),
-            )
-            res_bar = SignalHistoryManager.ejecutar_barrido_retrospectivo(
-                instantes=inst_bar,
-                datos_mtf_raw=datos_mtf_raw,
-                marco=marco_bar,
-                params=params,
-                desde_ts_iso=str(barrido_pend["max_ts_iso"]),
-                hasta_ts_iso=fin_bar_iso,
-                incluir_desde=incluir_ini_bar,
-                claves_suprimidas=st.session_state.get("_senales_suprimidas"),
-                recortador_fn=recortar_datos_mtf_en_instante,
-                evaluador_fn=MarketDataService.construir_advisor_y_tableros,
-                tickers_permitidos=tickers_perm_bar,
             )
             etq_dest = "el presente"
             if fin_bar_iso:
@@ -1337,13 +1386,26 @@ class IntradayDashboardApp:
                         if marco_bar in ("1D", "1W")
                         else ts_f_b.strftime("%Y-%m-%d %H:%M NY")
                     )
-            st.session_state["_retro_feedback"] = (
-                "success" if res_bar["senales_nuevas"] > 0 else "info",
-                f"📼 **Grabación retrospectiva completada** hasta **{etq_dest}**: "
-                f"{res_bar['velas_evaluadas']} vela(s) recorrida(s), "
-                f"**{res_bar['senales_nuevas']}** señal(es) nueva(s) registrada(s).",
-            )
-            if res_bar["senales_nuevas"] > 0:
+            estado_ui_bg = {
+                k: st.session_state[k]
+                for k in retro_background.CLAVES_ESTADO_EVALUADOR
+                if k in st.session_state
+            }
+            if retro_background.iniciar_trabajo(
+                instantes=inst_bar,
+                datos_mtf_raw=datos_mtf_raw,
+                marco=marco_bar,
+                params=params,
+                desde_ts_iso=str(barrido_pend["max_ts_iso"]),
+                hasta_ts_iso=fin_bar_iso,
+                incluir_desde=not bool(barrido_pend.get("inicial_evaluada", False)),
+                tickers_permitidos=tickers_perm_bar,
+                estado_ui=estado_ui_bg,
+                etiqueta_destino=etq_dest,
+            ):
+                st.session_state.pop("_retro_barrido_pendiente", None)
+                st.session_state.pop("_retro_msg_sidebar", None)
+                # Volver a dibujar para que el sidebar muestre la barra de avance (el hilo sigue corriendo)
                 try:
                     st.rerun(scope="app")
                 except TypeError:
@@ -1375,7 +1437,93 @@ class IntradayDashboardApp:
                 if fin_iso_r
                 else None
             )
+            ts_ini_r = SignalHistoryManager._normalizar_ts_ny_seguro(
+                sesion_r.get("inicio_ts_iso") or replay_ts_iso
+            )
             nuevas_retro = 0
+            # Si hay una grabación retrospectiva procesándose en segundo plano, no se graba nada en este
+            # ciclo: al terminar, el siguiente paso cubre el hueco desde la última vela grabada.
+            retro_bg_ocupado = retro_background.hay_trabajo_en_curso()
+
+            def _barrido_retro_replay(desde_ts, hasta_ts, incluir: bool) -> tuple[int, str | None]:
+                """Saltos cortos se graban al momento; saltos largos se procesan en segundo plano."""
+                n_velas = len(
+                    SignalHistoryManager.seleccionar_instantes_retrospectivos(
+                        instantes_raw,
+                        desde_ts_iso=desde_ts.isoformat(),
+                        hasta_ts_iso=hasta_ts.isoformat(),
+                        incluir_desde=incluir,
+                    )
+                )
+                if n_velas > _MAX_VELAS_RETRO_EN_LINEA:
+                    estado_ui_bg = {
+                        k: st.session_state[k]
+                        for k in retro_background.CLAVES_ESTADO_EVALUADOR
+                        if k in st.session_state
+                    }
+                    if retro_background.iniciar_trabajo(
+                        instantes=instantes_raw,
+                        datos_mtf_raw=datos_mtf_raw,
+                        marco=marco_activo,
+                        params=params,
+                        desde_ts_iso=desde_ts.isoformat(),
+                        hasta_ts_iso=hasta_ts.isoformat(),
+                        incluir_desde=incluir,
+                        tickers_permitidos=tickers_perm_retro,
+                        estado_ui=estado_ui_bg,
+                        etiqueta_destino=hasta_ts.strftime("%Y-%m-%d %H:%M NY"),
+                    ):
+                        st.session_state["_retro_bg_recien_lanzada"] = True
+                        st.session_state.pop("_retro_msg_sidebar", None)
+                        return 0, hasta_ts.isoformat()
+                    return 0, None
+                res_l = SignalHistoryManager.ejecutar_barrido_retrospectivo(
+                    instantes=instantes_raw,
+                    datos_mtf_raw=datos_mtf_raw,
+                    marco=marco_activo,
+                    params=params,
+                    desde_ts_iso=desde_ts.isoformat(),
+                    hasta_ts_iso=hasta_ts.isoformat(),
+                    incluir_desde=incluir,
+                    recortador_fn=recortar_datos_mtf_en_instante,
+                    evaluador_fn=MarketDataService.construir_advisor_y_tableros,
+                    snapshot_actual=(replay_ts_iso, cuadro_est, cuadro_ind, datos_mtf),
+                    tickers_permitidos=tickers_perm_retro,
+                )
+                return int(res_l["senales_nuevas"]), res_l.get("ultimo_ts_iso") or hasta_ts.isoformat()
+
+            antes_del_inicio_r = (
+                ts_act_r is not None and ts_ini_r is not None and ts_act_r < ts_ini_r
+            )
+            if antes_del_inicio_r:
+                # Retroceder antes del instante en que se inició la grabación: no se graba nada.
+                # La sesión queda lista para volver a grabar desde el inicio cuando el Replay lo alcance.
+                sesion_r["max_ts_iso"] = ts_ini_r.isoformat()
+                sesion_r["inicial_evaluada"] = False
+                sesion_r["antes_del_inicio"] = True
+                # El aviso se muestra en el sidebar, sección Modo Replay.
+                ts_act_r = None  # omite la grabación en este ciclo
+            elif retro_bg_ocupado:
+                ts_act_r = None  # esperar a que termine la grabación en segundo plano
+            elif sesion_r.pop("antes_del_inicio", False) and ts_act_r is not None and ts_ini_r is not None:
+                # Volvió al rango de grabación: graba desde el inicio (inclusive) hasta la vela actual
+                ts_tope_ini = min(ts_act_r, ts_fin_r) if ts_fin_r is not None else ts_act_r
+                if ts_tope_ini >= ts_ini_r:
+                    nuevas_retro, ult_ini = _barrido_retro_replay(ts_ini_r, ts_tope_ini, True)
+                    sesion_r["max_ts_iso"] = ult_ini or ts_ini_r.isoformat()
+                    sesion_r["inicial_evaluada"] = True
+                    ts_act_r = None  # ya evaluado en este ciclo
+            if (
+                ts_act_r is not None
+                and ts_max_r is not None
+                and ts_act_r < ts_max_r
+                and bool(sesion_r.get("inicial_evaluada", False))
+            ):
+                # Retroceder en el Replay rebobina la sesión: se vuelve a grabar desde esta vela al avanzar
+                # (p. ej. tras borrar entradas). Los duplicados se evitan por ticker/día/marco/dirección.
+                sesion_r["max_ts_iso"] = ts_act_r.isoformat()
+                sesion_r["inicial_evaluada"] = False
+                ts_max_r = ts_act_r
             if ts_act_r is not None and ts_max_r is not None:
                 if not bool(sesion_r.get("inicial_evaluada", False)):
                     if ts_fin_r is None or ts_act_r <= ts_fin_r:
@@ -1385,7 +1533,6 @@ class IntradayDashboardApp:
                             datos_mtf=datos_mtf,
                             cuadro_ind=cuadro_ind,
                             grabar_activo=True,
-                            claves_suprimidas=st.session_state.get("_senales_suprimidas"),
                             params=params,
                             origen="Retrospectiva",
                             tickers_permitidos=tickers_perm_retro,
@@ -1397,36 +1544,18 @@ class IntradayDashboardApp:
                         min(ts_act_r, ts_fin_r) if ts_fin_r is not None else ts_act_r
                     )
                     if ts_tope_r > ts_max_r:
-                        res_adv = SignalHistoryManager.ejecutar_barrido_retrospectivo(
-                            instantes=instantes_raw,
-                            datos_mtf_raw=datos_mtf_raw,
-                            marco=marco_activo,
-                            params=params,
-                            desde_ts_iso=ts_max_r.isoformat(),
-                            hasta_ts_iso=ts_tope_r.isoformat(),
-                            incluir_desde=False,
-                            claves_suprimidas=st.session_state.get("_senales_suprimidas"),
-                            recortador_fn=recortar_datos_mtf_en_instante,
-                            evaluador_fn=MarketDataService.construir_advisor_y_tableros,
-                            snapshot_actual=(
-                                replay_ts_iso,
-                                cuadro_est,
-                                cuadro_ind,
-                                datos_mtf,
-                            ),
-                            tickers_permitidos=tickers_perm_retro,
-                        )
-                        nuevas_retro = int(res_adv["senales_nuevas"])
-                        sesion_r["max_ts_iso"] = (
-                            res_adv.get("ultimo_ts_iso") or ts_tope_r.isoformat()
-                        )
+                        nuevas_retro, ult_adv = _barrido_retro_replay(ts_max_r, ts_tope_r, False)
+                        if ult_adv:
+                            sesion_r["max_ts_iso"] = ult_adv
+            if st.session_state.pop("_retro_bg_recien_lanzada", False):
+                nuevas_retro = max(nuevas_retro, 1)  # redibujar para mostrar la barra de avance
             if nuevas_retro > 0:
                 try:
                     st.rerun(scope="app")
                 except TypeError:
                     st.rerun()
 
-        if grabar_activo and not modo_replay:
+        if grabar_activo and not modo_replay and not motor_vivo:
             nuevas_grabadas = SignalHistoryManager.registrar_senales_desde_cuadro(
                 cuadro_est=cuadro_est,
                 marco=marco_activo,
@@ -1449,6 +1578,8 @@ class IntradayDashboardApp:
         if isinstance(fb_retro_top, (tuple, list)) and len(fb_retro_top) == 2:
             if fb_retro_top[0] == "success":
                 slot_fb_retro.success(fb_retro_top[1])
+            elif fb_retro_top[0] == "error":
+                slot_fb_retro.error(fb_retro_top[1])
             else:
                 slot_fb_retro.info(fb_retro_top[1])
         else:
@@ -1462,6 +1593,7 @@ class IntradayDashboardApp:
                 cuadro_ind=cuadro_ind,
                 cuadro_est=cuadro_est,
                 evaluaciones_pos=evaluaciones_pos,
+                motor_vivo=motor_vivo,
             )
 
         self._render_kpis(
@@ -1721,6 +1853,13 @@ class IntradayDashboardApp:
             prox_reint_ts = estado.get("proximo_reintento_ts")
 
             if auto_watch:
+                # Descarga de la vela nueva en segundo plano terminada: refrescar con datos nuevos
+                clave_fondo = st.session_state.get("_descarga_fondo_clave")
+                if clave_fondo is not None and estado_descarga_intradia_fondo(clave_fondo) != "en_curso":
+                    try:
+                        st.rerun(scope="app")
+                    except TypeError:
+                        st.rerun()
                 slot_ahora = calcular_slot_sincronizacion(
                     ahora_epoch, intervalo_seg=intervalo_seg, buffer_seg=buffer_seg
                 )

@@ -21,6 +21,160 @@ from sync_scheduler import (
 
 _REGEX_TICKER_VALIDO = re.compile(r"^[A-Z0-9^][A-Z0-9.\-^=]{0,11}$")
 _TTL_DIARIO_DEFAULT = int(getattr(config, "TTL_HISTORICO_DIARIO_SEG", 1800))
+_MARKET_SERVICE_REV = 3
+
+# --- Descarga intradía en segundo plano (stale-while-revalidate) ---
+# Al cerrar una vela, la nueva descarga corre en un hilo mientras la UI sigue mostrando los
+# datos del bloque anterior; cuando termina, el reloj de sincronización refresca la app.
+import sys as _sys
+import threading as _threading
+
+_DESCARGAS_FONDO = getattr(_sys, "_warren_descargas_intradia_fondo", None)
+if _DESCARGAS_FONDO is None:
+    _DESCARGAS_FONDO = {"lock": _threading.Lock(), "trabajos": {}}
+    setattr(_sys, "_warren_descargas_intradia_fondo", _DESCARGAS_FONDO)
+
+
+def _iniciar_descarga_intradia_fondo(clave: tuple, tickers: tuple, periodo: str,
+                                     horario_extendido: bool, solo_velas_cerradas: bool) -> None:
+    with _DESCARGAS_FONDO["lock"]:
+        trabajos = _DESCARGAS_FONDO["trabajos"]
+        # Limpieza de trabajos viejos (más de 15 min)
+        ahora = time.time()
+        for k in [k for k, v in trabajos.items() if ahora - float(v.get("inicio", ahora)) > 900]:
+            trabajos.pop(k, None)
+        if clave in trabajos:
+            return
+        trabajos[clave] = {"estado": "en_curso", "inicio": ahora}
+
+    def _worker():
+        try:
+            provider = YFinanceMultiTimeframeHandler()
+            datos = provider.descargar_intradia_mtf(
+                list(tickers),
+                periodo=periodo,
+                incluir_extendido=horario_extendido,
+                solo_velas_cerradas=solo_velas_cerradas,
+                ahora_ny=datetime.now(TZ_NY),
+                usar_threads=True,
+                incluir_spy=False,
+            )
+            res = {"estado": "listo", "data": datos if isinstance(datos, dict) else {}, "ts": time.time()}
+        except Exception as exc:  # pragma: no cover - se cae a la descarga normal
+            res = {"estado": "error", "error": str(exc), "ts": time.time()}
+        with _DESCARGAS_FONDO["lock"]:
+            if clave in _DESCARGAS_FONDO["trabajos"]:
+                _DESCARGAS_FONDO["trabajos"][clave].update(res)
+
+    _threading.Thread(target=_worker, daemon=True, name="warren-descarga-intradia").start()
+
+
+# ---------------------------------------------------------------- velas publicadas por el motor
+_MOTOR_ESPERA_MAX_SEG = 90.0  # tras el cierre de vela, cuánto se espera al motor antes de descargar uno mismo
+
+_CACHE_PAQUETE_MOTOR = getattr(_sys, "_warren_cache_paquete_motor", None)
+if _CACHE_PAQUETE_MOTOR is None:
+    _CACHE_PAQUETE_MOTOR = {"lock": _threading.Lock(), "id": None, "paquete": None}
+    setattr(_sys, "_warren_cache_paquete_motor", _CACHE_PAQUETE_MOTOR)
+
+
+def _motor_estado_mod():
+    try:
+        from nucleo import motor_estado
+
+        return motor_estado
+    except Exception:
+        return None
+
+
+def _paquete_motor(id_paquete: str) -> dict | None:
+    """Carga (una vez por proceso) el paquete de velas + Cuadro que publicó el motor."""
+    with _CACHE_PAQUETE_MOTOR["lock"]:
+        if _CACHE_PAQUETE_MOTOR["id"] == id_paquete:
+            return _CACHE_PAQUETE_MOTOR["paquete"]
+    me = _motor_estado_mod()
+    paquete = me.leer_datos_vivo(id_paquete) if me is not None else None
+    if isinstance(paquete, dict):
+        with _CACHE_PAQUETE_MOTOR["lock"]:
+            _CACHE_PAQUETE_MOTOR["id"] = id_paquete
+            _CACHE_PAQUETE_MOTOR["paquete"] = paquete
+    return paquete
+
+
+def _datos_motor_para(slot_sync: int, config_desc: list, requeridos: list, ahora_epoch: float,
+                      intervalo_seg: int, buffer_seg: int) -> tuple[dict | None, bool]:
+    """
+    (paquete, esperar): `paquete` si el motor ya publicó las velas de este bloque con la misma
+    configuración y todos los activos requeridos; `esperar` si el motor está activo y aún las descarga.
+    """
+    me = _motor_estado_mod()
+    if me is None:
+        return None, False
+    try:
+        if not me.motor_activo():
+            return None, False
+        meta = me.leer_meta_datos_vivo()
+    except Exception:
+        return None, False
+    if not isinstance(meta, dict):
+        return None, False
+    if list(meta.get("config") or []) != list(config_desc):
+        return None, False
+    if not set(requeridos) <= set(meta.get("tickers") or []):
+        return None, False
+    slot_meta = int(meta.get("slot") or 0)
+    if slot_meta == int(slot_sync):
+        paquete = _paquete_motor(str(meta.get("id")))
+        return (paquete, False) if isinstance(paquete, dict) else (None, False)
+    if slot_meta < int(slot_sync):
+        inicio_bloque = int(slot_sync) * int(intervalo_seg) + int(buffer_seg)
+        return None, (ahora_epoch - inicio_bloque) < _MOTOR_ESPERA_MAX_SEG
+    return None, False
+
+
+def cuadros_motor_si_coinciden(motor_datos_id, firma_eval: str, estado_ui_actual: dict):
+    """
+    Cuadro ya evaluado por el motor, solo si se evaluó con exactamente las mismas velas, la misma
+    configuración de evaluación y los mismos ajustes de la sesión. Si no, None (se evalúa aquí).
+    """
+    if not motor_datos_id:
+        return None
+    paquete = _paquete_motor(str(motor_datos_id))
+    if not isinstance(paquete, dict) or not paquete.get("cuadros"):
+        return None
+    if paquete.get("firma_eval") != firma_eval:
+        return None
+    if dict(paquete.get("estado_ui") or {}) != dict(estado_ui_actual or {}):
+        return None
+    advisor, cuadro_ind, cuadro_est = paquete["cuadros"]
+    if not isinstance(cuadro_est, pd.DataFrame) or not isinstance(cuadro_ind, pd.DataFrame):
+        return None
+    return advisor, cuadro_ind.copy(), cuadro_est.copy()
+
+
+def estado_descarga_intradia_fondo(clave) -> str | None:
+    """'en_curso', 'listo', 'error' o None si no existe."""
+    if clave is None:
+        return None
+    if isinstance(clave, tuple) and clave[:1] == ("motor",):
+        # Esperando las velas del motor: 'listo' cuando las publica (o se acaba la espera)
+        _, slot_c, config_c, req_c, buffer_c = clave
+        intervalo = int(getattr(config, "SYNC_INTERVALO_SEG", 300))
+        paquete, esperar = _datos_motor_para(slot_c, list(config_c), list(req_c), time.time(), intervalo,
+                                             int(buffer_c))
+        return "en_curso" if (paquete is None and esperar) else "listo"
+    with _DESCARGAS_FONDO["lock"]:
+        t = _DESCARGAS_FONDO["trabajos"].get(clave)
+        return None if t is None else str(t.get("estado"))
+
+
+def _tomar_descarga_intradia_fondo(clave: tuple) -> dict | None:
+    with _DESCARGAS_FONDO["lock"]:
+        t = _DESCARGAS_FONDO["trabajos"].get(clave)
+        if t is None or t.get("estado") == "en_curso":
+            return None
+        _DESCARGAS_FONDO["trabajos"].pop(clave, None)
+        return dict(t)
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -419,6 +573,8 @@ class MarketDataService:
             st.session_state["_sync_reintentos_slot"] = 0
             st.session_state["_sync_proximo_reintento_ts"] = None
             st.session_state["_sync_slot_pausado"] = slot_actual
+            # Recarga manual: en este bloque se descarga de Yahoo, sin usar las velas del motor
+            st.session_state["_sync_forzado_slot"] = slot_actual
 
         if auto_activo and not modo_replay:
             slot_sync = slot_actual
@@ -462,6 +618,44 @@ class MarketDataService:
             intento_sync,
             nonce_manual,
         )
+        # Nivel 0: velas que el motor en segundo plano ya descargó para este mismo bloque
+        #          (misma configuración y todos los activos): se leen del disco en vez de ir a Yahoo.
+        config_desc = [str(params["periodo"]), horario_extendido, solo_velas_cerradas]
+        bloque_diario_m = int(ahora_epoch // ttl_diario_seg)
+        meta_diario_m = (bloque_diario_m, nonce_manual)
+        esperar_motor = False
+        if (
+            auto_activo
+            and not modo_replay
+            and intento_sync == 0
+            and st.session_state.get("_sync_forzado_slot") != slot_sync
+        ):
+            paquete_m, esperar_motor = _datos_motor_para(
+                slot_sync, config_desc, requeridos, ahora_epoch, intervalo_seg, buffer_seg
+            )
+            if isinstance(paquete_m, dict):
+                cache_prev_i = st.session_state.get("_mtf_intradia_cache")
+                if not (isinstance(cache_prev_i, dict) and cache_prev_i.get("meta") == meta_intradia):
+                    intra_m = {tk: m for tk, m in (paquete_m.get("intra") or {}).items() if m}
+                    st.session_state["_mtf_intradia_cache"] = {
+                        "meta": meta_intradia,
+                        "data": intra_m,
+                        "fallidos": {t for t in paquete_m.get("tickers", []) if t not in intra_m},
+                        "descargado_en": float(paquete_m.get("descargado_en") or ahora_epoch),
+                        "motor_id": paquete_m.get("id"),
+                    }
+                cache_prev_d = st.session_state.get("_mtf_diario_cache")
+                if paquete_m.get("bloque_diario") == bloque_diario_m and not (
+                    isinstance(cache_prev_d, dict) and cache_prev_d.get("meta") == meta_diario_m
+                ):
+                    diario_m = {tk: m for tk, m in (paquete_m.get("diario") or {}).items() if m}
+                    st.session_state["_mtf_diario_cache"] = {
+                        "meta": meta_diario_m,
+                        "data": diario_m,
+                        "fallidos": {t for t in paquete_m.get("tickers", []) if t not in diario_m},
+                        "motor_id": paquete_m.get("id"),
+                    }
+
         cache_intra = st.session_state.get("_mtf_intradia_cache")
         if isinstance(cache_intra, dict) and cache_intra.get("meta") == meta_intradia:
             intra_data = dict(cache_intra.get("data", {}))
@@ -477,6 +671,70 @@ class MarketDataService:
                 t for t in requeridos if t not in intra_data and t not in intra_fallidos
             )
         )
+        # Descarga en segundo plano: si cambió el bloque (nueva vela) y tenemos los datos del
+        # bloque anterior para todos los activos, se siguen mostrando mientras llega la descarga.
+        descarga_fondo_pendiente = False
+        st.session_state.pop("_descarga_fondo_clave", None)
+        if (
+            faltantes_intra
+            and auto_activo
+            and not modo_replay
+            and isinstance(cache_intra, dict)
+            and isinstance(cache_intra.get("meta"), tuple)
+            and len(cache_intra["meta"]) == len(meta_intradia)
+        ):
+            meta_prev = cache_intra["meta"]
+            misma_config = (
+                meta_prev[0] == meta_intradia[0]
+                and meta_prev[2] == meta_intradia[2]
+                and meta_prev[3] == meta_intradia[3]
+                and meta_prev[5] == meta_intradia[5]
+            )
+            datos_prev = cache_intra.get("data", {}) or {}
+            fallidos_prev = set(cache_intra.get("fallidos", set()))
+            cubre_todo = all((t in datos_prev) or (t in fallidos_prev) for t in requeridos)
+            if misma_config and cubre_todo and esperar_motor:
+                # El motor está descargando esta vela: se muestra el bloque anterior mientras tanto
+                # (sin descargar lo mismo dos veces). Si tarda demasiado, se descarga aquí.
+                intra_data = dict(datos_prev)
+                intra_fallidos = set(fallidos_prev)
+                descargado_en_epoch = float(cache_intra.get("descargado_en", ahora_epoch))
+                faltantes_intra = ()
+                descarga_fondo_pendiente = True
+                st.session_state["_descarga_fondo_clave"] = (
+                    "motor", int(slot_sync), tuple(config_desc), tuple(sorted(requeridos)), int(buffer_seg)
+                )
+            elif misma_config and cubre_todo:
+                clave_fondo = (tuple(sorted(requeridos)), meta_intradia)
+                listo = _tomar_descarga_intradia_fondo(clave_fondo)
+                if isinstance(listo, dict) and listo.get("estado") == "listo":
+                    nuevos_fondo = listo.get("data", {}) or {}
+                    intra_data = {tk: m for tk, m in nuevos_fondo.items() if m}
+                    intra_fallidos = {t for t in requeridos if t not in intra_data}
+                    descargado_en_epoch = float(listo.get("ts", ahora_epoch))
+                    st.session_state["_mtf_intradia_cache"] = {
+                        "meta": meta_intradia,
+                        "data": intra_data,
+                        "fallidos": intra_fallidos,
+                        "descargado_en": descargado_en_epoch,
+                    }
+                    faltantes_intra = ()
+                elif listo is None:
+                    # En curso (o recién lanzada): mostrar el bloque anterior mientras tanto
+                    _iniciar_descarga_intradia_fondo(
+                        clave_fondo,
+                        tuple(requeridos),
+                        str(params["periodo"]),
+                        horario_extendido,
+                        solo_velas_cerradas,
+                    )
+                    intra_data = dict(datos_prev)
+                    intra_fallidos = set(fallidos_prev)
+                    descargado_en_epoch = float(cache_intra.get("descargado_en", ahora_epoch))
+                    faltantes_intra = ()
+                    descarga_fondo_pendiente = True
+                    st.session_state["_descarga_fondo_clave"] = clave_fondo
+                # estado "error": se cae a la descarga normal (bloqueante) de abajo
         if faltantes_intra:
             nuevos_intra, ts_descarga_intra = cargar_intradia_cacheado(
                 tickers_tuple=faltantes_intra,
@@ -564,6 +822,7 @@ class MarketDataService:
         requiere_reintento = (
             auto_activo
             and not modo_replay
+            and not descarga_fondo_pendiente
             and (frescura["datos_retrasados"] or not datos_mtf)
             and intento_sync < max_reintentos
         )
@@ -578,7 +837,24 @@ class MarketDataService:
         else:
             st.session_state["_sync_proximo_reintento_ts"] = None
 
+        # Velas idénticas a las que usó el motor (permite reutilizar su Cuadro ya evaluado)
+        motor_datos_id = None
+        c_i = st.session_state.get("_mtf_intradia_cache")
+        c_d = st.session_state.get("_mtf_diario_cache")
+        if (
+            not descarga_fondo_pendiente
+            and isinstance(c_i, dict)
+            and isinstance(c_d, dict)
+            and c_i.get("meta") == meta_intradia
+            and c_i.get("motor_id")
+            and c_i.get("motor_id") == c_d.get("motor_id")
+        ):
+            paq_ok = _paquete_motor(str(c_i["motor_id"]))
+            if isinstance(paq_ok, dict) and sorted(paq_ok.get("tickers") or []) == sorted(requeridos):
+                motor_datos_id = c_i["motor_id"]
+
         sync_meta = {
+            "motor_datos_id": motor_datos_id,
             "ultima_vela_spy": frescura["etiqueta_ultima_vela"],
             "descargado_en_epoch": descargado_en_epoch,
             "slot_sync": slot_sync,
@@ -590,6 +866,7 @@ class MarketDataService:
             "proximo_cierre_ts": prox_cierre_ts,
             "frescura": frescura,
             "solo_velas_cerradas": solo_velas_cerradas,
+            "descarga_fondo_pendiente": descarga_fondo_pendiente,
         }
         return datos_mtf, sync_meta
 
@@ -633,35 +910,39 @@ class MarketDataService:
         cls,
         params: dict,
         datos_mtf: dict,
+        estado_ui: dict | None = None,
     ) -> tuple[MultiTimeframeIntradayAdvisor, pd.DataFrame, pd.DataFrame]:
+        # `estado_ui` permite evaluar fuera del hilo de Streamlit (p. ej. grabación en segundo plano)
+        # usando una copia de los valores de la sesión en lugar de st.session_state.
+        ss = st.session_state if estado_ui is None else estado_ui
         ponderacion_activa = bool(
-            st.session_state.get(
+            ss.get(
                 "chk_ponderacion_score",
                 params.get("ponderacion_personalizada_activa", False),
             )
         )
         peso_est = float(
-            st.session_state.get(
+            ss.get(
                 "slider_peso_est", params.get("peso_estrategias", 0.50)
             )
         )
         peso_ind = float(
-            st.session_state.get(
+            ss.get(
                 "slider_peso_ind", params.get("peso_indicadores", 0.30)
             )
         )
         peso_flujo = float(
-            st.session_state.get("slider_peso_flujo", params.get("peso_flujo", 0.20))
+            ss.get("slider_peso_flujo", params.get("peso_flujo", 0.20))
         )
 
         busqueda_1d_activa = bool(
-            st.session_state.get(
+            ss.get(
                 "busqueda_direccional_1d_cb",
                 params.get("busqueda_direccional_1d", False),
             )
         )
         modo_1d_sel = str(
-            st.session_state.get(
+            ss.get(
                 "modo_busqueda_1d_radio",
                 params.get("modo_busqueda_1d", "Solo compras"),
             )
@@ -670,28 +951,28 @@ class MarketDataService:
         sig_rr_base = cfg_r_base["sig_sync_rr"]
         if not cfg_r_base["gestion_riesgo_activa"]:
             _mem_r_off = normalizar_multiplo_r(
-                st.session_state.get(
+                ss.get(
                     "mem_calibracion_objetivo_r",
                     params.get("objetivo_r_calibracion", 1.0),
                 ),
                 default=1.0,
             )
             if (
-                "calibracion_objetivo_r" not in st.session_state
-                or st.session_state.get("_cal_sync_rr_base_sig") != sig_rr_base
+                "calibracion_objetivo_r" not in ss
+                or ss.get("_cal_sync_rr_base_sig") != sig_rr_base
             ):
                 objetivo_r_cal = float(_mem_r_off)
-                st.session_state["calibracion_objetivo_r"] = float(objetivo_r_cal)
-                st.session_state["_cal_sync_rr_base_sig"] = sig_rr_base
+                ss["calibracion_objetivo_r"] = float(objetivo_r_cal)
+                ss["_cal_sync_rr_base_sig"] = sig_rr_base
             else:
                 objetivo_r_cal = normalizar_multiplo_r(
-                    st.session_state.get("calibracion_objetivo_r", _mem_r_off),
+                    ss.get("calibracion_objetivo_r", _mem_r_off),
                     default=_mem_r_off,
                 )
-            st.session_state["mem_calibracion_objetivo_r"] = float(objetivo_r_cal)
+            ss["mem_calibracion_objetivo_r"] = float(objetivo_r_cal)
         else:
             objetivo_r_cal = normalizar_multiplo_r(
-                st.session_state.get(
+                ss.get(
                     "mem_calibracion_objetivo_r",
                     params.get("objetivo_r_calibracion", 1.0),
                 ),

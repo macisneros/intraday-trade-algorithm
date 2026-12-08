@@ -6,10 +6,14 @@ import pandas as pd
 from advisor.desaceleracion import _construir_series_historicas
 import config
 from signal_history import SignalHistoryManager
-from stop_loss_calculator import calcular_distancia_stop_loss, normalizar_metodo_sl
+from stop_loss_calculator import (
+    calcular_distancia_stop_loss,
+    normalizar_direccion_veredicto,
+    normalizar_metodo_sl,
+)
 
 
-_CALIBRACION_REV = 3
+_CALIBRACION_REV = 7
 
 
 def normalizar_multiplo_r(valor, default: float = 1.0) -> float:
@@ -250,6 +254,8 @@ class CalibradorProbabilidad:
     """
 
     MIN_MUESTRAS_DEFAULT = 20
+    # Con |Confluencia| ≤ este valor la dirección no es clara: Prob. Éxito usa la muestra de Ambos.
+    ZONA_AMBOS_CONFLUENCIA = 1.5
     ALPHA_PRIOR = 4.0
 
     @classmethod
@@ -263,7 +269,39 @@ class CalibradorProbabilidad:
         objetivo_r: float = 1.0,
         metodo_sl: str = "ATR + Piso mínimo",
         por_activo: bool = False,
+        por_direccion: bool = True,
     ) -> dict:
+        if por_activo and por_direccion:
+            # Además del modelo combinado (Ambos), un modelo por dirección del veredicto (COMPRA / VENTA),
+            # cada uno con sus sub-modelos por activo.
+            modelo_amb = cls.entrenar_desde_df(
+                df_senales,
+                marco=marco,
+                min_muestras=min_muestras,
+                fuente=fuente,
+                objetivo_r=objetivo_r,
+                metodo_sl=metodo_sl,
+                por_activo=True,
+                por_direccion=False,
+            )
+            por_dir: dict[str, dict] = {}
+            if isinstance(df_senales, pd.DataFrame) and not df_senales.empty and "veredicto" in df_senales.columns:
+                dir_col = df_senales["veredicto"].apply(normalizar_direccion_veredicto)
+                for d in ("COMPRA", "VENTA"):
+                    m_d = cls.entrenar_desde_df(
+                        df_senales[dir_col == d],
+                        marco=marco,
+                        min_muestras=min_muestras,
+                        fuente=fuente,
+                        objetivo_r=objetivo_r,
+                        metodo_sl=metodo_sl,
+                        por_activo=True,
+                        por_direccion=False,
+                    )
+                    m_d["direccion"] = d
+                    por_dir[d] = m_d
+            modelo_amb["por_direccion"] = por_dir
+            return modelo_amb
         if por_activo:
             # Modelo global + un sub-modelo por activo (4º criterio: +R, método de R, Ajustes Avanzados y Activo).
             modelo_g = cls.entrenar_desde_df(
@@ -437,6 +475,75 @@ class CalibradorProbabilidad:
             "bins": [],
             "activo": tk,
         }
+
+    @staticmethod
+    def modelo_para_direccion(modelo: dict | None, direccion: str | None) -> dict | None:
+        """
+        Devuelve el modelo de la dirección ('COMPRA' / 'VENTA') si se entrenó por dirección.
+        Con 'Ambos' (o sin dirección) devuelve el combinado. Si la dirección no tiene señales,
+        devuelve un modelo vacío (muestra 0), nunca el combinado.
+        """
+        if not isinstance(modelo, dict):
+            return modelo
+        d = normalizar_direccion_veredicto(direccion)
+        if d is None or not isinstance(modelo.get("por_direccion"), dict):
+            return modelo
+        sub_d = modelo["por_direccion"].get(d)
+        if isinstance(sub_d, dict):
+            return sub_d
+        return {
+            "suficiente": False,
+            "n_total": 0,
+            "exitos_total": 0,
+            "tasa_base_pct": None,
+            "marco": modelo.get("marco", "Todos"),
+            "fuente": modelo.get("fuente", ""),
+            "objetivo_r": modelo.get("objetivo_r", 1.0),
+            "metodo_sl": modelo.get("metodo_sl", ""),
+            "config_mezcladas": False,
+            "min_muestras": int(modelo.get("min_muestras", CalibradorProbabilidad.MIN_MUESTRAS_DEFAULT)),
+            "bins": [],
+            "por_ticker": {},
+            "direccion": d,
+        }
+
+    @staticmethod
+    def direccion_de_senal(veredicto, score=None) -> str | None:
+        """
+        Dirección con la que se busca la probabilidad: la del veredicto (COMPRA/VENTA, incluidas las
+        variantes 'DESACELERANDO' o 'SIN CAPITAL'). Si el veredicto no es compra ni venta (neutral),
+        devuelve None → se usa el modelo combinado de Ambos. `score` se conserva por compatibilidad.
+        """
+        d = normalizar_direccion_veredicto(veredicto)
+        if d is not None:
+            return d
+        v = str(veredicto or "").strip().upper()
+        if v.startswith("COMPRA"):
+            return "COMPRA"
+        if v.startswith("VENTA"):
+            return "VENTA"
+        return None
+
+    @staticmethod
+    def modelo_para_senal(modelo: dict | None, ticker: str | None, veredicto=None, score=None) -> dict | None:
+        """
+        Modelo de la dirección y, dentro de él, el del activo. La dirección se toma del SIGNO de la
+        confluencia (> +1.5 → COMPRA, < -1.5 → VENTA; entre -1.5 y +1.5, ambos inclusive → Ambos);
+        solo si no hay confluencia se usa el veredicto.
+        """
+        direccion = None
+        try:
+            sc = float(score)
+            if np.isfinite(sc):
+                lim = CalibradorProbabilidad.ZONA_AMBOS_CONFLUENCIA
+                direccion = "COMPRA" if sc > lim else ("VENTA" if sc < -lim else None)
+            else:
+                direccion = CalibradorProbabilidad.direccion_de_senal(veredicto)
+        except (TypeError, ValueError):
+            direccion = CalibradorProbabilidad.direccion_de_senal(veredicto)
+        return CalibradorProbabilidad.modelo_para_activo(
+            CalibradorProbabilidad.modelo_para_direccion(modelo, direccion), ticker
+        )
 
     @staticmethod
     def predecir_probabilidad(modelo: dict | None, score: float | None) -> dict:
@@ -679,6 +786,7 @@ class CalibradorProbabilidad:
                                 {
                                     "ticker": str(tk).upper(),
                                     "marco": str(marco),
+                                    "veredicto": dir_str,
                                     "confluencia": round(sc, 2),
                                     "exito_1r": int(res_1r["exito_1r"]),
                                     "mfe_r_final": res_1r["mfe_r"],
@@ -688,7 +796,7 @@ class CalibradorProbabilidad:
                 dir_prev = dir_cur
 
         out = pd.DataFrame(
-            filas, columns=["ticker", "marco", "confluencia", "exito_1r", "mfe_r_final", "mae_r_final"]
+            filas, columns=["ticker", "marco", "veredicto", "confluencia", "exito_1r", "mfe_r_final", "mae_r_final"]
         )
         out.attrs["errores"] = errores
         return out

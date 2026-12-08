@@ -14,9 +14,47 @@ from signal_history import (
     normalizar_alcance_grabacion,
     normalizar_direccion_grabacion,
 )
+from ui import retro_background
+
+_SIDEBAR_ALERTAS_REV = 4
 from ui.sidebar_helpers import ahora_ny_str, expander_persistente
 from ui.ticker_cache import precargar_campo_cache, render_boton_cargar_cache
 
+
+
+@st.fragment(run_every=2)
+def _render_progreso_retro_background() -> None:
+    """Barra de avance de la grabación retrospectiva en segundo plano (se refresca sola)."""
+    est = retro_background.estado_trabajo()
+    if not isinstance(est, dict) or est.get("estado") not in ("preparando", "en_curso"):
+        # Terminó: recargar la app completa para mostrar el resultado y el historial actualizado
+        st.rerun(scope="app")
+        return
+    total = est.get("velas_total")
+    hechas = int(est.get("velas_hechas", 0) or 0)
+    nuevas = int(est.get("senales_nuevas", 0) or 0)
+    ts_u = SignalHistoryManager._normalizar_ts_ny_seguro(est.get("ultimo_ts_iso"))
+    etq_u = ts_u.strftime("%d/%m/%Y %H:%M NY") if ts_u is not None else ""
+    donde = "en el motor 🛰️" if est.get("en_motor") else "en segundo plano"
+    if isinstance(total, int) and total > 0:
+        st.progress(
+            min(1.0, hechas / total),
+            text=(
+                f"📼 Grabación retrospectiva {donde}: **{hechas}/{total}** velas · "
+                f"**{nuevas}** señal(es) nueva(s) · va en {etq_u}"
+            ),
+        )
+    else:
+        st.info(f"📼 Preparando grabación retrospectiva {donde}…")
+    if est.get("en_motor"):
+        st.caption("Sigue grabando aunque cierres o recargues esta ventana.")
+    st.button(
+        "⏹️ Cancelar grabación retrospectiva",
+        key="btn_cancelar_barrido_retro",
+        use_container_width=True,
+        on_click=retro_background.cancelar_trabajo,
+        help="Detiene el resto de la grabación. Lo que ya se grabó se conserva.",
+    )
 
 def _leer_secret_seguro(clave: str, default: str = "") -> str:
     try:
@@ -1206,6 +1244,28 @@ def render_registro_senales(
             st.session_state.pop("chk_retro_definir_fin", None)
             st.session_state.pop("chk_retro_volver_vivo", None)
 
+        # Progreso de la grabación retrospectiva que corre en segundo plano al salir de Replay
+        # (si acaba de terminar, se recoge aquí para que el aviso salga ya en este ciclo)
+        retro_background.consumir_resultado_en_sesion(st.session_state)
+        msg_sb = st.session_state.get("_retro_msg_sidebar")
+        if isinstance(msg_sb, (tuple, list)) and len(msg_sb) == 2 and not retro_background.hay_trabajo_en_curso():
+            nivel_sb, txt_sb = msg_sb
+            {"success": st.success, "error": st.error}.get(nivel_sb, st.info)(txt_sb)
+            if st.button("Cerrar aviso", key="btn_cerrar_msg_retro_sb"):
+                st.session_state.pop("_retro_msg_sidebar", None)
+                st.rerun()
+        if retro_background.hay_trabajo_en_curso():
+            _render_progreso_retro_background()
+        else:
+            pend_prog = st.session_state.get("_retro_barrido_pendiente")
+            if isinstance(pend_prog, dict) and pend_prog.get("max_ts_iso") and modo_replay_prev:
+                ts_p = SignalHistoryManager._normalizar_ts_ny_seguro(pend_prog.get("max_ts_iso"))
+                etq_p = ts_p.strftime("%d/%m/%Y %H:%M NY") if ts_p is not None else ""
+                st.info(
+                    f"⏸️ Grabación retrospectiva pendiente (desde **{etq_p}**). "
+                    "Se completará en segundo plano al salir de Modo Replay."
+                )
+
         grabar_senales = bool(
             st.toggle(
                 "🔴 Grabar señales en vivo",
@@ -1239,20 +1299,42 @@ def render_registro_senales(
                 disabled=False,
             )
 
+        # Mientras una grabación retrospectiva se procesa en segundo plano no se puede iniciar otra
+        # (hasta que termine o se cancele).
+        # (Si la grabación actual ya está encendida, p. ej. un salto largo dentro de Replay que se procesa
+        # por detrás, se deja encendida: el bloqueo solo impide INICIAR una grabación nueva.)
+        retro_bg_en_curso = retro_background.hay_trabajo_en_curso() and not bool(
+            st.session_state.get("toggle_grabar_retrospectiva", False)
+        )
         grabar_retro = bool(
             st.toggle(
                 "📼 Grabar señales retrospectivas",
                 key="toggle_grabar_retrospectiva",
-                disabled=not modo_replay_prev,
+                disabled=(not modo_replay_prev) or retro_bg_en_curso,
                 help=(
-                    "Solo disponible desde Modo Replay. Registra las señales conforme avanzas hacia adelante "
-                    "en el tiempo (marcadas como Retrospectiva; retroceder no capta señales). "
+                    "Bloqueado mientras se procesa otra grabación retrospectiva en segundo plano: "
+                    "espera a que termine o cancélala. "
+                    if retro_bg_en_curso
+                    else ""
+                )
+                + (
+                    "Solo disponible desde Modo Replay. La grabación empieza en la vela donde está el Replay al "
+                    "activar este toggle: coloca primero el Replay en la fecha desde la que quieres grabar y luego "
+                    "actívalo. Registra las señales conforme avanzas hacia adelante "
+                    "en el tiempo (marcadas como Retrospectiva). Si retrocedes, la grabación se reinicia desde "
+                    "esa vela: graba la vela a la que llegas y vuelve a grabar al avanzar, por ejemplo tras borrar "
+                    "entradas. No se duplican señales del mismo activo, día, marco y dirección. "
                     "Si sales de Replay con este toggle activo, completará el barrido desde la última vela "
                     "adelantada hasta el fin indicado (o hasta el presente si no se definió fin)."
                 ),
             )
         )
-        if not modo_replay_prev:
+        if retro_bg_en_curso and modo_replay_prev:
+            st.caption(
+                "🔒 Grabación retrospectiva bloqueada: hay otra procesándose en segundo plano. "
+                "Espera a que termine o pulsa **⏹️ Cancelar grabación retrospectiva**."
+            )
+        if not modo_replay_prev or retro_bg_en_curso:
             grabar_retro = False
         if grabar_retro and not prev_grabar_retro and modo_replay_prev:
             st.session_state["_senales_suprimidas"] = set()
@@ -1555,6 +1637,15 @@ def render_registro_senales(
                         )
                         or ini_obj
                     )
+                    if ts_actual < ini_obj:
+                        st.warning(
+                            "⏪ Estás retrocediendo a un instante previo al inicio de la grabación retrospectiva "
+                            f"(**{ini_obj.strftime('%d/%m/%Y %H:%M')}** NY). Las señales capturadas en este punto "
+                            "**no serán grabadas**. La grabación se reanudará cuando el Replay vuelva a ese instante "
+                            "o uno posterior. Para grabar desde esta vela, apaga y vuelve a activar "
+                            "**📼 Grabar señales retrospectivas**."
+                        )
+
                     instantes_fin = [t for t in instantes if t >= ini_obj] or [ts_actual]
                     definir_fin = bool(
                         st.checkbox(

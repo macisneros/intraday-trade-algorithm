@@ -5,6 +5,8 @@ import yfinance as yf
 
 from sync_scheduler import filtrar_velas_cerradas_intradia
 
+_MARKET_DATA_REV = 2
+
 
 class YFinanceMultiTimeframeHandler:
     """Descarga velas de 5m, 1d y 1wk desde yfinance y construye 15m, 1h, 4h, 1D y 1W."""
@@ -622,13 +624,18 @@ class YFinanceMultiTimeframeHandler:
             and d["Fecha"].nunique() >= 2
         ):
             # Time-of-Day RVOL: compara cada vela con la misma franja HH:MM de sesiones previas
-            franja_hhmm = pd.Series(d.index.strftime("%H:%M"), index=d.index)
-            vol_prom_tod = (
-                d["Volume"]
-                .groupby(franja_hhmm)
-                .transform(lambda s: s.shift(1).rolling(20, min_periods=2).mean())
-                .replace(0, np.nan)
+            # Clave numérica HH*60+MM (equivale a la franja "HH:MM") y cálculo vectorizado por grupo
+            franja_min = np.asarray(d.index.hour * 60 + d.index.minute)
+            vol_pos = pd.Series(d["Volume"].to_numpy(dtype=float), index=pd.RangeIndex(len(d)))
+            vol_prev_franja = vol_pos.groupby(franja_min).shift(1)
+            prom_pos = (
+                vol_prev_franja.groupby(franja_min)
+                .rolling(20, min_periods=2)
+                .mean()
+                .reset_index(level=0, drop=True)
+                .sort_index()
             )
+            vol_prom_tod = pd.Series(prom_pos.to_numpy(), index=d.index).replace(0, np.nan)
             vol_prom = vol_prom_tod.fillna(vol_prom_roll)
         else:
             vol_prom = vol_prom_roll

@@ -276,12 +276,23 @@ class TestMarketServiceSyncCaching(unittest.TestCase):
             self.assertEqual(llamadas_intra[-1][0], ("AAPL",))
             self.assertEqual(llamadas_diario[-1][0], ("AAPL",))
 
-            # 5) Siguiente bloque 5m (09:55:20 NY): refresca 5m, pero 1D/1W sigue cacheado (TTL 30m)
+            # 5) Siguiente bloque 5m (09:55:20 NY): la vela nueva se descarga en segundo plano
+            #    (se siguen mostrando los datos del bloque anterior) y 1D/1W sigue cacheado (TTL 30m)
             t_actual[0] = datetime(2026, 12, 3, 9, 55, 20, tzinfo=TZ_NY).timestamp()
             n_diario_antes = len(llamadas_diario)
-            MarketDataService.obtener_datos_mtf_con_meta(params_add)
+            n_intra_antes = len(llamadas_intra)
+            descargas_fondo: list[tuple] = []
+            with patch(
+                "ui.market_service._iniciar_descarga_intradia_fondo",
+                side_effect=lambda clave, *a, **k: descargas_fondo.append(clave),
+            ):
+                datos5, meta5 = MarketDataService.obtener_datos_mtf_con_meta(params_add)
             self.assertEqual(len(llamadas_diario), n_diario_antes)
-            self.assertEqual(llamadas_intra[-1][2], 0)  # reinicia intento_sync a 0
+            self.assertEqual(len(llamadas_intra), n_intra_antes)  # sin descarga bloqueante
+            self.assertTrue(meta5["descarga_fondo_pendiente"])
+            self.assertIn("NVDA", datos5)
+            self.assertEqual(len(descargas_fondo), 1)
+            self.assertEqual(descargas_fondo[0][1][4], 0)  # reinicia intento_sync a 0
 
     def test_persistencia_csv_y_formato_barra_estado(self):
         fake_ss: dict = {}

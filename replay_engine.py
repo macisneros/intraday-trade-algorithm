@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from collections import OrderedDict
+import threading
+
 import pandas as pd
 from market_data import YFinanceMultiTimeframeHandler
 
 
 TZ_NY = "America/New_York"
+_REPLAY_ENGINE_REV = 3
 
 MIN_VELAS_REPLAY = {
     "5m": 15,
@@ -217,6 +221,36 @@ def _construir_semanal_sin_fuga(
     )
 
 
+# Memoria de recortes ya calculados: el mismo ticker, con los mismos datos base y el mismo
+# instante, produce siempre el mismo recorte. Acelera regrabar un rango o moverse por Replay.
+_CACHE_RECORTES: "OrderedDict[tuple, dict[str, pd.DataFrame]]" = OrderedDict()
+_MAX_CACHE_RECORTES = 400
+_LOCK_CACHE_RECORTES = threading.Lock()
+
+
+def _firma_info_ticker(info: dict) -> tuple:
+    """Huella barata de los datos base de un ticker (cambia si llegan velas nuevas o se revisan)."""
+    partes = []
+    for marco in sorted(str(k) for k in info.keys()):
+        df = info.get(marco)
+        if not isinstance(df, pd.DataFrame) or df.empty:
+            partes.append((marco, 0))
+            continue
+        ult = df.iloc[-1]
+        partes.append(
+            (
+                marco,
+                len(df),
+                int(pd.Timestamp(df.index[0]).value),
+                int(pd.Timestamp(df.index[-1]).value),
+                float(ult.get("Close", float("nan"))),
+                float(ult.get("Volume", float("nan"))),
+                float(df["Close"].sum()) if "Close" in df.columns else 0.0,
+            )
+        )
+    return tuple(partes)
+
+
 def recortar_datos_mtf_en_instante(
     datos_mtf: dict | None,
     instante_ny: pd.Timestamp | str,
@@ -240,6 +274,20 @@ def recortar_datos_mtf_en_instante(
     for ticker, info in datos_mtf.items():
         if not isinstance(info, dict):
             continue
+
+        clave_cache = None
+        try:
+            clave_cache = (str(ticker), _firma_info_ticker(info), int(fin_5m_ny.value), int(ts_ny.value), marco_str)
+        except Exception:
+            clave_cache = None
+        if clave_cache is not None:
+            with _LOCK_CACHE_RECORTES:
+                guardado = _CACHE_RECORTES.get(clave_cache)
+                if guardado is not None:
+                    _CACHE_RECORTES.move_to_end(clave_cache)
+            if guardado is not None:
+                salida[ticker] = {k: v.copy() for k, v in guardado.items()}
+                continue
 
         nuevos: dict[str, pd.DataFrame] = {}
 
@@ -329,5 +377,11 @@ def recortar_datos_mtf_en_instante(
         nuevos["1W"] = df_1w_cut
 
         salida[ticker] = nuevos
+        if clave_cache is not None:
+            copia_cache = {k: v.copy() for k, v in nuevos.items()}
+            with _LOCK_CACHE_RECORTES:
+                _CACHE_RECORTES[clave_cache] = copia_cache
+                while len(_CACHE_RECORTES) > _MAX_CACHE_RECORTES:
+                    _CACHE_RECORTES.popitem(last=False)
 
     return salida

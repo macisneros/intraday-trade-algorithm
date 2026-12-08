@@ -707,11 +707,14 @@ class TabDecisionView:
             if "Impulso" in cuadro_est.columns
             else pd.Series("-", index=cuadro_est.index)
         )
+        # Prob. Éxito según el activo y el signo de la Confluencia de cada fila (+ compras / − ventas)
         df_ejecucion["Prob_1R"] = [
             self.formatear_prob_exito(
-                CalibradorProbabilidad.modelo_para_activo(modelo_calibracion, tk_p), sc
+                CalibradorProbabilidad.modelo_para_senal(modelo_calibracion, tk_p, ver_p, sc), sc
             )
-            for tk_p, sc in zip(df_ejecucion["Ticker"], df_ejecucion["Confluencia"])
+            for tk_p, sc, ver_p in zip(
+                df_ejecucion["Ticker"], df_ejecucion["Confluencia"], df_ejecucion["Veredicto"]
+            )
         ]
 
         cfg_r_col = resolver_config_r_calibracion(params)
@@ -740,8 +743,9 @@ class TabDecisionView:
             f"y pérdida -1R (= 1 ÷ (1 + R)). Una probabilidad por encima del equilibrio es ganadora aunque parezca baja.\n"
             f"- **EV**: expectativa por operación en R = p × {obj_r_col_num:g} − (1 − p), sin comisiones ni deslizamiento. "
             "Ej.: EV +0.30R = ganas en promedio 0.30 veces lo que arriesgas por operación.\n"
-            "- La probabilidad se busca **por activo**: solo con señales del mismo ticker grabadas con el mismo "
-            "**+R**, **método de 1R** y **Ajustes Avanzados**. Si ese activo no tiene muestra suficiente, se muestra **Muestra baja (n/20)**.\n"
+            "- La probabilidad se busca **por activo y por dirección**: solo con señales del mismo ticker grabadas con el mismo "
+            "**+R**, **método de 1R** y **Ajustes Avanzados**, y de la dirección que indica el **signo de la Confluencia** "
+            "(mayor que +1.5 → compras, menor que -1.5 → ventas, entre -1.5 y +1.5 → ambas). Si no hay muestra suficiente, se muestra **Muestra baja (n/20)**.\n"
             "  - **EV > 0**: la estrategia gana dinero a largo plazo, aunque pierdas más veces de las que ganas.\n"
             f"  - **EV = 0**: a largo plazo ni ganas ni pierdes. Es lo que pasa justo en el % de equilibrio "
             f"({equil_pct_col:.1f}% con {etq_r_col}).\n"

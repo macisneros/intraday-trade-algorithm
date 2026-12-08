@@ -28,10 +28,11 @@ from ui.table_controls import (
     evaluar_filtros_tabla,
     render_controles_tabla,
 )
+from ui import tareas_fondo
 from ui.ticker_cache import render_barra_guardar_cache_tabla
 
 _HIST_EDITOR_BASE_FREEZE = True
-_TAB_HISTORIAL_REV = 6
+_TAB_HISTORIAL_REV = 10
 
 
 def _rerun_app() -> None:
@@ -90,6 +91,16 @@ def _auto_guardar_edicion_cb(editor_key: str) -> None:
     if not cambios_por_id:
         return
 
+    # Leer-modificar-escribir bajo bloqueo: el motor en segundo plano puede estar grabando a la vez
+    bloqueo = getattr(SignalHistoryManager, "bloqueo_historial", None)
+    if bloqueo is None:
+        _aplicar_cambios_editor_por_id(cambios_por_id)
+        return
+    with bloqueo():
+        _aplicar_cambios_editor_por_id(cambios_por_id)
+
+
+def _aplicar_cambios_editor_por_id(cambios_por_id: dict) -> None:
     df_hist = SignalHistoryManager.cargar_historial()
     if df_hist.empty:
         return
@@ -112,6 +123,21 @@ def _auto_guardar_edicion_cb(editor_key: str) -> None:
 
 class TabHistorialView:
     """Renderiza la pestaña 4️⃣ Historial de Señales (sin campos de gestión de capital)."""
+
+    @staticmethod
+    @st.fragment(run_every=2)
+    def _render_espera_calibracion_fondo(clave_bg) -> None:
+        """Aviso mientras la muestra de velas se calcula por detrás; refresca la app al terminar."""
+        if tareas_fondo.estado(clave_bg) != "en_curso":
+            try:
+                st.rerun(scope="app")
+            except TypeError:
+                st.rerun()
+            return
+        st.caption(
+            "⏳ Calculando la muestra de velas en segundo plano… "
+            "Mientras tanto se muestra la última muestra disponible; la gráfica se actualizará sola."
+        )
 
     @staticmethod
     def _resumen_por_setup(df_eval: pd.DataFrame) -> pd.DataFrame:
@@ -228,6 +254,7 @@ class TabHistorialView:
         params: dict | None,
         *,
         gestion_riesgo_activa: bool,
+        contenedor_cfg_r=None,
     ) -> dict:
         """Renderiza el menú de Stop Loss (1R) usado cuando Gestión de Riesgo está desactivada."""
         p = params if isinstance(params, dict) else {}
@@ -298,7 +325,7 @@ class TabHistorialView:
                 f"{conteo_r_grab.get(op, 0)} señal(es){marca}"
             )
 
-        st.selectbox(
+        (contenedor_cfg_r if contenedor_cfg_r is not None else st).selectbox(
             "Configuración de 1R grabada:",
             options=opciones_cfg_r,
             format_func=_fmt_cfg_r,
@@ -603,7 +630,9 @@ class TabHistorialView:
             marca = " · ✅ = actual" if op == av_actual_txt else ""
             return f"{op}  —  {conteo_av.get(op, 0)} señal(es){marca}"
 
-        ajustes_sel = st.selectbox(
+        # Los tres selectores de la muestra (Ajustes · Activo · Configuración de 1R) en una sola fila
+        col_sel_av, col_sel_act, col_sel_ver, col_sel_cfg_r = st.columns(4)
+        ajustes_sel = col_sel_av.selectbox(
             "Ajustes Avanzados de la muestra:",
             options=opciones_av,
             format_func=_fmt_opc_av,
@@ -630,7 +659,7 @@ class TabHistorialView:
         opciones_act = ["Todos"] + sorted(conteo_act, key=lambda k: (-conteo_act[k], k))
         if st.session_state.get("calibracion_activo_sel") not in opciones_act:
             st.session_state["calibracion_activo_sel"] = "Todos"
-        activo_sel_cal = st.selectbox(
+        activo_sel_cal = col_sel_act.selectbox(
             "Activo de la muestra:",
             options=opciones_act,
             format_func=lambda a: (
@@ -646,9 +675,43 @@ class TabHistorialView:
                 "solo como referencia. El conteo es de señales grabadas (antes de filtrar por +R, método y ajustes)."
             ),
         )
+        # Selector de Veredicto: el Tablero busca Prob. Éxito con el modelo de la dirección de cada fila.
+        conteo_ver = {"COMPRA": 0, "VENTA": 0}
+        if isinstance(df_eval_hist, pd.DataFrame) and "veredicto" in df_eval_hist.columns:
+            df_ver_src = df_eval_hist
+            if filtrar_marco and "marco" in df_ver_src.columns:
+                df_ver_src = df_ver_src[df_ver_src["marco"].astype(str).str.strip() == str(marco_activo)]
+            for v_ver in df_ver_src["veredicto"]:
+                d_ver = CalibradorProbabilidad.direccion_de_senal(v_ver)
+                if d_ver in conteo_ver:
+                    conteo_ver[d_ver] += 1
+        opciones_ver = ["Ambos", "COMPRA", "VENTA"]
+        if st.session_state.get("calibracion_veredicto_sel") not in opciones_ver:
+            st.session_state["calibracion_veredicto_sel"] = "Ambos"
+        veredicto_sel_cal = col_sel_ver.selectbox(
+            "Veredicto de la muestra:",
+            options=opciones_ver,
+            format_func=lambda v: (
+                f"↕️ Ambos ({conteo_ver['COMPRA'] + conteo_ver['VENTA']} señal(es) grabada(s))"
+                if v == "Ambos"
+                else (
+                    f"🟢 Compra ({conteo_ver['COMPRA']} señal(es) grabada(s))"
+                    if v == "COMPRA"
+                    else f"🔴 Venta ({conteo_ver['VENTA']} señal(es) grabada(s))"
+                )
+            ),
+            key="calibracion_veredicto_sel",
+            help=(
+                "Dirección de las señales de la muestra. La columna Prob. Éxito del Tablero se calcula también "
+                "POR DIRECCIÓN según la Confluencia de cada fila: mayor que +1.5 → muestra de compras, "
+                "menor que -1.5 → muestra de ventas, entre -1.5 y +1.5 → Ambos. Elige Compra o Venta para ver "
+                "esa curva; 'Ambos' muestra la muestra combinada solo como referencia."
+            ),
+        )
         sl_cfg_cal = TabHistorialView._render_menu_sl_calibracion(
             params,
             gestion_riesgo_activa=bool(cfg_r_base["gestion_riesgo_activa"]),
+            contenedor_cfg_r=col_sel_cfg_r,
         )
         params_cal = (
             {**(params if isinstance(params, dict) else {}), "sl_cfg_calibracion": sl_cfg_cal}
@@ -688,6 +751,11 @@ class TabHistorialView:
         # La muestra de velas depende de +R, método de 1R y Ajustes Avanzados vigentes.
         key_cache_velas = (str(marco_activo), firma_cal, av_actual_txt)
 
+        # Muestras de velas generadas antes de grabar el veredicto: se regeneran (hacen falta para Compra/Venta).
+        _df_v_prev = velas_cache_map.get(key_cache_velas)
+        if isinstance(_df_v_prev, pd.DataFrame) and not _df_v_prev.empty and "veredicto" not in _df_v_prev.columns:
+            velas_cache_map.pop(key_cache_velas, None)
+
         # Auto-recalibración: si cambia el umbral de confluencia (u otro ajuste, +R o método de 1R) y aún no
         # hay muestra de velas para esa configuración, se genera sola para que la curva se actualice al instante.
         auto_recalibrar_velas = bool(
@@ -698,61 +766,99 @@ class TabHistorialView:
             and isinstance(datos_mtf, dict)
             and bool(datos_mtf)
         )
+        # La muestra de velas se genera en segundo plano (ui/tareas_fondo.py): la pestaña no se bloquea
+        # y mientras tanto se muestra la última muestra disponible para este marco.
+        token_cal = st.session_state.get("_cal_bg_token")
+        if not token_cal:
+            import uuid as _uuid
+
+            token_cal = _uuid.uuid4().hex
+            st.session_state["_cal_bg_token"] = token_cal
+        clave_bg_cal = ("cal_velas", token_cal, key_cache_velas)
+        auto_flags = st.session_state.setdefault("_cal_bg_auto", {})
         if (recalibrar_btn or auto_recalibrar_velas) and advisor_activo is not None and isinstance(datos_mtf, dict):
-            df_velas_cal = CalibradorProbabilidad.generar_muestra_historica_desde_mtf(
-                advisor=advisor_activo,
-                datos_mtf=datos_mtf,
-                marco=marco_activo,
-                max_velas=180,
-                mult_atr_sl=float(cfg_r["sl_cfg"].get("mult_atr_sl", 1.50)),
-                objetivo_r=cfg_r["objetivo_r"],
-                sl_cfg=cfg_r["sl_cfg"],
-            )
-            velas_cache_map[key_cache_velas] = df_velas_cal
-            errores_velas = df_velas_cal.attrs.get("errores", {}) if isinstance(df_velas_cal, pd.DataFrame) else {}
-            n_velas_cal = len(df_velas_cal) if isinstance(df_velas_cal, pd.DataFrame) else 0
-            msgs_velas: list[tuple[str, str]] = []
-            if errores_velas:
-                detalle_err = "; ".join(f"{tk}: {msg}" for tk, msg in list(errores_velas.items())[:5])
-                msgs_velas.append(
-                    ("warning", f"⚠️ No se pudo evaluar {len(errores_velas)} activo(s) con las velas actuales → {detalle_err}")
+            if recalibrar_btn:
+                velas_cache_map.pop(key_cache_velas, None)
+            _adv_bg, _datos_bg, _marco_bg = advisor_activo, datos_mtf, marco_activo
+            _cfg_bg = dict(cfg_r)
+
+            def _tarea_cal_velas():
+                return CalibradorProbabilidad.generar_muestra_historica_desde_mtf(
+                    advisor=_adv_bg,
+                    datos_mtf=_datos_bg,
+                    marco=_marco_bg,
+                    max_velas=180,
+                    mult_atr_sl=float(_cfg_bg["sl_cfg"].get("mult_atr_sl", 1.50)),
+                    objetivo_r=_cfg_bg["objetivo_r"],
+                    sl_cfg=_cfg_bg["sl_cfg"],
                 )
-            if n_velas_cal > 0:
-                msgs_velas.append(
-                    ("success", f"📊 Muestra de velas generada: **{n_velas_cal}** señales resueltas ({marco_activo}, {etq_r}).")
-                )
+
+            if tareas_fondo.iniciar(clave_bg_cal, _tarea_cal_velas, nombre="warren-calibracion-velas"):
+                auto_flags[clave_bg_cal] = bool(auto_recalibrar_velas and not recalibrar_btn)
+
+        res_bg_cal = tareas_fondo.tomar(clave_bg_cal)
+        cal_bg_en_curso = tareas_fondo.estado(clave_bg_cal) == "en_curso"
+        if isinstance(res_bg_cal, dict):
+            es_auto_bg = bool(auto_flags.pop(clave_bg_cal, False))
+            if res_bg_cal.get("estado") == "listo":
+                df_velas_cal = res_bg_cal.get("resultado")
+                if not isinstance(df_velas_cal, pd.DataFrame):
+                    df_velas_cal = pd.DataFrame()
+                st.session_state.setdefault("_cal_velas_ultima_por_marco", {})[str(marco_activo)] = df_velas_cal
+                velas_cache_map[key_cache_velas] = df_velas_cal
+                errores_velas = df_velas_cal.attrs.get("errores", {}) if isinstance(df_velas_cal, pd.DataFrame) else {}
+                n_velas_cal = len(df_velas_cal) if isinstance(df_velas_cal, pd.DataFrame) else 0
+                msgs_velas: list[tuple[str, str]] = []
+                if errores_velas:
+                    detalle_err = "; ".join(f"{tk}: {msg}" for tk, msg in list(errores_velas.items())[:5])
+                    msgs_velas.append(
+                        ("warning", f"⚠️ No se pudo evaluar {len(errores_velas)} activo(s) con las velas actuales → {detalle_err}")
+                    )
+                if n_velas_cal > 0:
+                    msgs_velas.append(
+                        ("success", f"📊 Muestra de velas generada: **{n_velas_cal}** señales resueltas ({marco_activo}, {etq_r}).")
+                    )
+                else:
+                    msgs_velas.append(
+                        (
+                            "info",
+                            f"📊 Calibración con velas ejecutada, pero no se encontraron señales resueltas en {marco_activo} "
+                            f"(|Confluencia| ≥ umbral del veredicto que alcancen {etq_r} o -1R en las últimas 180 velas).",
+                        )
+                    )
+                if not str(fuente_sel).startswith("Historial grabado + velas"):
+                    msgs_velas.append(
+                        (
+                            "warning",
+                            "⚠️ La muestra de velas se generó pero **no se está usando**: la **Fuente de calibración** es "
+                            "'Solo historial grabado'. Cámbiala a 'Historial grabado + velas actuales' para incluirla.",
+                        )
+                    )
+                if ajustes_objetivo_sel is not None:
+                    msgs_velas.append(
+                        (
+                            "warning",
+                            "⚠️ La muestra de velas se generó pero **no se está usando**: en **Ajustes Avanzados de la muestra** "
+                            "elegiste una configuración grabada. Las velas se calculan con tus ajustes vigentes, así que solo "
+                            "se suman con '⚙️ Configuración actual'.",
+                        )
+                    )
+                if es_auto_bg:
+                    # En la recalibración automática solo se avisan los errores (sin ruido en cada cambio de umbral).
+                    msgs_velas = [m for m in msgs_velas if m[1].startswith("⚠️ No se pudo evaluar")]
+                # Se guardan para mostrarlos tras el rerun de la app (si no, se perderían).
+                st.session_state["_cal_velas_msgs"] = msgs_velas
+
             else:
-                msgs_velas.append(
-                    (
-                        "info",
-                        f"📊 Calibración con velas ejecutada, pero no se encontraron señales resueltas en {marco_activo} "
-                        f"(|Confluencia| ≥ umbral del veredicto que alcancen {etq_r} o -1R en las últimas 180 velas).",
-                    )
-                )
-            if not str(fuente_sel).startswith("Historial grabado + velas"):
-                msgs_velas.append(
-                    (
-                        "warning",
-                        "⚠️ La muestra de velas se generó pero **no se está usando**: la **Fuente de calibración** es "
-                        "'Solo historial grabado'. Cámbiala a 'Historial grabado + velas actuales' para incluirla.",
-                    )
-                )
-            if ajustes_objetivo_sel is not None:
-                msgs_velas.append(
-                    (
-                        "warning",
-                        "⚠️ La muestra de velas se generó pero **no se está usando**: en **Ajustes Avanzados de la muestra** "
-                        "elegiste una configuración grabada. Las velas se calculan con tus ajustes vigentes, así que solo "
-                        "se suman con '⚙️ Configuración actual'.",
-                    )
-                )
-            if auto_recalibrar_velas:
-                # En la recalibración automática solo se avisan los errores (sin ruido en cada cambio de umbral).
-                msgs_velas = [m for m in msgs_velas if m[1].startswith("⚠️ No se pudo evaluar")]
-            # Se guardan para mostrarlos tras el rerun de la app (si no, se perderían).
-            st.session_state["_cal_velas_msgs"] = msgs_velas
+                st.session_state["_cal_velas_msgs"] = [
+                    ("warning", f"⚠️ No se pudo generar la muestra de velas: {res_bg_cal.get('error', '')}")
+                ]
 
         df_velas_guardado = velas_cache_map.get(key_cache_velas)
+        if cal_bg_en_curso:
+            if df_velas_guardado is None:
+                df_velas_guardado = (st.session_state.get("_cal_velas_ultima_por_marco") or {}).get(str(marco_activo))
+            TabHistorialView._render_espera_calibracion_fondo(clave_bg_cal)
         partes_df: list[pd.DataFrame] = []
         excluidas_cfg: dict = {}
         firma_ajustes_cal = SignalHistoryManager.construir_snapshot_config(
@@ -841,6 +947,8 @@ class TabHistorialView:
                 f"({int(excluidas_cfg.get('ajustes_avanzados', 0))}). Solo cuentan las grabadas con la misma configuración."
             )
         # Modelo mostrado: el del activo elegido arriba (o el combinado si es 'Todos').
+        if veredicto_sel_cal != "Ambos":
+            modelo = CalibradorProbabilidad.modelo_para_direccion(modelo, veredicto_sel_cal)
         if activo_sel_cal != "Todos":
             modelo = CalibradorProbabilidad.modelo_para_activo(modelo, activo_sel_cal)
 
@@ -873,9 +981,11 @@ class TabHistorialView:
                     "**Prob. Éxito** en el Tablero."
                 )
             etq_activo_info = f" para **{activo_sel_cal}**" if activo_sel_cal != "Todos" else ""
+            if veredicto_sel_cal != "Ambos":
+                etq_activo_info += f" en **{veredicto_sel_cal.capitalize()}**"
             st.info(
                 f"Hay **{modelo['n_total']}** señal(es) resuelta(s) a {etq_r}/-1R{etq_activo_info} "
-                f"(mínimo recomendado: **{modelo['min_muestras']}**; cada activo necesita su propio mínimo). "
+                f"(mínimo recomendado: **{modelo['min_muestras']}**; cada activo y cada veredicto necesitan su propio mínimo). "
                 + sugerencia_cal
             )
             return
@@ -885,6 +995,7 @@ class TabHistorialView:
                 "⚠️ La muestra mezcla señales grabadas con configuraciones distintas de Ajustes Avanzados."
             )
 
+        TabHistorialView._render_guia_curva_calibracion(modelo, cfg_r.get("objetivo_r", 1.0), etq_r)
         fig_cal = IntradayChartsView.graficar_curva_calibracion(modelo)
         if fig_cal is not None:
             st.plotly_chart(fig_cal, width="stretch")
@@ -933,6 +1044,86 @@ class TabHistorialView:
                 ),
             },
         )
+
+    @staticmethod
+    def _render_guia_curva_calibracion(modelo: dict, objetivo_r, etq_r: str) -> None:
+        """Texto de ayuda para interpretar la curva de calibración, con lectura de los datos actuales."""
+        try:
+            r_obj = float(objetivo_r)
+        except (TypeError, ValueError):
+            r_obj = 1.0
+        if not (r_obj > 0):
+            r_obj = 1.0
+        equilibrio = 100.0 / (1.0 + r_obj)
+        tasa = modelo.get("tasa_base_pct")
+        bins = [b for b in (modelo.get("bins") or []) if isinstance(b, dict) and int(b.get("n") or 0) > 0]
+
+        lectura: list[str] = []
+        if tasa is not None:
+            p = float(tasa) / 100.0
+            ev = p * r_obj - (1.0 - p)
+            signo = "✅ por encima" if float(tasa) > equilibrio else "⚠️ por debajo"
+            lectura.append(
+                f"- **Tasa base {float(tasa):.1f}%** frente al **equilibrio de {equilibrio:.1f}%** para {etq_r} "
+                f"→ {signo} del equilibrio. Expectativa aproximada: **{ev:+.2f}R por señal** "
+                "(antes de comisiones y deslizamiento)."
+            )
+        if len(bins) >= 2:
+            p_ini = float(bins[0].get("prob_calibrada_pct") or 0.0)
+            p_fin = float(bins[-1].get("prob_calibrada_pct") or 0.0)
+            dif = p_fin - p_ini
+            if dif < 5.0:
+                lectura.append(
+                    f"- **Curva casi plana** ({p_ini:.0f}% → {p_fin:.0f}%): por encima del umbral, más confluencia "
+                    "apenas cambia la probabilidad. Subir el umbral no promete más acierto con estos datos."
+                )
+            else:
+                lectura.append(
+                    f"- **La curva sube** ({p_ini:.0f}% → {p_fin:.0f}%): las señales con más confluencia han acertado más. "
+                    "Comprueba que los intervalos (bigotes) de los extremos no se solapen mucho antes de fiarte."
+                )
+        pocos = [str(b.get("rango")) for b in bins if int(b.get("n") or 0) < 20]
+        if pocos:
+            lectura.append(
+                f"- **Rangos con poca muestra (<20 señales): {', '.join(pocos)}.** Su porcentaje puede ser casualidad; "
+                "mira su intervalo IC 95%."
+            )
+
+        with st.popover(
+            "ℹ️ Cómo leer la gráfica",
+            type="tertiary",
+            help="Guía rápida para interpretar la curva de calibración y la lectura de tus datos actuales.",
+        ):
+            st.markdown(
+                f"""
+**¿Qué responde?** De las señales resueltas, ¿con qué frecuencia el precio llegó a **{etq_r} antes de tocar -1R**
+(el Stop Loss), según la **|Confluencia|** que tenía la señal? Solo cuentan las señales que tocaron uno de los dos.
+
+**Elementos**
+- **Barras (eje derecho):** cuántas señales hay en cada rango de confluencia. Barras bajas = conclusión poco fiable.
+- **Círculos (Empírica):** porcentaje real de éxitos en ese rango (Éxitos ÷ Señales).
+- **Línea verde (Calibrada PAVA):** la misma idea suavizada para que más confluencia nunca dé menos probabilidad.
+  Es el valor que aparece como **Prob. Éxito** en el Tablero.
+- **Bigotes (IC 95%):** rango donde probablemente está la probabilidad real. Cuanto más largos, menos datos.
+  Si los bigotes de dos rangos se solapan mucho, no se puede afirmar que uno sea mejor que otro.
+- **Línea punteada:** tasa base, el porcentaje de éxito de toda la muestra.
+
+**Cómo saber si te conviene**
+- El **punto de equilibrio** para {etq_r} es **{equilibrio:.1f}%** (1 ÷ (1 + R)). Por debajo, en promedio se pierde;
+  por encima, se gana. Ejemplos: +1R → 50% · +1.5R → 40% · +2R → 33.3%.
+- **Expectativa por señal** ≈ P × R − (1 − P). Por ejemplo, 44% a +1R da 0.44 − 0.56 = −0.12R por señal.
+- **Curva ideal:** que suba de izquierda a derecha y que la parte alta quede claramente por encima del equilibrio.
+  Una curva plana significa que la confluencia (por encima del umbral) no distingue señales mejores de peores.
+- **«✅ Calibrado»** solo indica que hay muestra mínima para ajustar la curva, no que prediga bien.
+- Para conclusiones firmes conviene tener del orden de **80–100 señales por rango** (intervalos de ~±10 puntos).
+  La **grabación retrospectiva** ayuda a acumularlas.
+
+**Ideas para comparar:** cambia el **Objetivo (+R)** o el **método de 1R** y observa si la tasa base supera su equilibrio.
+"""
+            )
+            if lectura:
+                st.markdown("**Lectura de tus datos actuales**\n" + "\n".join(lectura))
+            st.caption("Análisis estadístico de tus propias señales; no es una recomendación de inversión.")
 
     def render(
         self,

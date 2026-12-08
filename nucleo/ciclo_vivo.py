@@ -1,0 +1,243 @@
+"""
+Un ciclo en vivo sin interfaz: descargar velas → evaluar → grabar señales → avisar por ntfy.
+
+Usa exactamente las mismas funciones que la interfaz (descarga, evaluador, grabación y
+notificador) con la última configuración que la interfaz dejó guardada (nucleo.motor_estado).
+"""
+from __future__ import annotations
+
+import logging
+import time
+import types
+import uuid
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+
+from nucleo import motor_estado
+
+TZ_NY = ZoneInfo("America/New_York")
+_log = logging.getLogger("motor")
+
+_ENTORNO_LISTO = False
+
+
+class _SesionSinInterfaz(dict):
+    """Sustituto de st.session_state para correr fuera de Streamlit (vive mientras viva el motor)."""
+
+
+def preparar_entorno_sin_interfaz() -> None:
+    """
+    El notificador usa st.session_state como memoria; fuera de Streamlit se le da un diccionario
+    propio del motor. Solo se llama desde motor.py (nunca dentro de la interfaz).
+    """
+    global _ENTORNO_LISTO
+    if _ENTORNO_LISTO:
+        return
+    for nombre in (
+        "streamlit",
+        "streamlit.runtime",
+        "streamlit.runtime.caching",
+        "streamlit.runtime.scriptrunner_utils.script_run_context",
+        "streamlit.runtime.state.session_state_proxy",
+    ):
+        logging.getLogger(nombre).setLevel(logging.ERROR)
+    import streamlit as _st_real
+
+    try:
+        from streamlit import logger as _st_logger
+
+        _st_logger.set_log_level("error")  # también aplica a los registros que se creen después
+    except Exception:
+        pass
+    from ui import market_service as _ms  # noqa: F401  (registra sus cachés antes de silenciar)
+    from ui import notifications_ntfy as _ntfy_mod
+
+    # Fuera de Streamlit, sus avisos de «modo sin servidor» son ruido: se silencian.
+    for nombre in list(logging.root.manager.loggerDict):
+        if nombre.startswith("streamlit"):
+            logging.getLogger(nombre).setLevel(logging.ERROR)
+
+    sesion = _SesionSinInterfaz()
+
+    class _StSinInterfaz(types.ModuleType):
+        session_state = sesion
+
+        def __getattr__(self, nombre):
+            return getattr(_st_real, nombre)
+
+    _ntfy_mod.st = _StSinInterfaz("streamlit_sin_interfaz")
+    _ENTORNO_LISTO = True
+
+
+def _config_descarga(params: dict) -> list:
+    """Lo que determina qué velas se descargan (debe coincidir con la interfaz para reutilizarlas)."""
+    import config
+
+    return [
+        str(params.get("periodo", "")),
+        bool(params.get("horario_extendido", False)),
+        bool(params.get("solo_velas_cerradas", getattr(config, "EVALUAR_SOLO_VELAS_CERRADAS", True))),
+    ]
+
+
+def _unir_marcos(requeridos, intra: dict, diario: dict) -> dict:
+    datos_mtf: dict[str, dict[str, pd.DataFrame]] = {}
+    for tk in requeridos:
+        combinado: dict[str, pd.DataFrame] = {}
+        if isinstance(intra.get(tk), dict):
+            combinado.update(intra[tk])
+        if isinstance(diario.get(tk), dict):
+            combinado.update(diario[tk])
+        if combinado:
+            datos_mtf[tk] = combinado
+    return datos_mtf
+
+
+def tickers_requeridos(params: dict, foto: dict | None = None) -> list[str]:
+    """Mismos activos que descarga la interfaz: los de la lista + posiciones abiertas + SPY."""
+    # Mismo orden que ui/market_service.py (activos ordenados + extras + SPY): el Cuadro sale idéntico.
+    tickers = sorted({str(t).strip().upper() for t in (params.get("tickers") or []) if str(t).strip()})
+    extras = [str(t).strip().upper() for t in ((foto or {}).get("extra_tickers") or []) if str(t).strip()]
+    return list(dict.fromkeys(tickers + extras + ["SPY"]))
+
+
+def descargar_datos(params: dict, memoria: dict, requeridos: list[str] | None = None) -> dict:
+    """Descarga intradía (cada ciclo) y diario/semanal (cacheado por bloque, como la interfaz)."""
+    import config
+    from market_data import YFinanceMultiTimeframeHandler
+
+    if requeridos is None:
+        requeridos = tickers_requeridos(params)
+    proveedor = YFinanceMultiTimeframeHandler()
+    intra = proveedor.descargar_intradia_mtf(
+        requeridos,
+        periodo=str(params.get("periodo", "5d")),
+        incluir_extendido=bool(params.get("horario_extendido", False)),
+        solo_velas_cerradas=bool(
+            params.get("solo_velas_cerradas", getattr(config, "EVALUAR_SOLO_VELAS_CERRADAS", True))
+        ),
+        ahora_ny=datetime.now(TZ_NY),
+        usar_threads=True,
+        incluir_spy=False,
+    ) or {}
+
+    ttl_diario = max(60, int(getattr(config, "TTL_HISTORICO_DIARIO_SEG", 1800)))
+    bloque = int(time.time() // ttl_diario)
+    cache_d = memoria.get("diario")
+    if (
+        isinstance(cache_d, dict)
+        and cache_d.get("bloque") == bloque
+        and set(requeridos) <= set(cache_d.get("tickers", ()))
+    ):
+        diario = cache_d["data"]
+    else:
+        diario = proveedor.descargar_diario_semanal(requeridos, usar_threads=True, incluir_spy=False) or {}
+        memoria["diario"] = {"bloque": bloque, "tickers": tuple(requeridos), "data": diario}
+    memoria["ultima_descarga"] = {
+        "intra": intra,
+        "diario": diario,
+        "bloque_diario": bloque,
+        "descargado_en": time.time(),
+    }
+    return _unir_marcos(requeridos, intra, diario)
+
+
+def _crear_notificador(foto: dict, params: dict):
+    from ui.notifications_ntfy import NtfyNotifier
+
+    return NtfyNotifier(
+        tema=str(foto.get("ntfy_tema") or "").strip(),
+        alcance=str(params.get("ntfy_alcance", "General")),
+        favoritos=list(foto.get("favoritos_ntfy") or []),
+        tickers_especificos=params.get("ntfy_tickers_especificos", []),
+        tipo_senal=str(params.get("ntfy_tipo_senal", "Ambas")),
+        reglas_tickers=params.get("ntfy_reglas_tickers", {}),
+        alertar_desaceleracion=bool(
+            params.get("ntfy_alertar_desaceleracion", True)
+            and params.get("deteccion_desaceleracion_activa", True)
+        ),
+        alertar_posiciones=False,
+        modo_async=False,  # el motor es su propio proceso: puede enviar de forma directa
+        ntfy_movil_senales=bool(params.get("ntfy_movil_senales", True)),
+        ntfy_movil_alertas=False,
+        browser_senales=False,
+        browser_alertas=False,
+        ruta_historial=str(motor_estado.ruta_historial_ntfy_motor()),
+    )
+
+
+def ejecutar_ciclo(memoria: dict) -> dict:
+    """Corre un ciclo completo. Devuelve un resumen (para el registro del motor)."""
+    from signal_history import SignalHistoryManager
+    from ui.market_service import MarketDataService
+
+    foto = motor_estado.leer_foto_config()
+    if not foto or not isinstance(foto.get("params"), dict):
+        return {"estado": "sin_config", "detalle": "Abre la interfaz una vez para que guarde la configuración."}
+
+    import config
+    from sync_scheduler import calcular_slot_sincronizacion
+
+    params = dict(foto["params"])
+    params["modo_replay"] = False
+    marco = str(params.get("marco", "5m"))
+    intervalo = int(getattr(config, "SYNC_INTERVALO_SEG", 300))
+    buffer_seg = int(params.get("sync_buffer_seg", getattr(config, "SYNC_BUFFER_CIERRE_SEG", 15)))
+    buffer_seg = max(0, min(buffer_seg, intervalo - 1))
+    slot = calcular_slot_sincronizacion(time.time(), intervalo_seg=intervalo, buffer_seg=buffer_seg)
+    requeridos = tickers_requeridos(params, foto)
+    datos_mtf = descargar_datos(params, memoria, requeridos)
+    if not datos_mtf:
+        return {"estado": "sin_datos"}
+
+    estado_ui_eval = dict(foto.get("estado_ui") or {})
+    advisor, cuadro_ind, cuadro_est = MarketDataService.construir_advisor_y_tableros(
+        params=params,
+        datos_mtf=datos_mtf,
+        estado_ui=estado_ui_eval,
+    )
+
+    # Publicar velas + Cuadro para que la interfaz no tenga que volver a descargar ni evaluar.
+    desc = memoria.get("ultima_descarga") or {}
+    paquete = {
+        "id": uuid.uuid4().hex,
+        "slot": int(slot),
+        "config": _config_descarga(params),
+        "tickers": list(requeridos),
+        "intra": desc.get("intra") or {},
+        "diario": desc.get("diario") or {},
+        "bloque_diario": desc.get("bloque_diario"),
+        "descargado_en": desc.get("descargado_en", time.time()),
+        # El Cuadro solo es reutilizable con la misma configuración de evaluación de la interfaz
+        "firma_eval": foto.get("firma_eval"),
+        "estado_ui": dict(foto.get("estado_ui") or {}),
+        "cuadros": (advisor, cuadro_ind, cuadro_est),
+    }
+    if not motor_estado.publicar_datos_vivo(paquete):
+        paquete["cuadros"] = None  # p. ej. si el asesor no se puede guardar: se publican solo las velas
+        motor_estado.publicar_datos_vivo(paquete)
+
+    resumen = {"estado": "ok", "marco": marco, "activos": len(datos_mtf), "grabadas": 0, "ntfy": 0}
+
+    if bool(params.get("grabar_senales", False)):
+        resumen["grabadas"] = int(
+            SignalHistoryManager.registrar_senales_desde_cuadro(
+                cuadro_est=cuadro_est,
+                marco=marco,
+                datos_mtf=datos_mtf,
+                cuadro_ind=cuadro_ind,
+                grabar_activo=True,
+                claves_suprimidas=foto.get("claves_suprimidas"),
+                params=params,
+                origen="En vivo",
+                tickers_permitidos=foto.get("tickers_permitidos_vivo"),
+            )
+            or 0
+        )
+
+    if bool(params.get("ntfy_activo", True)) and str(foto.get("ntfy_tema") or "").strip():
+        notificador = _crear_notificador(foto, params)
+        resumen["ntfy"] = int(notificador.procesar_cuadro(cuadro_est, marco=marco, datos_mtf=datos_mtf) or 0)
+    return resumen

@@ -390,6 +390,28 @@ python main.py --ui
 python main.py --ui --server.port=8502
 ```
 
+Recomendado: interfaz + motor en segundo plano con un solo comando:
+```bash
+./iniciar.sh              # motor (motor.py) + interfaz; Ctrl+C detiene ambos
+./iniciar.sh --sin-motor  # solo la interfaz, como antes
+```
+
+**Motor en segundo plano (`motor.py`).** Corre aparte de Streamlit y, en cada cierre de vela de 5m:
+descarga las velas una sola vez, evalúa con la última configuración que dejó la interfaz, graba las
+señales en vivo y envía las notificaciones ntfy de señales (aunque cierres el navegador). Además
+procesa la cola de grabaciones retrospectivas. La interfaz lee del disco las velas y el Cuadro que
+publica el motor (si coinciden vela, configuración y activos) en lugar de volver a descargarlos.
+Sin motor, la interfaz hace todo por su cuenta, igual que antes. Registro: `.motor/motor.log`.
+
+```bash
+python motor.py            # solo el motor (bucle continuo)
+python motor.py --una-vez  # un ciclo, para probar
+```
+
+**Archivos de datos.** El historial de señales vive en `senales_historial.db` (SQLite); al primer
+arranque se migra solo desde `senales_historial.csv` (con respaldo `*.respaldo_migracion_*`), y el
+CSV se sigue exportando en cada guardado. El estado del motor y la cola de trabajos están en `.motor/`.
+
 Alternativas locales:
 ```bash
 # Ejecutar Streamlit directamente

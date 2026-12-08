@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime
+import fcntl
+import io
 import json
 import os
+import shutil
+import sqlite3
 import uuid
 from zoneinfo import ZoneInfo
 import numpy as np
@@ -58,7 +63,26 @@ COLUMNAS_HISTORIAL = [
     "evaluada_definitiva",
 ]
 
-_SIGNAL_HISTORY_RETRO_REV = 4
+_SIGNAL_HISTORY_RETRO_REV = 7
+
+# Candado de proceso para leer-modificar-escribir el historial (la grabación retrospectiva
+# puede correr en un hilo en segundo plano). Se guarda en `sys` para sobrevivir a recargas.
+import sys as _sys
+import threading as _threading
+
+_LOCK_HISTORIAL = getattr(_sys, "_warren_lock_historial", None)
+if _LOCK_HISTORIAL is None:
+    _LOCK_HISTORIAL = _threading.RLock()
+    setattr(_sys, "_warren_lock_historial", _LOCK_HISTORIAL)
+
+# Bloqueo entre PROCESOS (motor + interfaz) sobre un archivo .lock junto a la base de datos.
+# Reentrante dentro del mismo hilo gracias a un contador local.
+_TLS_BLOQUEO = getattr(_sys, "_warren_tls_bloqueo_historial", None)
+if _TLS_BLOQUEO is None:
+    _TLS_BLOQUEO = _threading.local()
+    setattr(_sys, "_warren_tls_bloqueo_historial", _TLS_BLOQUEO)
+
+_TABLA_SENALES = "senales"
 
 ALCANCES_GRABACION_SENALES: tuple[str, ...] = (
     "Todos los activos",
@@ -157,18 +181,131 @@ class SignalHistoryManager:
         return os.path.abspath(os.path.join(base_dir, "senales_historial.csv"))
 
     @classmethod
+    def ruta_db(cls) -> str:
+        """Base de datos SQLite del historial (junto al CSV, con el mismo nombre y extensión .db)."""
+        env_db = os.environ.get("TRADING_DB_PATH", "").strip()
+        if env_db:
+            return os.path.abspath(env_db)
+        return os.path.splitext(cls.ruta_csv())[0] + ".db"
+
+    @classmethod
+    @contextmanager
+    def bloqueo_historial(cls):
+        """Exclusión mutua para leer-modificar-escribir el historial entre hilos y procesos."""
+        with _LOCK_HISTORIAL:
+            prof = int(getattr(_TLS_BLOQUEO, "profundidad", 0))
+            fh = None
+            if prof == 0:
+                ruta_lock = cls.ruta_db() + ".lock"
+                carpeta = os.path.dirname(ruta_lock)
+                if carpeta:
+                    os.makedirs(carpeta, exist_ok=True)
+                fh = open(ruta_lock, "a+")
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                _TLS_BLOQUEO.fh = fh
+            _TLS_BLOQUEO.profundidad = prof + 1
+            try:
+                yield
+            finally:
+                _TLS_BLOQUEO.profundidad = int(getattr(_TLS_BLOQUEO, "profundidad", 1)) - 1
+                if _TLS_BLOQUEO.profundidad <= 0:
+                    _TLS_BLOQUEO.profundidad = 0
+                    fh_c = getattr(_TLS_BLOQUEO, "fh", None)
+                    _TLS_BLOQUEO.fh = None
+                    if fh_c is not None:
+                        try:
+                            fcntl.flock(fh_c.fileno(), fcntl.LOCK_UN)
+                        finally:
+                            fh_c.close()
+
+    @classmethod
+    def _conectar_db(cls) -> sqlite3.Connection:
+        ruta = cls.ruta_db()
+        carpeta = os.path.dirname(ruta)
+        if carpeta:
+            os.makedirs(carpeta, exist_ok=True)
+        con = sqlite3.connect(ruta, timeout=30)
+        try:
+            con.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.DatabaseError:
+            pass
+        cols_sql = ", ".join(f'"{c}" TEXT NOT NULL DEFAULT \'\'' for c in COLUMNAS_HISTORIAL)
+        con.execute(f'CREATE TABLE IF NOT EXISTS "{_TABLA_SENALES}" ({cols_sql})')
+        con.execute('CREATE TABLE IF NOT EXISTS "meta" (clave TEXT PRIMARY KEY, valor TEXT)')
+        # Columnas nuevas de versiones futuras: se agregan sin perder datos
+        existentes = {r[1] for r in con.execute(f'PRAGMA table_info("{_TABLA_SENALES}")')}
+        for c in COLUMNAS_HISTORIAL:
+            if c not in existentes:
+                con.execute(f'ALTER TABLE "{_TABLA_SENALES}" ADD COLUMN "{c}" TEXT NOT NULL DEFAULT \'\'')
+        con.commit()
+        cls._migrar_csv_a_db_si_hace_falta(con)
+        return con
+
+    @classmethod
+    def _migrar_csv_a_db_si_hace_falta(cls, con: sqlite3.Connection) -> None:
+        """Primera vez: copia el historial del CSV a la base de datos (y deja un respaldo del CSV)."""
+        fila = con.execute("SELECT valor FROM meta WHERE clave='migrado_desde_csv'").fetchone()
+        if fila is not None:
+            return
+        ruta_csv = cls.ruta_csv()
+        df_txt = None
+        if os.path.exists(ruta_csv):
+            try:
+                df_txt = pd.read_csv(ruta_csv, dtype=str, keep_default_na=False)
+            except Exception:
+                df_txt = None
+            try:
+                sello = datetime.now().strftime("%Y%m%d_%H%M%S")
+                shutil.copy2(ruta_csv, f"{ruta_csv}.respaldo_migracion_{sello}")
+            except Exception:
+                pass
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            # Otro proceso pudo migrar mientras tanto
+            if con.execute("SELECT valor FROM meta WHERE clave='migrado_desde_csv'").fetchone() is None:
+                n_actual = con.execute(f'SELECT COUNT(*) FROM "{_TABLA_SENALES}"').fetchone()[0]
+                if n_actual == 0 and isinstance(df_txt, pd.DataFrame) and not df_txt.empty:
+                    cls._insertar_filas_texto(con, df_txt)
+                con.execute(
+                    "INSERT OR REPLACE INTO meta (clave, valor) VALUES ('migrado_desde_csv', ?)",
+                    (datetime.now().isoformat(),),
+                )
+            con.execute("COMMIT")
+        except Exception:
+            con.execute("ROLLBACK")
+            raise
+
+    @staticmethod
+    def _insertar_filas_texto(con: sqlite3.Connection, df_txt: pd.DataFrame) -> None:
+        df_i = df_txt.copy()
+        for c in COLUMNAS_HISTORIAL:
+            if c not in df_i.columns:
+                df_i[c] = ""
+        df_i = df_i[COLUMNAS_HISTORIAL].fillna("").astype(str)
+        cols_q = ", ".join(f'"{c}"' for c in COLUMNAS_HISTORIAL)
+        marcas = ", ".join("?" for _ in COLUMNAS_HISTORIAL)
+        con.executemany(
+            f'INSERT INTO "{_TABLA_SENALES}" ({cols_q}) VALUES ({marcas})',
+            df_i.itertuples(index=False, name=None),
+        )
+
+    @classmethod
     def df_vacio(cls) -> pd.DataFrame:
         return pd.DataFrame(columns=COLUMNAS_HISTORIAL)
 
     @classmethod
     def cargar_historial(cls) -> pd.DataFrame:
-        ruta = cls.ruta_csv()
-        if not os.path.exists(ruta):
-            return cls.df_vacio()
+        # Fuente de verdad: base de datos SQLite (el CSV queda como copia exportada).
         try:
-            df = pd.read_csv(ruta, dtype=str, keep_default_na=False)
+            con = cls._conectar_db()
+            try:
+                cols_q = ", ".join(f'"{c}"' for c in COLUMNAS_HISTORIAL)
+                df = pd.read_sql(f'SELECT {cols_q} FROM "{_TABLA_SENALES}" ORDER BY rowid', con)
+            finally:
+                con.close()
             if df.empty:
                 return cls.df_vacio()
+            df = df.fillna("").astype(str)
         except Exception:
             return cls.df_vacio()
 
@@ -231,7 +368,31 @@ class SignalHistoryManager:
                 lambda v: v if v in ("0", "1") else ""
             )
             salida["nota"] = salida["nota"].fillna("").astype(str)
-        salida.to_csv(ruta, index=False)
+        # Mismo texto que tendría el CSV (así la base de datos guarda exactamente lo mismo).
+        texto_csv = salida.to_csv(index=False)
+        df_txt = pd.read_csv(io.StringIO(texto_csv), dtype=str, keep_default_na=False)
+        with cls.bloqueo_historial():
+            con = cls._conectar_db()
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                try:
+                    con.execute(f'DELETE FROM "{_TABLA_SENALES}"')
+                    if not df_txt.empty:
+                        cls._insertar_filas_texto(con, df_txt)
+                    con.execute("COMMIT")
+                except Exception:
+                    con.execute("ROLLBACK")
+                    raise
+            finally:
+                con.close()
+            # Copia exportada en CSV (escritura atómica) para abrirla o volver a la versión anterior
+            try:
+                ruta_tmp = f"{ruta}.tmp"
+                with open(ruta_tmp, "w", encoding="utf-8", newline="") as fh:
+                    fh.write(texto_csv)
+                os.replace(ruta_tmp, ruta)
+            except Exception:
+                pass
         return ruta
 
     @classmethod
@@ -550,7 +711,13 @@ class SignalHistoryManager:
         }
 
     @classmethod
-    def registrar_senales_desde_cuadro(
+    def registrar_senales_desde_cuadro(cls, *args, **kwargs) -> int:
+        """Registra señales nuevas (deduplicadas) protegiendo el ciclo leer-modificar-escribir."""
+        with cls.bloqueo_historial():
+            return cls._registrar_senales_desde_cuadro_sin_lock(*args, **kwargs)
+
+    @classmethod
+    def _registrar_senales_desde_cuadro_sin_lock(
         cls,
         cuadro_est: pd.DataFrame | None,
         marco: str,
@@ -831,8 +998,12 @@ class SignalHistoryManager:
         evaluador_fn=None,
         snapshot_actual: tuple[str, pd.DataFrame, pd.DataFrame, dict] | None = None,
         tickers_permitidos: set[str] | list[str] | tuple[str, ...] | None = None,
+        max_velas: int | None = None,
     ) -> dict:
         """
+        Si `max_velas` se indica, procesa como máximo esa cantidad de velas y devuelve
+        `completado=False` cuando quedan velas pendientes (para continuar por bloques).
+
         Recorre cronológicamente las velas hacia adelante desde `desde_ts_iso` hasta
         `hasta_ts_iso` (o la última vela disponible si no se indica fin) y registra
         las señales nuevas marcadas como `Retrospectiva` con deduplicación compartida.
@@ -845,7 +1016,7 @@ class SignalHistoryManager:
                 if str(t).strip()
             }
             if not permitidos_set:
-                return {"velas_evaluadas": 0, "senales_nuevas": 0, "ultimo_ts_iso": None}
+                return {"velas_evaluadas": 0, "senales_nuevas": 0, "ultimo_ts_iso": None, "completado": True, "velas_restantes": 0}
 
         objetivo = cls.seleccionar_instantes_retrospectivos(
             instantes,
@@ -854,7 +1025,11 @@ class SignalHistoryManager:
             incluir_desde=incluir_desde,
         )
         if not objetivo or not isinstance(datos_mtf_raw, dict) or not datos_mtf_raw:
-            return {"velas_evaluadas": 0, "senales_nuevas": 0, "ultimo_ts_iso": None}
+            return {"velas_evaluadas": 0, "senales_nuevas": 0, "ultimo_ts_iso": None, "completado": True, "velas_restantes": 0}
+        velas_restantes = 0
+        if max_velas is not None and int(max_velas) > 0 and len(objetivo) > int(max_velas):
+            velas_restantes = len(objetivo) - int(max_velas)
+            objetivo = list(objetivo)[: int(max_velas)]
 
         datos_mtf_eval = (
             {
@@ -863,13 +1038,50 @@ class SignalHistoryManager:
                 if str(tk).strip().upper() in permitidos_set
             }
             if permitidos_set is not None
-            else datos_mtf_raw
+            else dict(datos_mtf_raw)
         )
         if not datos_mtf_eval:
-            return {"velas_evaluadas": 0, "senales_nuevas": 0, "ultimo_ts_iso": None}
+            return {"velas_evaluadas": 0, "senales_nuevas": 0, "ultimo_ts_iso": None, "completado": True, "velas_restantes": 0}
+        # SPY es la referencia de mercado del motor (fuerza relativa): se conserva aunque no se grabe.
+        if "SPY" in datos_mtf_raw and "SPY" not in datos_mtf_eval:
+            datos_mtf_eval["SPY"] = datos_mtf_raw["SPY"]
+
+        # --- Eficiencia: no re-evaluar activos cuya señal del día ya está grabada ---
+        p_base = params if isinstance(params, dict) else {}
+        filtro_dir = normalizar_direccion_grabacion(p_base.get("grabar_direccion"))
+        dirs_permitidas = (
+            ("COMPRA",) if filtro_dir == "Compras" else ("VENTA",) if filtro_dir == "Ventas" else ("COMPRA", "VENTA")
+        )
+        tickers_cfg = [
+            str(t).strip().upper() for t in (p_base.get("tickers") or []) if str(t).strip()
+        ]
+        universo = [
+            tk
+            for tk in (tickers_cfg or [str(k).strip().upper() for k in datos_mtf_eval])
+            if tk in datos_mtf_eval and (permitidos_set is None or tk in permitidos_set)
+        ]
+        marco_str = str(marco or "5m").strip()
+
+        def _claves_grabadas() -> set[tuple[str, str, str, str]]:
+            claves: set[tuple[str, str, str, str]] = set()
+            if isinstance(claves_suprimidas, (set, list, tuple)):
+                claves.update(claves_suprimidas)
+            hist_c = cls.cargar_historial()
+            if not hist_c.empty:
+                claves.update(
+                    zip(
+                        hist_c["fecha_ny"].astype(str).str.strip(),
+                        hist_c["marco"].astype(str).str.strip(),
+                        hist_c["ticker"].astype(str).str.strip().str.upper(),
+                        hist_c["veredicto"].astype(str).str.strip().str.upper(),
+                    )
+                )
+            return claves
+
+        claves_ya = _claves_grabadas()
 
         if recortador_fn is None:
-            from replay_utils import recortar_datos_mtf_en_instante
+            from replay_engine import recortar_datos_mtf_en_instante
 
             recortador_fn = recortar_datos_mtf_en_instante
         if evaluador_fn is None:
@@ -895,15 +1107,31 @@ class SignalHistoryManager:
                 cuadro_ind_t = snapshot_actual[2]
                 datos_t = snapshot_actual[3]
             else:
-                datos_t = recortador_fn(datos_mtf_eval, ts_iso, marco_activo=marco)
+                ts_ny_obj = cls._normalizar_ts_ny_seguro(ts_iso)
+                fecha_obj = ts_ny_obj.strftime("%Y-%m-%d") if ts_ny_obj is not None else ""
+                pendientes = [
+                    tk
+                    for tk in universo
+                    if not fecha_obj
+                    or any((fecha_obj, marco_str, tk, d) not in claves_ya for d in dirs_permitidas)
+                ]
+                if not pendientes:
+                    # Todas las señales posibles de ese día ya están grabadas: no hace falta evaluar la vela.
+                    velas_eval += 1
+                    ultimo_ts_iso = ts_iso
+                    continue
+                datos_sub = {tk: datos_mtf_eval[tk] for tk in pendientes}
+                if "SPY" in datos_mtf_eval:
+                    datos_sub["SPY"] = datos_mtf_eval["SPY"]
+                datos_t = recortador_fn(datos_sub, ts_iso, marco_activo=marco)
                 if not datos_t:
                     continue
                 _, cuadro_ind_t, cuadro_est_t = evaluador_fn(
-                    params=params, datos_mtf=datos_t
+                    params={**p_base, "tickers": pendientes}, datos_mtf=datos_t
                 )
             velas_eval += 1
             ultimo_ts_iso = ts_iso
-            senales_nuevas += cls.registrar_senales_desde_cuadro(
+            n_nuevas_t = cls.registrar_senales_desde_cuadro(
                 cuadro_est=cuadro_est_t,
                 marco=marco,
                 datos_mtf=datos_t,
@@ -914,11 +1142,19 @@ class SignalHistoryManager:
                 origen="Retrospectiva",
                 tickers_permitidos=permitidos_set,
             )
+            senales_nuevas += n_nuevas_t
+            if n_nuevas_t > 0:
+                claves_ya = _claves_grabadas()
 
+        if ultimo_ts_iso is None and objetivo:
+            # Ninguna vela produjo datos: avanzar igualmente para no quedarse atascado
+            ultimo_ts_iso = objetivo[-1].isoformat()
         return {
             "velas_evaluadas": velas_eval,
             "senales_nuevas": senales_nuevas,
             "ultimo_ts_iso": ultimo_ts_iso,
+            "completado": velas_restantes == 0,
+            "velas_restantes": velas_restantes,
         }
 
     @staticmethod
@@ -1199,10 +1435,33 @@ class SignalHistoryManager:
 
         if persistir_resueltas and hubo_nuevas_resueltas:
             try:
-                cls.guardar_historial(out[COLUMNAS_HISTORIAL])
+                cls._persistir_resultados_por_id(out)
             except Exception:
                 pass
         return out
+
+    @classmethod
+    def _persistir_resultados_por_id(cls, df_res: pd.DataFrame) -> None:
+        """
+        Guarda solo las columnas de resultado (+R/-1R) de las señales evaluadas, sobre el historial
+        ACTUAL: no borra señales que otro proceso o hilo haya agregado mientras tanto.
+        """
+        cols_res = [c for c in ("exito_1r", "mfe_r_final", "mae_r_final", "evaluada_definitiva") if c in df_res.columns]
+        if not cols_res or "id" not in df_res.columns:
+            return
+        por_id = df_res.set_index(df_res["id"].astype(str))[cols_res]
+        por_id = por_id[~por_id.index.duplicated(keep="last")]
+        with cls.bloqueo_historial():
+            actual = cls.cargar_historial()
+            if actual.empty:
+                return
+            ids = actual["id"].astype(str)
+            mask = ids.isin(por_id.index)
+            if not mask.any():
+                return
+            for c in cols_res:
+                actual.loc[mask, c] = ids[mask].map(por_id[c]).values
+            cls.guardar_historial(actual)
 
     @classmethod
     def evaluar_historial_para_objetivo_r(

@@ -1,3 +1,6 @@
+import json
+
+import pandas as pd
 import streamlit as st
 from ui.sidebar_alertas_ntfy import (
     render_notificaciones,
@@ -71,6 +74,12 @@ class IntradaySidebarView:
             st.session_state.get(
                 "toggle_auto_refresh",
                 completo.get("auto_refresh", True),
+            )
+        )
+        completo["auto_guardar_config"] = bool(
+            st.session_state.get(
+                "toggle_auto_guardar_config",
+                completo.get("auto_guardar_config", False),
             )
         )
         completo["solo_velas_cerradas"] = bool(
@@ -299,6 +308,54 @@ class IntradaySidebarView:
         )
         return completo
 
+    @staticmethod
+    def _guardar_configuracion_completa(params_completos: dict) -> None:
+        """Lo mismo que hace el botón '💾 Guardar Configuración' (sin el mensaje de éxito)."""
+        IntradayStateManager.guardar_configuracion(params_completos)
+        st.session_state["cfg_inicial"] = dict(params_completos)
+        st.session_state["condiciones_cierre_default"] = dict(
+            params_completos["condiciones_cierre_default"]
+        )
+        st.session_state["_auto_guardar_firma"] = IntradaySidebarView._firma_config(params_completos)
+
+    @staticmethod
+    def _firma_config(params: dict) -> str:
+        def _serializable(v):
+            if isinstance(v, pd.DataFrame):
+                return v.to_dict(orient="records")
+            if isinstance(v, (set, tuple)):
+                return list(v)
+            return str(v)
+
+        try:
+            return json.dumps(params, sort_keys=True, default=_serializable, ensure_ascii=False)
+        except Exception:
+            return repr(sorted((str(k), repr(v)) for k, v in params.items()))
+
+    @classmethod
+    def _auto_guardar_configuracion(cls, params_completos: dict) -> None:
+        """
+        '💾 Guardar configuración automáticamente': guarda en silencio solo cuando algo cambió
+        respecto al último guardado. Al apagar el toggle se guarda una última vez para que
+        el estado 'apagado' también quede persistido.
+        """
+        activo = bool(params_completos.get("auto_guardar_config", False))
+        activo_prev = st.session_state.get("_auto_guardar_activo_prev")
+        st.session_state["_auto_guardar_activo_prev"] = activo
+        firma = cls._firma_config(params_completos)
+        firma_prev = st.session_state.get("_auto_guardar_firma")
+
+        if firma_prev is None and activo_prev is None:
+            # Primera ejecución de la sesión: la configuración recién cargada es la referencia.
+            st.session_state["_auto_guardar_firma"] = firma
+            return
+        apagado_ahora = bool(activo_prev) and not activo
+        if (activo or apagado_ahora) and firma != firma_prev:
+            try:
+                cls._guardar_configuracion_completa(params_completos)
+            except Exception:
+                pass
+
     def render(self) -> dict:
         procesar_accion_config_pendiente()
         cfg = st.session_state["cfg_inicial"]
@@ -388,24 +445,32 @@ class IntradaySidebarView:
         render_presets_parciales(params_completos)
 
         st.sidebar.divider()
-        forzar_recarga = st.sidebar.button(
-            "🔄 Actualizar Datos Ahora",
-            type="primary",
-            use_container_width=True,
-        )
+        # Con '🔁 Actualizar automáticamente' activo (y fuera de Modo Replay, donde se pausa)
+        # la sincronización es automática y el botón manual se oculta.
+        auto_refresh_vigente = bool(
+            params_completos.get("auto_refresh", True)
+        ) and not bool(params_completos.get("modo_replay", False))
+        forzar_recarga = False
+        if not auto_refresh_vigente:
+            forzar_recarga = st.sidebar.button(
+                "🔄 Actualizar Datos Ahora",
+                type="primary",
+                use_container_width=True,
+            )
         if forzar_recarga:
             st.session_state["_forzar_recarga_manual"] = True
             st.session_state["_replay_cache_ver"] = (
                 int(st.session_state.get("_replay_cache_ver", 0)) + 1
             )
 
-        if st.sidebar.button("💾 Guardar Configuración", use_container_width=True):
-            IntradayStateManager.guardar_configuracion(params_completos)
-            st.session_state["cfg_inicial"] = dict(params_completos)
-            st.session_state["condiciones_cierre_default"] = dict(
-                params_completos["condiciones_cierre_default"]
-            )
+        # Con '💾 Guardar configuración automáticamente' activo, el guardado es automático y el botón se oculta.
+        if bool(params_completos.get("auto_guardar_config", False)):
+            self._auto_guardar_configuracion(params_completos)
+        elif st.sidebar.button("💾 Guardar Configuración", use_container_width=True):
+            self._guardar_configuracion_completa(params_completos)
             st.sidebar.success("✅ Configuración guardada")
+        else:
+            self._auto_guardar_configuracion(params_completos)
 
         if st.sidebar.button(
             "↩️ Restablecer por Defecto",

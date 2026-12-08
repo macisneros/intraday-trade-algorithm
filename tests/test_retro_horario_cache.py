@@ -69,6 +69,17 @@ def _datos_mtf_demo(tickers=("SPY", "NVDA", "AAPL", "MSFT")) -> dict:
     return datos
 
 
+def _esperar_grabacion_retro_fondo(at, limite_seg: float = 30.0):
+    """La grabación al salir de Replay corre en segundo plano: esperar a que termine y redibujar."""
+    import time as _t
+    from ui import retro_background
+
+    fin = _t.time() + limite_seg
+    while retro_background.hay_trabajo_en_curso() and _t.time() < fin:
+        _t.sleep(0.1)
+    return at.run()
+
+
 def _cuadros_sinteticos(tickers=("SPY", "NVDA", "AAPL", "MSFT"), veredicto_map=None):
     veredicto_map = veredicto_map or {
         "SPY": "NEUTRAL",
@@ -478,6 +489,7 @@ class TestNuevosRequerimientosRetroHorarioCache(unittest.TestCase):
                 # debe barrer desde max_ts (10:55) hasta fin definido (11:15) -> graba MSFT (11:10),
                 # NO graba NVDA (10:45) ni SPY (11:25), apaga toggle retrospectivo y conserva toggle en vivo ON!
                 at.sidebar.button(key="btn_replay_live").click().run()
+                _esperar_grabacion_retro_fondo(at)
                 self.assertEqual(len(at.exception), 0)
                 hist_fin = SignalHistoryManager.cargar_historial()
                 self.assertEqual(set(hist_fin["ticker"]), {"AAPL", "MSFT"})
@@ -497,6 +509,7 @@ class TestNuevosRequerimientosRetroHorarioCache(unittest.TestCase):
                 # Apagar también en vivo para que al salir a vivo no grabe la última vela en vivo
                 at.session_state["toggle_grabar_senales"] = False
                 at.sidebar.button(key="btn_replay_live").click().run()
+                _esperar_grabacion_retro_fondo(at)
                 self.assertEqual(len(at.exception), 0)
                 # SPY (11:25) NO debió grabarse porque se detuvo la grabación retrospectiva en Replay
                 self.assertNotIn("SPY", set(SignalHistoryManager.cargar_historial()["ticker"]))
@@ -506,6 +519,7 @@ class TestNuevosRequerimientosRetroHorarioCache(unittest.TestCase):
                 at.sidebar.toggle(key="toggle_modo_replay").set_value(True).run()
                 at.sidebar.toggle(key="toggle_grabar_retrospectiva").set_value(True).run()
                 at.sidebar.button(key="btn_replay_live").click().run()
+                _esperar_grabacion_retro_fondo(at)
                 self.assertEqual(len(at.exception), 0)
                 self.assertIn("SPY", set(SignalHistoryManager.cargar_historial()["ticker"]))
 

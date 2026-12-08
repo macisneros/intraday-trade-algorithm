@@ -39,7 +39,26 @@ def render_config_y_radar(cfg: dict, modo_replay_activo: bool = False) -> dict:
             help=(
                 "Pausado temporalmente mientras Modo Replay está activo."
                 if modo_replay_activo
-                else "Sincroniza automáticamente al cierre de cada vela de 5m (:00, :05, :10...) más el margen post-cierre."
+                else (
+                    "Sincroniza automáticamente al cierre de cada vela de 5m (:00, :05, :10...) más el margen post-cierre.\n\n"
+                    "Mientras está activo, el botón **🔄 Actualizar Datos Ahora** se oculta porque los datos se "
+                    "actualizan solos. Desactívalo para volver a mostrar el botón y actualizar manualmente."
+                )
+            ),
+        )
+
+        if "toggle_auto_guardar_config" not in st.session_state:
+            st.session_state["toggle_auto_guardar_config"] = bool(
+                cfg.get("auto_guardar_config", False)
+            )
+        auto_guardar_config = st.toggle(
+            "💾 Guardar configuración automáticamente",
+            key="toggle_auto_guardar_config",
+            help=(
+                "Guarda tu configuración en cuanto cambias cualquier ajuste, igual que el botón "
+                "**💾 Guardar Configuración** pero sin tener que pulsarlo y sin mensaje de confirmación.\n\n"
+                "Mientras está activo, el botón **💾 Guardar Configuración** se oculta. "
+                "Desactívalo para volver a mostrarlo o si prefieres probar cambios sin que queden guardados."
             ),
         )
 
@@ -241,6 +260,7 @@ def render_config_y_radar(cfg: dict, modo_replay_activo: bool = False) -> dict:
         "marco": marco_global,
         "estilo_marco": estilo_actual,
         "auto_refresh": auto_refresh,
+        "auto_guardar_config": bool(auto_guardar_config),
         "solo_velas_cerradas": bool(solo_velas_cerradas),
         "sync_buffer_seg": int(sync_buffer_seg),
         "horario_extendido": bool(horario_extendido),

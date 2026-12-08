@@ -27,6 +27,7 @@ from ui.table_controls import (
     render_controles_tabla,
 )
 from ui.ticker_cache import (
+    cache_precargada_activa,
     cargar_lista_ui_desde_disco,
     guardar_lista_ui_en_disco,
     render_barra_guardar_cache_tabla,
@@ -34,7 +35,13 @@ from ui.ticker_cache import (
     render_boton_cargar_cache,
 )
 
-_TAB_ESCANER_VELAS_REV = 6
+_TAB_ESCANER_VELAS_REV = 7
+
+
+def _marcar_autoescaneo_premarket() -> None:
+    """Modo 'tickers precargados': al cargar la caché en el Pre-Market, escanear sin pulsar el botón."""
+    if cache_precargada_activa():
+        st.session_state["_premarket_autoscan_pendiente"] = True
 
 
 class TabEscanerVelasView:
@@ -186,11 +193,12 @@ class TabEscanerVelasView:
                     st.session_state.get("_mem_premarket_tickers_extra", "") or ""
                 )
 
-            precargar_campo_cache(
+            if precargar_campo_cache(
                 "premarket_tickers_extra",
                 modo="text_csv",
                 mirror_keys=("_mem_premarket_tickers_extra",),
-            )
+            ):
+                _marcar_autoescaneo_premarket()
             cp_uni, cp_inp, cp_cache, cp_btn = st.columns(
                 [1.55, 1.75, 0.36, 1.05], vertical_alignment="bottom"
             )
@@ -210,6 +218,7 @@ class TabEscanerVelasView:
                 destino_widget_key="premarket_tickers_extra",
                 modo="text_csv",
                 mirror_keys=("_mem_premarket_tickers_extra",),
+                callback_post=_marcar_autoescaneo_premarket,
             )
             escanear_click = cp_btn.button(
                 "🔄 Escanear Pre-Market",
@@ -217,6 +226,9 @@ class TabEscanerVelasView:
                 type="primary",
                 use_container_width=True,
             )
+            # Caché recién cargada en modo 'tickers precargados': escanea como si se pulsara el botón
+            if st.session_state.pop("_premarket_autoscan_pendiente", False):
+                escanear_click = True
             st.session_state["_mem_premarket_universo_modo"] = str(universo_modo)
             st.session_state["_mem_premarket_tickers_extra"] = str(extras_txt or "").strip()
 
@@ -1017,9 +1029,11 @@ class TabEscanerVelasView:
             fila["Confluencia"] = fila["Score_Total"]
         if "Confluencia" in fila.columns:
             fila["Prob_1R"] = TabDecisionView.formatear_prob_exito(
-                CalibradorProbabilidad.modelo_para_activo(
+                CalibradorProbabilidad.modelo_para_senal(
                     modelo_calibracion,
                     str(fila["Ticker"].iloc[0]) if "Ticker" in fila.columns else "",
+                    fila["Veredicto"].iloc[0] if "Veredicto" in fila.columns else None,
+                    fila["Confluencia"].iloc[0],
                 ),
                 fila["Confluencia"].iloc[0],
             )

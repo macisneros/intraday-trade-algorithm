@@ -27,7 +27,7 @@ OPS_CATEGORICOS = ("es", "no es", "contiene", "no contiene")
 OPS_TEXTO = ("contiene", "no contiene", "es", "no es")
 
 _MULTI_ORDEN_ACTIVO = True
-_TABLE_CONTROLS_REV = 13
+_TABLE_CONTROLS_REV = 14
 
 # Registro canónico de los menús de filtros y ordenamiento de tablas (para Chunckies y persistencia).
 TABLAS_CON_MENU: dict[str, dict] = {
@@ -44,6 +44,10 @@ TABLAS_CON_MENU: dict[str, dict] = {
         "etiqueta_chunckie": "🌅 Filtros/Orden: Escáner Pre-Market",
         "nombre_corto": "Escáner Pre-Market",
         "permitir_tickers_extra": True,
+        # Con 'Tickers precargados (caché)': rellena el campo del filtro Y aplica la regla
+        # 'Ticker contiene <caché>' (reemplazando la que hubiera).
+        "autofiltro_cache": True,
+        "autofiltro_rellena_campo": True,
     },
     "tab2_vol_diag": {
         "sec_id": "tabla_vol_diag",
@@ -724,6 +728,10 @@ def render_controles_tabla(
         pags_reset.append(key_pag)
 
     autofiltro_cache = bool((_meta_init or {}).get("autofiltro_cache", False))
+    # Tablas donde, además de la regla automática, se rellena el campo de valores del filtro
+    rellenar_campo_cache = (not autofiltro_cache) or bool(
+        (_meta_init or {}).get("autofiltro_rellena_campo", False)
+    )
     col_ticker_tabla = next(
         (c for c in df_base.columns if str(c).strip().lower() == "ticker"), None
     )
@@ -731,13 +739,25 @@ def render_controles_tabla(
         tks_auto = consumir_precarga_pendiente(f"__autofiltro_tabla_{key}")
         if tks_auto:
             k_auto_regla = f"_tc_autoflt_regla_{key}"
-            regla_prev = st.session_state.get(k_auto_regla)
             regla_auto = {"col": col_ticker_tabla, "op": "contiene", "val": list(tks_auto)}
-            lista_auto = [
-                r for r in (st.session_state.get(k_flt_reglas, []) or [])
-                if r != regla_prev and r != regla_auto
-            ]
-            lista_auto.append(regla_auto)
+            # Reemplaza cualquier regla 'Ticker contiene …' (la automática anterior o una puesta a
+            # mano) en su misma posición; si no había ninguna, la agrega al final.
+            lista_auto = []
+            insertada = False
+            for r in (st.session_state.get(k_flt_reglas, []) or []):
+                es_ticker_contiene = (
+                    isinstance(r, dict)
+                    and str(r.get("col", "")).strip().lower() == "ticker"
+                    and str(r.get("op", "")) == "contiene"
+                )
+                if es_ticker_contiene:
+                    if not insertada:
+                        lista_auto.append(regla_auto)
+                        insertada = True
+                    continue
+                lista_auto.append(r)
+            if not insertada:
+                lista_auto.append(regla_auto)
             st.session_state[k_flt_reglas] = lista_auto
             st.session_state[k_auto_regla] = regla_auto
             for kp in pags_reset:
@@ -880,7 +900,7 @@ def render_controles_tabla(
         )
     elif usa_multiselect_actual:
         if permite_extra_tk:
-            if es_col_ticker and not autofiltro_cache:
+            if es_col_ticker and rellenar_campo_cache:
                 precargar_campo_cache(k_flt_cat)
             sel_prev_raw = [
                 str(v).strip().upper()
@@ -938,7 +958,7 @@ def render_controles_tabla(
                 )
         else:
             opciones_cat = unicos_cat
-            if es_col_ticker and not autofiltro_cache:
+            if es_col_ticker and rellenar_campo_cache:
                 precargar_campo_cache(k_flt_cat, opciones=list(opciones_cat))
             prev_cat = [v for v in (st.session_state.get(k_flt_cat) or []) if v in opciones_cat]
             if prev_cat != list(st.session_state.get(k_flt_cat) or []):

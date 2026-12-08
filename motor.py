@@ -1,0 +1,179 @@
+"""
+Motor en segundo plano de Warren Strategy.
+
+Corre aparte de la interfaz (Streamlit): en cada cierre de vela de 5 minutos descarga los datos,
+evalúa con la última configuración guardada por la interfaz, graba las señales en vivo y envía
+las notificaciones ntfy de señales. Así siguen funcionando aunque cierres el navegador.
+Además procesa la cola de trabajos que encarga la interfaz (grabaciones retrospectivas).
+
+Uso:
+    .venv/bin/python motor.py            # bucle continuo
+    .venv/bin/python motor.py --una-vez  # un solo ciclo (para probar)
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import signal
+import sys
+import threading
+import time
+import traceback
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+RAIZ = str(Path(__file__).resolve().parent)
+if RAIZ not in sys.path:
+    sys.path.insert(0, RAIZ)
+
+from nucleo import motor_estado  # noqa: E402
+
+TZ_NY = ZoneInfo("America/New_York")
+INTERVALO_LATIDO_SEG = 15.0
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [motor] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+log = logging.getLogger("motor")
+
+
+def _hilo_latido(detener: threading.Event, estado: dict) -> None:
+    while not detener.is_set():
+        motor_estado.escribir_latido(**estado)
+        detener.wait(INTERVALO_LATIDO_SEG)
+
+
+def _hilo_cola_trabajos(detener: threading.Event, estado: dict) -> None:
+    """Procesa los trabajos que encarga la interfaz (p. ej. grabaciones retrospectivas)."""
+    from nucleo import cola_trabajos
+    from ui import retro_background
+
+    ejecutores = {retro_background.TIPO_COLA: retro_background.ejecutar_trabajo_de_cola}
+    try:
+        n = cola_trabajos.reencolar_interrumpidos()
+        if n:
+            log.info("Trabajos interrumpidos vueltos a la cola: %s", n)
+        cola_trabajos.limpiar_viejos()
+    except Exception as exc:
+        log.error("Cola de trabajos no disponible: %s", exc)
+    while not detener.is_set():
+        try:
+            siguiente = cola_trabajos.tomar_siguiente()
+        except Exception as exc:
+            log.error("Error leyendo la cola: %s", exc)
+            siguiente = None
+        if siguiente is None:
+            detener.wait(1.0)
+            continue
+        info, datos = siguiente
+        fn = ejecutores.get(info.get("tipo"))
+        log.info("Trabajo %s (%s) iniciado", info["id"][:8], info.get("tipo"))
+        estado["trabajo_actual"] = info.get("tipo")
+        t0 = time.time()
+        try:
+            if fn is None:
+                cola_trabajos.actualizar(info["id"], estado="error", error="Tipo de trabajo desconocido",
+                                         fin_epoch=time.time())
+            else:
+                fn(info, datos)
+        except Exception as exc:
+            log.error("Trabajo %s con error: %s\n%s", info["id"][:8], exc, traceback.format_exc())
+            try:
+                cola_trabajos.actualizar(info["id"], estado="error", error=str(exc), fin_epoch=time.time())
+            except Exception:
+                pass
+        estado.pop("trabajo_actual", None)
+        log.info("Trabajo %s terminado en %.1f s", info["id"][:8], time.time() - t0)
+
+
+def _mercado_en_ventana() -> bool:
+    from sync_scheduler import es_mercado_abierto_ny
+
+    # Ventana amplia (04:00–20:05 NY, lunes a viernes); fuera de ella no se descarga nada.
+    return es_mercado_abierto_ny(datetime.now(TZ_NY), incluir_extendido=True)
+
+
+def _correr_ciclo(memoria: dict, estado: dict) -> None:
+    from nucleo.ciclo_vivo import ejecutar_ciclo
+
+    t0 = time.time()
+    try:
+        res = ejecutar_ciclo(memoria)
+    except Exception as exc:  # el motor nunca se cae por un ciclo fallido
+        log.error("Ciclo con error: %s\n%s", exc, traceback.format_exc())
+        estado["ultimo_ciclo"] = {"estado": "error", "detalle": str(exc), "ts": time.time()}
+        return
+    res["duracion_seg"] = round(time.time() - t0, 1)
+    res["ts"] = time.time()
+    estado["ultimo_ciclo"] = res
+    log.info("Ciclo: %s", res)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Motor en segundo plano de Warren Strategy")
+    ap.add_argument("--una-vez", action="store_true", help="Corre un ciclo y termina")
+    ap.add_argument("--forzar", action="store_true", help="Corre aunque el mercado esté cerrado")
+    args = ap.parse_args()
+
+    from nucleo.ciclo_vivo import preparar_entorno_sin_interfaz
+    import config
+    from sync_scheduler import proximo_cierre_epoch
+
+    preparar_entorno_sin_interfaz()
+
+    lat = motor_estado.leer_latido()
+    if not args.una_vez and motor_estado.motor_activo() and lat and int(lat.get("pid", 0)) != os.getpid():
+        try:
+            os.kill(int(lat["pid"]), 0)
+            log.error("Ya hay un motor corriendo (pid %s). Saliendo.", lat["pid"])
+            return 1
+        except (OSError, ValueError, TypeError):
+            pass  # latido de un proceso que ya no existe
+
+    memoria: dict = {}
+    if args.una_vez:
+        _correr_ciclo(memoria, {})
+        return 0
+
+    detener = threading.Event()
+    estado: dict = {"inicio": time.time()}
+
+    def _salir(*_a):
+        detener.set()
+
+    signal.signal(signal.SIGINT, _salir)
+    signal.signal(signal.SIGTERM, _salir)
+
+    hilo = threading.Thread(target=_hilo_latido, args=(detener, estado), daemon=True)
+    hilo.start()
+    # El latido va primero: la interfaz solo encarga trabajos si ve al motor vivo.
+    threading.Thread(target=_hilo_cola_trabajos, args=(detener, estado), daemon=True,
+                     name="motor-cola-trabajos").start()
+    intervalo = int(getattr(config, "SYNC_INTERVALO_SEG", 300))
+    log.info("Motor iniciado (pid %s). Ctrl+C para detener.", os.getpid())
+
+    try:
+        while not detener.is_set():
+            foto = motor_estado.leer_foto_config() or {}
+            params = foto.get("params") or {}
+            buffer_seg = int(params.get("sync_buffer_seg", getattr(config, "SYNC_BUFFER_CIERRE_SEG", 15)))
+            buffer_seg = max(0, min(buffer_seg, intervalo - 1))
+            if args.forzar or _mercado_en_ventana():
+                _correr_ciclo(memoria, estado)
+            else:
+                estado["ultimo_ciclo"] = {"estado": "mercado_cerrado", "ts": time.time()}
+            espera = max(1.0, proximo_cierre_epoch(time.time(), intervalo, buffer_seg) - time.time())
+            detener.wait(espera)
+    finally:
+        detener.set()
+        motor_estado.borrar_latido()
+        log.info("Motor detenido.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

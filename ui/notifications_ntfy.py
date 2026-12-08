@@ -243,6 +243,53 @@ class NtfyNotifier:
         threading.Thread(target=_worker, daemon=True, name="ntfy-dispatch").start()
         return True
 
+    def _enviar_no_bloqueante(
+        self,
+        *,
+        mensaje: str,
+        titulo: str,
+        prioridad: str = "default",
+        tags: str | None = None,
+    ) -> bool:
+        """
+        Envía a ntfy en un hilo aparte y devuelve de inmediato (la UI no espera a la red).
+        Devuelve False sin enviar si ntfy está en pausa por un fallo reciente (se reintenta
+        en el siguiente ciclo) o si ese mismo mensaje ya está en camino.
+        """
+        if not self.modo_async:
+            return self.enviar(mensaje=mensaje, titulo=titulo, prioridad=prioridad, tags=tags)
+        if not mensaje or not self.esta_configurado:
+            return False
+        if self._segundos_cooldown_restantes() > 0.0:
+            self._sincronizar_diagnostico_sesion()
+            return False
+        token = ("directo", str(titulo), str(mensaje))
+        with _NTFY_RED_LOCK:
+            if token in _NTFY_ENVIOS_EN_CURSO:
+                return False
+            _NTFY_ENVIOS_EN_CURSO.add(token)
+        url = f"{self.base_url}/{self.tema}"
+        headers = {"Title": _codificar_header_ntfy(titulo), "Priority": prioridad}
+        if tags:
+            headers["Tags"] = _codificar_header_ntfy(tags)
+        payload = mensaje.encode("utf-8")
+
+        def _worker():
+            try:
+                resp = requests.post(url, data=payload, headers=headers, timeout=_NTFY_TIMEOUT)
+                if 200 <= resp.status_code < 300:
+                    self._registrar_exito_red(f"HTTP {resp.status_code} -> {url}")
+                else:
+                    self._registrar_fallo_red(f"HTTP {resp.status_code} -> {url}")
+            except Exception as exc:
+                self._registrar_fallo_red(f"Error red ntfy (pausa {int(_NTFY_COOLDOWN_SEG)}s): {exc}")
+            finally:
+                with _NTFY_RED_LOCK:
+                    _NTFY_ENVIOS_EN_CURSO.discard(token)
+
+        threading.Thread(target=_worker, daemon=True, name="ntfy-dispatch-directo").start()
+        return True
+
     @property
     def esta_configurado(self) -> bool:
         return bool(self.tema)
@@ -613,7 +660,7 @@ class NtfyNotifier:
                     )
                     titulo_alerta = f"⚡ Alerta Precio · {ticker}"
                     ntfy_ok = (
-                        self.enviar(
+                        self._enviar_no_bloqueante(
                             mensaje=mensaje_alerta,
                             titulo=titulo_alerta,
                             prioridad="high",
@@ -1217,7 +1264,7 @@ class NtfyNotifier:
             )
             tit_auto_c = f"⚡ Cierre automático · {tk} ({dir_txt})"
             ntfy_auto_ok = (
-                self.enviar(
+                self._enviar_no_bloqueante(
                     mensaje=msg_auto_c,
                     titulo=tit_auto_c,
                     prioridad="high",
