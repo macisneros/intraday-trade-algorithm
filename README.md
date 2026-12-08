@@ -45,7 +45,7 @@ intraday-trade-algorithm/
 ├── .motor/                         # Latido del motor, velas/Cuadro publicados, cola de trabajos y motor.log (no versionado)
 ├── requirements.txt                # Dependencias Python
 ├── Dockerfile                      # Imagen Python 3.12-slim en puerto 8502
-├── docker-compose.yml              # Orquestación Docker con volumen persistente para user_config.csv
+├── docker-compose.yml              # Orquestación Docker: user_config.csv + volumen ./datos (historial, motor…)
 ├── nucleo/                         # Piezas sin interfaz, compartidas por el motor y la UI
 │   ├── motor_estado.py             # Latido del motor, configuración compartida con la UI y velas/Cuadro publicados
 │   ├── ciclo_vivo.py               # Ciclo en vivo: descargar → evaluar → grabar → notificar
@@ -457,7 +457,10 @@ touch user_config.csv
 docker compose up -d --build
 ```
 * Abre **`http://localhost:8502`** en tu navegador.
-* El contenedor ejecuta **solo la interfaz** (sin `motor.py`), igual que `python main.py --ui`.
+* El contenedor arranca con **`./iniciar.sh`**: motor en segundo plano + interfaz. `docker compose down` detiene ambos limpiamente.
+* **Datos persistentes en `./datos/`** (volumen): historial SQLite (`senales_historial.db` + CSV exportado), posiciones, Chunckies, caché de tickers, historiales `ntfy` y estado del motor (`./datos/.motor/`, con su registro `motor.log`). `user_config.csv` se sigue montando aparte.
+* El contenedor tiene su propio historial, separado del de la ejecución local. Para usar el mismo, copia tu `senales_historial.csv` (o `senales_historial.db`) a `./datos/` antes de levantarlo: el CSV se migra solo la primera vez.
+* Para levantar solo la interfaz, sin motor: `docker compose run --service-ports intraday-advisor bash /app/iniciar.sh --sin-motor --server.port=8502`.
 * Ver logs: `docker logs -f day-trading-advisor` · Detener: `docker compose down`.
 
 ### Persistencia (`user_config.csv` y `senales_historial.db`)

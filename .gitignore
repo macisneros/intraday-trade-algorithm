@@ -16,3 +16,4 @@ senales_historial.csv.respaldo_migracion_*
 .motor/
 __pycache__/
 *.pyc
+datos/

@@ -9,3 +9,17 @@ __pycache__/
 *.log
 .ntfy_historial.json
 user_config.csv
+# Datos locales: viven en el volumen ./datos, no dentro de la imagen
+datos/
+.motor/
+senales_historial.csv
+senales_historial.csv.respaldo_migracion_*
+senales_historial.db
+senales_historial.db-*
+senales_historial.db.lock
+user_positions.json
+user_presets.json
+.ticker_cache.json
+.ntfy_alertas_precio_historial.json
+.ntfy_posiciones_historial.json
+.streamlit/secrets.toml

@@ -6,4 +6,8 @@ services:
       - "8502:8502"
     volumes:
       - ./user_config.csv:/app/user_config.csv
+      # Historial de señales (SQLite), posiciones, Chunckies, caché de tickers, ntfy y motor
+      - ./datos:/app/datos
+    # Tiempo para que el motor y la interfaz se detengan limpiamente con `docker compose down`
+    stop_grace_period: 20s
     restart: unless-stopped
