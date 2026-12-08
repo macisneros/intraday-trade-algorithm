@@ -1,3 +1,4 @@
+import os
 from datetime import datetime
 import json
 from pathlib import Path
@@ -112,9 +113,16 @@ class NtfyNotifier:
         self.browser_sonido_senales = bool(browser_sonido_senales)
         self.browser_alertas = bool(browser_alertas)
         self.browser_sonido_alertas = bool(browser_sonido_alertas)
-        self.ruta_historial = Path(ruta_historial)
-        self.ruta_historial_alertas = Path(ruta_historial_alertas)
-        self.ruta_historial_posiciones = Path(ruta_historial_posiciones)
+        # TRADING_NTFY_DIR permite aislar los historiales de ntfy (p. ej. en las pruebas).
+        dir_ntfy = os.environ.get("TRADING_NTFY_DIR", "").strip()
+
+        def _ruta(r: str) -> Path:
+            pr = Path(r)
+            return Path(dir_ntfy) / pr.name if (dir_ntfy and not pr.is_absolute()) else pr
+
+        self.ruta_historial = _ruta(ruta_historial)
+        self.ruta_historial_alertas = _ruta(ruta_historial_alertas)
+        self.ruta_historial_posiciones = _ruta(ruta_historial_posiciones)
 
     @classmethod
     def reiniciar_estado_red(cls) -> None:

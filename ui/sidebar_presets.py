@@ -534,6 +534,9 @@ def render_presets_parciales(params_actuales: dict) -> None:
         "🧩 Chunckies", key="exp_sb_chunckies", short_id="chk", sidebar=True
     ):
         feedback = st.session_state.pop("_preset_feedback", None)
+        if feedback is None:
+            # La ejecución anterior se interrumpió con st.rerun() antes de terminar: re-mostrar su aviso.
+            feedback = st.session_state.get("_preset_feedback_ultimo_ciclo")
         if isinstance(feedback, (tuple, list)) and len(feedback) == 2:
             st.session_state["_preset_feedback_ultimo_ciclo"] = tuple(feedback)
             nivel, msg = feedback

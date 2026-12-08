@@ -1741,6 +1741,10 @@ class IntradayDashboardApp:
         with slot_barra_estado:
             barra_sincronizacion()
 
+        # La ejecución completa terminó sin st.rerun(): el aviso de Chunckies ya quedó visible.
+        # Si una ejecución se interrumpe con st.rerun(), el aviso se conserva y se vuelve a mostrar.
+        st.session_state.pop("_preset_feedback_ultimo_ciclo", None)
+
     _JS_MEMORIA_TAB_PRINCIPAL = """<html><body><script>
 (function() {
   try {
@@ -1838,9 +1842,12 @@ class IntradayDashboardApp:
     def _inyectar_memoria_tab_principal(cls) -> None:
         """Recuerda la pestaña principal activa (localStorage) y la reabre al recargar la página (F5)."""
         try:
-            import streamlit.components.v1 as components
+            if hasattr(st, "iframe"):
+                st.iframe(cls._JS_MEMORIA_TAB_PRINCIPAL, width=1, height=1)
+            else:
+                import streamlit.components.v1 as components
 
-            components.html(cls._JS_MEMORIA_TAB_PRINCIPAL, height=0, width=0)
+                components.html(cls._JS_MEMORIA_TAB_PRINCIPAL, height=0, width=0)
         except Exception:
             pass
 

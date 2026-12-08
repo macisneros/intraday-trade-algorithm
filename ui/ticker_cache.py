@@ -430,11 +430,12 @@ def precargar_campo_cache(
         firmas = {}
     if firmas.get(destino_widget_key) == firma:
         return False
-    firmas[destino_widget_key] = firma
-    ss[_KEY_FIRMAS_APLICADAS] = firmas
     val = _valor_cache_para_destino(cache_tks, {"modo": modo, "opciones": opciones})
     if val is None:
+        # Aún no hay opciones compatibles (p. ej. tickers sin cargar): se reintenta en el próximo render.
         return False
+    firmas[destino_widget_key] = firma
+    ss[_KEY_FIRMAS_APLICADAS] = firmas
     try:
         ss[destino_widget_key] = val
         for mk in mirror_keys:

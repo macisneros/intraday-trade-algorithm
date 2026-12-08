@@ -240,6 +240,9 @@ def regresion_isotonica_pava(
     return salida
 
 
+_MINUTOS_MARCO: dict[str, int] = {"5m": 5, "15m": 15, "1h": 60, "4h": 240, "1D": 1440, "1W": 10080}
+
+
 class CalibradorProbabilidad:
     """
     Convierte el score de Confluencia en una probabilidad empírica calibrada de alcanzar +1R
@@ -574,6 +577,7 @@ class CalibradorProbabilidad:
                     df_spy=df_spy,
                     es_swing=es_swing,
                     max_velas=max_velas,
+                    solo_marcos_cerrados=True,
                 )
             except Exception as exc:
                 errores[str(tk)] = f"{type(exc).__name__}: {exc}"
@@ -623,8 +627,12 @@ class CalibradorProbabilidad:
                         orb_h_i, orb_l_i = None, None
                         if metodo_sl == "Rango ORB" and orb_por_fecha:
                             try:
-                                f_i = df_win.index[i].date()
-                                if f_i in orb_por_fecha:
+                                ts_i = df_win.index[i]
+                                f_i = ts_i.date()
+                                # Solo si el ORB (09:30–09:45) ya había cerrado al cierre de esta vela.
+                                cierre_i = ts_i + pd.Timedelta(_MINUTOS_MARCO.get(str(marco), 5), unit="m")
+                                orb_cerrado = (cierre_i.hour, cierre_i.minute) >= (9, 45) or cierre_i.date() > f_i
+                                if f_i in orb_por_fecha and orb_cerrado:
                                     orb_h_i, orb_l_i = orb_por_fecha[f_i]
                             except Exception:
                                 pass

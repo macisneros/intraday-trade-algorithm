@@ -1103,10 +1103,14 @@ TabHistorialView().render(datos_mtf={{}}, grabar_activo=False, marco_activo="5m"
                 base_despues = at.session_state[f"_base_df_{ed_key}"]
                 pd.testing.assert_frame_equal(base_antes, base_despues)
 
-                # Al activar el filtro 'Solo operadas', solo queda sig_2 y refresca limpio
-                at.checkbox(key="hist_filtro_operadas").set_value(True).run()
+                # Al filtrar 'Operada es Sí' (controles genéricos de tabla), solo queda sig_2 y refresca limpio
+                at.session_state["tc_flt_reglas_hist_senales"] = [
+                    {"col": "operada", "op": "es", "val": "Sí"}
+                ]
+                at.run()
                 self.assertEqual(len(at.exception), 0)
-                ed_key_op = "editor_historial_0_p1_t10"
+                # Al cambiar las filas visibles, el editor se remonta con una nueva versión de clave.
+                ed_key_op = f"editor_historial_{int(at.session_state['_hist_editor_ver'])}_p1_t10"
                 self.assertEqual(at.session_state[f"_ids_{ed_key_op}"], ["sig_2"])
 
     def test_paginacion_tablas_y_mapas_de_calor_max_10_y_opcion_todos(self):

@@ -46,6 +46,16 @@ PRESETS_DESACELERACION: dict[str, dict] = {
     },
 }
 
+# Duración aproximada de cada marco (ns) para alinear marcos superiores sin mirar el futuro.
+_DURACION_MARCO_NS: dict[str, int] = {
+    "5m": 5 * 60 * 10**9,
+    "15m": 15 * 60 * 10**9,
+    "1h": 60 * 60 * 10**9,
+    "4h": 4 * 60 * 60 * 10**9,
+    "1D": 24 * 60 * 60 * 10**9,
+    "1W": 7 * 24 * 60 * 60 * 10**9,
+}
+
 MARCO_MAS_RAPIDO: dict[str, str] = {
     "15m": "5m",
     "1h": "15m",
@@ -163,8 +173,15 @@ def _construir_series_historicas(
     df_spy: pd.DataFrame | None,
     es_swing: bool,
     max_velas: int = 90,
+    solo_marcos_cerrados: bool = False,
 ) -> dict:
-    """Construye arrays vectorizados del histórico reciente replicando las reglas de day_trading_bug_fix."""
+    """
+    Construye arrays vectorizados del histórico reciente replicando las reglas de day_trading_bug_fix.
+
+    Con `solo_marcos_cerrados=True` (muestras de calibración), cada vela solo ve las velas de marcos
+    superiores que ya habían CERRADO al cierre de esa vela. Sin esto, una vela de 10:05 usaría la vela
+    de 1h de 10:00 (que cierra a las 11:00) o la vela diaria de hoy completa: información del futuro.
+    """
     # Dejamos 25 velas extra para ventanas rolling (BB_Width median 20, canales 20, etc.)
     n_total = len(df_m)
     recorte_inicio = max(0, n_total - (max_velas + 25))
@@ -205,7 +222,13 @@ def _construir_series_historicas(
         if isinstance(dm.index, pd.DatetimeIndex) and isinstance(
             df_win.index, pd.DatetimeIndex
         ):
-            pos = np.searchsorted(dm.index.asi8, idx_win_ns, side="right") - 1
+            idx_consulta = idx_win_ns
+            dur_m = _DURACION_MARCO_NS.get(m)
+            dur_base = _DURACION_MARCO_NS.get(marco)
+            if solo_marcos_cerrados and dur_m and dur_base and dur_m > dur_base:
+                # Vela superior válida: inicio + duración <= cierre de la vela actual.
+                idx_consulta = idx_win_ns + dur_base - dur_m
+            pos = np.searchsorted(dm.index.asi8, idx_consulta, side="right") - 1
             dirs_por_marco[m] = np.where(pos >= 0, dir_s[np.maximum(pos, 0)], 0)
         elif len(dm) == n_total:
             dirs_por_marco[m] = dir_s[recorte_inicio:]

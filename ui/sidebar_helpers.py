@@ -255,6 +255,10 @@ def radio_persistente(
                 init_val = opts[def_idx]
         st.session_state[key] = init_val
         st.session_state[mem_key] = init_val
+    else:
+        # Reafirmar el valor en cada ejecución (igual que las casillas): tras reruns forzados
+        # (p. ej. al aplicar un Chunckie) el navegador vuelve a recibir la selección vigente.
+        st.session_state[key] = st.session_state[key]
 
     elegido = st.radio(
         label,

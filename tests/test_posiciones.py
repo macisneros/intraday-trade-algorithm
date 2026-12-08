@@ -113,6 +113,19 @@ def _crear_pool_sintetico_con_rebote_sl():
     }
 
 
+
+def _aplicar_chunckies_confirmando(at) -> None:
+    """Pulsa 'Aplicar' y, si una sección está desactivada, confirma 'Sí, activar y aplicar' (flujo real)."""
+    if at.sidebar.button(key="btn_aplicar_presets_parciales").disabled:
+        # Tras aplicar, la selección se vacía y el botón queda deshabilitado: re-elegir como haría el usuario.
+        ms = at.sidebar.multiselect(key="presets_aplicar_multiselect")
+        ms.set_value([ms.options[0]]).run()
+    at.sidebar.button(key="btn_aplicar_presets_parciales").click().run()
+    for _ in range(5):
+        if not any(b.key == "btn_confirmar_activar_chunckie" for b in at.sidebar.button):
+            break
+        at.sidebar.button(key="btn_confirmar_activar_chunckie").click().run()
+
 class TestPosicionesYBarridoVelas(unittest.TestCase):
     def setUp(self):
         self._ntfy_patcher = patch.object(NtfyNotifier, "enviar", return_value=False)
@@ -2602,7 +2615,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 at.sidebar.multiselect(key="presets_aplicar_multiselect").set_value(
                     ["Salidas Swing 15m"]
                 ).run()
-                at.sidebar.button(key="btn_aplicar_presets_parciales").click().run()
+                _aplicar_chunckies_confirmando(at)
                 self.assertEqual(len(at.exception), 0)
                 self.assertTrue(at.checkbox(key="pos_man_cond_contraria").value)
                 self.assertTrue(at.checkbox(key="pos_man_cond_contraria").proto.set_value)
@@ -2665,7 +2678,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 at.sidebar.multiselect(key="presets_aplicar_multiselect").set_value(
                     ["Chunckie Vivo"]
                 ).run()
-                at.sidebar.button(key="btn_aplicar_presets_parciales").click().run()
+                _aplicar_chunckies_confirmando(at)
                 self.assertEqual(len(at.exception), 0)
                 self.assertTrue(at.checkbox(key="pos_man_cond_activa").value)
                 self.assertTrue(at.checkbox(key="pos_man_cond_activa").proto.set_value)
@@ -2722,7 +2735,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 at.sidebar.multiselect(key="presets_aplicar_multiselect").set_value(
                     ["Chunckie Desde Abierta"]
                 ).run()
-                at.sidebar.button(key="btn_aplicar_presets_parciales").click().run()
+                _aplicar_chunckies_confirmando(at)
                 self.assertEqual(len(at.exception), 0)
                 self.assertTrue(at.checkbox(key=f"pos_edit_cond_{pid_ab}_activa").value)
                 self.assertTrue(at.checkbox(key=f"pos_edit_cond_{pid_ab}_quiebre").value)
@@ -3046,7 +3059,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 at.sidebar.multiselect(key="presets_aplicar_multiselect").set_value(
                     ["test"]
                 ).run()
-                at.sidebar.button(key="btn_aplicar_presets_parciales").click().run()
+                _aplicar_chunckies_confirmando(at)
                 self.assertEqual(len(at.exception), 0)
                 self.assertTrue(at.session_state["exp_pos_registrar_nueva"])
 
@@ -3059,7 +3072,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 at.sidebar.multiselect(key="presets_aplicar_multiselect").set_value(
                     ["test"]
                 ).run()
-                at.sidebar.button(key="btn_aplicar_presets_parciales").click().run()
+                _aplicar_chunckies_confirmando(at)
                 at.selectbox(key="pos_gestion_sel_id").set_value(p_ab["id"]).run()
                 at.button(key=f"btn_upd_pos_{p_ab['id']}").click().run()
                 self.assertEqual(len(at.exception), 0)
@@ -3076,7 +3089,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 # 6) Usuario cierra explícitamente el expander -> queda cerrado tras reruns
                 _toggle_expander_como_navegador(at, False)
                 self.assertFalse(at.session_state["exp_pos_registrar_nueva"])
-                at.sidebar.button(key="btn_aplicar_presets_parciales").click().run()
+                _aplicar_chunckies_confirmando(at)
                 self.assertFalse(at.session_state["exp_pos_registrar_nueva"])
 
                 # 7) Último estado de checkboxes se conserva al desactivar/reactivar (incluso todos sin marcar)
@@ -3118,7 +3131,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                     w_n.bool_value = True
                 at._run(ws_t1, timeout=25)
                 self.assertTrue(at.session_state["exp_tab1_pos_rapida"])
-                at.sidebar.button(key="btn_aplicar_presets_parciales").click().run()
+                _aplicar_chunckies_confirmando(at)
                 self.assertTrue(at.session_state["exp_tab1_pos_rapida"])
                 at.sidebar.button(key="btn_deshacer_preset").click().run()
                 self.assertTrue(at.session_state["exp_tab1_pos_rapida"])
@@ -3136,7 +3149,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                     w_c.bool_value = False
                 at._run(ws_t1_c, timeout=25)
                 self.assertFalse(at.session_state["exp_tab1_pos_rapida"])
-                at.sidebar.button(key="btn_aplicar_presets_parciales").click().run()
+                _aplicar_chunckies_confirmando(at)
                 self.assertFalse(at.session_state["exp_tab1_pos_rapida"])
 
     def test_eliminar_posiciones_abiertas_en_lote_y_cierre_masivo_sin_desplegable(self):
