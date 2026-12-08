@@ -7,7 +7,11 @@ import re
 import numpy as np
 import pandas as pd
 import streamlit as st
-from ui.ticker_cache import render_boton_cargar_cache
+from ui.ticker_cache import (
+    obtener_tickers_cache,
+    render_boton_cargar_cache,
+    validar_tickers_manuales_multiselect,
+)
 
 
 _RE_NUM_FORMATEADO = re.compile(
@@ -21,7 +25,7 @@ OPS_CATEGORICOS = ("es", "no es", "contiene", "no contiene")
 OPS_TEXTO = ("contiene", "no contiene", "es", "no es")
 
 _MULTI_ORDEN_ACTIVO = True
-_TABLE_CONTROLS_REV = 8
+_TABLE_CONTROLS_REV = 13
 
 # Registro canónico de los menús de filtros y ordenamiento de tablas (para Chunckies y persistencia).
 TABLAS_CON_MENU: dict[str, dict] = {
@@ -30,30 +34,35 @@ TABLAS_CON_MENU: dict[str, dict] = {
         "clave_cfg": "tc_tab1_ejecucion",
         "etiqueta_chunckie": "📋 Filtros/Orden: Cuadro Detallado de Ejecución",
         "nombre_corto": "Cuadro Detallado",
+        "permitir_tickers_extra": False,
     },
     "premarket_scan": {
         "sec_id": "tabla_premarket",
         "clave_cfg": "tc_premarket_scan",
         "etiqueta_chunckie": "🌅 Filtros/Orden: Escáner Pre-Market",
         "nombre_corto": "Escáner Pre-Market",
+        "permitir_tickers_extra": True,
     },
     "tab2_vol_diag": {
         "sec_id": "tabla_vol_diag",
         "clave_cfg": "tc_tab2_vol_diag",
         "etiqueta_chunckie": "📊 Filtros/Orden: Volúmenes y Diagnóstico",
         "nombre_corto": "Volúmenes y Diagnóstico",
+        "permitir_tickers_extra": False,
     },
     "hist_senales": {
         "sec_id": "tabla_hist_senales",
         "clave_cfg": "tc_hist_senales",
         "etiqueta_chunckie": "📜 Filtros/Orden: Señales Registradas",
         "nombre_corto": "Señales Registradas",
+        "permitir_tickers_extra": True,
     },
     "pos_abiertas": {
         "sec_id": "tabla_pos_abiertas",
         "clave_cfg": "tc_pos_abiertas",
         "etiqueta_chunckie": "📌 Filtros/Orden: Posiciones Abiertas",
         "nombre_corto": "Posiciones Abiertas",
+        "permitir_tickers_extra": True,
     },
 }
 
@@ -361,6 +370,7 @@ def aplicar_regla_filtro(df: pd.DataFrame, regla: dict) -> pd.Series:
     textos = serie.apply(lambda v: _normalizar_texto_celda(v, es_bool=es_b))
     textos_l = textos.str.lower()
 
+    es_col_ticker = col.strip().lower() == "ticker"
     if isinstance(val, (list, tuple, set)):
         objetivos = {str(x).strip().lower() for x in val if str(x).strip()}
         if not objetivos:
@@ -370,14 +380,38 @@ def aplicar_regla_filtro(df: pd.DataFrame, regla: dict) -> pd.Series:
         if op == "no es":
             return ~textos_l.isin(objetivos)
         if op == "contiene":
+            if es_col_ticker:
+                return textos_l.isin(objetivos)
             return textos_l.apply(lambda s: any(o in s for o in objetivos))
         if op == "no contiene":
+            if es_col_ticker:
+                return ~textos_l.isin(objetivos)
             return textos_l.apply(lambda s: all(o not in s for o in objetivos))
         return pd.Series(True, index=df.index, dtype=bool)
 
-    q = str(val or "").strip().lower()
-    if not q:
+    q_raw = str(val or "").strip()
+    if not q_raw:
         return pd.Series(True, index=df.index, dtype=bool)
+    tokens = [t.strip().lower() for t in re.split(r"[,;\n]+", q_raw) if t.strip()]
+    if not tokens:
+        return pd.Series(True, index=df.index, dtype=bool)
+    if len(tokens) >= 2:
+        objetivos_l = set(tokens)
+        if op == "es":
+            return textos_l.isin(objetivos_l)
+        if op == "no es":
+            return ~textos_l.isin(objetivos_l)
+        if op == "contiene":
+            if es_col_ticker:
+                return textos_l.isin(objetivos_l)
+            return textos_l.apply(lambda s: any(o in s for o in tokens))
+        if op == "no contiene":
+            if es_col_ticker:
+                return ~textos_l.isin(objetivos_l)
+            return textos_l.apply(lambda s: all(o not in s for o in tokens))
+        return pd.Series(True, index=df.index, dtype=bool)
+
+    q = tokens[0]
     if op == "es":
         return textos_l == q
     if op == "no es":
@@ -413,9 +447,16 @@ def _construir_regla_inline_desde_ss(
             return None
         return {"col": col, "op": op, "val": parsed}
 
-    if op in ("es", "no es"):
-        es_num = es_columna_numerica(df[col])
-        unicos = [] if es_num else _valores_unicos_ordenados(df[col])
+    es_col_ticker = col.strip().lower() == "ticker"
+    es_num = es_columna_numerica(df[col])
+    if es_col_ticker and not es_num:
+        if op in ("contiene", "no contiene"):
+            sel_cat = list(ss.get(f"tc_flt_val_cat_{key}_{col}", []) or [])
+            if not sel_cat:
+                return None
+            return {"col": col, "op": op, "val": sel_cat}
+    elif op in ("es", "no es") and not es_num:
+        unicos = _valores_unicos_ordenados(df[col])
         if unicos and len(unicos) <= 30:
             sel_cat = list(ss.get(f"tc_flt_val_cat_{key}_{col}", []) or [])
             if not sel_cat:
@@ -686,15 +727,26 @@ def render_controles_tabla(
     serie_flt = df_base[col_flt_cur]
     col_es_num = es_columna_numerica(serie_flt)
     unicos_cat = [] if col_es_num else _valores_unicos_ordenados(serie_flt)
-    usa_cat_opts = (not col_es_num) and bool(unicos_cat) and len(unicos_cat) <= 30
+    es_col_ticker = str(col_flt_cur or "").strip().lower() == "ticker"
+    permite_extra_tk = es_col_ticker and bool(
+        (TABLAS_CON_MENU.get(key) or {}).get("permitir_tickers_extra", False)
+    )
+    usa_cat_opts = (not col_es_num) and (
+        es_col_ticker or (bool(unicos_cat) and len(unicos_cat) <= 30)
+    )
 
     ops_disponibles = (
         list(OPS_NUMERICOS)
         if col_es_num
-        else (list(OPS_CATEGORICOS) if usa_cat_opts else list(OPS_TEXTO))
+        else (
+            list(OPS_TEXTO)
+            if es_col_ticker
+            else (list(OPS_CATEGORICOS) if usa_cat_opts else list(OPS_TEXTO))
+        )
     )
     if st.session_state.get(k_flt_op) not in ops_disponibles:
         st.session_state[k_flt_op] = ops_disponibles[0]
+    op_cur = str(st.session_state[k_flt_op])
 
     def _fmt_col(c: str) -> str:
         return etq_map.get(c, c)
@@ -718,9 +770,9 @@ def render_controles_tabla(
         st.session_state[k_ord_reglas] = lista_o
         _reset_pag_cb()
 
-    es_col_ticker = str(col_flt_cur or "").strip().lower() == "ticker"
     # Una sola fila minimalista inline (sin checkboxes ni expander): solo aplica lo agregado con ➕
-    if es_col_ticker and not col_es_num:
+    mostrar_cache_tk = es_col_ticker and (not col_es_num) and (op_cur in ("contiene", "no contiene"))
+    if mostrar_cache_tk:
         c_olbl, c_oc, c_od, c_oadd, c_flbl, c_fc, c_fop, c_fv, c_fcache, c_fadd = st.columns(
             [0.62, 1.45, 0.92, 0.40, 0.58, 1.45, 0.92, 1.72, 0.38, 0.40],
             vertical_alignment="center",
@@ -786,6 +838,14 @@ def render_controles_tabla(
     )
 
     k_flt_cat = f"tc_flt_val_cat_{key}_{col_flt_cur}"
+    k_tk_inv_aviso = f"_tc_tk_invalid_{key}"
+    usa_multiselect_actual = (
+        (not col_es_num)
+        and (
+            (es_col_ticker and op_sel in ("contiene", "no contiene"))
+            or ((not es_col_ticker) and usa_cat_opts and op_sel in ("es", "no es"))
+        )
+    )
     if col_es_num:
         st.session_state.setdefault(k_flt_num, "")
         c_fv.text_input(
@@ -794,42 +854,92 @@ def render_controles_tabla(
             placeholder="Valor (ej: 1.5)",
             label_visibility="collapsed",
         )
-    elif usa_cat_opts and op_sel in ("es", "no es"):
-        prev_cat = [v for v in (st.session_state.get(k_flt_cat) or []) if v in unicos_cat]
-        if prev_cat != list(st.session_state.get(k_flt_cat) or []):
-            st.session_state[k_flt_cat] = prev_cat
+    elif usa_multiselect_actual:
+        if permite_extra_tk:
+            sel_prev_raw = [
+                str(v).strip().upper()
+                for v in (st.session_state.get(k_flt_cat) or [])
+                if str(v).strip()
+            ]
+            opciones_cat = list(dict.fromkeys(sel_prev_raw))
+            if sel_prev_raw != list(st.session_state.get(k_flt_cat) or []):
+                st.session_state[k_flt_cat] = sel_prev_raw
+            else:
+                st.session_state.setdefault(k_flt_cat, [])
+
+            def _validar_tc_cat_cb(
+                _k=k_flt_cat,
+                _k_inv=k_tk_inv_aviso,
+                _conocidos=tuple(unicos_cat),
+            ) -> None:
+                raw_s = list(st.session_state.get(_k) or [])
+                validos_s, inv_s = validar_tickers_manuales_multiselect(
+                    raw_s,
+                    conocidos=set(_conocidos) | set(obtener_tickers_cache()),
+                )
+                st.session_state[_k] = validos_s
+                if inv_s:
+                    st.session_state[_k_inv] = inv_s
+
+            try:
+                c_fv.multiselect(
+                    "Valores",
+                    options=opciones_cat,
+                    key=k_flt_cat,
+                    accept_new_options=True,
+                    on_change=_validar_tc_cat_cb,
+                    placeholder="Escribe ticker o pulsa 📋...",
+                    label_visibility="collapsed",
+                )
+            except TypeError:
+                c_fv.multiselect(
+                    "Valores",
+                    options=sorted(
+                        dict.fromkeys([*unicos_cat, *sel_prev_raw]),
+                        key=lambda s: s.lower(),
+                    ),
+                    key=k_flt_cat,
+                    placeholder="Escribe o elige valor(es)...",
+                    label_visibility="collapsed",
+                )
+            if c_fcache is not None:
+                render_boton_cargar_cache(
+                    c_fcache,
+                    key=f"btn_cache_load_tc_cat_{key}",
+                    destino_widget_key=k_flt_cat,
+                    modo="multiselect",
+                    opciones=None,
+                )
         else:
-            st.session_state.setdefault(k_flt_cat, [])
-        c_fv.multiselect(
-            "Valores",
-            options=unicos_cat,
-            key=k_flt_cat,
-            placeholder="Elige valor(es)...",
-            label_visibility="collapsed",
-        )
-        if c_fcache is not None:
-            render_boton_cargar_cache(
-                c_fcache,
-                key=f"btn_cache_load_tc_cat_{key}",
-                destino_widget_key=k_flt_cat,
-                modo="multiselect",
-                opciones=unicos_cat,
+            opciones_cat = unicos_cat
+            prev_cat = [v for v in (st.session_state.get(k_flt_cat) or []) if v in opciones_cat]
+            if prev_cat != list(st.session_state.get(k_flt_cat) or []):
+                st.session_state[k_flt_cat] = prev_cat
+            else:
+                st.session_state.setdefault(k_flt_cat, [])
+            c_fv.multiselect(
+                "Valores",
+                options=opciones_cat,
+                key=k_flt_cat,
+                placeholder="Elige valor(es)...",
+                label_visibility="collapsed",
             )
+            if c_fcache is not None:
+                render_boton_cargar_cache(
+                    c_fcache,
+                    key=f"btn_cache_load_tc_cat_{key}",
+                    destino_widget_key=k_flt_cat,
+                    modo="multiselect",
+                    opciones=opciones_cat,
+                )
     else:
         st.session_state.setdefault(k_flt_txt, "")
         c_fv.text_input(
             "Texto filtro",
             key=k_flt_txt,
-            placeholder="Buscar texto...",
+            placeholder="Ej: NVDA" if es_col_ticker else "Buscar texto...",
             label_visibility="collapsed",
         )
-        if c_fcache is not None:
-            render_boton_cargar_cache(
-                c_fcache,
-                key=f"btn_cache_load_tc_txt_{key}",
-                destino_widget_key=k_flt_txt,
-                modo="text_csv",
-            )
 
     regla_inline_actual = _construir_regla_inline_desde_ss(
         df_base, key=key, columnas=cols_ok
@@ -856,6 +966,12 @@ def render_controles_tabla(
         use_container_width=True,
         on_click=_agregar_regla_cb,
     )
+
+    inv_tc_aviso = st.session_state.pop(k_tk_inv_aviso, None)
+    if inv_tc_aviso:
+        st.warning(
+            f"⚠️ Ticker(s) inválido(s) o sin datos en mercado: **{', '.join(inv_tc_aviso)}**"
+        )
 
     reglas_ord_guardadas = list(st.session_state.get(k_ord_reglas, []) or [])
     if reglas_ord_guardadas:

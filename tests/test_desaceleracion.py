@@ -482,7 +482,7 @@ class TestDesaceleracionTendencia(unittest.TestCase):
         cols_all = TabDecisionView._obtener_columnas_visibles({"estructura": True, "veredicto": True})
         self.assertEqual(
             cols_all[cols_all.index("Regimen") : cols_all.index("Impulso") + 1],
-            ["Regimen", "Setup", "Ext_ATR", "Espacio", "Impulso"],
+            ["Regimen", "Setup", "Ext_ATR", "Espacio", "Objetivo_R", "Metodo_R", "Impulso"],
         )
         self.assertEqual(cols_all[-3:], ["Confluencia", "Prob_1R", "Veredicto"])
         self.assertIn("ATR", TabDecisionView._obtener_columnas_visibles({"volumen": True, "estructura": False, "metricas": False}))

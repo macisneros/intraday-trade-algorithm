@@ -7,7 +7,11 @@ from replay_engine import (
     buscar_indice_instante,
     obtener_instantes_disponibles,
 )
-from signal_history import SignalHistoryManager
+from signal_history import (
+    ALCANCES_GRABACION_SENALES,
+    SignalHistoryManager,
+    normalizar_alcance_grabacion,
+)
 from ui.sidebar_helpers import ahora_ny_str, expander_persistente
 from ui.ticker_cache import render_boton_cargar_cache
 
@@ -940,6 +944,119 @@ def render_seccion_alertas(
     }
 
 
+def _render_filtro_activos_grabacion(
+    *,
+    etiqueta: str,
+    clave_alcance: str,
+    clave_tickers: str,
+    mem_alcance_key: str,
+    mem_tickers_key: str,
+    btn_cache_key: str,
+    tickers_radar: list[str],
+    favoritos_radar: list[str],
+    cfg: dict,
+    cfg_key_alcance: str,
+    cfg_key_tickers: str,
+    grabacion_activa: bool,
+    disabled: bool = False,
+) -> tuple[str, list[str]]:
+    alc_def = normalizar_alcance_grabacion(
+        st.session_state.get(mem_alcance_key, cfg.get(cfg_key_alcance, "Todos los activos"))
+    )
+    if (
+        clave_alcance not in st.session_state
+        or st.session_state.get(clave_alcance) not in ALCANCES_GRABACION_SENALES
+    ):
+        st.session_state[clave_alcance] = alc_def
+
+    def _sync_alc_cb() -> None:
+        st.session_state[mem_alcance_key] = normalizar_alcance_grabacion(
+            st.session_state.get(clave_alcance, "Todos los activos")
+        )
+
+    alcance_sel = normalizar_alcance_grabacion(
+        st.radio(
+            etiqueta,
+            options=list(ALCANCES_GRABACION_SENALES),
+            key=clave_alcance,
+            disabled=disabled,
+            on_change=_sync_alc_cb,
+        )
+    )
+    st.session_state[mem_alcance_key] = alcance_sel
+
+    tks_mem = [
+        str(t).strip().upper()
+        for t in (
+            st.session_state.get(mem_tickers_key, cfg.get(cfg_key_tickers, [])) or []
+        )
+        if str(t).strip()
+    ]
+    set_radar = set(tickers_radar)
+    tks_mem_ok = list(dict.fromkeys(t for t in tks_mem if t in set_radar))
+
+    if alcance_sel == "Favoritos":
+        if favoritos_radar:
+            vista_fav = ", ".join(favoritos_radar[:6]) + (
+                f" (+{len(favoritos_radar) - 6})" if len(favoritos_radar) > 6 else ""
+            )
+            st.caption(f"⭐ {len(favoritos_radar)} favorito(s) en Radar: **{vista_fav}**")
+        elif grabacion_activa:
+            st.warning("⚠️ No tienes ⭐ Favoritos en el Radar; no se grabará ninguna señal.")
+        else:
+            st.caption("⭐ Sin favoritos seleccionados actualmente en el Radar.")
+        return alcance_sel, tks_mem_ok
+
+    if alcance_sel == "Activos específicos":
+        if clave_tickers not in st.session_state:
+            st.session_state[clave_tickers] = list(tks_mem_ok)
+        else:
+            st.session_state[clave_tickers] = [
+                str(t).strip().upper()
+                for t in (st.session_state.get(clave_tickers) or [])
+                if str(t).strip().upper() in set_radar
+            ]
+
+        def _sync_tks_cb() -> None:
+            st.session_state[mem_tickers_key] = [
+                str(t).strip().upper()
+                for t in (st.session_state.get(clave_tickers) or [])
+                if str(t).strip().upper() in set_radar
+            ]
+
+        cg1, cg2 = st.columns([3.4, 0.75], vertical_alignment="bottom")
+        tks_sel_raw = cg1.multiselect(
+            "Activos específicos:",
+            options=tickers_radar,
+            key=clave_tickers,
+            disabled=disabled,
+            placeholder="Elige activos o pulsa 📋...",
+            on_change=_sync_tks_cb,
+        )
+        render_boton_cargar_cache(
+            cg2,
+            key=btn_cache_key,
+            destino_widget_key=clave_tickers,
+            modo="multiselect",
+            opciones=tickers_radar,
+            disabled=disabled,
+            mirror_keys=(mem_tickers_key,),
+        )
+        tks_sel = list(
+            dict.fromkeys(
+                str(t).strip().upper()
+                for t in (tks_sel_raw or [])
+                if str(t).strip().upper() in set_radar
+            )
+        )
+        st.session_state[mem_tickers_key] = list(tks_sel)
+        if not tks_sel and grabacion_activa:
+            st.warning("⚠️ Elige al menos un activo o pulsa 📋 para cargar desde caché.")
+        return alcance_sel, tks_sel
+
+    return alcance_sel, tks_mem_ok
+
+
 def render_registro_senales(
     cfg: dict,
     marco_activo: str = "5m",
@@ -955,6 +1072,64 @@ def render_registro_senales(
         iso_cfg = str(cfg.get("replay_ts_iso", "") or "").strip()
         if iso_cfg:
             st.session_state["replay_ts_iso"] = iso_cfg
+
+    tickers_radar = list(
+        dict.fromkeys(
+            str(t).strip().upper()
+            for t in (tickers or [])
+            if str(t).strip()
+        )
+    )
+    set_radar = set(tickers_radar)
+    favs_raw = st.session_state.get(
+        "multiselect_favoritos_ejecucion",
+        st.session_state.get(
+            "favoritos_ejecucion",
+            cfg.get("favoritos_ejecucion", []),
+        ),
+    )
+    favoritos_radar = list(
+        dict.fromkeys(
+            str(t).strip().upper()
+            for t in (favs_raw or [])
+            if str(t).strip().upper() in set_radar
+        )
+    )
+
+    grabar_vivo_alcance = normalizar_alcance_grabacion(
+        st.session_state.get(
+            "_mem_grabar_vivo_alcance",
+            cfg.get("grabar_vivo_alcance", "Todos los activos"),
+        )
+    )
+    grabar_vivo_tickers = [
+        str(t).strip().upper()
+        for t in (
+            st.session_state.get(
+                "_mem_grabar_vivo_tickers",
+                cfg.get("grabar_vivo_tickers", []),
+            )
+            or []
+        )
+        if str(t).strip().upper() in set_radar
+    ]
+    grabar_retro_alcance = normalizar_alcance_grabacion(
+        st.session_state.get(
+            "_mem_grabar_retro_alcance",
+            cfg.get("grabar_retro_alcance", "Todos los activos"),
+        )
+    )
+    grabar_retro_tickers = [
+        str(t).strip().upper()
+        for t in (
+            st.session_state.get(
+                "_mem_grabar_retro_tickers",
+                cfg.get("grabar_retro_tickers", []),
+            )
+            or []
+        )
+        if str(t).strip().upper() in set_radar
+    ]
 
     prev_grabar = bool(
         st.session_state.get("_prev_grabar_senales", st.session_state["toggle_grabar_senales"])
@@ -987,6 +1162,15 @@ def render_registro_senales(
                     "fin_ts_iso": str(sesion_retro_prev.get("fin_ts_iso", "") or ""),
                     "inicial_evaluada": bool(sesion_retro_prev.get("inicial_evaluada", False)),
                     "marco": str(sesion_retro_prev.get("marco") or marco_activo),
+                    "alcance_retro": normalizar_alcance_grabacion(
+                        sesion_retro_prev.get("alcance_retro", grabar_retro_alcance)
+                    ),
+                    "tickers_retro": list(
+                        sesion_retro_prev.get("tickers_retro", grabar_retro_tickers) or []
+                    ),
+                    "favoritos_retro": list(
+                        sesion_retro_prev.get("favoritos_retro", favoritos_radar) or []
+                    ),
                 }
             st.session_state["toggle_grabar_retrospectiva"] = False
             st.session_state.pop("chk_retro_definir_fin", None)
@@ -1007,6 +1191,23 @@ def render_registro_senales(
             st.session_state["_senales_suprimidas"] = set()
         st.session_state["_prev_grabar_senales"] = grabar_senales
 
+        if not modo_replay_prev:
+            grabar_vivo_alcance, grabar_vivo_tickers = _render_filtro_activos_grabacion(
+                etiqueta="Activos a grabar (en vivo):",
+                clave_alcance="radio_grabar_vivo_alcance",
+                clave_tickers="ms_grabar_vivo_tickers",
+                mem_alcance_key="_mem_grabar_vivo_alcance",
+                mem_tickers_key="_mem_grabar_vivo_tickers",
+                btn_cache_key="btn_cache_load_grabar_vivo",
+                tickers_radar=tickers_radar,
+                favoritos_radar=favoritos_radar,
+                cfg=cfg,
+                cfg_key_alcance="grabar_vivo_alcance",
+                cfg_key_tickers="grabar_vivo_tickers",
+                grabacion_activa=grabar_senales,
+                disabled=False,
+            )
+
         grabar_retro = bool(
             st.toggle(
                 "📼 Grabar señales retrospectivas",
@@ -1026,13 +1227,43 @@ def render_registro_senales(
             st.session_state["_senales_suprimidas"] = set()
         st.session_state["_prev_grabar_retrospectiva"] = grabar_retro
 
+        if modo_replay_prev:
+            grabar_retro_alcance, grabar_retro_tickers = _render_filtro_activos_grabacion(
+                etiqueta="Activos a grabar (retrospectiva):",
+                clave_alcance="radio_grabar_retro_alcance",
+                clave_tickers="ms_grabar_retro_tickers",
+                mem_alcance_key="_mem_grabar_retro_alcance",
+                mem_tickers_key="_mem_grabar_retro_tickers",
+                btn_cache_key="btn_cache_load_grabar_retro",
+                tickers_radar=tickers_radar,
+                favoritos_radar=favoritos_radar,
+                cfg=cfg,
+                cfg_key_alcance="grabar_retro_alcance",
+                cfg_key_tickers="grabar_retro_tickers",
+                grabacion_activa=grabar_retro,
+                disabled=False,
+            )
+
+        def _fmt_alc_cap(alc: str, tks_esp: list[str]) -> str:
+            if alc == "Favoritos":
+                return f"⭐ Favoritos ({len(favoritos_radar)})"
+            if alc == "Activos específicos":
+                return f"Específicos ({len(tks_esp)})"
+            return "Todos"
+
         n_grabadas = len(SignalHistoryManager.cargar_historial())
         if modo_replay_prev and grabar_retro:
-            st.caption(f"📼 Grabación retrospectiva activa · Guardadas: **{n_grabadas}**")
+            st.caption(
+                f"📼 Grabación retrospectiva activa ({_fmt_alc_cap(grabar_retro_alcance, grabar_retro_tickers)}) · "
+                f"Guardadas: **{n_grabadas}**"
+            )
         elif modo_replay_prev:
             st.caption(f"⏸️ Grabación en vivo pausada en Replay · Guardadas: **{n_grabadas}**")
         elif grabar_senales:
-            st.caption(f"🟢 Grabación en vivo activa · Señales guardadas: **{n_grabadas}**")
+            st.caption(
+                f"🟢 Grabación en vivo activa ({_fmt_alc_cap(grabar_vivo_alcance, grabar_vivo_tickers)}) · "
+                f"Señales guardadas: **{n_grabadas}**"
+            )
         else:
             st.caption(f"⏸️ Grabación apagada · Señales guardadas: **{n_grabadas}**")
 
@@ -1240,11 +1471,18 @@ def render_registro_senales(
                         "fin_ts_iso": "",
                         "inicial_evaluada": False,
                         "marco": str(marco_activo),
+                        "alcance_retro": grabar_retro_alcance,
+                        "tickers_retro": list(grabar_retro_tickers),
+                        "favoritos_retro": list(favoritos_radar),
                     }
                     st.session_state["_retro_sesion"] = sesion_r
-                elif not sesion_r.get("inicio_ts_iso") and replay_ts_iso:
-                    sesion_r["inicio_ts_iso"] = replay_ts_iso
-                    sesion_r["max_ts_iso"] = replay_ts_iso
+                else:
+                    if not sesion_r.get("inicio_ts_iso") and replay_ts_iso:
+                        sesion_r["inicio_ts_iso"] = replay_ts_iso
+                        sesion_r["max_ts_iso"] = replay_ts_iso
+                    sesion_r["alcance_retro"] = grabar_retro_alcance
+                    sesion_r["tickers_retro"] = list(grabar_retro_tickers)
+                    sesion_r["favoritos_retro"] = list(favoritos_radar)
 
                 if instantes and ts_actual is not None:
                     ini_obj = (
@@ -1410,6 +1648,10 @@ def render_registro_senales(
 
     grabar_efectivo = False if modo_replay else grabar_senales
     cfg["grabar_senales"] = grabar_senales
+    cfg["grabar_vivo_alcance"] = grabar_vivo_alcance
+    cfg["grabar_vivo_tickers"] = list(grabar_vivo_tickers)
+    cfg["grabar_retro_alcance"] = grabar_retro_alcance
+    cfg["grabar_retro_tickers"] = list(grabar_retro_tickers)
     cfg["modo_replay"] = modo_replay
     cfg["replay_ts_iso"] = replay_ts_iso or ""
     cfg["replay_operaciones_ficticias"] = bool(
@@ -1417,7 +1659,11 @@ def render_registro_senales(
     )
     return {
         "grabar_senales": grabar_efectivo,
+        "grabar_vivo_alcance": grabar_vivo_alcance,
+        "grabar_vivo_tickers": list(grabar_vivo_tickers),
         "grabar_retrospectiva": bool(modo_replay and grabar_retro),
+        "grabar_retro_alcance": grabar_retro_alcance,
+        "grabar_retro_tickers": list(grabar_retro_tickers),
         "retro_fin_ts_iso": retro_fin_ts_iso if (modo_replay and grabar_retro) else "",
         "modo_replay": modo_replay,
         "replay_ts_iso": replay_ts_iso,

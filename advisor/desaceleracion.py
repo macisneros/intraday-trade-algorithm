@@ -689,10 +689,19 @@ def _construir_series_historicas(
             and misma_ventana_niv
         ):
             dir_i = "COMPRA" if sb > 0 else "VENTA"
-            if gestion_riesgo_on:
-                orb_d = orb_map.get(fechas_arr[i])
-                oh_i = orb_d[0] if orb_d is not None else None
-                ol_i = orb_d[1] if orb_d is not None else None
+            orb_d = orb_map.get(fechas_arr[i])
+            oh_i = orb_d[0] if orb_d is not None else None
+            ol_i = orb_d[1] if orb_d is not None else None
+            if hasattr(advisor, "_calcular_1r_y_objetivo_espacio"):
+                stop_dist_i, rr_obj_i = advisor._calcular_1r_y_objetivo_espacio(
+                    precio=float(close[i]),
+                    atr=float(atr[i]),
+                    direccion=dir_i,
+                    df_marco=df_win.iloc[: i + 1],
+                    orb_high=oh_i,
+                    orb_low=ol_i,
+                )
+            else:
                 stop_dist_i = calcular_distancia_stop_loss(
                     precio=float(close[i]),
                     atr=float(atr[i]),
@@ -700,36 +709,32 @@ def _construir_series_historicas(
                     df_marco=df_win.iloc[: i + 1],
                     orb_high=oh_i,
                     orb_low=ol_i,
-                    metodo_sl=advisor.metodo_sl,
-                    mult_atr_sl=advisor.mult_atr_sl,
-                    piso_sl_pct=advisor.piso_sl_pct,
-                    tipo_piso_sl=advisor.tipo_piso_sl,
-                    sl_pct_fijo=advisor.sl_pct_fijo,
-                    lookback_estructura_sl=advisor.lookback_estructura_sl,
-                    mult_rango_sl=advisor.mult_rango_sl,
-                    delta_sl_valor=advisor.delta_sl_valor,
-                    tipo_delta_sl=advisor.tipo_delta_sl,
-                    delta_sl_pct=advisor.delta_sl_pct,
+                    metodo_sl=advisor.metodo_sl if gestion_riesgo_on else "ATR + Piso mínimo",
+                    mult_atr_sl=advisor.mult_atr_sl if gestion_riesgo_on else 1.50,
+                    piso_sl_pct=advisor.piso_sl_pct if gestion_riesgo_on else 0.20,
+                    tipo_piso_sl=advisor.tipo_piso_sl if gestion_riesgo_on else "%",
+                    sl_pct_fijo=advisor.sl_pct_fijo if gestion_riesgo_on else 0.50,
+                    lookback_estructura_sl=advisor.lookback_estructura_sl if gestion_riesgo_on else 20,
+                    mult_rango_sl=advisor.mult_rango_sl if gestion_riesgo_on else 1.00,
+                    delta_sl_valor=advisor.delta_sl_valor if gestion_riesgo_on else 0.10,
+                    tipo_delta_sl=advisor.tipo_delta_sl if gestion_riesgo_on else "%",
+                    delta_sl_pct=advisor.delta_sl_pct if gestion_riesgo_on else 0.10,
                 )
-                esp_info_i = advisor.evaluar_espacio_niveles(
-                    precio=float(close[i]),
-                    direccion=dir_i,
-                    stop_dist=stop_dist_i,
-                    niveles=niveles_clave_actual,
-                    ratio_rr=advisor.ratio_rr,
-                    modo_atr=False,
-                    atr=float(atr[i]),
+                rr_obj_i = float(
+                    advisor.ratio_rr
+                    if gestion_riesgo_on
+                    else getattr(advisor, "objetivo_r_calibracion", 1.0)
                 )
-            else:
-                esp_info_i = advisor.evaluar_espacio_niveles(
-                    precio=float(close[i]),
-                    direccion=dir_i,
-                    stop_dist=0.0,
-                    niveles=niveles_clave_actual,
-                    modo_atr=True,
-                    atr=float(atr[i]),
-                    espacio_min_atr=espacio_min_atr,
-                )
+            esp_info_i = advisor.evaluar_espacio_niveles(
+                precio=float(close[i]),
+                direccion=dir_i,
+                stop_dist=stop_dist_i,
+                niveles=niveles_clave_actual,
+                ratio_rr=rr_obj_i,
+                modo_atr=False,
+                atr=float(atr[i]),
+                espacio_min_tp_pct=espacio_min_tp_pct,
+            )
             mult_esp_i = advisor._calcular_multiplicador_espacio(
                 score_base=sb,
                 espacio_info=esp_info_i,
@@ -1077,6 +1082,8 @@ def evaluar_maquina_estados_tendencia(
     umbral_confluencia_salida: float | None = None,
     salida_por_impulso: bool | None = None,
     umbral_impulso_salida: float | None = None,
+    desac_al_bajar_umbral: bool | None = None,
+    umbral_confluencia_bajar: float | None = None,
 ) -> dict:
     """
     Evalúa la máquina de estados determinista sobre el histórico reciente de `df_m`:
@@ -1089,6 +1096,23 @@ def evaluar_maquina_estados_tendencia(
     """
     sens_norm = normalizar_sensibilidad_desaceleracion(sensibilidad)
     cfg_p = PRESETS_DESACELERACION[sens_norm]
+
+    bajar_umbral_on = (
+        bool(getattr(advisor, "desac_al_bajar_umbral", False))
+        if desac_al_bajar_umbral is None
+        else bool(desac_al_bajar_umbral)
+    )
+    umb_bajar = float(
+        np.clip(
+            float(
+                getattr(advisor, "desac_umbral_bajar", getattr(advisor, "umbral_veredicto", 7.0))
+                if umbral_confluencia_bajar is None
+                else umbral_confluencia_bajar
+            ),
+            2.0,
+            9.5,
+        )
+    )
 
     sal_pers_on = (
         bool(getattr(advisor, "desac_salida_personalizada_activa", False))
@@ -1286,7 +1310,11 @@ def evaluar_maquina_estados_tendencia(
                     and (velas_confluencia_debil >= 3)
                     and (not ultima_metrica["carril_sano"])
                 )
-                is_decel = is_decel_mom or perdida_confluencia
+                bajo_umbral_veredicto = bool(
+                    bajar_umbral_on
+                    and (score_dir < umb_bajar - 1e-9)
+                )
+                is_decel = is_decel_mom or perdida_confluencia or bajo_umbral_veredicto
 
                 sqz_acelera = (
                     i > 0
@@ -1296,12 +1324,19 @@ def evaluar_maquina_estados_tendencia(
                 sobre_ema9 = (
                     d * (float(series["close"][i]) - float(series["ema9"][i]))
                 ) > 0.0
-                is_reaccel = (
-                    same_ok
-                    and (sc < cfg_p["umbral_decel"] * 0.55)
-                    and sobre_ema9
-                    and sqz_acelera
-                )
+                if bajar_umbral_on:
+                    is_reaccel = (
+                        same_ok
+                        and (not is_decel_mom)
+                        and (score_dir >= umb_bajar - 1e-9)
+                    )
+                else:
+                    is_reaccel = (
+                        same_ok
+                        and (sc < cfg_p["umbral_decel"] * 0.55)
+                        and sobre_ema9
+                        and sqz_acelera
+                    )
 
                 if estado in (ESTADO_COMPRA, ESTADO_VENTA):
                     if is_decel:
@@ -1329,11 +1364,16 @@ def evaluar_maquina_estados_tendencia(
     decel_pct = round(float(ultima_metrica["score"]) * 100.0, 0)
     impulso_pct = max(0.0, min(100.0, 100.0 - decel_pct))
     motivos_lista = list(ultima_metrica["motivos"])
-    if (
-        estado_actual in (ESTADO_COMPRA_DESAC, ESTADO_VENTA_DESAC)
-        and not motivos_lista
-    ):
-        motivos_lista = ["Score↓"]
+    if estado_actual in (ESTADO_COMPRA_DESAC, ESTADO_VENTA_DESAC):
+        d_fin = 1 if estado_actual == ESTADO_COMPRA_DESAC else -1
+        score_dir_fin = d_fin * float(series["score_total"][-1])
+        if bajar_umbral_on and (score_dir_fin < umb_bajar - 1e-9):
+            motivos_lista.insert(
+                0,
+                f"Confluencia {score_dir_fin:.2f} < {umb_bajar:g}",
+            )
+        elif not motivos_lista:
+            motivos_lista = ["Score↓"]
     motivos_txt = " · ".join(motivos_lista)
 
     if estado_actual in (ESTADO_COMPRA_DESAC, ESTADO_VENTA_DESAC):

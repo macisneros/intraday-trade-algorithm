@@ -2,7 +2,15 @@ import json
 import numpy as np
 import pandas as pd
 import streamlit as st
-from advisor.calibracion_probabilidad import CalibradorProbabilidad
+from advisor.calibracion_probabilidad import (
+    CalibradorProbabilidad,
+    formatear_etiqueta_r,
+    formatear_metodo_sl_corto,
+    normalizar_multiplo_r,
+    normalizar_sl_cfg_calibracion,
+    resolver_config_r_calibracion,
+)
+from stop_loss_calculator import METODOS_SL_VALIDOS, normalizar_metodo_sl
 from signal_history import (
     SignalHistoryManager,
     _ETIQUETAS_MODO_MACRO,
@@ -23,6 +31,7 @@ from ui.table_controls import (
 from ui.ticker_cache import render_barra_guardar_cache_tabla
 
 _HIST_EDITOR_BASE_FREEZE = True
+_TAB_HISTORIAL_REV = 6
 
 
 def _rerun_app() -> None:
@@ -132,6 +141,203 @@ class TabHistorialView:
         return pd.DataFrame(filas).sort_values("Señales", ascending=False).reset_index(drop=True)
 
     @staticmethod
+    def _render_menu_sl_calibracion(
+        params: dict | None,
+        *,
+        gestion_riesgo_activa: bool,
+    ) -> dict:
+        """Renderiza el menú de Stop Loss (1R) usado cuando Gestión de Riesgo está desactivada."""
+        p = params if isinstance(params, dict) else {}
+        mem_sl = normalizar_sl_cfg_calibracion(
+            st.session_state.get("mem_sl_cfg_calibracion", p.get("sl_cfg_calibracion"))
+        )
+
+        # Inicializar claves de widgets desde la memoria persistente si faltan (ej. tras GC de Streamlit)
+        if "cal_metodo_sl_select" not in st.session_state:
+            st.session_state["cal_metodo_sl_select"] = mem_sl["metodo_sl"]
+        else:
+            st.session_state["cal_metodo_sl_select"] = normalizar_metodo_sl(
+                st.session_state["cal_metodo_sl_select"]
+            )
+        if "cal_slider_mult_atr_sl" not in st.session_state:
+            st.session_state["cal_slider_mult_atr_sl"] = float(mem_sl["mult_atr_sl"])
+        if "cal_piso_sl_valor" not in st.session_state:
+            st.session_state["cal_piso_sl_valor"] = float(mem_sl["piso_sl_pct"])
+        if "cal_tipo_piso_sl" not in st.session_state:
+            st.session_state["cal_tipo_piso_sl"] = str(mem_sl["tipo_piso_sl"])
+        if "cal_slider_sl_pct_fijo" not in st.session_state:
+            st.session_state["cal_slider_sl_pct_fijo"] = float(mem_sl["sl_pct_fijo"])
+        if "cal_slider_lookback_estructura_sl" not in st.session_state:
+            st.session_state["cal_slider_lookback_estructura_sl"] = int(
+                mem_sl["lookback_estructura_sl"]
+            )
+        if "cal_slider_mult_rango_sl" not in st.session_state:
+            st.session_state["cal_slider_mult_rango_sl"] = float(mem_sl["mult_rango_sl"])
+        if "cal_delta_sl_valor" not in st.session_state:
+            st.session_state["cal_delta_sl_valor"] = float(mem_sl["delta_sl_valor"])
+        if "cal_tipo_delta_sl" not in st.session_state:
+            st.session_state["cal_tipo_delta_sl"] = str(mem_sl["tipo_delta_sl"])
+
+        deshab = bool(gestion_riesgo_activa)
+        with st.expander(
+            "📏 Configuración de 1R (Método de Stop Loss sin Gestión de Riesgo)",
+            expanded=not deshab,
+        ):
+            if deshab:
+                st.caption(
+                    "💼 Gestión de Riesgo está activa: **1R** usa el Stop Loss de la barra lateral. "
+                    "Desactívala para personalizar **1R** aquí."
+                )
+
+            metodo_sl = st.selectbox(
+                "Método de Stop Loss",
+                options=list(METODOS_SL_VALIDOS),
+                disabled=deshab,
+                key="cal_metodo_sl_select",
+                help="Fórmula usada para calcular 1R en Prob. Éxito, Calibración y Espacio cuando Gestión de Riesgo está desactivada.",
+            )
+
+            mult_atr_sl = float(st.session_state["cal_slider_mult_atr_sl"])
+            piso_sl_pct = float(st.session_state["cal_piso_sl_valor"])
+            tipo_piso_sl = str(st.session_state["cal_tipo_piso_sl"])
+            sl_pct_fijo = float(st.session_state["cal_slider_sl_pct_fijo"])
+            lookback_estructura_sl = int(st.session_state["cal_slider_lookback_estructura_sl"])
+            mult_rango_sl = float(st.session_state["cal_slider_mult_rango_sl"])
+
+            def _render_piso_cal() -> tuple[float, str]:
+                c_num, c_tipo = st.columns([3, 1])
+                tipo_act = str(st.session_state.get("cal_tipo_piso_sl", "%"))
+                etq_piso = (
+                    "Piso Mínimo SL (%)"
+                    if tipo_act == "%"
+                    else "Piso Mínimo SL ($)"
+                )
+                with c_num:
+                    val_p = st.number_input(
+                        etq_piso,
+                        min_value=0.0,
+                        max_value=10000.0,
+                        step=0.05 if tipo_act == "%" else 0.10,
+                        format="%.2f",
+                        disabled=deshab,
+                        key="cal_piso_sl_valor",
+                        help="Piso mínimo aplicado a la distancia del Stop Loss (1R) en porcentaje (%) o monto fijo ($).",
+                    )
+                with c_tipo:
+                    tipo_p = st.selectbox(
+                        "Tipo",
+                        options=["%", "$"],
+                        disabled=deshab,
+                        key="cal_tipo_piso_sl",
+                        label_visibility="visible",
+                    )
+                return float(val_p), str(tipo_p)
+
+            if metodo_sl == "ATR + Piso mínimo":
+                mult_atr_sl = st.slider(
+                    "Multiplicador ATR (SL)",
+                    min_value=0.25,
+                    max_value=6.00,
+                    step=0.05,
+                    disabled=deshab,
+                    key="cal_slider_mult_atr_sl",
+                )
+                piso_sl_pct, tipo_piso_sl = _render_piso_cal()
+            elif metodo_sl == "Porcentaje fijo del precio":
+                sl_pct_fijo = st.slider(
+                    "Distancia Fija SL (%)",
+                    min_value=0.05,
+                    max_value=10.00,
+                    step=0.05,
+                    disabled=deshab,
+                    key="cal_slider_sl_pct_fijo",
+                )
+            elif metodo_sl in ("Estructura reciente", "Rango de velas / canal"):
+                lookback_val = st.slider(
+                    "Velas de Referencia (Lookback)",
+                    min_value=5,
+                    max_value=100,
+                    step=1,
+                    disabled=deshab,
+                    key="cal_slider_lookback_estructura_sl",
+                )
+                lookback_estructura_sl = int(round(float(lookback_val)))
+                if metodo_sl == "Rango de velas / canal":
+                    mult_rango_sl = st.slider(
+                        "Multiplicador de Rango",
+                        min_value=0.25,
+                        max_value=4.00,
+                        step=0.05,
+                        disabled=deshab,
+                        key="cal_slider_mult_rango_sl",
+                    )
+                piso_sl_pct, tipo_piso_sl = _render_piso_cal()
+            elif metodo_sl == "Rango ORB":
+                mult_rango_sl = st.slider(
+                    "Multiplicador Rango ORB",
+                    min_value=0.25,
+                    max_value=4.00,
+                    step=0.05,
+                    disabled=deshab,
+                    key="cal_slider_mult_rango_sl",
+                )
+                piso_sl_pct, tipo_piso_sl = _render_piso_cal()
+            elif metodo_sl == "Bandas de volatilidad":
+                piso_sl_pct, tipo_piso_sl = _render_piso_cal()
+
+            col_d_num, col_d_tipo = st.columns([3, 1])
+            with col_d_num:
+                delta_sl_valor = st.number_input(
+                    "Delta de Seguridad SL",
+                    min_value=0.0,
+                    max_value=10000.0,
+                    step=0.05 if st.session_state.get("cal_tipo_delta_sl", "%") == "%" else 0.10,
+                    format="%.2f",
+                    disabled=deshab,
+                    key="cal_delta_sl_valor",
+                    help="Margen extra sumado a la distancia base de 1R, en porcentaje (%) o monto fijo ($).",
+                )
+            with col_d_tipo:
+                tipo_delta_sl = st.selectbox(
+                    "Tipo",
+                    options=["%", "$"],
+                    disabled=deshab,
+                    key="cal_tipo_delta_sl",
+                    label_visibility="visible",
+                )
+
+        sl_cfg_cal = normalizar_sl_cfg_calibracion(
+            {
+                "metodo_sl": metodo_sl,
+                "mult_atr_sl": float(mult_atr_sl),
+                "piso_sl_pct": float(piso_sl_pct),
+                "tipo_piso_sl": str(tipo_piso_sl),
+                "sl_pct_fijo": float(sl_pct_fijo),
+                "lookback_estructura_sl": int(lookback_estructura_sl),
+                "mult_rango_sl": float(mult_rango_sl),
+                "delta_sl_valor": float(delta_sl_valor),
+                "tipo_delta_sl": str(tipo_delta_sl),
+            }
+        )
+        if not deshab:
+            st.session_state["mem_sl_cfg_calibracion"] = dict(sl_cfg_cal)
+            sig_sl_save = json.dumps(sl_cfg_cal, sort_keys=True)
+            if (
+                isinstance(params, dict)
+                and st.session_state.get("_ultimo_sl_cfg_cal_guardado") != sig_sl_save
+            ):
+                try:
+                    from ui.state_manager import IntradayStateManager
+
+                    IntradayStateManager.guardar_configuracion(
+                        {**params, "sl_cfg_calibracion": sl_cfg_cal}
+                    )
+                    st.session_state["_ultimo_sl_cfg_cal_guardado"] = sig_sl_save
+                except Exception:
+                    pass
+        return sl_cfg_cal
+
+    @staticmethod
     def _render_calibracion_probabilidad(
         df_eval_hist: pd.DataFrame | None,
         datos_mtf: dict | None,
@@ -139,8 +345,45 @@ class TabHistorialView:
         advisor_activo=None,
         params: dict | None = None,
     ) -> None:
-        st.markdown("#### 🎯 Probabilidad Calibrada (Confluencia → +1R antes de -1R)")
-        cc1, cc2, cc3 = st.columns([1.8, 1.3, 1.3], vertical_alignment="bottom")
+        cfg_r_base = resolver_config_r_calibracion(params)
+        sig_rr_base = cfg_r_base["sig_sync_rr"]
+        if not cfg_r_base["gestion_riesgo_activa"]:
+            _mem_r_off = normalizar_multiplo_r(
+                st.session_state.get(
+                    "mem_calibracion_objetivo_r",
+                    cfg_r_base["objetivo_r_base"],
+                ),
+                default=1.0,
+            )
+            if (
+                "calibracion_objetivo_r" not in st.session_state
+                or st.session_state.get("_cal_sync_rr_base_sig") != sig_rr_base
+            ):
+                st.session_state["calibracion_objetivo_r"] = float(_mem_r_off)
+                st.session_state["_cal_sync_rr_base_sig"] = sig_rr_base
+            else:
+                st.session_state["calibracion_objetivo_r"] = normalizar_multiplo_r(
+                    st.session_state["calibracion_objetivo_r"],
+                    default=_mem_r_off,
+                )
+        elif (
+            "calibracion_objetivo_r" not in st.session_state
+            or st.session_state.get("_cal_sync_rr_base_sig") != sig_rr_base
+        ):
+            st.session_state["calibracion_objetivo_r"] = float(cfg_r_base["objetivo_r_base"])
+            st.session_state["_cal_sync_rr_base_sig"] = sig_rr_base
+        else:
+            st.session_state["calibracion_objetivo_r"] = normalizar_multiplo_r(
+                st.session_state["calibracion_objetivo_r"],
+                default=float(cfg_r_base["objetivo_r_base"]),
+            )
+
+        etq_r_preview = formatear_etiqueta_r(st.session_state["calibracion_objetivo_r"])
+        st.markdown(
+            f"#### 🎯 Probabilidad Calibrada (Confluencia → {etq_r_preview} antes de -1R)"
+        )
+
+        cc1, cc_r, cc2, cc3 = st.columns([1.65, 0.95, 1.0, 1.25], vertical_alignment="bottom")
         fuente_sel = cc1.selectbox(
             "Fuente de calibración:",
             options=[
@@ -149,21 +392,82 @@ class TabHistorialView:
             ],
             key="calibracion_fuente_sel",
         )
+        objetivo_r_sel = float(
+            cc_r.number_input(
+                "Objetivo (+R):",
+                min_value=0.5,
+                max_value=10.0,
+                step=0.5,
+                format="%.1f",
+                key="calibracion_objetivo_r",
+                help=(
+                    "Múltiplo objetivo de R a alcanzar antes de -1R (pasos de 0.5R: 0.5R, 1R, 1.5R, 2R...). "
+                    "Con Gestión de Riesgo activa toma por defecto tu Ratio R:R; "
+                    "si Gestión de Riesgo está desactivada, este valor se usa directamente como +R "
+                    "en la columna Prob. Éxito (y Espacio), con 1R calculado con ATR + Piso mínimo."
+                ),
+            )
+        )
+        if not cfg_r_base["gestion_riesgo_activa"]:
+            st.session_state["mem_calibracion_objetivo_r"] = float(objetivo_r_sel)
+            if (
+                isinstance(params, dict)
+                and st.session_state.get("_ultimo_obj_r_cal_guardado") != float(objetivo_r_sel)
+            ):
+                try:
+                    from ui.state_manager import IntradayStateManager
+
+                    IntradayStateManager.guardar_configuracion(
+                        {**params, "objetivo_r_calibracion": float(objetivo_r_sel)}
+                    )
+                    st.session_state["_ultimo_obj_r_cal_guardado"] = float(objetivo_r_sel)
+                except Exception:
+                    pass
         filtrar_marco = cc2.checkbox(
             f"Solo marco {marco_activo}",
             value=True,
             key="calibracion_solo_marco_activo",
         )
+        sl_cfg_cal = TabHistorialView._render_menu_sl_calibracion(
+            params,
+            gestion_riesgo_activa=bool(cfg_r_base["gestion_riesgo_activa"]),
+        )
+        params_cal = (
+            {**(params if isinstance(params, dict) else {}), "sl_cfg_calibracion": sl_cfg_cal}
+            if not cfg_r_base["gestion_riesgo_activa"]
+            else params
+        )
+        cfg_r = resolver_config_r_calibracion(params_cal, objetivo_r_override=objetivo_r_sel)
+        etq_r = cfg_r["etiqueta_r"]
+
         recalibrar_btn = cc3.button(
             "📊 Calibrar con velas actuales",
             key="btn_recalibrar_prob_velas",
             disabled=(advisor_activo is None or not isinstance(datos_mtf, dict) or not datos_mtf),
             use_container_width=True,
-            help="Evalúa señales históricas sobre las velas descargadas para estimar P(+1R) incluso sin historial previo.",
+            help=f"Evalúa señales históricas sobre las velas descargadas para estimar P({etq_r} antes de -1R) usando {cfg_r['metodo_sl']}.",
         )
 
+        etq_metodo_cal = formatear_metodo_sl_corto(cfg_r["metodo_sl"])
+        if cfg_r["gestion_riesgo_activa"]:
+            st.caption(
+                f"📏 **1R** calculado con **{cfg_r['metodo_sl']}** (Gestión de Riesgo activa · "
+                f"la columna **Prob. Éxito ({formatear_etiqueta_r(cfg_r['objetivo_r_base'])} · {etq_metodo_cal})** usa el R:R y SL de Gestión de Riesgo; "
+                f"si desactivas Gestión de Riesgo, usará este **Objetivo (+R)** y el método de **1R** configurado abajo)."
+            )
+        else:
+            st.caption(
+                f"📏 Gestión de Riesgo desactivada → **1R** calculado con **{cfg_r['metodo_sl']}** · "
+                f"este **Objetivo (+R) ({etq_r})** es el que se usa en las columnas **Prob. Éxito ({etq_r} · {etq_metodo_cal})** y **Espacio ({etq_r})**."
+            )
+
         marco_eval_cal = marco_activo if filtrar_marco else None
-        key_cache_velas = f"_cal_velas_df_{marco_activo}"
+        firma_cal = cfg_r["firma"]
+        velas_cache_map = st.session_state.get("_cal_velas_por_firma")
+        if not isinstance(velas_cache_map, dict):
+            velas_cache_map = {}
+            st.session_state["_cal_velas_por_firma"] = velas_cache_map
+        key_cache_velas = (str(marco_activo), firma_cal)
 
         if recalibrar_btn and advisor_activo is not None and isinstance(datos_mtf, dict):
             df_velas_cal = CalibradorProbabilidad.generar_muestra_historica_desde_mtf(
@@ -171,14 +475,37 @@ class TabHistorialView:
                 datos_mtf=datos_mtf,
                 marco=marco_activo,
                 max_velas=180,
-                mult_atr_sl=float((params or {}).get("mult_atr_sl", 1.50) or 1.50),
+                mult_atr_sl=float(cfg_r["sl_cfg"].get("mult_atr_sl", 1.50)),
+                objetivo_r=cfg_r["objetivo_r"],
+                sl_cfg=cfg_r["sl_cfg"],
             )
-            st.session_state[key_cache_velas] = df_velas_cal
+            velas_cache_map[key_cache_velas] = df_velas_cal
 
-        df_velas_guardado = st.session_state.get(key_cache_velas)
+        df_velas_guardado = velas_cache_map.get(key_cache_velas)
         partes_df: list[pd.DataFrame] = []
         if isinstance(df_eval_hist, pd.DataFrame) and not df_eval_hist.empty:
-            partes_df.append(df_eval_hist)
+            hist_sig = (
+                int(len(df_eval_hist)),
+                str(df_eval_hist["id"].iloc[-1]) if "id" in df_eval_hist.columns else "",
+                firma_cal,
+                _TAB_HISTORIAL_REV,
+            )
+            cache_hist_r = st.session_state.get("_cal_hist_eval_r_cache")
+            if (
+                isinstance(cache_hist_r, tuple)
+                and len(cache_hist_r) == 2
+                and cache_hist_r[0] == hist_sig
+            ):
+                df_hist_r = cache_hist_r[1]
+            else:
+                df_hist_r = SignalHistoryManager.evaluar_historial_para_objetivo_r(
+                    df_eval_hist,
+                    datos_mtf,
+                    objetivo_r=cfg_r["objetivo_r"],
+                    sl_cfg=cfg_r["sl_cfg"],
+                )
+                st.session_state["_cal_hist_eval_r_cache"] = (hist_sig, df_hist_r)
+            partes_df.append(df_hist_r)
         if (
             fuente_sel.startswith("Historial grabado + velas")
             and isinstance(df_velas_guardado, pd.DataFrame)
@@ -200,16 +527,34 @@ class TabHistorialView:
             df_comb,
             marco=marco_eval_cal,
             fuente=etq_fuente,
+            objetivo_r=cfg_r["objetivo_r"],
+            metodo_sl=cfg_r["metodo_sl"],
         )
-        st.session_state["_modelo_calibracion_activo"] = {
-            "marco": marco_activo,
-            "modelo": modelo,
-        }
+        modelos_map = st.session_state.get("_modelos_calibracion_por_firma")
+        if not isinstance(modelos_map, dict):
+            modelos_map = {}
+            st.session_state["_modelos_calibracion_por_firma"] = modelos_map
+        modelos_map[(str(marco_activo), firma_cal)] = modelo
+        es_firma_tablero = (
+            (not cfg_r["gestion_riesgo_activa"])
+            or abs(float(cfg_r["objetivo_r"]) - float(cfg_r_base["objetivo_r_base"])) < 1e-6
+        )
+        if es_firma_tablero:
+            st.session_state["_modelo_calibracion_activo"] = {
+                "marco": marco_activo,
+                "firma_r": firma_cal,
+                "modelo": modelo,
+            }
+        if recalibrar_btn and es_firma_tablero:
+            try:
+                st.rerun(scope="app")
+            except TypeError:
+                st.rerun()
 
         m1, m2, m3 = st.columns(3)
-        m1.metric("Señales resueltas (+1R/-1R)", f"{modelo['n_total']}")
+        m1.metric(f"Señales resueltas ({etq_r}/-1R)", f"{modelo['n_total']}")
         m2.metric(
-            "Tasa base +1R",
+            f"Tasa base {etq_r}",
             f"{modelo['tasa_base_pct']:.1f}%" if modelo.get("tasa_base_pct") is not None else "-",
         )
         m3.metric(
@@ -219,7 +564,7 @@ class TabHistorialView:
 
         if not modelo.get("suficiente"):
             st.info(
-                f"Hay **{modelo['n_total']}** señal(es) resuelta(s) a +1R/-1R "
+                f"Hay **{modelo['n_total']}** señal(es) resuelta(s) a {etq_r}/-1R "
                 f"(mínimo recomendado: **{modelo['min_muestras']}**). "
                 "Pulsa **📊 Calibrar con velas actuales** arriba o graba más señales para activar la columna **Prob. Éxito** en el Tablero."
             )
@@ -239,7 +584,7 @@ class TabHistorialView:
                 {
                     "|Confluencia|": b["rango"],
                     "Señales (N)": b["n"],
-                    "Éxitos +1R": b["exitos"],
+                    f"Éxitos {etq_r}": b["exitos"],
                     "Empírica": f"{b['prob_emp_pct']:.1f}%",
                     "Calibrada (PAVA)": f"{b['prob_calibrada_pct']:.1f}%",
                     "IC 95% (Wilson)": f"{b['ic_inf_pct']:.0f}%–{b['ic_sup_pct']:.0f}%",
@@ -302,57 +647,13 @@ class TabHistorialView:
             by=["fecha_ny", "hora_ny"], ascending=[False, False]
         ).reset_index(drop=True)
 
-        f1, f2, f3, f4, f5, f6 = st.columns([1.1, 0.9, 1.1, 1.0, 1.05, 0.95], vertical_alignment="bottom")
-        tickers_opc = ["Todos"] + sorted(df_eval["ticker"].dropna().unique().tolist())
-        marcos_opc = ["Todos"] + sorted(df_eval["marco"].dropna().unique().tolist())
-        setups_opc = ["Todos"] + sorted(df_eval["setup"].fillna("-").unique().tolist())
-
-        tk_sel = f1.selectbox("Ticker", options=tickers_opc, key="hist_filtro_ticker")
-        marco_sel = f2.selectbox("Marco", options=marcos_opc, key="hist_filtro_marco")
-        setup_sel = f3.selectbox("Setup", options=setups_opc, key="hist_filtro_setup")
-        ver_sel = f4.selectbox("Veredicto", options=["Todos", "COMPRA", "VENTA"], key="hist_filtro_veredicto")
-        origen_sel = f5.selectbox(
-            "Origen",
-            options=["Todos", "En vivo", "Retrospectiva"],
-            key="hist_filtro_origen",
-        )
-        solo_operadas = f6.checkbox("Solo operadas", key="hist_filtro_operadas")
-
         df_f = df_eval.copy()
         if "origen" not in df_f.columns:
             df_f["origen"] = "En vivo"
-        if tk_sel != "Todos":
-            df_f = df_f[df_f["ticker"] == tk_sel]
-        if marco_sel != "Todos":
-            df_f = df_f[df_f["marco"] == marco_sel]
-        if setup_sel != "Todos":
-            df_f = df_f[df_f["setup"].fillna("-") == setup_sel]
-        if ver_sel != "Todos":
-            df_f = df_f[df_f["veredicto"] == ver_sel]
-        if origen_sel != "Todos":
-            df_f = df_f[df_f["origen"].fillna("En vivo") == origen_sel]
-        if solo_operadas:
-            df_f = df_f[df_f["operada"] == True]  # noqa: E712
-
-        if df_f.empty:
-            st.warning("No hay señales que coincidan con los filtros seleccionados.")
-            return
-
-        evaluadas = df_f[df_f["estado"].isin(["A favor", "En contra", "Plano"])]
-        n_eval = len(evaluadas)
-        n_fav = int((evaluadas["estado"] == "A favor").sum()) if n_eval > 0 else 0
-        pct_fav_txt = f"{n_fav}/{n_eval} ({(n_fav / n_eval) * 100.0:.0f}%)" if n_eval > 0 else "-"
-
-        s_var = pd.to_numeric(evaluadas["var_pct"], errors="coerce").dropna()
-        s_mfe = pd.to_numeric(evaluadas["max_favor_pct"], errors="coerce").dropna()
-        var_prom_txt = f"{float(s_var.mean()):+.2f}%" if not s_var.empty else "-"
-        mfe_prom_txt = f"+{float(s_mfe.mean()):.2f}%" if not s_mfe.empty else "-"
-
-        k1, k2, k3, k4 = st.columns(4)
-        k1.metric("Señales registradas", f"{len(df_f)}")
-        k2.metric("A favor", pct_fav_txt)
-        k3.metric("Var % promedio", var_prom_txt)
-        k4.metric("Máx. a favor prom.", mfe_prom_txt)
+        if "objetivo_r" not in df_f.columns:
+            df_f["objetivo_r"] = ""
+        if "metodo_r" not in df_f.columns:
+            df_f["metodo_r"] = ""
 
         cols_export = [
             "fecha_ny",
@@ -371,6 +672,8 @@ class TabHistorialView:
             "setup",
             "regimen",
             "espacio",
+            "objetivo_r",
+            "metodo_r",
             "rvol",
             "contexto_macro",
             "ajustes_avanzados",
@@ -396,6 +699,8 @@ class TabHistorialView:
             "setup",
             "regimen",
             "espacio",
+            "objetivo_r",
+            "metodo_r",
             "rvol",
             "contexto_macro",
             "ajustes_avanzados",
@@ -419,12 +724,15 @@ class TabHistorialView:
             "setup": "Setup",
             "regimen": "Régimen",
             "espacio": "Espacio",
+            "objetivo_r": "Objetivo",
+            "metodo_r": "Método de cálculo de R",
             "rvol": "RVOL",
             "contexto_macro": "Contexto Macro",
             "ajustes_avanzados": "Ajustes Avanzados",
             "operada": "Operada",
             "nota": "Nota",
         }
+        contenedor_kpis = st.container()
         render_controles_tabla(
             df_f,
             key="hist_senales",
@@ -438,6 +746,23 @@ class TabHistorialView:
         df_f_vista = aplicar_orden_tabla(
             df_f.loc[mask_hist_tbl], key="hist_senales", columnas=cols_hist_ctrl
         )
+
+        evaluadas = df_f_vista[df_f_vista["estado"].isin(["A favor", "En contra", "Plano"])]
+        n_eval = len(evaluadas)
+        n_fav = int((evaluadas["estado"] == "A favor").sum()) if n_eval > 0 else 0
+        pct_fav_txt = f"{n_fav}/{n_eval} ({(n_fav / n_eval) * 100.0:.0f}%)" if n_eval > 0 else "-"
+
+        s_var = pd.to_numeric(evaluadas["var_pct"], errors="coerce").dropna()
+        s_mfe = pd.to_numeric(evaluadas["max_favor_pct"], errors="coerce").dropna()
+        var_prom_txt = f"{float(s_var.mean()):+.2f}%" if not s_var.empty else "-"
+        mfe_prom_txt = f"+{float(s_mfe.mean()):.2f}%" if not s_mfe.empty else "-"
+
+        with contenedor_kpis:
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Señales registradas", f"{len(df_f_vista)}")
+            k2.metric("A favor", pct_fav_txt)
+            k3.metric("Var % promedio", var_prom_txt)
+            k4.metric("Máx. a favor prom.", mfe_prom_txt)
 
         if df_f_vista.empty:
             st.info("Ninguna señal cumple los filtros de columna actuales.")
@@ -472,6 +797,12 @@ class TabHistorialView:
                     "setup": df_f_pag["setup"].fillna("-").astype(str).values,
                     "regimen": df_f_pag["regimen"].fillna("-").astype(str).values,
                     "espacio": df_f_pag["espacio"].fillna("-").astype(str).values,
+                    "objetivo_r": [
+                        str(v).strip() or "-" for v in df_f_pag["objetivo_r"].fillna("")
+                    ],
+                    "metodo_r": [
+                        str(v).strip() or "-" for v in df_f_pag["metodo_r"].fillna("")
+                    ],
                     "rvol": [_fmt_num(v, "{:.2f}") for v in df_f_pag["rvol"]],
                     "contexto_macro": [
                         str(v).strip() or "-" for v in df_f_pag["contexto_macro"].fillna("")
@@ -503,17 +834,15 @@ class TabHistorialView:
                 "setup",
                 "regimen",
                 "espacio",
+                "objetivo_r",
+                "metodo_r",
                 "rvol",
                 "contexto_macro",
                 "ajustes_avanzados",
             ]
 
             ed_ver = int(st.session_state.get("_hist_editor_ver", 0))
-            suf_origen = "" if origen_sel == "Todos" else f"_{origen_sel}"
-            filtro_sig = (
-                f"{tk_sel}_{marco_sel}_{setup_sel}_{ver_sel}{suf_origen}_{int(solo_operadas)}"
-                f"_p{pag_hist['pagina']}_t{pag_hist['tamano']}"
-            )
+            filtro_sig = f"p{pag_hist['pagina']}_t{pag_hist['tamano']}"
             editor_key = f"editor_historial_{ed_ver}_{filtro_sig}"
             ids_actuales = tuple(df_f_pag["id"].tolist())
             ro_sig = (
@@ -566,6 +895,8 @@ class TabHistorialView:
                         "setup": st.column_config.TextColumn("Setup"),
                         "regimen": st.column_config.TextColumn("Régimen"),
                         "espacio": st.column_config.TextColumn("Espacio", width="medium"),
+                        "objetivo_r": st.column_config.TextColumn("Objetivo", width="small"),
+                        "metodo_r": st.column_config.TextColumn("Método de cálculo de R", width="medium"),
                         "rvol": st.column_config.TextColumn("RVOL", width="small"),
                         "contexto_macro": st.column_config.TextColumn("Contexto Macro", width="medium"),
                         "ajustes_avanzados": st.column_config.TextColumn("Ajustes Avanzados", width="large"),
@@ -611,7 +942,8 @@ class TabHistorialView:
             st.session_state["_hist_editor_ver"] = ed_ver + 1
             _rerun_app()
 
-        csv_export = df_f[cols_export].to_csv(index=False).encode("utf-8")
+        df_export_src = df_f_vista if not df_f_vista.empty else df_f
+        csv_export = df_export_src[cols_export].to_csv(index=False).encode("utf-8")
         a2.download_button(
             "⬇️ Descargar CSV",
             data=csv_export,
@@ -652,12 +984,15 @@ class TabHistorialView:
         )
 
         st.markdown("#### Resumen por Setup")
-        df_resumen = self._resumen_por_setup(df_f)
-        st.dataframe(
-            df_resumen,
-            width="stretch",
-            hide_index=True,
-        )
+        if not df_f_vista.empty:
+            df_resumen = self._resumen_por_setup(df_f_vista)
+            st.dataframe(
+                df_resumen,
+                width="stretch",
+                hide_index=True,
+            )
+        else:
+            st.caption("Sin señales para resumir con los filtros actuales.")
 
         st.divider()
         self._render_calibracion_probabilidad(
@@ -674,9 +1009,10 @@ class TabHistorialView:
             short_id="hdc",
             default_expanded=False,
         ):
+            df_det_src = df_f_vista if not df_f_vista.empty else df_f
             etiquetas_detalle = [
                 f"{r['fecha_ny']} {r['hora_ny']} · {r['ticker']} ({r['marco']}) · {r['veredicto']} [{r['id']}]"
-                for _, r in df_f.iterrows()
+                for _, r in df_det_src.iterrows()
             ]
             etq_elegida = st.selectbox(
                 "Selecciona una señal:",
@@ -684,7 +1020,7 @@ class TabHistorialView:
                 key="hist_detalle_cfg_sel",
             )
             pos_det = etiquetas_detalle.index(etq_elegida)
-            fila_det = df_f.iloc[pos_det]
+            fila_det = df_det_src.iloc[pos_det]
             snap_raw = str(fila_det.get("config_snapshot", "") or "").strip()
             if not snap_raw:
                 st.caption("Esta señal se grabó antes de activar el registro de configuración avanzada y contexto macro.")

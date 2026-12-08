@@ -234,17 +234,20 @@ class TestModuladoresConfluencia(unittest.TestCase):
         _, est_on = adv_riesgo_on.generar_tableros(datos_muro, tickers=["TEST"], marco="5m")
         fila_on = est_on.iloc[0]
         self.assertLess(fila_on["Mult_Espacio"], 1.00)
-        self.assertIn("Choca al", fila_on["Espacio"])
+        self.assertIn("R (Máx. ayer)", fila_on["Espacio"])
+        self.assertTrue(str(fila_on["Espacio"]).startswith("Cerca:"))
+        self.assertIsNotNone(fila_on["Room_R"])
         self.assertEqual(fila_on["Veredicto"], "ESPERAR (CERCA MÁX. AYER)")
 
         adv_riesgo_off = MultiTimeframeIntradayAdvisor(
             umbral_veredicto=7.0,
             gestion_riesgo_activa=False,
+            objetivo_r_calibracion=1.0,
             exigir_alineacion_mtf=False,
             contexto_macro_activo=False,
             filtro_anti_chasing=False,
             filtro_espacio_niveles=True,
-            espacio_min_atr=1.50,
+            espacio_min_tp_pct=50.0,
             mod_confluencia_regimen=True,
             mod_confluencia_setup=True,
             mod_confluencia_rvol=True,
@@ -254,7 +257,9 @@ class TestModuladoresConfluencia(unittest.TestCase):
         _, est_off = adv_riesgo_off.generar_tableros(datos_muro, tickers=["TEST"], marco="5m")
         fila_off = est_off.iloc[0]
         self.assertLess(fila_off["Mult_Espacio"], 1.00)
-        self.assertIn("ATR", fila_off["Espacio"])
+        self.assertIn("R (Máx. ayer)", fila_off["Espacio"])
+        self.assertTrue(str(fila_off["Espacio"]).startswith("Cerca:"))
+        self.assertIsNotNone(fila_off["Room_R"])
         self.assertEqual(fila_off["Veredicto"], "ESPERAR (CERCA MÁX. AYER)")
 
         # 2) Diagnóstico ESPERAR (EXTENDIDO) preservado cuando Mult_Ext baja el score bajo 7.0
@@ -488,6 +493,83 @@ class TestModuladoresConfluencia(unittest.TestCase):
         self.assertTrue(
             TabEscanerVelasView.construir_fila_resumen_grafico(None, "AAPL").empty
         )
+
+    def test_espacio_en_r_reglas_gestion_riesgo_y_calibracion(self):
+        # 1) Formato directo en evaluar_espacio_niveles: Libre / X.XR / Cerca: X.XR
+        ev = ContextoMercadoMixin.evaluar_espacio_niveles
+        niveles = {"Máx. ayer": 102.0}
+        # stop_dist = 1.0 -> dist_min = 2.0 -> room_r = 2.0R
+        res_libre = ev(
+            precio=100.0, direccion="COMPRA", stop_dist=1.0,
+            niveles=niveles, ratio_rr=2.0, modo_atr=False, espacio_min_tp_pct=50.0,
+        )
+        self.assertEqual(res_libre["texto_espacio"], "Libre")
+        self.assertAlmostEqual(res_libre["room_r"], 2.0, places=2)
+
+        # dist_min = 1.4 -> room_r = 1.4R (entre 50%=1.0R y TP=2.0R)
+        res_medio = ev(
+            precio=100.6, direccion="COMPRA", stop_dist=1.0,
+            niveles=niveles, ratio_rr=2.0, modo_atr=False, espacio_min_tp_pct=50.0,
+        )
+        self.assertEqual(res_medio["texto_espacio"], "1.4R (Máx. ayer)")
+
+        # dist_min = 0.7 -> room_r = 0.7R (< 50%=1.0R)
+        res_cerca = ev(
+            precio=101.3, direccion="COMPRA", stop_dist=1.0,
+            niveles=niveles, ratio_rr=2.0, modo_atr=False, espacio_min_tp_pct=50.0,
+        )
+        self.assertEqual(res_cerca["texto_espacio"], "Cerca: 0.7R (Máx. ayer)")
+
+        # 2) Con Gestión de Riesgo ACTIVA usa método SL configurado y ratio_rr;
+        #    sin Gestión de Riesgo usa ATR + Piso mínimo (defaults) y objetivo_r_calibracion.
+        adv_on = MultiTimeframeIntradayAdvisor(
+            gestion_riesgo_activa=True,
+            metodo_sl="Porcentaje fijo del precio",
+            sl_pct_fijo=2.0,
+            delta_sl_valor=0.0,
+            delta_sl_pct=0.0,
+            ratio_rr=3.0,
+            objetivo_r_calibracion=1.0,
+        )
+        r1_on, rplus_on = adv_on._calcular_1r_y_objetivo_espacio(
+            precio=100.0, atr=0.5, direccion="COMPRA",
+            df_marco=None, orb_high=None, orb_low=None,
+        )
+        self.assertAlmostEqual(r1_on, 2.0, places=4)
+        self.assertAlmostEqual(rplus_on, 3.0, places=4)
+
+        adv_off = MultiTimeframeIntradayAdvisor(
+            gestion_riesgo_activa=False,
+            metodo_sl="Porcentaje fijo del precio",
+            sl_pct_fijo=2.0,
+            ratio_rr=3.0,
+            objetivo_r_calibracion=1.5,
+        )
+        r1_off, rplus_off = adv_off._calcular_1r_y_objetivo_espacio(
+            precio=100.0, atr=0.5, direccion="COMPRA",
+            df_marco=None, orb_high=None, orb_low=None,
+        )
+        # ATR + Piso mínimo default: max(0.5 * 1.50, 100 * 0.20%) + delta 0.10% = 0.75 + 0.10 = 0.85
+        self.assertAlmostEqual(r1_off, 0.85, places=4)
+        self.assertAlmostEqual(rplus_off, 1.5, places=4)
+
+        # 3) Sin Gestión de Riesgo con sl_cfg_calibracion personalizado desde Tab 4
+        adv_off_custom = MultiTimeframeIntradayAdvisor(
+            gestion_riesgo_activa=False,
+            objetivo_r_calibracion=2.5,
+            sl_cfg_calibracion={
+                "metodo_sl": "Porcentaje fijo del precio",
+                "sl_pct_fijo": 1.5,
+                "delta_sl_valor": 0.0,
+                "tipo_delta_sl": "%",
+            },
+        )
+        r1_custom, rplus_custom = adv_off_custom._calcular_1r_y_objetivo_espacio(
+            precio=100.0, atr=0.5, direccion="COMPRA",
+            df_marco=None, orb_high=None, orb_low=None,
+        )
+        self.assertAlmostEqual(r1_custom, 1.5, places=4)
+        self.assertAlmostEqual(rplus_custom, 2.5, places=4)
 
 
 if __name__ == "__main__":

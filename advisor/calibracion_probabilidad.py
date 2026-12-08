@@ -4,7 +4,185 @@ import math
 import numpy as np
 import pandas as pd
 from advisor.desaceleracion import _construir_series_historicas
+import config
 from signal_history import SignalHistoryManager
+from stop_loss_calculator import calcular_distancia_stop_loss, normalizar_metodo_sl
+
+
+_CALIBRACION_REV = 3
+
+
+def normalizar_multiplo_r(valor, default: float = 1.0) -> float:
+    """Normaliza un múltiplo de R al paso de 0.5 dentro del rango [0.5, 10.0]."""
+    try:
+        v = float(valor)
+    except (TypeError, ValueError):
+        v = float(default)
+    if not np.isfinite(v):
+        v = float(default)
+    v = float(np.clip(v, 0.5, 10.0))
+    return round(round(v * 2.0) / 2.0, 1)
+
+
+def formatear_etiqueta_r(objetivo_r: float | None) -> str:
+    """Formatea un múltiplo de R limpio: 1.0 -> '+1R', 1.5 -> '+1.5R', 2.0 -> '+2R'."""
+    r_n = normalizar_multiplo_r(objetivo_r, default=1.0)
+    return f"+{int(round(r_n))}R" if abs(r_n - round(r_n)) < 1e-6 else f"+{r_n:.1f}R"
+
+
+_ETIQUETAS_METODO_SL_CORTO: dict[str, str] = {
+    "ATR + Piso mínimo": "ATR + Piso",
+    "Porcentaje fijo del precio": "% Fijo",
+    "Estructura reciente": "Estructura",
+    "Rango ORB": "ORB",
+    "Bandas de volatilidad": "Bandas",
+    "Rango de velas / canal": "Canal",
+}
+
+
+def formatear_metodo_sl_corto(metodo_sl: str | None) -> str:
+    """Devuelve una etiqueta compacta del método de Stop Loss (1R) para cabeceras de tabla."""
+    m_norm = normalizar_metodo_sl(metodo_sl)
+    return _ETIQUETAS_METODO_SL_CORTO.get(m_norm, m_norm)
+
+
+def normalizar_sl_cfg_calibracion(raw: dict | None = None) -> dict:
+    """Normaliza la configuración de 1R (Stop Loss) usada cuando Gestión de Riesgo está desactivada."""
+    src = raw if isinstance(raw, dict) else {}
+
+    def _flt(val, default: float, lo: float, hi: float) -> float:
+        try:
+            v = float(val)
+            if not np.isfinite(v):
+                v = float(default)
+        except (TypeError, ValueError):
+            v = float(default)
+        return float(np.clip(v, lo, hi))
+
+    def _int(val, default: int, lo: int, hi: int) -> int:
+        try:
+            v = int(round(float(val)))
+        except (TypeError, ValueError):
+            v = int(default)
+        return int(np.clip(v, lo, hi))
+
+    tipo_piso = str(src.get("tipo_piso_sl", getattr(config, "TIPO_PISO_SL", "%"))).strip()
+    if tipo_piso not in ("%", "$"):
+        tipo_piso = "%"
+
+    tipo_delta = str(src.get("tipo_delta_sl", getattr(config, "TIPO_DELTA_SL", "%"))).strip()
+    if tipo_delta not in ("%", "$"):
+        tipo_delta = "%"
+
+    delta_val = _flt(
+        src.get("delta_sl_valor", src.get("delta_sl_pct", getattr(config, "DELTA_SL_PCT", 0.10))),
+        float(getattr(config, "DELTA_SL_PCT", 0.10)),
+        0.0,
+        10000.0,
+    )
+    return {
+        "metodo_sl": normalizar_metodo_sl(src.get("metodo_sl", "ATR + Piso mínimo")),
+        "mult_atr_sl": _flt(
+            src.get("mult_atr_sl", getattr(config, "MULT_ATR_SL", 1.50)),
+            float(getattr(config, "MULT_ATR_SL", 1.50)),
+            0.25,
+            6.00,
+        ),
+        "piso_sl_pct": _flt(
+            src.get("piso_sl_valor", src.get("piso_sl_pct", getattr(config, "PISO_SL_PCT", 0.20))),
+            float(getattr(config, "PISO_SL_PCT", 0.20)),
+            0.0,
+            10000.0,
+        ),
+        "tipo_piso_sl": tipo_piso,
+        "sl_pct_fijo": _flt(
+            src.get("sl_pct_fijo", getattr(config, "SL_PCT_FIJO", 0.50)),
+            float(getattr(config, "SL_PCT_FIJO", 0.50)),
+            0.05,
+            10.00,
+        ),
+        "lookback_estructura_sl": _int(
+            src.get("lookback_estructura_sl", getattr(config, "LOOKBACK_ESTRUCTURA_SL", 20)),
+            int(getattr(config, "LOOKBACK_ESTRUCTURA_SL", 20)),
+            5,
+            100,
+        ),
+        "mult_rango_sl": _flt(
+            src.get("mult_rango_sl", getattr(config, "MULT_RANGO_SL", 1.00)),
+            float(getattr(config, "MULT_RANGO_SL", 1.00)),
+            0.25,
+            4.00,
+        ),
+        "delta_sl_valor": delta_val,
+        "tipo_delta_sl": tipo_delta,
+        "delta_sl_pct": float(delta_val) if tipo_delta == "%" else 0.0,
+    }
+
+
+def resolver_config_r_calibracion(
+    params: dict | None,
+    *,
+    objetivo_r_override: float | None = None,
+) -> dict:
+    """
+    Resuelve el objetivo `+R` y la configuración de Stop Loss (`1R`) usada para calibrar:
+    - Con Gestión de Riesgo ACTIVA: `+R` = `ratio_rr` (paso 0.5) y `1R` = método SL seleccionado.
+    - Con Gestión de Riesgo DESACTIVADA: `+R` = `objetivo_r_calibracion` (de Tab 4, por defecto `1.0R`)
+      y `1R` = `sl_cfg_calibracion` configurado en Tab 4 (por defecto `ATR + Piso mínimo`).
+    """
+    p = params if isinstance(params, dict) else {}
+    gestion_activa = bool(p.get("gestion_riesgo_activa", True))
+
+    if gestion_activa:
+        obj_r_base = normalizar_multiplo_r(p.get("ratio_rr", 2.0), default=2.0)
+        sig_sync_rr = (True, float(obj_r_base))
+        sl_cfg = {
+            "metodo_sl": normalizar_metodo_sl(p.get("metodo_sl", "ATR + Piso mínimo")),
+            "mult_atr_sl": float(p.get("mult_atr_sl", getattr(config, "MULT_ATR_SL", 1.50))),
+            "piso_sl_pct": float(p.get("piso_sl_valor", p.get("piso_sl_pct", getattr(config, "PISO_SL_PCT", 0.20)))),
+            "tipo_piso_sl": str(p.get("tipo_piso_sl", getattr(config, "TIPO_PISO_SL", "%"))),
+            "sl_pct_fijo": float(p.get("sl_pct_fijo", getattr(config, "SL_PCT_FIJO", 0.50))),
+            "lookback_estructura_sl": int(p.get("lookback_estructura_sl", getattr(config, "LOOKBACK_ESTRUCTURA_SL", 20))),
+            "mult_rango_sl": float(p.get("mult_rango_sl", getattr(config, "MULT_RANGO_SL", 1.00))),
+            "delta_sl_valor": float(p.get("delta_sl_valor", p.get("delta_sl_pct", getattr(config, "DELTA_SL_PCT", 0.10)))),
+            "tipo_delta_sl": str(p.get("tipo_delta_sl", getattr(config, "TIPO_DELTA_SL", "%"))),
+            "delta_sl_pct": float(p.get("delta_sl_pct", getattr(config, "DELTA_SL_PCT", 0.10))),
+        }
+    else:
+        obj_r_base = normalizar_multiplo_r(
+            p.get("objetivo_r_calibracion", 1.0), default=1.0
+        )
+        sig_sync_rr = (False, 1.0)
+        sl_cfg = normalizar_sl_cfg_calibracion(p.get("sl_cfg_calibracion"))
+
+    obj_r_eff = (
+        normalizar_multiplo_r(objetivo_r_override, default=obj_r_base)
+        if objetivo_r_override is not None
+        else obj_r_base
+    )
+    firma = (
+        bool(gestion_activa),
+        float(obj_r_eff),
+        str(sl_cfg["metodo_sl"]),
+        round(float(sl_cfg["mult_atr_sl"]), 4),
+        round(float(sl_cfg["piso_sl_pct"]), 4),
+        str(sl_cfg["tipo_piso_sl"]),
+        round(float(sl_cfg["sl_pct_fijo"]), 4),
+        int(sl_cfg["lookback_estructura_sl"]),
+        round(float(sl_cfg["mult_rango_sl"]), 4),
+        round(float(sl_cfg["delta_sl_valor"]), 4),
+        str(sl_cfg["tipo_delta_sl"]),
+    )
+    return {
+        "gestion_riesgo_activa": gestion_activa,
+        "objetivo_r": obj_r_eff,
+        "objetivo_r_base": obj_r_base,
+        "sig_sync_rr": sig_sync_rr,
+        "etiqueta_r": formatear_etiqueta_r(obj_r_eff),
+        "sl_cfg": sl_cfg,
+        "metodo_sl": str(sl_cfg["metodo_sl"]),
+        "firma": firma,
+    }
 
 
 BINS_CONFLUENCIA_DEFAULT: tuple[tuple[float, float, str], ...] = (
@@ -79,7 +257,10 @@ class CalibradorProbabilidad:
         marco: str | None = None,
         min_muestras: int = MIN_MUESTRAS_DEFAULT,
         fuente: str = "Historial grabado",
+        objetivo_r: float = 1.0,
+        metodo_sl: str = "ATR + Piso mínimo",
     ) -> dict:
+        obj_r_norm = normalizar_multiplo_r(objetivo_r, default=1.0)
         if not isinstance(df_senales, pd.DataFrame) or df_senales.empty:
             return {
                 "suficiente": False,
@@ -88,6 +269,8 @@ class CalibradorProbabilidad:
                 "tasa_base_pct": None,
                 "marco": marco or "Todos",
                 "fuente": fuente,
+                "objetivo_r": obj_r_norm,
+                "metodo_sl": str(metodo_sl),
                 "config_mezcladas": False,
                 "min_muestras": int(min_muestras),
                 "bins": [],
@@ -105,6 +288,8 @@ class CalibradorProbabilidad:
                 "tasa_base_pct": None,
                 "marco": marco or "Todos",
                 "fuente": fuente,
+                "objetivo_r": obj_r_norm,
+                "metodo_sl": str(metodo_sl),
                 "config_mezcladas": False,
                 "min_muestras": int(min_muestras),
                 "bins": [],
@@ -123,6 +308,8 @@ class CalibradorProbabilidad:
                 "tasa_base_pct": None,
                 "marco": marco or "Todos",
                 "fuente": fuente,
+                "objetivo_r": obj_r_norm,
+                "metodo_sl": str(metodo_sl),
                 "config_mezcladas": False,
                 "min_muestras": int(min_muestras),
                 "bins": [],
@@ -184,6 +371,8 @@ class CalibradorProbabilidad:
             "tasa_base_pct": tasa_base_pct,
             "marco": marco or "Todos",
             "fuente": fuente,
+            "objetivo_r": obj_r_norm,
+            "metodo_sl": str(metodo_sl),
             "config_mezcladas": bool(configs_distintas > 1),
             "min_muestras": int(min_muestras),
             "bins": bins_raw,
@@ -216,14 +405,15 @@ class CalibradorProbabilidad:
 
         n_tot = int(modelo.get("n_total", 0))
         min_m = int(modelo.get("min_muestras", CalibradorProbabilidad.MIN_MUESTRAS_DEFAULT))
+        etq_r = formatear_etiqueta_r(modelo.get("objetivo_r", 1.0))
         bins = modelo.get("bins") or []
         if not modelo.get("suficiente") or not bins:
             return {
                 "prob_pct": None,
                 "etiqueta": f"n/d (N={n_tot})",
                 "detalle": (
-                    f"Muestra insuficiente ({n_tot}/{min_m} señales resueltas a +1R/-1R). "
-                    "Graba señales o ejecuta la calibración histórica en 4️⃣ Historial de Señales."
+                    f"Muestra insuficiente ({n_tot}/{min_m} señales resueltas a {etq_r}/-1R). "
+                    "Graba señales o ejecuta la calibración histórica en 4️⃣ Señales y Calibración."
                 ),
                 "n_bucket": 0,
                 "n_total": n_tot,
@@ -249,7 +439,7 @@ class CalibradorProbabilidad:
             "prob_pct": float(prob_rnd),
             "etiqueta": f"{prob_rnd:.0f}% (N={n_b})",
             "detalle": (
-                f"Prob. calibrada de +1R: {prob_rnd:.0f}% · Rango {bin_match['rango']} "
+                f"Prob. calibrada de {etq_r}: {prob_rnd:.0f}% · Rango {bin_match['rango']} "
                 f"(N={n_b} en rango, IC 95%: {ic_lo:.0f}%–{ic_hi:.0f}% · Total N={n_tot} · {fuente})."
             ),
             "n_bucket": n_b,
@@ -267,14 +457,28 @@ class CalibradorProbabilidad:
         marco: str = "5m",
         max_velas: int = 180,
         mult_atr_sl: float = 1.50,
+        objetivo_r: float = 1.0,
+        sl_cfg: dict | None = None,
     ) -> pd.DataFrame:
         """
-        Genera una muestra histórica de señales resueltas (+1R antes de -1R) sobre las velas
-        descargadas usando el motor vectorizado real, muestreando solo el inicio de cada onda
-        de señal (evita duplicados correlacionados en velas consecutivas).
+        Genera una muestra histórica de señales resueltas (+kR antes de -1R) sobre las velas
+        descargadas usando el motor vectorizado real y el método de SL configurado para 1R.
         """
         if advisor is None or not isinstance(datos_mtf, dict) or not datos_mtf:
             return pd.DataFrame(columns=["ticker", "marco", "confluencia", "exito_1r", "mfe_r_final", "mae_r_final"])
+
+        obj_r_norm = normalizar_multiplo_r(objetivo_r, default=1.0)
+        cfg_sl = dict(sl_cfg) if isinstance(sl_cfg, dict) else {}
+        metodo_sl = normalizar_metodo_sl(cfg_sl.get("metodo_sl", "ATR + Piso mínimo"))
+        mult_atr_eff = float(cfg_sl.get("mult_atr_sl", mult_atr_sl))
+        piso_sl_pct = float(cfg_sl.get("piso_sl_pct", getattr(config, "PISO_SL_PCT", 0.20)))
+        tipo_piso_sl = str(cfg_sl.get("tipo_piso_sl", getattr(config, "TIPO_PISO_SL", "%")))
+        sl_pct_fijo = float(cfg_sl.get("sl_pct_fijo", getattr(config, "SL_PCT_FIJO", 0.50)))
+        lookback_sl = int(cfg_sl.get("lookback_estructura_sl", getattr(config, "LOOKBACK_ESTRUCTURA_SL", 20)))
+        mult_rango_sl = float(cfg_sl.get("mult_rango_sl", getattr(config, "MULT_RANGO_SL", 1.00)))
+        delta_sl_val = cfg_sl.get("delta_sl_valor", cfg_sl.get("delta_sl_pct", getattr(config, "DELTA_SL_PCT", 0.10)))
+        tipo_delta_sl = str(cfg_sl.get("tipo_delta_sl", getattr(config, "TIPO_DELTA_SL", "%")))
+        delta_sl_pct = float(cfg_sl.get("delta_sl_pct", getattr(config, "DELTA_SL_PCT", 0.10)))
 
         es_swing = str(marco) in getattr(advisor, "MARCOS_SWING", {"4h", "1D", "1W"})
         umbral = float(getattr(advisor, "umbral_veredicto", 4.5))
@@ -314,9 +518,18 @@ class CalibradorProbabilidad:
                 if atr_col
                 else np.full(n_s, np.nan)
             )
+            df_5m_tk = info.get("5m")
+            orb_por_fecha: dict = {}
+            if metodo_sl == "Rango ORB" and isinstance(df_5m_tk, pd.DataFrame) and not df_5m_tk.empty:
+                try:
+                    orb_all = df_5m_tk.between_time("09:30", "09:44")
+                    for fecha_d, grp_d in orb_all.groupby(orb_all.index.date):
+                        orb_por_fecha[fecha_d] = (float(grp_d["High"].max()), float(grp_d["Low"].min()))
+                except Exception:
+                    pass
 
             dir_prev = 0
-            # Dejar al menos 3 velas posteriores para poder evaluar +1R / -1R
+            # Dejar al menos 3 velas posteriores para poder evaluar +kR / -1R
             for i in range(max(0, n_s - max_velas), n_s - 3):
                 sc = float(scores[i])
                 if not np.isfinite(sc):
@@ -333,13 +546,52 @@ class CalibradorProbabilidad:
                     p_ent = float(closes[i])
                     if np.isfinite(p_ent) and p_ent > 0.0:
                         atr_i = float(atrs[i]) if np.isfinite(atrs[i]) and atrs[i] > 0.0 else (p_ent * 0.004)
-                        r_unit = max(p_ent * 0.002, float(mult_atr_sl) * atr_i)
+                        dir_str = "COMPRA" if dir_cur == 1 else "VENTA"
+                        orb_h_i, orb_l_i = None, None
+                        if metodo_sl == "Rango ORB" and orb_por_fecha:
+                            try:
+                                f_i = df_win.index[i].date()
+                                if f_i in orb_por_fecha:
+                                    orb_h_i, orb_l_i = orb_por_fecha[f_i]
+                            except Exception:
+                                pass
+                        df_slice_sl = (
+                            df_win.iloc[max(0, i - max(lookback_sl, 25)) : i + 1]
+                            if metodo_sl not in ("ATR + Piso mínimo", "Porcentaje fijo del precio")
+                            else None
+                        )
+                        try:
+                            r_unit = float(
+                                calcular_distancia_stop_loss(
+                                    precio=p_ent,
+                                    atr=atr_i,
+                                    veredicto=dir_str,
+                                    df_marco=df_slice_sl,
+                                    orb_high=orb_h_i,
+                                    orb_low=orb_l_i,
+                                    metodo_sl=metodo_sl,
+                                    mult_atr_sl=mult_atr_eff,
+                                    piso_sl_pct=piso_sl_pct,
+                                    tipo_piso_sl=tipo_piso_sl,
+                                    sl_pct_fijo=sl_pct_fijo,
+                                    lookback_estructura_sl=lookback_sl,
+                                    mult_rango_sl=mult_rango_sl,
+                                    delta_sl_valor=delta_sl_val,
+                                    tipo_delta_sl=tipo_delta_sl,
+                                    delta_sl_pct=delta_sl_pct,
+                                )
+                            )
+                        except Exception:
+                            r_unit = max(p_ent * 0.002, mult_atr_eff * atr_i)
+                        if not np.isfinite(r_unit) or r_unit <= 1e-6:
+                            r_unit = max(p_ent * 0.002, mult_atr_eff * atr_i)
                         post_df = df_win.iloc[i + 1 :]
                         res_1r = SignalHistoryManager.evaluar_resultado_1r_en_velas(
-                            direccion="COMPRA" if dir_cur == 1 else "VENTA",
+                            direccion=dir_str,
                             precio_senal=p_ent,
                             r_unit=r_unit,
                             post_df=post_df,
+                            objetivo_r=obj_r_norm,
                         )
                         if res_1r["resuelta"] and res_1r["exito_1r"] in (0, 1):
                             filas.append(

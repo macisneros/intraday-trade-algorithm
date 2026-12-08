@@ -7,6 +7,10 @@ import streamlit as st
 import config
 from market_data import YFinanceMultiTimeframeHandler
 from intraday_advisor import MultiTimeframeIntradayAdvisor
+from advisor.calibracion_probabilidad import (
+    normalizar_multiplo_r,
+    resolver_config_r_calibracion,
+)
 from sync_scheduler import (
     TZ_NY,
     calcular_slot_sincronizacion,
@@ -662,6 +666,37 @@ class MarketDataService:
                 params.get("modo_busqueda_1d", "Solo compras"),
             )
         )
+        cfg_r_base = resolver_config_r_calibracion(params)
+        sig_rr_base = cfg_r_base["sig_sync_rr"]
+        if not cfg_r_base["gestion_riesgo_activa"]:
+            _mem_r_off = normalizar_multiplo_r(
+                st.session_state.get(
+                    "mem_calibracion_objetivo_r",
+                    params.get("objetivo_r_calibracion", 1.0),
+                ),
+                default=1.0,
+            )
+            if (
+                "calibracion_objetivo_r" not in st.session_state
+                or st.session_state.get("_cal_sync_rr_base_sig") != sig_rr_base
+            ):
+                objetivo_r_cal = float(_mem_r_off)
+                st.session_state["calibracion_objetivo_r"] = float(objetivo_r_cal)
+                st.session_state["_cal_sync_rr_base_sig"] = sig_rr_base
+            else:
+                objetivo_r_cal = normalizar_multiplo_r(
+                    st.session_state.get("calibracion_objetivo_r", _mem_r_off),
+                    default=_mem_r_off,
+                )
+            st.session_state["mem_calibracion_objetivo_r"] = float(objetivo_r_cal)
+        else:
+            objetivo_r_cal = normalizar_multiplo_r(
+                st.session_state.get(
+                    "mem_calibracion_objetivo_r",
+                    params.get("objetivo_r_calibracion", 1.0),
+                ),
+                default=1.0,
+            )
 
         advisor = MultiTimeframeIntradayAdvisor(
             capital=params["capital"],
@@ -720,6 +755,8 @@ class MarketDataService:
             filtro_espacio_niveles=params.get("filtro_espacio_niveles", True),
             espacio_min_tp_pct=params.get("espacio_min_tp_pct", 50.0),
             espacio_min_atr=params.get("espacio_min_atr", 1.50),
+            objetivo_r_calibracion=objetivo_r_cal,
+            sl_cfg_calibracion=cfg_r_base["sl_cfg"] if not cfg_r_base["gestion_riesgo_activa"] else None,
             espacio_solo_con_veredicto=params.get("espacio_solo_con_veredicto", False),
             deteccion_desaceleracion_activa=params.get(
                 "deteccion_desaceleracion_activa", True
@@ -727,6 +764,8 @@ class MarketDataService:
             sensibilidad_desaceleracion=params.get(
                 "sensibilidad_desaceleracion", "Balanceada"
             ),
+            desac_al_bajar_umbral=params.get("desac_al_bajar_umbral", False),
+            desac_umbral_bajar=params.get("desac_umbral_bajar", 7.0),
             desac_salida_personalizada_activa=params.get(
                 "desac_salida_personalizada_activa", False
             ),

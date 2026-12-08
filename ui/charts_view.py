@@ -1,8 +1,10 @@
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
+from advisor.calibracion_probabilidad import formatear_etiqueta_r
 
 _CHARTS_SOLO_PRECIO_DEFECTO = True
+_CHARTS_CAL_R_REV = 2
 
 
 class IntradayChartsView:
@@ -542,6 +544,7 @@ class IntradayChartsView:
         p_cal = [float(b["prob_calibrada_pct"]) for b in bins]
         err_sup = [max(0.0, float(b["ic_sup_pct"]) - float(b["prob_emp_pct"])) for b in bins]
         err_inf = [max(0.0, float(b["prob_emp_pct"]) - float(b["ic_inf_pct"])) for b in bins]
+        etq_r = formatear_etiqueta_r(modelo.get("objetivo_r", 1.0))
 
         fig = make_subplots(specs=[[{"secondary_y": True}]])
         fig.add_trace(
@@ -559,7 +562,7 @@ class IntradayChartsView:
                 x=rangos,
                 y=p_emp,
                 mode="markers",
-                name="Empírica (+1R)",
+                name=f"Empírica ({etq_r})",
                 marker=dict(size=8, color="#90caf9", symbol="circle-open"),
                 error_y=dict(
                     type="data",
@@ -583,7 +586,7 @@ class IntradayChartsView:
                 marker=dict(size=8, color="#00e676"),
                 text=[f"{v:.0f}%" for v in p_cal],
                 textposition="top center",
-                hovertemplate="Rango %{x}<br><b>Prob. calibrada +1R: %{y:.1f}%</b><extra></extra>",
+                hovertemplate=f"Rango %{{x}}<br><b>Prob. calibrada {etq_r}: %{{y:.1f}}%</b><extra></extra>",
             ),
             secondary_y=False,
         )
@@ -594,7 +597,7 @@ class IntradayChartsView:
             secondary_y=False,
         )
         fig.update_yaxes(
-            title_text="Prob. alcanzar +1R (%)",
+            title_text=f"Prob. alcanzar {etq_r} (%)",
             range=[0, 105],
             ticksuffix="%",
             secondary_y=False,
@@ -609,7 +612,7 @@ class IntradayChartsView:
             height=300,
             margin=dict(l=16, r=16, t=42, b=16),
             title=dict(
-                text=f"🎯 Curva de Calibración: |Confluencia| → Probabilidad real de +1R ({modelo.get('marco', 'Todos')})",
+                text=f"🎯 Curva de Calibración: |Confluencia| → Probabilidad real de {etq_r} ({modelo.get('marco', 'Todos')})",
                 font=dict(size=13),
             ),
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),

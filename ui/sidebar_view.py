@@ -32,6 +32,34 @@ class IntradaySidebarView:
                 completo.get("grabar_senales", False),
             )
         )
+        completo["grabar_vivo_alcance"] = str(
+            st.session_state.get(
+                "_mem_grabar_vivo_alcance",
+                completo.get("grabar_vivo_alcance", "Todos los activos"),
+            )
+            or "Todos los activos"
+        )
+        completo["grabar_vivo_tickers"] = list(
+            st.session_state.get(
+                "_mem_grabar_vivo_tickers",
+                completo.get("grabar_vivo_tickers", []),
+            )
+            or []
+        )
+        completo["grabar_retro_alcance"] = str(
+            st.session_state.get(
+                "_mem_grabar_retro_alcance",
+                completo.get("grabar_retro_alcance", "Todos los activos"),
+            )
+            or "Todos los activos"
+        )
+        completo["grabar_retro_tickers"] = list(
+            st.session_state.get(
+                "_mem_grabar_retro_tickers",
+                completo.get("grabar_retro_tickers", []),
+            )
+            or []
+        )
         completo["auto_refresh"] = bool(
             st.session_state.get(
                 "toggle_auto_refresh",
@@ -336,6 +364,16 @@ class IntradaySidebarView:
                 "condiciones_cierre_default",
                 cfg.get("condiciones_cierre_default"),
             )
+        )
+        params["objetivo_r_calibracion"] = float(
+            st.session_state.get(
+                "mem_calibracion_objetivo_r",
+                cfg.get("objetivo_r_calibracion", 1.0),
+            )
+        )
+        params["sl_cfg_calibracion"] = st.session_state.get(
+            "mem_sl_cfg_calibracion",
+            cfg.get("sl_cfg_calibracion"),
         )
         params["forzar_recarga"] = False
 

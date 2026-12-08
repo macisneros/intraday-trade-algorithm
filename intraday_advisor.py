@@ -97,6 +97,8 @@ class MultiTimeframeIntradayAdvisor(
         filtro_espacio_niveles: bool = getattr(config, "FILTRO_ESPACIO_NIVELES", True),
         espacio_min_tp_pct: float = getattr(config, "ESPACIO_MIN_TP_PCT", 50.0),
         espacio_min_atr: float = getattr(config, "ESPACIO_MIN_ATR", 1.50),
+        objetivo_r_calibracion: float = 1.0,
+        sl_cfg_calibracion: dict | None = None,
         espacio_solo_con_veredicto: bool = getattr(
             config, "ESPACIO_SOLO_CON_VEREDICTO", False
         ),
@@ -105,6 +107,12 @@ class MultiTimeframeIntradayAdvisor(
         ),
         sensibilidad_desaceleracion: str = getattr(
             config, "SENSIBILIDAD_DESACELERACION", "Balanceada"
+        ),
+        desac_al_bajar_umbral: bool = getattr(
+            config, "DESAC_AL_BAJAR_UMBRAL", False
+        ),
+        desac_umbral_bajar: float = getattr(
+            config, "DESAC_UMBRAL_BAJAR", 7.0
         ),
         desac_salida_personalizada_activa: bool = getattr(
             config, "DESAC_SALIDA_PERSONALIZADA_ACTIVA", False
@@ -211,10 +219,98 @@ class MultiTimeframeIntradayAdvisor(
         self.filtro_espacio_niveles = bool(filtro_espacio_niveles)
         self.espacio_min_tp_pct = float(np.clip(espacio_min_tp_pct, 10.0, 95.0))
         self.espacio_min_atr = float(np.clip(espacio_min_atr, 0.25, 5.0))
+        try:
+            _obj_r_cal = float(objetivo_r_calibracion)
+            if not np.isfinite(_obj_r_cal):
+                _obj_r_cal = 1.0
+        except (TypeError, ValueError):
+            _obj_r_cal = 1.0
+        self.objetivo_r_calibracion = round(
+            round(float(np.clip(_obj_r_cal, 0.5, 10.0)) * 2.0) / 2.0, 1
+        )
+        _sl_cal_src = sl_cfg_calibracion if isinstance(sl_cfg_calibracion, dict) else {}
+        _tipo_piso_cal = str(
+            _sl_cal_src.get("tipo_piso_sl", getattr(config, "TIPO_PISO_SL", "%"))
+        ).strip()
+        if _tipo_piso_cal not in ("%", "$"):
+            _tipo_piso_cal = "%"
+        _tipo_delta_cal = str(
+            _sl_cal_src.get("tipo_delta_sl", getattr(config, "TIPO_DELTA_SL", "%"))
+        ).strip()
+        if _tipo_delta_cal not in ("%", "$"):
+            _tipo_delta_cal = "%"
+        _delta_val_cal = max(
+            0.0,
+            float(
+                _sl_cal_src.get(
+                    "delta_sl_valor",
+                    _sl_cal_src.get("delta_sl_pct", getattr(config, "DELTA_SL_PCT", 0.10)),
+                )
+            ),
+        )
+        self.sl_cfg_calibracion = {
+            "metodo_sl": normalizar_metodo_sl(
+                _sl_cal_src.get("metodo_sl", "ATR + Piso mínimo")
+            ),
+            "mult_atr_sl": float(
+                np.clip(
+                    float(_sl_cal_src.get("mult_atr_sl", getattr(config, "MULT_ATR_SL", 1.50))),
+                    0.25,
+                    6.00,
+                )
+            ),
+            "piso_sl_pct": max(
+                0.0,
+                float(
+                    _sl_cal_src.get(
+                        "piso_sl_valor",
+                        _sl_cal_src.get("piso_sl_pct", getattr(config, "PISO_SL_PCT", 0.20)),
+                    )
+                ),
+            ),
+            "tipo_piso_sl": _tipo_piso_cal,
+            "sl_pct_fijo": float(
+                np.clip(
+                    float(_sl_cal_src.get("sl_pct_fijo", getattr(config, "SL_PCT_FIJO", 0.50))),
+                    0.05,
+                    10.00,
+                )
+            ),
+            "lookback_estructura_sl": int(
+                np.clip(
+                    int(
+                        round(
+                            float(
+                                _sl_cal_src.get(
+                                    "lookback_estructura_sl",
+                                    getattr(config, "LOOKBACK_ESTRUCTURA_SL", 20),
+                                )
+                            )
+                        )
+                    ),
+                    5,
+                    100,
+                )
+            ),
+            "mult_rango_sl": float(
+                np.clip(
+                    float(_sl_cal_src.get("mult_rango_sl", getattr(config, "MULT_RANGO_SL", 1.00))),
+                    0.25,
+                    4.00,
+                )
+            ),
+            "delta_sl_valor": _delta_val_cal,
+            "tipo_delta_sl": _tipo_delta_cal,
+            "delta_sl_pct": float(_delta_val_cal) if _tipo_delta_cal == "%" else 0.0,
+        }
         self.espacio_solo_con_veredicto = bool(espacio_solo_con_veredicto)
         self.deteccion_desaceleracion_activa = bool(deteccion_desaceleracion_activa)
         self.sensibilidad_desaceleracion = normalizar_sensibilidad_desaceleracion(
             sensibilidad_desaceleracion
+        )
+        self.desac_al_bajar_umbral = bool(desac_al_bajar_umbral)
+        self.desac_umbral_bajar = float(
+            np.clip(float(desac_umbral_bajar), 2.0, 9.5)
         )
         self.desac_salida_personalizada_activa = bool(
             desac_salida_personalizada_activa
@@ -253,6 +349,64 @@ class MultiTimeframeIntradayAdvisor(
             return 0.50, 0.30, 0.20
 
         return w_est / suma, w_ind / suma, w_flujo / suma
+
+    def _calcular_1r_y_objetivo_espacio(
+        self,
+        *,
+        precio: float,
+        atr: float,
+        direccion: str,
+        df_marco: pd.DataFrame | None,
+        orb_high: float | None,
+        orb_low: float | None,
+    ) -> tuple[float, float]:
+        """
+        Devuelve (1R en dólares, objetivo +R) para evaluar Espacio en múltiplos de R:
+        - Con Gestión de Riesgo activa: 1R = Stop Loss configurado y +R = ratio_rr.
+        - Sin Gestión de Riesgo: 1R = ATR + Piso mínimo (defaults) y +R = objetivo_r_calibracion.
+        """
+        if self.gestion_riesgo_activa:
+            stop_dist = calcular_distancia_stop_loss(
+                precio=precio,
+                atr=atr,
+                veredicto=direccion,
+                df_marco=df_marco,
+                orb_high=orb_high,
+                orb_low=orb_low,
+                metodo_sl=self.metodo_sl,
+                mult_atr_sl=self.mult_atr_sl,
+                piso_sl_pct=self.piso_sl_pct,
+                tipo_piso_sl=self.tipo_piso_sl,
+                sl_pct_fijo=self.sl_pct_fijo,
+                lookback_estructura_sl=self.lookback_estructura_sl,
+                mult_rango_sl=self.mult_rango_sl,
+                delta_sl_valor=self.delta_sl_valor,
+                tipo_delta_sl=self.tipo_delta_sl,
+                delta_sl_pct=self.delta_sl_pct,
+            )
+            rr_obj = float(self.ratio_rr)
+        else:
+            sl_cal = self.sl_cfg_calibracion
+            stop_dist = calcular_distancia_stop_loss(
+                precio=precio,
+                atr=atr,
+                veredicto=direccion,
+                df_marco=df_marco,
+                orb_high=orb_high,
+                orb_low=orb_low,
+                metodo_sl=sl_cal["metodo_sl"],
+                mult_atr_sl=sl_cal["mult_atr_sl"],
+                piso_sl_pct=sl_cal["piso_sl_pct"],
+                tipo_piso_sl=sl_cal["tipo_piso_sl"],
+                sl_pct_fijo=sl_cal["sl_pct_fijo"],
+                lookback_estructura_sl=sl_cal["lookback_estructura_sl"],
+                mult_rango_sl=sl_cal["mult_rango_sl"],
+                delta_sl_valor=sl_cal["delta_sl_valor"],
+                tipo_delta_sl=sl_cal["tipo_delta_sl"],
+                delta_sl_pct=sl_cal["delta_sl_pct"],
+            )
+            rr_obj = float(self.objetivo_r_calibracion)
+        return float(stop_dist), float(rr_obj)
 
     def _extraer_atr(self, df_m: pd.DataFrame) -> float:
         for col_candidata in ("ATR", "ATR_14"):
@@ -418,33 +572,24 @@ class MultiTimeframeIntradayAdvisor(
         )
 
         niveles_clave = self.extraer_niveles_clave(dfs_prep, marco)
-        if dir_base in ("COMPRA", "VENTA") and self.gestion_riesgo_activa:
-            stop_dist_ref = calcular_distancia_stop_loss(
+        if dir_base in ("COMPRA", "VENTA"):
+            stop_dist_ref, rr_obj_esp = self._calcular_1r_y_objetivo_espacio(
                 precio=precio,
                 atr=atr,
-                veredicto=dir_base,
+                direccion=dir_base,
                 df_marco=df_m,
                 orb_high=orb_h,
                 orb_low=orb_l,
-                metodo_sl=self.metodo_sl,
-                mult_atr_sl=self.mult_atr_sl,
-                piso_sl_pct=self.piso_sl_pct,
-                tipo_piso_sl=self.tipo_piso_sl,
-                sl_pct_fijo=self.sl_pct_fijo,
-                lookback_estructura_sl=self.lookback_estructura_sl,
-                mult_rango_sl=self.mult_rango_sl,
-                delta_sl_valor=self.delta_sl_valor,
-                tipo_delta_sl=self.tipo_delta_sl,
-                delta_sl_pct=self.delta_sl_pct,
             )
             espacio_info_base = self.evaluar_espacio_niveles(
                 precio=precio,
                 direccion=dir_base,
                 stop_dist=stop_dist_ref,
                 niveles=niveles_clave,
-                ratio_rr=self.ratio_rr,
+                ratio_rr=rr_obj_esp,
                 modo_atr=False,
                 atr=atr,
+                espacio_min_tp_pct=self.espacio_min_tp_pct,
             )
         else:
             espacio_info_base = self.evaluar_espacio_niveles(
@@ -452,9 +597,10 @@ class MultiTimeframeIntradayAdvisor(
                 direccion=dir_base,
                 stop_dist=0.0,
                 niveles=niveles_clave,
-                modo_atr=True,
+                ratio_rr=self.ratio_rr if self.gestion_riesgo_activa else self.objetivo_r_calibracion,
+                modo_atr=False,
                 atr=atr,
-                espacio_min_atr=self.espacio_min_atr,
+                espacio_min_tp_pct=self.espacio_min_tp_pct,
             )
 
         factor_estructura = self._calcular_multiplicador_estructura(
@@ -542,20 +688,12 @@ class MultiTimeframeIntradayAdvisor(
                 extendido_base = (ext_vwap_atr < -self.max_ext_vwap_atr) or (
                     vwap_std > 0.0 and ext_vwap_sigma < -2.2 and ext_vwap_atr < -1.5
                 )
-        if self.gestion_riesgo_activa:
-            cerca_nivel_base = bool(
-                self.filtro_espacio_niveles
-                and dir_base in ("COMPRA", "VENTA")
-                and espacio_info_base["room_pct_tp"] is not None
-                and espacio_info_base["room_pct_tp"] < self.espacio_min_tp_pct
-            )
-        else:
-            cerca_nivel_base = bool(
-                self.filtro_espacio_niveles
-                and dir_base in ("COMPRA", "VENTA")
-                and espacio_info_base.get("room_atr") is not None
-                and espacio_info_base["room_atr"] < self.espacio_min_atr
-            )
+        cerca_nivel_base = bool(
+            self.filtro_espacio_niveles
+            and dir_base in ("COMPRA", "VENTA")
+            and espacio_info_base["room_pct_tp"] is not None
+            and espacio_info_base["room_pct_tp"] < self.espacio_min_tp_pct
+        )
 
         def _score_diagnostico(
             f_mtf: float, f_est: float, m_ext: float, m_esp: float
@@ -725,6 +863,8 @@ class MultiTimeframeIntradayAdvisor(
                 umbral_confluencia_salida=self.desac_umbral_confluencia_salida,
                 salida_por_impulso=self.desac_salida_por_impulso,
                 umbral_impulso_salida=self.desac_umbral_impulso_salida,
+                desac_al_bajar_umbral=self.desac_al_bajar_umbral,
+                umbral_confluencia_bajar=self.desac_umbral_bajar,
             )
 
         estado_fsm = fsm_info["estado_actual"]
@@ -856,44 +996,24 @@ class MultiTimeframeIntradayAdvisor(
             and veredicto in (ESTADO_COMPRA, ESTADO_VENTA, ESTADO_COMPRA_DESAC, ESTADO_VENTA_DESAC)
         ):
             dir_espacio_fsm = "COMPRA" if veredicto.startswith("COMPRA") else "VENTA"
-            if self.gestion_riesgo_activa:
-                stop_dist_fsm = calcular_distancia_stop_loss(
-                    precio=precio,
-                    atr=atr,
-                    veredicto=dir_espacio_fsm,
-                    df_marco=df_m,
-                    orb_high=orb_h,
-                    orb_low=orb_l,
-                    metodo_sl=self.metodo_sl,
-                    mult_atr_sl=self.mult_atr_sl,
-                    piso_sl_pct=self.piso_sl_pct,
-                    tipo_piso_sl=self.tipo_piso_sl,
-                    sl_pct_fijo=self.sl_pct_fijo,
-                    lookback_estructura_sl=self.lookback_estructura_sl,
-                    mult_rango_sl=self.mult_rango_sl,
-                    delta_sl_valor=self.delta_sl_valor,
-                    tipo_delta_sl=self.tipo_delta_sl,
-                    delta_sl_pct=self.delta_sl_pct,
-                )
-                espacio_info = self.evaluar_espacio_niveles(
-                    precio=precio,
-                    direccion=dir_espacio_fsm,
-                    stop_dist=stop_dist_fsm,
-                    niveles=niveles_clave,
-                    ratio_rr=self.ratio_rr,
-                    modo_atr=False,
-                    atr=atr,
-                )
-            else:
-                espacio_info = self.evaluar_espacio_niveles(
-                    precio=precio,
-                    direccion=dir_espacio_fsm,
-                    stop_dist=0.0,
-                    niveles=niveles_clave,
-                    modo_atr=True,
-                    atr=atr,
-                    espacio_min_atr=self.espacio_min_atr,
-                )
+            stop_dist_fsm, rr_obj_fsm = self._calcular_1r_y_objetivo_espacio(
+                precio=precio,
+                atr=atr,
+                direccion=dir_espacio_fsm,
+                df_marco=df_m,
+                orb_high=orb_h,
+                orb_low=orb_l,
+            )
+            espacio_info = self.evaluar_espacio_niveles(
+                precio=precio,
+                direccion=dir_espacio_fsm,
+                stop_dist=stop_dist_fsm,
+                niveles=niveles_clave,
+                ratio_rr=rr_obj_fsm,
+                modo_atr=False,
+                atr=atr,
+                espacio_min_tp_pct=self.espacio_min_tp_pct,
+            )
 
         texto_espacio_final = (
             "-"

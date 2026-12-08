@@ -396,7 +396,10 @@ class ContextoMercadoMixin:
         if abs(base) <= 1e-9 or not isinstance(espacio_info, dict):
             return 1.0
 
-        if gestion_riesgo_activa:
+        if gestion_riesgo_activa or (
+            espacio_info.get("room_pct_tp") is not None
+            and np.isfinite(float(espacio_info.get("room_pct_tp")))
+        ):
             val = espacio_info.get("room_pct_tp")
             if val is None or not np.isfinite(float(val)):
                 return 1.0
@@ -580,8 +583,9 @@ class ContextoMercadoMixin:
         atr: float = 0.0,
         espacio_min_atr: float = 1.5,
         espacio_libre_atr: float = 3.0,
+        espacio_min_tp_pct: float = 50.0,
     ) -> dict:
-        """Evalúa el espacio libre hasta el obstáculo clave más cercano (% del TP o múltiplos de ATR)."""
+        """Evalúa el espacio libre hasta el obstáculo clave más cercano en múltiplos de R (o ATR en modo legacy)."""
         if direccion not in ("COMPRA", "VENTA") or precio <= 0.0:
             return {
                 "obstaculo": "",
@@ -657,6 +661,8 @@ class ContextoMercadoMixin:
         room_r = dist_min / stop_dist
         rr_obj = max(0.5, float(ratio_rr))
         room_pct_tp = (room_r / rr_obj) * 100.0
+        umbral_min_pct = float(np.clip(espacio_min_tp_pct, 10.0, 95.0))
+        umbral_min_r = rr_obj * (umbral_min_pct / 100.0)
         room_atr_opt = (
             round(float(dist_min / float(atr)), 2)
             if (atr is not None and np.isfinite(atr) and float(atr) > 1e-9)
@@ -665,9 +671,10 @@ class ContextoMercadoMixin:
 
         if room_pct_tp >= 100.0:
             texto = "Libre"
+        elif room_r < umbral_min_r:
+            texto = f"Cerca: {room_r:.1f}R ({nombre_obs})"
         else:
-            pct_red = max(0, min(99, int(round(room_pct_tp))))
-            texto = f"Choca al {pct_red}% ({nombre_obs})"
+            texto = f"{room_r:.1f}R ({nombre_obs})"
 
         return {
             "obstaculo": nombre_obs,

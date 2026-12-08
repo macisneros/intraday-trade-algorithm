@@ -2,7 +2,12 @@ from datetime import datetime, time as dt_time
 import re
 import pandas as pd
 import streamlit as st
-from advisor.calibracion_probabilidad import CalibradorProbabilidad
+from advisor.calibracion_probabilidad import (
+    CalibradorProbabilidad,
+    formatear_etiqueta_r,
+    formatear_metodo_sl_corto,
+    resolver_config_r_calibracion,
+)
 from intraday_advisor import MultiTimeframeIntradayAdvisor
 from scanner import IntradayScanner, UNIVERSO_PREMARKET_DEFAULT
 from sync_scheduler import TZ_NY
@@ -11,6 +16,7 @@ from ui.market_service import MarketDataService, cargar_datos_premarket_cacheado
 from ui.sidebar_helpers import (
     expander_persistente,
     preparar_paginacion,
+    radio_persistente,
     render_barra_paginacion,
 )
 from ui.tab_decision_view import AYUDA_COLUMNAS_TABLA, TabDecisionView
@@ -21,9 +27,13 @@ from ui.table_controls import (
     render_controles_tabla,
 )
 from ui.ticker_cache import (
+    cargar_lista_ui_desde_disco,
+    guardar_lista_ui_en_disco,
     render_barra_guardar_cache_tabla,
     render_boton_cargar_cache,
 )
+
+_TAB_ESCANER_VELAS_REV = 6
 
 
 class TabEscanerVelasView:
@@ -710,6 +720,7 @@ class TabEscanerVelasView:
         scanner_df: pd.DataFrame,
         cuadro_ind: pd.DataFrame,
         tickers_radar: list[str] | None = None,
+        params: dict | None = None,
     ):
         cols_numericas = [
             "Ticker",
@@ -853,13 +864,29 @@ class TabEscanerVelasView:
         st.divider()
 
         st.subheader("2. Diagnóstico Numérico Puro")
+        if isinstance(params, dict):
+            _cfg_r_diag = resolver_config_r_calibracion(params)
+            _etq_r_diag = _cfg_r_diag["etiqueta_r"]
+            _lbl_esp_diag = f"Espacio ({_etq_r_diag})"
+            _help_esp_diag = (
+                f"Camino libre en múltiplos de **R** hacia **{_etq_r_diag}** antes del próximo soporte/resistencia clave "
+                f"(1R calculado con **{_cfg_r_diag['metodo_sl']}** · Ratio R:R de **💼 Gestión de Riesgo**)."
+                if _cfg_r_diag["gestion_riesgo_activa"]
+                else (
+                    f"Camino libre en múltiplos de **R** hacia **{_etq_r_diag}** antes del próximo soporte/resistencia clave "
+                    f"(Gestión de Riesgo desactivada: **+R** tomado de **Objetivo (+R)** y **1R** con **{_cfg_r_diag['metodo_sl']}** en **4️⃣ Señales y Calibración**)."
+                )
+            )
+        else:
+            _lbl_esp_diag = "Espacio"
+            _help_esp_diag = AYUDA_COLUMNAS_TABLA["Espacio"]
         config_num_diag = {
             "Ticker": st.column_config.TextColumn("Ticker", help=AYUDA_COLUMNAS_TABLA["Ticker"]),
             "Marco": st.column_config.TextColumn("Marco", help=AYUDA_COLUMNAS_TABLA["Marco"]),
             "Hora_NY": st.column_config.TextColumn("Hora_NY", help=AYUDA_COLUMNAS_TABLA["Hora_NY"]),
             "Regimen": st.column_config.TextColumn("Régimen", help=AYUDA_COLUMNAS_TABLA["Regimen"]),
             "Espacio": st.column_config.TextColumn(
-                "Espacio", width="medium", help=AYUDA_COLUMNAS_TABLA["Espacio"]
+                _lbl_esp_diag, width="medium", help=_help_esp_diag
             ),
             "Precio": st.column_config.NumberColumn(
                 "Precio", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Precio"]
@@ -1026,6 +1053,37 @@ class TabEscanerVelasView:
                 TabDecisionView._estilizar_veredicto, subset=["Veredicto"]
             )
 
+        cfg_r_res = resolver_config_r_calibracion(cfg_params)
+        etq_r_esp_res = cfg_r_res["etiqueta_r"]
+        etq_r_res = (
+            formatear_etiqueta_r(modelo_calibracion.get("objetivo_r"))
+            if isinstance(modelo_calibracion, dict) and modelo_calibracion.get("objetivo_r") is not None
+            else cfg_r_res["etiqueta_r"]
+        )
+        metodo_sl_res = (
+            str(modelo_calibracion.get("metodo_sl"))
+            if isinstance(modelo_calibracion, dict) and modelo_calibracion.get("metodo_sl")
+            else cfg_r_res["metodo_sl"]
+        )
+        etq_metodo_res = formatear_metodo_sl_corto(metodo_sl_res)
+        help_esp_res = (
+            f"Camino libre en múltiplos de **R** hacia **{etq_r_esp_res}** antes del próximo soporte/resistencia clave "
+            f"(1R calculado con **{cfg_r_res['metodo_sl']}** · Ratio R:R de **💼 Gestión de Riesgo**)."
+            if cfg_r_res["gestion_riesgo_activa"]
+            else (
+                f"Camino libre en múltiplos de **R** hacia **{etq_r_esp_res}** antes del próximo soporte/resistencia clave "
+                f"(Gestión de Riesgo desactivada: **+R** tomado de **Objetivo (+R)** y **1R** con **{cfg_r_res['metodo_sl']}** en **4️⃣ Señales y Calibración**)."
+            )
+        )
+        help_prob_res = (
+            f"Probabilidad calibrada de alcanzar **{etq_r_res}** antes de **-1R** "
+            f"(1R calculado con **{cfg_r_res['metodo_sl']}** · Ratio R:R de **💼 Gestión de Riesgo**)."
+            if cfg_r_res["gestion_riesgo_activa"]
+            else (
+                f"Probabilidad calibrada de alcanzar **{etq_r_res}** antes de **-1R** "
+                f"(Gestión de Riesgo desactivada: **+R** tomado de **Objetivo (+R)** y **1R** con **{cfg_r_res['metodo_sl']}** en **4️⃣ Señales y Calibración**)."
+            )
+        )
         config_resumen = {
             "Regimen": st.column_config.TextColumn("Régimen", help=AYUDA_COLUMNAS_TABLA["Regimen"]),
             "Setup": st.column_config.TextColumn("Setup", help=AYUDA_COLUMNAS_TABLA["Setup"]),
@@ -1033,7 +1091,7 @@ class TabEscanerVelasView:
                 "Dist. VWAP", format="%+.2f ATR", help=AYUDA_COLUMNAS_TABLA["Ext_ATR"]
             ),
             "Espacio": st.column_config.TextColumn(
-                "Espacio", width="medium", help=AYUDA_COLUMNAS_TABLA["Espacio"]
+                f"Espacio ({etq_r_esp_res})", width="medium", help=help_esp_res
             ),
             "Impulso": st.column_config.TextColumn(
                 "Impulso", width="medium", help=AYUDA_COLUMNAS_TABLA["Impulso"]
@@ -1048,7 +1106,8 @@ class TabEscanerVelasView:
                 "Confluencia", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Confluencia"]
             ),
             "Prob_1R": st.column_config.TextColumn(
-                "Prob. Éxito", help=AYUDA_COLUMNAS_TABLA["Prob_1R"]
+                f"Prob. Éxito ({etq_r_res} · {etq_metodo_res})",
+                help=help_prob_res,
             ),
             "Veredicto": st.column_config.TextColumn(
                 "Veredicto", help=AYUDA_COLUMNAS_TABLA["Veredicto"]
@@ -1086,11 +1145,164 @@ class TabEscanerVelasView:
             )
             return
 
-        ticker_chart = st.selectbox(
-            "Selecciona el Activo:",
-            options=opciones_grafico,
-            key="ticker_grafico_activo",
+        modo_sel_grafico = radio_persistente(
+            "Modo de selección de activo:",
+            options=["Todos los activos", "Favoritos", "Lista personalizada"],
+            key="tab3_modo_sel_grafico",
+            short_id="t3m",
+            horizontal=True,
+            default_index=0,
         )
+
+        if modo_sel_grafico == "Favoritos":
+            cfg_p = params if isinstance(params, dict) else {}
+            favs_raw = st.session_state.get(
+                "multiselect_favoritos_ejecucion",
+                st.session_state.get(
+                    "favoritos_ejecucion",
+                    cfg_p.get("favoritos_ejecucion", []),
+                ),
+            )
+            favoritos_graf = [
+                t
+                for t in dict.fromkeys(
+                    str(x).strip().upper() for x in (favs_raw or []) if str(x).strip()
+                )
+                if t in opciones_grafico
+            ]
+            if not favoritos_graf:
+                st.info(
+                    "No tienes activos en **⭐ Favoritos** disponibles en este marco temporal. "
+                    "Puedes agregarlos en **1️⃣ Radar y Decisión**."
+                )
+                return
+
+            sel_fav_prev = (
+                st.session_state.get("ticker_grafico_fav_activo")
+                if "ticker_grafico_fav_activo" in st.session_state
+                else st.session_state.get("_mem_ticker_grafico_fav_activo")
+            )
+            if sel_fav_prev not in favoritos_graf:
+                st.session_state["ticker_grafico_fav_activo"] = favoritos_graf[0]
+            elif "ticker_grafico_fav_activo" not in st.session_state:
+                st.session_state["ticker_grafico_fav_activo"] = sel_fav_prev
+
+            if len(favoritos_graf) <= 12:
+                ticker_chart = st.radio(
+                    "Selecciona el Activo de Favoritos:",
+                    options=favoritos_graf,
+                    horizontal=True,
+                    key="ticker_grafico_fav_activo",
+                )
+            else:
+                ticker_chart = st.selectbox(
+                    "Selecciona el Activo de Favoritos:",
+                    options=favoritos_graf,
+                    key="ticker_grafico_fav_activo",
+                )
+            st.session_state["_mem_ticker_grafico_fav_activo"] = ticker_chart
+        elif modo_sel_grafico == "Lista personalizada":
+            if "_mem_tab3_lista_grafico_sel" not in st.session_state:
+                tks_disk_t3, act_disk_t3 = cargar_lista_ui_desde_disco("tab3_grafico")
+                st.session_state["_mem_tab3_lista_grafico_sel"] = list(tks_disk_t3)
+                if act_disk_t3:
+                    st.session_state["_mem_ticker_grafico_lista_activo"] = act_disk_t3
+                st.session_state["_disk_tab3_lista_sig"] = (tuple(tks_disk_t3), act_disk_t3)
+
+            origen_lista = (
+                st.session_state.get("tab3_lista_grafico_sel")
+                if "tab3_lista_grafico_sel" in st.session_state
+                else st.session_state.get("_mem_tab3_lista_grafico_sel", [])
+            )
+            prev_lista = [t for t in (origen_lista or []) if t in opciones_grafico]
+            if (
+                "tab3_lista_grafico_sel" not in st.session_state
+                or prev_lista != list(st.session_state.get("tab3_lista_grafico_sel") or [])
+            ):
+                st.session_state["tab3_lista_grafico_sel"] = prev_lista
+
+            def _persistir_lista_tab3_cb() -> None:
+                tks_n = list(st.session_state.get("tab3_lista_grafico_sel") or [])
+                act_n = str(st.session_state.get("_mem_ticker_grafico_lista_activo") or "")
+                if act_n not in tks_n:
+                    act_n = tks_n[0] if tks_n else ""
+                st.session_state["_mem_tab3_lista_grafico_sel"] = tks_n
+                st.session_state["_mem_ticker_grafico_lista_activo"] = act_n
+                guardar_lista_ui_en_disco("tab3_grafico", tks_n, activo=act_n)
+                st.session_state["_disk_tab3_lista_sig"] = (tuple(tks_n), act_n)
+
+            c_ml, c_mc = st.columns([5.2, 0.45], vertical_alignment="bottom")
+            lista_sel = c_ml.multiselect(
+                "Lista de activos para graficar:",
+                options=opciones_grafico,
+                key="tab3_lista_grafico_sel",
+                placeholder="Elige activos o pulsa 📋 para cargar desde tu caché...",
+            )
+            st.session_state["_mem_tab3_lista_grafico_sel"] = list(lista_sel)
+            render_boton_cargar_cache(
+                c_mc,
+                key="btn_cache_load_tab3_lista",
+                destino_widget_key="tab3_lista_grafico_sel",
+                modo="multiselect",
+                opciones=opciones_grafico,
+                mirror_keys=("_mem_tab3_lista_grafico_sel",),
+                callback_post=_persistir_lista_tab3_cb,
+            )
+
+            if not lista_sel:
+                sig_vacia = ((), "")
+                if st.session_state.get("_disk_tab3_lista_sig") != sig_vacia:
+                    guardar_lista_ui_en_disco("tab3_grafico", [], activo="")
+                    st.session_state["_disk_tab3_lista_sig"] = sig_vacia
+                st.info(
+                    "Selecciona uno o más activos en la lista o pulsa **📋** para cargarlos desde tu memoria caché."
+                )
+                return
+
+            sel_lista_prev = (
+                st.session_state.get("ticker_grafico_lista_activo")
+                if "ticker_grafico_lista_activo" in st.session_state
+                else st.session_state.get("_mem_ticker_grafico_lista_activo")
+            )
+            if sel_lista_prev not in lista_sel:
+                st.session_state["ticker_grafico_lista_activo"] = lista_sel[0]
+            elif "ticker_grafico_lista_activo" not in st.session_state:
+                st.session_state["ticker_grafico_lista_activo"] = sel_lista_prev
+
+            if len(lista_sel) <= 12:
+                ticker_chart = st.radio(
+                    "Selecciona el Activo de la lista:",
+                    options=lista_sel,
+                    horizontal=True,
+                    key="ticker_grafico_lista_activo",
+                )
+            else:
+                ticker_chart = st.selectbox(
+                    "Selecciona el Activo de la lista:",
+                    options=lista_sel,
+                    key="ticker_grafico_lista_activo",
+                )
+            st.session_state["_mem_ticker_grafico_lista_activo"] = ticker_chart
+            sig_act = (tuple(lista_sel), str(ticker_chart or ""))
+            if st.session_state.get("_disk_tab3_lista_sig") != sig_act:
+                guardar_lista_ui_en_disco("tab3_grafico", lista_sel, activo=str(ticker_chart or ""))
+                st.session_state["_disk_tab3_lista_sig"] = sig_act
+        else:
+            sel_all_prev = (
+                st.session_state.get("ticker_grafico_activo")
+                if "ticker_grafico_activo" in st.session_state
+                else st.session_state.get("_mem_ticker_grafico_activo")
+            )
+            if sel_all_prev not in opciones_grafico:
+                st.session_state["ticker_grafico_activo"] = opciones_grafico[0]
+            elif "ticker_grafico_activo" not in st.session_state:
+                st.session_state["ticker_grafico_activo"] = sel_all_prev
+            ticker_chart = st.selectbox(
+                "Selecciona el Activo:",
+                options=opciones_grafico,
+                key="ticker_grafico_activo",
+            )
+            st.session_state["_mem_ticker_grafico_activo"] = ticker_chart
 
         cls._render_resumen_activo_grafico(
             cuadro_est=cuadro_est,

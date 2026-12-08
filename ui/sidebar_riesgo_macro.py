@@ -18,7 +18,19 @@ from ui.sidebar_helpers import (
 
 METODOS_SL_DISPONIBLES = list(METODOS_SL_VALIDOS)
 UMBRAL_CONFLUENCIA_DEFAULT = 7.0
-_SIDEBAR_RIESGO_REV = 1
+_SIDEBAR_RIESGO_REV = 4
+
+
+def _normalizar_ratio_rr(raw_rr, default: float = 2.0) -> float:
+    """Ajusta Ratio R:R a incrementos de 0.5 dentro del rango [0.5, 10.0]."""
+    try:
+        val = float(raw_rr)
+    except (TypeError, ValueError):
+        val = float(default)
+    if np.isnan(val) or np.isinf(val):
+        val = float(default)
+    val = float(np.clip(val, 0.5, 10.0))
+    return round(round(val * 2.0) / 2.0, 1)
 
 
 def _normalizar_riesgo_pct_ui(raw_riesgo, permitir_decimal: bool = True) -> float:
@@ -205,14 +217,18 @@ def render_gestion_riesgo(cfg: dict) -> dict:
         cfg["riesgo_pct"] = float(riesgo_pct_ui)
 
         if "num_ratio_rr" not in st.session_state:
-            st.session_state["num_ratio_rr"] = float(cfg.get("ratio_rr", 2.0))
+            st.session_state["num_ratio_rr"] = _normalizar_ratio_rr(cfg.get("ratio_rr", 2.0))
+        else:
+            st.session_state["num_ratio_rr"] = _normalizar_ratio_rr(st.session_state["num_ratio_rr"])
         ratio_rr = st.number_input(
             "Ratio Riesgo / Beneficio (R:R)",
             min_value=0.5,
             max_value=10.0,
-            step=0.1,
+            step=0.5,
+            format="%.1f",
             disabled=deshab,
             key="num_ratio_rr",
+            help="Define el objetivo en múltiplos de R (de 0.5 a 10.0 en pasos de 0.5). También determina el objetivo +R de la Probabilidad de Éxito.",
         )
         cfg["ratio_rr"] = float(ratio_rr)
 
@@ -1236,67 +1252,46 @@ def render_ajustes_avanzados(
             help="Evita entrar justo contra un techo o piso clave (máximo, mínimo o cierre de ayer, pre-market o semana anterior) antes de alcanzar tu objetivo.",
         )
         filtro_espacio_niveles = bool(espacio_niveles_activo and espacio_niveles_sel)
-        if gestion_riesgo_activa:
-            _asegurar_estado_slider(
-                "slider_espacio_min_tp_pct",
-                float(
-                    np.clip(
-                        float(
-                            st.session_state.get(
-                                "mem_espacio_min_tp_pct",
-                                cfg.get("espacio_min_tp_pct", 50.0),
-                            )
-                        ),
-                        20.0,
-                        95.0,
-                    )
-                ),
-            )
-            espacio_min_tp_pct = st.slider(
-                "Espacio mínimo libre hacia el TP (%)",
-                min_value=20.0,
-                max_value=95.0,
-                step=5.0,
-                disabled=not filtro_espacio_niveles,
-                key="slider_espacio_min_tp_pct",
-            )
-            st.session_state["mem_espacio_min_tp_pct"] = float(espacio_min_tp_pct)
-            espacio_min_atr = float(
-                st.session_state.get(
-                    "mem_espacio_min_atr", cfg.get("espacio_min_atr", 1.50)
+        _asegurar_estado_slider(
+            "slider_espacio_min_tp_pct",
+            float(
+                np.clip(
+                    float(
+                        st.session_state.get(
+                            "mem_espacio_min_tp_pct",
+                            cfg.get("espacio_min_tp_pct", 50.0),
+                        )
+                    ),
+                    20.0,
+                    95.0,
                 )
+            ),
+        )
+        _etq_slider_esp = (
+            "Espacio mínimo libre hacia el TP (%)"
+            if gestion_riesgo_activa
+            else "Espacio mínimo libre hacia +R (%)"
+        )
+        _help_slider_esp = (
+            "Porcentaje mínimo libre hacia tu Take Profit (+R = Ratio R:R, con 1R = Stop Loss de Gestión de Riesgo) antes del próximo nivel clave."
+            if gestion_riesgo_activa
+            else "Porcentaje mínimo libre hacia el objetivo +R de 4️⃣ Señales y Calibración (con 1R calculado mediante ATR + Piso mínimo) antes del próximo nivel clave."
+        )
+        espacio_min_tp_pct = st.slider(
+            _etq_slider_esp,
+            min_value=20.0,
+            max_value=95.0,
+            step=5.0,
+            disabled=not filtro_espacio_niveles,
+            key="slider_espacio_min_tp_pct",
+            help=_help_slider_esp,
+        )
+        st.session_state["mem_espacio_min_tp_pct"] = float(espacio_min_tp_pct)
+        espacio_min_atr = float(
+            st.session_state.get(
+                "mem_espacio_min_atr", cfg.get("espacio_min_atr", 1.50)
             )
-        else:
-            _asegurar_estado_slider(
-                "slider_espacio_min_atr",
-                float(
-                    np.clip(
-                        float(
-                            st.session_state.get(
-                                "mem_espacio_min_atr",
-                                cfg.get("espacio_min_atr", 1.50),
-                            )
-                        ),
-                        0.50,
-                        3.00,
-                    )
-                ),
-            )
-            espacio_min_atr = st.slider(
-                "Espacio mínimo libre (× ATR)",
-                min_value=0.50,
-                max_value=3.00,
-                step=0.25,
-                disabled=not filtro_espacio_niveles,
-                key="slider_espacio_min_atr",
-                help="Distancia mínima libre en múltiplos de ATR hasta el nivel clave más cercano cuando Gestión de Riesgo está desactivada.",
-            )
-            st.session_state["mem_espacio_min_atr"] = float(espacio_min_atr)
-            espacio_min_tp_pct = float(
-                st.session_state.get(
-                    "mem_espacio_min_tp_pct", cfg.get("espacio_min_tp_pct", 50.0)
-                )
-            )
+        )
 
         espacio_solo_veredicto_sel = st.checkbox(
             "Solo calcular Espacio cuando hay veredicto",
@@ -1508,6 +1503,55 @@ def render_ajustes_avanzados(
             help="Sensible: avisa antes sin confirmación de 2 velas. Balanceada: confirmación de 2 velas y filtro contra pausas sanas (recomendada). Alta precisión: exige 3+ señales simultáneas.",
         )
 
+        if "chk_desac_al_bajar_umbral" not in st.session_state:
+            st.session_state["chk_desac_al_bajar_umbral"] = bool(
+                st.session_state.get(
+                    "mem_desac_al_bajar_umbral",
+                    cfg.get("desac_al_bajar_umbral", False),
+                )
+            )
+        desac_al_bajar_umbral = st.checkbox(
+            "Pasar a DESACELERANDO si la Confluencia baja del umbral",
+            key="chk_desac_al_bajar_umbral",
+            disabled=not deteccion_desaceleracion_activa,
+            help=(
+                "Ayuda a evitar mantener COMPRA o VENTA cuando la confluencia cae por debajo del nivel "
+                "que elijas en el slider inferior. Si un activo entró en COMPRA/VENTA y su Confluencia "
+                "baja de ese umbral, pasará de inmediato a COMPRA/VENTA DESACELERANDO (mostrando el motivo "
+                "en Impulso). Solo cierra a NEUTRAL por quiebre estructural o con Cierre automático."
+            ),
+        )
+        st.session_state["mem_desac_al_bajar_umbral"] = bool(desac_al_bajar_umbral)
+        _umb_bajar_fallback = float(
+            np.clip(
+                float(
+                    st.session_state.get(
+                        "mem_desac_umbral_bajar",
+                        cfg.get("desac_umbral_bajar", 7.0),
+                    )
+                ),
+                2.0,
+                9.5,
+            )
+        )
+        _asegurar_estado_slider("slider_desac_umbral_bajar", _umb_bajar_fallback)
+        if float(st.session_state["slider_desac_umbral_bajar"]) < 2.0 or float(st.session_state["slider_desac_umbral_bajar"]) > 9.5:
+            st.session_state["slider_desac_umbral_bajar"] = float(
+                np.clip(float(st.session_state["slider_desac_umbral_bajar"]), 2.0, 9.5)
+            )
+        desac_umbral_bajar = float(
+            st.slider(
+                "Pasar a DESACELERANDO si Confluencia <",
+                min_value=2.0,
+                max_value=9.5,
+                step=0.25,
+                disabled=not (deteccion_desaceleracion_activa and desac_al_bajar_umbral),
+                key="slider_desac_umbral_bajar",
+                help="Nivel mínimo de Confluencia a favor para sostener COMPRA o VENTA. Puede ser mayor que el umbral de entrada.",
+            )
+        )
+        st.session_state["mem_desac_umbral_bajar"] = float(desac_umbral_bajar)
+
         if "chk_desac_salida_activa" not in st.session_state:
             st.session_state["chk_desac_salida_activa"] = bool(
                 cfg.get("desac_salida_personalizada_activa", False)
@@ -1687,6 +1731,8 @@ def render_ajustes_avanzados(
         "modo_busqueda_1d": modo_busqueda_1d,
         "deteccion_desaceleracion_activa": deteccion_desaceleracion_activa,
         "sensibilidad_desaceleracion": sensibilidad_desaceleracion,
+        "desac_al_bajar_umbral": bool(desac_al_bajar_umbral),
+        "desac_umbral_bajar": float(desac_umbral_bajar),
         "desac_salida_personalizada_activa": bool(desac_salida_personalizada_activa),
         "desac_salida_por_confluencia": bool(desac_salida_por_confluencia),
         "desac_umbral_confluencia_salida": float(desac_umbral_confluencia_salida),

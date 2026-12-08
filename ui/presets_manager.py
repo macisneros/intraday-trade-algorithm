@@ -173,6 +173,8 @@ SECCIONES_PRESET: dict[str, dict] = {
         "claves": (
             "deteccion_desaceleracion_activa",
             "sensibilidad_desaceleracion",
+            "desac_al_bajar_umbral",
+            "desac_umbral_bajar",
             "desac_salida_personalizada_activa",
             "desac_salida_por_confluencia",
             "desac_umbral_confluencia_salida",

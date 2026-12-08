@@ -6,7 +6,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 
-_BROWSER_NOTIF_REV = 3
+_BROWSER_NOTIF_REV = 4
 _QUEUE_KEY = "_browser_notif_queue"
 _UNLOCKER_KEY = "_browser_audio_unlocker_rendered"
 
@@ -518,25 +518,35 @@ class BrowserNotifier:
 """
 
     @classmethod
-    def _emitir_html(cls, html: str) -> None:
+    def _emitir_html(cls, html: str, contenedor=None) -> None:
+        if contenedor is not None:
+            with contenedor:
+                if hasattr(st, "iframe"):
+                    st.iframe(html, width=1, height=1)
+                else:
+                    components.html(html, height=0, width=0)
+            return
         if hasattr(st, "iframe"):
             st.iframe(html, width=1, height=1)
         else:
             components.html(html, height=0, width=0)
 
     @classmethod
-    def render_pendientes(cls, *, habilitado_en_ui: bool = False) -> int:
+    def render_pendientes(cls, *, habilitado_en_ui: bool = False, contenedor=None) -> int:
         """Drena y dispara en el navegador las notificaciones y sonidos pendientes."""
         cola = st.session_state.pop(_QUEUE_KEY, None)
         eventos = [e for e in cola if isinstance(e, dict)] if isinstance(cola, list) else []
         if eventos:
             html = cls._construir_html_js(eventos, solo_desbloqueo=False)
-            cls._emitir_html(html)
+            cls._emitir_html(html, contenedor=contenedor)
             st.session_state[_UNLOCKER_KEY] = True
             return len(eventos)
 
         if habilitado_en_ui and not st.session_state.get(_UNLOCKER_KEY, False):
             html = cls._construir_html_js([], solo_desbloqueo=True)
-            cls._emitir_html(html)
+            cls._emitir_html(html, contenedor=contenedor)
             st.session_state[_UNLOCKER_KEY] = True
+            return 0
+        if contenedor is not None:
+            contenedor.empty()
         return 0

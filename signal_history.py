@@ -41,6 +41,8 @@ COLUMNAS_HISTORIAL = [
     "setup",
     "regimen",
     "espacio",
+    "objetivo_r",
+    "metodo_r",
     "rvol",
     "contexto_macro",
     "ajustes_avanzados",
@@ -56,7 +58,20 @@ COLUMNAS_HISTORIAL = [
     "evaluada_definitiva",
 ]
 
-_SIGNAL_HISTORY_RETRO_REV = 1
+_SIGNAL_HISTORY_RETRO_REV = 4
+
+ALCANCES_GRABACION_SENALES: tuple[str, ...] = (
+    "Todos los activos",
+    "Favoritos",
+    "Activos específicos",
+)
+
+
+def normalizar_alcance_grabacion(val) -> str:
+    txt = str(val or "").strip()
+    if txt in ALCANCES_GRABACION_SENALES:
+        return txt
+    return "Todos los activos"
 
 
 def normalizar_origen_senal(val) -> str:
@@ -146,6 +161,8 @@ class SignalHistoryManager:
         df["marco"] = df["marco"].astype(str).str.strip()
         df["veredicto"] = df["veredicto"].astype(str).str.strip().str.upper()
         df["origen"] = df["origen"].apply(normalizar_origen_senal)
+        df["objetivo_r"] = df["objetivo_r"].fillna("").astype(str).str.strip()
+        df["metodo_r"] = df["metodo_r"].fillna("").astype(str).str.strip()
         df["precio_senal"] = pd.to_numeric(df["precio_senal"], errors="coerce")
         df["confluencia"] = pd.to_numeric(df["confluencia"], errors="coerce")
         df["rvol"] = pd.to_numeric(df["rvol"], errors="coerce")
@@ -180,6 +197,8 @@ class SignalHistoryManager:
         salida = salida[COLUMNAS_HISTORIAL].copy()
         if not salida.empty:
             salida["origen"] = salida["origen"].apply(normalizar_origen_senal)
+            salida["objetivo_r"] = salida["objetivo_r"].fillna("").astype(str).str.strip()
+            salida["metodo_r"] = salida["metodo_r"].fillna("").astype(str).str.strip()
             salida["operada"] = salida["operada"].apply(lambda v: bool(_parsear_bool(v, False)))
             salida["evaluada_definitiva"] = salida["evaluada_definitiva"].apply(
                 lambda v: bool(_parsear_bool(v, False))
@@ -357,6 +376,8 @@ class SignalHistoryManager:
         modo_1d = str(params.get("modo_busqueda_1d", "Solo compras")).strip()
         desac_activa = bool(params.get("deteccion_desaceleracion_activa", True))
         sens_desac = str(params.get("sensibilidad_desaceleracion", "Balanceada")).strip()
+        desac_bajar_umb = bool(params.get("desac_al_bajar_umbral", False))
+        desac_umb_bajar = round(float(params.get("desac_umbral_bajar", 7.0)), 2)
         desac_sal_on = bool(params.get("desac_salida_personalizada_activa", False))
         desac_sal_conf = bool(params.get("desac_salida_por_confluencia", True))
         desac_umb_conf = round(float(params.get("desac_umbral_confluencia_salida", 2.0)), 2)
@@ -411,6 +432,8 @@ class SignalHistoryManager:
 
         if desac_activa:
             etq_desac = f"Desac: {sens_desac}"
+            if desac_bajar_umb:
+                etq_desac += f" · Conf<{desac_umb_bajar:g}"
             if desac_sal_on and (desac_sal_conf or desac_sal_imp):
                 conds_sal: list[str] = []
                 if desac_sal_conf:
@@ -471,6 +494,8 @@ class SignalHistoryManager:
                 "modo_busqueda_1d": modo_1d,
                 "deteccion_desaceleracion_activa": desac_activa,
                 "sensibilidad_desaceleracion": sens_desac,
+                "desac_al_bajar_umbral": desac_bajar_umb,
+                "desac_umbral_bajar": desac_umb_bajar,
                 "desac_salida_personalizada_activa": desac_sal_on,
                 "desac_salida_por_confluencia": desac_sal_conf,
                 "desac_umbral_confluencia_salida": desac_umb_conf,
@@ -479,6 +504,26 @@ class SignalHistoryManager:
             },
         }
         return resumen_macro, resumen_avanzados, json.dumps(snapshot, ensure_ascii=False)
+
+    @staticmethod
+    def resolver_tickers_permitidos_grabacion(
+        alcance: str,
+        tickers_especificos: list[str] | tuple[str, ...] | set[str] | None = None,
+        favoritos: list[str] | tuple[str, ...] | set[str] | None = None,
+    ) -> set[str] | None:
+        """
+        Devuelve `None` si se deben grabar todos los activos del Radar, o un `set[str]`
+        con los tickers permitidos cuando el alcance es 'Favoritos' o 'Activos específicos'.
+        """
+        alc = normalizar_alcance_grabacion(alcance)
+        if alc == "Todos los activos":
+            return None
+        fuente = favoritos if alc == "Favoritos" else tickers_especificos
+        return {
+            str(t).strip().upper()
+            for t in (fuente or [])
+            if str(t).strip()
+        }
 
     @classmethod
     def registrar_senales_desde_cuadro(
@@ -491,6 +536,7 @@ class SignalHistoryManager:
         claves_suprimidas: set[tuple[str, str, str, str]] | None = None,
         params: dict | None = None,
         origen: str = "En vivo",
+        tickers_permitidos: set[str] | list[str] | tuple[str, ...] | None = None,
     ) -> int:
         """Graba nuevas señales COMPRA/VENTA (sin datos de capital/sizing) solo si grabar_activo=True."""
         if not grabar_activo:
@@ -499,6 +545,15 @@ class SignalHistoryManager:
             return 0
         if "Ticker" not in cuadro_est.columns or "Veredicto" not in cuadro_est.columns:
             return 0
+        permitidos_set: set[str] | None = None
+        if tickers_permitidos is not None:
+            permitidos_set = {
+                str(t).strip().upper()
+                for t in tickers_permitidos
+                if str(t).strip()
+            }
+            if not permitidos_set:
+                return 0
         origen_norm = normalizar_origen_senal(origen)
 
         hist = cls.cargar_historial()
@@ -518,6 +573,11 @@ class SignalHistoryManager:
 
         nuevas_filas: list[dict] = []
         marco_str = str(marco or "5m").strip()
+        from advisor.calibracion_probabilidad import resolver_config_r_calibracion
+
+        cfg_r_sig = resolver_config_r_calibracion(params)
+        objetivo_r_txt = str(cfg_r_sig.get("etiqueta_r", "+1R") or "+1R").strip()
+        metodo_r_txt = str(cfg_r_sig.get("metodo_sl", "ATR + Piso mínimo") or "ATR + Piso mínimo").strip()
 
         for _, fila in cuadro_est.iterrows():
             direccion = normalizar_direccion_veredicto(fila.get("Veredicto"))
@@ -526,6 +586,8 @@ class SignalHistoryManager:
 
             ticker = str(fila.get("Ticker", "")).strip().upper()
             if not ticker:
+                continue
+            if permitidos_set is not None and ticker not in permitidos_set:
                 continue
 
             precio_senal, fecha_ny, hora_ny, vela_ts = cls._extraer_precio_y_vela(
@@ -562,14 +624,45 @@ class SignalHistoryManager:
                                 break
             sl_senal = _a_float(fila.get("SL", np.nan), np.nan)
             tp_senal = _a_float(fila.get("TP", np.nan), np.nan)
-            if not (np.isfinite(sl_senal) and sl_senal > 0.0) and np.isfinite(atr_senal) and atr_senal > 0.0:
-                mult_atr_fb = float((params or {}).get("mult_atr_sl", 1.50) or 1.50)
-                dist_fb = max(precio_senal * 0.002, mult_atr_fb * atr_senal)
-                sl_senal = (
-                    max(0.01, precio_senal - dist_fb)
-                    if direccion == "COMPRA"
-                    else precio_senal + dist_fb
+            if not (np.isfinite(sl_senal) and sl_senal > 0.0):
+                from stop_loss_calculator import calcular_distancia_stop_loss
+
+                sl_cfg_sig = cfg_r_sig.get("sl_cfg") or {}
+                df_m_sl = (
+                    datos_mtf.get(ticker, {}).get(marco_str)
+                    if isinstance(datos_mtf, dict) and isinstance(datos_mtf.get(ticker), dict)
+                    else None
                 )
+                atr_ref_sig = (
+                    atr_senal
+                    if (np.isfinite(atr_senal) and atr_senal > 0.0)
+                    else precio_senal * 0.004
+                )
+                try:
+                    dist_sig = calcular_distancia_stop_loss(
+                        precio=precio_senal,
+                        atr=atr_ref_sig,
+                        veredicto=direccion,
+                        df_marco=df_m_sl,
+                        metodo_sl=str(sl_cfg_sig.get("metodo_sl", "ATR + Piso mínimo")),
+                        mult_atr_sl=float(sl_cfg_sig.get("mult_atr_sl", 1.50)),
+                        piso_sl_pct=float(sl_cfg_sig.get("piso_sl_pct", 0.20)),
+                        tipo_piso_sl=str(sl_cfg_sig.get("tipo_piso_sl", "%")),
+                        sl_pct_fijo=float(sl_cfg_sig.get("sl_pct_fijo", 0.50)),
+                        lookback_estructura_sl=int(sl_cfg_sig.get("lookback_estructura_sl", 20)),
+                        mult_rango_sl=float(sl_cfg_sig.get("mult_rango_sl", 1.00)),
+                        delta_sl_valor=sl_cfg_sig.get("delta_sl_valor", sl_cfg_sig.get("delta_sl_pct", 0.10)),
+                        tipo_delta_sl=str(sl_cfg_sig.get("tipo_delta_sl", "%")),
+                        delta_sl_pct=float(sl_cfg_sig.get("delta_sl_pct", 0.10)),
+                    )
+                except Exception:
+                    dist_sig = max(precio_senal * 0.002, 1.50 * atr_ref_sig)
+                if np.isfinite(dist_sig) and float(dist_sig) > 1e-6:
+                    sl_senal = (
+                        max(0.01, precio_senal - float(dist_sig))
+                        if direccion == "COMPRA"
+                        else precio_senal + float(dist_sig)
+                    )
             setup = str(fila.get("Setup", "-") or "-").strip()
             regimen = str(fila.get("Regimen", "-") or "-").strip()
             espacio = str(fila.get("Espacio", "-") or "-").strip()
@@ -595,6 +688,8 @@ class SignalHistoryManager:
                     "setup": setup,
                     "regimen": regimen,
                     "espacio": espacio,
+                    "objetivo_r": objetivo_r_txt,
+                    "metodo_r": metodo_r_txt,
                     "rvol": round(float(rvol), 2) if np.isfinite(rvol) else np.nan,
                     "contexto_macro": ctx_macro_txt,
                     "ajustes_avanzados": av_txt,
@@ -688,12 +783,23 @@ class SignalHistoryManager:
         recortador_fn=None,
         evaluador_fn=None,
         snapshot_actual: tuple[str, pd.DataFrame, pd.DataFrame, dict] | None = None,
+        tickers_permitidos: set[str] | list[str] | tuple[str, ...] | None = None,
     ) -> dict:
         """
         Recorre cronológicamente las velas hacia adelante desde `desde_ts_iso` hasta
         `hasta_ts_iso` (o la última vela disponible si no se indica fin) y registra
         las señales nuevas marcadas como `Retrospectiva` con deduplicación compartida.
         """
+        permitidos_set: set[str] | None = None
+        if tickers_permitidos is not None:
+            permitidos_set = {
+                str(t).strip().upper()
+                for t in tickers_permitidos
+                if str(t).strip()
+            }
+            if not permitidos_set:
+                return {"velas_evaluadas": 0, "senales_nuevas": 0, "ultimo_ts_iso": None}
+
         objetivo = cls.seleccionar_instantes_retrospectivos(
             instantes,
             desde_ts_iso=desde_ts_iso,
@@ -701,6 +807,18 @@ class SignalHistoryManager:
             incluir_desde=incluir_desde,
         )
         if not objetivo or not isinstance(datos_mtf_raw, dict) or not datos_mtf_raw:
+            return {"velas_evaluadas": 0, "senales_nuevas": 0, "ultimo_ts_iso": None}
+
+        datos_mtf_eval = (
+            {
+                tk: v
+                for tk, v in datos_mtf_raw.items()
+                if str(tk).strip().upper() in permitidos_set
+            }
+            if permitidos_set is not None
+            else datos_mtf_raw
+        )
+        if not datos_mtf_eval:
             return {"velas_evaluadas": 0, "senales_nuevas": 0, "ultimo_ts_iso": None}
 
         if recortador_fn is None:
@@ -730,7 +848,7 @@ class SignalHistoryManager:
                 cuadro_ind_t = snapshot_actual[2]
                 datos_t = snapshot_actual[3]
             else:
-                datos_t = recortador_fn(datos_mtf_raw, ts_iso, marco_activo=marco)
+                datos_t = recortador_fn(datos_mtf_eval, ts_iso, marco_activo=marco)
                 if not datos_t:
                     continue
                 _, cuadro_ind_t, cuadro_est_t = evaluador_fn(
@@ -747,6 +865,7 @@ class SignalHistoryManager:
                 claves_suprimidas=claves_suprimidas,
                 params=params,
                 origen="Retrospectiva",
+                tickers_permitidos=permitidos_set,
             )
 
         return {
@@ -761,11 +880,19 @@ class SignalHistoryManager:
         precio_senal: float,
         r_unit: float,
         post_df: pd.DataFrame,
+        *,
+        objetivo_r: float = 1.0,
     ) -> dict:
         """
-        Evalúa en orden cronológico vela por vela si el precio alcanza +1R antes de tocar -1R.
-        Si ambos se tocan en la misma vela, aplica criterio conservador (exito_1r = 0).
+        Evalúa en orden cronológico vela por vela si el precio alcanza +kR antes de tocar -1R
+        (por defecto k=1.0 → +1R). Si ambos se tocan en la misma vela, aplica criterio conservador (exito_1r = 0).
         """
+        try:
+            mult_r = float(objetivo_r)
+        except (TypeError, ValueError):
+            mult_r = 1.0
+        if not np.isfinite(mult_r) or mult_r <= 0.0:
+            mult_r = 1.0
         if (
             not isinstance(post_df, pd.DataFrame)
             or post_df.empty
@@ -778,10 +905,10 @@ class SignalHistoryManager:
             return {"resuelta": False, "exito_1r": None, "mfe_r": np.nan, "mae_r": np.nan}
 
         if direccion == "COMPRA":
-            objetivo_1r = precio_senal + r_unit
+            objetivo_1r = precio_senal + (mult_r * r_unit)
             stop_1r = precio_senal - r_unit
         else:
-            objetivo_1r = precio_senal - r_unit
+            objetivo_1r = precio_senal - (mult_r * r_unit)
             stop_1r = precio_senal + r_unit
 
         highs = pd.to_numeric(post_df["High"], errors="coerce").to_numpy(dtype=float)
@@ -1028,4 +1155,197 @@ class SignalHistoryManager:
                 cls.guardar_historial(out[COLUMNAS_HISTORIAL])
             except Exception:
                 pass
+        return out
+
+    @classmethod
+    def evaluar_historial_para_objetivo_r(
+        cls,
+        df_hist: pd.DataFrame | None,
+        datos_mtf: dict | None,
+        *,
+        objetivo_r: float = 1.0,
+        sl_cfg: dict | None = None,
+        filtrar_por_config_grabada: bool = True,
+    ) -> pd.DataFrame:
+        """
+        Evalúa el historial grabado para el múltiplo objetivo `+kR` y método de Stop Loss
+        activos (`sl_cfg`). Cuando `filtrar_por_config_grabada=True` (por defecto), solo
+        incluye señales grabadas cuyo `objetivo_r` y `metodo_r` coinciden con la configuración
+        consultada (las señales antiguas sin esos campos solo aplican a `+1R` y `ATR + Piso mínimo`).
+        No modifica ni sobrescribe el archivo CSV en disco.
+        """
+        if df_hist is None or df_hist.empty:
+            return cls.df_vacio()
+
+        from advisor.calibracion_probabilidad import formatear_etiqueta_r
+        from stop_loss_calculator import calcular_distancia_stop_loss, normalizar_metodo_sl
+
+        mult_r = max(0.5, round(float(objetivo_r) * 2.0) / 2.0)
+        etq_obj_buscado = formatear_etiqueta_r(mult_r)
+        cfg_sl = dict(sl_cfg) if isinstance(sl_cfg, dict) else {}
+        metodo_sl = normalizar_metodo_sl(cfg_sl.get("metodo_sl", "ATR + Piso mínimo"))
+        mult_atr_sl = float(cfg_sl.get("mult_atr_sl", 1.50))
+        piso_sl_pct = float(cfg_sl.get("piso_sl_pct", 0.20))
+        tipo_piso_sl = str(cfg_sl.get("tipo_piso_sl", "%"))
+        sl_pct_fijo = float(cfg_sl.get("sl_pct_fijo", 0.50))
+        lookback_sl = int(cfg_sl.get("lookback_estructura_sl", 20))
+        mult_rango_sl = float(cfg_sl.get("mult_rango_sl", 1.00))
+        delta_sl_val = cfg_sl.get("delta_sl_valor", cfg_sl.get("delta_sl_pct", 0.10))
+        tipo_delta_sl = str(cfg_sl.get("tipo_delta_sl", "%"))
+        delta_sl_pct = float(cfg_sl.get("delta_sl_pct", 0.10))
+
+        out = df_hist.copy().reset_index(drop=True)
+        exitos_out: list[str] = []
+        mfes_out: list[float] = []
+        maes_out: list[float] = []
+
+        for _, row in out.iterrows():
+            if filtrar_por_config_grabada:
+                row_obj = str(row.get("objetivo_r", "") or "").strip()
+                row_met = str(row.get("metodo_r", "") or "").strip()
+                obj_ok = (
+                    (row_obj == etq_obj_buscado)
+                    if row_obj
+                    else (abs(mult_r - 1.0) <= 1e-6)
+                )
+                met_ok = (
+                    (normalizar_metodo_sl(row_met) == metodo_sl)
+                    if row_met
+                    else (metodo_sl == "ATR + Piso mínimo")
+                )
+                if not (obj_ok and met_ok):
+                    exitos_out.append("")
+                    mfes_out.append(np.nan)
+                    maes_out.append(np.nan)
+                    continue
+
+            ticker = str(row.get("ticker", "")).strip().upper()
+            marco = str(row.get("marco", "5m")).strip()
+            direccion = normalizar_direccion_veredicto(row.get("veredicto"))
+            p_senal = _a_float(row.get("precio_senal"), np.nan)
+            vela_ts_raw = str(row.get("vela_ts", "")).strip()
+            atr_s = _a_float(row.get("atr_senal"), np.nan)
+            sl_s = _a_float(row.get("sl_senal"), np.nan)
+
+            df_eval = None
+            marco_eval = marco
+            df_5m_tk = None
+            if isinstance(datos_mtf, dict) and isinstance(datos_mtf.get(ticker), dict):
+                info_tk = datos_mtf[ticker]
+                df_5m_tk = info_tk.get("5m")
+                orden_busqueda = (
+                    ["5m", marco, "15m", "1h", "4h", "1D", "1W"]
+                    if marco in ("5m", "15m", "1h", "4h")
+                    else [marco, "1D", "1W", "1h", "5m"]
+                )
+                for m_cand in orden_busqueda:
+                    cand = info_tk.get(m_cand)
+                    if isinstance(cand, pd.DataFrame) and not cand.empty:
+                        df_eval = cand
+                        marco_eval = m_cand
+                        break
+
+            post_df = pd.DataFrame()
+            pre_df = None
+            orb_h, orb_l = None, None
+            ts_senal = cls._normalizar_ts_ny_seguro(vela_ts_raw) if vela_ts_raw else None
+            if df_eval is not None and ts_senal is not None:
+                idx_ny = _normalizar_indice_ny(df_eval, marco_eval)
+                if idx_ny is not None:
+                    mask_post = idx_ny > ts_senal
+                    if mask_post.any():
+                        post_df = df_eval.loc[mask_post]
+                    mask_pre = idx_ny <= ts_senal
+                    if mask_pre.any():
+                        pre_df = df_eval.loc[mask_pre]
+                if isinstance(df_5m_tk, pd.DataFrame) and not df_5m_tk.empty:
+                    idx_5m = _normalizar_indice_ny(df_5m_tk, "5m")
+                    if idx_5m is not None:
+                        try:
+                            dia_s = ts_senal.date()
+                            orb_df = df_5m_tk[
+                                (idx_5m.date == dia_s) & (idx_5m <= ts_senal)
+                            ].between_time("09:30", "09:44")
+                            if not orb_df.empty:
+                                orb_h = float(orb_df["High"].max())
+                                orb_l = float(orb_df["Low"].min())
+                        except Exception:
+                            pass
+
+            r_unit = np.nan
+            if np.isfinite(p_senal) and p_senal > 0.0 and direccion in ("COMPRA", "VENTA"):
+                atr_ref = atr_s if (np.isfinite(atr_s) and atr_s > 0.0) else 0.0
+                if atr_ref <= 0.0 and pre_df is not None and not pre_df.empty:
+                    for col_a in ("ATR", "ATR_14"):
+                        if col_a in pre_df.columns:
+                            s_a = pd.to_numeric(pre_df[col_a], errors="coerce").dropna()
+                            if not s_a.empty and float(s_a.iloc[-1]) > 0.0:
+                                atr_ref = float(s_a.iloc[-1])
+                                break
+                if atr_ref <= 0.0:
+                    atr_ref = p_senal * 0.004
+                try:
+                    d_calc = calcular_distancia_stop_loss(
+                        precio=p_senal,
+                        atr=atr_ref,
+                        veredicto=direccion,
+                        df_marco=pre_df,
+                        orb_high=orb_h,
+                        orb_low=orb_l,
+                        metodo_sl=metodo_sl,
+                        mult_atr_sl=mult_atr_sl,
+                        piso_sl_pct=piso_sl_pct,
+                        tipo_piso_sl=tipo_piso_sl,
+                        sl_pct_fijo=sl_pct_fijo,
+                        lookback_estructura_sl=lookback_sl,
+                        mult_rango_sl=mult_rango_sl,
+                        delta_sl_valor=delta_sl_val,
+                        tipo_delta_sl=tipo_delta_sl,
+                        delta_sl_pct=delta_sl_pct,
+                    )
+                    if np.isfinite(d_calc) and float(d_calc) > 1e-6:
+                        r_unit = float(d_calc)
+                except Exception:
+                    pass
+                if not np.isfinite(r_unit) and np.isfinite(sl_s) and sl_s > 0.0:
+                    d_sl = (p_senal - sl_s) if direccion == "COMPRA" else (sl_s - p_senal)
+                    if d_sl > 1e-6:
+                        r_unit = float(d_sl)
+                if not np.isfinite(r_unit):
+                    r_unit = max(p_senal * 0.002, mult_atr_sl * atr_ref)
+
+            exito_val = ""
+            mfe_val = np.nan
+            mae_val = np.nan
+            if not post_df.empty and np.isfinite(r_unit) and r_unit > 1e-9:
+                res_k = cls.evaluar_resultado_1r_en_velas(
+                    direccion=direccion,
+                    precio_senal=p_senal,
+                    r_unit=r_unit,
+                    post_df=post_df,
+                    objetivo_r=mult_r,
+                )
+                if res_k["resuelta"] and res_k["exito_1r"] in (0, 1):
+                    exito_val = str(res_k["exito_1r"])
+                mfe_val = res_k["mfe_r"]
+                mae_val = res_k["mae_r"]
+            else:
+                # Señal antigua fuera de ventana descargada: respaldo seguro para +1R o fallo previo en -1R
+                ex_prev = str(row.get("exito_1r", "") or "").strip()
+                mfe_prev = _a_float(row.get("mfe_r_final"), np.nan)
+                mae_prev = _a_float(row.get("mae_r_final"), np.nan)
+                if abs(mult_r - 1.0) <= 1e-6 and ex_prev in ("0", "1"):
+                    exito_val = ex_prev
+                elif ex_prev == "0" and mult_r >= 1.0:
+                    exito_val = "0"
+                mfe_val = mfe_prev
+                mae_val = mae_prev
+
+            exitos_out.append(exito_val)
+            mfes_out.append(round(mfe_val, 2) if np.isfinite(mfe_val) else np.nan)
+            maes_out.append(round(mae_val, 2) if np.isfinite(mae_val) else np.nan)
+
+        out["exito_1r"] = exitos_out
+        out["mfe_r_final"] = mfes_out
+        out["mae_r_final"] = maes_out
         return out

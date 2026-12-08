@@ -287,6 +287,12 @@ class IntradayStateManager:
             "sensibilidad_desaceleracion": str(
                 getattr(config, "SENSIBILIDAD_DESACELERACION", "Balanceada")
             ),
+            "desac_al_bajar_umbral": bool(
+                getattr(config, "DESAC_AL_BAJAR_UMBRAL", False)
+            ),
+            "desac_umbral_bajar": float(
+                getattr(config, "DESAC_UMBRAL_BAJAR", 7.0)
+            ),
             "desac_salida_personalizada_activa": bool(
                 getattr(config, "DESAC_SALIDA_PERSONALIZADA_ACTIVA", False)
             ),
@@ -329,6 +335,8 @@ class IntradayStateManager:
             "filtro_espacio_niveles": bool(getattr(config, "FILTRO_ESPACIO_NIVELES", True)),
             "espacio_min_tp_pct": float(getattr(config, "ESPACIO_MIN_TP_PCT", 50.0)),
             "espacio_min_atr": float(getattr(config, "ESPACIO_MIN_ATR", 1.50)),
+            "objetivo_r_calibracion": 1.0,
+            "sl_cfg_calibracion": None,
             "espacio_solo_con_veredicto": bool(
                 getattr(config, "ESPACIO_SOLO_CON_VEREDICTO", False)
             ),
@@ -370,6 +378,10 @@ class IntradayStateManager:
             "alertas_precio_activas": [],
             "alertas_precio_disparadas": [],
             "grabar_senales": bool(getattr(config, "GRABAR_SENALES", False)),
+            "grabar_vivo_alcance": "Todos los activos",
+            "grabar_vivo_tickers": [],
+            "grabar_retro_alcance": "Todos los activos",
+            "grabar_retro_tickers": [],
             "modo_replay": False,
             "replay_ts_iso": "",
             "replay_operaciones_ficticias": False,
@@ -478,7 +490,8 @@ class IntradayStateManager:
             if "riesgo_pct" in mapa and mapa["riesgo_pct"]:
                 cfg["riesgo_pct"] = cls._a_porcentaje_riesgo_ui(mapa["riesgo_pct"], cfg["riesgo_pct"])
             if "ratio_rr" in mapa and mapa["ratio_rr"]:
-                cfg["ratio_rr"] = float(mapa["ratio_rr"])
+                rr_raw = float(np.clip(float(mapa["ratio_rr"]), 0.5, 10.0))
+                cfg["ratio_rr"] = round(round(rr_raw * 2.0) / 2.0, 1)
             if "exposicion_max_pct" in mapa and mapa["exposicion_max_pct"]:
                 cfg["exposicion_max_pct"] = float(
                     np.clip(float(mapa["exposicion_max_pct"]), 10.0, 100.0)
@@ -633,6 +646,18 @@ class IntradayStateManager:
                 cfg["espacio_min_atr"] = float(
                     np.clip(float(mapa["espacio_min_atr"]), 0.50, 3.00)
                 )
+            if "objetivo_r_calibracion" in mapa and mapa["objetivo_r_calibracion"]:
+                _obj_r_raw = float(
+                    np.clip(float(mapa["objetivo_r_calibracion"]), 0.5, 10.0)
+                )
+                cfg["objetivo_r_calibracion"] = round(round(_obj_r_raw * 2.0) / 2.0, 1)
+            if "sl_cfg_calibracion" in mapa and mapa["sl_cfg_calibracion"]:
+                try:
+                    _parsed_sl_cal = json.loads(str(mapa["sl_cfg_calibracion"]))
+                    if isinstance(_parsed_sl_cal, dict):
+                        cfg["sl_cfg_calibracion"] = _parsed_sl_cal
+                except (TypeError, ValueError):
+                    pass
             if "espacio_solo_con_veredicto" in mapa:
                 cfg["espacio_solo_con_veredicto"] = cls._parsear_bool(
                     mapa["espacio_solo_con_veredicto"], cfg["espacio_solo_con_veredicto"]
@@ -761,6 +786,16 @@ class IntradayStateManager:
                 cfg["grabar_senales"] = cls._parsear_bool(
                     mapa["grabar_senales"], cfg["grabar_senales"]
                 )
+            for _k_alc in ("grabar_vivo_alcance", "grabar_retro_alcance"):
+                if _k_alc in mapa and str(mapa[_k_alc]).strip() in (
+                    "Todos los activos",
+                    "Favoritos",
+                    "Activos específicos",
+                ):
+                    cfg[_k_alc] = str(mapa[_k_alc]).strip()
+            for _k_tks in ("grabar_vivo_tickers", "grabar_retro_tickers"):
+                if _k_tks in mapa:
+                    cfg[_k_tks] = cls._parsear_lista_tickers(mapa[_k_tks])
             if "modo_replay" in mapa:
                 cfg["modo_replay"] = cls._parsear_bool(
                     mapa["modo_replay"], cfg["modo_replay"]
@@ -819,6 +854,15 @@ class IntradayStateManager:
                 sens_csv = str(mapa["sensibilidad_desaceleracion"]).strip()
                 if sens_csv in cls.SENSIBILIDADES_DESACELERACION_VALIDAS:
                     cfg["sensibilidad_desaceleracion"] = sens_csv
+            if "desac_al_bajar_umbral" in mapa:
+                cfg["desac_al_bajar_umbral"] = cls._parsear_bool(
+                    mapa["desac_al_bajar_umbral"],
+                    cfg["desac_al_bajar_umbral"],
+                )
+            if "desac_umbral_bajar" in mapa and mapa["desac_umbral_bajar"]:
+                cfg["desac_umbral_bajar"] = float(
+                    np.clip(float(mapa["desac_umbral_bajar"]), 2.0, 9.5)
+                )
             if "desac_salida_personalizada_activa" in mapa:
                 cfg["desac_salida_personalizada_activa"] = cls._parsear_bool(
                     mapa["desac_salida_personalizada_activa"],
@@ -1450,6 +1494,36 @@ class IntradayStateManager:
             {"parametro": "espacio_min_tp_pct", "valor": str(float(params.get("espacio_min_tp_pct", 50.0)))},
             {"parametro": "espacio_min_atr", "valor": str(float(params.get("espacio_min_atr", 1.50)))},
             {
+                "parametro": "objetivo_r_calibracion",
+                "valor": str(
+                    float(
+                        st.session_state.get(
+                            "mem_calibracion_objetivo_r",
+                            params.get("objetivo_r_calibracion", 1.0),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "sl_cfg_calibracion",
+                "valor": json.dumps(
+                    st.session_state.get(
+                        "mem_sl_cfg_calibracion",
+                        params.get("sl_cfg_calibracion"),
+                    ),
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+                if isinstance(
+                    st.session_state.get(
+                        "mem_sl_cfg_calibracion",
+                        params.get("sl_cfg_calibracion"),
+                    ),
+                    dict,
+                )
+                else "",
+            },
+            {
                 "parametro": "espacio_solo_con_veredicto",
                 "valor": str(
                     bool(
@@ -1510,6 +1584,40 @@ class IntradayStateManager:
                         st.session_state.get(
                             "radio_sensibilidad_desaceleracion", "Balanceada"
                         ),
+                    )
+                ),
+            },
+            {
+                "parametro": "desac_al_bajar_umbral",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "desac_al_bajar_umbral",
+                            st.session_state.get(
+                                "chk_desac_al_bajar_umbral",
+                                st.session_state.get("mem_desac_al_bajar_umbral", False),
+                            ),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "desac_umbral_bajar",
+                "valor": str(
+                    float(
+                        np.clip(
+                            float(
+                                params.get(
+                                    "desac_umbral_bajar",
+                                    st.session_state.get(
+                                        "slider_desac_umbral_bajar",
+                                        st.session_state.get("mem_desac_umbral_bajar", 7.0),
+                                    ),
+                                )
+                            ),
+                            2.0,
+                            9.5,
+                        )
                     )
                 ),
             },
@@ -1815,6 +1923,58 @@ class IntradayStateManager:
                 ),
             },
             {
+                "parametro": "grabar_vivo_alcance",
+                "valor": str(
+                    params.get(
+                        "grabar_vivo_alcance",
+                        st.session_state.get("_mem_grabar_vivo_alcance", "Todos los activos"),
+                    )
+                    or "Todos los activos"
+                ),
+            },
+            {
+                "parametro": "grabar_vivo_tickers",
+                "valor": ",".join(
+                    dict.fromkeys(
+                        str(t).strip().upper()
+                        for t in (
+                            params.get(
+                                "grabar_vivo_tickers",
+                                st.session_state.get("_mem_grabar_vivo_tickers", []),
+                            )
+                            or []
+                        )
+                        if str(t).strip()
+                    )
+                ),
+            },
+            {
+                "parametro": "grabar_retro_alcance",
+                "valor": str(
+                    params.get(
+                        "grabar_retro_alcance",
+                        st.session_state.get("_mem_grabar_retro_alcance", "Todos los activos"),
+                    )
+                    or "Todos los activos"
+                ),
+            },
+            {
+                "parametro": "grabar_retro_tickers",
+                "valor": ",".join(
+                    dict.fromkeys(
+                        str(t).strip().upper()
+                        for t in (
+                            params.get(
+                                "grabar_retro_tickers",
+                                st.session_state.get("_mem_grabar_retro_tickers", []),
+                            )
+                            or []
+                        )
+                        if str(t).strip()
+                    )
+                ),
+            },
+            {
                 "parametro": "modo_replay",
                 "valor": str(
                     bool(
@@ -1940,7 +2100,8 @@ class IntradayStateManager:
                 cfg.get("gestion_riesgo_activa", True)
             )
             st.session_state["num_capital_cuenta"] = float(cfg.get("capital", 25000.0))
-            st.session_state["num_ratio_rr"] = float(cfg.get("ratio_rr", 2.0))
+            rr_sync = float(np.clip(float(cfg.get("ratio_rr", 2.0)), 0.5, 10.0))
+            st.session_state["num_ratio_rr"] = round(round(rr_sync * 2.0) / 2.0, 1)
             st.session_state["slider_riesgo_pct"] = cls._a_porcentaje_riesgo_ui(
                 cfg.get("riesgo_pct", 0.5)
             )
@@ -2226,6 +2387,14 @@ class IntradayStateManager:
                 if sens_cfg in cls.SENSIBILIDADES_DESACELERACION_VALIDAS
                 else "Balanceada"
             )
+            bajar_umb_init = bool(cfg.get("desac_al_bajar_umbral", False))
+            umb_bajar_val_init = float(
+                np.clip(float(cfg.get("desac_umbral_bajar", 7.0)), 2.0, 9.5)
+            )
+            st.session_state["chk_desac_al_bajar_umbral"] = bajar_umb_init
+            st.session_state["mem_desac_al_bajar_umbral"] = bajar_umb_init
+            st.session_state["slider_desac_umbral_bajar"] = umb_bajar_val_init
+            st.session_state["mem_desac_umbral_bajar"] = umb_bajar_val_init
             st.session_state["chk_desac_salida_activa"] = bool(
                 cfg.get("desac_salida_personalizada_activa", False)
             )
@@ -2434,6 +2603,26 @@ class IntradayStateManager:
             )
             st.session_state["alerta_editando_id"] = None
             st.session_state["toggle_grabar_senales"] = bool(cfg.get("grabar_senales", False))
+            alc_vivo_cfg = str(cfg.get("grabar_vivo_alcance", "Todos los activos") or "Todos los activos")
+            tks_vivo_cfg = [
+                str(t).strip().upper()
+                for t in (cfg.get("grabar_vivo_tickers") or [])
+                if str(t).strip()
+            ]
+            st.session_state["_mem_grabar_vivo_alcance"] = alc_vivo_cfg
+            st.session_state["radio_grabar_vivo_alcance"] = alc_vivo_cfg
+            st.session_state["_mem_grabar_vivo_tickers"] = list(tks_vivo_cfg)
+            st.session_state["ms_grabar_vivo_tickers"] = list(tks_vivo_cfg)
+            alc_retro_cfg = str(cfg.get("grabar_retro_alcance", "Todos los activos") or "Todos los activos")
+            tks_retro_cfg = [
+                str(t).strip().upper()
+                for t in (cfg.get("grabar_retro_tickers") or [])
+                if str(t).strip()
+            ]
+            st.session_state["_mem_grabar_retro_alcance"] = alc_retro_cfg
+            st.session_state["radio_grabar_retro_alcance"] = alc_retro_cfg
+            st.session_state["_mem_grabar_retro_tickers"] = list(tks_retro_cfg)
+            st.session_state["ms_grabar_retro_tickers"] = list(tks_retro_cfg)
             st.session_state["toggle_modo_replay"] = bool(cfg.get("modo_replay", False))
             fict_cfg = bool(cfg.get("replay_operaciones_ficticias", False))
             st.session_state["chk_replay_operaciones_ficticias"] = fict_cfg

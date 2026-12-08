@@ -35,9 +35,13 @@ from ui.table_controls import (
     render_controles_tabla,
 )
 from ui.ticker_cache import (
+    obtener_tickers_cache,
     render_barra_guardar_cache_tabla,
     render_boton_cargar_cache,
+    validar_tickers_manuales_multiselect,
 )
+
+_TAB_POSICIONES_REV = 4
 
 
 def _rerun_app() -> None:
@@ -2535,6 +2539,7 @@ class TabPosicionesView:
         # 4) Abrir nueva posición (expander con memoria persistente para no colapsar en reruns ni al registrar)
         if st.session_state.pop("_pos_man_limpiar_form", False):
             st.session_state["pos_man_ticker"] = ""
+            st.session_state["_mem_pos_man_ticker"] = ""
             st.session_state["pos_man_px"] = 100.0
             st.session_state["pos_man_qty"] = 10.0
             st.session_state["pos_man_monto"] = 1000.0
@@ -3135,25 +3140,59 @@ class TabPosicionesView:
                     and st.session_state["pos_man_fecha"] > ultimo_habil
                 ):
                     st.session_state["pos_man_fecha"] = ultimo_habil
-                modo_tam_man = radio_persistente(
-                    "Definir tamaño por:",
-                    options=["Acciones", "Monto ($)"],
-                    horizontal=True,
-                    key="pos_man_modo_tamano",
-                    short_id="pmt",
-                )
-                m1, m1_c, m2, m3, m4 = st.columns([0.95, 0.32, 1.0, 1.0, 1.0], vertical_alignment="bottom")
-                tk_man_raw = m1.text_input(
-                    "Ticker",
-                    placeholder="Ej: NVDA, PLTR",
-                    key="pos_man_ticker",
-                )
-                render_boton_cargar_cache(
-                    m1_c,
-                    key="btn_cache_load_pos_man_ticker",
-                    destino_widget_key="pos_man_ticker",
-                    modo="text_single",
-                )
+                c_rad_tam, c_rad_tk = st.columns([1.0, 1.4])
+                with c_rad_tam:
+                    modo_tam_man = radio_persistente(
+                        "Definir tamaño por:",
+                        options=["Acciones", "Monto ($)"],
+                        horizontal=True,
+                        key="pos_man_modo_tamano",
+                        short_id="pmt",
+                    )
+                with c_rad_tk:
+                    modo_tk_man = radio_persistente(
+                        "Selección de ticker:",
+                        options=["Escribir manual", "Cargar desde caché"],
+                        horizontal=True,
+                        key="pos_man_modo_ticker",
+                        short_id="pmtk",
+                    )
+                m1, m2, m3, m4 = st.columns(4, vertical_alignment="bottom")
+                if modo_tk_man == "Cargar desde caché":
+                    cache_tks_man = obtener_tickers_cache()
+                    if cache_tks_man:
+                        sel_c_prev = (
+                            st.session_state.get("pos_man_ticker_cache")
+                            if "pos_man_ticker_cache" in st.session_state
+                            else st.session_state.get("_mem_pos_man_ticker_cache")
+                        )
+                        if sel_c_prev not in cache_tks_man:
+                            st.session_state["pos_man_ticker_cache"] = cache_tks_man[0]
+                        elif "pos_man_ticker_cache" not in st.session_state:
+                            st.session_state["pos_man_ticker_cache"] = sel_c_prev
+                        tk_man_raw = m1.selectbox(
+                            "Ticker (desde caché)",
+                            options=cache_tks_man,
+                            key="pos_man_ticker_cache",
+                        )
+                        st.session_state["_mem_pos_man_ticker_cache"] = str(tk_man_raw or "")
+                    else:
+                        m1.selectbox(
+                            "Ticker (desde caché)",
+                            options=["(Caché vacía — guarda con 💾)"],
+                            disabled=True,
+                            key="pos_man_ticker_cache_vacia",
+                        )
+                        tk_man_raw = ""
+                else:
+                    if "pos_man_ticker" not in st.session_state and "_mem_pos_man_ticker" in st.session_state:
+                        st.session_state["pos_man_ticker"] = st.session_state["_mem_pos_man_ticker"]
+                    tk_man_raw = m1.text_input(
+                        "Ticker",
+                        placeholder="Ej: NVDA, PLTR",
+                        key="pos_man_ticker",
+                    )
+                    st.session_state["_mem_pos_man_ticker"] = str(tk_man_raw or "")
                 tk_man = str(tk_man_raw or "").strip().upper()
                 dir_man = m2.selectbox(
                     "Dirección",
@@ -3675,21 +3714,108 @@ class TabPosicionesView:
                 if str(p.get("motivo_cierre", "")).strip()
             }
         )
+        favs_diario_raw = st.session_state.get(
+            "multiselect_favoritos_ejecucion",
+            st.session_state.get(
+                "favoritos_ejecucion",
+                params.get("favoritos_ejecucion", []),
+            ),
+        )
+        favs_diario = list(
+            dict.fromkeys(
+                str(t).strip().upper()
+                for t in (favs_diario_raw or [])
+                if str(t).strip()
+            )
+        )
+        usar_favs_diario = st.checkbox(
+            "⭐ Filtrar por Favoritos",
+            key="pos_diario_usar_favoritos",
+            help="Muestra tus tickers de ⭐ Favoritos en un campo deshabilitado y filtra el diario con ellos.",
+        )
+
         cf_t, cf_tc, cf_m, cf_tipo = st.columns(
             [1.2, 0.28, 1.25, 1.0], vertical_alignment="bottom"
         )
-        tickers_filtro_d = cf_t.multiselect(
-            "Filtrar por Ticker (vacío = todos):",
-            options=tks_cerr_disp,
-            key="pos_diario_filtro_tickers",
-        )
-        render_boton_cargar_cache(
-            cf_tc,
-            key="btn_cache_load_diario_tickers",
-            destino_widget_key="pos_diario_filtro_tickers",
-            modo="multiselect",
-            opciones=tks_cerr_disp,
-        )
+        invalidos_diario_tk: list[str] = []
+        if usar_favs_diario:
+            st.session_state["pos_diario_filtro_favoritos_ro"] = list(favs_diario)
+            cf_t.multiselect(
+                "Favoritos cargados:",
+                options=favs_diario,
+                key="pos_diario_filtro_favoritos_ro",
+                disabled=True,
+                placeholder="Sin favoritos cargados...",
+            )
+            cf_tc.button(
+                "📋",
+                key="btn_cache_load_diario_tickers_dis",
+                disabled=True,
+                help="Desactiva '⭐ Filtrar por Favoritos' para cargar desde caché.",
+                use_container_width=True,
+            )
+            tickers_filtro_d = list(favs_diario)
+        else:
+            if (
+                "pos_diario_filtro_tickers" not in st.session_state
+                and "_mem_pos_diario_filtro_tickers" in st.session_state
+            ):
+                st.session_state["pos_diario_filtro_tickers"] = list(
+                    st.session_state["_mem_pos_diario_filtro_tickers"]
+                )
+            sel_d_prev = [
+                str(t).strip().upper()
+                for t in (st.session_state.get("pos_diario_filtro_tickers") or [])
+                if str(t).strip()
+            ]
+            opts_diario_tk = list(dict.fromkeys(sel_d_prev))
+            if sel_d_prev != list(st.session_state.get("pos_diario_filtro_tickers") or []):
+                st.session_state["pos_diario_filtro_tickers"] = sel_d_prev
+            def _validar_diario_tk_cb(_conocidos=tuple(tks_cerr_disp)) -> None:
+                raw_s = list(st.session_state.get("pos_diario_filtro_tickers") or [])
+                val_s, inv_s = validar_tickers_manuales_multiselect(
+                    raw_s,
+                    conocidos=set(_conocidos) | set(obtener_tickers_cache()),
+                )
+                st.session_state["pos_diario_filtro_tickers"] = val_s
+                st.session_state["_mem_pos_diario_filtro_tickers"] = list(val_s)
+                if inv_s:
+                    st.session_state["_pos_diario_tk_invalidos"] = inv_s
+
+            try:
+                tickers_sel_raw = cf_t.multiselect(
+                    "Filtrar por Ticker (vacío = todos):",
+                    options=opts_diario_tk,
+                    key="pos_diario_filtro_tickers",
+                    accept_new_options=True,
+                    on_change=_validar_diario_tk_cb,
+                    placeholder="Escribe ticker o pulsa 📋...",
+                )
+            except TypeError:
+                tickers_sel_raw = cf_t.multiselect(
+                    "Filtrar por Ticker (vacío = todos):",
+                    options=sorted(
+                        dict.fromkeys([*tks_cerr_disp, *sel_d_prev]),
+                        key=lambda s: s.lower(),
+                    ),
+                    key="pos_diario_filtro_tickers",
+                    placeholder="Escribe o pulsa 📋...",
+                )
+            tickers_filtro_d = [
+                str(t).strip().upper()
+                for t in (tickers_sel_raw or [])
+                if str(t).strip()
+            ]
+            st.session_state["_mem_pos_diario_filtro_tickers"] = list(tickers_filtro_d)
+            invalidos_diario_tk = list(st.session_state.pop("_pos_diario_tk_invalidos", []) or [])
+            render_boton_cargar_cache(
+                cf_tc,
+                key="btn_cache_load_diario_tickers",
+                destino_widget_key="pos_diario_filtro_tickers",
+                modo="multiselect",
+                opciones=None,
+                mirror_keys=("_mem_pos_diario_filtro_tickers",),
+            )
         motivos_filtro_d = cf_m.multiselect(
             "Filtrar por Motivo de cierre (vacío = todos):",
             options=mots_cerr_disp,
@@ -3701,6 +3827,10 @@ class TabPosicionesView:
             key="pos_diario_filtro_tipo",
             help="Separa tus estadísticas reales de tus pruebas de backtesting (🧪 Ficticia).",
         )
+        if invalidos_diario_tk:
+            st.warning(
+                f"⚠️ Ticker(s) inválido(s) o sin datos ignorados en el filtro: **{', '.join(invalidos_diario_tk)}**"
+            )
 
         cerradas_filtradas = PositionManager.filtrar_cerradas(
             posiciones_cerradas,
@@ -3824,7 +3954,15 @@ class TabPosicionesView:
                 }
             )
         df_cerr = pd.DataFrame(filas_cerr)
-        styler_cerr = df_cerr.style.map(
+        pag_cerr = preparar_paginacion(
+            len(df_cerr),
+            key="pos_cerradas",
+            permitir_todos=False,
+            default_tamano=10,
+            opciones_tamano=(5, 10),
+        )
+        df_cerr_pag = df_cerr.iloc[pag_cerr["inicio"] : pag_cerr["fin"]].copy()
+        styler_cerr = df_cerr_pag.style.map(
             self._estilo_pnl_col, subset=["PnL $", "PnL %", "R"]
         ).map(self._estilo_tipo_col, subset=["Tipo"])
         st.dataframe(
@@ -3842,12 +3980,22 @@ class TabPosicionesView:
                 )
             },
         )
-        render_barra_guardar_cache_tabla(
-            df_cerr,
-            df_cerr,
-            key="pos_cerradas",
-            etiqueta_origen="Diario de Operaciones",
-        )
+        render_barra_paginacion(pag_cerr, etiqueta_items="operaciones")
+        if tickers_filtro_d:
+            df_cache_cerr = pd.DataFrame({"Ticker": list(tickers_filtro_d)})
+            render_barra_guardar_cache_tabla(
+                df_cache_cerr,
+                df_cache_cerr,
+                key="pos_cerradas",
+                etiqueta_origen="Diario de Operaciones",
+            )
+        else:
+            render_barra_guardar_cache_tabla(
+                df_cerr_pag,
+                df_cerr,
+                key="pos_cerradas",
+                etiqueta_origen="Diario de Operaciones",
+            )
 
         df_setups = PositionManager.resumen_cerradas_por_setup(cerradas_filtradas)
         if not df_setups.empty:

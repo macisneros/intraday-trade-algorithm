@@ -1,7 +1,12 @@
 import numpy as np
 import pandas as pd
 import streamlit as st
-from advisor.calibracion_probabilidad import CalibradorProbabilidad
+from advisor.calibracion_probabilidad import (
+    CalibradorProbabilidad,
+    formatear_etiqueta_r,
+    formatear_metodo_sl_corto,
+    resolver_config_r_calibracion,
+)
 from positions_manager import PositionManager
 from sl_live_sync import (
     es_veredicto_accionable,
@@ -34,6 +39,8 @@ from ui.tab_posiciones_view import (
     render_campo_tamano_posicion,
 )
 
+
+_TAB_DECISION_REV = 4
 
 AYUDA_COLUMNAS_TABLA: dict[str, str] = {
     "Ticker": "Símbolo bursátil del activo analizado en tu Radar.",
@@ -103,9 +110,11 @@ AYUDA_COLUMNAS_TABLA: dict[str, str] = {
         "- **> ±2.0 ATR**: muy extendido; alto riesgo de retroceso (espera pullback)."
     ),
     "Espacio": (
-        "Camino libre antes del próximo soporte/resistencia fuerte:\n"
-        "- **Libre**: recorrido despejado hasta tu objetivo (TP) o con buen margen en ATR.\n"
-        "- **Choca al X% (...) / Cerca: X ATR (...)**: hay un techo o piso cercano en la dirección de la señal."
+        "Camino libre en múltiplos de **R** antes del próximo soporte/resistencia clave:\n"
+        "- **Libre**: recorrido despejado hasta tu objetivo **+R**.\n"
+        "- **X.XR (...) / Cerca: X.XR (...)**: distancia en **R** al obstáculo más cercano.\n"
+        "- Con **Gestión de Riesgo** activa: **1R** = tu Stop Loss y **+R** = tu Ratio R:R.\n"
+        "- Sin Gestión de Riesgo: **1R** = método configurado y **+R** = Objetivo (+R) de **4️⃣ Señales y Calibración**."
     ),
     "Impulso": (
         "Fuerza actual de la tendencia:\n"
@@ -331,11 +340,15 @@ class TabDecisionView:
             pct = float(txt.split("%", 1)[0].strip())
         except (TypeError, ValueError):
             return ""
+        if pct >= 80.0:
+            return "background-color: rgba(0, 230, 118, 0.16); color: #00e676; font-weight: 800;"
         if pct >= 60.0:
-            return "color: #00e676; font-weight: 700;"
-        if pct < 45.0:
-            return "color: #ff6e6e; font-weight: 700;"
-        return "color: #cfd8dc; font-weight: 600;"
+            return "color: #69f0ae; font-weight: 700;"
+        if pct >= 45.0:
+            return "color: #cfd8dc; font-weight: 600;"
+        if pct >= 25.0:
+            return "color: #ffa726; font-weight: 700;"
+        return "background-color: rgba(255, 82, 82, 0.16); color: #ff5252; font-weight: 800;"
 
     @staticmethod
     def _obtener_columnas_visibles(vistas: dict) -> list[str]:
@@ -644,6 +657,52 @@ class TabDecisionView:
             for sc in df_ejecucion["Confluencia"]
         ]
 
+        cfg_r_col = resolver_config_r_calibracion(params)
+        etq_r_esp = cfg_r_col["etiqueta_r"]
+        etq_r_col = (
+            formatear_etiqueta_r(modelo_calibracion.get("objetivo_r"))
+            if isinstance(modelo_calibracion, dict) and modelo_calibracion.get("objetivo_r") is not None
+            else cfg_r_col["etiqueta_r"]
+        )
+        metodo_sl_col = (
+            str(modelo_calibracion.get("metodo_sl"))
+            if isinstance(modelo_calibracion, dict) and modelo_calibracion.get("metodo_sl")
+            else cfg_r_col["metodo_sl"]
+        )
+        etq_metodo_col = formatear_metodo_sl_corto(metodo_sl_col)
+        lbl_prob_col = f"Prob. Éxito ({etq_r_col} · {etq_metodo_col})"
+        lbl_espacio_col = f"Espacio ({etq_r_esp})"
+        leyenda_prob_5 = (
+            "- Niveles: **≥80%** Muy alta (verde destacado) · **60–79%** Alta (verde claro) · "
+            "**45–59%** Media (neutro) · **25–44%** Baja (naranja) · **<25%** Muy baja (rojo destacado)."
+        )
+        if cfg_r_col["gestion_riesgo_activa"]:
+            help_espacio_col = (
+                f"Camino libre en múltiplos de **R** hacia tu objetivo **{etq_r_esp}** antes del próximo soporte/resistencia clave "
+                f"(1R calculado según **{cfg_r_col['metodo_sl']}** · Ratio R:R de **💼 Gestión de Riesgo**):\n"
+                f"- **Libre**: recorrido despejado hasta **{etq_r_esp}**.\n"
+                "- **X.XR (...) / Cerca: X.XR (...)**: distancia en **R** al obstáculo más cercano."
+            )
+            help_prob_col = (
+                f"Probabilidad calibrada de alcanzar **{etq_r_col}** antes de tocar tu Stop Loss (**-1R**), "
+                f"con 1R calculado según **{cfg_r_col['metodo_sl']}** (Ratio R:R de **💼 Gestión de Riesgo**).\n"
+                "- Muestra **XX% (N=...)** cuando el calibrador tiene suficientes señales resueltas.\n"
+                f"{leyenda_prob_5}\n"
+                "- Si desactivas **💼 Gestión de Riesgo**, el objetivo **+R** se toma de **Objetivo (+R)** en **4️⃣ Señales y Calibración** (con 1R = **ATR + Piso mínimo**)."
+            )
+        else:
+            help_espacio_col = (
+                f"Camino libre en múltiplos de **R** hacia **{etq_r_esp}** antes del próximo soporte/resistencia clave "
+                f"(Gestión de Riesgo desactivada: **+R** tomado de **Objetivo (+R)** y **1R** con **{cfg_r_col['metodo_sl']}** en **4️⃣ Señales y Calibración**):\n"
+                f"- **Libre**: recorrido despejado hasta **{etq_r_esp}**.\n"
+                "- **X.XR (...) / Cerca: X.XR (...)**: distancia en **R** al obstáculo más cercano."
+            )
+            help_prob_col = (
+                f"Probabilidad calibrada de alcanzar **{etq_r_col}** antes de **-1R**, "
+                f"tomando **+R** desde **Objetivo (+R)** y **1R** con **{cfg_r_col['metodo_sl']}** en **4️⃣ Señales y Calibración** (Gestión de Riesgo desactivada).\n"
+                "- Muestra **XX% (N=...)** cuando el calibrador tiene suficientes señales resueltas.\n"
+                f"{leyenda_prob_5}"
+            )
         config_num_ejecucion = {
             "Ticker": st.column_config.TextColumn("Ticker", help=AYUDA_COLUMNAS_TABLA["Ticker"]),
             "Est_Neto": st.column_config.TextColumn("Est_Neto", help=AYUDA_COLUMNAS_TABLA["Est_Neto"]),
@@ -657,7 +716,7 @@ class TabDecisionView:
             "Regimen": st.column_config.TextColumn("Régimen", help=AYUDA_COLUMNAS_TABLA["Regimen"]),
             "Setup": st.column_config.TextColumn("Setup", help=AYUDA_COLUMNAS_TABLA["Setup"]),
             "Espacio": st.column_config.TextColumn(
-                "Espacio", width="medium", help=AYUDA_COLUMNAS_TABLA["Espacio"]
+                lbl_espacio_col, width="medium", help=help_espacio_col
             ),
             "ATR": st.column_config.NumberColumn(
                 "ATR", format="$%.2f", help=AYUDA_COLUMNAS_TABLA["ATR"]
@@ -675,7 +734,7 @@ class TabDecisionView:
                 "Confluencia", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Confluencia"]
             ),
             "Prob_1R": st.column_config.TextColumn(
-                "Prob. Éxito", help=AYUDA_COLUMNAS_TABLA["Prob_1R"]
+                lbl_prob_col, help=help_prob_col
             ),
             "Impulso": st.column_config.TextColumn(
                 "Impulso", width="medium", help=AYUDA_COLUMNAS_TABLA["Impulso"]
@@ -774,6 +833,15 @@ class TabDecisionView:
                 dict.fromkeys(str(t).strip().upper() for t in favoritos_sel)
             )
             st.session_state["favoritos_ejecucion"] = favoritos_sel
+            favs_sig_actual = tuple(favoritos_sel)
+            if "_prev_favoritos_sync_sidebar" not in st.session_state:
+                st.session_state["_prev_favoritos_sync_sidebar"] = favs_sig_actual
+            elif st.session_state["_prev_favoritos_sync_sidebar"] != favs_sig_actual:
+                st.session_state["_prev_favoritos_sync_sidebar"] = favs_sig_actual
+                try:
+                    st.rerun(scope="app")
+                except TypeError:
+                    st.rerun()
         else:
             favoritos_sel = list(
                 dict.fromkeys(
@@ -955,9 +1023,10 @@ class TabDecisionView:
                     "MTF_Largo": "MTF Largo",
                     "Regimen": "Régimen",
                     "Ext_ATR": "Dist. VWAP",
+                    "Espacio": lbl_espacio_col,
                     "Inversion_$": "Inversión $",
                     "Riesgo_$": "Riesgo $",
-                    "Prob_1R": "Prob. Éxito",
+                    "Prob_1R": lbl_prob_col,
                 }
                 render_controles_tabla(
                     df_ejecucion,

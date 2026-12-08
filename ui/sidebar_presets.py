@@ -156,6 +156,34 @@ def construir_snapshot_actual(params: dict) -> dict:
     snap["grabar_senales"] = bool(
         st.session_state.get("toggle_grabar_senales", params.get("grabar_senales", False))
     )
+    snap["grabar_vivo_alcance"] = str(
+        st.session_state.get(
+            "_mem_grabar_vivo_alcance",
+            params.get("grabar_vivo_alcance", "Todos los activos"),
+        )
+        or "Todos los activos"
+    )
+    snap["grabar_vivo_tickers"] = list(
+        st.session_state.get(
+            "_mem_grabar_vivo_tickers",
+            params.get("grabar_vivo_tickers", []),
+        )
+        or []
+    )
+    snap["grabar_retro_alcance"] = str(
+        st.session_state.get(
+            "_mem_grabar_retro_alcance",
+            params.get("grabar_retro_alcance", "Todos los activos"),
+        )
+        or "Todos los activos"
+    )
+    snap["grabar_retro_tickers"] = list(
+        st.session_state.get(
+            "_mem_grabar_retro_tickers",
+            params.get("grabar_retro_tickers", []),
+        )
+        or []
+    )
     snap["modo_replay"] = bool(
         st.session_state.get("toggle_modo_replay", params.get("modo_replay", False))
     )

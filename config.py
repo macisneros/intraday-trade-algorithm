@@ -108,6 +108,8 @@ MULT_EVENTO_MACRO = 0.65         # Multiplicador cuando hay evento próximo o de
 # Detección de desaceleración de tendencia (máquina de estados para gestión de salidas)
 DETECCION_DESACELERACION_ACTIVA = True       # Habilita estados COMPRA/VENTA DESACELERANDO
 SENSIBILIDAD_DESACELERACION = "Balanceada"   # "Sensible", "Balanceada" o "Alta precisión"
+DESAC_AL_BAJAR_UMBRAL = False                # Si True, al bajar |Confluencia| del umbral pasa directo a DESACELERANDO
+DESAC_UMBRAL_BAJAR = 7.0                     # Nivel de Confluencia por debajo del cual pasa a DESACELERANDO (2.0 a 9.5)
 DESAC_SALIDA_PERSONALIZADA_ACTIVA = False    # Extensión opcional: cierra DESACELERANDO por Confluencia y/o % Impulso
 DESAC_SALIDA_POR_CONFLUENCIA = True          # Condición 1: cierra si |Confluencia| a favor <= umbral
 DESAC_UMBRAL_CONFLUENCIA_SALIDA = 2.0        # Nivel de Confluencia a favor para cerrar DESACELERANDO (0.0 a 10.0)

@@ -1,11 +1,187 @@
 from __future__ import annotations
 
+import json
+import os
+import tempfile
 import pandas as pd
 import streamlit as st
 
-_TICKER_CACHE_REV = 1
+_TICKER_CACHE_REV = 5
 KEY_TICKERS_CACHE = "tickers_memoria_cache"
 KEY_TICKERS_CACHE_ORIGEN = "_tickers_memoria_cache_origen"
+_KEY_CACHE_CARGADA = "_tickers_memoria_cache_cargada_disco"
+_ARCHIVO_CACHE_DEFAULT = ".ticker_cache.json"
+
+
+def _ruta_archivo_cache() -> str:
+    env_ruta = os.environ.get("TRADING_TICKER_CACHE_JSON", "").strip()
+    if env_ruta:
+        return os.path.abspath(env_ruta)
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    if os.path.basename(base_dir) == "ui":
+        base_dir = os.path.dirname(base_dir)
+    return os.path.abspath(os.path.join(base_dir, _ARCHIVO_CACHE_DEFAULT))
+
+
+def _leer_payload_cache_disco(ruta: str | None = None) -> dict:
+    path = os.path.abspath(ruta) if ruta else _ruta_archivo_cache()
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            return data
+        if isinstance(data, list):
+            return {"tickers": normalizar_lista_tickers(data), "origen": ""}
+    except Exception:
+        pass
+    return {}
+
+
+def _escribir_payload_cache_disco(payload: dict, ruta: str | None = None) -> None:
+    path = os.path.abspath(ruta) if ruta else _ruta_archivo_cache()
+    dir_dest = os.path.dirname(path) or "."
+    tmp_path = None
+    try:
+        os.makedirs(dir_dest, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=dir_dest,
+            prefix=".ticker_cache_",
+            suffix=".tmp",
+            delete=False,
+        ) as tf:
+            json.dump(payload, tf, ensure_ascii=False)
+            tmp_path = tf.name
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+
+
+def cargar_cache_desde_disco(ruta: str | None = None) -> tuple[list[str], str]:
+    """Lee la caché persistida en disco; devuelve ([], '') si no existe o está vacía."""
+    data = _leer_payload_cache_disco(ruta=ruta)
+    return (
+        normalizar_lista_tickers(data.get("tickers", [])),
+        str(data.get("origen", "") or "").strip(),
+    )
+
+
+def guardar_cache_en_disco(
+    tickers,
+    *,
+    origen: str = "",
+    ruta: str | None = None,
+) -> list[str]:
+    """Guarda atómicamente la lista de tickers en disco para sobrevivir recargas F5 y reinicios."""
+    limpios = normalizar_lista_tickers(tickers)
+    origen_txt = str(origen or "").strip()
+    payload = _leer_payload_cache_disco(ruta=ruta)
+    payload["tickers"] = limpios
+    payload["origen"] = origen_txt
+    _escribir_payload_cache_disco(payload, ruta=ruta)
+    return limpios
+
+
+def cargar_lista_ui_desde_disco(
+    nombre: str,
+    *,
+    ruta: str | None = None,
+) -> tuple[list[str], str]:
+    """Lee una lista UI persistida (ej. 'tab3_grafico') y su activo seleccionado."""
+    data = _leer_payload_cache_disco(ruta=ruta)
+    listas = data.get("listas_ui")
+    if not isinstance(listas, dict):
+        return [], ""
+    item = listas.get(str(nombre))
+    if not isinstance(item, dict):
+        return [], ""
+    return (
+        normalizar_lista_tickers(item.get("tickers", [])),
+        str(item.get("activo", "") or "").strip().upper(),
+    )
+
+
+def guardar_lista_ui_en_disco(
+    nombre: str,
+    tickers,
+    *,
+    activo: str = "",
+    ruta: str | None = None,
+) -> None:
+    """Persiste una lista UI (ej. lista personalizada del gráfico) preservando la caché."""
+    payload = _leer_payload_cache_disco(ruta=ruta)
+    listas = payload.get("listas_ui")
+    if not isinstance(listas, dict):
+        listas = {}
+    listas[str(nombre)] = {
+        "tickers": normalizar_lista_tickers(tickers),
+        "activo": str(activo or "").strip().upper(),
+    }
+    payload["listas_ui"] = listas
+    _escribir_payload_cache_disco(payload, ruta=ruta)
+
+
+def validar_tickers_manuales_multiselect(
+    seleccionados,
+    conocidos=(),
+    *,
+    session_state=None,
+) -> tuple[list[str], list[str]]:
+    """
+    Normaliza tickers escritos manualmente en un multiselect con `accept_new_options=True`
+    y valida que existan en mercado los que no estén en `conocidos` ni en la caché de
+    validados de la sesión. Devuelve `(validos_norm, invalidos)`.
+    """
+    ss = session_state if session_state is not None else st.session_state
+    conocidos_set = {
+        str(t).strip().upper() for t in (conocidos or ()) if str(t).strip()
+    }
+    val_ok = ss.get("_tickers_validados_ok")
+    if not isinstance(val_ok, set):
+        val_ok = set()
+    val_bad = ss.get("_tickers_validados_bad")
+    if not isinstance(val_bad, set):
+        val_bad = set()
+
+    validos: list[str] = []
+    invalidos: list[str] = []
+    vistos: set[str] = set()
+    validador = None
+
+    for raw in seleccionados or ():
+        tk = str(raw or "").strip().upper()
+        if not tk or tk in vistos:
+            continue
+        vistos.add(tk)
+        if tk in conocidos_set or tk in val_ok:
+            validos.append(tk)
+            continue
+        if tk in val_bad:
+            invalidos.append(tk)
+            continue
+        if validador is None:
+            from ui.market_service import MarketDataService
+
+            validador = MarketDataService.validar_ticker
+        ok, _ = validador(tk)
+        if ok:
+            val_ok.add(tk)
+            validos.append(tk)
+        else:
+            val_bad.add(tk)
+            invalidos.append(tk)
+
+    if hasattr(ss, "__setitem__"):
+        ss["_tickers_validados_ok"] = val_ok
+        ss["_tickers_validados_bad"] = val_bad
+    return validos, invalidos
 
 
 def normalizar_lista_tickers(valores) -> list[str]:
@@ -49,6 +225,16 @@ def obtener_tickers_cache(session_state=None) -> list[str]:
     ss = session_state if session_state is not None else st.session_state
     if not hasattr(ss, "get"):
         return []
+    if (
+        session_state is None
+        and KEY_TICKERS_CACHE not in ss
+        and not ss.get(_KEY_CACHE_CARGADA, False)
+    ):
+        tks_disk, orig_disk = cargar_cache_desde_disco()
+        ss[KEY_TICKERS_CACHE] = tks_disk
+        ss[KEY_TICKERS_CACHE_ORIGEN] = orig_disk
+        ss[_KEY_CACHE_CARGADA] = True
+        return tks_disk
     return normalizar_lista_tickers(ss.get(KEY_TICKERS_CACHE, []))
 
 
@@ -57,11 +243,17 @@ def guardar_tickers_en_cache(
     *,
     origen: str = "",
     session_state=None,
+    persistir: bool | None = None,
 ) -> list[str]:
     ss = session_state if session_state is not None else st.session_state
     limpios = normalizar_lista_tickers(tickers)
+    origen_txt = str(origen or "").strip()
     ss[KEY_TICKERS_CACHE] = limpios
-    ss[KEY_TICKERS_CACHE_ORIGEN] = str(origen or "").strip()
+    ss[KEY_TICKERS_CACHE_ORIGEN] = origen_txt
+    ss[_KEY_CACHE_CARGADA] = True
+    debe_persistir = (session_state is None) if persistir is None else bool(persistir)
+    if debe_persistir:
+        guardar_cache_en_disco(limpios, origen=origen_txt)
     return limpios
 
 
@@ -82,7 +274,8 @@ def render_barra_guardar_cache_tabla(
         df_completo if isinstance(df_completo, pd.DataFrame) else df_visibles,
         col_ticker=col_ticker,
     )
-    if not tks_vis and not tks_all:
+    tks_base = list(tks_vis) if tks_vis else list(tks_all)
+    if not tks_base:
         return
 
     k_modo = f"tc_cache_modo_{key}"
@@ -90,7 +283,7 @@ def render_barra_guardar_cache_tabla(
     opciones_modo = ["Visibles", "Primeros N"]
     if st.session_state.get(k_modo) not in opciones_modo:
         st.session_state[k_modo] = "Visibles"
-    max_n = max(1, len(tks_all))
+    max_n = max(1, len(tks_base))
     if k_num not in st.session_state:
         st.session_state[k_num] = min(5, max_n)
     else:
@@ -128,15 +321,16 @@ def render_barra_guardar_cache_tabla(
                 step=1,
                 key=k_num,
                 label_visibility="collapsed",
-                help="Cantidad de primeros tickers de la tabla a cargar en caché.",
+                help=f"Cantidad de primeros tickers visibles de esta tabla a cargar en caché (máx. {max_n}).",
             )
         )
-        tks_objetivo = tks_all[:n_sel]
+        n_sel = max(1, min(max_n, n_sel))
+        tks_objetivo = tks_base[:n_sel]
     elif modo_sel == "Primeros N":
-        n_sel = int(st.session_state.get(k_num, min(5, max_n)))
-        tks_objetivo = tks_all[:n_sel]
+        n_sel = max(1, min(max_n, int(st.session_state.get(k_num, min(5, max_n)))))
+        tks_objetivo = tks_base[:n_sel]
     else:
-        tks_objetivo = list(tks_vis)
+        tks_objetivo = list(tks_base)
 
     def _guardar_cache_cb(_tks=list(tks_objetivo), _orig=etiqueta_origen) -> None:
         guardar_tickers_en_cache(_tks, origen=_orig)
