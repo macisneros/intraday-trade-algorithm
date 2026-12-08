@@ -177,6 +177,13 @@ def construir_snapshot_actual(params: dict) -> dict:
         )
         or "Todos los activos"
     )
+    snap["grabar_direccion"] = str(
+        st.session_state.get(
+            "_mem_grabar_direccion",
+            params.get("grabar_direccion", "Ambos"),
+        )
+        or "Ambos"
+    )
     snap["grabar_retro_tickers"] = list(
         st.session_state.get(
             "_mem_grabar_retro_tickers",
@@ -922,6 +929,12 @@ def render_presets_parciales(params_actuales: dict) -> None:
                     st.caption(
                         f"⚡ Capturará: **{resumir_condiciones_cierre(cond_vivo_ch)}**"
                     )
+            else:
+                st.warning(
+                    "⚠️ Capturará: **Desactivada**. Si guardas ahora, este Chunckie "
+                    "desactivará *⚡ Activar cierre por condiciones* al aplicarlo. "
+                    "Marca primero las reglas en **5️⃣ Posiciones** (*Gestionar Posición Abierta* o *Registrar Nueva Posición*)."
+                )
 
         if "ntfy" in secciones_sel and "ntfy" not in secs_bloqueadas_guardar:
             st.caption(

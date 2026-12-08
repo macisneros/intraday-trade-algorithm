@@ -8,14 +8,16 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 from ui.ticker_cache import (
+    consumir_precarga_pendiente,
     obtener_tickers_cache,
+    precargar_campo_cache,
     render_boton_cargar_cache,
     validar_tickers_manuales_multiselect,
 )
 
 
 _RE_NUM_FORMATEADO = re.compile(
-    r"^\s*([+-]?)\s*\$?\s*([+-]?)\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:%|R|ATR|x)?(?:\s*\([^)]*\))?\s*$",
+    r"^\s*([+-]?)\s*\$?\s*([+-]?)\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:%|R|ATR|x)?(?:\s*\([^)]*\))?(?:\s*·\s*EV\s*[+-]?\d+(?:\.\d+)?R)?\s*$",
     re.IGNORECASE,
 )
 _VALORES_VACIOS = {"", "-", "—", "n/a", "na", "none", "nan", "sin calibrar", "reciente"}
@@ -49,6 +51,8 @@ TABLAS_CON_MENU: dict[str, dict] = {
         "etiqueta_chunckie": "📊 Filtros/Orden: Volúmenes y Diagnóstico",
         "nombre_corto": "Volúmenes y Diagnóstico",
         "permitir_tickers_extra": False,
+        # Con 'Tickers precargados (caché)' activo, agrega solo la regla 'Ticker contiene <caché>'.
+        "autofiltro_cache": True,
     },
     "hist_senales": {
         "sec_id": "tabla_hist_senales",
@@ -719,6 +723,26 @@ def render_controles_tabla(
     if key_pag and key_pag not in pags_reset:
         pags_reset.append(key_pag)
 
+    autofiltro_cache = bool((_meta_init or {}).get("autofiltro_cache", False))
+    col_ticker_tabla = next(
+        (c for c in df_base.columns if str(c).strip().lower() == "ticker"), None
+    )
+    if autofiltro_cache and col_ticker_tabla is not None:
+        tks_auto = consumir_precarga_pendiente(f"__autofiltro_tabla_{key}")
+        if tks_auto:
+            k_auto_regla = f"_tc_autoflt_regla_{key}"
+            regla_prev = st.session_state.get(k_auto_regla)
+            regla_auto = {"col": col_ticker_tabla, "op": "contiene", "val": list(tks_auto)}
+            lista_auto = [
+                r for r in (st.session_state.get(k_flt_reglas, []) or [])
+                if r != regla_prev and r != regla_auto
+            ]
+            lista_auto.append(regla_auto)
+            st.session_state[k_flt_reglas] = lista_auto
+            st.session_state[k_auto_regla] = regla_auto
+            for kp in pags_reset:
+                st.session_state[f"pag_num_{kp}"] = 1
+
     def _reset_pag_cb() -> None:
         for kp in pags_reset:
             st.session_state[f"pag_num_{kp}"] = 1
@@ -856,6 +880,8 @@ def render_controles_tabla(
         )
     elif usa_multiselect_actual:
         if permite_extra_tk:
+            if es_col_ticker and not autofiltro_cache:
+                precargar_campo_cache(k_flt_cat)
             sel_prev_raw = [
                 str(v).strip().upper()
                 for v in (st.session_state.get(k_flt_cat) or [])
@@ -912,6 +938,8 @@ def render_controles_tabla(
                 )
         else:
             opciones_cat = unicos_cat
+            if es_col_ticker and not autofiltro_cache:
+                precargar_campo_cache(k_flt_cat, opciones=list(opciones_cat))
             prev_cat = [v for v in (st.session_state.get(k_flt_cat) or []) if v in opciones_cat]
             if prev_cat != list(st.session_state.get(k_flt_cat) or []):
                 st.session_state[k_flt_cat] = prev_cat

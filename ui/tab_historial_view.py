@@ -140,6 +140,89 @@ class TabHistorialView:
             )
         return pd.DataFrame(filas).sort_values("Señales", ascending=False).reset_index(drop=True)
 
+    _OPC_CFG_R_PLACEHOLDER = "__elegir__"
+
+    @staticmethod
+    def _formatear_cfg_r_grabada(cfg: dict) -> str:
+        """Etiqueta legible de una configuración de 1R grabada (solo los parámetros que usa su método)."""
+        metodo = str(cfg.get("metodo_sl", "-"))
+        if cfg.get("_solo_metodo"):
+            return f"{metodo} (parámetros no grabados)"
+
+        def _piso() -> str:
+            return f"Piso {float(cfg.get('piso_sl_pct', 0)):g}{cfg.get('tipo_piso_sl', '%')}"
+
+        partes = [metodo]
+        if metodo == "ATR + Piso mínimo":
+            partes += [f"ATR×{float(cfg.get('mult_atr_sl', 0)):g}", _piso()]
+        elif metodo == "Porcentaje fijo del precio":
+            partes += [f"SL {float(cfg.get('sl_pct_fijo', 0)):g}%"]
+        elif metodo == "Estructura reciente":
+            partes += [f"Lookback {int(cfg.get('lookback_estructura_sl', 0))}", _piso()]
+        elif metodo == "Rango de velas / canal":
+            partes += [
+                f"Lookback {int(cfg.get('lookback_estructura_sl', 0))}",
+                f"Rango×{float(cfg.get('mult_rango_sl', 0)):g}",
+                _piso(),
+            ]
+        elif metodo == "Rango ORB":
+            partes += [f"ORB×{float(cfg.get('mult_rango_sl', 0)):g}", _piso()]
+        elif metodo == "Bandas de volatilidad":
+            partes += [_piso()]
+        partes.append(f"Delta {float(cfg.get('delta_sl_valor', 0)):g}{cfg.get('tipo_delta_sl', '%')}")
+        return " · ".join(partes)
+
+    @staticmethod
+    def _configs_r_grabadas() -> tuple[dict[str, dict], dict[str, int]]:
+        """Configuraciones de 1R distintas encontradas en el historial grabado → ({clave_json: cfg}, {clave_json: n})."""
+        cfgs: dict[str, dict] = {}
+        conteo: dict[str, int] = {}
+        try:
+            df_h = SignalHistoryManager.cargar_historial()
+        except Exception:
+            return cfgs, conteo
+        if not isinstance(df_h, pd.DataFrame) or df_h.empty:
+            return cfgs, conteo
+        for _, fila in df_h.iterrows():
+            cfg: dict | None = None
+            snap_raw = str(fila.get("config_snapshot", "") or "").strip()
+            if snap_raw:
+                try:
+                    snap_obj = json.loads(snap_raw)
+                    cfg_r_raw = snap_obj.get("config_r") if isinstance(snap_obj, dict) else None
+                    if isinstance(cfg_r_raw, dict) and cfg_r_raw.get("metodo_sl"):
+                        cfg = normalizar_sl_cfg_calibracion(cfg_r_raw)
+                        cfg.pop("delta_sl_pct", None)
+                except Exception:
+                    cfg = None
+            if cfg is None:
+                metodo_txt = str(fila.get("metodo_r", "") or "").strip()
+                if not metodo_txt:
+                    continue
+                cfg = {"metodo_sl": normalizar_metodo_sl(metodo_txt), "_solo_metodo": True}
+            clave = json.dumps(cfg, sort_keys=True, ensure_ascii=False)
+            cfgs[clave] = cfg
+            conteo[clave] = conteo.get(clave, 0) + 1
+        return cfgs, conteo
+
+    @staticmethod
+    def _aplicar_cfg_r_grabada(cfgs: dict[str, dict]) -> None:
+        """Callback: vuelca la configuración de 1R elegida en los controles del menú."""
+        clave = st.session_state.get("cal_cfg_r_grabada_sel")
+        cfg = cfgs.get(clave) if isinstance(clave, str) else None
+        if isinstance(cfg, dict):
+            st.session_state["cal_metodo_sl_select"] = normalizar_metodo_sl(cfg.get("metodo_sl"))
+            if not cfg.get("_solo_metodo"):
+                st.session_state["cal_slider_mult_atr_sl"] = float(cfg["mult_atr_sl"])
+                st.session_state["cal_piso_sl_valor"] = float(cfg["piso_sl_pct"])
+                st.session_state["cal_tipo_piso_sl"] = str(cfg["tipo_piso_sl"])
+                st.session_state["cal_slider_sl_pct_fijo"] = float(cfg["sl_pct_fijo"])
+                st.session_state["cal_slider_lookback_estructura_sl"] = int(cfg["lookback_estructura_sl"])
+                st.session_state["cal_slider_mult_rango_sl"] = float(cfg["mult_rango_sl"])
+                st.session_state["cal_delta_sl_valor"] = float(cfg["delta_sl_valor"])
+                st.session_state["cal_tipo_delta_sl"] = str(cfg["tipo_delta_sl"])
+        st.session_state["cal_cfg_r_grabada_sel"] = TabHistorialView._OPC_CFG_R_PLACEHOLDER
+
     @staticmethod
     def _render_menu_sl_calibracion(
         params: dict | None,
@@ -179,9 +262,63 @@ class TabHistorialView:
             st.session_state["cal_tipo_delta_sl"] = str(mem_sl["tipo_delta_sl"])
 
         deshab = bool(gestion_riesgo_activa)
-        with st.expander(
+        cfgs_r_grab, conteo_r_grab = TabHistorialView._configs_r_grabadas()
+        cfg_r_actual = normalizar_sl_cfg_calibracion(
+            {
+                "metodo_sl": st.session_state.get("cal_metodo_sl_select"),
+                "mult_atr_sl": st.session_state.get("cal_slider_mult_atr_sl"),
+                "piso_sl_pct": st.session_state.get("cal_piso_sl_valor"),
+                "tipo_piso_sl": st.session_state.get("cal_tipo_piso_sl"),
+                "sl_pct_fijo": st.session_state.get("cal_slider_sl_pct_fijo"),
+                "lookback_estructura_sl": st.session_state.get("cal_slider_lookback_estructura_sl"),
+                "mult_rango_sl": st.session_state.get("cal_slider_mult_rango_sl"),
+                "delta_sl_valor": st.session_state.get("cal_delta_sl_valor"),
+                "tipo_delta_sl": st.session_state.get("cal_tipo_delta_sl"),
+            }
+        )
+        cfg_r_actual.pop("delta_sl_pct", None)
+        clave_r_actual = json.dumps(cfg_r_actual, sort_keys=True, ensure_ascii=False)
+        opciones_cfg_r = [TabHistorialView._OPC_CFG_R_PLACEHOLDER] + sorted(
+            cfgs_r_grab, key=lambda k: (-conteo_r_grab.get(k, 0), k)
+        )
+        if st.session_state.get("cal_cfg_r_grabada_sel") not in opciones_cfg_r:
+            st.session_state["cal_cfg_r_grabada_sel"] = TabHistorialView._OPC_CFG_R_PLACEHOLDER
+
+        def _fmt_cfg_r(op: str) -> str:
+            if op == TabHistorialView._OPC_CFG_R_PLACEHOLDER:
+                return (
+                    f"— Elegir una configuración grabada ({len(cfgs_r_grab)} disponible(s)) —"
+                    if cfgs_r_grab
+                    else "— Aún no hay configuraciones de 1R grabadas —"
+                )
+            cfg_op = cfgs_r_grab.get(op, {})
+            marca = " · ✅ = actual" if op == clave_r_actual else ""
+            return (
+                f"{TabHistorialView._formatear_cfg_r_grabada(cfg_op)}  —  "
+                f"{conteo_r_grab.get(op, 0)} señal(es){marca}"
+            )
+
+        st.selectbox(
+            "Configuración de 1R grabada:",
+            options=opciones_cfg_r,
+            format_func=_fmt_cfg_r,
+            key="cal_cfg_r_grabada_sel",
+            disabled=deshab or not cfgs_r_grab,
+            on_change=TabHistorialView._aplicar_cfg_r_grabada,
+            args=(cfgs_r_grab,),
+            help=(
+                "Configuraciones de cálculo de 1R (método de Stop Loss y sus parámetros) con las que se grabaron "
+                "tus señales. Al elegir una, se cargan en los controles de abajo para que la calibración use "
+                "exactamente esa configuración. Las señales grabadas antes de esta versión solo guardaron el "
+                "nombre del método (se indica 'parámetros no grabados') y al elegirlas solo se cambia el método."
+            ),
+        )
+
+        with expander_persistente(
             "📏 Configuración de 1R (Método de Stop Loss sin Gestión de Riesgo)",
-            expanded=not deshab,
+            key="exp_cal_config_1r",
+            short_id="c1r",
+            default_expanded=not deshab,
         ):
             if deshab:
                 st.caption(
@@ -384,13 +521,21 @@ class TabHistorialView:
         )
 
         cc1, cc_r, cc2, cc3 = st.columns([1.65, 0.95, 1.0, 1.25], vertical_alignment="bottom")
+        _opciones_fuente_cal = [
+            "Historial grabado + velas actuales (recomendado)",
+            "Solo historial grabado (CSV)",
+        ]
+        if st.session_state.get("calibracion_fuente_sel") not in (None, *_opciones_fuente_cal):
+            st.session_state["calibracion_fuente_sel"] = _opciones_fuente_cal[0]
         fuente_sel = cc1.selectbox(
             "Fuente de calibración:",
-            options=[
-                "Historial grabado + velas actuales (recomendado)",
-                "Solo historial grabado (CSV)",
-            ],
+            options=_opciones_fuente_cal,
             key="calibracion_fuente_sel",
+            help=(
+                "• **Historial grabado + velas actuales**: suma tus señales grabadas y una simulación sobre las velas "
+                "descargadas (mucha muestra rápido; ideal para comparar configuraciones).\n\n"
+                "• **Solo historial grabado (CSV)**: todas tus señales grabadas, en vivo y retrospectivas (Replay)."
+            ),
         )
         objetivo_r_sel = float(
             cc_r.number_input(
@@ -427,6 +572,79 @@ class TabHistorialView:
             f"Solo marco {marco_activo}",
             value=True,
             key="calibracion_solo_marco_activo",
+        )
+
+        # Selector de Ajustes Avanzados grabados para elegir la muestra de calibración.
+        _OPC_AV_ACTUAL = "__actual__"
+        av_actual_txt = ""
+        try:
+            av_actual_txt = str(
+                SignalHistoryManager.construir_snapshot_config(params or {}, marco=marco_activo)[1] or ""
+            ).strip() if params else ""
+        except Exception:
+            av_actual_txt = ""
+        conteo_av: dict[str, int] = {}
+        if isinstance(df_eval_hist, pd.DataFrame) and "ajustes_avanzados" in df_eval_hist.columns:
+            df_av_src = df_eval_hist
+            if filtrar_marco and "marco" in df_av_src.columns:
+                df_av_src = df_av_src[df_av_src["marco"].astype(str).str.strip() == str(marco_activo)]
+            for v_av in df_av_src["ajustes_avanzados"].fillna("").astype(str):
+                v_av = v_av.strip()
+                if v_av:
+                    conteo_av[v_av] = conteo_av.get(v_av, 0) + 1
+        opciones_av = [_OPC_AV_ACTUAL] + sorted(conteo_av, key=lambda s: (-conteo_av[s], s))
+        if st.session_state.get("calibracion_ajustes_sel") not in opciones_av:
+            st.session_state["calibracion_ajustes_sel"] = _OPC_AV_ACTUAL
+
+        def _fmt_opc_av(op: str) -> str:
+            if op == _OPC_AV_ACTUAL:
+                n_act = conteo_av.get(av_actual_txt, 0)
+                return f"⚙️ Configuración actual ({n_act} señal(es) grabada(s))"
+            marca = " · ✅ = actual" if op == av_actual_txt else ""
+            return f"{op}  —  {conteo_av.get(op, 0)} señal(es){marca}"
+
+        ajustes_sel = st.selectbox(
+            "Ajustes Avanzados de la muestra:",
+            options=opciones_av,
+            format_func=_fmt_opc_av,
+            key="calibracion_ajustes_sel",
+            help=(
+                "Elige con qué configuración de Ajustes Avanzados se arma la muestra: solo cuentan las señales "
+                "grabadas con exactamente esos ajustes (además del mismo Objetivo +R y método de R). "
+                "'Configuración actual' usa tus ajustes vigentes y es la que alimenta Prob. Éxito en el Tablero. "
+                "Al elegir otra configuración grabada no se usan las velas actuales (se calculan con los ajustes "
+                "vigentes) y el Tablero no cambia."
+            ),
+        )
+        ajustes_objetivo_sel = None if ajustes_sel == _OPC_AV_ACTUAL else str(ajustes_sel)
+
+        # Selector de Activo (4º criterio): el Tablero calcula Prob. Éxito por activo.
+        conteo_act: dict[str, int] = {}
+        if isinstance(df_eval_hist, pd.DataFrame) and "ticker" in df_eval_hist.columns:
+            df_act_src = df_eval_hist
+            if filtrar_marco and "marco" in df_act_src.columns:
+                df_act_src = df_act_src[df_act_src["marco"].astype(str).str.strip() == str(marco_activo)]
+            for tk_a in df_act_src["ticker"].fillna("").astype(str).str.strip().str.upper():
+                if tk_a:
+                    conteo_act[tk_a] = conteo_act.get(tk_a, 0) + 1
+        opciones_act = ["Todos"] + sorted(conteo_act, key=lambda k: (-conteo_act[k], k))
+        if st.session_state.get("calibracion_activo_sel") not in opciones_act:
+            st.session_state["calibracion_activo_sel"] = "Todos"
+        activo_sel_cal = st.selectbox(
+            "Activo de la muestra:",
+            options=opciones_act,
+            format_func=lambda a: (
+                f"🌐 Todos los activos ({sum(conteo_act.values())} señal(es) grabada(s))"
+                if a == "Todos"
+                else f"{a} ({conteo_act.get(a, 0)} señal(es) grabada(s))"
+            ),
+            key="calibracion_activo_sel",
+            help=(
+                "4º criterio de la probabilidad. La columna Prob. Éxito del Tablero se calcula POR ACTIVO: solo con "
+                "señales del mismo ticker grabadas con el mismo +R, método de 1R y Ajustes Avanzados. "
+                "Elige un activo para ver su muestra y su curva; 'Todos los activos' muestra la muestra combinada "
+                "solo como referencia. El conteo es de señales grabadas (antes de filtrar por +R, método y ajustes)."
+            ),
         )
         sl_cfg_cal = TabHistorialView._render_menu_sl_calibracion(
             params,
@@ -467,9 +685,20 @@ class TabHistorialView:
         if not isinstance(velas_cache_map, dict):
             velas_cache_map = {}
             st.session_state["_cal_velas_por_firma"] = velas_cache_map
-        key_cache_velas = (str(marco_activo), firma_cal)
+        # La muestra de velas depende de +R, método de 1R y Ajustes Avanzados vigentes.
+        key_cache_velas = (str(marco_activo), firma_cal, av_actual_txt)
 
-        if recalibrar_btn and advisor_activo is not None and isinstance(datos_mtf, dict):
+        # Auto-recalibración: si cambia el umbral de confluencia (u otro ajuste, +R o método de 1R) y aún no
+        # hay muestra de velas para esa configuración, se genera sola para que la curva se actualice al instante.
+        auto_recalibrar_velas = bool(
+            not recalibrar_btn
+            and key_cache_velas not in velas_cache_map
+            and str(fuente_sel).startswith("Historial grabado + velas")
+            and ajustes_objetivo_sel is None
+            and isinstance(datos_mtf, dict)
+            and bool(datos_mtf)
+        )
+        if (recalibrar_btn or auto_recalibrar_velas) and advisor_activo is not None and isinstance(datos_mtf, dict):
             df_velas_cal = CalibradorProbabilidad.generar_muestra_historica_desde_mtf(
                 advisor=advisor_activo,
                 datos_mtf=datos_mtf,
@@ -480,14 +709,62 @@ class TabHistorialView:
                 sl_cfg=cfg_r["sl_cfg"],
             )
             velas_cache_map[key_cache_velas] = df_velas_cal
+            errores_velas = df_velas_cal.attrs.get("errores", {}) if isinstance(df_velas_cal, pd.DataFrame) else {}
+            n_velas_cal = len(df_velas_cal) if isinstance(df_velas_cal, pd.DataFrame) else 0
+            msgs_velas: list[tuple[str, str]] = []
+            if errores_velas:
+                detalle_err = "; ".join(f"{tk}: {msg}" for tk, msg in list(errores_velas.items())[:5])
+                msgs_velas.append(
+                    ("warning", f"⚠️ No se pudo evaluar {len(errores_velas)} activo(s) con las velas actuales → {detalle_err}")
+                )
+            if n_velas_cal > 0:
+                msgs_velas.append(
+                    ("success", f"📊 Muestra de velas generada: **{n_velas_cal}** señales resueltas ({marco_activo}, {etq_r}).")
+                )
+            else:
+                msgs_velas.append(
+                    (
+                        "info",
+                        f"📊 Calibración con velas ejecutada, pero no se encontraron señales resueltas en {marco_activo} "
+                        f"(|Confluencia| ≥ umbral del veredicto que alcancen {etq_r} o -1R en las últimas 180 velas).",
+                    )
+                )
+            if not str(fuente_sel).startswith("Historial grabado + velas"):
+                msgs_velas.append(
+                    (
+                        "warning",
+                        "⚠️ La muestra de velas se generó pero **no se está usando**: la **Fuente de calibración** es "
+                        "'Solo historial grabado'. Cámbiala a 'Historial grabado + velas actuales' para incluirla.",
+                    )
+                )
+            if ajustes_objetivo_sel is not None:
+                msgs_velas.append(
+                    (
+                        "warning",
+                        "⚠️ La muestra de velas se generó pero **no se está usando**: en **Ajustes Avanzados de la muestra** "
+                        "elegiste una configuración grabada. Las velas se calculan con tus ajustes vigentes, así que solo "
+                        "se suman con '⚙️ Configuración actual'.",
+                    )
+                )
+            if auto_recalibrar_velas:
+                # En la recalibración automática solo se avisan los errores (sin ruido en cada cambio de umbral).
+                msgs_velas = [m for m in msgs_velas if m[1].startswith("⚠️ No se pudo evaluar")]
+            # Se guardan para mostrarlos tras el rerun de la app (si no, se perderían).
+            st.session_state["_cal_velas_msgs"] = msgs_velas
 
         df_velas_guardado = velas_cache_map.get(key_cache_velas)
         partes_df: list[pd.DataFrame] = []
+        excluidas_cfg: dict = {}
+        firma_ajustes_cal = SignalHistoryManager.construir_snapshot_config(
+            params_cal if isinstance(params_cal, dict) else (params or {}), marco=marco_activo
+        )[1] if (params_cal or params) else ""
         if isinstance(df_eval_hist, pd.DataFrame) and not df_eval_hist.empty:
             hist_sig = (
                 int(len(df_eval_hist)),
                 str(df_eval_hist["id"].iloc[-1]) if "id" in df_eval_hist.columns else "",
                 firma_cal,
+                firma_ajustes_cal,
+                ajustes_objetivo_sel,
                 _TAB_HISTORIAL_REV,
             )
             cache_hist_r = st.session_state.get("_cal_hist_eval_r_cache")
@@ -503,39 +780,38 @@ class TabHistorialView:
                     datos_mtf,
                     objetivo_r=cfg_r["objetivo_r"],
                     sl_cfg=cfg_r["sl_cfg"],
+                    params_ajustes=(params_cal if isinstance(params_cal, dict) else params),
+                    ajustes_objetivo=ajustes_objetivo_sel,
                 )
                 st.session_state["_cal_hist_eval_r_cache"] = (hist_sig, df_hist_r)
+            excluidas_cfg = dict(getattr(df_hist_r, "attrs", {}).get("excluidas_config") or {})
             partes_df.append(df_hist_r)
-        if (
+        usar_velas_cal = (
             fuente_sel.startswith("Historial grabado + velas")
+            and ajustes_objetivo_sel is None
             and isinstance(df_velas_guardado, pd.DataFrame)
             and not df_velas_guardado.empty
-        ):
+        )
+        if usar_velas_cal:
             partes_df.append(df_velas_guardado)
 
         df_comb = pd.concat(partes_df, ignore_index=True) if partes_df else pd.DataFrame()
-        etq_fuente = (
-            "Historial + Velas"
-            if (
-                fuente_sel.startswith("Historial grabado + velas")
-                and isinstance(df_velas_guardado, pd.DataFrame)
-                and not df_velas_guardado.empty
-            )
-            else "Historial grabado"
-        )
+        etq_fuente = "Historial + Velas" if usar_velas_cal else "Historial grabado"
         modelo = CalibradorProbabilidad.entrenar_desde_df(
             df_comb,
             marco=marco_eval_cal,
             fuente=etq_fuente,
             objetivo_r=cfg_r["objetivo_r"],
             metodo_sl=cfg_r["metodo_sl"],
+            por_activo=True,
         )
         modelos_map = st.session_state.get("_modelos_calibracion_por_firma")
         if not isinstance(modelos_map, dict):
             modelos_map = {}
             st.session_state["_modelos_calibracion_por_firma"] = modelos_map
-        modelos_map[(str(marco_activo), firma_cal)] = modelo
-        es_firma_tablero = (
+        if ajustes_objetivo_sel is None:
+            modelos_map[(str(marco_activo), firma_cal, av_actual_txt)] = modelo
+        es_firma_tablero = ajustes_objetivo_sel is None and (
             (not cfg_r["gestion_riesgo_activa"])
             or abs(float(cfg_r["objetivo_r"]) - float(cfg_r_base["objetivo_r_base"])) < 1e-6
         )
@@ -543,6 +819,7 @@ class TabHistorialView:
             st.session_state["_modelo_calibracion_activo"] = {
                 "marco": marco_activo,
                 "firma_r": firma_cal,
+                "firma_av": av_actual_txt,
                 "modelo": modelo,
             }
         if recalibrar_btn and es_firma_tablero:
@@ -550,6 +827,22 @@ class TabHistorialView:
                 st.rerun(scope="app")
             except TypeError:
                 st.rerun()
+
+        for nivel_msg, txt_msg in st.session_state.pop("_cal_velas_msgs", None) or []:
+            getattr(st, nivel_msg, st.info)(txt_msg)
+
+        n_excl_total = int(sum(int(v or 0) for v in excluidas_cfg.values()))
+        if n_excl_total > 0:
+            st.caption(
+                f"🧮 Muestra filtrada por configuración {'actual' if ajustes_objetivo_sel is None else 'elegida'}: "
+                f"se excluyeron **{n_excl_total}** señal(es) grabada(s) "
+                f"con otro **Objetivo (+R)** ({int(excluidas_cfg.get('objetivo_r', 0))}), otro **método de R** "
+                f"({int(excluidas_cfg.get('metodo_r', 0))}) u otros **Ajustes Avanzados** "
+                f"({int(excluidas_cfg.get('ajustes_avanzados', 0))}). Solo cuentan las grabadas con la misma configuración."
+            )
+        # Modelo mostrado: el del activo elegido arriba (o el combinado si es 'Todos').
+        if activo_sel_cal != "Todos":
+            modelo = CalibradorProbabilidad.modelo_para_activo(modelo, activo_sel_cal)
 
         m1, m2, m3 = st.columns(3)
         m1.metric(f"Señales resueltas ({etq_r}/-1R)", f"{modelo['n_total']}")
@@ -563,10 +856,27 @@ class TabHistorialView:
         )
 
         if not modelo.get("suficiente"):
+            if ajustes_objetivo_sel is not None:
+                sugerencia_cal = (
+                    "Con una configuración grabada elegida en **Ajustes Avanzados de la muestra** solo cuentan las señales "
+                    "grabadas con esos ajustes (las velas actuales no se suman). Elige '⚙️ Configuración actual' para "
+                    "incluir la muestra de velas, o graba más señales con esa configuración."
+                )
+            elif not str(fuente_sel).startswith("Historial grabado + velas"):
+                sugerencia_cal = (
+                    "La **Fuente de calibración** es 'Solo historial grabado': cámbiala a 'Historial grabado + velas actuales' "
+                    "y pulsa **📊 Calibrar con velas actuales**, o graba más señales."
+                )
+            else:
+                sugerencia_cal = (
+                    "Pulsa **📊 Calibrar con velas actuales** arriba o graba más señales para activar la columna "
+                    "**Prob. Éxito** en el Tablero."
+                )
+            etq_activo_info = f" para **{activo_sel_cal}**" if activo_sel_cal != "Todos" else ""
             st.info(
-                f"Hay **{modelo['n_total']}** señal(es) resuelta(s) a {etq_r}/-1R "
-                f"(mínimo recomendado: **{modelo['min_muestras']}**). "
-                "Pulsa **📊 Calibrar con velas actuales** arriba o graba más señales para activar la columna **Prob. Éxito** en el Tablero."
+                f"Hay **{modelo['n_total']}** señal(es) resuelta(s) a {etq_r}/-1R{etq_activo_info} "
+                f"(mínimo recomendado: **{modelo['min_muestras']}**; cada activo necesita su propio mínimo). "
+                + sugerencia_cal
             )
             return
 
@@ -592,7 +902,37 @@ class TabHistorialView:
                 for b in modelo["bins"]
             ]
         )
-        st.dataframe(df_bins, width="stretch", hide_index=True)
+        st.dataframe(
+            df_bins,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "|Confluencia|": st.column_config.TextColumn(
+                    "|Confluencia|",
+                    help="Rango del valor absoluto de la confluencia (sin importar si es COMPRA o VENTA) en el que se agrupan las señales.",
+                ),
+                "Señales (N)": st.column_config.NumberColumn(
+                    "Señales (N)",
+                    help="Cantidad de señales ya resueltas (tocaron el objetivo o -1R) dentro de ese rango. Con pocas señales el resultado es poco fiable.",
+                ),
+                f"Éxitos {etq_r}": st.column_config.NumberColumn(
+                    f"Éxitos {etq_r}",
+                    help=f"Cuántas de esas señales alcanzaron {etq_r} antes de tocar -1R (el Stop Loss).",
+                ),
+                "Empírica": st.column_config.TextColumn(
+                    "Empírica",
+                    help="Porcentaje real de éxito en ese rango: Éxitos ÷ Señales.",
+                ),
+                "Calibrada (PAVA)": st.column_config.TextColumn(
+                    "Calibrada (PAVA)",
+                    help="Probabilidad suavizada con regresión isotónica (PAVA): obliga a que más confluencia nunca dé menos probabilidad. Es la que se muestra como Prob. Éxito en el Tablero.",
+                ),
+                "IC 95% (Wilson)": st.column_config.TextColumn(
+                    "IC 95% (Wilson)",
+                    help="Intervalo de confianza del 95% (método de Wilson): rango donde probablemente está la tasa de éxito real. Cuanto más ancho, menos datos hay.",
+                ),
+            },
+        )
 
     def render(
         self,
@@ -879,30 +1219,30 @@ class TabHistorialView:
                     on_change=_auto_guardar_edicion_cb,
                     args=(editor_key,),
                     column_config={
-                        "fecha_ny": st.column_config.TextColumn("Fecha", width="small"),
-                        "hora_ny": st.column_config.TextColumn("Hora NY", width="small"),
-                        "ticker": st.column_config.TextColumn("Ticker", width="small"),
-                        "marco": st.column_config.TextColumn("Marco", width="small"),
-                        "veredicto": st.column_config.TextColumn("Veredicto", width="small"),
-                        "origen": st.column_config.TextColumn("Origen", width="small"),
-                        "precio_senal": st.column_config.TextColumn("Precio Señal"),
-                        "precio_actual": st.column_config.TextColumn("Precio Actual"),
-                        "var_pct": st.column_config.TextColumn("Var %", width="small"),
-                        "max_favor_pct": st.column_config.TextColumn("Máx. a favor %"),
-                        "max_contra_pct": st.column_config.TextColumn("Máx. en contra %"),
-                        "estado": st.column_config.TextColumn("Estado", width="small"),
-                        "confluencia": st.column_config.TextColumn("Confluencia", width="small"),
-                        "setup": st.column_config.TextColumn("Setup"),
-                        "regimen": st.column_config.TextColumn("Régimen"),
-                        "espacio": st.column_config.TextColumn("Espacio", width="medium"),
-                        "objetivo_r": st.column_config.TextColumn("Objetivo", width="small"),
-                        "metodo_r": st.column_config.TextColumn("Método de cálculo de R", width="medium"),
-                        "rvol": st.column_config.TextColumn("RVOL", width="small"),
-                        "contexto_macro": st.column_config.TextColumn("Contexto Macro", width="medium"),
-                        "ajustes_avanzados": st.column_config.TextColumn("Ajustes Avanzados", width="large"),
-                        "operada": st.column_config.CheckboxColumn("Operada", width="small"),
-                        "nota": st.column_config.TextColumn("Nota"),
-                        "eliminar": st.column_config.CheckboxColumn("Eliminar", width="small"),
+                        "fecha_ny": st.column_config.TextColumn("Fecha", width="small", help="Día (hora de Nueva York) en que se generó la señal. Solo se graba una señal por día, marco, ticker y dirección."),
+                        "hora_ny": st.column_config.TextColumn("Hora NY", width="small", help="Hora de cierre de la vela que disparó la señal, en horario de Nueva York."),
+                        "ticker": st.column_config.TextColumn("Ticker", width="small", help="Símbolo del activo que dio la señal."),
+                        "marco": st.column_config.TextColumn("Marco", width="small", help="Marco temporal en el que se evaluó la señal (5m, 15m, 1h, 4h, 1D o 1W)."),
+                        "veredicto": st.column_config.TextColumn("Veredicto", width="small", help="Dirección de la señal: COMPRA (apuesta a que sube) o VENTA (apuesta a que baja). Solo se graban veredictos accionables."),
+                        "origen": st.column_config.TextColumn("Origen", width="small", help="En vivo: grabada en tiempo real mientras el mercado corría. Retrospectiva: grabada desde Modo Replay avanzando velas del pasado."),
+                        "precio_senal": st.column_config.TextColumn("Precio Señal", help="Precio de cierre de la vela en la que se generó la señal. Es el precio de referencia para medir todo lo demás."),
+                        "precio_actual": st.column_config.TextColumn("Precio Actual", help="Último precio de cierre disponible en las velas descargadas (no es tiempo real tick a tick)."),
+                        "var_pct": st.column_config.TextColumn("Var %", width="small", help="Resultado actual de la señal en %, ya ajustado a su dirección: positivo = va a favor (sube en COMPRA o baja en VENTA), negativo = va en contra. Vacío si aún no hay velas posteriores."),
+                        "max_favor_pct": st.column_config.TextColumn("Máx. a favor %", help="Mayor avance a favor alcanzado después de la señal (MFE), en % sobre el precio de señal. Usa el máximo (COMPRA) o el mínimo (VENTA) de las velas posteriores. Indica cuánto pudo haberse ganado como máximo."),
+                        "max_contra_pct": st.column_config.TextColumn("Máx. en contra %", help="Mayor retroceso en contra sufrido después de la señal (MAE), en % sobre el precio de señal. Indica qué tan lejos habría tenido que estar el Stop Loss para no saltar."),
+                        "estado": st.column_config.TextColumn("Estado", width="small", help="A favor: Var % > +0.10%. En contra: Var % < -0.10%. Plano: entre ambos. Reciente: aún no hay velas cerradas después de la señal. Sin datos: el ticker no está cargado en el Radar actual."),
+                        "confluencia": st.column_config.TextColumn("Confluencia", width="small", help="Puntaje de confluencia (de -10 a +10) en el momento de la señal: suma ponderada de estrategias, indicadores y flujo institucional. Cuanto más lejos de 0, más acuerdo entre señales."),
+                        "setup": st.column_config.TextColumn("Setup", help="Patrón detectado al generarse la señal (por ejemplo Pullback VWAP, Squeeze o Ruptura). Úsalo con el Resumen por Setup para ver cuáles funcionan mejor."),
+                        "regimen": st.column_config.TextColumn("Régimen", help="Tipo de mercado en ese momento: tendencia (el precio se mueve con dirección clara) o rango/lateral (oscila sin dirección)."),
+                        "espacio": st.column_config.TextColumn("Espacio", width="medium", help="Distancia libre hasta el nivel clave más cercano en contra (máx./mín. de ayer, apertura, etc.), medida en múltiplos de R. Libre: no hay nivel antes del objetivo. X.XR (nivel): hay espacio parcial. Cerca: el nivel está a menos del mínimo exigido y puede frenar el movimiento."),
+                        "objetivo_r": st.column_config.TextColumn("Objetivo", width="small", help="Meta de ganancia usada para evaluar la señal, en múltiplos de R (riesgo). +1R = ganar lo mismo que se arriesga; +2R = el doble."),
+                        "metodo_r": st.column_config.TextColumn("Método de cálculo de R", width="medium", help="Fórmula con la que se calculó 1R (la distancia al Stop Loss), por ejemplo ATR + Piso mínimo. Señales con métodos distintos no son del todo comparables."),
+                        "rvol": st.column_config.TextColumn("RVOL", width="small", help="Volumen relativo: volumen actual dividido entre el volumen normal para esa misma franja horaria. 1.0 = normal; 2.0 = el doble de lo habitual (más interés en el activo)."),
+                        "contexto_macro": st.column_config.TextColumn("Contexto Macro", width="medium", help="Escena macro activa al grabar (día normal, noticia, evento económico cercano, etc.) y el multiplicador que aplicó a la confluencia. Abre el detalle de la señal para ver todo."),
+                        "ajustes_avanzados": st.column_config.TextColumn("Ajustes Avanzados", width="large", help="Resumen de los filtros y ponderaciones activos cuando se grabó la señal (umbral, filtros de calidad, MTF, desaceleración...). Sirve para comparar resultados entre configuraciones."),
+                        "operada": st.column_config.CheckboxColumn("Operada", width="small", help="Márcala si tomaste esta operación en la vida real. Se guarda al instante y permite filtrar Solo operadas."),
+                        "nota": st.column_config.TextColumn("Nota", help="Comentario libre (por qué entraste, qué aprendiste...). Se guarda al instante."),
+                        "eliminar": st.column_config.CheckboxColumn("Eliminar", width="small", help="Marca las filas que quieras borrar y pulsa el botón de eliminar filas seleccionadas."),
                     },
                     key=editor_key,
                 )
@@ -990,6 +1330,30 @@ class TabHistorialView:
                 df_resumen,
                 width="stretch",
                 hide_index=True,
+                column_config={
+                    "Setup": st.column_config.TextColumn(
+                        "Setup", help="Patrón detectado al generarse la señal."
+                    ),
+                    "Señales": st.column_config.NumberColumn(
+                        "Señales", help="Total de señales grabadas con ese Setup (según los filtros actuales)."
+                    ),
+                    "A favor (%)": st.column_config.TextColumn(
+                        "A favor (%)",
+                        help="Porcentaje de señales evaluadas (A favor, En contra o Plano) que hoy van A favor.",
+                    ),
+                    "Var % prom.": st.column_config.TextColumn(
+                        "Var % prom.",
+                        help="Resultado medio actual de las señales del Setup, en % y ajustado a su dirección.",
+                    ),
+                    "Máx. a favor prom.": st.column_config.TextColumn(
+                        "Máx. a favor prom.",
+                        help="Promedio del mayor avance a favor (MFE) tras la señal: el potencial típico de ganancia.",
+                    ),
+                    "Máx. en contra prom.": st.column_config.TextColumn(
+                        "Máx. en contra prom.",
+                        help="Promedio del mayor retroceso en contra (MAE) tras la señal: cuánto suele moverse en tu contra antes de decidir.",
+                    ),
+                },
             )
         else:
             st.caption("Sin señales para resumir con los filtros actuales.")

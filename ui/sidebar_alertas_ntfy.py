@@ -9,11 +9,13 @@ from replay_engine import (
 )
 from signal_history import (
     ALCANCES_GRABACION_SENALES,
+    DIRECCIONES_GRABACION_SENALES,
     SignalHistoryManager,
     normalizar_alcance_grabacion,
+    normalizar_direccion_grabacion,
 )
 from ui.sidebar_helpers import ahora_ny_str, expander_persistente
-from ui.ticker_cache import render_boton_cargar_cache
+from ui.ticker_cache import precargar_campo_cache, render_boton_cargar_cache
 
 
 def _leer_secret_seguro(clave: str, default: str = "") -> str:
@@ -297,6 +299,14 @@ def render_notificaciones(
                     st.session_state[widget_key] = [
                         tk for tk in st.session_state[widget_key] if tk in set_disponibles
                     ]
+                if caja == "ambas":
+                    precargar_campo_cache(
+                        widget_key,
+                        opciones=todos_los_activos,
+                        callback_post=_on_cambio_caja_ntfy,
+                        callback_args=(caja,),
+                        disabled=deshab_senales,
+                    )
                 cn_1, cn_2 = st.columns([3.4, 0.75], vertical_alignment="bottom")
                 cn_1.multiselect(
                     label,
@@ -1024,6 +1034,12 @@ def _render_filtro_activos_grabacion(
                 if str(t).strip().upper() in set_radar
             ]
 
+        precargar_campo_cache(
+            clave_tickers,
+            opciones=tickers_radar,
+            mirror_keys=(mem_tickers_key,),
+            disabled=disabled,
+        )
         cg1, cg2 = st.columns([3.4, 0.75], vertical_alignment="bottom")
         tks_sel_raw = cg1.multiselect(
             "Activos específicos:",
@@ -1131,6 +1147,17 @@ def render_registro_senales(
         if str(t).strip().upper() in set_radar
     ]
 
+    if "radio_grabar_direccion" not in st.session_state:
+        st.session_state["radio_grabar_direccion"] = normalizar_direccion_grabacion(
+            st.session_state.get(
+                "_mem_grabar_direccion",
+                cfg.get("grabar_direccion", "Ambos"),
+            )
+        )
+    grabar_direccion = normalizar_direccion_grabacion(
+        st.session_state.get("radio_grabar_direccion", "Ambos")
+    )
+
     prev_grabar = bool(
         st.session_state.get("_prev_grabar_senales", st.session_state["toggle_grabar_senales"])
     )
@@ -1172,8 +1199,12 @@ def render_registro_senales(
                         sesion_retro_prev.get("favoritos_retro", favoritos_radar) or []
                     ),
                 }
+                if bool(st.session_state.get("_mem_retro_volver_vivo", False)):
+                    # 'Volver a en vivo al salir de la grabación': reactivar grabación en vivo.
+                    st.session_state["toggle_grabar_senales"] = True
             st.session_state["toggle_grabar_retrospectiva"] = False
             st.session_state.pop("chk_retro_definir_fin", None)
+            st.session_state.pop("chk_retro_volver_vivo", None)
 
         grabar_senales = bool(
             st.toggle(
@@ -1244,6 +1275,33 @@ def render_registro_senales(
                 disabled=False,
             )
 
+        def _sync_dir_cb() -> None:
+            st.session_state["_mem_grabar_direccion"] = normalizar_direccion_grabacion(
+                st.session_state.get("radio_grabar_direccion")
+            )
+
+        grabar_direccion = normalizar_direccion_grabacion(
+            st.radio(
+                "Grabar solo:",
+                options=list(DIRECCIONES_GRABACION_SENALES),
+                key="radio_grabar_direccion",
+                horizontal=True,
+                on_change=_sync_dir_cb,
+                help=(
+                    "Filtra qué señales se guardan en el historial (en vivo y retrospectivas): "
+                    "solo COMPRAS, solo VENTAS o ambas direcciones."
+                ),
+            )
+        )
+        st.session_state["_mem_grabar_direccion"] = grabar_direccion
+
+        def _fmt_dir_cap() -> str:
+            if grabar_direccion == "Compras":
+                return " · solo 🟢 Compras"
+            if grabar_direccion == "Ventas":
+                return " · solo 🔴 Ventas"
+            return ""
+
         def _fmt_alc_cap(alc: str, tks_esp: list[str]) -> str:
             if alc == "Favoritos":
                 return f"⭐ Favoritos ({len(favoritos_radar)})"
@@ -1254,14 +1312,14 @@ def render_registro_senales(
         n_grabadas = len(SignalHistoryManager.cargar_historial())
         if modo_replay_prev and grabar_retro:
             st.caption(
-                f"📼 Grabación retrospectiva activa ({_fmt_alc_cap(grabar_retro_alcance, grabar_retro_tickers)}) · "
+                f"📼 Grabación retrospectiva activa ({_fmt_alc_cap(grabar_retro_alcance, grabar_retro_tickers)}{_fmt_dir_cap()}) · "
                 f"Guardadas: **{n_grabadas}**"
             )
         elif modo_replay_prev:
             st.caption(f"⏸️ Grabación en vivo pausada en Replay · Guardadas: **{n_grabadas}**")
         elif grabar_senales:
             st.caption(
-                f"🟢 Grabación en vivo activa ({_fmt_alc_cap(grabar_vivo_alcance, grabar_vivo_tickers)}) · "
+                f"🟢 Grabación en vivo activa ({_fmt_alc_cap(grabar_vivo_alcance, grabar_vivo_tickers)}{_fmt_dir_cap()}) · "
                 f"Señales guardadas: **{n_grabadas}**"
             )
         else:
@@ -1610,6 +1668,30 @@ def render_registro_senales(
                             f"📼 Máx. grabada: **{etq_max_r}** · Sin fin (al salir de Replay completará hasta el presente)."
                         )
 
+                    if "chk_retro_volver_vivo" not in st.session_state:
+                        st.session_state["chk_retro_volver_vivo"] = bool(
+                            st.session_state.get("_mem_retro_volver_vivo", False)
+                        )
+
+                    def _sync_mem_retro_volver_vivo() -> None:
+                        st.session_state["_mem_retro_volver_vivo"] = bool(
+                            st.session_state.get("chk_retro_volver_vivo", False)
+                        )
+
+                    st.checkbox(
+                        "🔴 Volver a en vivo al salir de la grabación",
+                        key="chk_retro_volver_vivo",
+                        on_change=_sync_mem_retro_volver_vivo,
+                        help=(
+                            "Si lo marcas, al salir de Modo Replay (terminada la grabación retrospectiva) "
+                            "se activa automáticamente 🔴 Grabar señales en vivo. "
+                            "Si queda desmarcado, la grabación en vivo conserva el estado que tenía antes de entrar en Replay."
+                        ),
+                    )
+                    st.session_state["_mem_retro_volver_vivo"] = bool(
+                        st.session_state.get("chk_retro_volver_vivo", False)
+                    )
+
             def _sync_mem_replay_ficticias() -> None:
                 st.session_state["_mem_replay_operaciones_ficticias"] = bool(
                     st.session_state.get("chk_replay_operaciones_ficticias", False)
@@ -1652,6 +1734,7 @@ def render_registro_senales(
     cfg["grabar_vivo_tickers"] = list(grabar_vivo_tickers)
     cfg["grabar_retro_alcance"] = grabar_retro_alcance
     cfg["grabar_retro_tickers"] = list(grabar_retro_tickers)
+    cfg["grabar_direccion"] = grabar_direccion
     cfg["modo_replay"] = modo_replay
     cfg["replay_ts_iso"] = replay_ts_iso or ""
     cfg["replay_operaciones_ficticias"] = bool(
@@ -1664,6 +1747,7 @@ def render_registro_senales(
         "grabar_retrospectiva": bool(modo_replay and grabar_retro),
         "grabar_retro_alcance": grabar_retro_alcance,
         "grabar_retro_tickers": list(grabar_retro_tickers),
+        "grabar_direccion": grabar_direccion,
         "retro_fin_ts_iso": retro_fin_ts_iso if (modo_replay and grabar_retro) else "",
         "modo_replay": modo_replay,
         "replay_ts_iso": replay_ts_iso,

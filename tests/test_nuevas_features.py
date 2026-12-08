@@ -1019,7 +1019,7 @@ class TestNuevasFeatures(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             hist_csv = os.path.join(tmp, "senales_test.csv")
-            with patch.dict(os.environ, {"TRADING_HISTORY_CSV": hist_csv}):
+            with patch.dict(os.environ, {"TRADING_SIGNALS_CSV": hist_csv}):
                 df_ini = pd.DataFrame(
                     [
                         {
@@ -1067,7 +1067,7 @@ class TestNuevasFeatures(unittest.TestCase):
                 app_src = f"""
 import os, sys
 sys.path.insert(0, {ROOT_DIR!r})
-os.environ["TRADING_HISTORY_CSV"] = {hist_csv!r}
+os.environ["TRADING_SIGNALS_CSV"] = {hist_csv!r}
 import streamlit as st
 from ui.tab_historial_view import TabHistorialView
 
@@ -1077,7 +1077,7 @@ TabHistorialView().render(datos_mtf={{}}, grabar_activo=False, marco_activo="5m"
                 self.assertEqual(len(at.exception), 0, f"Excepciones init: {list(at.exception)}")
 
                 # Capturar identidad (id + arrow bytes) del st.data_editor antes de editar
-                ed_key = "editor_historial_0_Todos_Todos_Todos_Todos_0_p1_t10"
+                ed_key = "editor_historial_0_p1_t10"
                 base_antes = at.session_state[f"_base_df_{ed_key}"].copy()
 
                 # Simular que el usuario marca Operada=True en fila 1 (AMD) -> ejecuta callback y guarda en CSV
@@ -1106,7 +1106,7 @@ TabHistorialView().render(datos_mtf={{}}, grabar_activo=False, marco_activo="5m"
                 # Al activar el filtro 'Solo operadas', solo queda sig_2 y refresca limpio
                 at.checkbox(key="hist_filtro_operadas").set_value(True).run()
                 self.assertEqual(len(at.exception), 0)
-                ed_key_op = "editor_historial_0_Todos_Todos_Todos_Todos_1_p1_t10"
+                ed_key_op = "editor_historial_0_p1_t10"
                 self.assertEqual(at.session_state[f"_ids_{ed_key_op}"], ["sig_2"])
 
     def test_paginacion_tablas_y_mapas_de_calor_max_10_y_opcion_todos(self):
@@ -1150,7 +1150,7 @@ TabHistorialView().render(datos_mtf={{}}, grabar_activo=False, marco_activo="5m"
                 }
                 for i in range(14)
             ]
-            with patch.dict(os.environ, {"TRADING_HISTORY_CSV": hist_csv}):
+            with patch.dict(os.environ, {"TRADING_SIGNALS_CSV": hist_csv}):
                 from signal_history import SignalHistoryManager
 
                 SignalHistoryManager.guardar_historial(pd.DataFrame(filas_hist))
@@ -1158,7 +1158,7 @@ TabHistorialView().render(datos_mtf={{}}, grabar_activo=False, marco_activo="5m"
             app_src = f"""
 import os, sys
 sys.path.insert(0, {ROOT_DIR!r})
-os.environ["TRADING_HISTORY_CSV"] = {hist_csv!r}
+os.environ["TRADING_SIGNALS_CSV"] = {hist_csv!r}
 import pandas as pd
 import streamlit as st
 from positions_manager import PositionManager
@@ -1270,7 +1270,7 @@ TabPosicionesView().render(
             self.assertEqual(len(at.exception), 0)
             self.assertEqual(at.session_state["pag_num_hist_senales"], 2)
             self.assertEqual(
-                len(at.session_state["_ids_editor_historial_0_Todos_Todos_Todos_Todos_0_p2_t10"]),
+                len(at.session_state["_ids_editor_historial_0_p2_t10"]),
                 4,
             )
 
@@ -1388,7 +1388,7 @@ TabPosicionesView().render(
                 }
                 for i in range(14)
             ]
-            with patch.dict(os.environ, {"TRADING_HISTORY_CSV": hist_csv}):
+            with patch.dict(os.environ, {"TRADING_SIGNALS_CSV": hist_csv}):
                 from signal_history import SignalHistoryManager
 
                 SignalHistoryManager.guardar_historial(pd.DataFrame(filas_hist))
@@ -1396,7 +1396,7 @@ TabPosicionesView().render(
             app_src = f"""
 import os, sys
 sys.path.insert(0, {ROOT_DIR!r})
-os.environ["TRADING_HISTORY_CSV"] = {hist_csv!r}
+os.environ["TRADING_SIGNALS_CSV"] = {hist_csv!r}
 import pandas as pd
 import streamlit as st
 from positions_manager import PositionManager

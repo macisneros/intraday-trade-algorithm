@@ -32,6 +32,7 @@ from ui.table_controls import (
 )
 from ui.ticker_cache import (
     render_barra_guardar_cache_tabla,
+    precargar_campo_cache,
     render_boton_cargar_cache,
 )
 from ui.tab_posiciones_view import (
@@ -224,6 +225,10 @@ AYUDA_COLUMNAS_TABLA: dict[str, str] = {
         "(respetando el tope de exposición y capital libre)."
     ),
     "Inversion_$": "Capital total estimado que requiere la posición sugerida (Acciones × Precio actual).",
+    "R": (
+        "1R: distancia en dólares por acción entre el precio de entrada y el Stop Loss, según el método de "
+        "💼 Gestión de Riesgo. Es la unidad de riesgo: el TP está a R × tu ratio R:R y Riesgo $ = Acciones × R."
+    ),
     "SL": "Nivel sugerido de Stop Loss según el método configurado en 💼 Gestión de Riesgo (ATR, estructura o % fijo).",
     "TP": "Nivel objetivo de Take Profit calculado con tu Ratio Riesgo/Beneficio (R:R) a partir del precio actual y el SL.",
     "Riesgo_$": "Pérdida máxima estimada en dólares si se ejecuta el Stop Loss con las acciones sugeridas.",
@@ -320,14 +325,36 @@ class TabDecisionView:
         if isinstance(modelo_calibracion, dict) and modelo_calibracion.get("suficiente"):
             pred = CalibradorProbabilidad.predecir_probabilidad(modelo_calibracion, score)
             if pred.get("prob_pct") is not None:
-                return str(pred["etiqueta"])
+                ev_r = TabDecisionView.calcular_expectativa_r(
+                    float(pred["prob_pct"]), modelo_calibracion.get("objetivo_r", 1.0)
+                )
+                return f"{pred['etiqueta']} · EV {ev_r:+.2f}R"
             return "⚪ Sin datos"
         if isinstance(modelo_calibracion, dict):
             n_tot = int(modelo_calibracion.get("n_total", 0) or 0)
             min_m = int(modelo_calibracion.get("min_muestras", 20) or 20)
-            if n_tot > 0:
+            if n_tot > 0 or modelo_calibracion.get("activo"):
                 return f"⏳ Muestra baja ({n_tot}/{min_m})"
         return "⚪ Sin calibrar"
+
+    @staticmethod
+    def calcular_equilibrio_pct(objetivo_r) -> float:
+        """% de acierto mínimo para no perder dinero con objetivo +R y pérdida -1R: 1 / (1 + R)."""
+        try:
+            r_val = max(0.01, float(objetivo_r))
+        except (TypeError, ValueError):
+            r_val = 1.0
+        return 100.0 / (1.0 + r_val)
+
+    @staticmethod
+    def calcular_expectativa_r(prob_pct: float, objetivo_r) -> float:
+        """Expectativa por operación en R: p × R − (1 − p) (sin comisiones ni deslizamiento)."""
+        try:
+            r_val = max(0.01, float(objetivo_r))
+        except (TypeError, ValueError):
+            r_val = 1.0
+        p = max(0.0, min(1.0, float(prob_pct) / 100.0))
+        return p * r_val - (1.0 - p)
 
     @staticmethod
     def _estilizar_prob_exito(val) -> str:
@@ -336,6 +363,22 @@ class TabDecisionView:
             return "color: #90a4ae;"
         if txt.startswith("⏳"):
             return "color: #ffd54f; font-weight: 600;"
+        if "EV " in txt:
+            # Colorear por expectativa en R (lo que de verdad indica si la estrategia gana).
+            try:
+                ev = float(txt.rsplit("EV ", 1)[1].replace("R", "").strip())
+            except (TypeError, ValueError, IndexError):
+                ev = None
+            if ev is not None:
+                if ev >= 0.50:
+                    return "background-color: rgba(0, 230, 118, 0.16); color: #00e676; font-weight: 800;"
+                if ev >= 0.10:
+                    return "color: #69f0ae; font-weight: 700;"
+                if ev > -0.10:
+                    return "color: #cfd8dc; font-weight: 600;"
+                if ev > -0.50:
+                    return "color: #ffa726; font-weight: 700;"
+                return "background-color: rgba(255, 82, 82, 0.16); color: #ff5252; font-weight: 800;"
         try:
             pct = float(txt.split("%", 1)[0].strip())
         except (TypeError, ValueError):
@@ -364,9 +407,11 @@ class TabDecisionView:
         if vistas.get("volumen", True):
             cols.extend(["RVOL", "Rango_ORB_%", "ATR"])
         if vistas.get("estructura", True):
-            cols.extend(["Regimen", "Setup", "Ext_ATR", "Espacio", "Impulso"])
+            cols.extend(
+                ["Regimen", "Setup", "Ext_ATR", "Espacio", "Objetivo_R", "Metodo_R", "Impulso"]
+            )
         if vistas.get("gestion_riesgo", True):
-            cols.extend(["Acciones", "Inversion_$", "SL", "TP", "Riesgo_$"])
+            cols.extend(["Acciones", "Inversion_$", "R", "SL", "TP", "Riesgo_$"])
         if vistas.get("veredicto", True):
             cols.extend(["Confluencia", "Prob_1R", "Veredicto"])
         return cols
@@ -465,6 +510,7 @@ class TabDecisionView:
 
         riesgos_reales: dict = {}
         inversiones_reales: dict = {}
+        r_reales: dict = {}
         veredictos_finales: dict = {}
         gestion_riesgo_activa = bool(params.get("gestion_riesgo_activa", True))
         modo_replay_t1 = bool(params.get("modo_replay", False))
@@ -578,6 +624,12 @@ class TabDecisionView:
                     float(acc_val) if permitir_frac else int(acc_val)
                 )
                 df_ejecucion.at[idx_fila, "SL"] = f"${float(calc_vivo['sl']):,.2f}"
+                stop_dist_val = calc_vivo.get("stop_dist")
+                r_reales[idx_fila] = (
+                    f"${float(stop_dist_val):,.2f}"
+                    if stop_dist_val is not None and float(stop_dist_val) > 0.0
+                    else "-"
+                )
                 df_ejecucion.at[idx_fila, "TP"] = f"${float(calc_vivo['tp']):,.2f}"
                 inv_val = calc_vivo.get("inversion_usd")
                 inversiones_reales[idx_fila] = (
@@ -629,6 +681,9 @@ class TabDecisionView:
         df_ejecucion["Riesgo_$"] = [
             riesgos_reales.get(idx_fila, "-") for idx_fila in cuadro_est.index
         ]
+        df_ejecucion["R"] = [
+            r_reales.get(idx_fila, "-") for idx_fila in cuadro_est.index
+        ]
         def _fmt_acciones(v) -> str:
             if v == "-" or pd.isna(v):
                 return "-"
@@ -653,8 +708,10 @@ class TabDecisionView:
             else pd.Series("-", index=cuadro_est.index)
         )
         df_ejecucion["Prob_1R"] = [
-            self.formatear_prob_exito(modelo_calibracion, sc)
-            for sc in df_ejecucion["Confluencia"]
+            self.formatear_prob_exito(
+                CalibradorProbabilidad.modelo_para_activo(modelo_calibracion, tk_p), sc
+            )
+            for tk_p, sc in zip(df_ejecucion["Ticker"], df_ejecucion["Confluencia"])
         ]
 
         cfg_r_col = resolver_config_r_calibracion(params)
@@ -670,11 +727,28 @@ class TabDecisionView:
             else cfg_r_col["metodo_sl"]
         )
         etq_metodo_col = formatear_metodo_sl_corto(metodo_sl_col)
-        lbl_prob_col = f"Prob. Éxito ({etq_r_col} · {etq_metodo_col})"
+        obj_r_col_num = (
+            float(modelo_calibracion.get("objetivo_r"))
+            if isinstance(modelo_calibracion, dict) and modelo_calibracion.get("objetivo_r") is not None
+            else float(cfg_r_col.get("objetivo_r", 1.0) or 1.0)
+        )
+        equil_pct_col = self.calcular_equilibrio_pct(obj_r_col_num)
+        lbl_prob_col = f"Prob. Éxito ({etq_r_col} · {etq_metodo_col} · Equil. {equil_pct_col:.1f}%)"
         lbl_espacio_col = f"Espacio ({etq_r_esp})"
         leyenda_prob_5 = (
-            "- Niveles: **≥80%** Muy alta (verde destacado) · **60–79%** Alta (verde claro) · "
-            "**45–59%** Media (neutro) · **25–44%** Baja (naranja) · **<25%** Muy baja (rojo destacado)."
+            f"- **Equil. {equil_pct_col:.1f}%**: % de acierto mínimo para no perder con objetivo **{etq_r_col}** "
+            f"y pérdida -1R (= 1 ÷ (1 + R)). Una probabilidad por encima del equilibrio es ganadora aunque parezca baja.\n"
+            f"- **EV**: expectativa por operación en R = p × {obj_r_col_num:g} − (1 − p), sin comisiones ni deslizamiento. "
+            "Ej.: EV +0.30R = ganas en promedio 0.30 veces lo que arriesgas por operación.\n"
+            "- La probabilidad se busca **por activo**: solo con señales del mismo ticker grabadas con el mismo "
+            "**+R**, **método de 1R** y **Ajustes Avanzados**. Si ese activo no tiene muestra suficiente, se muestra **Muestra baja (n/20)**.\n"
+            "  - **EV > 0**: la estrategia gana dinero a largo plazo, aunque pierdas más veces de las que ganas.\n"
+            f"  - **EV = 0**: a largo plazo ni ganas ni pierdes. Es lo que pasa justo en el % de equilibrio "
+            f"({equil_pct_col:.1f}% con {etq_r_col}).\n"
+            "  - **EV < 0**: a largo plazo pierdes, aunque a veces aciertes mucho.\n"
+            "- Color según EV: **≥ +0.50R** verde destacado · **+0.10 a +0.49R** verde · **±0.10R** neutro · "
+            "**−0.10 a −0.49R** naranja · **≤ −0.50R** rojo destacado.\n"
+            "- **N** es el número de señales del rango de confluencia: con N pequeño el resultado es poco fiable."
         )
         if cfg_r_col["gestion_riesgo_activa"]:
             help_espacio_col = (
@@ -745,6 +819,7 @@ class TabDecisionView:
             "Inversion_$": st.column_config.TextColumn(
                 "Inversión $", help=AYUDA_COLUMNAS_TABLA["Inversion_$"]
             ),
+            "R": st.column_config.TextColumn("R", help=AYUDA_COLUMNAS_TABLA["R"]),
             "SL": st.column_config.TextColumn("SL", help=AYUDA_COLUMNAS_TABLA["SL"]),
             "TP": st.column_config.TextColumn("TP", help=AYUDA_COLUMNAS_TABLA["TP"]),
             "Riesgo_$": st.column_config.TextColumn(
@@ -815,6 +890,11 @@ class TabDecisionView:
             st.session_state["multiselect_favoritos_ejecucion"] = favoritos_validos
 
             st.markdown("#### ⭐ Favoritos")
+            precargar_campo_cache(
+                "multiselect_favoritos_ejecucion",
+                opciones=tickers_disponibles,
+                mirror_keys=("favoritos_ejecucion",),
+            )
             cfav1, cfav2 = st.columns([5.2, 0.45], vertical_alignment="bottom")
             favoritos_sel = cfav1.multiselect(
                 "Selecciona activos para fijar en Favoritos:",

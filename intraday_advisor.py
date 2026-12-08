@@ -408,6 +408,16 @@ class MultiTimeframeIntradayAdvisor(
             rr_obj = float(self.objetivo_r_calibracion)
         return float(stop_dist), float(rr_obj)
 
+    def _etiquetas_objetivo_espacio(self) -> tuple[str, str]:
+        """Etiquetas (+R objetivo, método de 1R) usadas para medir Espacio en múltiplos de R."""
+        if self.gestion_riesgo_activa:
+            rr_obj = float(self.ratio_rr)
+            metodo = str(self.metodo_sl)
+        else:
+            rr_obj = float(self.objetivo_r_calibracion)
+            metodo = str(self.sl_cfg_calibracion.get("metodo_sl", "ATR + Piso mínimo"))
+        return f"+{rr_obj:g}R", metodo
+
     def _extraer_atr(self, df_m: pd.DataFrame) -> float:
         for col_candidata in ("ATR", "ATR_14"):
             if col_candidata in df_m.columns:
@@ -1058,6 +1068,8 @@ class MultiTimeframeIntradayAdvisor(
             "Regimen": regimen,
             "Espacio": texto_espacio_final,
             "Room_R": espacio_info["room_r"],
+            "Objetivo_R": self._etiquetas_objetivo_espacio()[0],
+            "Metodo_R": self._etiquetas_objetivo_espacio()[1],
             **est,
             "Ind_Neto": ind["Ind_Neto"],
             "Flujo_Inst": flujo_inst,

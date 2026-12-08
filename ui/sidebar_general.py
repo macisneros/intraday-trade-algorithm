@@ -1,6 +1,10 @@
 import streamlit as st
 from ui.sidebar_helpers import OPCIONES_MARCO, estilo_activo, expander_persistente
 from ui.state_manager import IntradayStateManager
+from ui.ticker_cache import (
+    KEY_TOGGLE_CACHE_PRECARGADA,
+    reiniciar_precarga_cache,
+)
 
 
 def _al_cambiar_horario_extendido() -> None:
@@ -80,6 +84,25 @@ def render_config_y_radar(cfg: dict, modo_replay_activo: bool = False) -> dict:
             key="toggle_horario_extendido",
             on_change=_al_cambiar_horario_extendido,
             help="Activa datos de pre-mercado y post-mercado (04:00–20:00 NY) en lugar de solo sesión regular (09:30–15:59 NY).",
+        )
+
+        if KEY_TOGGLE_CACHE_PRECARGADA not in st.session_state:
+            st.session_state[KEY_TOGGLE_CACHE_PRECARGADA] = bool(
+                cfg.get("cache_precargada", False)
+            )
+
+        def _al_cambiar_cache_precargada() -> None:
+            reiniciar_precarga_cache()
+
+        cache_precargada = st.toggle(
+            "📋 Tickers precargados (caché)",
+            key=KEY_TOGGLE_CACHE_PRECARGADA,
+            on_change=_al_cambiar_cache_precargada,
+            help=(
+                "Los campos de tickers con botón 📋 vienen rellenos por defecto con los tickers "
+                "de la memoria caché. Puedes editarlos después; se vuelven a rellenar cuando "
+                "guardas una caché nueva."
+            ),
         )
 
         opciones_periodo = ["5d", "10d", "1mo", "60d"]
@@ -221,6 +244,7 @@ def render_config_y_radar(cfg: dict, modo_replay_activo: bool = False) -> dict:
         "solo_velas_cerradas": bool(solo_velas_cerradas),
         "sync_buffer_seg": int(sync_buffer_seg),
         "horario_extendido": bool(horario_extendido),
+        "cache_precargada": bool(cache_precargada),
         "periodo": periodo,
         "tickers": tickers_sel,
     }

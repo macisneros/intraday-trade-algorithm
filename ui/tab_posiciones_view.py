@@ -37,6 +37,7 @@ from ui.table_controls import (
 from ui.ticker_cache import (
     obtener_tickers_cache,
     render_barra_guardar_cache_tabla,
+    precargar_campo_cache,
     render_boton_cargar_cache,
     validar_tickers_manuales_multiselect,
 )
@@ -3763,6 +3764,10 @@ class TabPosicionesView:
                 st.session_state["pos_diario_filtro_tickers"] = list(
                     st.session_state["_mem_pos_diario_filtro_tickers"]
                 )
+            precargar_campo_cache(
+                "pos_diario_filtro_tickers",
+                mirror_keys=("_mem_pos_diario_filtro_tickers",),
+            )
             sel_d_prev = [
                 str(t).strip().upper()
                 for t in (st.session_state.get("pos_diario_filtro_tickers") or [])

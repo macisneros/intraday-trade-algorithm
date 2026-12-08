@@ -1,6 +1,6 @@
 import numpy as np
 import streamlit as st
-from ui.ticker_cache import render_boton_cargar_cache
+from ui.ticker_cache import precargar_campo_cache, render_boton_cargar_cache
 from positions_manager import PositionManager
 from stop_loss_calculator import METODOS_SL_VALIDOS, normalizar_metodo_sl
 from ui.sidebar_helpers import (
@@ -787,6 +787,11 @@ def render_contexto_macro(
                 st.session_state["macro_tickers_pausa_sel"] = [
                     t for t in st.session_state["macro_tickers_pausa_sel"] if t in opciones_pausa
                 ]
+            precargar_campo_cache(
+                "macro_tickers_pausa_sel",
+                opciones=opciones_pausa,
+                disabled=deshab_macro,
+            )
             cm_p1, cm_p2 = st.columns([3.4, 0.75], vertical_alignment="bottom")
             sel_pausa = cm_p1.multiselect(
                 "Activos pausados por noticia",

@@ -11,6 +11,8 @@ KEY_TICKERS_CACHE = "tickers_memoria_cache"
 KEY_TICKERS_CACHE_ORIGEN = "_tickers_memoria_cache_origen"
 _KEY_CACHE_CARGADA = "_tickers_memoria_cache_cargada_disco"
 _ARCHIVO_CACHE_DEFAULT = ".ticker_cache.json"
+KEY_TOGGLE_CACHE_PRECARGADA = "toggle_cache_precargada"
+_KEY_FIRMAS_APLICADAS = "_cache_precarga_firmas"
 
 
 def _ruta_archivo_cache() -> str:
@@ -354,6 +356,100 @@ def render_barra_guardar_cache_tabla(
         c_info.caption(
             f"💾 Caché vacía · Listo para cargar **{len(tks_objetivo)}** ticker(s)."
         )
+
+
+def cache_precargada_activa(session_state=None) -> bool:
+    ss = session_state if session_state is not None else st.session_state
+    return bool(ss.get(KEY_TOGGLE_CACHE_PRECARGADA, False))
+
+
+def _valor_cache_para_destino(cache_tks: list[str], info: dict):
+    modo = str(info.get("modo", "multiselect"))
+    opciones = info.get("opciones")
+    if modo == "multiselect" and opciones is not None:
+        set_opc = {str(o).strip().upper() for o in opciones if str(o).strip()}
+        tks = [t for t in cache_tks if t in set_opc]
+    else:
+        tks = list(cache_tks)
+    if not tks:
+        return None
+    if modo == "text_csv":
+        return ", ".join(tks)
+    if modo == "text_single":
+        return str(tks[0])
+    return list(tks)
+
+
+def consumir_precarga_pendiente(id_destino: str) -> list[str] | None:
+    """
+    Si el modo 'tickers precargados' está activo y la caché actual aún no se aplicó a
+    `id_destino`, la marca como aplicada y devuelve sus tickers; si no, devuelve None.
+    """
+    if not cache_precargada_activa():
+        return None
+    cache_tks = obtener_tickers_cache()
+    if not cache_tks:
+        return None
+    ss = st.session_state
+    firma = tuple(cache_tks)
+    firmas = ss.get(_KEY_FIRMAS_APLICADAS)
+    if not isinstance(firmas, dict):
+        firmas = {}
+    if firmas.get(id_destino) == firma:
+        return None
+    firmas[id_destino] = firma
+    ss[_KEY_FIRMAS_APLICADAS] = firmas
+    return list(cache_tks)
+
+
+def precargar_campo_cache(
+    destino_widget_key: str,
+    *,
+    modo: str = "multiselect",
+    opciones: list[str] | None = None,
+    mirror_keys: tuple[str, ...] = (),
+    callback_post=None,
+    callback_args: tuple = (),
+    disabled: bool = False,
+) -> bool:
+    """
+    Modo 'tickers precargados': llamar JUSTO ANTES de crear el widget `destino_widget_key`.
+    Escribe la caché en el campo la primera vez que se dibuja (o cuando cambia la caché o se
+    reactiva el modo) y luego respeta las ediciones del usuario. Funciona también dentro de
+    @st.fragment, porque no depende de una recarga completa de la app.
+    """
+    if disabled or not cache_precargada_activa():
+        return False
+    cache_tks = obtener_tickers_cache()
+    if not cache_tks:
+        return False
+    ss = st.session_state
+    firma = tuple(cache_tks)
+    firmas = ss.get(_KEY_FIRMAS_APLICADAS)
+    if not isinstance(firmas, dict):
+        firmas = {}
+    if firmas.get(destino_widget_key) == firma:
+        return False
+    firmas[destino_widget_key] = firma
+    ss[_KEY_FIRMAS_APLICADAS] = firmas
+    val = _valor_cache_para_destino(cache_tks, {"modo": modo, "opciones": opciones})
+    if val is None:
+        return False
+    try:
+        ss[destino_widget_key] = val
+        for mk in mirror_keys:
+            ss[mk] = list(val) if isinstance(val, list) else val
+        if callable(callback_post):
+            callback_post(*tuple(callback_args))
+    except Exception:
+        firmas.pop(destino_widget_key, None)
+        return False
+    return True
+
+
+def reiniciar_precarga_cache() -> None:
+    """Olvida qué campos ya recibieron la caché para volver a precargarlos todos."""
+    st.session_state[_KEY_FIRMAS_APLICADAS] = {}
 
 
 def render_boton_cargar_cache(

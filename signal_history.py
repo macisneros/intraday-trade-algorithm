@@ -67,6 +67,30 @@ ALCANCES_GRABACION_SENALES: tuple[str, ...] = (
 )
 
 
+DIRECCIONES_GRABACION_SENALES: tuple[str, ...] = (
+    "Ambos",
+    "Compras",
+    "Ventas",
+)
+
+
+def normalizar_direccion_grabacion(val) -> str:
+    txt = str(val or "").strip()
+    if txt in DIRECCIONES_GRABACION_SENALES:
+        return txt
+    return "Ambos"
+
+
+def direccion_permitida_grabacion(direccion: str | None, filtro) -> bool:
+    """True si la dirección ('COMPRA'/'VENTA') pasa el filtro 'Ambos'/'Compras'/'Ventas'."""
+    f = normalizar_direccion_grabacion(filtro)
+    if f == "Compras":
+        return direccion == "COMPRA"
+    if f == "Ventas":
+        return direccion == "VENTA"
+    return direccion in ("COMPRA", "VENTA")
+
+
 def normalizar_alcance_grabacion(val) -> str:
     txt = str(val or "").strip()
     if txt in ALCANCES_GRABACION_SENALES:
@@ -537,6 +561,7 @@ class SignalHistoryManager:
         params: dict | None = None,
         origen: str = "En vivo",
         tickers_permitidos: set[str] | list[str] | tuple[str, ...] | None = None,
+        direccion_grabacion: str | None = None,
     ) -> int:
         """Graba nuevas señales COMPRA/VENTA (sin datos de capital/sizing) solo si grabar_activo=True."""
         if not grabar_activo:
@@ -555,6 +580,9 @@ class SignalHistoryManager:
             if not permitidos_set:
                 return 0
         origen_norm = normalizar_origen_senal(origen)
+        if direccion_grabacion is None and isinstance(params, dict):
+            direccion_grabacion = params.get("grabar_direccion")
+        filtro_direccion = normalizar_direccion_grabacion(direccion_grabacion)
 
         hist = cls.cargar_historial()
         claves_existentes: set[tuple[str, str, str, str]] = set()
@@ -578,10 +606,22 @@ class SignalHistoryManager:
         cfg_r_sig = resolver_config_r_calibracion(params)
         objetivo_r_txt = str(cfg_r_sig.get("etiqueta_r", "+1R") or "+1R").strip()
         metodo_r_txt = str(cfg_r_sig.get("metodo_sl", "ATR + Piso mínimo") or "ATR + Piso mínimo").strip()
+        # Configuración completa de 1R al momento de grabar (para poder reutilizarla en Calibración).
+        config_r_snapshot = {
+            "objetivo_r": float(cfg_r_sig.get("objetivo_r", 1.0) or 1.0),
+            "gestion_riesgo_activa": bool(cfg_r_sig.get("gestion_riesgo_activa", False)),
+            **{
+                k: v
+                for k, v in (cfg_r_sig.get("sl_cfg") or {}).items()
+                if k != "delta_sl_pct"
+            },
+        }
 
         for _, fila in cuadro_est.iterrows():
             direccion = normalizar_direccion_veredicto(fila.get("Veredicto"))
             if direccion is None:
+                continue
+            if not direccion_permitida_grabacion(direccion, filtro_direccion):
                 continue
 
             ticker = str(fila.get("Ticker", "")).strip().upper()
@@ -672,6 +712,13 @@ class SignalHistoryManager:
                 marco=marco_str,
                 mult_macro=mult_macro_fila if np.isfinite(mult_macro_fila) else None,
             )
+            try:
+                snap_obj = json.loads(cfg_json) if cfg_json else {}
+                if isinstance(snap_obj, dict):
+                    snap_obj["config_r"] = config_r_snapshot
+                    cfg_json = json.dumps(snap_obj, ensure_ascii=False)
+            except Exception:
+                pass
 
             nuevas_filas.append(
                 {
@@ -1166,12 +1213,19 @@ class SignalHistoryManager:
         objetivo_r: float = 1.0,
         sl_cfg: dict | None = None,
         filtrar_por_config_grabada: bool = True,
+        params_ajustes: dict | None = None,
+        ajustes_objetivo: str | None = None,
     ) -> pd.DataFrame:
         """
         Evalúa el historial grabado para el múltiplo objetivo `+kR` y método de Stop Loss
         activos (`sl_cfg`). Cuando `filtrar_por_config_grabada=True` (por defecto), solo
         incluye señales grabadas cuyo `objetivo_r` y `metodo_r` coinciden con la configuración
         consultada (las señales antiguas sin esos campos solo aplican a `+1R` y `ATR + Piso mínimo`).
+        Si además se pasa `params_ajustes`, solo incluye señales cuyos `ajustes_avanzados`
+        grabados coinciden con los Ajustes Avanzados actuales (las que no los tienen se excluyen).
+        Si se pasa `ajustes_objetivo` (texto de Ajustes Avanzados grabado), se compara contra ese
+        texto en lugar de la configuración actual.
+        Deja en `out.attrs["excluidas_config"]` el conteo de señales excluidas por cada motivo.
         No modifica ni sobrescribe el archivo CSV en disco.
         """
         if df_hist is None or df_hist.empty:
@@ -1198,6 +1252,18 @@ class SignalHistoryManager:
         exitos_out: list[str] = []
         mfes_out: list[float] = []
         maes_out: list[float] = []
+        excluidas = {"objetivo_r": 0, "metodo_r": 0, "ajustes_avanzados": 0}
+        av_actual_por_marco: dict[str, str] = {}
+
+        def _av_actual(marco_row: str) -> str:
+            if marco_row not in av_actual_por_marco:
+                try:
+                    av_actual_por_marco[marco_row] = str(
+                        cls.construir_snapshot_config(params_ajustes, marco=marco_row)[1] or ""
+                    ).strip()
+                except Exception:
+                    av_actual_por_marco[marco_row] = ""
+            return av_actual_por_marco[marco_row]
 
         for _, row in out.iterrows():
             if filtrar_por_config_grabada:
@@ -1213,7 +1279,21 @@ class SignalHistoryManager:
                     if row_met
                     else (metodo_sl == "ATR + Piso mínimo")
                 )
-                if not (obj_ok and met_ok):
+                av_ok = True
+                if obj_ok and met_ok:
+                    row_av = str(row.get("ajustes_avanzados", "") or "").strip()
+                    if ajustes_objetivo is not None and str(ajustes_objetivo).strip():
+                        av_ok = bool(row_av) and row_av == str(ajustes_objetivo).strip()
+                    elif isinstance(params_ajustes, dict) and params_ajustes:
+                        marco_row = str(row.get("marco", "5m") or "5m").strip()
+                        av_ok = bool(row_av) and row_av == _av_actual(marco_row)
+                if not obj_ok:
+                    excluidas["objetivo_r"] += 1
+                elif not met_ok:
+                    excluidas["metodo_r"] += 1
+                elif not av_ok:
+                    excluidas["ajustes_avanzados"] += 1
+                if not (obj_ok and met_ok and av_ok):
                     exitos_out.append("")
                     mfes_out.append(np.nan)
                     maes_out.append(np.nan)
@@ -1348,4 +1428,5 @@ class SignalHistoryManager:
         out["exito_1r"] = exitos_out
         out["mfe_r_final"] = mfes_out
         out["mae_r_final"] = maes_out
+        out.attrs["excluidas_config"] = dict(excluidas)
         return out

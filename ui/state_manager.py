@@ -219,6 +219,7 @@ class IntradayStateManager:
         return {
             "marco": "5m",
             "auto_refresh": True,
+            "cache_precargada": False,
             "solo_velas_cerradas": bool(
                 getattr(config, "EVALUAR_SOLO_VELAS_CERRADAS", True)
             ),
@@ -382,6 +383,7 @@ class IntradayStateManager:
             "grabar_vivo_tickers": [],
             "grabar_retro_alcance": "Todos los activos",
             "grabar_retro_tickers": [],
+            "grabar_direccion": "Ambos",
             "modo_replay": False,
             "replay_ts_iso": "",
             "replay_operaciones_ficticias": False,
@@ -424,6 +426,10 @@ class IntradayStateManager:
                 cfg["marco"] = mapa["marco"]
             if "auto_refresh" in mapa:
                 cfg["auto_refresh"] = cls._parsear_bool(mapa["auto_refresh"], cfg["auto_refresh"])
+            if "cache_precargada" in mapa:
+                cfg["cache_precargada"] = cls._parsear_bool(
+                    mapa["cache_precargada"], cfg["cache_precargada"]
+                )
             if "solo_velas_cerradas" in mapa:
                 cfg["solo_velas_cerradas"] = cls._parsear_bool(
                     mapa["solo_velas_cerradas"], cfg["solo_velas_cerradas"]
@@ -793,6 +799,12 @@ class IntradayStateManager:
                     "Activos específicos",
                 ):
                     cfg[_k_alc] = str(mapa[_k_alc]).strip()
+            if "grabar_direccion" in mapa and str(mapa["grabar_direccion"]).strip() in (
+                "Ambos",
+                "Compras",
+                "Ventas",
+            ):
+                cfg["grabar_direccion"] = str(mapa["grabar_direccion"]).strip()
             for _k_tks in ("grabar_vivo_tickers", "grabar_retro_tickers"):
                 if _k_tks in mapa:
                     cfg[_k_tks] = cls._parsear_lista_tickers(mapa[_k_tks])
@@ -1173,6 +1185,17 @@ class IntradayStateManager:
             },
             {"parametro": "marco", "valor": params["marco"]},
             {"parametro": "auto_refresh", "valor": str(bool(params["auto_refresh"]))},
+            {
+                "parametro": "cache_precargada",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "cache_precargada",
+                            st.session_state.get("toggle_cache_precargada", False),
+                        )
+                    )
+                ),
+            },
             {
                 "parametro": "solo_velas_cerradas",
                 "valor": str(
@@ -1975,6 +1998,16 @@ class IntradayStateManager:
                 ),
             },
             {
+                "parametro": "grabar_direccion",
+                "valor": str(
+                    params.get(
+                        "grabar_direccion",
+                        st.session_state.get("_mem_grabar_direccion", "Ambos"),
+                    )
+                    or "Ambos"
+                ),
+            },
+            {
                 "parametro": "modo_replay",
                 "valor": str(
                     bool(
@@ -2069,6 +2102,7 @@ class IntradayStateManager:
                 marco_cfg if marco_cfg in cls.MARCOS_VALIDOS else "5m"
             )
             st.session_state["toggle_auto_refresh"] = bool(cfg.get("auto_refresh", True))
+            st.session_state["toggle_cache_precargada"] = bool(cfg.get("cache_precargada", False))
             st.session_state["toggle_solo_velas_cerradas"] = bool(
                 cfg.get(
                     "solo_velas_cerradas",
@@ -2623,6 +2657,11 @@ class IntradayStateManager:
             st.session_state["radio_grabar_retro_alcance"] = alc_retro_cfg
             st.session_state["_mem_grabar_retro_tickers"] = list(tks_retro_cfg)
             st.session_state["ms_grabar_retro_tickers"] = list(tks_retro_cfg)
+            dir_cfg = str(cfg.get("grabar_direccion", "Ambos") or "Ambos")
+            if dir_cfg not in ("Ambos", "Compras", "Ventas"):
+                dir_cfg = "Ambos"
+            st.session_state["_mem_grabar_direccion"] = dir_cfg
+            st.session_state["radio_grabar_direccion"] = dir_cfg
             st.session_state["toggle_modo_replay"] = bool(cfg.get("modo_replay", False))
             fict_cfg = bool(cfg.get("replay_operaciones_ficticias", False))
             st.session_state["chk_replay_operaciones_ficticias"] = fict_cfg

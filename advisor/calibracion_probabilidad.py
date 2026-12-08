@@ -259,7 +259,37 @@ class CalibradorProbabilidad:
         fuente: str = "Historial grabado",
         objetivo_r: float = 1.0,
         metodo_sl: str = "ATR + Piso mínimo",
+        por_activo: bool = False,
     ) -> dict:
+        if por_activo:
+            # Modelo global + un sub-modelo por activo (4º criterio: +R, método de R, Ajustes Avanzados y Activo).
+            modelo_g = cls.entrenar_desde_df(
+                df_senales,
+                marco=marco,
+                min_muestras=min_muestras,
+                fuente=fuente,
+                objetivo_r=objetivo_r,
+                metodo_sl=metodo_sl,
+                por_activo=False,
+            )
+            por_ticker: dict[str, dict] = {}
+            if isinstance(df_senales, pd.DataFrame) and not df_senales.empty and "ticker" in df_senales.columns:
+                tks_col = df_senales["ticker"].astype(str).str.strip().str.upper()
+                for tk in sorted(t for t in tks_col.unique() if t):
+                    m_tk = cls.entrenar_desde_df(
+                        df_senales[tks_col == tk],
+                        marco=marco,
+                        min_muestras=min_muestras,
+                        fuente=fuente,
+                        objetivo_r=objetivo_r,
+                        metodo_sl=metodo_sl,
+                        por_activo=False,
+                    )
+                    m_tk["activo"] = tk
+                    por_ticker[tk] = m_tk
+            modelo_g["por_ticker"] = por_ticker
+            return modelo_g
+
         obj_r_norm = normalizar_multiplo_r(objetivo_r, default=1.0)
         if not isinstance(df_senales, pd.DataFrame) or df_senales.empty:
             return {
@@ -379,6 +409,33 @@ class CalibradorProbabilidad:
         }
 
     @staticmethod
+    def modelo_para_activo(modelo: dict | None, ticker: str | None) -> dict | None:
+        """
+        Devuelve el sub-modelo del activo cuando el modelo se entrenó por activo.
+        Si el activo no tiene señales, devuelve un modelo vacío (muestra 0) — nunca el global.
+        """
+        if not isinstance(modelo, dict) or not isinstance(modelo.get("por_ticker"), dict):
+            return modelo
+        tk = str(ticker or "").strip().upper()
+        sub_m = modelo["por_ticker"].get(tk)
+        if isinstance(sub_m, dict):
+            return sub_m
+        return {
+            "suficiente": False,
+            "n_total": 0,
+            "exitos_total": 0,
+            "tasa_base_pct": None,
+            "marco": modelo.get("marco", "Todos"),
+            "fuente": modelo.get("fuente", ""),
+            "objetivo_r": modelo.get("objetivo_r", 1.0),
+            "metodo_sl": modelo.get("metodo_sl", ""),
+            "config_mezcladas": False,
+            "min_muestras": int(modelo.get("min_muestras", CalibradorProbabilidad.MIN_MUESTRAS_DEFAULT)),
+            "bins": [],
+            "activo": tk,
+        }
+
+    @staticmethod
     def predecir_probabilidad(modelo: dict | None, score: float | None) -> dict:
         """Devuelve la probabilidad calibrada de +1R para un valor de Confluencia dado."""
         if score is None or not np.isfinite(float(score)):
@@ -486,24 +543,40 @@ class CalibradorProbabilidad:
         df_spy = df_spy_all.get(marco) if isinstance(df_spy_all, dict) else None
 
         filas: list[dict] = []
+        errores: dict[str, str] = {}
+        asegurar = getattr(advisor, "_asegurar_indicadores", None)
         for tk, info in datos_mtf.items():
             if not isinstance(info, dict):
                 continue
-            df_m = info.get(marco)
-            if not isinstance(df_m, pd.DataFrame) or len(df_m) < 40:
+            df_raw = info.get(marco)
+            if not isinstance(df_raw, pd.DataFrame) or len(df_raw) < 40:
                 continue
             try:
+                # Igual que en vivo: el motor necesita las columnas de indicadores (ST_Dir, ATR, RVOL...)
+                if callable(asegurar):
+                    df_m = asegurar(df_raw)
+                    dfs_prep = {}
+                    for m_k, df_k in info.items():
+                        if isinstance(df_k, pd.DataFrame) and not df_k.empty:
+                            dfs_prep[m_k] = asegurar(df_k)
+                        else:
+                            dfs_prep[m_k] = None
+                    dfs_prep[marco] = df_m
+                else:
+                    df_m = df_raw
+                    dfs_prep = info
                 series = _construir_series_historicas(
                     advisor=advisor,
                     ticker=str(tk),
                     marco=str(marco),
                     df_m=df_m,
-                    dfs_prep=info,
+                    dfs_prep=dfs_prep,
                     df_spy=df_spy,
                     es_swing=es_swing,
                     max_velas=max_velas,
                 )
-            except Exception:
+            except Exception as exc:
+                errores[str(tk)] = f"{type(exc).__name__}: {exc}"
                 continue
 
             scores = series.get("score_total")
@@ -606,4 +679,8 @@ class CalibradorProbabilidad:
                             )
                 dir_prev = dir_cur
 
-        return pd.DataFrame(filas)
+        out = pd.DataFrame(
+            filas, columns=["ticker", "marco", "confluencia", "exito_1r", "mfe_r_final", "mae_r_final"]
+        )
+        out.attrs["errores"] = errores
+        return out

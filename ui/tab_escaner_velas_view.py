@@ -30,6 +30,7 @@ from ui.ticker_cache import (
     cargar_lista_ui_desde_disco,
     guardar_lista_ui_en_disco,
     render_barra_guardar_cache_tabla,
+    precargar_campo_cache,
     render_boton_cargar_cache,
 )
 
@@ -185,6 +186,11 @@ class TabEscanerVelasView:
                     st.session_state.get("_mem_premarket_tickers_extra", "") or ""
                 )
 
+            precargar_campo_cache(
+                "premarket_tickers_extra",
+                modo="text_csv",
+                mirror_keys=("_mem_premarket_tickers_extra",),
+            )
             cp_uni, cp_inp, cp_cache, cp_btn = st.columns(
                 [1.55, 1.75, 0.36, 1.05], vertical_alignment="bottom"
             )
@@ -682,11 +688,14 @@ class TabEscanerVelasView:
                 if str(t).upper() not in tickers_rad_norm
             ]
             if candidatos_enviar:
+                precargar_campo_cache(
+                    "premarket_enviar_radar_sel",
+                    opciones=candidatos_enviar,
+                )
                 cs1, cs_c, cs2 = st.columns([2.85, 0.36, 1.2], vertical_alignment="bottom")
                 sel_enviar = cs1.multiselect(
                     "Enviar gappers al Radar:",
                     options=candidatos_enviar,
-                    default=[],
                     placeholder="Selecciona los tickers que deseas enviar al Radar...",
                     key="premarket_enviar_radar_sel",
                 )
@@ -1008,7 +1017,11 @@ class TabEscanerVelasView:
             fila["Confluencia"] = fila["Score_Total"]
         if "Confluencia" in fila.columns:
             fila["Prob_1R"] = TabDecisionView.formatear_prob_exito(
-                modelo_calibracion, fila["Confluencia"].iloc[0]
+                CalibradorProbabilidad.modelo_para_activo(
+                    modelo_calibracion,
+                    str(fila["Ticker"].iloc[0]) if "Ticker" in fila.columns else "",
+                ),
+                fila["Confluencia"].iloc[0],
             )
 
         cols_presentes = [c for c in cls.COLUMNAS_RESUMEN_GRAFICO if c in fila.columns]
@@ -1231,6 +1244,12 @@ class TabEscanerVelasView:
                 guardar_lista_ui_en_disco("tab3_grafico", tks_n, activo=act_n)
                 st.session_state["_disk_tab3_lista_sig"] = (tuple(tks_n), act_n)
 
+            precargar_campo_cache(
+                "tab3_lista_grafico_sel",
+                opciones=opciones_grafico,
+                mirror_keys=("_mem_tab3_lista_grafico_sel",),
+                callback_post=_persistir_lista_tab3_cb,
+            )
             c_ml, c_mc = st.columns([5.2, 0.45], vertical_alignment="bottom")
             lista_sel = c_ml.multiselect(
                 "Lista de activos para graficar:",

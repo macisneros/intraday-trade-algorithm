@@ -935,6 +935,7 @@ class IntradayDashboardApp:
             "grabar_retrospectiva",
             "grabar_retro_alcance",
             "grabar_retro_tickers",
+            "grabar_direccion",
             "retro_fin_ts_iso",
             "replay_operaciones_ficticias",
             "ntfy_activo",
@@ -1472,21 +1473,27 @@ class IntradayDashboardApp:
             datos_mtf=datos_mtf,
         )
 
+        # La Prob. Éxito se busca por 3 criterios: +R, método de cálculo de 1R y Ajustes Avanzados.
         cfg_r_tablero = resolver_config_r_calibracion(params)
         firma_r_tablero = cfg_r_tablero["firma"]
+        firma_ajustes_tab = str(
+            SignalHistoryManager.construir_snapshot_config(params, marco=marco_activo)[1] or ""
+        ).strip()
+        clave_modelo_tab = (str(marco_activo), firma_r_tablero, firma_ajustes_tab)
         modelos_map_ss = st.session_state.get("_modelos_calibracion_por_firma")
         cal_cache_ss = st.session_state.get("_modelo_calibracion_activo")
         modelo_calibracion = None
         if (
             isinstance(modelos_map_ss, dict)
-            and isinstance(modelos_map_ss.get((str(marco_activo), firma_r_tablero)), dict)
-            and modelos_map_ss[(str(marco_activo), firma_r_tablero)].get("suficiente")
+            and isinstance(modelos_map_ss.get(clave_modelo_tab), dict)
+            and modelos_map_ss[clave_modelo_tab].get("suficiente")
         ):
-            modelo_calibracion = modelos_map_ss[(str(marco_activo), firma_r_tablero)]
+            modelo_calibracion = modelos_map_ss[clave_modelo_tab]
         elif (
             isinstance(cal_cache_ss, dict)
             and cal_cache_ss.get("marco") == marco_activo
             and cal_cache_ss.get("firma_r") == firma_r_tablero
+            and cal_cache_ss.get("firma_av") == firma_ajustes_tab
             and isinstance(cal_cache_ss.get("modelo"), dict)
             and cal_cache_ss["modelo"].get("suficiente")
         ):
@@ -1494,7 +1501,7 @@ class IntradayDashboardApp:
         else:
             velas_map_ss = st.session_state.get("_cal_velas_por_firma")
             df_velas_tab = (
-                velas_map_ss.get((str(marco_activo), firma_r_tablero))
+                velas_map_ss.get(clave_modelo_tab)
                 if isinstance(velas_map_ss, dict)
                 else None
             )
@@ -1516,10 +1523,11 @@ class IntradayDashboardApp:
                 hist_cal_sig = (
                     str(marco_activo),
                     firma_r_tablero,
+                    firma_ajustes_tab,
                     int(len(df_hist_cal)),
                     str(df_hist_cal["id"].iloc[-1]) if (not df_hist_cal.empty and "id" in df_hist_cal.columns) else "",
                     n_vel_tab,
-                    4,
+                    5,
                 )
                 snap_cal_hist = st.session_state.get("_modelo_cal_hist_tablero_cache")
                 if (
@@ -1536,6 +1544,7 @@ class IntradayDashboardApp:
                             datos_mtf_raw,
                             objetivo_r=cfg_r_tablero["objetivo_r"],
                             sl_cfg=cfg_r_tablero["sl_cfg"],
+                            params_ajustes=params,
                         )
                         partes_tab.append(df_hist_r_tab)
                     if n_vel_tab > 0:
@@ -1547,18 +1556,36 @@ class IntradayDashboardApp:
                         fuente="Historial + Velas" if n_vel_tab > 0 else "Historial grabado",
                         objetivo_r=cfg_r_tablero["objetivo_r"],
                         metodo_sl=cfg_r_tablero["metodo_sl"],
+                        por_activo=True,
                     )
                     st.session_state["_modelo_cal_hist_tablero_cache"] = (hist_cal_sig, m_hist)
                 if m_hist.get("suficiente") or int(m_hist.get("n_total", 0) or 0) > 0:
                     modelo_calibracion = m_hist
 
-        tab1, tab2, tab3, tab4, tab5 = st.tabs([
+        etiquetas_tabs = [
             "1️⃣ Radar y Decisión",
             "2️⃣ Volumen e Indicadores",
             "3️⃣ Gráfico y Estructura",
             "4️⃣ Señales y Calibración",
             "5️⃣ Posiciones y Diario",
-        ])
+        ]
+        # Pestaña inicial desde la URL (?tab=N), que el script de memoria mantiene al día al cambiar de pestaña:
+        # así, al recargar (F5), la app abre directamente la última pestaña sin pasar por la 1.
+        tab_default = None
+        try:
+            raw_tab = st.query_params.get("tab")
+            if isinstance(raw_tab, list):
+                raw_tab = raw_tab[0] if raw_tab else None
+            idx_tab = int(str(raw_tab).strip()) if raw_tab is not None else 0
+            if 1 <= idx_tab <= len(etiquetas_tabs):
+                tab_default = etiquetas_tabs[idx_tab - 1]
+        except (TypeError, ValueError):
+            tab_default = None
+        try:
+            tab1, tab2, tab3, tab4, tab5 = st.tabs(etiquetas_tabs, default=tab_default)
+        except TypeError:
+            tab1, tab2, tab3, tab4, tab5 = st.tabs(etiquetas_tabs)
+        self._inyectar_memoria_tab_principal()
 
         favoritos_premarket = list(
             dict.fromkeys(
@@ -1713,6 +1740,109 @@ class IntradayDashboardApp:
 
         with slot_barra_estado:
             barra_sincronizacion()
+
+    _JS_MEMORIA_TAB_PRINCIPAL = """<html><body><script>
+(function() {
+  try {
+    const hostWin = window.parent;
+    const doc = hostWin.document;
+    const LS_KEY = "warren_tab_principal_idx";
+    const QP = "tab";
+    const MARCA = "Radar y Decisi";
+    const SEL_TAB = '[data-testid="stTab"], [data-baseweb="tab"], button[role="tab"]';
+    const SEL_CONT = '[data-testid="stTabs"], [data-baseweb="tab-list"]';
+
+    const tabsPrincipales = function() {
+      const contenedores = doc.querySelectorAll(SEL_CONT);
+      for (const cont of contenedores) {
+        const tabs = Array.from(cont.querySelectorAll(SEL_TAB)).filter(function(t) {
+          return t.closest(SEL_CONT) === cont;
+        });
+        for (const t of tabs) {
+          if ((t.innerText || "").indexOf(MARCA) !== -1) { return tabs; }
+        }
+      }
+      return null;
+    };
+    const leerGuardada = function() {
+      try {
+        const v = parseInt(hostWin.localStorage.getItem(LS_KEY) || "", 10);
+        return (v >= 1 && v <= 9) ? v : null;
+      } catch (err) { return null; }
+    };
+
+    // Mantener ?tab=N en la URL: Streamlit reescribe la URL al cambiar sus query params,
+    // así que se envuelve replaceState/pushState para conservar siempre la pestaña guardada.
+    if (!hostWin.__warrenTabHistoryPatch) {
+      hostWin.__warrenTabHistoryPatch = true;
+      const conTab = function(url) {
+        const idx = leerGuardada();
+        if (!idx) { return url; }
+        try {
+          const u = new hostWin.URL(url == null ? hostWin.location.href : String(url), hostWin.location.href);
+          u.searchParams.set(QP, String(idx));
+          return u.toString();
+        } catch (err) { return url; }
+      };
+      const origReplace = hostWin.history.replaceState.bind(hostWin.history);
+      const origPush = hostWin.history.pushState.bind(hostWin.history);
+      hostWin.history.replaceState = function(state, title, url) { return origReplace(state, title, conTab(url)); };
+      hostWin.history.pushState = function(state, title, url) { return origPush(state, title, conTab(url)); };
+      hostWin.__warrenTabFijarUrl = function() { origReplace(hostWin.history.state, "", conTab(null)); };
+    }
+
+    // Guardar la pestaña principal elegida (un solo listener por carga de página).
+    if (!hostWin.__warrenTabMemListener) {
+      hostWin.__warrenTabMemListener = true;
+      doc.addEventListener("click", function(e) {
+        if (!e.isTrusted) { return; }
+        const tab = e.target && e.target.closest ? e.target.closest(SEL_TAB) : null;
+        if (!tab) { return; }
+        const tabs = tabsPrincipales();
+        const pos = tabs ? tabs.indexOf(tab) : -1;
+        if (pos === -1) { return; }
+        hostWin.__warrenTabRestaurada = true;
+        try { hostWin.localStorage.setItem(LS_KEY, String(pos + 1)); } catch (err) {}
+        try { hostWin.__warrenTabFijarUrl(); } catch (err) {}
+      }, true);
+    }
+
+    // Respaldo: si la URL no traía ?tab (p. ej. enlace sin parámetros), abrir la guardada al cargar.
+    if (hostWin.__warrenTabRestaurada || hostWin.__warrenTabRestaurando) { return; }
+    hostWin.__warrenTabRestaurando = true;
+    const guardada = leerGuardada();
+    try { hostWin.__warrenTabFijarUrl(); } catch (err) {}
+    if (!guardada) { hostWin.__warrenTabRestaurada = true; return; }
+    let intentos = 0;
+    const timer = hostWin.setInterval(function() {
+      intentos += 1;
+      if (hostWin.__warrenTabRestaurada || intentos > 240) {
+        hostWin.clearInterval(timer);
+        hostWin.__warrenTabRestaurada = true;
+        return;
+      }
+      const tabs = tabsPrincipales();
+      if (!tabs) { return; }
+      const objetivo = tabs[guardada - 1];
+      if (objetivo && objetivo.getAttribute("aria-selected") !== "true") {
+        objetivo.click();
+      }
+      hostWin.__warrenTabRestaurada = true;
+      hostWin.clearInterval(timer);
+    }, 250);
+  } catch (err) {}
+})();
+</script></body></html>"""
+
+    @classmethod
+    def _inyectar_memoria_tab_principal(cls) -> None:
+        """Recuerda la pestaña principal activa (localStorage) y la reabre al recargar la página (F5)."""
+        try:
+            import streamlit.components.v1 as components
+
+            components.html(cls._JS_MEMORIA_TAB_PRINCIPAL, height=0, width=0)
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

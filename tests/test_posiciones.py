@@ -933,12 +933,17 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 at.run()
                 self.assertEqual(len(at.exception), 0)
 
-                # Botones de apertura en vivo no se renderizan en fin de semana
+                # Botones de apertura en vivo quedan deshabilitados en fin de semana
+                # hasta marcar "Habilitar operación fuera de mercado".
                 claves_botones = {b.key for b in at.button}
-                self.assertNotIn("btn_tab1_tomar_posicion", claves_botones)
-                self.assertNotIn("btn_abrir_pos_radar", claves_botones)
+                for clave_btn in ("btn_tab1_tomar_posicion", "btn_abrir_pos_radar"):
+                    if clave_btn in claves_botones:
+                        self.assertTrue(at.button(key=clave_btn).disabled, clave_btn)
                 self.assertTrue(
-                    any("fin de semana" in str(i.value).lower() for i in at.info),
+                    any(
+                        "fin de semana" in str(m.value).lower()
+                        for m in list(at.info) + list(at.warning)
+                    ),
                     "Debe informar que la bolsa no opera fines de semana.",
                 )
 
@@ -1038,7 +1043,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 at.time_input(key="pos_man_hora").set_value(dt_time(1, 5)).run()
                 self.assertTrue(at.button(key="btn_abrir_pos_manual").disabled)
                 self.assertTrue(
-                    any("01:05" in str(e.value) for e in at.error),
+                    any("01:05" in str(e.value) for e in list(at.error) + list(at.warning)),
                     "Debe rechazar hora 01:05 NY fuera de horario de bolsa.",
                 )
 

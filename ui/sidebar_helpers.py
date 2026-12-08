@@ -4,7 +4,7 @@ import math
 from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
-from ui.ticker_cache import render_boton_cargar_cache
+from ui.ticker_cache import precargar_campo_cache, render_boton_cargar_cache
 
 
 MARCOS_INTRADIA = ["5m", "15m", "1h"]
@@ -1145,6 +1145,11 @@ def render_barra_filtros_mapas_calor(
 
     seleccionados: list[str] = []
     if c_esp is not None and modo == "Activos en específico":
+        precargar_campo_cache(
+            "filtro_filas_especificos",
+            opciones=opciones_seguras,
+            callback_post=_on_cambio_filas,
+        )
         c_esp.multiselect(
             "Activos en específico",
             options=opciones_seguras,

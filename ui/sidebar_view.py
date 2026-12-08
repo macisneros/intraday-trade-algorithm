@@ -53,6 +53,13 @@ class IntradaySidebarView:
             )
             or "Todos los activos"
         )
+        completo["grabar_direccion"] = str(
+            st.session_state.get(
+                "_mem_grabar_direccion",
+                completo.get("grabar_direccion", "Ambos"),
+            )
+            or "Ambos"
+        )
         completo["grabar_retro_tickers"] = list(
             st.session_state.get(
                 "_mem_grabar_retro_tickers",
