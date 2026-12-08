@@ -108,6 +108,7 @@ def ejecutar_consola():
         espacio_min_tp_pct=getattr(config, "ESPACIO_MIN_TP_PCT", 50.0),
         espacio_min_atr=getattr(config, "ESPACIO_MIN_ATR", 1.50),
         espacio_solo_con_veredicto=getattr(config, "ESPACIO_SOLO_CON_VEREDICTO", False),
+        espacio_incluir_orb=getattr(config, "ESPACIO_INCLUIR_ORB", True),
         deteccion_desaceleracion_activa=getattr(
             config, "DETECCION_DESACELERACION_ACTIVA", True
         ),

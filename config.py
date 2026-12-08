@@ -79,6 +79,7 @@ MULT_ESTRUCTURA_ACTIVO = True        # Compatibilidad heredada (True cuando Rég
 FILTRO_ESPACIO_NIVELES = True    # Bloquea entradas con resistencia/soporte mayor demasiado cerca
 ESPACIO_MIN_TP_PCT = 50.0        # Porcentaje mínimo del camino al TP que debe estar libre (50% = mitad del recorrido)
 ESPACIO_MIN_ATR = 1.50           # Distancia mínima libre en múltiplos de ATR cuando Gestión de Riesgo está desactivada
+ESPACIO_INCLUIR_ORB = True       # True = ORB High/Low cuentan como obstáculos en el Espacio (intradía)
 ESPACIO_SOLO_CON_VEREDICTO = False  # True = solo calcula Espacio cuando hay señal/aviso específico (oculta en ESPERAR / NEUTRAL)
 
 # Alineación Multi-Timeframe (5m / 15m / 1h / 4h / 1D / 1W)

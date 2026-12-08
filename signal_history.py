@@ -538,6 +538,7 @@ class SignalHistoryManager:
         esp_tp_pct = round(float(params.get("espacio_min_tp_pct", 50.0)), 1)
         esp_atr = round(float(params.get("espacio_min_atr", 1.50)), 2)
         esp_solo_ver = bool(params.get("espacio_solo_con_veredicto", False))
+        esp_orb = bool(params.get("espacio_incluir_orb", True))
         gestion_riesgo_on = bool(params.get("gestion_riesgo_activa", True))
 
         exigir_mtf = bool(params.get("exigir_alineacion_mtf", True))
@@ -667,6 +668,9 @@ class SignalHistoryManager:
                 "espacio_min_tp_pct": esp_tp_pct,
                 "espacio_min_atr": esp_atr,
                 "espacio_solo_con_veredicto": esp_solo_ver,
+                # Solo se anota cuando está activo: las señales grabadas antes de existir esta
+                # opción (sin ORB) siguen coincidiendo con la configuración "desactivada".
+                **({"espacio_incluir_orb": True} if esp_orb else {}),
                 "exigir_alineacion_mtf": exigir_mtf,
                 "mtf_modo_seleccion": mtf_modo,
                 "marcos_consenso_mtf": marcos_efectivos,

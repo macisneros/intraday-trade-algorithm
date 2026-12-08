@@ -102,6 +102,7 @@ class MultiTimeframeIntradayAdvisor(
         espacio_solo_con_veredicto: bool = getattr(
             config, "ESPACIO_SOLO_CON_VEREDICTO", False
         ),
+        espacio_incluir_orb: bool = getattr(config, "ESPACIO_INCLUIR_ORB", True),
         deteccion_desaceleracion_activa: bool = getattr(
             config, "DETECCION_DESACELERACION_ACTIVA", True
         ),
@@ -304,6 +305,7 @@ class MultiTimeframeIntradayAdvisor(
             "delta_sl_pct": float(_delta_val_cal) if _tipo_delta_cal == "%" else 0.0,
         }
         self.espacio_solo_con_veredicto = bool(espacio_solo_con_veredicto)
+        self.espacio_incluir_orb = bool(espacio_incluir_orb)
         self.deteccion_desaceleracion_activa = bool(deteccion_desaceleracion_activa)
         self.sensibilidad_desaceleracion = normalizar_sensibilidad_desaceleracion(
             sensibilidad_desaceleracion
@@ -582,6 +584,16 @@ class MultiTimeframeIntradayAdvisor(
         )
 
         niveles_clave = self.extraer_niveles_clave(dfs_prep, marco)
+        if self.espacio_incluir_orb and not es_swing:
+            # ORB High / Low como obstáculos del Espacio (solo existen tras el rango inicial).
+            niveles_clave = dict(niveles_clave or {})
+            for nombre_orb, val_orb in (("ORB High", orb_h), ("ORB Low", orb_l)):
+                try:
+                    v = float(val_orb) if val_orb is not None else float("nan")
+                except (TypeError, ValueError):
+                    v = float("nan")
+                if np.isfinite(v) and v > 0.0:
+                    niveles_clave[nombre_orb] = round(v, 4)
         if dir_base in ("COMPRA", "VENTA"):
             stop_dist_ref, rr_obj_esp = self._calcular_1r_y_objetivo_espacio(
                 precio=precio,
@@ -1000,14 +1012,12 @@ class MultiTimeframeIntradayAdvisor(
             sl = np.nan
             tp = np.nan
 
-        dir_espacio_usd = dir_espacio
         if (
             self.espacio_solo_con_veredicto
             and dir_espacio is None
             and veredicto in (ESTADO_COMPRA, ESTADO_VENTA, ESTADO_COMPRA_DESAC, ESTADO_VENTA_DESAC)
         ):
             dir_espacio_fsm = "COMPRA" if veredicto.startswith("COMPRA") else "VENTA"
-            dir_espacio_usd = dir_espacio_fsm
             stop_dist_fsm, rr_obj_fsm = self._calcular_1r_y_objetivo_espacio(
                 precio=precio,
                 atr=atr,
@@ -1038,17 +1048,8 @@ class MultiTimeframeIntradayAdvisor(
         # 1R ($/acción) usado para medir el Espacio y la distancia en $ hasta el obstáculo.
         r_espacio_usd = espacio_info.get("stop_dist")
         espacio_usd = espacio_info.get("dist_usd")
-        if (
-            espacio_usd is None
-            and espacio_info.get("texto_espacio") == "Libre"
-            and dir_espacio_usd in ("COMPRA", "VENTA")
-        ):
-            # Ningún nivel clave delante: solo el ORB High (compra) / ORB Low (venta) si queda
-            # por delante del precio. Si tampoco hay ORB delante, no se muestra monto.
-            if dir_espacio_usd == "COMPRA" and orb_h is not None and float(orb_h) > precio:
-                espacio_usd = round(float(orb_h) - precio, 4)
-            elif dir_espacio_usd == "VENTA" and orb_l is not None and 0.0 < float(orb_l) < precio:
-                espacio_usd = round(precio - float(orb_l), 4)
+        # Si es "Libre" sin ningún obstáculo delante, no hay monto. El ORB solo cuenta cuando
+        # está activada "Incluir ORB High/Low como obstáculos" (entonces ya entra como nivel).
         if texto_espacio_final == "-":
             r_espacio_usd = None
             espacio_usd = None
@@ -1085,6 +1086,11 @@ class MultiTimeframeIntradayAdvisor(
             "ATR": round(float(atr), 4),
             "Ext_ATR": round(ext_vwap_atr, 2),
             "Regimen": regimen,
+            # Dirección de la tendencia según el ADX: +1 si +DI > −DI, −1 si −DI > +DI, 0 si empatan.
+            "Dir_Tendencia": (
+                1 if float(ind.get("Plus_DI", 0.0)) > float(ind.get("Minus_DI", 0.0))
+                else (-1 if float(ind.get("Minus_DI", 0.0)) > float(ind.get("Plus_DI", 0.0)) else 0)
+            ),
             "Espacio": texto_espacio_final,
             "Room_R": espacio_info["room_r"],
             "R_Espacio": r_espacio_usd,

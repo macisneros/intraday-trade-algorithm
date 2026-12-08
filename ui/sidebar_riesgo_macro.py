@@ -1298,6 +1298,23 @@ def render_ajustes_avanzados(
             )
         )
 
+        if "chk_espacio_incluir_orb" not in st.session_state:
+            st.session_state["chk_espacio_incluir_orb"] = bool(
+                cfg.get("espacio_incluir_orb", True)
+            )
+        espacio_incluir_orb_sel = st.checkbox(
+            "Incluir ORB High/Low como obstáculos",
+            key="chk_espacio_incluir_orb",
+            disabled=not espacio_niveles_activo,
+            help=(
+                "El ORB High (para compras) y el ORB Low (para ventas) cuentan como techo/piso en el "
+                "**Espacio**, igual que los niveles de ayer y del pre-market: afecta al texto, al bloqueo "
+                "'ESPERAR (CERCA ORB …)' y al multiplicador de Espacio. Solo existe tras el rango inicial "
+                "(09:30–09:44). La calibración por ajustes separa las señales grabadas con y sin esta opción."
+            ),
+        )
+        espacio_incluir_orb = bool(espacio_niveles_activo and espacio_incluir_orb_sel)
+
         espacio_solo_veredicto_sel = st.checkbox(
             "Solo calcular Espacio cuando hay veredicto",
             key="chk_espacio_solo_veredicto",
@@ -1724,6 +1741,8 @@ def render_ajustes_avanzados(
         "espacio_min_atr": float(espacio_min_atr),
         "espacio_solo_con_veredicto": bool(espacio_solo_con_veredicto),
         "espacio_solo_con_veredicto_guardado": bool(espacio_solo_veredicto_sel),
+        "espacio_incluir_orb": bool(espacio_incluir_orb),
+        "espacio_incluir_orb_guardado": bool(espacio_incluir_orb_sel),
         "exigir_alineacion_mtf": exigir_alineacion_mtf,
         "mtf_modo_seleccion": mtf_modo_seleccion,
         "marcos_consenso_mtf": marcos_consenso_mtf,

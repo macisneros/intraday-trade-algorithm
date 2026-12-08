@@ -56,6 +56,7 @@ with _RELOAD_LOCK:
         "ui.tareas_fondo",
         "ui.retro_background",
         "ui.ticker_cache",
+        "ui.autoajuste_tablas",
         "ui.sidebar_helpers",
         "ui.table_controls",
         "ui.presets_manager",
@@ -118,6 +119,9 @@ with _RELOAD_LOCK:
 import pandas as pd
 import streamlit as st
 with _RELOAD_LOCK:
+    from ui.autoajuste_tablas import instalar_autoajuste_tablas
+
+    instalar_autoajuste_tablas()
     for _intento_imp in range(2):
         try:
             from advisor.calibracion_probabilidad import (

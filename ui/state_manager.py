@@ -342,6 +342,7 @@ class IntradayStateManager:
             "espacio_solo_con_veredicto": bool(
                 getattr(config, "ESPACIO_SOLO_CON_VEREDICTO", False)
             ),
+            "espacio_incluir_orb": bool(getattr(config, "ESPACIO_INCLUIR_ORB", True)),
             "ponderacion_personalizada_activa": bool(getattr(config, "PONDERACION_PERSONALIZADA_ACTIVA", False)),
             "peso_estrategias": float(getattr(config, "PESO_ESTRATEGIAS", 0.50)),
             "peso_indicadores": float(getattr(config, "PESO_INDICADORES", 0.30)),
@@ -672,6 +673,10 @@ class IntradayStateManager:
             if "espacio_solo_con_veredicto" in mapa:
                 cfg["espacio_solo_con_veredicto"] = cls._parsear_bool(
                     mapa["espacio_solo_con_veredicto"], cfg["espacio_solo_con_veredicto"]
+                )
+            if "espacio_incluir_orb" in mapa:
+                cfg["espacio_incluir_orb"] = cls._parsear_bool(
+                    mapa["espacio_incluir_orb"], cfg["espacio_incluir_orb"]
                 )
             if "espacio_niveles_activo" in mapa:
                 cfg["espacio_niveles_activo"] = cls._parsear_bool(
@@ -1573,6 +1578,17 @@ class IntradayStateManager:
                     )
                 ),
             },
+            {
+                "parametro": "espacio_incluir_orb",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "espacio_incluir_orb_guardado",
+                            params.get("espacio_incluir_orb", True),
+                        )
+                    )
+                ),
+            },
             {"parametro": "ponderacion_personalizada_activa", "valor": str(bool(params.get("ponderacion_personalizada_activa", False)))},
             {"parametro": "peso_estrategias", "valor": str(float(params.get("peso_estrategias", 0.50)))},
             {"parametro": "peso_indicadores", "valor": str(float(params.get("peso_indicadores", 0.30)))},
@@ -2395,6 +2411,7 @@ class IntradayStateManager:
             )
             st.session_state["chk_filtro_calidad_vela"] = cal_vela_init
             st.session_state["chk_filtro_espacio_niveles"] = esp_niv_init
+            st.session_state["chk_espacio_incluir_orb"] = bool(cfg.get("espacio_incluir_orb", True))
             esp_tp_val = float(np.clip(float(cfg.get("espacio_min_tp_pct", 50.0)), 20.0, 95.0))
             st.session_state["slider_espacio_min_tp_pct"] = esp_tp_val
             st.session_state["mem_espacio_min_tp_pct"] = esp_tp_val

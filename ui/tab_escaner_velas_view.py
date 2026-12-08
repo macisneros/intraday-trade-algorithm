@@ -38,7 +38,7 @@ from ui.ticker_cache import (
     render_boton_cargar_cache,
 )
 
-_TAB_ESCANER_VELAS_REV = 14
+_TAB_ESCANER_VELAS_REV = 15
 
 
 def _marcar_autoescaneo_premarket() -> None:
@@ -1029,6 +1029,10 @@ class TabEscanerVelasView:
             return pd.DataFrame()
 
         fila = filas.iloc[[0]].copy()
+        if "Setup" in fila.columns:
+            fila["Setup"] = fila.apply(TabDecisionView.etiqueta_setup, axis=1)
+        if "Regimen" in fila.columns:
+            fila["Regimen"] = fila.apply(TabDecisionView.etiqueta_regimen, axis=1)
         if "Confluencia" not in fila.columns and "Score_Total" in fila.columns:
             fila["Confluencia"] = fila["Score_Total"]
         if "Confluencia" in fila.columns:
@@ -1146,9 +1150,8 @@ class TabEscanerVelasView:
         )
         help_esp_res += (
             " Tras el guion va el mismo espacio en **dólares por acción** (Espacio en R × R). "
-            "Si es **Libre** sin ningún nivel clave delante, es la distancia hasta el **ORB High** "
-            "(compras, confluencia +) o el **ORB Low** (ventas, confluencia −) si aún queda por delante; "
-            "si tampoco hay ORB delante, no se muestra monto."
+            "Si es **Libre** sin ningún obstáculo delante, no se muestra monto. El ORB High/Low solo "
+            "cuenta como obstáculo si está activada **Incluir ORB High/Low como obstáculos** en el sidebar."
         )
         help_prob_res = (
             f"Probabilidad calibrada de alcanzar **{etq_r_res}** antes de **-1R** "
@@ -1300,9 +1303,20 @@ class TabEscanerVelasView:
         vuelve a ella en cuanto reaparece. Devuelve el callback `on_change` del selector.
         """
         pref_key = f"_pref_{key}"
+        # También se guarda en la URL (?g_tk=ORCL) para sobrevivir a F5 / refrescar la página.
+        qp_name = {
+            "ticker_grafico_activo": "g_tk",
+            "ticker_grafico_fav_activo": "g_fav",
+            "ticker_grafico_lista_activo": "g_lst",
+        }.get(key, f"g_{key}")
         pref = st.session_state.get(pref_key)
         if pref is None:
             pref = st.session_state.get(key, st.session_state.get(mem_key))
+            if pref is None:
+                try:
+                    pref = st.query_params.get(qp_name) or None
+                except Exception:
+                    pref = None
             if pref is not None:
                 st.session_state[pref_key] = pref
         actual = st.session_state.get(key)
@@ -1313,7 +1327,13 @@ class TabEscanerVelasView:
             st.session_state[key] = opciones[0]
 
         def _guardar_eleccion() -> None:
-            st.session_state[pref_key] = st.session_state.get(key)
+            val = st.session_state.get(key)
+            st.session_state[pref_key] = val
+            try:
+                if val:
+                    st.query_params[qp_name] = str(val)
+            except Exception:
+                pass
 
         return _guardar_eleccion
 

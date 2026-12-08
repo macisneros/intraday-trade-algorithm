@@ -141,6 +141,7 @@ SECCIONES_PRESET: dict[str, dict] = {
             "espacio_min_tp_pct",
             "espacio_min_atr",
             "espacio_solo_con_veredicto",
+            "espacio_incluir_orb",
         ),
     },
     "mtf": {
@@ -481,6 +482,7 @@ class PresetManager:
                     "filtro_calidad_vela",
                     "filtro_espacio_niveles",
                     "espacio_solo_con_veredicto",
+                    "espacio_incluir_orb",
                     "mod_confluencia_regimen",
                     "mod_confluencia_setup",
                     "mod_confluencia_rvol",

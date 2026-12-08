@@ -84,15 +84,19 @@ AYUDA_COLUMNAS_TABLA: dict[str, str] = {
         "Cómo se está moviendo el mercado ahora:\n"
         "- **TENDENCIA**: movimiento limpio y con dirección clara. Ideal para operar a favor.\n"
         "- **TRANSICIÓN**: el precio está definiendo si arranca tendencia o se frena; conviene ser selectivo.\n"
-        "- **LATERAL**: mercado en rango sin dirección clara (más señales falsas; mejor esperar ruptura o Squeeze)."
+        "- **LATERAL**: mercado en rango sin dirección clara (más señales falsas; mejor esperar ruptura o Squeeze).\n\n"
+        "La flecha indica hacia dónde va el precio según el ADX (**↑** +DI > −DI, **↓** −DI > +DI). "
+        "LATERAL se marca en naranja como aviso."
     ),
     "Setup": (
         "Patrón de entrada que detecta el motor:\n"
         "- **PULLBACK**: retroceso sano hacia soporte/resistencia (EMA/VWAP) para entrar a mejor precio.\n"
         "- **SQUEEZE**: compresión de volatilidad lista para disparar un movimiento fuerte.\n"
         "- **RUPTURA**: quiebre del rango inicial (ORB) con intención direccional.\n"
-        "- **TENDENCIA**: continuación sin patrón específico de retroceso o ruptura.\n"
-        "- **-**: sin patrón claro en este momento."
+        "- **DIRECCIONAL**: las estrategias tienen sesgo hacia un lado, pero sin patrón de entrada concreto.\n"
+        "- **-**: sin patrón claro en este momento.\n\n"
+        "La flecha indica hacia dónde apunta el patrón (**↑** alcista, **↓** bajista) según las 6 estrategias. "
+        "Puede no coincidir con el signo de la **Confluencia**, que además suma indicadores y flujo institucional."
     ),
     "VWAP": (
         "Precio promedio ponderado por volumen de la sesión (en Swing usa Ref. Vol 20):\n"
@@ -272,11 +276,52 @@ class TabDecisionView:
     @staticmethod
     def _estilizar_regimen(val: str) -> str:
         txt = str(val).strip().upper()
-        if txt == "TENDENCIA":
-            return "color: #00c853; font-weight: 700;"
         if "LATERAL" in txt or "CHOP" in txt:
             return "color: #f39c12; font-weight: 700;"
         return ""
+
+    _COL_ESTRATEGIA_SETUP = {"PULLBACK": "E6_PB", "SQUEEZE": "E4_SQZ", "RUPTURA": "E1_ORB"}
+
+    @classmethod
+    def etiqueta_setup(cls, fila: pd.Series) -> str:
+        """Texto del Setup para mostrar: TENDENCIA se muestra como DIRECCIONAL y se añade
+        ↑/↓ según hacia dónde apunta el patrón (suma de estrategias). Solo es presentación:
+        el valor interno del Cuadro sigue siendo el mismo."""
+        setup = str(fila.get("Setup", "-") or "-").strip().upper()
+        if setup in ("", "-", "NAN", "NONE"):
+            return "-"
+        nombre = "DIRECCIONAL" if setup == "TENDENCIA" else setup
+        signo = 0.0
+        try:
+            signo = float(fila.get("Est_Neto", 0) or 0)
+        except (TypeError, ValueError):
+            signo = 0.0
+        if signo == 0.0:
+            # Suma neutra: la dirección es la del propio patrón.
+            voto = str(fila.get(cls._COL_ESTRATEGIA_SETUP.get(setup, ""), "") or "").upper()
+            signo = 1.0 if voto == "LONG" else (-1.0 if voto == "SHORT" else 0.0)
+        if signo > 0:
+            return f"{nombre} ↑"
+        if signo < 0:
+            return f"{nombre} ↓"
+        return nombre
+
+    @staticmethod
+    def etiqueta_regimen(fila: pd.Series) -> str:
+        """Régimen para mostrar: TENDENCIA / TRANSICIÓN llevan ↑/↓ según +DI vs −DI del ADX
+        (hacia dónde va el precio). LATERAL no lleva flecha. Solo presentación."""
+        reg = str(fila.get("Regimen", "") or "").strip()
+        if not reg or reg.upper().startswith("LATERAL"):
+            return reg
+        try:
+            d = float(fila.get("Dir_Tendencia", 0) or 0)
+        except (TypeError, ValueError):
+            d = 0.0
+        if d > 0:
+            return f"{reg} ↑"
+        if d < 0:
+            return f"{reg} ↓"
+        return reg
 
     @staticmethod
     def _estilizar_espacio(
@@ -504,6 +549,10 @@ class TabDecisionView:
             cols_base.append("Espacio")
 
         df_ejecucion = cuadro_est[cols_base].copy()
+        if "Setup" in df_ejecucion.columns:
+            df_ejecucion["Setup"] = cuadro_est.apply(self.etiqueta_setup, axis=1)
+        if "Regimen" in df_ejecucion.columns:
+            df_ejecucion["Regimen"] = cuadro_est.apply(self.etiqueta_regimen, axis=1)
         for col_mixta in ("Acciones", "SL", "TP"):
             if col_mixta in df_ejecucion.columns:
                 df_ejecucion[col_mixta] = df_ejecucion[col_mixta].astype(object)

@@ -1039,6 +1039,7 @@ class MarketDataService:
             objetivo_r_calibracion=objetivo_r_cal,
             sl_cfg_calibracion=cfg_r_base["sl_cfg"] if not cfg_r_base["gestion_riesgo_activa"] else None,
             espacio_solo_con_veredicto=params.get("espacio_solo_con_veredicto", False),
+            espacio_incluir_orb=params.get("espacio_incluir_orb", True),
             deteccion_desaceleracion_activa=params.get(
                 "deteccion_desaceleracion_activa", True
             ),
