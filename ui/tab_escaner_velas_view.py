@@ -1,6 +1,7 @@
-from datetime import datetime, time as dt_time
+from datetime import date as dt_date, datetime, time as dt_time
 import math
 import re
+import config
 import pandas as pd
 import streamlit as st
 from advisor.calibracion_probabilidad import (
@@ -9,6 +10,7 @@ from advisor.calibracion_probabilidad import (
     formatear_metodo_sl_corto,
     resolver_config_r_calibracion,
 )
+from advisor.desaceleracion import QUIEBRES_VENTANA_VELAS
 from intraday_advisor import MultiTimeframeIntradayAdvisor
 from scanner import IntradayScanner, UNIVERSO_PREMARKET_DEFAULT
 from sync_scheduler import TZ_NY
@@ -32,6 +34,10 @@ from ui.table_controls import (
 from ui.ticker_cache import (
     cache_precargada_activa,
     cargar_lista_ui_desde_disco,
+    cargar_divergencias_cerradas_disco,
+    cargar_quiebres_cerrados_disco,
+    guardar_divergencias_cerradas_disco,
+    guardar_quiebres_cerrados_disco,
     guardar_lista_ui_en_disco,
     render_barra_guardar_cache_tabla,
     precargar_campo_cache,
@@ -609,7 +615,7 @@ class TabEscanerVelasView:
                     width="medium",
                     help=(
                         "Semáforo objetivo para priorizar qué mandar al Radar:\n"
-                        "- **🔥 Vigilar (Cont. ↑/↓)**: gap 1.5%–8%, ya rompió Máx./Mín. ayer y cierra pegado al extremo pre-market.\n"
+                        "- **🔥 Sigue subiendo ↑ / Sigue bajando ↓**: gap 1.5%–8%, ya rompió el Máx. (o Mín.) de ayer y sigue pegado a ese extremo del rango pre-market (sin devolver el movimiento). Candidato a continuar en esa dirección tras la apertura.\n"
                         "- **🎯 Nivel clave**: gap 1.0%–8%, aún sin romper y a ≤ 0.5% de Máx./Mín. ayer.\n"
                         "- **🔄 Posible Gap-Fill**: gap 1.5%–8% con fuerte retroceso/rebote en el rango pre-market.\n"
                         "- **⚠️ Muy extendido**: |Gap %| ≥ 8% (alto riesgo de latigazo en apertura).\n"
@@ -994,6 +1000,7 @@ class TabEscanerVelasView:
     COLUMNAS_RESUMEN_GRAFICO = [
         "Regimen",
         "Setup",
+        "Divergencia",
         "Ext_ATR",
         "Espacio",
         "R_Espacio",
@@ -1110,6 +1117,8 @@ class TabEscanerVelasView:
         estilo = df_resumen.style
         if "Regimen" in df_resumen.columns:
             estilo = estilo.map(TabDecisionView._estilizar_regimen, subset=["Regimen"])
+        if "Divergencia" in df_resumen.columns:
+            estilo = estilo.map(TabDecisionView._estilizar_divergencia, subset=["Divergencia"])
         if "Espacio" in df_resumen.columns:
             estilo = estilo.map(
                 lambda v: TabDecisionView._estilizar_espacio(
@@ -1165,6 +1174,9 @@ class TabEscanerVelasView:
         config_resumen = {
             "Regimen": st.column_config.TextColumn("Régimen", help=AYUDA_COLUMNAS_TABLA["Regimen"]),
             "Setup": st.column_config.TextColumn("Setup", help=AYUDA_COLUMNAS_TABLA["Setup"]),
+            "Divergencia": st.column_config.TextColumn(
+                "Divergencia", help=AYUDA_COLUMNAS_TABLA["Divergencia"]
+            ),
             "Ext_ATR": st.column_config.NumberColumn(
                 "Dist. VWAP", format="%+.2f ATR", help=AYUDA_COLUMNAS_TABLA["Ext_ATR"]
             ),
@@ -1210,13 +1222,358 @@ class TabEscanerVelasView:
     _DIAS_ES = ("lun", "mar", "mié", "jue", "vie", "sáb", "dom")
 
     @classmethod
+    def _render_confluencia_ema(
+        cls,
+        advisor,
+        ticker: str,
+        marco: str,
+        datos_mtf: dict,
+        es_swing: bool,
+        hora_desde,
+        cuadro_est: pd.DataFrame | None,
+        params: dict | None,
+    ) -> None:
+        """Gráfico inferior: Confluencia de cada vela y su EMA (periodo elegible)."""
+        if advisor is None:
+            st.caption("La Confluencia por vela estará disponible cuando termine la evaluación del tablero.")
+            return
+        # Periodo fijo (config.CONFLUENCIA_EMA_PERIODO = 9): igual que la columna Confluencia (EMA).
+        periodo = max(2, int(getattr(config, "CONFLUENCIA_EMA_PERIODO", 9)))
+        conf_actual = None
+        if isinstance(cuadro_est, pd.DataFrame) and "Ticker" in cuadro_est.columns:
+            col_c = "Confluencia" if "Confluencia" in cuadro_est.columns else "Score_Total"
+            if col_c in cuadro_est.columns:
+                fila = cuadro_est.loc[
+                    cuadro_est["Ticker"].astype(str).str.strip().str.upper()
+                    == str(ticker).strip().upper()
+                ]
+                if not fila.empty:
+                    conf_actual = pd.to_numeric(fila[col_c].iloc[0], errors="coerce")
+                    conf_actual = float(conf_actual) if pd.notna(conf_actual) else None
+        try:
+            datos_tk = datos_mtf.get(ticker) or {}
+            df_marco = datos_tk.get(marco)
+            if not isinstance(df_marco, pd.DataFrame) or df_marco.empty:
+                st.caption("No hay velas suficientes para calcular la Confluencia.")
+                return
+            df_visibles = IntradayChartsView.recortar_velas_visibles(df_marco, es_swing, hora_desde, 120)
+            # Caché por sesión: solo se recalcula si cambian las velas, el activo, el marco, la vista o el periodo.
+            clave = (
+                str(ticker), str(marco), len(df_marco), str(df_marco.index[-1]),
+                str(df_visibles.index[0]), str(df_visibles.index[-1]), periodo, id(advisor), conf_actual,
+            )
+            cache = st.session_state.get("_tab3_cache_conf_ema")
+            if isinstance(cache, tuple) and cache[0] == clave:
+                df_conf = cache[1]
+            else:
+                spy = datos_mtf.get("SPY") or {}
+                df_spy = spy.get(marco) if isinstance(spy, dict) else None
+                df_conf = IntradayChartsView.confluencia_por_vela(
+                    advisor, ticker, marco, datos_tk, df_spy, es_swing, df_visibles, periodo, conf_actual
+                )
+                st.session_state["_tab3_cache_conf_ema"] = (clave, df_conf)
+            if df_conf.empty:
+                st.caption("No hay velas suficientes para calcular la Confluencia.")
+                return
+            umbral = float((params or {}).get("umbral_veredicto", getattr(advisor, "umbral_veredicto", 7.0)))
+            st.plotly_chart(
+                IntradayChartsView.graficar_confluencia_ema(df_conf, ticker, marco, periodo, umbral),
+                width="stretch",
+            )
+            st.caption(
+                "Línea fina: Confluencia de cada vela (mismo cálculo que el Impulso; la última coincide con la tabla). "
+                "La EMA coincide con la columna Confluencia (EMA) de 1️⃣ Radar y Decisión. Línea gruesa: su EMA, verde por encima de 0 y roja por debajo. "
+                "Líneas punteadas: umbral del veredicto."
+            )
+        except Exception as exc:
+            st.caption(f"No se pudo calcular la Confluencia por vela: {exc}")
+
+    @staticmethod
+    def _velas_desde(df: pd.DataFrame | None, ts: pd.Timestamp) -> int | None:
+        """Velas del DataFrame transcurridas desde `ts` (0 = la vela del quiebre es la última)."""
+        if not isinstance(df, pd.DataFrame) or df.empty or not isinstance(df.index, pd.DatetimeIndex):
+            return None
+        idx = df.index
+        ts_cmp = ts
+        if idx.tz is not None and ts_cmp.tzinfo is None:
+            ts_cmp = ts_cmp.tz_localize(idx.tz)
+        elif idx.tz is None and ts_cmp.tzinfo is not None:
+            ts_cmp = ts_cmp.tz_localize(None)
+        pos = int(idx.searchsorted(ts_cmp, side="left"))
+        if pos >= len(idx):
+            return None
+        return len(idx) - 1 - pos
+
+    # Velas sin ver la divergencia tras las que una nueva aparición cuenta como otro aviso.
+    _DIV_VELAS_CONTINUIDAD = 3
+    _RE_DIVERGENCIA = re.compile(r"Giro\s*([↑↓])(?:\s*en\s*\$([\d,]+(?:\.\d+)?))?")
+
+    @classmethod
+    def _render_avisos_divergencia(
+        cls,
+        cuadro_est: pd.DataFrame | None,
+        marco: str,
+        datos_mtf: dict | None,
+        es_swing: bool,
+        activos_visibles=None,
+    ) -> None:
+        """Avisos de posible divergencia (columna Divergencia), igual que los de quiebre brusco: uno por
+        episodio y activo, acumulativos, del marco activo y de los activos del modo elegido. Una divergencia
+        que sigue marcándose vela tras vela es el MISMO aviso (se actualiza su nivel); si desaparece más de
+        3 velas y vuelve, es un aviso nuevo. Cada uno queda hasta que se cierra o pasan 30 velas desde
+        la primera vez que se vio. Los cerrados se guardan en disco."""
+        avisos = st.session_state.setdefault("tab3_avisos_divergencia", {})
+        if "tab3_divergencias_cerradas" not in st.session_state:
+            st.session_state["tab3_divergencias_cerradas"] = cargar_divergencias_cerradas_disco()
+        cerradas: dict = st.session_state["tab3_divergencias_cerradas"]
+
+        def _df(tk: str, mc: str):
+            if not isinstance(datos_mtf, dict):
+                return None
+            return (datos_mtf.get(tk) or {}).get(mc)
+
+        # 1) Recoger las divergencias actuales del marco activo.
+        cerradas_cambio = False
+        if (
+            isinstance(cuadro_est, pd.DataFrame)
+            and not cuadro_est.empty
+            and {"Ticker", "Divergencia"}.issubset(cuadro_est.columns)
+        ):
+            for tk, texto in zip(
+                cuadro_est["Ticker"].astype(str).str.strip().str.upper(),
+                cuadro_est["Divergencia"].astype(str),
+            ):
+                m = cls._RE_DIVERGENCIA.search(texto)
+                if not m:
+                    continue
+                df_tk = _df(tk, marco)
+                if not isinstance(df_tk, pd.DataFrame) or df_tk.empty:
+                    continue
+                ts_ahora = pd.Timestamp(df_tk.index[-1])
+                ts_txt = ts_ahora.strftime("%Y-%m-%d %H:%M")
+                direccion = m.group(1)
+                nivel = float(m.group(2).replace(",", "")) if m.group(2) else None
+                base = f"{tk}|{marco}|{direccion}"
+
+                # ¿Sigue un episodio que el usuario ya cerró? Entonces no se vuelve a mostrar.
+                ult_cerr = cerradas.get(base)
+                if ult_cerr:
+                    va = cls._velas_desde(df_tk, pd.Timestamp(ult_cerr))
+                    if va is not None and va <= cls._DIV_VELAS_CONTINUIDAD:
+                        if ult_cerr != ts_txt:
+                            cerradas[base] = ts_txt
+                            cerradas_cambio = True
+                        continue
+
+                # ¿Sigue un episodio abierto? Se actualiza en lugar de crear otro aviso.
+                abierto = next(
+                    (
+                        k for k, av in avisos.items()
+                        if k.startswith(base + "|")
+                        and (cls._velas_desde(df_tk, av["ultimo"]) or 0) <= cls._DIV_VELAS_CONTINUIDAD
+                    ),
+                    None,
+                )
+                if abierto is not None:
+                    avisos[abierto]["ultimo"] = ts_ahora
+                    if nivel is not None:
+                        avisos[abierto]["nivel"] = nivel
+                    avisos[abierto]["texto"] = texto.strip()
+                    continue
+                avisos[f"{base}|{ts_txt}"] = {
+                    "ticker": tk,
+                    "marco": marco,
+                    "dir": direccion,
+                    "ts": ts_ahora,
+                    "ultimo": ts_ahora,
+                    "nivel": nivel,
+                    "texto": texto.strip(),
+                    "swing": bool(es_swing),
+                }
+        if cerradas_cambio:
+            guardar_divergencias_cerradas_disco(cerradas)
+
+        if not avisos:
+            return
+
+        # 2) Caducar (30 velas desde la primera aparición) y filtrar por marco y activos visibles.
+        visibles = (
+            {str(t).strip().upper() for t in activos_visibles}
+            if activos_visibles is not None
+            else None
+        )
+        filas = []
+        for clave, av in list(avisos.items()):
+            df_av = _df(av["ticker"], av["marco"])
+            velas_atras = cls._velas_desde(df_av, av["ts"])
+            if velas_atras is not None and velas_atras >= QUIEBRES_VENTANA_VELAS:
+                avisos.pop(clave, None)
+                continue
+            if av["marco"] != marco:
+                continue
+            if visibles is not None and av["ticker"] not in visibles:
+                continue
+            activa = (cls._velas_desde(df_av, av["ultimo"]) or 0) == 0
+            filas.append((av, velas_atras, activa, clave))
+        if not filas:
+            return
+
+        filas.sort(key=lambda f: f[0]["ts"], reverse=True)
+        for av, velas_atras, activa, clave in filas:
+            ts = av["ts"]
+            dia = cls._DIAS_ES[ts.weekday()]
+            cuando = (
+                f"{dia} {ts.strftime('%d/%m/%Y')}"
+                if av["swing"]
+                else f"{dia} {ts.strftime('%d/%m/%Y')} · {ts.strftime('%H:%M')}"
+            )
+            sentido = "a la baja" if av["dir"] == "↓" else "al alza"
+            nivel_txt = f" en <b>${av['nivel']:,.2f}</b>" if av.get("nivel") is not None else ""
+            hace = (
+                f" · hace {velas_atras} vela{'s' if velas_atras != 1 else ''}"
+                if velas_atras is not None
+                else ""
+            )
+            estado = " · <i>sigue activa</i>" if activa else " · <i>ya no se marca</i>"
+            col_txt, col_x = st.columns([30, 1], vertical_alignment="center")
+            with col_txt:
+                st.markdown(
+                    "<div style='font-size:0.82rem;padding:3px 10px;border-radius:6px;"
+                    "border-left:4px solid #c084fc;background:rgba(192,132,252,0.12);'>"
+                    f"🔀 <b>{av['ticker']}</b> ({av['marco']}) · Posible divergencia: giro {av['dir']} "
+                    f"{sentido}{nivel_txt} · <b>{cuando}</b>{hace}{estado}</div>",
+                    unsafe_allow_html=True,
+                )
+            with col_x:
+                if st.button("✕", key=f"cerrar_div_{clave}", help="Cerrar este aviso"):
+                    base = clave.rsplit("|", 1)[0]
+                    cerradas[base] = pd.Timestamp(av["ultimo"]).strftime("%Y-%m-%d %H:%M")
+                    avisos.pop(clave, None)
+                    guardar_divergencias_cerradas_disco(cerradas)
+                    st.rerun()
+
+    @classmethod
+    def _render_avisos_quiebre_impulso(
+        cls,
+        cuadro_est: pd.DataFrame | None,
+        marco: str,
+        datos_mtf: dict | None,
+        es_swing: bool,
+        activos_visibles=None,
+    ) -> None:
+        """Avisos pequeños sobre la gráfica, uno por cada quiebre brusco de Impulso de CUALQUIER activo
+        del escáner (no solo el de la gráfica). Se guardan en la sesión, así que siguen visibles aunque se
+        cambie de activo. Solo se muestran los del marco activo y los de `activos_visibles` (los activos del modo
+        elegido: Favoritos, Lista personalizada o Todos), aunque se recogen los de todos. Cada uno queda hasta que el usuario lo cierra o hasta que pasan
+        30 velas de su marco desde el quiebre."""
+        avisos = st.session_state.setdefault("tab3_avisos_quiebre", {})
+        if "tab3_quiebres_cerrados" not in st.session_state:
+            # Los cerrados se guardan en disco para que no reaparezcan al recargar la página.
+            st.session_state["tab3_quiebres_cerrados"] = cargar_quiebres_cerrados_disco()
+        cerrados = st.session_state["tab3_quiebres_cerrados"]
+
+        # 1) Recoger quiebres nuevos de todos los activos del marco activo.
+        if (
+            isinstance(cuadro_est, pd.DataFrame)
+            and not cuadro_est.empty
+            and {"Ticker", "Quiebres_Impulso"}.issubset(cuadro_est.columns)
+        ):
+            for tk, texto in zip(
+                cuadro_est["Ticker"].astype(str).str.strip().str.upper(),
+                cuadro_est["Quiebres_Impulso"].astype(str),
+            ):
+                texto = texto.strip()
+                if not texto or texto.lower() == "nan":
+                    continue
+                for parte in texto.split(";"):
+                    if "|" not in parte:
+                        continue
+                    hora_txt, desde = parte.split("|", 1)
+                    clave = f"{tk}|{marco}|{hora_txt}"
+                    if clave in cerrados or clave in avisos:
+                        continue
+                    try:
+                        ts = pd.Timestamp(hora_txt)
+                    except (TypeError, ValueError):
+                        continue
+                    avisos[clave] = {
+                        "ticker": tk,
+                        "marco": marco,
+                        "ts": ts,
+                        "desde": desde.strip(),
+                        "swing": bool(es_swing),
+                    }
+
+        if not avisos:
+            return
+
+        # 2) Calcular antigüedad en velas de su propio marco y descartar los que pasaron de 30.
+        visibles = (
+            {str(t).strip().upper() for t in activos_visibles}
+            if activos_visibles is not None
+            else None
+        )
+        filas = []
+        for clave, av in list(avisos.items()):
+            df_av = None
+            if isinstance(datos_mtf, dict):
+                df_av = (datos_mtf.get(av["ticker"]) or {}).get(av["marco"])
+            velas_atras = cls._velas_desde(df_av, av["ts"])
+            if velas_atras is not None and velas_atras >= QUIEBRES_VENTANA_VELAS:
+                avisos.pop(clave, None)
+                continue
+            if visibles is not None and av["ticker"] not in visibles:
+                continue
+            # Solo los quiebres del marco temporal que se está viendo (los de otros marcos se guardan
+            # y vuelven a mostrarse al regresar a su marco, si siguen dentro de sus 30 velas).
+            if av["marco"] != marco:
+                continue
+            # Solo los quiebres del marco que se está viendo (los demás se guardan y vuelven al cambiar de marco).
+            if av["marco"] != marco:
+                continue
+            filas.append((av, velas_atras, clave))
+        if not filas:
+            return
+
+        filas.sort(key=lambda f: f[0]["ts"], reverse=True)
+        for av, velas_atras, clave in filas:
+            ts = av["ts"]
+            dia = cls._DIAS_ES[ts.weekday()]
+            cuando = (
+                f"{dia} {ts.strftime('%d/%m/%Y')}"
+                if av["swing"]
+                else f"{dia} {ts.strftime('%d/%m/%Y')} · {ts.strftime('%H:%M')}"
+            )
+            flecha = "▲" if av["desde"] == "COMPRA" else "▼"
+            hace = (
+                f" · hace {velas_atras} vela{'s' if velas_atras != 1 else ''}"
+                if velas_atras is not None
+                else ""
+            )
+            col_txt, col_x = st.columns([30, 1], vertical_alignment="center")
+            with col_txt:
+                st.markdown(
+                    "<div style='font-size:0.82rem;padding:3px 10px;border-radius:6px;"
+                    "border-left:4px solid #f59e0b;background:rgba(245,158,11,0.12);'>"
+                    f"⚡ <b>{av['ticker']}</b> ({av['marco']}) · Quiebre brusco de Impulso · "
+                    f"{flecha} {av['desde']} → NEUTRAL · <b>{cuando}</b>{hace}</div>",
+                    unsafe_allow_html=True,
+                )
+            with col_x:
+                if st.button("✕", key=f"cerrar_quiebre_{clave}", help="Cerrar este aviso"):
+                    cerrados.add(clave)
+                    avisos.pop(clave, None)
+                    guardar_quiebres_cerrados_disco(cerrados)
+                    st.rerun()
+
+    @classmethod
     def _render_control_velas_visibles(
         cls, df_marco: pd.DataFrame, es_swing: bool, marco: str
     ) -> tuple | None:
-        """Elige sesión y hora desde la que se dibuja el gráfico, en pasos del propio marco.
+        """Elige sesión y hora de inicio y de fin del gráfico, en pasos del propio marco.
 
         Solo cambia la vista: indicadores y señales se calculan con todo el histórico.
-        Devuelve (fecha, "HH:MM"); None solo si el marco no tiene velas con fecha (swing).
+        Devuelve (fecha, "HH:MM") o (fecha, "HH:MM", fecha_fin, "HH:MM_fin"); None si es swing.
         """
         if es_swing:
             return None
@@ -1235,15 +1592,39 @@ class TabEscanerVelasView:
             "se siguen calculando con todo el histórico del marco."
         )
 
-        # Sesión: se recuerda como "sesiones atrás" (0 = la más reciente).
-        mem_ses = "_mem_tab3_sesion_atras"
-        atras = st.session_state.get(mem_ses)
-        if atras is None:
+        # Sesión: "Hoy" se recuerda como relativo (sigue siempre a la sesión más reciente);
+        # cualquier otro día se recuerda por su FECHA exacta, para que al empezar un día nuevo
+        # el gráfico no se corra una sesión y se pierda el primer día elegido.
+        # En la URL (t3sd): 1 = Hoy; AAAAMMDD = fecha fija; 2..999 = formato antiguo (sesiones atrás).
+        mem_ses = "_mem_tab3_sesion"
+        sesion_mem = st.session_state.get(mem_ses)
+        if sesion_mem is None:
+            atras_viejo = st.session_state.get("_mem_tab3_sesion_atras")
             qp_val = _leer_mapa_ui_qp().get("t3sd")
-            atras = (qp_val - 1) if qp_val is not None else 0
-        idx_ses = min(max(0, int(atras)), len(sesiones) - 1)
+            if atras_viejo is not None:
+                sesion_mem = "hoy" if int(atras_viejo) == 0 else sesiones[min(int(atras_viejo), len(sesiones) - 1)]
+            elif qp_val is not None and qp_val >= 19000101:
+                try:
+                    sesion_mem = dt_date(qp_val // 10000, (qp_val // 100) % 100, qp_val % 100)
+                except ValueError:
+                    sesion_mem = "hoy"
+            elif qp_val is not None and qp_val >= 2:
+                sesion_mem = sesiones[min(qp_val - 1, len(sesiones) - 1)]
+            else:
+                sesion_mem = "hoy"
+            st.session_state[mem_ses] = sesion_mem
 
-        col_ses, col_hora, _ = st.columns([1, 1, 2])
+        if sesion_mem == "hoy":
+            idx_ses = 0
+        elif sesion_mem in sesiones:
+            idx_ses = sesiones.index(sesion_mem)
+        else:
+            # La fecha ya no está en los datos: la sesión disponible más cercana posterior,
+            # o la más antigua si todas son posteriores.
+            posteriores = [f for f in sesiones if f >= sesion_mem]
+            idx_ses = sesiones.index(min(posteriores)) if posteriores else 0
+
+        col_ses, col_hora, col_ses_fin, col_hora_fin = st.columns(4)
         with col_ses:
             eleccion_ses = st.selectbox(
                 "Mostrar desde la sesión:",
@@ -1251,12 +1632,18 @@ class TabEscanerVelasView:
                 index=idx_ses,
                 help="Día desde el que empieza el gráfico (sigue hasta la última vela). " + ayuda_vista,
             )
-        atras_nuevo = etq_sesiones.index(eleccion_ses)
-        if atras_nuevo != st.session_state.get(mem_ses):
-            st.session_state[mem_ses] = atras_nuevo
-            _guardar_estado_ui_qp("t3sd", atras_nuevo + 1)
+        idx_elegido = etq_sesiones.index(eleccion_ses)
+        if idx_elegido != idx_ses:
+            # El usuario cambió la sesión a mano.
+            sesion_nueva = "hoy" if idx_elegido == 0 else sesiones[idx_elegido]
+            st.session_state[mem_ses] = sesion_nueva
+            _guardar_estado_ui_qp(
+                "t3sd",
+                1 if sesion_nueva == "hoy"
+                else int(sesion_nueva.strftime("%Y%m%d")),
+            )
 
-        fecha_sel = sesiones[atras_nuevo]
+        fecha_sel = sesiones[idx_elegido]
         horas = IntradayChartsView.horas_velas_sesion(df_marco, fecha_sel)
         if not horas:
             return None
@@ -1291,7 +1678,97 @@ class TabEscanerVelasView:
             st.session_state[mem_key] = eleccion
             hh, mm = eleccion.split(":")
             _guardar_estado_ui_qp("t3hd", int(hh) * 60 + int(mm))
-        return (fecha_sel, eleccion)
+
+        # ---- Fin de la vista: sesión y hora HASTA las que se dibuja ----
+        # Solo sesiones iguales o posteriores a la de inicio. "Hoy" + "Última vela" es lo de
+        # siempre (sigue la vela más reciente). En la URL: t3ss (1 = Hoy, AAAAMMDD = fecha fija)
+        # y t3hh (9999 = última vela, si no minutos desde medianoche).
+        sesiones_fin = sesiones[: idx_elegido + 1]
+        etq_fin = etq_sesiones[: idx_elegido + 1]
+        mem_ses_fin = "_mem_tab3_sesion_hasta"
+        ses_fin_mem = st.session_state.get(mem_ses_fin)
+        if ses_fin_mem is None:
+            qp_val = _leer_mapa_ui_qp().get("t3ss")
+            ses_fin_mem = "hoy"
+            if qp_val is not None and qp_val >= 19000101:
+                try:
+                    ses_fin_mem = dt_date(qp_val // 10000, (qp_val // 100) % 100, qp_val % 100)
+                except ValueError:
+                    ses_fin_mem = "hoy"
+            st.session_state[mem_ses_fin] = ses_fin_mem
+
+        if ses_fin_mem == "hoy":
+            idx_fin = 0
+        elif ses_fin_mem in sesiones_fin:
+            idx_fin = sesiones_fin.index(ses_fin_mem)
+        elif ses_fin_mem < fecha_sel:
+            idx_fin = len(sesiones_fin) - 1  # anterior al inicio: se ajusta a la sesión de inicio
+        else:
+            anteriores = [f for f in sesiones_fin if f <= ses_fin_mem]
+            idx_fin = sesiones_fin.index(max(anteriores)) if anteriores else 0
+
+        with col_ses_fin:
+            eleccion_fin = st.selectbox(
+                "Hasta la sesión:",
+                options=etq_fin,
+                index=idx_fin,
+                help="Día en el que termina el gráfico. " + ayuda_vista,
+            )
+        idx_fin_elegido = etq_fin.index(eleccion_fin)
+        if idx_fin_elegido != idx_fin:
+            ses_fin_nueva = "hoy" if idx_fin_elegido == 0 else sesiones_fin[idx_fin_elegido]
+            st.session_state[mem_ses_fin] = ses_fin_nueva
+            _guardar_estado_ui_qp(
+                "t3ss",
+                1 if ses_fin_nueva == "hoy" else int(ses_fin_nueva.strftime("%Y%m%d")),
+            )
+
+        fecha_fin = sesiones_fin[idx_fin_elegido]
+        horas_fin = IntradayChartsView.horas_velas_sesion(df_marco, fecha_fin)
+        if fecha_fin == fecha_sel:
+            horas_fin = [h for h in horas_fin if h >= eleccion]
+        ULTIMA = "Última vela"
+        opciones_hora_fin = [ULTIMA] + horas_fin
+
+        mem_hora_fin = "_mem_tab3_hora_hasta"
+        hora_fin_mem = st.session_state.get(mem_hora_fin)
+        if hora_fin_mem is None:
+            min_qp = _leer_mapa_ui_qp().get("t3hh")
+            hora_fin_mem = (
+                f"{min_qp // 60:02d}:{min_qp % 60:02d}"
+                if (min_qp is not None and min_qp < 24 * 60)
+                else ULTIMA
+            )
+        if hora_fin_mem in opciones_hora_fin:
+            idx_hf = opciones_hora_fin.index(hora_fin_mem)
+        else:
+            # Hora inexistente en este marco: la vela anterior más cercana (o la primera válida).
+            previas = [h for h in horas_fin if h <= str(hora_fin_mem)]
+            idx_hf = opciones_hora_fin.index(previas[-1]) if previas else (1 if horas_fin else 0)
+
+        with col_hora_fin:
+            eleccion_hf = st.selectbox(
+                f"Hasta la hora ({marco}):",
+                options=opciones_hora_fin,
+                index=idx_hf,
+                help=(
+                    "Última vela que se dibuja de la sesión final. «Última vela» sigue siempre "
+                    "a la vela más reciente. " + ayuda_vista
+                ),
+            )
+        if eleccion_hf != st.session_state.get(mem_hora_fin):
+            st.session_state[mem_hora_fin] = eleccion_hf
+            if eleccion_hf == ULTIMA:
+                _guardar_estado_ui_qp("t3hh", 9999)
+            else:
+                hh, mm = eleccion_hf.split(":")
+                _guardar_estado_ui_qp("t3hh", int(hh) * 60 + int(mm))
+
+        if eleccion_hf == ULTIMA:
+            if fecha_fin == sesiones[0]:
+                return (fecha_sel, eleccion)
+            return (fecha_sel, eleccion, fecha_fin, "23:59")
+        return (fecha_sel, eleccion, fecha_fin, eleccion_hf)
 
     @staticmethod
     def _preparar_seleccion_estable(key: str, mem_key: str, opciones: list[str]):
@@ -1347,6 +1824,7 @@ class TabEscanerVelasView:
         cuadro_est: pd.DataFrame | None = None,
         params: dict | None = None,
         modelo_calibracion: dict | None = None,
+        advisor=None,
     ):
         st.subheader("Inspección Visual de Estructura")
         opciones_grafico = [
@@ -1391,6 +1869,7 @@ class TabEscanerVelasView:
                     "Puedes agregarlos en **1️⃣ Radar y Decisión**."
                 )
                 return
+            activos_avisos = list(favoritos_graf)
 
             cb_fav = cls._preparar_seleccion_estable(
                 "ticker_grafico_fav_activo", "_mem_ticker_grafico_fav_activo", favoritos_graf
@@ -1475,6 +1954,7 @@ class TabEscanerVelasView:
                     "Selecciona uno o más activos en la lista o pulsa **📋** para cargarlos desde tu memoria caché."
                 )
                 return
+            activos_avisos = list(lista_sel)
 
             cb_lista = cls._preparar_seleccion_estable(
                 "ticker_grafico_lista_activo", "_mem_ticker_grafico_lista_activo", lista_sel
@@ -1501,6 +1981,7 @@ class TabEscanerVelasView:
                 guardar_lista_ui_en_disco("tab3_grafico", lista_sel, activo=str(ticker_chart or ""))
                 st.session_state["_disk_tab3_lista_sig"] = sig_act
         else:
+            activos_avisos = list(opciones_grafico)
             cb_all = cls._preparar_seleccion_estable(
                 "ticker_grafico_activo", "_mem_ticker_grafico_activo", opciones_grafico
             )
@@ -1560,5 +2041,97 @@ class TabEscanerVelasView:
             niveles_clave=niveles_clave,
             posiciones_ticker=posiciones_ticker,
             hora_desde=hora_desde,
+            incluir_volumen=False,
+        )
+        cls._render_avisos_quiebre_impulso(
+            cuadro_est=cuadro_est,
+            marco=marco_activo,
+            datos_mtf=datos_mtf,
+            es_swing=es_swing,
+            activos_visibles=activos_avisos,
+        )
+        cls._render_avisos_divergencia(
+            cuadro_est=cuadro_est,
+            marco=marco_activo,
+            datos_mtf=datos_mtf,
+            es_swing=es_swing,
+            activos_visibles=activos_avisos,
         )
         st.plotly_chart(fig_velas, width="stretch")
+        opciones_graf_inf = ["Volumen", "TTM Squeeze Momentum", "Votos por vela", "Confluencia (EMA)"]
+        if st.session_state.get("tab3_grafico_inferior") not in opciones_graf_inf:
+            st.session_state["tab3_grafico_inferior"] = "Volumen"
+        grafico_inf = st.selectbox(
+            "Gráfico inferior:",
+            options=opciones_graf_inf,
+            key="tab3_grafico_inferior",
+        )
+
+        if grafico_inf == "Volumen":
+            st.plotly_chart(
+                IntradayChartsView.graficar_volumen(
+                    datos_mtf[ticker_chart][marco_activo],
+                    ticker_chart,
+                    marco_activo,
+                    hora_desde=hora_desde,
+                ),
+                width="stretch",
+            )
+            return
+        if grafico_inf == "TTM Squeeze Momentum":
+            st.plotly_chart(
+                IntradayChartsView.graficar_squeeze(
+                    datos_mtf[ticker_chart][marco_activo],
+                    ticker_chart,
+                    marco_activo,
+                    hora_desde=hora_desde,
+                ),
+                width="stretch",
+            )
+            return
+
+        if grafico_inf == "Confluencia (EMA)":
+            cls._render_confluencia_ema(
+                advisor=advisor,
+                ticker=ticker_chart,
+                marco=marco_activo,
+                datos_mtf=datos_mtf,
+                es_swing=es_swing,
+                hora_desde=hora_desde,
+                cuadro_est=cuadro_est,
+                params=params,
+            )
+            return
+
+        # Votos por vela (mismos datos que los mapas de calor); solo se calculan si se eligen.
+        try:
+            p = params or {}
+            advisor_votos = MultiTimeframeIntradayAdvisor(
+                filtros_combustible_activos=p.get("filtros_combustible_activos", False),
+                rvol_min_senal=p.get("rvol_min_senal", 1.10),
+                rvol_min_ruptura=p.get("rvol_min_ruptura", 1.25),
+                rango_orb_min_pct=p.get("rango_orb_min_pct", 0.25),
+                filtro_calidad_vela=p.get("filtro_calidad_vela", True),
+            )
+            df_marco_votos = datos_mtf[ticker_chart][marco_activo]
+            df_visibles_votos = IntradayChartsView.recortar_velas_visibles(
+                df_marco_votos, es_swing, hora_desde, 120
+            )
+            df_votos = IntradayChartsView.votos_por_vela(
+                advisor_votos,
+                df_marco_votos,
+                datos_mtf[ticker_chart].get("5m"),
+                es_swing,
+                df_visibles_votos,
+            )
+            if not df_votos.empty:
+                st.plotly_chart(
+                    IntradayChartsView.graficar_barras_votos_tiempo(
+                        df_votos, ticker_chart, marco_activo
+                    ),
+                    width="stretch",
+                )
+            else:
+                st.caption("No hay velas suficientes para calcular los votos.")
+        except Exception as exc:
+            st.caption(f"No se pudo calcular el gráfico de votos por vela: {exc}")

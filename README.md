@@ -27,6 +27,7 @@ Plataforma interactiva de análisis técnico multi-timeframe (**`5m`**, **`15m`*
 ```text
 intraday-trade-algorithm/
 ├── iniciar.sh                      # Arranque recomendado: motor en segundo plano + interfaz (Ctrl+C detiene ambos)
+├── iniciar.bat                     # Lo mismo para Windows (cmd / PowerShell)
 ├── motor.py                        # Motor en segundo plano: descarga por vela, grabación en vivo, ntfy y cola de trabajos
 ├── main.py                         # Entrada CLI (consola) y lanzador de la UI (--ui: solo la interfaz, sin motor)
 ├── config.py                       # Valores por defecto del sistema (watchlist, riesgo, SL, filtros y macro)
@@ -410,6 +411,16 @@ pip install -r requirements.txt
 # 3. Iniciar (recomendado): motor en segundo plano + interfaz web
 ./iniciar.sh              # Ctrl+C detiene ambos
 ```
+
+**En Windows** (`cmd` o PowerShell), desde la carpeta del proyecto:
+
+```bat
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+iniciar.bat        :: en PowerShell: .\iniciar.bat
+```
+
+`iniciar.bat` abre el motor en una ventana minimizada ("Warren motor") y la interfaz en la terminal. Al cerrar la interfaz con Ctrl+C, responde **N** a "¿Desea terminar el trabajo por lotes?" para que también cierre el motor (si respondes S, cierra la ventana "Warren motor" a mano). `iniciar.bat --sin-motor` abre solo la interfaz.
 
 > **¿`python main.py --ui` sigue funcionando?** Sí, pero **solo abre la interfaz, sin el motor**: la grabación en vivo y los `ntfy` de señales funcionan únicamente mientras la interfaz está abierta, las grabaciones retrospectivas corren dentro de Streamlit y la interfaz descarga sus propios datos. Equivale a `./iniciar.sh --sin-motor`.
 

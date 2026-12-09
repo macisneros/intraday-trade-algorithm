@@ -69,7 +69,7 @@ class IntradayScanner:
             and bool(en_ruptura)
             and ((gap_pct >= 0.0 and pos >= 70.0) or (gap_pct < 0.0 and pos <= 30.0))
         ):
-            return "🔥 Vigilar (Cont. ↑)" if gap_pct >= 0.0 else "🔥 Vigilar (Cont. ↓)"
+            return "🔥 Sigue subiendo ↑ (rompió Máx. ayer)" if gap_pct >= 0.0 else "🔥 Sigue bajando ↓ (rompió Mín. ayer)"
 
         if (
             abs_gap >= 1.0

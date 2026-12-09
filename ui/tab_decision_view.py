@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import streamlit as st
+import config
 from advisor.calibracion_probabilidad import (
     CalibradorProbabilidad,
     formatear_etiqueta_r,
@@ -87,6 +88,21 @@ AYUDA_COLUMNAS_TABLA: dict[str, str] = {
         "- **LATERAL**: mercado en rango sin dirección clara (más señales falsas; mejor esperar ruptura o Squeeze).\n\n"
         "La flecha indica hacia dónde va el precio según el ADX (**↑** +DI > −DI, **↓** −DI > +DI). "
         "LATERAL se marca en naranja como aviso."
+    ),
+    "Divergencia": (
+        "Aviso de **agotamiento**: muchos votos de un lado pero velas de **cuerpo pequeño**, sin empuje.\n"
+        "1. **Activación**: una vela con al menos **2 estrategias y 2 indicadores** del mismo lado.\n"
+        "2. Desde la vela siguiente se mide el **tamaño del cuerpo** de las velas.\n"
+        "3. Con 3 velas medidas: si los votos siguen de ese lado (neto medio ≥ 4) y el cuerpo medio "
+        "es ≤ 0.30 ATR, se marca el giro.\n\n"
+        "- **Posible Giro ↓ en $X**: activado alcista con velas pequeñas → posible giro a la baja. "
+        "**$X** es el máximo de esas velas sin empuje: el techo donde el precio se atascó.\n"
+        "- **Posible Giro ↑ en $X**: activado bajista con velas pequeñas → posible giro al alza. "
+        "**$X** es el mínimo de esas velas: el piso donde el precio se atascó.\n"
+        "- **-**: sin agotamiento.\n\n"
+        "Entre paréntesis: neto medio de votos (−10 a +10) y cuerpo medio en ATR de las velas medidas. "
+        "Umbrales ajustables en config.py (DIVERGENCIA_*). "
+        "Es solo informativo: no cambia Confluencia, Sesgo ni Veredicto."
     ),
     "Setup": (
         "Patrón de entrada que detecta el motor:\n"
@@ -240,6 +256,13 @@ AYUDA_COLUMNAS_TABLA: dict[str, str] = {
         "Puntaje neto final combinando estrategias, indicadores, flujo institucional y moduladores:\n"
         "- **Positivo**: sesgo alcista · **Negativo**: sesgo bajista · **Mayor magnitud**: mayor convicción."
     ),
+    "Confluencia_EMA": (
+        "Confluencia suavizada: media móvil exponencial (EMA) de la Confluencia de las últimas velas del marco. "
+        "Filtra los saltos de una vela a otra para ver la tendencia de la convicción.\n"
+        "- Es más chata que la Confluencia, así que rara vez llega al umbral del veredicto.\n"
+        "- Es solo informativa: el Veredicto sigue usando la Confluencia sin suavizar.\n"
+        "- Se calcula aunque la detección de desaceleración (Impulso) esté apagada."
+    ),
     "Prob_1R": (
         "Probabilidad histórica de que la operación gane al menos lo mismo que arriesgas (relación 1:1, es decir +1R) "
         "antes de tocar tu Stop Loss (-1R), estimada según tu nivel de |Confluencia|:\n"
@@ -272,6 +295,13 @@ class TabDecisionView:
         if any(k in txt for k in ("EXTENDIDO", "LATERAL", "RECHAZO", "CERCA", "SIN CAPITAL")):
             return "background-color: #f39c12; color: #000000; font-weight: 700;"
         return "background-color: #2f3542; color: #ced6e0; font-weight: 500;"
+
+    @staticmethod
+    def _estilizar_divergencia(val: str) -> str:
+        txt = str(val)
+        if "Giro" in txt:
+            return "color: #c084fc; font-weight: 700;"
+        return ""
 
     @staticmethod
     def _estilizar_regimen(val: str) -> str:
@@ -453,12 +483,12 @@ class TabDecisionView:
             cols.extend(["RVOL", "Rango_ORB_%", "ATR"])
         if vistas.get("estructura", True):
             cols.extend(
-                ["Regimen", "Setup", "Ext_ATR", "Espacio", "Objetivo_R", "Metodo_R", "Impulso"]
+                ["Regimen", "Setup", "Divergencia", "Ext_ATR", "Espacio", "Objetivo_R", "Metodo_R", "Impulso"]
             )
         if vistas.get("gestion_riesgo", True):
             cols.extend(["Acciones", "Inversion_$", "R", "SL", "TP", "Riesgo_$"])
         if vistas.get("veredicto", True):
-            cols.extend(["Confluencia", "Prob_1R", "Veredicto"])
+            cols.extend(["Confluencia", "Confluencia_EMA", "Prob_1R", "Veredicto"])
         return cols
 
     def _render_tabla_estilizada(
@@ -478,6 +508,8 @@ class TabDecisionView:
             estilo = estilo.map(self._estilizar_macro_mult, subset=["Contexto"])
         if "Regimen" in df_filtrado.columns:
             estilo = estilo.map(self._estilizar_regimen, subset=["Regimen"])
+        if "Divergencia" in df_filtrado.columns:
+            estilo = estilo.map(self._estilizar_divergencia, subset=["Divergencia"])
         if "Espacio" in df_filtrado.columns:
             estilo = estilo.map(
                 lambda v: self._estilizar_espacio(
@@ -545,8 +577,12 @@ class TabDecisionView:
             cols_base.append("Regimen")
         if "Setup" in cuadro_est.columns:
             cols_base.append("Setup")
+        if "Divergencia" in cuadro_est.columns:
+            cols_base.append("Divergencia")
         if "Espacio" in cuadro_est.columns:
             cols_base.append("Espacio")
+        if "Confluencia_EMA" in cuadro_est.columns:
+            cols_base.append("Confluencia_EMA")
 
         df_ejecucion = cuadro_est[cols_base].copy()
         if "Setup" in df_ejecucion.columns:
@@ -842,6 +878,9 @@ class TabDecisionView:
             ),
             "Regimen": st.column_config.TextColumn("Régimen", help=AYUDA_COLUMNAS_TABLA["Regimen"]),
             "Setup": st.column_config.TextColumn("Setup", help=AYUDA_COLUMNAS_TABLA["Setup"]),
+            "Divergencia": st.column_config.TextColumn(
+                "Divergencia", help=AYUDA_COLUMNAS_TABLA["Divergencia"]
+            ),
             "Espacio": st.column_config.TextColumn(
                 lbl_espacio_col, width="medium", help=help_espacio_col
             ),
@@ -859,6 +898,11 @@ class TabDecisionView:
             ),
             "Confluencia": st.column_config.NumberColumn(
                 "Confluencia", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Confluencia"]
+            ),
+            "Confluencia_EMA": st.column_config.NumberColumn(
+                f"Confluencia (EMA {int(getattr(config, 'CONFLUENCIA_EMA_PERIODO', 9))})",
+                format="%.2f",
+                help=AYUDA_COLUMNAS_TABLA["Confluencia_EMA"],
             ),
             "Prob_1R": st.column_config.TextColumn(
                 lbl_prob_col, help=help_prob_col

@@ -14,6 +14,7 @@ from advisor.desaceleracion import (
     ESTADO_COMPRA_DESAC,
     ESTADO_VENTA,
     ESTADO_VENTA_DESAC,
+    _construir_series_historicas,
     evaluar_maquina_estados_tendencia,
     normalizar_sensibilidad_desaceleracion,
 )
@@ -111,6 +112,15 @@ class MultiTimeframeIntradayAdvisor(
         ),
         desac_al_bajar_umbral: bool = getattr(
             config, "DESAC_AL_BAJAR_UMBRAL", False
+        ),
+        absorcion_impulso_activa: bool = getattr(
+            config, "ABSORCION_IMPULSO_ACTIVA", True
+        ),
+        absorcion_en_ventas: bool = getattr(
+            config, "ABSORCION_EN_VENTAS", False
+        ),
+        pausa_sana_impulso_activa: bool = getattr(
+            config, "PAUSA_SANA_IMPULSO_ACTIVA", True
         ),
         desac_umbral_bajar: float = getattr(
             config, "DESAC_UMBRAL_BAJAR", 7.0
@@ -311,6 +321,9 @@ class MultiTimeframeIntradayAdvisor(
             sensibilidad_desaceleracion
         )
         self.desac_al_bajar_umbral = bool(desac_al_bajar_umbral)
+        self.absorcion_impulso_activa = bool(absorcion_impulso_activa)
+        self.absorcion_en_ventas = bool(absorcion_en_ventas)
+        self.pausa_sana_impulso_activa = bool(pausa_sana_impulso_activa)
         self.desac_umbral_bajar = float(
             np.clip(float(desac_umbral_bajar), 2.0, 9.5)
         )
@@ -420,6 +433,108 @@ class MultiTimeframeIntradayAdvisor(
             metodo = str(self.sl_cfg_calibracion.get("metodo_sl", "ATR + Piso mínimo"))
         return f"+{rr_obj:g}R", metodo
 
+    def _detectar_divergencia_votos(
+        self,
+        df_m: pd.DataFrame,
+        df_5m: pd.DataFrame | None,
+        es_swing: bool,
+        atr: float,
+    ) -> dict:
+        """Agotamiento: muchos votos de un lado pero velas de cuerpo pequeño → posible giro.
+
+        1) Activación: una vela con al menos DIVERGENCIA_MIN_EST estrategias y
+           DIVERGENCIA_MIN_IND indicadores del MISMO lado (p. ej. 2 LONG + 2 ALCISTA).
+           Si después aparece una vela que cumple lo mismo del lado contrario, se reinicia.
+        2) Desde la vela SIGUIENTE a la activación se empieza a medir el cuerpo de las velas.
+        3) Con al menos DIVERGENCIA_VELAS velas medidas, se miran las últimas N: si el neto
+           medio de votos sigue del lado activado (≥ DIVERGENCIA_MIN_VOTOS) y el cuerpo medio
+           es ≤ DIVERGENCIA_CUERPO_MAX_ATR, se marca el giro al lado contrario.
+
+        Usa solo datos hasta el cierre de cada vela (sin mirar al futuro). Es informativo:
+        no cambia Confluencia, Sesgo ni Veredicto."""
+        vacio = {"Divergencia": "-", "Div_Votos": None, "Div_Cuerpo_ATR": None}
+        n = max(2, int(getattr(config, "DIVERGENCIA_VELAS", 3)))
+        min_votos = float(getattr(config, "DIVERGENCIA_MIN_VOTOS", 4.0))
+        cuerpo_max = float(getattr(config, "DIVERGENCIA_CUERPO_MAX_ATR", 0.30))
+        min_est = int(getattr(config, "DIVERGENCIA_MIN_EST", 2))
+        min_ind = int(getattr(config, "DIVERGENCIA_MIN_IND", 2))
+        lookback = max(n + 1, int(getattr(config, "DIVERGENCIA_LOOKBACK", 12)))
+        if (
+            df_m is None or len(df_m) < lookback + 12 or not atr or atr <= 0.0
+            or not isinstance(df_m.index, pd.DatetimeIndex)
+        ):
+            return vacio
+        cols_est = ("E1_ORB", "E2_VWAP", "E3_ST", "E4_SQZ", "E5_VOL", "E6_PB")
+        cols_ind = ("I1_EMA", "I2_ADX", "I3_RSI", "I4_BB")
+        idx = df_m.index
+
+        lado = 0            # +1 activado alcista, −1 activado bajista, 0 sin activar
+        medidas: list[tuple[int, float, float, float]] = []  # (neto de votos, cuerpo, máx., mín.) desde la activación
+        try:
+            for k in range(lookback, 0, -1):
+                pos = len(df_m) - k + 1  # velas hasta la k-ésima desde el final (incluida)
+                sub_m = df_m.iloc[:pos]
+                sub_5 = None
+                orb_h = orb_l = None
+                rango_orb = 0.0
+                if isinstance(df_5m, pd.DataFrame) and not df_5m.empty:
+                    corte = idx[pos] if pos < len(idx) else None
+                    sub_5 = df_5m[df_5m.index < corte] if corte is not None else df_5m
+                    if not es_swing and not sub_5.empty:
+                        orb_h, orb_l, rango_orb = self._metricas_orb_5m(sub_5)
+                ind_k = self._evaluar_indicadores(sub_m, es_swing=es_swing) or {}
+                est_k = self._evaluar_estrategias(
+                    sub_m, sub_5, orb_h, orb_l, rango_orb, es_swing=es_swing
+                ) or {}
+                e_long = sum(est_k.get(c) == "LONG" for c in cols_est)
+                e_short = sum(est_k.get(c) == "SHORT" for c in cols_est)
+                i_alc = sum(ind_k.get(c) == "ALCISTA" for c in cols_ind)
+                i_baj = sum(ind_k.get(c) == "BAJISTA" for c in cols_ind)
+                activa_alc = e_long >= min_est and i_alc >= min_ind
+                activa_baj = e_short >= min_est and i_baj >= min_ind
+
+                if lado == 0 or (lado == 1 and activa_baj) or (lado == -1 and activa_alc):
+                    # (Re)activación: esta vela solo dispara; se mide desde la siguiente.
+                    if activa_alc and not activa_baj:
+                        lado, medidas = 1, []
+                    elif activa_baj and not activa_alc:
+                        lado, medidas = -1, []
+                    continue
+                vela = sub_m.iloc[-1]
+                medidas.append((
+                    (e_long + i_alc) - (e_short + i_baj),
+                    abs(float(vela["Close"]) - float(vela["Open"])),
+                    float(vela["High"]),
+                    float(vela["Low"]),
+                ))
+        except Exception:
+            return vacio
+
+        if lado == 0 or len(medidas) < n:
+            return vacio
+        ultimas = medidas[-n:]
+        neto_medio = float(np.mean([m[0] for m in ultimas]))
+        cuerpo_atr = float(np.mean([m[1] for m in ultimas])) / float(atr)
+        info = {
+            "Divergencia": "-",
+            "Div_Votos": round(neto_medio, 1),
+            "Div_Cuerpo_ATR": round(cuerpo_atr, 2),
+        }
+        # Nivel del giro: el techo (máximo) de las velas sin empuje si el giro es a la baja, o el piso
+        # (mínimo) si es al alza. Es donde el precio se atascó pese a los votos.
+        if cuerpo_atr <= cuerpo_max:
+            if lado == 1 and neto_medio >= min_votos:
+                techo = max(m[2] for m in ultimas)
+                info["Divergencia"] = (
+                    f"Posible Giro ↓ en ${techo:,.2f} ({neto_medio:+.1f} · {cuerpo_atr:.2f} ATR)"
+                )
+            elif lado == -1 and neto_medio <= -min_votos:
+                piso = min(m[3] for m in ultimas)
+                info["Divergencia"] = (
+                    f"Posible Giro ↑ en ${piso:,.2f} ({neto_medio:+.1f} · {cuerpo_atr:.2f} ATR)"
+                )
+        return info
+
     def _extraer_atr(self, df_m: pd.DataFrame) -> float:
         for col_candidata in ("ATR", "ATR_14"):
             if col_candidata in df_m.columns:
@@ -454,6 +569,16 @@ class MultiTimeframeIntradayAdvisor(
             serie_atr = pd.to_numeric(df_m[col_atr], errors="coerce").dropna()
             return float(serie_atr.iloc[-1]) if not serie_atr.empty else 0.0
         return 0.0
+
+    @staticmethod
+    def _ema_confluencia(serie) -> float | None:
+        """EMA de la Confluencia por vela (periodo config.CONFLUENCIA_EMA_PERIODO); None si no hay serie
+        (p. ej. con la detección de desaceleración desactivada, que es la que reconstruye las velas)."""
+        valores = pd.to_numeric(pd.Series(list(serie or []), dtype=float), errors="coerce").dropna()
+        if valores.empty:
+            return None
+        periodo = max(2, int(getattr(config, "CONFLUENCIA_EMA_PERIODO", 9)))
+        return round(float(valores.ewm(span=periodo, adjust=False).mean().iloc[-1]), 2)
 
     def _evaluar_fila_ticker(
         self,
@@ -866,6 +991,8 @@ class MultiTimeframeIntradayAdvisor(
             "motivos_desaceleracion": "",
             "estado_impulso": "-",
             "quiebre_brusco": False,
+            "quiebres_recientes": [],
+            "serie_confluencia": [],
         }
         if self.deteccion_desaceleracion_activa:
             fsm_info = evaluar_maquina_estados_tendencia(
@@ -888,6 +1015,27 @@ class MultiTimeframeIntradayAdvisor(
                 desac_al_bajar_umbral=self.desac_al_bajar_umbral,
                 umbral_confluencia_bajar=self.desac_umbral_bajar,
             )
+
+        elif int(getattr(config, "CONFLUENCIA_EMA_PERIODO", 9)) > 0:
+            # Sin Impulso no se reconstruye la Confluencia de las velas anteriores: se calcula aquí
+            # solo para la columna "Confluencia (EMA)" (no cambia el veredicto).
+            try:
+                series_conf = _construir_series_historicas(
+                    advisor=self,
+                    ticker=ticker,
+                    marco=marco,
+                    df_m=df_m,
+                    dfs_prep=dfs_prep,
+                    df_spy=df_spy,
+                    es_swing=es_swing,
+                    max_velas=max(30, 4 * int(getattr(config, "CONFLUENCIA_EMA_PERIODO", 9))),
+                )
+                serie_c = [float(v) for v in series_conf.get("score_total", [])]
+                if serie_c:
+                    serie_c[-1] = float(score_total)
+                fsm_info["serie_confluencia"] = serie_c
+            except Exception:
+                fsm_info["serie_confluencia"] = []
 
         estado_fsm = fsm_info["estado_actual"]
         bloqueo_1d_fsm = False
@@ -1091,6 +1239,7 @@ class MultiTimeframeIntradayAdvisor(
                 1 if float(ind.get("Plus_DI", 0.0)) > float(ind.get("Minus_DI", 0.0))
                 else (-1 if float(ind.get("Minus_DI", 0.0)) > float(ind.get("Plus_DI", 0.0)) else 0)
             ),
+            **self._detectar_divergencia_votos(df_m, df_5m, es_swing, atr),
             "Espacio": texto_espacio_final,
             "Room_R": espacio_info["room_r"],
             "R_Espacio": r_espacio_usd,
@@ -1109,6 +1258,7 @@ class MultiTimeframeIntradayAdvisor(
             "Desglose_Base": desglose_info["desglose_texto"],
             "Score_Base": score_base,
             "Score_Total": score_total,
+            "Confluencia_EMA": self._ema_confluencia(fsm_info.get("serie_confluencia")),
             "Sesgo": sesgo_pct,
             "Desaceleracion_%": fsm_info["desaceleracion_pct"],
             "Impulso_%": (
@@ -1120,6 +1270,12 @@ class MultiTimeframeIntradayAdvisor(
             "Motivos_Desac": fsm_info["motivos_desaceleracion"],
             "Impulso": fsm_info["estado_impulso"],
             "Quiebre_Brusco": bool(fsm_info["quiebre_brusco"]),
+            # Quiebres bruscos de las últimas 30 velas: "AAAA-MM-DD HH:MM|COMPRA;..." (aviso en pestaña 3).
+            "Quiebres_Impulso": ";".join(
+                f"{pd.Timestamp(q['hora']).strftime('%Y-%m-%d %H:%M')}|{q['desde']}"
+                for q in fsm_info.get("quiebres_recientes", [])
+                if q.get("hora") is not None
+            ),
             "Acciones": round(float(acciones), 4) if self.permitir_fraccionadas else int(acciones),
             "Inversion_$": inversion_usd,
             "SL": sl,

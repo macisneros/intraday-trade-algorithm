@@ -80,6 +80,12 @@ FILTRO_ESPACIO_NIVELES = True    # Bloquea entradas con resistencia/soporte mayo
 ESPACIO_MIN_TP_PCT = 50.0        # Porcentaje mínimo del camino al TP que debe estar libre (50% = mitad del recorrido)
 ESPACIO_MIN_ATR = 1.50           # Distancia mínima libre en múltiplos de ATR cuando Gestión de Riesgo está desactivada
 ESPACIO_INCLUIR_ORB = True       # True = ORB High/Low cuentan como obstáculos en el Espacio (intradía)
+DIVERGENCIA_VELAS = 3             # Velas que se miran para la columna Divergencia (agotamiento)
+DIVERGENCIA_MIN_VOTOS = 4.0       # Neto medio de votos (alcistas − bajistas, de 10) para considerar un lado dominante
+DIVERGENCIA_CUERPO_MAX_ATR = 0.30 # Cuerpo medio de las velas (|Close − Open| / ATR) por debajo del cual se consideran "pequeñas"
+DIVERGENCIA_MIN_EST = 2           # Activación: mínimo de estrategias del mismo lado en una vela
+DIVERGENCIA_MIN_IND = 2           # Activación: mínimo de indicadores del mismo lado en esa misma vela
+DIVERGENCIA_LOOKBACK = 12         # Velas hacia atrás en las que se busca la activación
 ESPACIO_SOLO_CON_VEREDICTO = False  # True = solo calcula Espacio cuando hay señal/aviso específico (oculta en ESPERAR / NEUTRAL)
 
 # Alineación Multi-Timeframe (5m / 15m / 1h / 4h / 1D / 1W)
@@ -109,6 +115,10 @@ MULT_EVENTO_MACRO = 0.65         # Multiplicador cuando hay evento próximo o de
 # Detección de desaceleración de tendencia (máquina de estados para gestión de salidas)
 DETECCION_DESACELERACION_ACTIVA = True       # Habilita estados COMPRA/VENTA DESACELERANDO
 SENSIBILIDAD_DESACELERACION = "Balanceada"   # "Sensible", "Balanceada" o "Alta precisión"
+ABSORCION_IMPULSO_ACTIVA = True              # Absorción por volumen (velas pequeñas + RVOL alto + votos a favor) acelera DESACELERANDO en 5m
+PAUSA_SANA_IMPULSO_ACTIVA = True             # Retroceso con volumen bajo y 4 indicadores a favor: no pasa a DESACELERANDO (5m, compras)
+ABSORCION_EN_VENTAS = False                  # También en VENTA (en el backtest no funcionó en bajadas)
+CONFLUENCIA_EMA_PERIODO = 9                  # Velas de la EMA de la Confluencia (columna "Confluencia (EMA)" y gráfico de la pestaña 3)
 DESAC_AL_BAJAR_UMBRAL = False                # Si True, al bajar |Confluencia| del umbral pasa directo a DESACELERANDO
 DESAC_UMBRAL_BAJAR = 7.0                     # Nivel de Confluencia por debajo del cual pasa a DESACELERANDO (2.0 a 9.5)
 DESAC_SALIDA_PERSONALIZADA_ACTIVA = False    # Extensión opcional: cierra DESACELERANDO por Confluencia y/o % Impulso

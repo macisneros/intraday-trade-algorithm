@@ -1,3 +1,4 @@
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -121,6 +122,255 @@ class IntradayChartsView:
         return fig
 
     @staticmethod
+    def votos_por_vela(
+        advisor,
+        df_marco: pd.DataFrame,
+        df_5m: pd.DataFrame | None,
+        es_swing: bool,
+        df_visibles: pd.DataFrame,
+    ) -> pd.DataFrame:
+        """Recalcula, vela a vela, los mismos votos de los mapas de calor (6 estrategias + 4
+        indicadores) usando solo los datos disponibles hasta el cierre de cada vela.
+        Solo para las velas visibles; no toca ningún cálculo del tablero."""
+        cols_est = ["E1_ORB", "E2_VWAP", "E3_ST", "E4_SQZ", "E5_VOL", "E6_PB"]
+        cols_ind = ["I1_EMA", "I2_ADX", "I3_RSI", "I4_BB"]
+        if (
+            df_marco is None or df_marco.empty or df_visibles is None or df_visibles.empty
+            or not isinstance(df_marco.index, pd.DatetimeIndex)
+        ):
+            return pd.DataFrame()
+
+        df_m = advisor._asegurar_indicadores(df_marco)
+        df_5 = (
+            advisor._asegurar_indicadores(df_5m)
+            if isinstance(df_5m, pd.DataFrame) and not df_5m.empty
+            else None
+        )
+        idx = df_m.index
+        filas = []
+        for ts in df_visibles.index:
+            pos = idx.searchsorted(ts, side="right")  # velas hasta ts incluida
+            if pos <= 0:
+                continue
+            sub_m = df_m.iloc[:pos]
+            sub_5 = None
+            orb_h, orb_l, rango_orb = None, None, 0.0
+            if df_5 is not None:
+                corte = idx[pos] if pos < len(idx) else None  # inicio de la vela siguiente
+                sub_5 = df_5[df_5.index < corte] if corte is not None else df_5
+                if not es_swing and not sub_5.empty:
+                    orb_h, orb_l, rango_orb = advisor._metricas_orb_5m(sub_5)
+            try:
+                ind = advisor._evaluar_indicadores(sub_m, es_swing=es_swing) or {}
+                est = advisor._evaluar_estrategias(
+                    sub_m, sub_5, orb_h, orb_l, rango_orb, es_swing=es_swing
+                ) or {}
+            except Exception:
+                continue
+            e_long = [c for c in cols_est if est.get(c) == "LONG"]
+            e_short = [c for c in cols_est if est.get(c) == "SHORT"]
+            i_alc = [c for c in cols_ind if ind.get(c) == "ALCISTA"]
+            i_baj = [c for c in cols_ind if ind.get(c) == "BAJISTA"]
+            filas.append({
+                "ts": ts,
+                "Alcistas": len(e_long) + len(i_alc),
+                "Bajistas": len(e_short) + len(i_baj),
+                "Est_Long": len(e_long),
+                "Est_Short": len(e_short),
+                "Ind_Alc": len(i_alc),
+                "Ind_Baj": len(i_baj),
+                "Lst_Est_Long": ", ".join(e_long) or "—",
+                "Lst_Est_Short": ", ".join(e_short) or "—",
+                "Lst_Ind_Alc": ", ".join(i_alc) or "—",
+                "Lst_Ind_Baj": ", ".join(i_baj) or "—",
+                "Det_Alc": f"Estrategias LONG: {', '.join(e_long) or '—'}<br>Indicadores ALCISTA: {', '.join(i_alc) or '—'}",
+                "Det_Baj": f"Estrategias SHORT: {', '.join(e_short) or '—'}<br>Indicadores BAJISTA: {', '.join(i_baj) or '—'}",
+            })
+        return pd.DataFrame(filas)
+
+    @classmethod
+    def graficar_barras_votos_tiempo(
+        cls, df_votos: pd.DataFrame, ticker: str, marco: str
+    ) -> go.Figure:
+        """Barras verticales por vela: arriba = votos alcistas, abajo = bajistas.
+        Estrategias en azul (ambos lados); indicadores en verde (alcistas) y rojo (bajistas)."""
+        if marco in ("1D", "1W"):
+            etiquetas = pd.DatetimeIndex(df_votos["ts"]).strftime("%Y-%m-%d")
+        else:
+            etiquetas = pd.DatetimeIndex(df_votos["ts"]).strftime("%m-%d %H:%M")
+        etiquetas = list(etiquetas)
+        maximo = 10
+        azul = "#3b82f6"
+
+        fig = go.Figure()
+        # Estrategias (azul) pegadas al 0, indicadores encima/debajo en verde/rojo.
+        fig.add_trace(go.Bar(
+            x=etiquetas, y=df_votos["Est_Long"].astype(int).tolist(),
+            name="Estrategias", legendgroup="est", marker_color=azul,
+            customdata=df_votos["Lst_Est_Long"].tolist(),
+            hovertemplate="<b>%{x}</b> · %{y} estrategias LONG: %{customdata}<extra></extra>",
+        ))
+        fig.add_trace(go.Bar(
+            x=etiquetas, y=df_votos["Ind_Alc"].astype(int).tolist(),
+            name="Indicadores alcistas", marker_color="#2ca02c",
+            customdata=df_votos["Lst_Ind_Alc"].tolist(),
+            hovertemplate="<b>%{x}</b> · %{y} indicadores ALCISTA: %{customdata}<extra></extra>",
+        ))
+        fig.add_trace(go.Bar(
+            x=etiquetas, y=[-int(v) for v in df_votos["Est_Short"].tolist()],
+            name="Estrategias", legendgroup="est", showlegend=False, marker_color=azul,
+            customdata=list(zip(df_votos["Est_Short"].astype(int), df_votos["Lst_Est_Short"])),
+            hovertemplate="<b>%{x}</b> · %{customdata[0]} estrategias SHORT: %{customdata[1]}<extra></extra>",
+        ))
+        fig.add_trace(go.Bar(
+            x=etiquetas, y=[-int(v) for v in df_votos["Ind_Baj"].tolist()],
+            name="Indicadores bajistas", marker_color="#d9534f",
+            customdata=list(zip(df_votos["Ind_Baj"].astype(int), df_votos["Lst_Ind_Baj"])),
+            hovertemplate="<b>%{x}</b> · %{customdata[0]} indicadores BAJISTA: %{customdata[1]}<extra></extra>",
+        ))
+        fig.update_layout(
+            title=f"{ticker} ({marco}) — Votos por vela (estrategias + indicadores)",
+            barmode="relative",
+            bargap=0.15,
+            height=380,
+            margin=dict(l=20, r=20, t=60, b=20),
+            template="plotly_dark",
+            xaxis=dict(type="category", nticks=20),
+            yaxis=dict(
+                range=[-maximo - 0.5, maximo + 0.5], zeroline=True,
+                zerolinecolor="#facc15", zerolinewidth=2,
+                tickvals=list(range(-maximo, maximo + 1, 2)),
+                ticktext=[str(abs(v)) for v in range(-maximo, maximo + 1, 2)],
+            ),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        )
+        # Línea de referencia (0) en ámbar, por encima de las barras para que resalte junto al azul.
+        fig.add_hline(y=0, line_color="#facc15", line_width=2, layer="above")
+        return fig
+
+    @staticmethod
+    def confluencia_por_vela(
+        advisor,
+        ticker: str,
+        marco: str,
+        datos_ticker: dict,
+        df_spy: pd.DataFrame | None,
+        es_swing: bool,
+        df_visibles: pd.DataFrame,
+        periodo_ema: int,
+        confluencia_actual: float | None = None,
+    ) -> pd.DataFrame:
+        """Confluencia (Score_Total) de cada vela y su EMA, con el mismo cálculo que usa el Impulso y la
+        columna "Confluencia (EMA)". La última vela se iguala a la Confluencia de la tabla. Devuelve columnas ts, conf, ema solo para las velas visibles."""
+        from advisor.desaceleracion import _construir_series_historicas
+
+        df_raw = datos_ticker.get(marco) if isinstance(datos_ticker, dict) else None
+        if (
+            advisor is None
+            or not isinstance(df_raw, pd.DataFrame)
+            or df_raw.empty
+            or not isinstance(df_visibles, pd.DataFrame)
+            or df_visibles.empty
+        ):
+            return pd.DataFrame()
+
+        asegurar = getattr(advisor, "_asegurar_indicadores", None)
+        df_m = asegurar(df_raw) if callable(asegurar) else df_raw
+        dfs_prep: dict = {}
+        for m_k, df_k in datos_ticker.items():
+            if isinstance(df_k, pd.DataFrame) and not df_k.empty:
+                dfs_prep[m_k] = asegurar(df_k) if callable(asegurar) else df_k
+            else:
+                dfs_prep[m_k] = None
+        dfs_prep[marco] = df_m
+
+        # Velas desde la primera visible hasta la última, más calentamiento para la EMA.
+        try:
+            pos_ini = int(df_m.index.get_indexer([df_visibles.index[0]])[0])
+        except Exception:
+            pos_ini = -1
+        if pos_ini < 0:
+            pos_ini = max(0, len(df_m) - len(df_visibles))
+        calentamiento = max(30, 3 * int(periodo_ema))
+        max_velas = min(len(df_m), (len(df_m) - pos_ini) + calentamiento)
+
+        series = _construir_series_historicas(
+            advisor=advisor,
+            ticker=str(ticker),
+            marco=str(marco),
+            df_m=df_m,
+            dfs_prep=dfs_prep,
+            df_spy=df_spy,
+            es_swing=es_swing,
+            max_velas=max_velas,
+        )
+        scores = series.get("score_total")
+        if scores is None or len(scores) == 0:
+            return pd.DataFrame()
+        n = len(scores)
+        conf = pd.Series(np.asarray(scores, dtype=float), index=df_m.index[-n:])
+        if confluencia_actual is not None and np.isfinite(confluencia_actual):
+            conf.iloc[-1] = float(confluencia_actual)
+        ema = conf.ewm(span=max(2, int(periodo_ema)), adjust=False).mean()
+        df_out = pd.DataFrame({"ts": conf.index, "conf": conf.to_numpy(), "ema": ema.to_numpy()})
+        df_out = df_out[df_out["ts"].isin(df_visibles.index)]
+        return df_out.reset_index(drop=True)
+
+    @classmethod
+    def graficar_confluencia_ema(
+        cls,
+        df_conf: pd.DataFrame,
+        ticker: str,
+        marco: str,
+        periodo_ema: int,
+        umbral: float | None = None,
+    ) -> go.Figure:
+        """Línea de la Confluencia por vela (fina) y su EMA (gruesa), con el umbral del veredicto."""
+        if marco in ("1D", "1W"):
+            etiquetas = list(pd.DatetimeIndex(df_conf["ts"]).strftime("%Y-%m-%d"))
+        else:
+            etiquetas = list(pd.DatetimeIndex(df_conf["ts"]).strftime("%m-%d %H:%M"))
+        ema = df_conf["ema"].astype(float)
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(
+            x=etiquetas, y=df_conf["conf"].astype(float).round(2).tolist(),
+            name="Confluencia", mode="lines",
+            line=dict(color="rgba(148,163,184,0.55)", width=1),
+            hovertemplate="<b>%{x}</b> · Confluencia %{y:.2f}<extra></extra>",
+        ))
+        # EMA en dos tramos de color: verde por encima de 0, rojo por debajo.
+        fig.add_trace(go.Scatter(
+            x=etiquetas, y=[round(v, 2) if v >= 0 else None for v in ema],
+            name=f"EMA {int(periodo_ema)} (alcista)", mode="lines", connectgaps=False,
+            line=dict(color="#22c55e", width=3),
+            hovertemplate="<b>%{x}</b> · EMA %{y:.2f}<extra></extra>",
+        ))
+        fig.add_trace(go.Scatter(
+            x=etiquetas, y=[round(v, 2) if v < 0 else None for v in ema],
+            name=f"EMA {int(periodo_ema)} (bajista)", mode="lines", connectgaps=False,
+            line=dict(color="#ef4444", width=3),
+            hovertemplate="<b>%{x}</b> · EMA %{y:.2f}<extra></extra>",
+        ))
+        fig.add_hline(y=0, line_color="#facc15", line_width=2, layer="above")
+        if umbral is not None and umbral > 0:
+            for y_u in (umbral, -umbral):
+                fig.add_hline(
+                    y=y_u, line_color="#94a3b8", line_width=1, line_dash="dash",
+                    annotation_text=f"Umbral {y_u:+g}", annotation_position="top left",
+                    annotation_font_color="#94a3b8",
+                )
+        fig.update_layout(
+            title=f"{ticker} ({marco}) — Confluencia y su EMA {int(periodo_ema)}",
+            height=380,
+            margin=dict(l=20, r=20, t=60, b=20),
+            template="plotly_dark",
+            xaxis=dict(type="category", nticks=20),
+            yaxis=dict(range=[-10.5, 10.5], tickvals=list(range(-10, 11, 2))),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        )
+        return fig
+
+    @staticmethod
     def sesiones_velas(df: pd.DataFrame) -> list:
         """Fechas (sesiones) presentes en el marco, de la más reciente a la más antigua."""
         if not isinstance(df, pd.DataFrame) or df.empty or not isinstance(df.index, pd.DatetimeIndex):
@@ -142,7 +392,10 @@ class IntradayChartsView:
         hora_desde: tuple | None = None,
         n_velas: int = 120,
     ) -> pd.DataFrame:
-        """Velas a dibujar: desde (sesión, HH:MM) hasta la última vela, o las últimas N si no hay inicio."""
+        """Velas a dibujar: desde (sesión, HH:MM) hasta la última vela, o las últimas N si no hay inicio.
+
+        `hora_desde` puede traer además un fin: (fecha_ini, HH:MM_ini, fecha_fin, HH:MM_fin).
+        """
         n = max(5, int(n_velas or 120))
         if (
             es_swing
@@ -151,10 +404,13 @@ class IntradayChartsView:
             or df.empty
         ):
             return df.tail(n)
-        fecha_ini, hhmm_ini = hora_desde
+        fecha_ini, hhmm_ini = hora_desde[0], hora_desde[1]
         fechas = df.index.date
         horas = df.index.strftime("%H:%M")
         mascara = (fechas > fecha_ini) | ((fechas == fecha_ini) & (horas >= str(hhmm_ini)))
+        if len(hora_desde) >= 4 and hora_desde[2] is not None:
+            fecha_fin, hhmm_fin = hora_desde[2], hora_desde[3]
+            mascara &= (fechas < fecha_fin) | ((fechas == fecha_fin) & (horas <= str(hhmm_fin)))
         sel = df[mascara]
         return sel if not sel.empty else df.tail(n)
 
@@ -170,6 +426,7 @@ class IntradayChartsView:
         posiciones_ticker: list[dict] | None = None,
         hora_desde: tuple | None = None,
         n_velas: int = 120,
+        incluir_volumen: bool = True,
     ) -> go.Figure:
         """Gráfico técnico completo con Velas, Referencia/VWAP, EMAs, SuperTrend, Volumen y Squeeze.
 
@@ -185,18 +442,22 @@ class IntradayChartsView:
         else:
             fechas_str = df_plot.index.strftime("%m-%d %H:%M")
 
-        fig = make_subplots(
-            rows=3,
-            cols=1,
-            shared_xaxes=True,
-            vertical_spacing=0.04,
-            row_heights=[0.62, 0.18, 0.20],
-            subplot_titles=(
-                f"{ticker} ({marco} · {estilo}) — Acción del Precio, VWAP/Ref, SuperTrend",
-                "Volumen & RVOL",
-                "TTM Squeeze Momentum",
-            ),
-        )
+        titulo_precio = f"{ticker} ({marco} · {estilo}) — Acción del Precio, VWAP/Ref, SuperTrend"
+        if incluir_volumen:
+            fig = make_subplots(
+                rows=3,
+                cols=1,
+                shared_xaxes=True,
+                vertical_spacing=0.04,
+                row_heights=[0.62, 0.18, 0.20],
+                subplot_titles=(titulo_precio, "Volumen & RVOL", "TTM Squeeze Momentum"),
+            )
+            fila_sqz = 3
+        else:
+            # Volumen y Squeeze se dibujan aparte (graficar_volumen / graficar_squeeze),
+            # elegibles desde la lista "Gráfico inferior".
+            fig = make_subplots(rows=1, cols=1, subplot_titles=(titulo_precio,))
+            fila_sqz = None
 
         fig.add_trace(
             go.Candlestick(
@@ -447,57 +708,126 @@ class IntradayChartsView:
             "#26a69a" if c >= o else "#ef5350"
             for c, o in zip(df_plot["Close"], df_plot["Open"])
         ]
-        fig.add_trace(
-            go.Bar(x=fechas_str, y=df_plot["Volume"], name="Volumen", marker_color=colores_vol, showlegend=False),
-            row=2,
-            col=1,
-        )
-
-        if "Squeeze_Mom" in df_plot.columns:
-            sqz_vals = df_plot["Squeeze_Mom"].fillna(0.0).to_numpy(dtype=float)
-            colores_sqz = []
-            for idx_s, val_s in enumerate(sqz_vals):
-                prev_s = sqz_vals[idx_s - 1] if idx_s > 0 else val_s
-                if val_s >= 0:
-                    colores_sqz.append("#00e676" if val_s >= prev_s else "#2e7d32")
-                else:
-                    colores_sqz.append("#ff1744" if val_s <= prev_s else "#8e2438")
+        if incluir_volumen:
             fig.add_trace(
-                go.Bar(
-                    x=fechas_str,
-                    y=df_plot["Squeeze_Mom"],
-                    name="Squeeze Mom",
-                    marker_color=colores_sqz,
-                    visible="legendonly",
-                ),
-                row=3,
+                go.Bar(x=fechas_str, y=df_plot["Volume"], name="Volumen", marker_color=colores_vol, showlegend=False),
+                row=2,
                 col=1,
             )
-            if "Squeeze_On" in df_plot.columns:
-                colores_dots = [
-                    "#ff1744" if bool(on) else "#00e676" for on in df_plot["Squeeze_On"]
-                ]
-                fig.add_trace(
-                    go.Scatter(
-                        x=fechas_str,
-                        y=[0.0] * len(df_plot),
-                        mode="markers",
-                        name="Squeeze On/Off",
-                        marker=dict(color=colores_dots, size=5, symbol="circle"),
-                        visible="legendonly",
-                    ),
-                    row=3,
-                    col=1,
-                )
+
+        if fila_sqz is not None:
+            for traza in cls._trazas_squeeze(df_plot, fechas_str, visible="legendonly"):
+                fig.add_trace(traza, row=fila_sqz, col=1)
 
         fig.update_layout(
-            height=780,
+            height=780 if incluir_volumen else 560,
             xaxis_rangeslider_visible=False,
             template="plotly_dark",
             margin=dict(l=20, r=20, t=95, b=20),
             legend=dict(orientation="h", yanchor="bottom", y=1.06, xanchor="center", x=0.5),
         )
         fig.update_xaxes(type="category", nticks=15)
+        return fig
+
+    @staticmethod
+    def _trazas_squeeze(df_plot: pd.DataFrame, fechas_str, visible=True) -> list:
+        """Barras de TTM Squeeze Momentum + puntos Squeeze On/Off (rojo = comprimido)."""
+        trazas = []
+        if "Squeeze_Mom" not in df_plot.columns:
+            return trazas
+        sqz_vals = df_plot["Squeeze_Mom"].fillna(0.0).to_numpy(dtype=float)
+        colores_sqz = []
+        for idx_s, val_s in enumerate(sqz_vals):
+            prev_s = sqz_vals[idx_s - 1] if idx_s > 0 else val_s
+            if val_s >= 0:
+                colores_sqz.append("#00e676" if val_s >= prev_s else "#2e7d32")
+            else:
+                colores_sqz.append("#ff1744" if val_s <= prev_s else "#8e2438")
+        trazas.append(go.Bar(
+            x=list(fechas_str),
+            y=df_plot["Squeeze_Mom"],
+            name="Squeeze Mom",
+            marker_color=colores_sqz,
+            visible=visible,
+        ))
+        if "Squeeze_On" in df_plot.columns:
+            colores_dots = [
+                "#ff1744" if bool(on) else "#00e676" for on in df_plot["Squeeze_On"]
+            ]
+            trazas.append(go.Scatter(
+                x=list(fechas_str),
+                y=[0.0] * len(df_plot),
+                mode="markers",
+                name="Squeeze On/Off",
+                marker=dict(color=colores_dots, size=5, symbol="circle"),
+                visible=visible,
+            ))
+        return trazas
+
+    @classmethod
+    def graficar_squeeze(
+        cls,
+        df: pd.DataFrame,
+        ticker: str,
+        marco: str,
+        hora_desde: tuple | None = None,
+        n_velas: int = 120,
+    ) -> go.Figure:
+        """TTM Squeeze Momentum como gráfico independiente (mismas velas visibles)."""
+        es_swing = str(marco) in cls.MARCOS_SWING
+        df_plot = cls.recortar_velas_visibles(df, es_swing, hora_desde, n_velas)
+        if marco in ("1D", "1W"):
+            fechas_str = list(df_plot.index.strftime("%Y-%m-%d"))
+        else:
+            fechas_str = list(df_plot.index.strftime("%m-%d %H:%M"))
+        fig = go.Figure()
+        for traza in cls._trazas_squeeze(df_plot, fechas_str, visible=True):
+            fig.add_trace(traza)
+        fig.update_layout(
+            title=f"{ticker} ({marco}) — TTM Squeeze Momentum",
+            height=380,
+            margin=dict(l=20, r=20, t=60, b=20),
+            template="plotly_dark",
+            xaxis=dict(type="category", nticks=20),
+            bargap=0.15,
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        )
+        return fig
+
+    @classmethod
+    def graficar_volumen(
+        cls,
+        df: pd.DataFrame,
+        ticker: str,
+        marco: str,
+        hora_desde: tuple | None = None,
+        n_velas: int = 120,
+    ) -> go.Figure:
+        """Volumen por vela (verde si cerró arriba, rojo si cerró abajo), mismas velas visibles
+        que el gráfico de precio. Gráfico independiente para ponerlo junto a los votos."""
+        es_swing = str(marco) in cls.MARCOS_SWING
+        df_plot = cls.recortar_velas_visibles(df, es_swing, hora_desde, n_velas)
+        if marco in ("1D", "1W"):
+            fechas_str = list(df_plot.index.strftime("%Y-%m-%d"))
+        else:
+            fechas_str = list(df_plot.index.strftime("%m-%d %H:%M"))
+        colores_vol = [
+            "#26a69a" if c >= o else "#ef5350"
+            for c, o in zip(df_plot["Close"], df_plot["Open"])
+        ]
+        fig = go.Figure(go.Bar(
+            x=fechas_str, y=df_plot["Volume"], name="Volumen", marker_color=colores_vol,
+            hovertemplate="<b>%{x}</b><br>Volumen: %{y:,.0f}<extra></extra>",
+        ))
+        fig.update_layout(
+            title=f"{ticker} ({marco}) — Volumen",
+            height=380,
+            margin=dict(l=20, r=20, t=60, b=20),
+            template="plotly_dark",
+            xaxis=dict(type="category", nticks=20),
+            showlegend=False,
+            bargap=0.15,
+        )
         return fig
 
     @staticmethod

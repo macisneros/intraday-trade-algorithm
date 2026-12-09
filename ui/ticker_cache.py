@@ -130,6 +130,51 @@ def guardar_lista_ui_en_disco(
     _escribir_payload_cache_disco(payload, ruta=ruta)
 
 
+_MAX_QUIEBRES_CERRADOS = 500
+
+
+def cargar_quiebres_cerrados_disco(*, ruta: str | None = None) -> set[str]:
+    """Claves de avisos de quiebre de Impulso que el usuario cerró (pestaña 3), para que no
+    reaparezcan al recargar la página."""
+    data = _leer_payload_cache_disco(ruta=ruta)
+    claves = data.get("quiebres_cerrados")
+    if not isinstance(claves, list):
+        return set()
+    return {str(c) for c in claves if str(c).strip()}
+
+
+def guardar_quiebres_cerrados_disco(claves, *, ruta: str | None = None) -> None:
+    """Persiste los avisos cerrados (solo los más recientes, para que el archivo no crezca sin fin)."""
+    # La clave es "TICKER|MARCO|AAAA-MM-DD HH:MM": ordenar por la fecha y quedarse con las últimas.
+    ordenadas = sorted(
+        {str(c) for c in (claves or []) if str(c).strip()},
+        key=lambda c: c.rsplit("|", 1)[-1],
+    )[-_MAX_QUIEBRES_CERRADOS:]
+    payload = _leer_payload_cache_disco(ruta=ruta)
+    payload["quiebres_cerrados"] = ordenadas
+    _escribir_payload_cache_disco(payload, ruta=ruta)
+
+
+def cargar_divergencias_cerradas_disco(*, ruta: str | None = None) -> dict[str, str]:
+    """Avisos de divergencia cerrados (pestaña 3): {"TICKER|MARCO|DIR": "AAAA-MM-DD HH:MM" última vela
+    en que se vio}. Mientras la divergencia siga apareciendo, el aviso cerrado no vuelve."""
+    data = _leer_payload_cache_disco(ruta=ruta)
+    cerr = data.get("divergencias_cerradas")
+    if not isinstance(cerr, dict):
+        return {}
+    return {str(k): str(v) for k, v in cerr.items() if str(k).strip()}
+
+
+def guardar_divergencias_cerradas_disco(cerradas: dict, *, ruta: str | None = None) -> None:
+    ordenadas = sorted(
+        ((str(k), str(v)) for k, v in (cerradas or {}).items() if str(k).strip()),
+        key=lambda kv: kv[1],
+    )[-_MAX_QUIEBRES_CERRADOS:]
+    payload = _leer_payload_cache_disco(ruta=ruta)
+    payload["divergencias_cerradas"] = dict(ordenadas)
+    _escribir_payload_cache_disco(payload, ruta=ruta)
+
+
 def validar_tickers_manuales_multiselect(
     seleccionados,
     conocidos=(),

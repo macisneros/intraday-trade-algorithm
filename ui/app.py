@@ -304,8 +304,12 @@ class IntradayDashboardApp:
             activo = motor_estado.motor_activo()
         except Exception:
             activo = False
+        # Siempre se reserva el hueco en el sidebar (vacío si el motor no corre): el auto-refresco
+        # (fragmento) no puede escribir en el sidebar en un sitio que la última ejecución completa
+        # no ocupó, p. ej. si el motor arrancó después de cargar la página.
+        hueco_motor = st.sidebar.empty()
         if activo:
-            st.sidebar.caption(
+            hueco_motor.caption(
                 "🛰️ **Motor en segundo plano activo:** él graba las señales en vivo y envía las "
                 "notificaciones ntfy de señales, aunque cierres esta ventana."
             )
@@ -1773,6 +1777,7 @@ class IntradayDashboardApp:
                 cuadro_est=cuadro_est,
                 params=params,
                 modelo_calibracion=modelo_calibracion,
+                advisor=advisor_activo,
             )
 
         with tab4:
@@ -1817,6 +1822,22 @@ class IntradayDashboardApp:
 
     def run(self):
         params = self.sidebar.render()
+        if params.get("modo_replay", False):
+            # Sidebar en violeta oscuro mientras el Modo Replay está activo (no es mercado en vivo).
+            st.markdown(
+                """
+                <style>
+                [data-testid="stSidebar"] > div:first-child,
+                [data-testid="stSidebar"] {
+                    background-color: #1e1533 !important;
+                }
+                [data-testid="stSidebar"] {
+                    border-right: 3px solid #8b5cf6 !important;
+                }
+                </style>
+                """,
+                unsafe_allow_html=True,
+            )
         st.title("⚡ Mesa de Análisis")
         inyectar_bloqueo_orden_cabeceras()
 
@@ -1888,40 +1909,54 @@ class IntradayDashboardApp:
         # Si una ejecución se interrumpe con st.rerun(), el aviso se conserva y se vuelve a mostrar.
         st.session_state.pop("_preset_feedback_ultimo_ciclo", None)
 
+    # La lógica se instala en la PÁGINA PRINCIPAL (no en el iframe): cuando Streamlit vuelve a
+    # montar las pestañas (p. ej. al entrar/salir de Modo Replay) el iframe se recrea y todo lo
+    # que viviera en él (listeners, temporizadores) deja de funcionar.
     _JS_MEMORIA_TAB_PRINCIPAL = """<html><body><script>
 (function() {
   try {
     const hostWin = window.parent;
     const doc = hostWin.document;
-    const LS_KEY = "warren_tab_principal_idx";
-    const QP = "tab";
-    const MARCA = "Radar y Decisi";
-    const SEL_TAB = '[data-testid="stTab"], [data-baseweb="tab"], button[role="tab"]';
-    const SEL_CONT = '[data-testid="stTabs"], [data-baseweb="tab-list"]';
+    const VERSION = 2;
+    if (hostWin.__warrenTabMemV === VERSION) { return; }
+    hostWin.__warrenTabMemV = VERSION;
 
-    const tabsPrincipales = function() {
-      const contenedores = doc.querySelectorAll(SEL_CONT);
-      for (const cont of contenedores) {
-        const tabs = Array.from(cont.querySelectorAll(SEL_TAB)).filter(function(t) {
-          return t.closest(SEL_CONT) === cont;
-        });
-        for (const t of tabs) {
-          if ((t.innerText || "").indexOf(MARCA) !== -1) { return tabs; }
+    const logica = function() {
+      const hostWin = window;
+      const doc = document;
+      const LS_KEY = "warren_tab_principal_idx";
+      const QP = "tab";
+      const MARCA = "Radar y Decisi";
+      const SEL_TAB = '[data-testid="stTab"], [data-baseweb="tab"], button[role="tab"]';
+      const SEL_CONT = '[data-testid="stTabs"], [data-baseweb="tab-list"]';
+
+      const tabsPrincipales = function() {
+        const contenedores = doc.querySelectorAll(SEL_CONT);
+        for (const cont of contenedores) {
+          const tabs = Array.from(cont.querySelectorAll(SEL_TAB)).filter(function(t) {
+            return t.closest(SEL_CONT) === cont;
+          });
+          for (const t of tabs) {
+            if ((t.innerText || "").indexOf(MARCA) !== -1) { return tabs; }
+          }
         }
+        return null;
+      };
+      const leerGuardada = function() {
+        try {
+          const v = parseInt(hostWin.localStorage.getItem(LS_KEY) || "", 10);
+          return (v >= 1 && v <= 9) ? v : null;
+        } catch (err) { return null; }
+      };
+      // Si aún no hay nada guardado, se toma la pestaña de la URL (?tab=N).
+      if (!leerGuardada()) {
+        try {
+          const v = parseInt(new hostWin.URL(hostWin.location.href).searchParams.get(QP) || "", 10);
+          if (v >= 1 && v <= 9) { hostWin.localStorage.setItem(LS_KEY, String(v)); }
+        } catch (err) {}
       }
-      return null;
-    };
-    const leerGuardada = function() {
-      try {
-        const v = parseInt(hostWin.localStorage.getItem(LS_KEY) || "", 10);
-        return (v >= 1 && v <= 9) ? v : null;
-      } catch (err) { return null; }
-    };
 
-    // Mantener ?tab=N en la URL: Streamlit reescribe la URL al cambiar sus query params,
-    // así que se envuelve replaceState/pushState para conservar siempre la pestaña guardada.
-    if (!hostWin.__warrenTabHistoryPatch) {
-      hostWin.__warrenTabHistoryPatch = true;
+      // Mantener ?tab=N en la URL: Streamlit reescribe la URL al cambiar sus query params.
       const conTab = function(url) {
         const idx = leerGuardada();
         if (!idx) { return url; }
@@ -1935,48 +1970,70 @@ class IntradayDashboardApp:
       const origPush = hostWin.history.pushState.bind(hostWin.history);
       hostWin.history.replaceState = function(state, title, url) { return origReplace(state, title, conTab(url)); };
       hostWin.history.pushState = function(state, title, url) { return origPush(state, title, conTab(url)); };
-      hostWin.__warrenTabFijarUrl = function() { origReplace(hostWin.history.state, "", conTab(null)); };
-    }
+      const fijarUrl = function() { try { origReplace(hostWin.history.state, "", conTab(null)); } catch (err) {} };
 
-    // Guardar la pestaña principal elegida (un solo listener por carga de página).
-    if (!hostWin.__warrenTabMemListener) {
-      hostWin.__warrenTabMemListener = true;
+      const guardar = function(pos) {
+        try { hostWin.localStorage.setItem(LS_KEY, String(pos + 1)); } catch (err) {}
+        fijarUrl();
+      };
+
+      // Guardar la pestaña que elige el usuario (clic o teclado).
       doc.addEventListener("click", function(e) {
         if (!e.isTrusted) { return; }
         const tab = e.target && e.target.closest ? e.target.closest(SEL_TAB) : null;
         if (!tab) { return; }
         const tabs = tabsPrincipales();
         const pos = tabs ? tabs.indexOf(tab) : -1;
-        if (pos === -1) { return; }
-        hostWin.__warrenTabRestaurada = true;
-        try { hostWin.localStorage.setItem(LS_KEY, String(pos + 1)); } catch (err) {}
-        try { hostWin.__warrenTabFijarUrl(); } catch (err) {}
+        if (pos !== -1) { guardar(pos); }
       }, true);
-    }
+      doc.addEventListener("keyup", function(e) {
+        if (!e.isTrusted) { return; }
+        if (!e.target || !e.target.closest || !e.target.closest(SEL_TAB)) { return; }
+        const tabs = tabsPrincipales();
+        if (!tabs) { return; }
+        const pos = tabs.findIndex(function(t) { return t.getAttribute("aria-selected") === "true"; });
+        if (pos !== -1) { guardar(pos); }
+      }, true);
 
-    // Respaldo: si la URL no traía ?tab (p. ej. enlace sin parámetros), abrir la guardada al cargar.
-    if (hostWin.__warrenTabRestaurada || hostWin.__warrenTabRestaurando) { return; }
-    hostWin.__warrenTabRestaurando = true;
-    const guardada = leerGuardada();
-    try { hostWin.__warrenTabFijarUrl(); } catch (err) {}
-    if (!guardada) { hostWin.__warrenTabRestaurada = true; return; }
-    let intentos = 0;
-    const timer = hostWin.setInterval(function() {
-      intentos += 1;
-      if (hostWin.__warrenTabRestaurada || intentos > 240) {
-        hostWin.clearInterval(timer);
-        hostWin.__warrenTabRestaurada = true;
-        return;
-      }
-      const tabs = tabsPrincipales();
-      if (!tabs) { return; }
-      const objetivo = tabs[guardada - 1];
-      if (objetivo && objetivo.getAttribute("aria-selected") !== "true") {
-        objetivo.click();
-      }
-      hostWin.__warrenTabRestaurada = true;
-      hostWin.clearInterval(timer);
-    }, 250);
+      // Vigilante: si las pestañas se vuelven a montar (Replay, re-ejecuciones, F5) y Streamlit
+      // abre otra pestaña sin que el usuario la haya elegido, se reabre la guardada.
+      let pendiente = false;
+      let pausaHasta = 0;
+      doc.addEventListener("keydown", function(e) {
+        if (e.isTrusted && e.target && e.target.closest && e.target.closest(SEL_TAB)) {
+          pausaHasta = Date.now() + 800;
+        }
+      }, true);
+      const restaurar = function() {
+        pendiente = false;
+        if (Date.now() < pausaHasta) { return; }
+        const guardada = leerGuardada();
+        if (!guardada) { return; }
+        const tabs = tabsPrincipales();
+        if (!tabs) { return; }
+        const objetivo = tabs[guardada - 1];
+        if (objetivo && objetivo.getAttribute("aria-selected") !== "true") {
+          objetivo.click();
+        }
+      };
+      const programar = function() {
+        if (pendiente) { return; }
+        pendiente = true;
+        hostWin.requestAnimationFrame(restaurar);
+      };
+      try {
+        new hostWin.MutationObserver(programar).observe(doc.body, {
+          childList: true, subtree: true, attributes: true, attributeFilter: ["aria-selected"],
+        });
+      } catch (err) {}
+      hostWin.setInterval(restaurar, 400);
+      fijarUrl();
+      restaurar();
+    };
+
+    const s = doc.createElement("script");
+    s.textContent = "(" + logica.toString() + ")();";
+    doc.head.appendChild(s);
   } catch (err) {}
 })();
 </script></body></html>"""

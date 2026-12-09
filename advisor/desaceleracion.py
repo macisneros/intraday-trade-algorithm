@@ -164,6 +164,114 @@ def _direccion_marco_vectorizada(dm: pd.DataFrame) -> np.ndarray:
     return dir_s.astype(int)
 
 
+# --- Absorción por volumen -------------------------------------------------------------
+# Variante B del barrido (5m, 60 días, 12 activos, RVOL de la app a 20 sesiones): los avisos de
+# Frenando que añade aciertan ~64% (60% y 70% en cada mitad) frente al 49% del resto.
+# En bajadas no funcionó (por eso ventas apagado).
+# Backtest por marco: en 5m mejora (64% en sus avisos); en 15m empeora (33%, 9 casos);
+# en 1h/4h no hay datos suficientes y en 1D/1W no cambió ningún aviso. Por eso solo 5m.
+# Velas durante las que se avisa un quiebre brusco de Impulso (pestaña 3), sea cual sea el marco.
+QUIEBRES_VENTANA_VELAS = 30
+
+ABSORCION_MARCOS = {"5m"}
+ABSORCION_VENTANA = 5
+ABSORCION_CUERPO_MAX_ATR = 0.40
+ABSORCION_FUERTE = (3, 1.5)    # (velas con punto en la ventana, RVOL mínimo)
+ABSORCION_MODERADA = None      # Nivel moderado desactivado (no se validó en la variante B)
+ABSORCION_PESO = 0.20          # Se suma al score de desaceleración (no diluye los demás componentes)
+NIVEL_ABSORCION_FUERTE = 2
+NIVEL_ABSORCION_MODERADA = 1
+
+
+def _series_absorcion(estrategias, indicadores, close, open_, atr, rvol, fechas):
+    """
+    Devuelve dos arrays int (largos, cortos) con el nivel de absorción por vela:
+    0 = sin absorción, 1 = moderada, 2 = fuerte.
+    Una vela "suma punto" si los votos están de un lado (>=1 estrategia a favor y ninguna en contra,
+    >=2 indicadores a favor y más a favor que en contra), su cuerpo es <= 0.40 ATR y su RVOL
+    (vs. la misma hora en sesiones previas) es >= 1.5. Fuerte = 3 puntos en las últimas 5 velas
+    de la misma sesión.
+    """
+    n = len(close)
+    est = np.vstack(estrategias) if len(estrategias) else np.zeros((1, n))
+    ind = np.vstack(indicadores) if len(indicadores) else np.zeros((1, n))
+    el, es = (est == 1).sum(axis=0), (est == -1).sum(axis=0)
+    ia, ib = (ind == 1).sum(axis=0), (ind == -1).sum(axis=0)
+    cuerpo = np.abs(close - open_) / np.maximum(atr, 1e-9)
+    rv = np.nan_to_num(np.asarray(rvol, dtype=float), nan=0.0)
+    chico = cuerpo <= ABSORCION_CUERPO_MAX_ATR
+    base_l = (es == 0) & (el >= 1) & (ia >= 2) & (ia > ib) & chico
+    base_s = (el == 0) & (es >= 1) & (ib >= 2) & (ib > ia) & chico
+
+    def _nivel(base):
+        out = np.zeros(n, dtype=int)
+        pf, vf = ABSORCION_FUERTE
+        pm, vm = ABSORCION_MODERADA if ABSORCION_MODERADA else (10**6, np.inf)
+        pt_f = base & (rv >= vf)
+        pt_m = base & (rv >= vm)
+        for i in range(n):
+            j0 = max(0, i - ABSORCION_VENTANA + 1)
+            while j0 < i and fechas[j0] != fechas[i]:
+                j0 += 1
+            if pt_f[j0 : i + 1].sum() >= pf:
+                out[i] = NIVEL_ABSORCION_FUERTE
+            elif pt_m[j0 : i + 1].sum() >= pm:
+                out[i] = NIVEL_ABSORCION_MODERADA
+        return out
+
+    return _nivel(base_l), _nivel(base_s)
+
+
+# --- Pausa sana por volumen bajo -------------------------------------------------------
+# Los 4 indicadores a favor, como mucho 1 estrategia a favor y el precio retrocede >= 0.3 ATR en
+# 3 velas con volumen bajo (RVOL medio < 1.0). En 5m (60 días) el precio rebotó a favor ~54-60%
+# y los Frenando que coincidían con esto solo acertaban 40%: se bloquea el paso a DESACELERANDO.
+PAUSA_SANA_MARCOS = {"5m"}
+PAUSA_SANA_VELAS = 3
+PAUSA_SANA_RETROCESO_ATR = 0.30
+PAUSA_SANA_RVOL_MAX = 1.0
+PAUSA_SANA_MAX_ESTRATEGIAS = 1
+PAUSA_SANA_BLOQUEA_UMBRAL = False  # True: también ignora 'Pasar a DESACELERANDO si la Confluencia baja del umbral'
+
+
+def _series_pausa_sana(estrategias, indicadores, close, atr, rvol, fechas):
+    """Devuelve dos arrays bool (largos, cortos): True si la vela es una pausa sana con volumen bajo."""
+    n = len(close)
+    est, ind = np.vstack(estrategias), np.vstack(indicadores)
+    el, es = (est == 1).sum(axis=0), (est == -1).sum(axis=0)
+    ia, ib = (ind == 1).sum(axis=0), (ind == -1).sum(axis=0)
+    n_ind = ind.shape[0]
+    rv = np.nan_to_num(np.asarray(rvol, dtype=float), nan=1.0)
+    N = PAUSA_SANA_VELAS
+    out_l = np.zeros(n, dtype=bool)
+    out_s = np.zeros(n, dtype=bool)
+    for i in range(N, n):
+        if fechas[i - N] != fechas[i]:
+            continue
+        if rv[i - N + 1 : i + 1].mean() >= PAUSA_SANA_RVOL_MAX:
+            continue
+        mov = (close[i] - close[i - N]) / max(float(atr[i]), 1e-9)
+        if mov <= -PAUSA_SANA_RETROCESO_ATR and ia[i] == n_ind and el[i] <= PAUSA_SANA_MAX_ESTRATEGIAS:
+            out_l[i] = True
+        if mov >= PAUSA_SANA_RETROCESO_ATR and ib[i] == n_ind and es[i] <= PAUSA_SANA_MAX_ESTRATEGIAS:
+            out_s[i] = True
+    return out_l, out_s
+
+
+def _es_pausa_sana(series: dict, k: int, direccion: int) -> bool:
+    arr = series.get("pausa_sana_l") if direccion == 1 else series.get("pausa_sana_s")
+    if arr is None or k < 0 or k >= len(arr):
+        return False
+    return bool(arr[k])
+
+
+def _nivel_absorcion(series: dict, k: int, direccion: int) -> int:
+    arr = series.get("absorcion_l") if direccion == 1 else series.get("absorcion_s")
+    if arr is None or k < 0 or k >= len(arr):
+        return 0
+    return int(arr[k])
+
+
 def _construir_series_historicas(
     advisor,
     ticker: str,
@@ -568,6 +676,30 @@ def _construir_series_historicas(
     i4 = np.where(bb_pct > 0.6, 1, np.where(bb_pct < 0.4, -1, 0))
     ind_neto = i1 + i2 + i3 + i4
 
+    # Absorción por volumen (esfuerzo sin resultado): votos todos de un lado, cuerpo pequeño y RVOL alto.
+    absorcion_l = absorcion_s = None
+    if bool(getattr(advisor, "absorcion_impulso_activa", False)) and marco in ABSORCION_MARCOS:
+        # RVOL de la propia vela del marco (misma hora en sesiones previas; en 1D/1W, velas previas).
+        # La ventana de 5 velas solo se corta por sesión en marcos intradía cortos (5m/15m).
+        fechas_abs = (
+            fechas_m.to_numpy()
+            if marco in MARCOS_REINICIO_SESION
+            else np.zeros(n, dtype=int)
+        )
+        absorcion_l, absorcion_s = _series_absorcion(
+            (e1, e2, e3, e4, e5, e6), (i1, i2, i3, i4), close, open_, atr, rvol_m,
+            fechas_abs,
+        )
+        if not bool(getattr(advisor, "absorcion_en_ventas", False)):
+            absorcion_s = None
+
+    pausa_sana_l = pausa_sana_s = None
+    if bool(getattr(advisor, "pausa_sana_impulso_activa", False)) and marco in PAUSA_SANA_MARCOS:
+        pausa_sana_l, pausa_sana_s = _series_pausa_sana(
+            (e1, e2, e3, e4, e5, e6), (i1, i2, i3, i4), close, atr, rvol_m, fechas_m.to_numpy()
+        )
+        pausa_sana_s = None  # Solo validada en compras
+
     w_est, w_ind, w_flujo = advisor._obtener_pesos_efectivos()
     est_ap = np.round(w_est * np.clip((est_neto / 5.0) * 10.0, -10.0, 10.0), 2)
     ind_ap = np.round(w_ind * np.clip((ind_neto / 4.0) * 10.0, -10.0, 10.0), 2)
@@ -914,6 +1046,10 @@ def _construir_series_historicas(
         "raw_sell_ok": raw_sell_ok,
         "fast_dir": fast_dir,
         "fechas": fechas_m.to_numpy(),
+        "absorcion_l": absorcion_l,
+        "absorcion_s": absorcion_s,
+        "pausa_sana_l": pausa_sana_l,
+        "pausa_sana_s": pausa_sana_s,
     }
 
 
@@ -1054,7 +1190,15 @@ def calcular_metricas_desaceleracion_vela(
         tw = sum(ws)
         ws = [w / tw for w in ws]
 
-    score = float(np.clip(sum(w * c for w, c in zip(ws, cs)), 0.0, 1.0))
+    score = sum(w * c for w, c in zip(ws, cs))
+    # 7. Absorción por volumen: suma al score sin diluir los demás componentes
+    nivel_abs = _nivel_absorcion(series, k, d)
+    if nivel_abs > 0:
+        c_abs = 1.0 if nivel_abs >= NIVEL_ABSORCION_FUERTE else 0.60
+        score += ABSORCION_PESO * c_abs
+        cs.append(c_abs)
+        names.append("Absorción")
+    score = float(np.clip(score, 0.0, 1.0))
     motivos = [nm for nm, c in zip(names, cs) if c >= 0.50]
 
     # Protección contra pausas sanas (bull/bear flags): precio aún firme tras EMA_9 ascendente y SQZ a favor
@@ -1205,6 +1349,8 @@ def evaluar_maquina_estados_tendencia(
             "motivos_desaceleracion": "",
             "estado_impulso": "-",
             "quiebre_brusco": False,
+            "quiebres_recientes": [],
+            "serie_confluencia": [],
             "historial_estados": [],
         }
 
@@ -1337,7 +1483,22 @@ def evaluar_maquina_estados_tendencia(
                     bajar_umbral_on
                     and (score_dir < umb_bajar - 1e-9)
                 )
-                is_decel = is_decel_mom or perdida_confluencia or bajo_umbral_veredicto
+                absorcion_fuerte = (
+                    _nivel_absorcion(series, i, d) >= NIVEL_ABSORCION_FUERTE
+                )
+                is_decel = (
+                    is_decel_mom
+                    or perdida_confluencia
+                    or bajo_umbral_veredicto
+                    or absorcion_fuerte
+                )
+                # Pausa sana (retroceso con volumen bajo y los 4 indicadores a favor): no frenar por
+                # momentum ni por confluencia débil. Las reglas explícitas del usuario (bajar del umbral)
+                # y la absorción fuerte siguen mandando.
+                if is_decel and _es_pausa_sana(series, i, d):
+                    is_decel = (
+                        bajo_umbral_veredicto and not PAUSA_SANA_BLOQUEA_UMBRAL
+                    ) or absorcion_fuerte
 
                 sqz_acelera = (
                     i > 0
@@ -1361,6 +1522,9 @@ def evaluar_maquina_estados_tendencia(
                         and sqz_acelera
                     )
 
+                if absorcion_fuerte:
+                    is_reaccel = False
+
                 if estado in (ESTADO_COMPRA, ESTADO_VENTA):
                     if is_decel:
                         estado = ESTADO_COMPRA_DESAC if d == 1 else ESTADO_VENTA_DESAC
@@ -1379,6 +1543,27 @@ def evaluar_maquina_estados_tendencia(
 
     estado_actual = estados[-1]
     estado_previo = estados[-2] if n >= 2 else ESTADO_NEUTRAL
+
+    # Quiebres bruscos (COMPRA/VENTA -> NEUTRAL directo) en las últimas QUIEBRES_VENTANA_VELAS velas,
+    # con su hora. El reinicio por cambio de sesión no cuenta como quiebre.
+    quiebres_recientes: list[dict] = []
+    idx_m = df_m.index[-n:] if len(df_m) >= n else None
+    for k in range(max(1, n - QUIEBRES_VENTANA_VELAS), n):
+        if not (
+            estados[k - 1] in (ESTADO_COMPRA, ESTADO_VENTA)
+            and estados[k] == ESTADO_NEUTRAL
+        ):
+            continue
+        if reset_por_sesion and series["fechas"][k] != series["fechas"][k - 1]:
+            continue
+        ts_k = idx_m[k] if idx_m is not None else None
+        quiebres_recientes.append(
+            {
+                "hora": ts_k,
+                "desde": estados[k - 1],
+                "velas_atras": int(n - 1 - k),
+            }
+        )
     quiebre_brusco = bool(
         estado_previo in (ESTADO_COMPRA, ESTADO_VENTA)
         and estado_actual == ESTADO_NEUTRAL
@@ -1402,6 +1587,10 @@ def evaluar_maquina_estados_tendencia(
     if estado_actual in (ESTADO_COMPRA_DESAC, ESTADO_VENTA_DESAC):
         detalle = f" ({motivos_txt})" if motivos_txt else ""
         estado_impulso = f"{int(impulso_pct)}% · Frenando{detalle}"
+    elif estado_actual in (ESTADO_COMPRA, ESTADO_VENTA) and _es_pausa_sana(
+        series, n - 1, 1 if estado_actual == ESTADO_COMPRA else -1
+    ):
+        estado_impulso = f"{int(impulso_pct)}% · Pausa sana (vol. bajo)"
     elif estado_actual in (ESTADO_COMPRA, ESTADO_VENTA):
         if decel_pct >= 50.0:
             estado_impulso = f"{int(impulso_pct)}% · Enfriando"
@@ -1423,5 +1612,8 @@ def evaluar_maquina_estados_tendencia(
         "motivos_desaceleracion": motivos_txt,
         "estado_impulso": estado_impulso,
         "quiebre_brusco": quiebre_brusco,
+        "quiebres_recientes": quiebres_recientes,
+        # Confluencia de cada vela (la última igualada a la de la tabla), para su EMA.
+        "serie_confluencia": [float(v) for v in series["score_total"]],
         "historial_estados": estados,
     }

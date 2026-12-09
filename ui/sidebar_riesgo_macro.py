@@ -1544,6 +1544,44 @@ def render_ajustes_avanzados(
             ),
         )
         st.session_state["mem_desac_al_bajar_umbral"] = bool(desac_al_bajar_umbral)
+        for _k_abs, _def_abs in (("absorcion_impulso_activa", True), ("absorcion_en_ventas", False), ("pausa_sana_impulso_activa", True)):
+            if f"chk_{_k_abs}" not in st.session_state:
+                st.session_state[f"chk_{_k_abs}"] = bool(
+                    st.session_state.get(f"mem_{_k_abs}", cfg.get(_k_abs, _def_abs))
+                )
+        absorcion_impulso_activa = st.checkbox(
+            "Detectar absorción por volumen (5m)",
+            key="chk_absorcion_impulso_activa",
+            disabled=not deteccion_desaceleracion_activa,
+            help=(
+                "Absorción = mucho esfuerzo sin resultado: velas pequeñas (cuerpo ≤ 0.40 ATR) con volumen alto "
+                "para esa hora (RVOL ≥ 1.5×) mientras estrategias e indicadores siguen votando a favor. "
+                "Si ocurre en 3 de las últimas 5 velas, pasa directo a DESACELERANDO y suma al % de "
+                "desaceleración. Aparece como motivo 'Absorción' en Impulso. Solo en 5m: en 15m empeoró el acierto "
+                "y en 1h, 4h, 1D y 1W no aportó en el backtest."
+            ),
+        )
+        absorcion_en_ventas = st.checkbox(
+            "Absorción también en VENTA",
+            key="chk_absorcion_en_ventas",
+            disabled=not (deteccion_desaceleracion_activa and absorcion_impulso_activa),
+            help="En el backtest de 60 días la absorción en bajadas no anticipó rebotes; por eso viene apagada.",
+        )
+        st.session_state["mem_absorcion_impulso_activa"] = bool(absorcion_impulso_activa)
+        pausa_sana_impulso_activa = st.checkbox(
+            "Detectar pausa sana por volumen bajo (5m)",
+            key="chk_pausa_sana_impulso_activa",
+            disabled=not deteccion_desaceleracion_activa,
+            help=(
+                "Pausa sana = el precio retrocede (≥ 0.3 ATR en 3 velas) con volumen bajo para esa hora "
+                "(RVOL medio < 1.0×) mientras los 4 indicadores siguen a favor y como mucho 1 estrategia acompaña. "
+                "En ese caso COMPRA no pasa a DESACELERANDO por momentum o confluencia débil, y en Impulso "
+                "aparece 'Pausa sana (vol. bajo)'. La regla de bajar del umbral y la absorción fuerte siguen mandando. "
+                "Solo en 5m y en compras (validada con backtest)."
+            ),
+        )
+        st.session_state["mem_absorcion_en_ventas"] = bool(absorcion_en_ventas)
+        st.session_state["mem_pausa_sana_impulso_activa"] = bool(pausa_sana_impulso_activa)
         _umb_bajar_fallback = float(
             np.clip(
                 float(
@@ -1756,6 +1794,9 @@ def render_ajustes_avanzados(
         "deteccion_desaceleracion_activa": deteccion_desaceleracion_activa,
         "sensibilidad_desaceleracion": sensibilidad_desaceleracion,
         "desac_al_bajar_umbral": bool(desac_al_bajar_umbral),
+        "absorcion_impulso_activa": bool(absorcion_impulso_activa),
+        "absorcion_en_ventas": bool(absorcion_en_ventas),
+        "pausa_sana_impulso_activa": bool(pausa_sana_impulso_activa),
         "desac_umbral_bajar": float(desac_umbral_bajar),
         "desac_salida_personalizada_activa": bool(desac_salida_personalizada_activa),
         "desac_salida_por_confluencia": bool(desac_salida_por_confluencia),

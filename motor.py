@@ -113,6 +113,30 @@ def _correr_ciclo(memoria: dict, estado: dict) -> None:
     log.info("Ciclo: %s", res)
 
 
+def _proceso_vivo(pid: int) -> bool:
+    """¿Sigue vivo el proceso `pid`? En Windows no se usa os.kill(pid, 0): allí CIERRA el proceso."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            codigo = ctypes.c_ulong()
+            ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(codigo))
+            return bool(ok) and codigo.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Motor en segundo plano de Warren Strategy")
     ap.add_argument("--una-vez", action="store_true", help="Corre un ciclo y termina")
@@ -128,9 +152,9 @@ def main() -> int:
     lat = motor_estado.leer_latido()
     if not args.una_vez and motor_estado.motor_activo() and lat and int(lat.get("pid", 0)) != os.getpid():
         try:
-            os.kill(int(lat["pid"]), 0)
-            log.error("Ya hay un motor corriendo (pid %s). Saliendo.", lat["pid"])
-            return 1
+            if _proceso_vivo(int(lat["pid"])):
+                log.error("Ya hay un motor corriendo (pid %s). Saliendo.", lat["pid"])
+                return 1
         except (OSError, ValueError, TypeError):
             pass  # latido de un proceso que ya no existe
 

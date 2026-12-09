@@ -1,0 +1,3 @@
+# Finales de linea fijos para que los scripts funcionen al clonar en cualquier sistema
+*.sh text eol=lf
+*.bat text eol=crlf

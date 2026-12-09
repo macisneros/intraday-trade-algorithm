@@ -1047,6 +1047,15 @@ class MarketDataService:
                 "sensibilidad_desaceleracion", "Balanceada"
             ),
             desac_al_bajar_umbral=params.get("desac_al_bajar_umbral", False),
+            absorcion_impulso_activa=params.get(
+                "absorcion_impulso_activa", getattr(config, "ABSORCION_IMPULSO_ACTIVA", True)
+            ),
+            absorcion_en_ventas=params.get(
+                "absorcion_en_ventas", getattr(config, "ABSORCION_EN_VENTAS", False)
+            ),
+            pausa_sana_impulso_activa=params.get(
+                "pausa_sana_impulso_activa", getattr(config, "PAUSA_SANA_IMPULSO_ACTIVA", True)
+            ),
             desac_umbral_bajar=params.get("desac_umbral_bajar", 7.0),
             desac_salida_personalizada_activa=params.get(
                 "desac_salida_personalizada_activa", False

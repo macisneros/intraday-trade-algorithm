@@ -239,12 +239,12 @@ class TestNuevasFeatures(unittest.TestCase):
         self.assertEqual(int(df_scan.iloc[0]["Vol_Pre"]), 1_000_000)
         self.assertAlmostEqual(float(df_scan.iloc[0]["Vol_Pre_%_1D"]), 10.0, places=1)
         self.assertIn("Sobre Máx. ayer", str(df_scan.iloc[0]["Cercania_Ayer"]))
-        self.assertEqual(df_scan.iloc[0]["Lectura_Pre"], "🔥 Vigilar (Cont. ↑)")
+        self.assertEqual(df_scan.iloc[0]["Lectura_Pre"], "🔥 Sigue subiendo ↑ (rompió Máx. ayer)")
 
         self.assertEqual(df_scan.iloc[1]["Ticker"], "AAPL")
         self.assertAlmostEqual(float(df_scan.iloc[1]["Gap_%"]), -2.0, places=2)
         self.assertIn("Bajo Mín. ayer", str(df_scan.iloc[1]["Cercania_Ayer"]))
-        self.assertEqual(df_scan.iloc[1]["Lectura_Pre"], "🔥 Vigilar (Cont. ↓)")
+        self.assertEqual(df_scan.iloc[1]["Lectura_Pre"], "🔥 Sigue bajando ↓ (rompió Mín. ayer)")
 
         # También valida la firma real de cargar_datos_premarket_cacheado (periodo/intervalo/unico)
         from market_data import YFinanceMultiTimeframeHandler
@@ -302,13 +302,13 @@ class TestNuevasFeatures(unittest.TestCase):
         l_up = IntradayScanner.clasificar_lectura_premarket(
             gap_pct=3.2, pos_rango_pre=82.0, en_ruptura=True, dist_nivel_pct=1.4
         )
-        self.assertEqual(l_up, "🔥 Vigilar (Cont. ↑)")
+        self.assertEqual(l_up, "🔥 Sigue subiendo ↑ (rompió Máx. ayer)")
         self.assertTrue(IntradayScanner.es_lectura_pre_recomendada(l_up))
 
         l_dn = IntradayScanner.clasificar_lectura_premarket(
             gap_pct=-6.5, pos_rango_pre=8.0, en_ruptura=True, dist_nivel_pct=3.73
         )
-        self.assertEqual(l_dn, "🔥 Vigilar (Cont. ↓)")
+        self.assertEqual(l_dn, "🔥 Sigue bajando ↓ (rompió Mín. ayer)")
         self.assertTrue(IntradayScanner.es_lectura_pre_recomendada(l_dn))
 
         # 2) Nivel clave (sin romper aún y a <= 0.5% de Máx./Mín. ayer, como AMD -5.14%, 0.11%)
@@ -619,12 +619,12 @@ class TestNuevasFeatures(unittest.TestCase):
                     "Debe exigir casilla de confirmación al superar el límite diario.",
                 )
 
-                # 2) Escáner Pre-Market -> detecta PLTR (+7%, 🔥 Vigilar), filtra recomendados y lo envía al Radar
+                # 2) Escáner Pre-Market -> detecta PLTR (+7%, 🔥 Sigue subiendo), filtra recomendados y lo envía al Radar
                 at.button(key="btn_escanear_premarket").click().run()
                 self.assertEqual(len(at.exception), 0)
                 df_pre_ss = at.session_state["_premarket_scan_df"]
                 self.assertIn("Lectura_Pre", df_pre_ss.columns)
-                self.assertEqual(df_pre_ss.iloc[0]["Lectura_Pre"], "🔥 Vigilar (Cont. ↑)")
+                self.assertEqual(df_pre_ss.iloc[0]["Lectura_Pre"], "🔥 Sigue subiendo ↑ (rompió Máx. ayer)")
                 at.checkbox(key="premarket_solo_recomendados").set_value(True).run()
                 self.assertEqual(len(at.exception), 0)
                 self.assertEqual(
@@ -1204,7 +1204,7 @@ TabDecisionView().render(params=params, datos_mtf=datos_mtf, cuadro_ind=cuadro_i
 # Escáner Pre-Market (14 filas) + Escáner de Volúmenes (14 filas)
 df_pre = pd.DataFrame([
     {{
-        "Ticker": t, "Lectura_Pre": "🔥 Vigilar (Cont. ↑)", "Precio_Pre": 105.0 + i,
+        "Ticker": t, "Lectura_Pre": "🔥 Sigue subiendo ↑ (rompió Máx. ayer)", "Precio_Pre": 105.0 + i,
         "Cierre_Ayer": 100.0 + i, "Gap_%": 5.0, "Vol_Pre": 10000, "Vol_Pre_%_1D": 4.0,
         "Pos_Rango_Pre_%": 80.0, "Cercania_Ayer": "Sobre Máx. ayer", "Score_Gap": 10.0 - i * 0.1,
         "Sesion_Pre": "2026-12-04", "Hora_Pre_NY": "09:25 NY",

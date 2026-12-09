@@ -292,6 +292,15 @@ class IntradayStateManager:
             "desac_al_bajar_umbral": bool(
                 getattr(config, "DESAC_AL_BAJAR_UMBRAL", False)
             ),
+            "absorcion_impulso_activa": bool(
+                getattr(config, "ABSORCION_IMPULSO_ACTIVA", True)
+            ),
+            "absorcion_en_ventas": bool(
+                getattr(config, "ABSORCION_EN_VENTAS", False)
+            ),
+            "pausa_sana_impulso_activa": bool(
+                getattr(config, "PAUSA_SANA_IMPULSO_ACTIVA", True)
+            ),
             "desac_umbral_bajar": float(
                 getattr(config, "DESAC_UMBRAL_BAJAR", 7.0)
             ),
@@ -876,6 +885,9 @@ class IntradayStateManager:
                 sens_csv = str(mapa["sensibilidad_desaceleracion"]).strip()
                 if sens_csv in cls.SENSIBILIDADES_DESACELERACION_VALIDAS:
                     cfg["sensibilidad_desaceleracion"] = sens_csv
+            for _k_abs in ("absorcion_impulso_activa", "absorcion_en_ventas", "pausa_sana_impulso_activa"):
+                if _k_abs in mapa:
+                    cfg[_k_abs] = cls._parsear_bool(mapa[_k_abs], cfg[_k_abs])
             if "desac_al_bajar_umbral" in mapa:
                 cfg["desac_al_bajar_umbral"] = cls._parsear_bool(
                     mapa["desac_al_bajar_umbral"],
@@ -1642,6 +1654,13 @@ class IntradayStateManager:
                     )
                 ),
             },
+            *[
+                {
+                    "parametro": _k_abs,
+                    "valor": str(bool(params.get(_k_abs, st.session_state.get(f"chk_{_k_abs}", st.session_state.get(f"mem_{_k_abs}", _def_abs))))),
+                }
+                for _k_abs, _def_abs in (("absorcion_impulso_activa", True), ("absorcion_en_ventas", False), ("pausa_sana_impulso_activa", True))
+            ],
             {
                 "parametro": "desac_al_bajar_umbral",
                 "valor": str(
@@ -2460,6 +2479,10 @@ class IntradayStateManager:
                 np.clip(float(cfg.get("desac_umbral_bajar", 7.0)), 2.0, 9.5)
             )
             st.session_state["chk_desac_al_bajar_umbral"] = bajar_umb_init
+            for _k_abs, _def_abs in (("absorcion_impulso_activa", True), ("absorcion_en_ventas", False), ("pausa_sana_impulso_activa", True)):
+                _v_abs = bool(cfg.get(_k_abs, _def_abs))
+                st.session_state[f"chk_{_k_abs}"] = _v_abs
+                st.session_state[f"mem_{_k_abs}"] = _v_abs
             st.session_state["mem_desac_al_bajar_umbral"] = bajar_umb_init
             st.session_state["slider_desac_umbral_bajar"] = umb_bajar_val_init
             st.session_state["mem_desac_umbral_bajar"] = umb_bajar_val_init

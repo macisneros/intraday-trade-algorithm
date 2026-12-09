@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime
-import fcntl
 import io
 import json
 import os
@@ -10,6 +9,37 @@ import shutil
 import sqlite3
 import uuid
 from zoneinfo import ZoneInfo
+
+try:  # macOS / Linux
+    import fcntl
+except ImportError:  # Windows: no existe fcntl; se usa msvcrt
+    fcntl = None
+    import msvcrt
+
+
+def _bloquear_archivo(fh) -> None:
+    """Bloqueo exclusivo entre procesos del archivo .lock (espera hasta conseguirlo)."""
+    if fcntl is not None:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        return
+    while True:
+        try:
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)  # reintenta ~10 s antes de fallar
+            return
+        except OSError:
+            continue
+
+
+def _desbloquear_archivo(fh) -> None:
+    if fcntl is not None:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        return
+    try:
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
 import numpy as np
 import pandas as pd
 import config
@@ -201,7 +231,7 @@ class SignalHistoryManager:
                 if carpeta:
                     os.makedirs(carpeta, exist_ok=True)
                 fh = open(ruta_lock, "a+")
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                _bloquear_archivo(fh)
                 _TLS_BLOQUEO.fh = fh
             _TLS_BLOQUEO.profundidad = prof + 1
             try:
@@ -214,7 +244,7 @@ class SignalHistoryManager:
                     _TLS_BLOQUEO.fh = None
                     if fh_c is not None:
                         try:
-                            fcntl.flock(fh_c.fileno(), fcntl.LOCK_UN)
+                            _desbloquear_archivo(fh_c)
                         finally:
                             fh_c.close()
 
@@ -563,6 +593,9 @@ class SignalHistoryManager:
         desac_activa = bool(params.get("deteccion_desaceleracion_activa", True))
         sens_desac = str(params.get("sensibilidad_desaceleracion", "Balanceada")).strip()
         desac_bajar_umb = bool(params.get("desac_al_bajar_umbral", False))
+        absorcion_on = bool(params.get("absorcion_impulso_activa", True))
+        absorcion_ventas = bool(params.get("absorcion_en_ventas", False))
+        pausa_sana_on = bool(params.get("pausa_sana_impulso_activa", True))
         desac_umb_bajar = round(float(params.get("desac_umbral_bajar", 7.0)), 2)
         desac_sal_on = bool(params.get("desac_salida_personalizada_activa", False))
         desac_sal_conf = bool(params.get("desac_salida_por_confluencia", True))
@@ -684,6 +717,9 @@ class SignalHistoryManager:
                 "deteccion_desaceleracion_activa": desac_activa,
                 "sensibilidad_desaceleracion": sens_desac,
                 "desac_al_bajar_umbral": desac_bajar_umb,
+                "absorcion_impulso_activa": absorcion_on,
+                "absorcion_en_ventas": absorcion_ventas,
+                "pausa_sana_impulso_activa": pausa_sana_on,
                 "desac_umbral_bajar": desac_umb_bajar,
                 "desac_salida_personalizada_activa": desac_sal_on,
                 "desac_salida_por_confluencia": desac_sal_conf,
