@@ -90,7 +90,14 @@ AYUDA_COLUMNAS_TABLA: dict[str, str] = {
         "LATERAL se marca en naranja como aviso."
     ),
     "Divergencia": (
-        "Aviso de **agotamiento**: muchos votos de un lado pero velas de **cuerpo pequeño**, sin empuje.\n"
+        "Dos tipos de aviso (si coinciden, primero el de nivel):\n\n"
+        "**A) En nivel (5m)** — el precio llega a una **resistencia** (máx. de ayer, ORB High, VWAP+2σ, máximo "
+        "de la sesión) con **≥ 3 indicadores bajistas** y ninguno alcista → *Posible Giro ↓ en $nivel*; o a un "
+        "**soporte** (mín. de ayer, ORB Low, VWAP−2σ, mínimo de la sesión) con **≥ 3 indicadores alcistas** → "
+        "*Posible Giro ↑*. Fuerza: **media** = otro nivel a ≤ 0.3 ATR (confluencia) o SPY con ≥ 3 indicadores en "
+        "el mismo sentido; **fuerte** = ambas. Validación 5m: media 58% · fuerte 69% de rebote de 1 ATR antes "
+        "de 1 ATR en contra (sin confluencia ni SPY no hubo ventaja y no se muestra).\n\n"
+        "**B) Por agotamiento** — muchos votos de un lado pero velas de **cuerpo pequeño**, sin empuje.\n"
         "1. **Activación**: una vela con al menos **2 estrategias y 2 indicadores** del mismo lado.\n"
         "2. Desde la vela siguiente se mide el **tamaño del cuerpo** de las velas.\n"
         "3. Con 3 velas medidas: si los votos siguen de ese lado (neto medio ≥ 4) y el cuerpo medio "
@@ -955,6 +962,8 @@ class TabDecisionView:
         if not bool(params.get("contexto_macro_activo", True)):
             vistas_efectivas["contexto"] = False
         columnas_visibles = self._obtener_columnas_visibles(vistas_efectivas)
+        if str(marco_activo) not in tuple(getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",))):
+            columnas_visibles = [c for c in columnas_visibles if c != "Divergencia"]
         ocultar_ejecucion = bool(
             vistas_activas.get("ocultar_cuadro_ejecucion", False)
         )

@@ -118,6 +118,18 @@ SENSIBILIDAD_DESACELERACION = "Balanceada"   # "Sensible", "Balanceada" o "Alta 
 ABSORCION_IMPULSO_ACTIVA = True              # Absorción por volumen (velas pequeñas + RVOL alto + votos a favor) acelera DESACELERANDO en 5m
 PAUSA_SANA_IMPULSO_ACTIVA = True             # Retroceso con volumen bajo y 4 indicadores a favor: no pasa a DESACELERANDO (5m, compras)
 ABSORCION_EN_VENTAS = False                  # También en VENTA (en el backtest no funcionó en bajadas)
+# Divergencia en nivel: el precio toca una resistencia (o soporte) con >=3 indicadores en contra del movimiento.
+# Validación 5m (16-sep a 09-dic, 15 activos): base 49% (sin ventaja, no se muestra); con confluencia de niveles
+# o SPY 58% (297); con ambas 69% (85).
+DIV_NIVEL_ACTIVA = True
+DIV_NIVEL_MARCOS = ("5m",)          # Probada en todos los marcos: solo 5m tuvo ventaja
+DIVERGENCIA_MARCOS_VISIBLES = ("5m",)  # Marcos donde se muestra la columna Divergencia y sus avisos (pestañas 1 y 3)
+DIV_NIVEL_TOQUE_ATR = 0.15          # El máximo (mínimo) llega a menos de 0.15 ATR del nivel
+DIV_NIVEL_CIERRE_ATR = 0.10         # y la vela cierra a menos de 0.10 ATR por encima (debajo) de él
+DIV_NIVEL_LLEGADA_VELAS = 3         # 3 velas antes el cierre estaba claramente del otro lado (llega al nivel)
+DIV_NIVEL_MIN_IND = 3               # Indicadores en contra del movimiento (y ninguno a favor)
+DIV_NIVEL_CONFLUENCIA_ATR = 0.30    # Otro nivel a menos de 0.30 ATR = confluencia de niveles
+DIV_NIVEL_MIN_FUERZA = 1            # 0 = mostrar también "base"; 1 = solo "media" y "fuerte"; 2 = solo "fuerte"
 CONFLUENCIA_EMA_PERIODO = 9                  # Velas de la EMA de la Confluencia (columna "Confluencia (EMA)" y gráfico de la pestaña 3)
 DESAC_AL_BAJAR_UMBRAL = False                # Si True, al bajar |Confluencia| del umbral pasa directo a DESACELERANDO
 DESAC_UMBRAL_BAJAR = 7.0                     # Nivel de Confluencia por debajo del cual pasa a DESACELERANDO (2.0 a 9.5)

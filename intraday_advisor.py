@@ -535,6 +535,161 @@ class MultiTimeframeIntradayAdvisor(
                 )
         return info
 
+    @staticmethod
+    def _combinar_divergencias(div_votos: dict, div_nivel: dict) -> dict:
+        """Una sola columna Divergencia: primero la de nivel (la que mostró más ventaja) y luego la de votos."""
+        out = dict(div_votos)
+        txt_n = str(div_nivel.get("Div_Nivel", "-"))
+        out["Div_Nivel"] = txt_n
+        txt_v = str(div_votos.get("Divergencia", "-"))
+        if txt_n not in ("", "-"):
+            out["Divergencia"] = txt_n if txt_v in ("", "-") else f"{txt_n} · {txt_v}"
+        return out
+
+    def _detectar_divergencia_nivel(
+        self,
+        df_m: pd.DataFrame,
+        df_spy: pd.DataFrame | None,
+        marco: str,
+        ticker: str,
+        atr: float,
+        df_5m: pd.DataFrame | None = None,
+    ) -> dict:
+        """Divergencia en nivel (probada en 5m): la última vela toca una RESISTENCIA (máx. de ayer, ORB High,
+        VWAP+2σ o máximo de la sesión) llegando desde abajo con >= 3 indicadores BAJISTAS y ninguno alcista
+        → posible giro ↓; o toca un SOPORTE (mín. de ayer, ORB Low, VWAP−2σ, mínimo de la sesión) llegando
+        desde arriba con >= 3 indicadores ALCISTAS y ninguno bajista → posible giro ↑.
+        Fuerza: +confluencia si otro nivel está a ≤ 0.3 ATR; +SPY si SPY tiene también >= 3 indicadores en
+        ese sentido. Validación 5m: base 49% (no se muestra por defecto) · media 58% · fuerte 69%.
+        Solo informativo."""
+        vacio = {"Div_Nivel": "-"}
+        if (
+            not bool(getattr(config, "DIV_NIVEL_ACTIVA", True))
+            or marco not in tuple(getattr(config, "DIV_NIVEL_MARCOS", ("5m",)))
+            or df_m is None or len(df_m) < 20 or not atr or atr <= 0.0
+            or not isinstance(df_m.index, pd.DatetimeIndex)
+        ):
+            return vacio
+        try:
+            toque = float(getattr(config, "DIV_NIVEL_TOQUE_ATR", 0.15)) * atr
+            cierre_tol = float(getattr(config, "DIV_NIVEL_CIERRE_ATR", 0.10)) * atr
+            llegada = max(1, int(getattr(config, "DIV_NIVEL_LLEGADA_VELAS", 3)))
+            min_ind = int(getattr(config, "DIV_NIVEL_MIN_IND", 3))
+            conf_tol = float(getattr(config, "DIV_NIVEL_CONFLUENCIA_ATR", 0.30)) * atr
+
+            idx = df_m.index
+            ts = idx[-1]
+            if len(df_m) <= llegada + 1:
+                return vacio
+            h = float(df_m["High"].iloc[-1])
+            l = float(df_m["Low"].iloc[-1])
+            c = float(df_m["Close"].iloc[-1])
+            c_prev = float(df_m["Close"].iloc[-1 - llegada])
+            vu = float(df_m["VWAP_Upper_2"].iloc[-1]) if "VWAP_Upper_2" in df_m.columns else np.nan
+            vl = float(df_m["VWAP_Lower_2"].iloc[-1]) if "VWAP_Lower_2" in df_m.columns else np.nan
+
+            if marco in ("5m", "15m", "1h"):
+                # Intradía: niveles de la sesión. La llegada (3 velas antes) debe ser de la misma sesión.
+                if ts.strftime("%H:%M") < "09:50":
+                    return vacio
+                fechas = idx.date
+                hoy = fechas[-1]
+                if fechas[-1 - llegada] != hoy:
+                    return vacio
+                sesion = df_m[fechas == hoy]
+                previas = df_m[fechas < hoy]
+                pdh = pdl = np.nan
+                if not previas.empty:
+                    ayer = previas[previas.index.date == previas.index.date[-1]]
+                    pdh, pdl = float(ayer["High"].max()), float(ayer["Low"].min())
+                # ORB: de las velas de 5m de hoy (en 15m/1h la primera vela ya es más larga que el ORB).
+                base_orb = sesion
+                if marco != "5m" and isinstance(df_5m, pd.DataFrame) and not df_5m.empty:
+                    base_orb = df_5m[df_5m.index.date == hoy]
+                orb = base_orb.between_time("09:30", "09:44") if not base_orb.empty else base_orb
+                orbh = float(orb["High"].max()) if not orb.empty else np.nan
+                orbl = float(orb["Low"].min()) if not orb.empty else np.nan
+                antes = sesion.iloc[:-1]
+                s_hi = float(antes["High"].max()) if not antes.empty else np.nan
+                s_lo = float(antes["Low"].min()) if not antes.empty else np.nan
+                resist = {"Máx. ayer": pdh, "ORB High": orbh, "VWAP+2σ": vu, "Máx. sesión": s_hi}
+                soporte = {"Mín. ayer": pdl, "ORB Low": orbl, "VWAP−2σ": vl, "Mín. sesión": s_lo}
+            else:
+                # 4h / 1D / 1W: máximo/mínimo de la vela anterior y de las 20 velas anteriores.
+                nom_ant = {"4h": "vela 4h anterior", "1D": "ayer", "1W": "semana anterior"}.get(marco, "vela anterior")
+                previas = df_m.iloc[:-1]
+                ult20 = previas.tail(20)
+                resist = {
+                    f"Máx. {nom_ant}": float(previas["High"].iloc[-1]),
+                    "Máx. 20 velas": float(ult20["High"].max()),
+                    "VWAP+2σ": vu,
+                }
+                soporte = {
+                    f"Mín. {nom_ant}": float(previas["Low"].iloc[-1]),
+                    "Mín. 20 velas": float(ult20["Low"].min()),
+                    "VWAP−2σ": vl,
+                }
+
+            # Toques primero (barato); los indicadores solo se calculan si hay algún toque.
+            toques_res = [
+                (nom, R) for nom, R in resist.items()
+                if np.isfinite(R) and h >= R - toque and c <= R + cierre_tol and c_prev < R - cierre_tol
+            ]
+            toques_sop = [
+                (nom, R) for nom, R in soporte.items()
+                if np.isfinite(R) and l <= R + toque and c >= R - cierre_tol and c_prev > R + cierre_tol
+            ]
+            if not toques_res and not toques_sop:
+                return vacio
+
+            cols_ind = ("I1_EMA", "I2_ADX", "I3_RSI", "I4_BB")
+            es_swing_m = self.estilo_de_marco(marco) == "Swing Trading"
+            ind = self._evaluar_indicadores(df_m, es_swing=es_swing_m) or {}
+            ia = sum(ind.get(k) == "ALCISTA" for k in cols_ind)
+            ib = sum(ind.get(k) == "BAJISTA" for k in cols_ind)
+
+            def _spy_votos() -> tuple[int, int]:
+                if str(ticker).upper() == "SPY" or not isinstance(df_spy, pd.DataFrame) or df_spy.empty:
+                    return 0, 0
+                spy = df_spy[df_spy.index <= ts]
+                if spy.empty or spy.index[-1] != ts:
+                    return 0, 0
+                spy = self._asegurar_indicadores(spy)
+                ind_s = self._evaluar_indicadores(spy, es_swing=es_swing_m) or {}
+                return (
+                    sum(ind_s.get(k) == "ALCISTA" for k in cols_ind),
+                    sum(ind_s.get(k) == "BAJISTA" for k in cols_ind),
+                )
+
+            candidatos = []
+            if ib >= min_ind and ia == 0:
+                candidatos += [("↓", nom, R, resist) for nom, R in toques_res]
+            if ia >= min_ind and ib == 0:
+                candidatos += [("↑", nom, R, soporte) for nom, R in toques_sop]
+            if not candidatos:
+                return vacio
+
+            spy_ia, spy_ib = _spy_votos()
+            mejor = None
+            for direc, nom, R, grupo in candidatos:
+                otros = [x for k, x in grupo.items() if k != nom and np.isfinite(x)]
+                confl = any(abs(x - R) <= conf_tol for x in otros)
+                spy_ok = (spy_ib >= min_ind) if direc == "↓" else (spy_ia >= min_ind)
+                puntos = int(confl) + int(spy_ok)
+                if mejor is None or puntos > mejor[0]:
+                    mejor = (puntos, direc, nom, R, confl, spy_ok)
+            puntos, direc, nom, R, confl, spy_ok = mejor
+            if puntos < int(getattr(config, "DIV_NIVEL_MIN_FUERZA", 1)):
+                return vacio
+            extras = [t for t, ok in (("confluencia", confl), ("SPY", spy_ok)) if ok]
+            fuerza = ("fuerte" if puntos == 2 else ("media" if puntos == 1 else "base"))
+            detalle = f"{nom}" + (f" + {' + '.join(extras)}" if extras else "")
+            return {
+                "Div_Nivel": f"Posible Giro {direc} en ${R:,.2f} (nivel {detalle} · {fuerza})",
+            }
+        except Exception:
+            return vacio
+
     def _extraer_atr(self, df_m: pd.DataFrame) -> float:
         for col_candidata in ("ATR", "ATR_14"):
             if col_candidata in df_m.columns:
@@ -1239,7 +1394,10 @@ class MultiTimeframeIntradayAdvisor(
                 1 if float(ind.get("Plus_DI", 0.0)) > float(ind.get("Minus_DI", 0.0))
                 else (-1 if float(ind.get("Minus_DI", 0.0)) > float(ind.get("Plus_DI", 0.0)) else 0)
             ),
-            **self._detectar_divergencia_votos(df_m, df_5m, es_swing, atr),
+            **self._combinar_divergencias(
+                self._detectar_divergencia_votos(df_m, df_5m, es_swing, atr),
+                self._detectar_divergencia_nivel(df_m, df_spy, marco, ticker, atr, df_5m),
+            ),
             "Espacio": texto_espacio_final,
             "Room_R": espacio_info["room_r"],
             "R_Espacio": r_espacio_usd,

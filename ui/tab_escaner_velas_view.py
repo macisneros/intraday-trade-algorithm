@@ -1109,6 +1109,12 @@ class TabEscanerVelasView:
         )
         if df_resumen.empty:
             return
+        marco_res = str((params or {}).get("marco", ""))
+        if (
+            "Divergencia" in df_resumen.columns
+            and marco_res not in tuple(getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",)))
+        ):
+            df_resumen = df_resumen.drop(columns=["Divergencia"])
 
         cfg_params = params if isinstance(params, dict) else {}
         umbral_espacio_pct = float(cfg_params.get("espacio_min_tp_pct", 50.0))
@@ -1322,6 +1328,8 @@ class TabEscanerVelasView:
         que sigue marcándose vela tras vela es el MISMO aviso (se actualiza su nivel); si desaparece más de
         3 velas y vuelve, es un aviso nuevo. Cada uno queda hasta que se cierra o pasan 30 velas desde
         la primera vez que se vio. Los cerrados se guardan en disco."""
+        if str(marco) not in tuple(getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",))):
+            return
         avisos = st.session_state.setdefault("tab3_avisos_divergencia", {})
         if "tab3_divergencias_cerradas" not in st.session_state:
             st.session_state["tab3_divergencias_cerradas"] = cargar_divergencias_cerradas_disco()
@@ -1429,6 +1437,9 @@ class TabEscanerVelasView:
             )
             sentido = "a la baja" if av["dir"] == "↓" else "al alza"
             nivel_txt = f" en <b>${av['nivel']:,.2f}</b>" if av.get("nivel") is not None else ""
+            m_niv = re.search(r"\(nivel ([^)]*)\)", str(av.get("texto", "")))
+            if m_niv:
+                nivel_txt += f" (nivel {m_niv.group(1)})"
             hace = (
                 f" · hace {velas_atras} vela{'s' if velas_atras != 1 else ''}"
                 if velas_atras is not None
