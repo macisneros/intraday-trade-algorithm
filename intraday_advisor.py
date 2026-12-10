@@ -1147,6 +1147,7 @@ class MultiTimeframeIntradayAdvisor(
             "estado_impulso": "-",
             "quiebre_brusco": False,
             "quiebres_recientes": [],
+            "desac_recientes": [],
             "serie_confluencia": [],
         }
         if self.deteccion_desaceleracion_activa:
@@ -1433,6 +1434,15 @@ class MultiTimeframeIntradayAdvisor(
                 f"{pd.Timestamp(q['hora']).strftime('%Y-%m-%d %H:%M')}|{q['desde']}"
                 for q in fsm_info.get("quiebres_recientes", [])
                 if q.get("hora") is not None
+            ),
+            # Tramos DESACELERANDO de las últimas 30 velas: "inicio|fin|ESTADO|precio|1/0 activa|1/0 estructura rota;..."
+            "Desac_Impulso": ";".join(
+                f"{pd.Timestamp(e['inicio']).strftime('%Y-%m-%d %H:%M')}|"
+                f"{pd.Timestamp(e['fin']).strftime('%Y-%m-%d %H:%M')}|{e['estado']}|"
+                f"{(e['precio'] if e.get('precio') is not None else float('nan')):.4f}|{1 if e.get('activa') else 0}|"
+                f"{1 if e.get('estructura') else 0}"
+                for e in fsm_info.get("desac_recientes", [])
+                if e.get("inicio") is not None
             ),
             "Acciones": round(float(acciones), 4) if self.permitir_fraccionadas else int(acciones),
             "Inversion_$": inversion_usd,

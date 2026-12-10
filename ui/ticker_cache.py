@@ -175,6 +175,25 @@ def guardar_divergencias_cerradas_disco(cerradas: dict, *, ruta: str | None = No
     _escribir_payload_cache_disco(payload, ruta=ruta)
 
 
+def cargar_desaceleraciones_cerradas_disco(*, ruta: str | None = None) -> set[str]:
+    """Avisos de COMPRA/VENTA DESACELERANDO cerrados (pestaña 3): "TICKER|MARCO|ESTADO|AAAA-MM-DD HH:MM"."""
+    data = _leer_payload_cache_disco(ruta=ruta)
+    claves = data.get("desaceleraciones_cerradas")
+    if not isinstance(claves, list):
+        return set()
+    return {str(c) for c in claves if str(c).strip()}
+
+
+def guardar_desaceleraciones_cerradas_disco(claves, *, ruta: str | None = None) -> None:
+    ordenadas = sorted(
+        {str(c) for c in (claves or []) if str(c).strip()},
+        key=lambda c: c.rsplit("|", 1)[-1],
+    )[-_MAX_QUIEBRES_CERRADOS:]
+    payload = _leer_payload_cache_disco(ruta=ruta)
+    payload["desaceleraciones_cerradas"] = ordenadas
+    _escribir_payload_cache_disco(payload, ruta=ruta)
+
+
 def cargar_preferencias_grafico_disco(*, ruta: str | None = None) -> dict[str, str]:
     """Elecciones del gráfico de la pestaña 3 (modo de selección y activo mirado en cada modo), para
     que sobrevivan a reiniciar la app, que abre una pestaña nueva sin los parámetros de la URL."""

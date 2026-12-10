@@ -467,8 +467,10 @@ class IntradayChartsView:
                 low=df_plot["Low"],
                 close=df_plot["Close"],
                 name="Precio",
-                increasing_line_color="#26a69a",
-                decreasing_line_color="#ef5350",
+                # Estilo tipo TradingView: cuerpos rellenos y mechas finas.
+                increasing=dict(line=dict(color="#089981", width=1), fillcolor="#089981"),
+                decreasing=dict(line=dict(color="#f23645", width=1), fillcolor="#f23645"),
+                whiskerwidth=0,
             ),
             row=1,
             col=1,
@@ -719,14 +721,76 @@ class IntradayChartsView:
             for traza in cls._trazas_squeeze(df_plot, fechas_str, visible="legendonly"):
                 fig.add_trace(traza, row=fila_sqz, col=1)
 
+        # Último precio: línea punteada y etiqueta en el eje derecho (verde/rojo según la última vela).
+        if not df_plot.empty:
+            ult_c = float(df_plot["Close"].iloc[-1])
+            ult_o = float(df_plot["Open"].iloc[-1])
+            color_ult = "#089981" if ult_c >= ult_o else "#f23645"
+            fig.add_hline(
+                y=ult_c,
+                line_dash="dot",
+                line_width=1,
+                line_color=color_ult,
+                row=1,
+                col=1,
+            )
+            fig.add_annotation(
+                x=1,
+                xref="x domain",
+                xanchor="left",
+                y=ult_c,
+                yref="y",
+                text=f"<b>{ult_c:,.2f}</b>",
+                showarrow=False,
+                font=dict(color="white", size=11),
+                bgcolor=color_ult,
+                borderpad=3,
+            )
+
+        fondo = "#0f0f10"
         fig.update_layout(
-            height=780 if incluir_volumen else 560,
+            height=780 if incluir_volumen else 600,
             xaxis_rangeslider_visible=False,
             template="plotly_dark",
-            margin=dict(l=20, r=20, t=95, b=20),
+            paper_bgcolor=fondo,
+            plot_bgcolor=fondo,
+            margin=dict(l=10, r=70, t=95, b=20),
             legend=dict(orientation="h", yanchor="bottom", y=1.06, xanchor="center", x=0.5),
+            hovermode="x",
+            dragmode="pan",
+            hoverlabel=dict(bgcolor="#1e222d", bordercolor="#434651", font_size=11),
+            # Conserva el zoom/desplazamiento del usuario al actualizarse el gráfico (p. ej. ⏭ en
+            # Replay). Cambia (y se reinicia la vista) solo al cambiar de activo, marco o inicio visible.
+            uirevision=f"{ticker}|{marco}|{tuple(hora_desde[:2]) if hora_desde else ''}",
         )
-        fig.update_xaxes(type="category", nticks=15)
+        # Rejilla punteada tenue, eje de precios a la derecha y cruz que sigue al ratón (como TradingView).
+        fig.update_xaxes(
+            type="category",
+            nticks=15,
+            showgrid=True,
+            gridcolor="rgba(255,255,255,0.06)",
+            griddash="dot",
+            showspikes=True,
+            spikemode="across",
+            spikesnap="cursor",
+            spikedash="dash",
+            spikecolor="#9598a1",
+            spikethickness=1,
+        )
+        fig.update_yaxes(
+            side="right",
+            showgrid=True,
+            gridcolor="rgba(255,255,255,0.06)",
+            griddash="dot",
+            zeroline=False,
+            showspikes=True,
+            spikemode="across",
+            spikesnap="cursor",
+            spikedash="dash",
+            spikecolor="#9598a1",
+            spikethickness=1,
+            tickformat=",.2f",
+        )
         return fig
 
     @staticmethod
@@ -995,3 +1059,155 @@ class IntradayChartsView:
             plot_bgcolor="rgba(0,0,0,0)",
         )
         return fig
+
+def inyectar_conservar_vista_velas() -> None:
+    """Conserva el zoom/desplazamiento del gráfico de velas cuando se actualiza (p. ej. ⏭/⏮ en Replay).
+
+    Streamlit vuelve a crear el gráfico cada vez que cambian sus datos, así que Plotly pierde la vista
+    que el usuario eligió. Este script (en la página, una sola vez) recuerda el rango X/Y que el usuario
+    deja al mover o hacer zoom y lo vuelve a aplicar al gráfico nuevo. Se identifica por su `uirevision`
+    (activo | marco | inicio visible): al cambiar cualquiera de esos, la vista vuelve a la normal.
+    Doble clic en el gráfico (autoescala) olvida la vista guardada.
+    """
+    html = """<!doctype html>
+<html><body><script>
+(function() {
+  try {
+    const hostWin = window.parent || window;
+    const doc = hostWin.document;
+    const REV = 3;
+    if (!doc || hostWin.__warrenVistaVelasRev === REV) return;
+    hostWin.__warrenVistaVelasRev = REV;
+    const vistas = hostWin.__warrenVistasVelas = hostWin.__warrenVistasVelas || {};
+
+    function esVelas(gd) {
+      return gd && gd.layout && gd.layout.uirevision &&
+        (gd.data || []).some(function(t) { return t && t.type === "candlestick"; });
+    }
+    function guardar(gd, ev) {
+      if (!ev || gd.__warrenAplicando) return;
+      const firma = String(gd.layout.uirevision);
+      if (ev["xaxis.autorange"] || ev["yaxis.autorange"] || ev.autosize) {
+        delete vistas[firma];
+        return;
+      }
+      const cambiaX = Object.keys(ev).some(function(k) { return k.indexOf("xaxis.range") === 0; });
+      const cambiaY = Object.keys(ev).some(function(k) { return k.indexOf("yaxis.range") === 0; });
+      if (!cambiaX && !cambiaY) return;
+      const fl = gd._fullLayout || {};
+      const v = vistas[firma] || {};
+      if (cambiaX && fl.xaxis) v.x = fl.xaxis.range.slice();
+      if (cambiaY && fl.yaxis) v.y = fl.yaxis.range.slice();
+      vistas[firma] = v;
+    }
+    // Ejes como en TradingView: arrastrar en cualquier punto del eje de precios (arriba/abajo) o del
+    // eje del tiempo (izquierda/derecha), o usar la rueda encima de ellos, estira o encoge solo ese eje.
+    // Plotly solo lo hace desde los extremos de cada eje.
+    function enEjePrecio(t) {
+      return t && t.closest && t.closest(".draglayer .xy") &&
+        (t.closest(".nsdrag") || t.closest(".ndrag") || t.closest(".sdrag"));
+    }
+    function enEjeTiempo(t) {
+      // Eje del tiempo de cualquier panel (precio, volumen, osciladores): comparten el mismo eje X.
+      return t && t.closest && t.closest(".draglayer") &&
+        (t.closest(".ewdrag") || t.closest(".wdrag") || t.closest(".edrag"));
+    }
+    function escalar(gd, eje, rango, factor) {
+      const P = hostWin.Plotly;
+      if (!P || typeof P.relayout !== "function" || !rango) return;
+      const cambio = {};
+      if (eje === "y") {
+        // Precio: estira/encoge alrededor del centro.
+        const c = (rango[0] + rango[1]) / 2;
+        const m = Math.max((rango[1] - rango[0]) / 2 * factor, 1e-9);
+        cambio["yaxis.range"] = [c - m, c + m];
+      } else {
+        // Tiempo: estira/encoge dejando fija la vela de la derecha (la más reciente visible).
+        const ancho = Math.max((rango[1] - rango[0]) * factor, 3);
+        cambio["xaxis.range"] = [rango[1] - ancho, rango[1]];
+      }
+      P.relayout(gd, cambio);
+    }
+    function prepararEjes(gd) {
+      if (gd.__warrenEjes) return;
+      gd.__warrenEjes = true;
+      gd.addEventListener("mousedown", function(e) {
+        if (e.button !== 0) return;
+        const eje = enEjePrecio(e.target) ? "y" : (enEjeTiempo(e.target) ? "x" : null);
+        const fl = gd._fullLayout || {};
+        const ax = eje && fl[eje + "axis"];
+        if (!ax || !ax.range) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const x0 = e.clientX, y0 = e.clientY;
+        const base = ax.range.slice();
+        let ev = null, pend = false;
+        function mover(evm) {
+          ev = evm;
+          if (pend) return;
+          pend = true;
+          hostWin.requestAnimationFrame(function() {
+            pend = false;
+            // Precio: arriba estira, abajo encoge. Tiempo: derecha estira (menos velas), izquierda encoge.
+            const f = eje === "y" ? Math.exp((ev.clientY - y0) * 0.006) : Math.exp(-(ev.clientX - x0) * 0.006);
+            escalar(gd, eje, base, f);
+          });
+        }
+        function soltar() {
+          doc.removeEventListener("mousemove", mover, true);
+          doc.removeEventListener("mouseup", soltar, true);
+        }
+        doc.addEventListener("mousemove", mover, true);
+        doc.addEventListener("mouseup", soltar, true);
+      }, true);
+      gd.addEventListener("wheel", function(e) {
+        const eje = enEjePrecio(e.target) ? "y" : (enEjeTiempo(e.target) ? "x" : null);
+        const fl = gd._fullLayout || {};
+        const ax = eje && fl[eje + "axis"];
+        if (!ax || !ax.range) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const d = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+        escalar(gd, eje, ax.range.slice(), Math.exp(d * 0.002));
+      }, {capture: true, passive: false});
+    }
+    function preparar(gd) {
+      prepararEjes(gd);
+      if (gd.__warrenVistaLista) return;
+      gd.__warrenVistaLista = true;
+      if (typeof gd.on === "function") gd.on("plotly_relayout", function(ev) { guardar(gd, ev); });
+      const v = vistas[String(gd.layout.uirevision)];
+      const P = hostWin.Plotly;
+      if (!v || !P || typeof P.relayout !== "function") return;
+      const cambio = {};
+      if (v.x) cambio["xaxis.range"] = v.x.slice();
+      if (v.y) cambio["yaxis.range"] = v.y.slice();
+      if (!Object.keys(cambio).length) return;
+      gd.__warrenAplicando = true;
+      Promise.resolve(P.relayout(gd, cambio)).catch(function() {}).then(function() {
+        gd.__warrenAplicando = false;
+      });
+    }
+    function revisar() {
+      doc.querySelectorAll(".js-plotly-plot").forEach(function(gd) {
+        try { if (esVelas(gd)) preparar(gd); } catch (e) {}
+      });
+    }
+    let pendiente = false;
+    new hostWin.MutationObserver(function() {
+      if (pendiente) return;
+      pendiente = true;
+      hostWin.requestAnimationFrame(function() { pendiente = false; revisar(); });
+    }).observe(doc.body, { childList: true, subtree: true });
+    revisar();
+  } catch (err) {}
+})();
+</script></body></html>"""
+    import streamlit as st
+
+    if hasattr(st, "iframe"):
+        st.iframe(html, width=1, height=1)
+    else:
+        import streamlit.components.v1 as components
+
+        components.html(html, height=0, width=0)

@@ -147,6 +147,7 @@ with _RELOAD_LOCK:
             )
             from ui.browser_notifications import BrowserNotifier
             from ui import retro_background
+            from ui import replay_prefetch
             from nucleo import motor_estado
             from ui.notifications_ntfy import NtfyNotifier
             from ui.sidebar_helpers import ETIQUETAS_MODO_MACRO, ETIQUETAS_SESGO_MACRO
@@ -366,6 +367,7 @@ class IntradayDashboardApp:
             alertar_posiciones=bool(
                 params.get("ntfy_alertar_posiciones", True)
             ),
+            aviso_divergencia=bool(params.get("ntfy_aviso_divergencia", False)),
             modo_async=True,
             # Con el motor activo, él envía las señales por ntfy (la interfaz solo al navegador)
             ntfy_movil_senales=bool(params.get("ntfy_movil_senales", True)) and not motor_vivo,
@@ -396,6 +398,15 @@ class IntradayDashboardApp:
                 marco=marco_activo,
                 datos_mtf=datos_mtf,
             )
+            # Avisos de la pestaña 3 (⚡ quiebre, 🔀 divergencia, 🐢 Impulso frenando) según sus casillas.
+            try:
+                notificador.procesar_avisos_pestana3(
+                    cuadro_est,
+                    marco=marco_activo,
+                    datos_mtf=datos_mtf,
+                )
+            except Exception:
+                pass
             if st.session_state.pop("_browser_notif_recien_activado", False):
                 notificador.emitir_senales_vigentes_browser(
                     cuadro_est,
@@ -707,7 +718,76 @@ class IntradayDashboardApp:
             if tk in snap_actualizado
         }
 
+    @staticmethod
+    def _programar_precalculo_replay(
+        *,
+        instantes_raw,
+        replay_ts_iso: str,
+        sig_raw: tuple,
+        marco_activo: str,
+        datos_mtf_raw: dict,
+        cache_key_tableros: tuple,
+        params_eval: dict,
+        firma_eval_en_instante,
+    ) -> None:
+        """Lanza el precálculo (recorte + Cuadro) de las 3 velas siguientes y las 3 anteriores del Replay."""
+        try:
+            iso_lista = [ts.isoformat() for ts in instantes_raw]
+            if replay_ts_iso not in iso_lista:
+                return
+            i = iso_lista.index(replay_ts_iso)
+            # 3 velas adelante y 3 atrás, de la más cercana a la más lejana (adelante primero).
+            # Las que ya estén hechas se omiten, así que en cada paso solo se calcula la que falta.
+            vecinos = [
+                j for j in (i + 1, i + 2, i - 1, i + 3, i - 2, i - 3) if 0 <= j < len(iso_lista)
+            ]
+            if not vecinos:
+                return
+            estado_ui = {
+                k: st.session_state[k]
+                for k in retro_background.CLAVES_ESTADO_EVALUADOR
+                if k in st.session_state
+            }
+            ver = int(st.session_state.get("_replay_cache_ver", 0))
+            trabajos = []
+            for j in vecinos:
+                ts_j = iso_lista[j]
+                clave_replay_j = (sig_raw, str(marco_activo), ts_j, ver)
+                # La firma incluye el instante del Replay: se rehace para el vecino.
+                clave_eval_j = (
+                    cache_key_tableros[:2]
+                    + (ts_j,)
+                    + cache_key_tableros[3:5]
+                    + (firma_eval_en_instante(ts_j),)
+                    + cache_key_tableros[6:]
+                )
+                params_j = dict(params_eval)
+                if "replay_ts_iso" in params_j:
+                    params_j["replay_ts_iso"] = ts_j
+                trabajos.append(
+                    {
+                        "clave_datos": (clave_replay_j, tuple(datos_mtf_raw.keys())),
+                        "clave_eval": clave_eval_j,
+                        "datos_raw": datos_mtf_raw,
+                        "ts_iso": ts_j,
+                        "marco": str(marco_activo),
+                        "params": params_j,
+                        "estado_ui": dict(estado_ui),
+                    }
+                )
+            replay_prefetch.programar(trabajos)
+        except Exception:
+            pass
+
     def _render_contenido_datos(self, params: dict):
+        # Mientras se dibuja, el precálculo del Replay en segundo plano se pausa (no compite).
+        token_dibujo = replay_prefetch.interfaz_dibujando()
+        try:
+            return self._render_contenido_datos_impl(params)
+        finally:
+            replay_prefetch.interfaz_lista(token_dibujo)
+
+    def _render_contenido_datos_impl(self, params: dict):
         marco_activo = params["marco"]
         estilo_activo = self._estilo_de_marco(marco_activo)
         es_swing = estilo_activo == "Swing Trading"
@@ -829,6 +909,7 @@ class IntradayDashboardApp:
                 st.rerun()
 
         etq_replay = ""
+        precalculo_replay = None
         if modo_replay and replay_ts_iso:
             cache_key_replay = (
                 sig_raw,
@@ -836,13 +917,25 @@ class IntradayDashboardApp:
                 str(replay_ts_iso),
                 int(st.session_state.get("_replay_cache_ver", 0)),
             )
-            datos_mtf = self._obtener_datos_replay_cacheados(
-                datos_mtf_raw=datos_mtf_raw,
-                replay_ts_iso=replay_ts_iso,
-                marco_activo=marco_activo,
-                base_key_replay=cache_key_replay,
-                cache_snap=st.session_state.get("_replay_snapshot_cache"),
-            )
+            # ¿Esta vela ya la dejó preparada el precálculo en segundo plano (⏭/⏮)?
+            snap_prev_replay = st.session_state.get("_replay_snapshot_cache")
+            if not (isinstance(snap_prev_replay, tuple) and snap_prev_replay and snap_prev_replay[0] == cache_key_replay):
+                try:
+                    precalculo_replay = replay_prefetch.tomar(
+                        (cache_key_replay, tuple(datos_mtf_raw.keys()))
+                    )
+                except Exception:
+                    precalculo_replay = None
+            if precalculo_replay is not None:
+                datos_mtf = precalculo_replay["datos"]
+            else:
+                datos_mtf = self._obtener_datos_replay_cacheados(
+                    datos_mtf_raw=datos_mtf_raw,
+                    replay_ts_iso=replay_ts_iso,
+                    marco_activo=marco_activo,
+                    base_key_replay=cache_key_replay,
+                    cache_snap=snap_prev_replay,
+                )
             st.session_state["_replay_snapshot_cache"] = (cache_key_replay, datos_mtf)
             try:
                 ts_rep = pd.Timestamp(replay_ts_iso).tz_convert("America/New_York")
@@ -992,6 +1085,7 @@ class IntradayDashboardApp:
             "ntfy_reglas_tickers",
             "ntfy_alertar_desaceleracion",
             "ntfy_alertar_posiciones",
+            "ntfy_aviso_divergencia",
             "ntfy_alertas_precio",
             "alertas_precio_activas",
             "alertas_precio_disparadas",
@@ -1073,6 +1167,13 @@ class IntradayDashboardApp:
             if _k_ss in st.session_state:
                 params_eval_snap[f"_ss_{_k_ss}"] = st.session_state[_k_ss]
         firma_params_eval = json.dumps(params_eval_snap, sort_keys=True, default=str)
+
+        def _firma_eval_en_instante(ts_iso_j: str) -> str:
+            """Firma de evaluación igual a la actual pero en otro instante del Replay."""
+            snap_j = dict(params_eval_snap)
+            if "replay_ts_iso" in snap_j:
+                snap_j["replay_ts_iso"] = ts_iso_j
+            return json.dumps(snap_j, sort_keys=True, default=str)
         cache_key_tableros = (
             sig_raw,
             bool(modo_replay),
@@ -1107,6 +1208,11 @@ class IntradayDashboardApp:
                     reuso_motor = None
             if reuso_motor is not None:
                 advisor_activo, cuadro_ind, cuadro_est = reuso_motor
+            elif (
+                precalculo_replay is not None
+                and precalculo_replay.get("clave_eval") == cache_key_tableros
+            ):
+                advisor_activo, cuadro_ind, cuadro_est = precalculo_replay["evaluacion"]
             else:
                 advisor_activo, cuadro_ind, cuadro_est = MarketDataService.construir_advisor_y_tableros(
                     params=params,
@@ -1808,6 +1914,19 @@ class IntradayDashboardApp:
                 replay_ts_iso=replay_ts_iso,
             )
 
+        # Replay: preparar en segundo plano la vela siguiente y la anterior para que ⏭/⏮ sean rápidos.
+        if modo_replay and replay_ts_iso:
+            self._programar_precalculo_replay(
+                instantes_raw=instantes_raw,
+                replay_ts_iso=str(replay_ts_iso),
+                sig_raw=sig_raw,
+                marco_activo=marco_activo,
+                datos_mtf_raw=datos_mtf_raw,
+                cache_key_tableros=cache_key_tableros,
+                params_eval=params,
+                firma_eval_en_instante=_firma_eval_en_instante,
+            )
+
         slot_browser_notif = st.empty()
         BrowserNotifier.render_pendientes(
             habilitado_en_ui=bool(
@@ -1822,11 +1941,12 @@ class IntradayDashboardApp:
 
     def run(self):
         params = self.sidebar.render()
-        if params.get("modo_replay", False):
-            # Sidebar en violeta oscuro mientras el Modo Replay está activo (no es mercado en vivo).
-            st.markdown(
-                """
-                <style>
+        # Sidebar en violeta oscuro mientras el Modo Replay está activo (no es mercado en vivo).
+        # El elemento se dibuja SIEMPRE (vacío fuera de Replay): si solo existiera en Replay, al entrar o
+        # salir todo lo de debajo cambiaría de posición, Streamlit reconstruiría la página entera y el
+        # navegador volvería arriba del todo.
+        css_replay = (
+            """
                 [data-testid="stSidebar"] > div:first-child,
                 [data-testid="stSidebar"] {
                     background-color: #1e1533 !important;
@@ -1834,10 +1954,11 @@ class IntradayDashboardApp:
                 [data-testid="stSidebar"] {
                     border-right: 3px solid #8b5cf6 !important;
                 }
-                </style>
-                """,
-                unsafe_allow_html=True,
-            )
+            """
+            if params.get("modo_replay", False)
+            else ""
+        )
+        st.markdown(f"<style>{css_replay}</style>", unsafe_allow_html=True)
         st.title("⚡ Mesa de Análisis")
         inyectar_bloqueo_orden_cabeceras()
 

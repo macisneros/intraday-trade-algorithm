@@ -14,7 +14,7 @@ from advisor.desaceleracion import QUIEBRES_VENTANA_VELAS
 from intraday_advisor import MultiTimeframeIntradayAdvisor
 from scanner import IntradayScanner, UNIVERSO_PREMARKET_DEFAULT
 from sync_scheduler import TZ_NY
-from ui.charts_view import IntradayChartsView
+from ui.charts_view import IntradayChartsView, inyectar_conservar_vista_velas
 from ui.market_service import MarketDataService, cargar_datos_premarket_cacheado
 from ui.sidebar_helpers import (
     _guardar_estado_ui_qp,
@@ -39,6 +39,8 @@ from ui.ticker_cache import (
     guardar_divergencias_cerradas_disco,
     guardar_quiebres_cerrados_disco,
     cargar_preferencias_grafico_disco,
+    cargar_desaceleraciones_cerradas_disco,
+    guardar_desaceleraciones_cerradas_disco,
     guardar_preferencia_grafico_disco,
     guardar_lista_ui_en_disco,
     render_barra_guardar_cache_tabla,
@@ -1585,6 +1587,144 @@ class TabEscanerVelasView:
                 st.button("✕", key=f"cerrar_quiebre_{clave}", help="Cerrar este aviso", on_click=_cerrar_quiebre)
 
     @classmethod
+    def _render_avisos_desaceleracion(
+        cls,
+        cuadro_est: pd.DataFrame | None,
+        marco: str,
+        datos_mtf: dict | None,
+        es_swing: bool,
+        activos_visibles=None,
+    ) -> None:
+        """Avisos de COMPRA/VENTA DESACELERANDO (columna Impulso: "Frenando"), con el mismo comportamiento
+        que los de divergencia: uno por tramo y activo, acumulativos, del marco activo y de los activos del
+        modo elegido. Mientras el activo siga desacelerando es el MISMO aviso ("sigue activa"); si sale y
+        vuelve a entrar, es uno nuevo. Cada uno queda hasta que se cierra o pasan 30 velas desde que empezó.
+        Los cerrados se guardan en disco."""
+        avisos = st.session_state.setdefault("tab3_avisos_desac", {})
+        if "tab3_desac_cerradas" not in st.session_state:
+            st.session_state["tab3_desac_cerradas"] = cargar_desaceleraciones_cerradas_disco()
+        cerradas = st.session_state["tab3_desac_cerradas"]
+
+        # 1) Recoger / actualizar los tramos de todos los activos del marco activo.
+        if (
+            isinstance(cuadro_est, pd.DataFrame)
+            and not cuadro_est.empty
+            and {"Ticker", "Desac_Impulso"}.issubset(cuadro_est.columns)
+        ):
+            for tk, texto in zip(
+                cuadro_est["Ticker"].astype(str).str.strip().str.upper(),
+                cuadro_est["Desac_Impulso"].astype(str),
+            ):
+                texto = texto.strip()
+                if not texto or texto.lower() == "nan":
+                    continue
+                for parte in texto.split(";"):
+                    campos = parte.split("|")
+                    if len(campos) < 5:
+                        continue
+                    ini_txt, fin_txt, estado, precio_txt, activa_txt = campos[:5]
+                    clave = f"{tk}|{marco}|{estado.strip()}|{ini_txt}"
+                    if clave in cerradas:
+                        continue
+                    try:
+                        ts_ini = pd.Timestamp(ini_txt)
+                        ts_fin = pd.Timestamp(fin_txt)
+                        precio = float(precio_txt)
+                    except (TypeError, ValueError):
+                        continue
+                    av = avisos.setdefault(
+                        clave,
+                        {
+                            "ticker": tk,
+                            "marco": marco,
+                            "ts": ts_ini,
+                            "estado": estado.strip(),
+                            "precio": precio,
+                            "swing": bool(es_swing),
+                        },
+                    )
+                    av["fin"] = ts_fin
+                    av["activa"] = activa_txt.strip() == "1"
+                    # 6º campo (opcional): la estructura de la tendencia se rompió durante el tramo.
+                    av["estructura"] = len(campos) >= 6 and campos[5].strip() == "1"
+
+        if not avisos:
+            return
+
+        # 2) Antigüedad en velas de su marco; fuera los que pasaron de 30 velas desde que empezaron.
+        visibles = (
+            {str(t).strip().upper() for t in activos_visibles}
+            if activos_visibles is not None
+            else None
+        )
+        filas = []
+        for clave, av in list(avisos.items()):
+            df_av = None
+            if isinstance(datos_mtf, dict):
+                df_av = (datos_mtf.get(av["ticker"]) or {}).get(av["marco"])
+            velas_atras = cls._velas_desde(df_av, av["ts"])
+            if velas_atras is not None and velas_atras >= QUIEBRES_VENTANA_VELAS:
+                avisos.pop(clave, None)
+                continue
+            if visibles is not None and av["ticker"] not in visibles:
+                continue
+            if av["marco"] != marco:
+                continue
+            # Sigue activa solo si el tramo llega hasta la última vela de su activo.
+            if df_av is not None and len(df_av) and av.get("fin") is not None:
+                try:
+                    if pd.Timestamp(df_av.index[-1]).strftime("%Y-%m-%d %H:%M") != pd.Timestamp(av["fin"]).strftime("%Y-%m-%d %H:%M"):
+                        av["activa"] = False
+                except Exception:
+                    pass
+            filas.append((av, velas_atras, clave))
+        if not filas:
+            return
+
+        filas.sort(key=lambda f: f[0]["ts"], reverse=True)
+        for av, velas_atras, clave in filas:
+            ts = av["ts"]
+            dia = cls._DIAS_ES[ts.weekday()]
+            cuando = (
+                f"{dia} {ts.strftime('%d/%m/%Y')}"
+                if av["swing"]
+                else f"{dia} {ts.strftime('%d/%m/%Y')} · {ts.strftime('%H:%M')}"
+            )
+            es_compra = av["estado"].startswith("COMPRA")
+            flecha = "▲" if es_compra else "▼"
+            texto_estado = "Compra desacelerando" if es_compra else "Venta desacelerando"
+            precio_txt = (
+                f" en <b>${av['precio']:,.2f}</b>"
+                if isinstance(av.get("precio"), float) and math.isfinite(av["precio"])
+                else ""
+            )
+            hace = (
+                f" · hace {velas_atras} vela{'s' if velas_atras != 1 else ''}"
+                if velas_atras is not None
+                else ""
+            )
+            estado_txt = " · <i>sigue activa</i>" if av.get("activa") else " · <i>ya no se marca</i>"
+            # Con la estructura rota el aviso es más fiable (en 5m la tendencia siguió ~1 de cada 4 veces).
+            estructura_txt = " · 🧱 <b>Estructura rota</b>" if av.get("estructura") else ""
+            col_txt, col_x = st.columns([30, 1], vertical_alignment="center")
+            with col_txt:
+                st.markdown(
+                    "<div style='font-size:0.82rem;padding:3px 10px;border-radius:6px;"
+                    "border-left:4px solid #f97316;background:rgba(249,115,22,0.14);'>"
+                    f"🐢 <b>{av['ticker']}</b> ({av['marco']}) · Impulso frenando: {flecha} {texto_estado}"
+                    f"{precio_txt} · <b>{cuando}</b>{hace}{estructura_txt}{estado_txt}</div>",
+                    unsafe_allow_html=True,
+                )
+            with col_x:
+                def _cerrar_desac(clave=clave):
+                    cerr = st.session_state.setdefault("tab3_desac_cerradas", set())
+                    cerr.add(clave)
+                    st.session_state.setdefault("tab3_avisos_desac", {}).pop(clave, None)
+                    guardar_desaceleraciones_cerradas_disco(cerr)
+
+                st.button("✕", key=f"cerrar_desac_{clave}", help="Cerrar este aviso", on_click=_cerrar_desac)
+
+    @classmethod
     def _render_control_velas_visibles(
         cls, df_marco: pd.DataFrame, es_swing: bool, marco: str
     ) -> tuple | None:
@@ -2087,7 +2227,36 @@ class TabEscanerVelasView:
         )
         # Los avisos van dentro de un contenedor fijo: al cerrar uno cambia lo de dentro, pero no la
         # posición de los gráficos de abajo, así Streamlit no los vuelve a crear (perdían zoom y estado).
-        with st.container():
+        # Casilla "Permitir notificaciones del activo en vista" (persistente):
+        #   marcada    -> solo los avisos del activo de la gráfica;
+        #   desmarcada -> los avisos de todos los activos del grupo elegido (incluido el de la gráfica).
+        if "tab3_avisos_solo_vista" not in st.session_state:
+            st.session_state["tab3_avisos_solo_vista"] = (
+                cargar_preferencias_grafico_disco().get("tab3_avisos_solo_vista", "0") == "1"
+            )
+
+        def _guardar_avisos_vista() -> None:
+            guardar_preferencia_grafico_disco(
+                "tab3_avisos_solo_vista",
+                "1" if st.session_state.get("tab3_avisos_solo_vista") else "0",
+            )
+
+        solo_vista = st.checkbox(
+            "Permitir notificaciones del activo en vista",
+            key="tab3_avisos_solo_vista",
+            on_change=_guardar_avisos_vista,
+            help=(
+                f"Marcada: solo ves los avisos de {ticker_chart} (el activo de la gráfica). "
+                "Desmarcada: ves los avisos de todos los activos del grupo elegido, incluido el de la gráfica."
+            ),
+        )
+        if solo_vista:
+            activos_avisos = [str(ticker_chart).strip().upper()]
+
+        # Los avisos van en su propio fragmento: al pulsar ✕ solo se vuelve a dibujar esta franja de
+        # avisos, no todo el panel (descarga, tablas y gráficos), así el aviso se cierra al instante.
+        @st.fragment
+        def _franja_avisos():
             cls._render_avisos_quiebre_impulso(
                 cuadro_est=cuadro_est,
                 marco=marco_activo,
@@ -2102,7 +2271,24 @@ class TabEscanerVelasView:
                 es_swing=es_swing,
                 activos_visibles=activos_avisos,
             )
-        st.plotly_chart(fig_velas, width="stretch")
+            cls._render_avisos_desaceleracion(
+                cuadro_est=cuadro_est,
+                marco=marco_activo,
+                datos_mtf=datos_mtf,
+                es_swing=es_swing,
+                activos_visibles=activos_avisos,
+            )
+
+        with st.container():
+            _franja_avisos()
+        st.plotly_chart(
+            fig_velas,
+            width="stretch",
+            # Rueda del ratón = zoom y arrastrar = desplazar, como en TradingView.
+            config={"scrollZoom": True, "displaylogo": False},
+        )
+        # Recuerda el zoom/desplazamiento del usuario al avanzar velas (⏭/⏮) o al refrescar datos.
+        inyectar_conservar_vista_velas()
         opciones_graf_inf = ["Volumen", "TTM Squeeze Momentum", "Votos por vela", "Confluencia (EMA)"]
         # Copia de la elección fuera del widget: si Streamlit descarta el estado del selector (p. ej. en
         # una recarga cortada), se restaura la última elección en vez de volver a "Volumen".

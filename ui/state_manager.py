@@ -368,6 +368,7 @@ class IntradayStateManager:
                 getattr(config, "NTFY_ALERTAR_POSICIONES", True)
             ),
             "ntfy_alertas_precio": True,
+            "ntfy_aviso_divergencia": False,
             "ntfy_movil_senales": True,
             "ntfy_movil_alertas": True,
             "browser_notif_senales": False,
@@ -726,6 +727,9 @@ class IntradayStateManager:
                     mapa["ntfy_alertar_desaceleracion"],
                     cfg["ntfy_alertar_desaceleracion"],
                 )
+            for clave_aviso in ("ntfy_aviso_divergencia",):
+                if clave_aviso in mapa:
+                    cfg[clave_aviso] = cls._parsear_bool(mapa[clave_aviso], cfg.get(clave_aviso, False))
             if "ntfy_alertar_posiciones" in mapa:
                 cfg["ntfy_alertar_posiciones"] = cls._parsear_bool(
                     mapa["ntfy_alertar_posiciones"],
@@ -1621,6 +1625,15 @@ class IntradayStateManager:
                     )
                 ),
             },
+            *[
+                {
+                    "parametro": clave_aviso,
+                    "valor": str(
+                        bool(params.get(clave_aviso, st.session_state.get(clave_aviso, False)))
+                    ),
+                }
+                for clave_aviso in ("ntfy_aviso_divergencia",)
+            ],
             {
                 "parametro": "ntfy_alertar_posiciones",
                 "valor": str(
@@ -2483,6 +2496,9 @@ class IntradayStateManager:
                 _v_abs = bool(cfg.get(_k_abs, _def_abs))
                 st.session_state[f"chk_{_k_abs}"] = _v_abs
                 st.session_state[f"mem_{_k_abs}"] = _v_abs
+                if _k_abs in ("absorcion_impulso_activa", "pausa_sana_impulso_activa"):
+                    # Copia que usa la casilla (oculta fuera de 5m): mantenerla en sincronía.
+                    st.session_state[f"_pref_{_k_abs}"] = _v_abs
             st.session_state["mem_desac_al_bajar_umbral"] = bajar_umb_init
             st.session_state["slider_desac_umbral_bajar"] = umb_bajar_val_init
             st.session_state["mem_desac_umbral_bajar"] = umb_bajar_val_init
@@ -2537,6 +2553,8 @@ class IntradayStateManager:
             st.session_state["ntfy_alertar_posiciones"] = bool(
                 cfg.get("ntfy_alertar_posiciones", True)
             )
+            st.session_state["ntfy_aviso_divergencia"] = bool(cfg.get("ntfy_aviso_divergencia", False))
+            st.session_state["_pref_ntfy_aviso_divergencia"] = bool(cfg.get("ntfy_aviso_divergencia", False))
             st.session_state["ntfy_movil_senales"] = bool(cfg.get("ntfy_movil_senales", True))
             st.session_state["browser_notif_senales"] = bool(
                 cfg.get("browser_notif_senales", False)

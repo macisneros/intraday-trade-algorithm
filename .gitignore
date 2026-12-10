@@ -7,6 +7,7 @@ senales_historial.csv
 .ntfy_historial.json
 .ntfy_alertas_precio_historial.json
 .ntfy_posiciones_historial.json
+.ntfy_historial_avisos.json
 .ticker_cache.json
 senales_historial.db
 senales_historial.db-wal

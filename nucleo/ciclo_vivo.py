@@ -159,6 +159,7 @@ def _crear_notificador(foto: dict, params: dict):
             and params.get("deteccion_desaceleracion_activa", True)
         ),
         alertar_posiciones=False,
+        aviso_divergencia=bool(params.get("ntfy_aviso_divergencia", False)),
         modo_async=False,  # el motor es su propio proceso: puede enviar de forma directa
         ntfy_movil_senales=bool(params.get("ntfy_movil_senales", True)),
         ntfy_movil_alertas=False,
@@ -240,4 +241,10 @@ def ejecutar_ciclo(memoria: dict) -> dict:
     if bool(params.get("ntfy_activo", True)) and str(foto.get("ntfy_tema") or "").strip():
         notificador = _crear_notificador(foto, params)
         resumen["ntfy"] = int(notificador.procesar_cuadro(cuadro_est, marco=marco, datos_mtf=datos_mtf) or 0)
+        try:
+            resumen["ntfy_avisos"] = int(
+                notificador.procesar_avisos_pestana3(cuadro_est, marco=marco, datos_mtf=datos_mtf) or 0
+            )
+        except Exception:
+            pass
     return resumen

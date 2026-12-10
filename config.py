@@ -117,7 +117,7 @@ DETECCION_DESACELERACION_ACTIVA = True       # Habilita estados COMPRA/VENTA DES
 SENSIBILIDAD_DESACELERACION = "Balanceada"   # "Sensible", "Balanceada" o "Alta precisión"
 ABSORCION_IMPULSO_ACTIVA = True              # Absorción por volumen (velas pequeñas + RVOL alto + votos a favor) acelera DESACELERANDO en 5m
 PAUSA_SANA_IMPULSO_ACTIVA = True             # Retroceso con volumen bajo y 4 indicadores a favor: no pasa a DESACELERANDO (5m, compras)
-ABSORCION_EN_VENTAS = False                  # También en VENTA (en el backtest no funcionó en bajadas)
+ABSORCION_EN_VENTAS = True                   # La absorción aplica a COMPRA y VENTA (una sola casilla en la UI)
 # Divergencia en nivel: el precio toca una resistencia (o soporte) con >=3 indicadores en contra del movimiento.
 # Validación 5m (16-sep a 09-dic, 15 activos): base 49% (sin ventaja, no se muestra); con confluencia de niveles
 # o SPY 58% (297); con ambas 69% (85).

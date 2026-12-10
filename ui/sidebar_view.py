@@ -147,6 +147,13 @@ class IntradaySidebarView:
                 completo.get("ntfy_alertar_posiciones", True),
             )
         )
+        # Se usa la elección guardada: la casilla no existe fuera de 5m.
+        completo["ntfy_aviso_divergencia"] = bool(
+            st.session_state.get(
+                "_pref_ntfy_aviso_divergencia",
+                st.session_state.get("ntfy_aviso_divergencia", completo.get("ntfy_aviso_divergencia", False)),
+            )
+        )
         completo["ntfy_alertas_precio"] = bool(
             st.session_state.get(
                 "ntfy_alertas_precio",
@@ -401,6 +408,7 @@ class IntradaySidebarView:
                 deteccion_desaceleracion_activa=bool(
                     params.get("deteccion_desaceleracion_activa", True)
                 ),
+                marco_activo=str(params.get("marco", "5m")),
             )
         )
         params.update(

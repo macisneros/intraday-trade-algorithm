@@ -172,6 +172,7 @@ def _direccion_marco_vectorizada(dm: pd.DataFrame) -> np.ndarray:
 # en 1h/4h no hay datos suficientes y en 1D/1W no cambió ningún aviso. Por eso solo 5m.
 # Velas durante las que se avisa un quiebre brusco de Impulso (pestaña 3), sea cual sea el marco.
 QUIEBRES_VENTANA_VELAS = 30
+DESAC_VELAS_CONTINUIDAD = 3   # Avisos de desaceleración: si vuelve a desacelerar en ≤ 3 velas, es el mismo aviso
 
 ABSORCION_MARCOS = {"5m"}
 ABSORCION_VENTANA = 5
@@ -181,6 +182,23 @@ ABSORCION_MODERADA = None      # Nivel moderado desactivado (no se validó en la
 ABSORCION_PESO = 0.20          # Se suma al score de desaceleración (no diluye los demás componentes)
 NIVEL_ABSORCION_FUERTE = 2
 NIVEL_ABSORCION_MODERADA = 1
+
+# Vela opuesta grande: en tendencia, una vela en contra cuyo cuerpo iguala a las velas grandes a favor
+# (media de las 3 mayores de las últimas 20) marca pérdida de fuerza. Validado solo en 5m.
+VELA_OPUESTA_MARCOS = {"5m"}
+VELA_OPUESTA_VENTANA = 20
+VELA_OPUESTA_TOP = 3
+VELA_OPUESTA_RATIO_MIN = 0.80   # >= 80% del tamaño de referencia: componente 0.60
+VELA_OPUESTA_RATIO_FUERTE = 1.20  # >= 120%: componente 1.0
+VELA_OPUESTA_PESO = 0.20        # Se suma al score de desaceleración (no diluye los demás componentes)
+
+# Estructura rota (CHoCH): en alcista el cierre rompe el último mínimo más alto (en bajista, el último
+# máximo más bajo). No cambia CUÁNDO salta el aviso de desaceleración: solo se añade como motivo.
+# En 5m, los avisos con estructura rota fallaron ~26-28% (la tendencia hizo extremo nuevo en 12 velas)
+# frente al ~46% del resto. Un pivote se confirma con 2 velas a cada lado (sin mirar el futuro).
+ESTRUCTURA_MARCOS = {"5m"}
+ESTRUCTURA_PIVOTE = 2
+ESTRUCTURA_VELAS_RECIENTE = 3   # la rotura cuenta en su vela y las 3 siguientes
 
 
 def _series_absorcion(estrategias, indicadores, close, open_, atr, rvol, fechas):
@@ -1028,6 +1046,7 @@ def _construir_series_historicas(
         "marco": marco,
         "es_swing": es_swing,
         "close": close,
+        "open": open_,
         "high": high,
         "low": low,
         "vwap": vwap,
@@ -1051,6 +1070,90 @@ def _construir_series_historicas(
         "pausa_sana_l": pausa_sana_l,
         "pausa_sana_s": pausa_sana_s,
     }
+
+
+def _componente_vela_opuesta(series: dict, k: int, direccion: int) -> float:
+    """0.60 si la vela `k` va en contra de `direccion` con cuerpo >= 80% de la media de las 3 velas
+    a favor más grandes de las 20 anteriores; 1.0 si llega al 120%; 0.0 en otro caso."""
+    if series.get("marco") not in VELA_OPUESTA_MARCOS or series.get("open") is None:
+        return 0.0
+    if k < VELA_OPUESTA_VENTANA:
+        return 0.0
+    cuerpo = series["close"] - series["open"]
+    previas = direccion * cuerpo[k - VELA_OPUESTA_VENTANA : k]
+    a_favor = np.sort(previas[previas > 0])[::-1]
+    if len(a_favor) < VELA_OPUESTA_TOP:
+        return 0.0
+    referencia = float(a_favor[:VELA_OPUESTA_TOP].mean())
+    if not np.isfinite(referencia) or referencia <= 0.0:
+        return 0.0
+    ratio = float(-direccion * cuerpo[k]) / referencia
+    if ratio >= VELA_OPUESTA_RATIO_FUERTE:
+        return 1.0
+    if ratio >= VELA_OPUESTA_RATIO_MIN:
+        return 0.60
+    return 0.0
+
+
+def _series_estructura_rota(series: dict) -> tuple[np.ndarray, ...] | None:
+    """Por vela: (rotura_alcista, rotura_bajista, rota_alcista, rota_bajista).
+
+    rotura_*: el cierre cruza en esa vela el último pivote a favor de la tendencia (mínimo más alto en
+    alcista / máximo más bajo en bajista). rota_*: el cierre sigue al otro lado de ese nivel.
+    Solo usa pivotes ya confirmados (ESTRUCTURA_PIVOTE velas a cada lado) y de la misma sesión."""
+    if series.get("marco") not in ESTRUCTURA_MARCOS:
+        return None
+    if "_estructura" in series:
+        return series["_estructura"]
+    h, l, c, f = series["high"], series["low"], series["close"], series["fechas"]
+    n = len(c)
+    pv = ESTRUCTURA_PIVOTE
+    piv_h = np.zeros(n, dtype=bool)
+    piv_l = np.zeros(n, dtype=bool)
+    for j in range(pv, n - pv):
+        if f[j - pv] != f[j] or f[j + pv] != f[j]:
+            continue
+        if h[j] == h[j - pv : j + pv + 1].max() and h[j] > h[j - pv : j].max():
+            piv_h[j] = True
+        if l[j] == l[j - pv : j + pv + 1].min() and l[j] < l[j - pv : j].min():
+            piv_l[j] = True
+    rotura_l = np.zeros(n, dtype=bool)
+    rotura_s = np.zeros(n, dtype=bool)
+    rota_l = np.zeros(n, dtype=bool)
+    rota_s = np.zeros(n, dtype=bool)
+    minimos: list[float] = []
+    maximos: list[float] = []
+    for k in range(n):
+        if k > 0 and f[k] != f[k - 1]:
+            minimos, maximos = [], []
+        j = k - pv - 1  # pivote que queda confirmado al llegar a la vela k
+        if j >= 0 and f[j] == f[k]:
+            if piv_l[j]:
+                minimos.append(float(l[j]))
+            if piv_h[j]:
+                maximos.append(float(h[j]))
+        if len(minimos) >= 2 and minimos[-1] > minimos[-2]:
+            nivel = minimos[-1]
+            rota_l[k] = c[k] < nivel
+            rotura_l[k] = bool(rota_l[k] and k > 0 and c[k - 1] >= nivel)
+        if len(maximos) >= 2 and maximos[-1] < maximos[-2]:
+            nivel = maximos[-1]
+            rota_s[k] = c[k] > nivel
+            rotura_s[k] = bool(rota_s[k] and k > 0 and c[k - 1] <= nivel)
+    series["_estructura"] = (rotura_l, rotura_s, rota_l, rota_s)
+    return series["_estructura"]
+
+
+def estructura_rota_en_vela(series: dict, k: int, direccion: int) -> bool:
+    """True si en la vela `k` la estructura de la tendencia `direccion` está rota (o se rompió hace
+    como mucho ESTRUCTURA_VELAS_RECIENTE velas)."""
+    if direccion not in (1, -1) or k < 0:
+        return False
+    est = _series_estructura_rota(series)
+    if est is None or k >= len(est[0]):
+        return False
+    rotura, rota = (est[0], est[2]) if direccion == 1 else (est[1], est[3])
+    return bool(rota[k] or rotura[max(0, k - ESTRUCTURA_VELAS_RECIENTE) : k + 1].any())
 
 
 def calcular_metricas_desaceleracion_vela(
@@ -1198,6 +1301,12 @@ def calcular_metricas_desaceleracion_vela(
         score += ABSORCION_PESO * c_abs
         cs.append(c_abs)
         names.append("Absorción")
+    # 8. Vela opuesta grande (solo 5m): suma al score sin diluir los demás componentes
+    c_op = _componente_vela_opuesta(series, k, d)
+    if c_op > 0:
+        score += VELA_OPUESTA_PESO * c_op
+        cs.append(c_op)
+        names.append("Vela opuesta")
     score = float(np.clip(score, 0.0, 1.0))
     motivos = [nm for nm, c in zip(names, cs) if c >= 0.50]
 
@@ -1350,6 +1459,7 @@ def evaluar_maquina_estados_tendencia(
             "estado_impulso": "-",
             "quiebre_brusco": False,
             "quiebres_recientes": [],
+            "desac_recientes": [],
             "serie_confluencia": [],
             "historial_estados": [],
         }
@@ -1564,6 +1674,53 @@ def evaluar_maquina_estados_tendencia(
                 "velas_atras": int(n - 1 - k),
             }
         )
+    # Tramos de COMPRA/VENTA DESACELERANDO que empezaron en las últimas QUIEBRES_VENTANA_VELAS velas
+    # (aviso en la pestaña 3): inicio, última vela del tramo, si sigue activo y precio al empezar.
+    desac_recientes: list[dict] = []
+
+    def _estructura_en_tramo(ini: int, fin: int, est_k: str) -> bool:
+        d_t = 1 if est_k == ESTADO_COMPRA_DESAC else -1
+        return any(estructura_rota_en_vela(series, j, d_t) for j in range(ini, fin + 1))
+
+    cierres_m = df_m["Close"].to_numpy(dtype=float)[-n:] if "Close" in df_m.columns else None
+    k = max(1, n - QUIEBRES_VENTANA_VELAS)
+    while k < n:
+        est_k = estados[k]
+        if est_k in (ESTADO_COMPRA_DESAC, ESTADO_VENTA_DESAC) and estados[k - 1] != est_k:
+            fin = k
+            while fin + 1 < n and estados[fin + 1] == est_k:
+                fin += 1
+            ult = desac_recientes[-1] if desac_recientes else None
+            if (
+                ult is not None
+                and ult["estado"] == est_k
+                and k - ult["_k_fin"] <= DESAC_VELAS_CONTINUIDAD + 1
+                and not (reset_por_sesion and series["fechas"][k] != series["fechas"][ult["_k_fin"]])
+            ):
+                # Vuelve a desacelerar al poco de salir (≤ 3 velas, misma sesión): es el mismo aviso.
+                ult["_k_fin"] = fin
+                if idx_m is not None:
+                    ult["fin"] = idx_m[fin]
+                ult["activa"] = fin == n - 1
+                ult["estructura"] = bool(ult.get("estructura")) or _estructura_en_tramo(k, fin, est_k)
+            elif idx_m is not None:
+                desac_recientes.append(
+                    {
+                        "inicio": idx_m[k],
+                        "fin": idx_m[fin],
+                        "estado": est_k,
+                        "activa": fin == n - 1,
+                        "precio": float(cierres_m[k]) if cierres_m is not None else None,
+                        "estructura": _estructura_en_tramo(k, fin, est_k),
+                        "_k_fin": fin,
+                    }
+                )
+            k = fin + 1
+            continue
+        k += 1
+    for e in desac_recientes:
+        e.pop("_k_fin", None)
+
     quiebre_brusco = bool(
         estado_previo in (ESTADO_COMPRA, ESTADO_VENTA)
         and estado_actual == ESTADO_NEUTRAL
@@ -1582,6 +1739,8 @@ def evaluar_maquina_estados_tendencia(
             )
         elif not motivos_lista:
             motivos_lista = ["Score↓"]
+        if estructura_rota_en_vela(series, n - 1, d_fin):
+            motivos_lista.append("Estructura rota")
     motivos_txt = " · ".join(motivos_lista)
 
     if estado_actual in (ESTADO_COMPRA_DESAC, ESTADO_VENTA_DESAC):
@@ -1613,6 +1772,7 @@ def evaluar_maquina_estados_tendencia(
         "estado_impulso": estado_impulso,
         "quiebre_brusco": quiebre_brusco,
         "quiebres_recientes": quiebres_recientes,
+        "desac_recientes": desac_recientes,
         # Confluencia de cada vela (la última igualada a la de la tabla), para su EMA.
         "serie_confluencia": [float(v) for v in series["score_total"]],
         "historial_estados": estados,

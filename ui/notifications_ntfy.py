@@ -67,6 +67,7 @@ class NtfyNotifier:
         reglas_tickers: dict[str, str] | None = None,
         alertar_desaceleracion: bool = True,
         alertar_posiciones: bool = True,
+        aviso_divergencia: bool = False,
         modo_async: bool = False,
         ntfy_movil_senales: bool = True,
         ntfy_movil_alertas: bool = True,
@@ -106,6 +107,8 @@ class NtfyNotifier:
                     self.tickers_especificos.add(tk)
         self.alertar_desaceleracion = bool(alertar_desaceleracion)
         self.alertar_posiciones = bool(alertar_posiciones)
+        # Aviso 🔀 de posible divergencia de la pestaña 3 (los de quiebre y desaceleración ya los cubre alertar_desaceleracion).
+        self.aviso_divergencia = bool(aviso_divergencia)
         self.modo_async = bool(modo_async)
         self.ntfy_movil_senales = bool(ntfy_movil_senales)
         self.ntfy_movil_alertas = bool(ntfy_movil_alertas)
@@ -123,6 +126,10 @@ class NtfyNotifier:
         self.ruta_historial = _ruta(ruta_historial)
         self.ruta_historial_alertas = _ruta(ruta_historial_alertas)
         self.ruta_historial_posiciones = _ruta(ruta_historial_posiciones)
+        # Historial propio de los avisos de la pestaña 3, junto al de señales (p. ej. el del motor).
+        self.ruta_historial_avisos = self.ruta_historial.with_name(
+            f"{self.ruta_historial.stem}_avisos.json"
+        )
 
     @classmethod
     def reiniciar_estado_red(cls) -> None:
@@ -970,6 +977,139 @@ class NtfyNotifier:
             st.session_state[estado_key] = historial
             self._guardar_historial(historial)
 
+        return enviados
+
+    @staticmethod
+    def _velas_desde(df, ts) -> int | None:
+        """Velas de `df` transcurridas desde `ts` (0 = `ts` es la última vela)."""
+        if not isinstance(df, pd.DataFrame) or df.empty or not isinstance(df.index, pd.DatetimeIndex):
+            return None
+        try:
+            ts_cmp = pd.Timestamp(ts)
+        except (TypeError, ValueError):
+            return None
+        idx = df.index
+        if idx.tz is not None and ts_cmp.tzinfo is None:
+            ts_cmp = ts_cmp.tz_localize(idx.tz)
+        elif idx.tz is None and ts_cmp.tzinfo is not None:
+            ts_cmp = ts_cmp.tz_localize(None)
+        pos = int(idx.searchsorted(ts_cmp, side="left"))
+        if pos >= len(idx):
+            return None
+        return len(idx) - 1 - pos
+
+    # Velas sin ver la divergencia tras las que una nueva aparición cuenta como otro aviso.
+    _AVISO_DIV_VELAS_CONTINUIDAD = 3
+
+    def procesar_avisos_pestana3(
+        self,
+        cuadro_est,
+        marco: str,
+        datos_mtf: dict | None = None,
+        estado_key: str = "ntfy_avisos_pestana3",
+    ) -> int:
+        """Envía como notificación (app móvil y/o navegador) el aviso 🔀 de posible divergencia de la
+        pestaña 3 (solo 5m), según su casilla del menú 🔔 Notificaciones. Uno por episodio y activo;
+        respeta el alcance y el tipo de señal elegidos (giro ↑ cuenta como COMPRA; giro ↓ como VENTA)."""
+        if not self.aviso_divergencia:
+            return 0
+        if not self.puede_entregar_senales or cuadro_est is None or getattr(cuadro_est, "empty", True):
+            return 0
+        if "Ticker" not in cuadro_est.columns:
+            return 0
+
+        import re
+
+        import config
+
+        historial = self._cargar_historial_archivo(self.ruta_historial_avisos, estado_key)
+        enviados = 0
+        hubo_cambios = False
+        marco = str(marco)
+        marcos_div = tuple(getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",)))
+        re_div = re.compile(r"Giro\s*([↑↓])(?:\s*en\s*\$([\d,]+(?:\.\d+)?))?")
+
+        def _df(tk: str):
+            if not isinstance(datos_mtf, dict):
+                return None
+            return (datos_mtf.get(tk) or {}).get(marco)
+
+        def _txt(v) -> str:
+            t = str(v if v is not None else "").strip()
+            return "" if t.lower() in ("nan", "none") else t
+
+        def _enviar(clave: str, valor, titulo: str, mensaje: str, tags: str, prioridad="default") -> bool:
+            entregado, _ = self._despachar_evento_canal(
+                ruta_hist=self.ruta_historial_avisos,
+                historial=historial,
+                clave_hist=clave,
+                valor_hist=valor,
+                firma_dedup=f"{clave}:{valor}",
+                mensaje=mensaje,
+                titulo=titulo,
+                prioridad=prioridad,
+                tags=tags,
+            )
+            if entregado:
+                historial[clave] = valor
+            return bool(entregado)
+
+        for _, fila in cuadro_est.iterrows():
+            tk = str(fila.get("Ticker", "")).strip().upper()
+            if not tk or not self._permitido_por_alcance(tk):
+                continue
+            df_tk = _df(tk)
+            if not isinstance(df_tk, pd.DataFrame) or df_tk.empty:
+                continue
+            ts_ultima = pd.Timestamp(df_tk.index[-1])
+            ts_ultima_txt = ts_ultima.strftime("%Y-%m-%d %H:%M")
+
+            # 🔀 Posible divergencia (solo en los marcos donde se muestra, 5m)
+            if self.aviso_divergencia and marco in marcos_div:
+                m = re_div.search(_txt(fila.get("Divergencia", "")))
+                if m:
+                    direccion = m.group(1)
+                    dir_base = "COMPRA" if direccion == "↑" else "VENTA"
+                    clave = f"D|{tk}|{marco}|{direccion}"
+                    previo = historial.get(clave)
+                    ultimo_previo = previo.get("ultimo") if isinstance(previo, dict) else None
+                    va_prev = self._velas_desde(df_tk, ultimo_previo) if ultimo_previo else None
+                    mismo_episodio = (
+                        ultimo_previo is not None
+                        and (va_prev is None or va_prev <= self._AVISO_DIV_VELAS_CONTINUIDAD)
+                    )
+                    if mismo_episodio:
+                        # Sigue el mismo episodio: solo se actualiza la última vela vista.
+                        if ultimo_previo != ts_ultima_txt:
+                            historial[clave] = {"ultimo": ts_ultima_txt}
+                            hubo_cambios = True
+                    elif self._senal_permitida(tk, dir_base):
+                        nivel_txt = f" en ${m.group(2)}" if m.group(2) else ""
+                        m_niv = re.search(r"\(nivel ([^)]*)\)", _txt(fila.get("Divergencia", "")))
+                        if m_niv:
+                            nivel_txt += f" (nivel {m_niv.group(1)})"
+                        sentido = "al alza" if direccion == "↑" else "a la baja"
+                        if _enviar(
+                            clave,
+                            {"ultimo": ts_ultima_txt},
+                            f"🔀 Posible divergencia · {tk}",
+                            f"🔀 {tk} ({marco}) · Posible divergencia: giro {direccion} {sentido}{nivel_txt}\n"
+                            f"Vela: {ts_ultima_txt}",
+                            "twisted_rightwards_arrows",
+                        ):
+                            enviados += 1
+                            hubo_cambios = True
+
+
+        if self.modo_async:
+            self._sincronizar_diagnostico_sesion()
+        if hubo_cambios:
+            # Se poda lo viejo para que el archivo no crezca sin límite.
+            if len(historial) > 1500:
+                for k in list(historial.keys())[: len(historial) - 1000]:
+                    historial.pop(k, None)
+            st.session_state[estado_key] = historial
+            self._guardar_historial_archivo(self.ruta_historial_avisos, historial)
         return enviados
 
     def emitir_senales_vigentes_browser(

@@ -192,6 +192,7 @@ SECCIONES_PRESET: dict[str, dict] = {
             "ntfy_activo",
             "ntfy_alertar_desaceleracion",
             "ntfy_alertar_posiciones",
+            "ntfy_aviso_divergencia",
             "ntfy_movil_senales",
             "browser_notif_senales",
             "browser_sonido_senales",

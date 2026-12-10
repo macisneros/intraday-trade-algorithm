@@ -174,6 +174,7 @@ def render_notificaciones(
     todos_los_activos: list[str],
     modo_replay_activo: bool = False,
     deteccion_desaceleracion_activa: bool = True,
+    marco_activo: str = "5m",
 ) -> dict:
     tema_default = _leer_secret_seguro("NTFY_TOPIC", "")
     ntfy_tema = str(
@@ -189,6 +190,22 @@ def render_notificaciones(
     if "ntfy_alertar_posiciones" not in st.session_state:
         st.session_state["ntfy_alertar_posiciones"] = bool(
             cfg.get("ntfy_alertar_posiciones", True)
+        )
+    # La casilla de divergencia solo existe en los marcos donde se muestra la divergencia (5m).
+    # Su elección se guarda aparte ("_pref_..."): al ocultarse, Streamlit borra el estado del
+    # widget, y así al volver a 5m reaparece como el usuario la dejó.
+    import config as _config
+
+    divergencia_visible = str(marco_activo) in tuple(
+        getattr(_config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",))
+    )
+    if "_pref_ntfy_aviso_divergencia" not in st.session_state:
+        st.session_state["_pref_ntfy_aviso_divergencia"] = bool(
+            st.session_state.get("ntfy_aviso_divergencia", cfg.get("ntfy_aviso_divergencia", False))
+        )
+    if divergencia_visible and "ntfy_aviso_divergencia" not in st.session_state:
+        st.session_state["ntfy_aviso_divergencia"] = bool(
+            st.session_state["_pref_ntfy_aviso_divergencia"]
         )
     if "ntfy_movil_senales" not in st.session_state:
         st.session_state["ntfy_movil_senales"] = bool(
@@ -309,6 +326,24 @@ def render_notificaciones(
                 else "Activa primero 'Activar estado intermedio DESACELERANDO' en 🔧 Ajustes Avanzados para habilitar estas alertas."
             ),
         )
+        if divergencia_visible:
+            def _guardar_pref_divergencia() -> None:
+                st.session_state["_pref_ntfy_aviso_divergencia"] = bool(
+                    st.session_state.get("ntfy_aviso_divergencia", False)
+                )
+
+            st.checkbox(
+                "🔀 Alertar posible divergencia (5m)",
+                key="ntfy_aviso_divergencia",
+                disabled=deshab_senales,
+                on_change=_guardar_pref_divergencia,
+                help=(
+                    "Avisa cuando aparece una posible divergencia en nivel (el aviso 🔀 de la pestaña 3). "
+                    "Solo en el marco de 5m; una por episodio."
+                ),
+            )
+        # Elección guardada del usuario (se conserva en otros marcos); fuera de 5m no se envía nada.
+        ntfy_aviso_divergencia = bool(st.session_state.get("_pref_ntfy_aviso_divergencia", False))
         ntfy_alertar_posiciones = st.checkbox(
             "Alertar SL, TP, +1R y desaceleración en posiciones",
             key="ntfy_alertar_posiciones",
@@ -407,6 +442,7 @@ def render_notificaciones(
         "ntfy_activo": bool(ntfy_activo),
         "ntfy_alertar_desaceleracion": bool(ntfy_alertar_desaceleracion),
         "ntfy_alertar_posiciones": bool(ntfy_alertar_posiciones),
+        "ntfy_aviso_divergencia": bool(ntfy_aviso_divergencia),
         "ntfy_movil_senales": bool(ntfy_movil_senales),
         "browser_notif_senales": bool(browser_notif_senales),
         "browser_sonido_senales": True,
@@ -1576,8 +1612,14 @@ def render_registro_senales(
                 b4.button(
                     "⏹️",
                     key="btn_replay_live",
-                    help="Salir de Replay y volver en vivo",
+                    help=(
+                        "Salir de Replay y volver en vivo"
+                        if grabar_retro
+                        else "Disponible solo con la grabación retrospectiva activa."
+                    ),
                     use_container_width=True,
+                    # Solo tiene sentido al grabar en retrospectiva; si no, se sale con el interruptor de Modo Replay.
+                    disabled=not grabar_retro,
                     on_click=_salir_replay_cb,
                 )
 

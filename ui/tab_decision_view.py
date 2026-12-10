@@ -148,7 +148,7 @@ AYUDA_COLUMNAS_TABLA: dict[str, str] = {
         "Fuerza actual de la tendencia:\n"
         "- **Acelerando**: movimiento con fuerza plena.\n"
         "- **X% · Estable / Enfriando**: tendencia vigente, pero bajando algo de ritmo.\n"
-        "- **X% · Frenando (...)**: señales de agotamiento (SQZ↓, EMA9↓, Precio↓); ideal para proteger ganancias o esperar.\n"
+        "- **X% · Frenando (...)**: señales de agotamiento (SQZ↓, EMA9↓, Precio↓); ideal para proteger ganancias o esperar. Si incluye **Estructura rota** (el precio rompió el último mínimo más alto / máximo más bajo), el frenazo es más fiable.\n"
         "- **Quiebre brusco**: la señal se cortó de golpe y pasó a neutral (- = sin tendencia activa)."
     ),
     "EMA_9": (
