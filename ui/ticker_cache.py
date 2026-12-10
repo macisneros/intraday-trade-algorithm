@@ -175,6 +175,30 @@ def guardar_divergencias_cerradas_disco(cerradas: dict, *, ruta: str | None = No
     _escribir_payload_cache_disco(payload, ruta=ruta)
 
 
+def cargar_preferencias_grafico_disco(*, ruta: str | None = None) -> dict[str, str]:
+    """Elecciones del gráfico de la pestaña 3 (modo de selección y activo mirado en cada modo), para
+    que sobrevivan a reiniciar la app, que abre una pestaña nueva sin los parámetros de la URL."""
+    data = _leer_payload_cache_disco(ruta=ruta)
+    pref = data.get("preferencias_grafico")
+    if not isinstance(pref, dict):
+        return {}
+    return {str(k): str(v) for k, v in pref.items() if str(k).strip() and str(v).strip()}
+
+
+def guardar_preferencia_grafico_disco(clave: str, valor, *, ruta: str | None = None) -> None:
+    if not str(clave).strip() or not str(valor or "").strip():
+        return
+    payload = _leer_payload_cache_disco(ruta=ruta)
+    pref = payload.get("preferencias_grafico")
+    if not isinstance(pref, dict):
+        pref = {}
+    if pref.get(str(clave)) == str(valor):
+        return
+    pref[str(clave)] = str(valor)
+    payload["preferencias_grafico"] = pref
+    _escribir_payload_cache_disco(payload, ruta=ruta)
+
+
 def validar_tickers_manuales_multiselect(
     seleccionados,
     conocidos=(),

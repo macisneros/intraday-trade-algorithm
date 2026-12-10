@@ -38,6 +38,8 @@ from ui.ticker_cache import (
     cargar_quiebres_cerrados_disco,
     guardar_divergencias_cerradas_disco,
     guardar_quiebres_cerrados_disco,
+    cargar_preferencias_grafico_disco,
+    guardar_preferencia_grafico_disco,
     guardar_lista_ui_en_disco,
     render_barra_guardar_cache_tabla,
     precargar_campo_cache,
@@ -1456,12 +1458,15 @@ class TabEscanerVelasView:
                     unsafe_allow_html=True,
                 )
             with col_x:
-                if st.button("✕", key=f"cerrar_div_{clave}", help="Cerrar este aviso"):
-                    base = clave.rsplit("|", 1)[0]
-                    cerradas[base] = pd.Timestamp(av["ultimo"]).strftime("%Y-%m-%d %H:%M")
-                    avisos.pop(clave, None)
-                    guardar_divergencias_cerradas_disco(cerradas)
-                    st.rerun()
+                # Callback en vez de st.rerun(): se aplica antes de la siguiente ejecución, sin cortarla a
+                # medias, así el resto de la pestaña (gráficos y selector inferior) no se reinicia.
+                def _cerrar_div(clave=clave, ultimo=av["ultimo"]):
+                    cerr = st.session_state.setdefault("tab3_divergencias_cerradas", {})
+                    cerr[clave.rsplit("|", 1)[0]] = pd.Timestamp(ultimo).strftime("%Y-%m-%d %H:%M")
+                    st.session_state.setdefault("tab3_avisos_divergencia", {}).pop(clave, None)
+                    guardar_divergencias_cerradas_disco(cerr)
+
+                st.button("✕", key=f"cerrar_div_{clave}", help="Cerrar este aviso", on_click=_cerrar_div)
 
     @classmethod
     def _render_avisos_quiebre_impulso(
@@ -1571,11 +1576,13 @@ class TabEscanerVelasView:
                     unsafe_allow_html=True,
                 )
             with col_x:
-                if st.button("✕", key=f"cerrar_quiebre_{clave}", help="Cerrar este aviso"):
-                    cerrados.add(clave)
-                    avisos.pop(clave, None)
-                    guardar_quiebres_cerrados_disco(cerrados)
-                    st.rerun()
+                def _cerrar_quiebre(clave=clave):
+                    cerr = st.session_state.setdefault("tab3_quiebres_cerrados", set())
+                    cerr.add(clave)
+                    st.session_state.setdefault("tab3_avisos_quiebre", {}).pop(clave, None)
+                    guardar_quiebres_cerrados_disco(cerr)
+
+                st.button("✕", key=f"cerrar_quiebre_{clave}", help="Cerrar este aviso", on_click=_cerrar_quiebre)
 
     @classmethod
     def _render_control_velas_visibles(
@@ -1805,6 +1812,9 @@ class TabEscanerVelasView:
                     pref = st.query_params.get(qp_name) or None
                 except Exception:
                     pref = None
+            if pref is None:
+                # Al reiniciar la app se abre una pestaña nueva sin la URL: usar la última elección guardada.
+                pref = cargar_preferencias_grafico_disco().get(key) or None
             if pref is not None:
                 st.session_state[pref_key] = pref
         actual = st.session_state.get(key)
@@ -1822,6 +1832,7 @@ class TabEscanerVelasView:
                     st.query_params[qp_name] = str(val)
             except Exception:
                 pass
+            guardar_preferencia_grafico_disco(key, val)
 
         return _guardar_eleccion
 
@@ -1849,6 +1860,11 @@ class TabEscanerVelasView:
             )
             return
 
+        # El modo elegido también se guarda en disco (al reiniciar la app la URL nueva no lo trae).
+        if "_mem_tab3_modo_sel_grafico" not in st.session_state and "tab3_modo_sel_grafico" not in st.session_state:
+            modo_disco = cargar_preferencias_grafico_disco().get("tab3_modo_sel_grafico")
+            if modo_disco in ("Todos los activos", "Favoritos", "Lista personalizada"):
+                st.session_state["_mem_tab3_modo_sel_grafico"] = modo_disco
         modo_sel_grafico = radio_persistente(
             "Modo de selección de activo:",
             options=["Todos los activos", "Favoritos", "Lista personalizada"],
@@ -2004,6 +2020,21 @@ class TabEscanerVelasView:
             )
             st.session_state["_mem_ticker_grafico_activo"] = ticker_chart
 
+        # Guardar en disco el modo y el activo mirado (solo cuando cambian) para restaurarlos al reiniciar.
+        clave_tk = {
+            "Favoritos": "ticker_grafico_fav_activo",
+            "Lista personalizada": "ticker_grafico_lista_activo",
+        }.get(modo_sel_grafico, "ticker_grafico_activo")
+        sig_pref = (str(modo_sel_grafico), clave_tk, str(ticker_chart or ""))
+        if st.session_state.get("_disk_pref_grafico_sig") != sig_pref:
+            guardar_preferencia_grafico_disco("tab3_modo_sel_grafico", modo_sel_grafico)
+            # Si el activo preferido aún no está disponible (p. ej. al arrancar, antes de cargar todos los
+            # datos) se muestra otro temporalmente: no sobrescribir la preferencia guardada con ese.
+            pref_tk = st.session_state.get(f"_pref_{clave_tk}")
+            if pref_tk in (None, "", ticker_chart):
+                guardar_preferencia_grafico_disco(clave_tk, ticker_chart)
+            st.session_state["_disk_pref_grafico_sig"] = sig_pref
+
         cls._render_resumen_activo_grafico(
             cuadro_est=cuadro_est,
             ticker=ticker_chart,
@@ -2054,29 +2085,36 @@ class TabEscanerVelasView:
             hora_desde=hora_desde,
             incluir_volumen=False,
         )
-        cls._render_avisos_quiebre_impulso(
-            cuadro_est=cuadro_est,
-            marco=marco_activo,
-            datos_mtf=datos_mtf,
-            es_swing=es_swing,
-            activos_visibles=activos_avisos,
-        )
-        cls._render_avisos_divergencia(
-            cuadro_est=cuadro_est,
-            marco=marco_activo,
-            datos_mtf=datos_mtf,
-            es_swing=es_swing,
-            activos_visibles=activos_avisos,
-        )
+        # Los avisos van dentro de un contenedor fijo: al cerrar uno cambia lo de dentro, pero no la
+        # posición de los gráficos de abajo, así Streamlit no los vuelve a crear (perdían zoom y estado).
+        with st.container():
+            cls._render_avisos_quiebre_impulso(
+                cuadro_est=cuadro_est,
+                marco=marco_activo,
+                datos_mtf=datos_mtf,
+                es_swing=es_swing,
+                activos_visibles=activos_avisos,
+            )
+            cls._render_avisos_divergencia(
+                cuadro_est=cuadro_est,
+                marco=marco_activo,
+                datos_mtf=datos_mtf,
+                es_swing=es_swing,
+                activos_visibles=activos_avisos,
+            )
         st.plotly_chart(fig_velas, width="stretch")
         opciones_graf_inf = ["Volumen", "TTM Squeeze Momentum", "Votos por vela", "Confluencia (EMA)"]
+        # Copia de la elección fuera del widget: si Streamlit descarta el estado del selector (p. ej. en
+        # una recarga cortada), se restaura la última elección en vez de volver a "Volumen".
         if st.session_state.get("tab3_grafico_inferior") not in opciones_graf_inf:
-            st.session_state["tab3_grafico_inferior"] = "Volumen"
+            pref = st.session_state.get("_tab3_grafico_inferior_pref")
+            st.session_state["tab3_grafico_inferior"] = pref if pref in opciones_graf_inf else "Volumen"
         grafico_inf = st.selectbox(
             "Gráfico inferior:",
             options=opciones_graf_inf,
             key="tab3_grafico_inferior",
         )
+        st.session_state["_tab3_grafico_inferior_pref"] = grafico_inf
 
         if grafico_inf == "Volumen":
             st.plotly_chart(
