@@ -13,6 +13,42 @@ class IntradayChartsView:
 
     MARCOS_SWING = {"4h", "1D", "1W"}
 
+    # Márgenes del gráfico de velas (eje de precios a la derecha). Los paneles de abajo usan los
+    # mismos para que cada vela quede justo encima de su barra, como en TradingView.
+    MARGEN_IZQ_PRECIO = 10
+    MARGEN_DER_PRECIO = 70
+
+    @classmethod
+    def alinear_con_precio(cls, fig: go.Figure, uirevision: str | None = None) -> go.Figure:
+        """Prepara un panel inferior (Volumen, Squeeze, Votos, Confluencia) para ir alineado bajo el
+        gráfico de velas: mismos márgenes laterales, eje Y a la derecha, desplazar arrastrando y una
+        marca (`meta`) para que el script de la página sincronice su zoom con el de las velas."""
+        margen = fig.layout.margin
+        fig.update_layout(
+            margin=dict(
+                l=cls.MARGEN_IZQ_PRECIO,
+                r=cls.MARGEN_DER_PRECIO,
+                t=margen.t if margen.t is not None else 60,
+                b=margen.b if margen.b is not None else 20,
+            ),
+            dragmode="pan",
+            hovermode="x",
+            meta={"warren_panel": "inferior"},
+            # Misma `uirevision` que las velas: al refrescar datos (p. ej. ⏭) conserva el zoom actual.
+            uirevision=uirevision,
+        )
+        fig.update_xaxes(
+            showspikes=True,
+            spikemode="across",
+            spikesnap="cursor",
+            spikedash="dash",
+            spikecolor="#9598a1",
+            spikethickness=1,
+        )
+        # Eje Y fijo: la rueda y el arrastre solo mueven el tiempo (el zoom lo marca el gráfico de velas).
+        fig.update_yaxes(side="right", automargin=False, fixedrange=True)
+        return fig
+
     @classmethod
     def _etiqueta_estilo(cls, marco: str) -> str:
         return "Swing Trading" if str(marco) in cls.MARCOS_SWING else "Day Trading"
@@ -754,7 +790,7 @@ class IntradayChartsView:
             template="plotly_dark",
             paper_bgcolor=fondo,
             plot_bgcolor=fondo,
-            margin=dict(l=10, r=70, t=95, b=20),
+            margin=dict(l=cls.MARGEN_IZQ_PRECIO, r=cls.MARGEN_DER_PRECIO, t=95, b=20),
             legend=dict(orientation="h", yanchor="bottom", y=1.06, xanchor="center", x=0.5),
             hovermode="x",
             dragmode="pan",
@@ -1075,7 +1111,7 @@ def inyectar_conservar_vista_velas() -> None:
   try {
     const hostWin = window.parent || window;
     const doc = hostWin.document;
-    const REV = 3;
+    const REV = 5;
     if (!doc || hostWin.__warrenVistaVelasRev === REV) return;
     hostWin.__warrenVistaVelasRev = REV;
     const vistas = hostWin.__warrenVistasVelas = hostWin.__warrenVistasVelas || {};
@@ -1171,28 +1207,181 @@ def inyectar_conservar_vista_velas() -> None:
         escalar(gd, eje, ax.range.slice(), Math.exp(d * 0.002));
       }, {capture: true, passive: false});
     }
+    // Paneles de abajo (Volumen, Squeeze, Votos, Confluencia) alineados con las velas, como en
+    // TradingView: mover o hacer zoom en uno mueve el otro. El eje X es por categorías (una por vela),
+    // así que el rango se traslada por la etiqueta de la vela por si un panel empieza más tarde.
+    function esPanel(gd) {
+      return gd && gd.layout && gd.layout.meta && gd.layout.meta.warren_panel === "inferior";
+    }
+    function categorias(gd) {
+      const ax = (gd._fullLayout || {}).xaxis;
+      if (ax && ax._categories && ax._categories.length) return ax._categories;
+      const t = (gd.data || [])[0];
+      return (t && t.x) ? Array.prototype.slice.call(t.x).map(String) : [];
+    }
+    function desfase(origen, destino) {
+      // Índice en `origen` de la primera vela de `destino` (o negativo si es al revés).
+      const co = categorias(origen), cd = categorias(destino);
+      if (!co.length || !cd.length) return null;
+      const i = co.indexOf(String(cd[0]));
+      if (i >= 0) return i;
+      const j = cd.indexOf(String(co[0]));
+      return j >= 0 ? -j : null;
+    }
+    function velasDe(panel) {
+      // Gráfico de velas más cercano por encima del panel.
+      let elegido = null;
+      doc.querySelectorAll(".js-plotly-plot").forEach(function(gd) {
+        if (esVelas(gd) && (gd.compareDocumentPosition(panel) & 4)) elegido = gd;
+      });
+      return elegido;
+    }
+    function panelesDe(velas) {
+      const res = [];
+      doc.querySelectorAll(".js-plotly-plot").forEach(function(gd) {
+        if (esPanel(gd) && velasDe(gd) === velas) res.push(gd);
+      });
+      return res;
+    }
+    function copiarX(origen, destino) {
+      const P = hostWin.Plotly;
+      const ax = (origen._fullLayout || {}).xaxis;
+      if (!P || typeof P.relayout !== "function" || !ax || !ax.range || destino.__warrenSync) return;
+      const k = desfase(origen, destino);
+      if (k === null) return;
+      const r = [ax.range[0] - k, ax.range[1] - k];
+      const actual = ((destino._fullLayout || {}).xaxis || {}).range;
+      if (actual && Math.abs(actual[0] - r[0]) < 1e-6 && Math.abs(actual[1] - r[1]) < 1e-6) return;
+      destino.__warrenSync = true;
+      Promise.resolve(P.relayout(destino, {"xaxis.range": r})).catch(function() {}).then(function() {
+        destino.__warrenSync = false;
+      });
+    }
+    function tocaX(ev) {
+      return ev && (ev["xaxis.autorange"] || ev.autosize ||
+        Object.keys(ev).some(function(k) { return k.indexOf("xaxis.range") === 0; }));
+    }
+    function prepararPanel(gd) {
+      if (!gd.__warrenPanelListo) {
+        gd.__warrenPanelListo = true;
+        if (typeof gd.on === "function") gd.on("plotly_relayout", function(ev) {
+          if (gd.__warrenSync || !tocaX(ev)) return;
+          const v = velasDe(gd);
+          if (v) copiarX(gd, v);
+        });
+      }
+      const v = velasDe(gd);
+      if (v) copiarX(v, gd);
+    }
+    function sincronizarPaneles(velas) {
+      panelesDe(velas).forEach(function(p) { copiarX(velas, p); });
+    }
     function preparar(gd) {
       prepararEjes(gd);
+      if (!gd.__warrenSyncListo && typeof gd.on === "function") {
+        gd.__warrenSyncListo = true;
+        gd.on("plotly_relayout", function(ev) {
+          if (!gd.__warrenSync && tocaX(ev)) sincronizarPaneles(gd);
+        });
+      }
       if (gd.__warrenVistaLista) return;
       gd.__warrenVistaLista = true;
       if (typeof gd.on === "function") gd.on("plotly_relayout", function(ev) { guardar(gd, ev); });
       const v = vistas[String(gd.layout.uirevision)];
       const P = hostWin.Plotly;
-      if (!v || !P || typeof P.relayout !== "function") return;
+      if (!v || !P || typeof P.relayout !== "function") { sincronizarPaneles(gd); return; }
       const cambio = {};
       if (v.x) cambio["xaxis.range"] = v.x.slice();
       if (v.y) cambio["yaxis.range"] = v.y.slice();
-      if (!Object.keys(cambio).length) return;
+      if (!Object.keys(cambio).length) { sincronizarPaneles(gd); return; }
       gd.__warrenAplicando = true;
       Promise.resolve(P.relayout(gd, cambio)).catch(function() {}).then(function() {
         gd.__warrenAplicando = false;
+        sincronizarPaneles(gd);
       });
     }
     function revisar() {
       doc.querySelectorAll(".js-plotly-plot").forEach(function(gd) {
         try { if (esVelas(gd)) preparar(gd); } catch (e) {}
       });
+      // Paneles: los nuevos se preparan; los que ya estaban se vuelven a alinear con las velas si un
+      // refresco los dejó desfasados (salvo mientras el usuario arrastra o usa la rueda).
+      const interactuando = raton || (Date.now() - ultimaRueda < 600);
+      doc.querySelectorAll(".js-plotly-plot").forEach(function(gd) {
+        try {
+          if (!esPanel(gd)) return;
+          if (!gd.__warrenPanelListo) { prepararPanel(gd); return; }
+          const v = velasDe(gd);
+          if (v && !interactuando && !v.__warrenAplicando) copiarX(v, gd);
+        } catch (e) {}
+      });
     }
+    // Línea vertical del cursor compartida (como en TradingView): al pasar el ratón por las velas o por un
+    // panel de abajo, se dibuja la misma línea en los demás gráficos del grupo, en la misma X de pantalla
+    // (los ejes ya están alineados y sincronizados).
+    function lineaDe(gd) {
+      let l = gd.__warrenLinea;
+      if (!l || !l.isConnected) {
+        if (hostWin.getComputedStyle(gd).position === "static") gd.style.position = "relative";
+        l = doc.createElement("div");
+        l.style.cssText = "position:absolute;width:0;border-left:1px dashed #9598a1;" +
+          "pointer-events:none;z-index:5;display:none;";
+        gd.appendChild(l);
+        gd.__warrenLinea = l;
+      }
+      return l;
+    }
+    let lineasVisibles = [];
+    function ocultarLineas() {
+      lineasVisibles.forEach(function(l) { l.style.display = "none"; });
+      lineasVisibles = [];
+    }
+    function areaDibujo(gd) {
+      const sz = (gd._fullLayout || {})._size;
+      if (!sz) return null;
+      const r = gd.getBoundingClientRect();
+      return { x0: r.left + sz.l, x1: r.left + sz.l + sz.w, y0: r.top + sz.t, y1: r.top + sz.t + sz.h, r: r, sz: sz };
+    }
+    let ultimoMov = null, movPend = false;
+    function moverLinea() {
+      movPend = false;
+      const e = ultimoMov;
+      const gd = e && e.target && e.target.closest && e.target.closest(".js-plotly-plot");
+      let velas = null;
+      if (gd && esVelas(gd)) velas = gd;
+      else if (gd && esPanel(gd)) velas = velasDe(gd);
+      const a = gd && areaDibujo(gd);
+      if (!velas || !a || e.clientX < a.x0 || e.clientX > a.x1 || e.clientY < a.y0 || e.clientY > a.y1) {
+        ocultarLineas();
+        return;
+      }
+      const grupo = [velas].concat(panelesDe(velas));
+      const nuevas = [];
+      grupo.forEach(function(otro) {
+        if (otro === gd || otro.offsetParent === null) return;
+        const b = areaDibujo(otro);
+        if (!b || e.clientX < b.x0 || e.clientX > b.x1) return;
+        const l = lineaDe(otro);
+        l.style.left = (e.clientX - b.r.left) + "px";
+        l.style.top = b.sz.t + "px";
+        l.style.height = b.sz.h + "px";
+        l.style.display = "block";
+        nuevas.push(l);
+      });
+      lineasVisibles.forEach(function(l) { if (nuevas.indexOf(l) < 0) l.style.display = "none"; });
+      lineasVisibles = nuevas;
+    }
+    doc.addEventListener("mousemove", function(e) {
+      ultimoMov = e;
+      if (movPend) return;
+      movPend = true;
+      hostWin.requestAnimationFrame(moverLinea);
+    }, {capture: true, passive: true});
+    doc.addEventListener("mouseleave", ocultarLineas, true);
+    let raton = false, ultimaRueda = 0;
+    doc.addEventListener("mousedown", function() { raton = true; }, true);
+    doc.addEventListener("mouseup", function() { raton = false; hostWin.setTimeout(revisar, 50); }, true);
+    doc.addEventListener("wheel", function() { ultimaRueda = Date.now(); }, {capture: true, passive: true});
     let pendiente = false;
     new hostWin.MutationObserver(function() {
       if (pendiente) return;

@@ -26,6 +26,29 @@ shift
 goto leer_args
 :fin_args
 
+rem Comprobaciones previas: si falta algo, se explica y la ventana no se cierra sola.
+"%PY%" --version >nul 2>&1
+if errorlevel 1 (
+  echo.
+  echo [ERROR] No se encontro Python.
+  echo   - Instala Python 3.12 desde https://www.python.org ^(marca "Add python.exe to PATH"^)
+  echo   - o crea el entorno del proyecto:  python -m venv .venv
+  echo.
+  pause
+  exit /b 1
+)
+"%PY%" -c "import streamlit" >nul 2>&1
+if errorlevel 1 (
+  echo.
+  echo [ERROR] Faltan las dependencias del proyecto ^(streamlit y demas^).
+  echo   Abre CMD en esta carpeta y ejecuta:
+  echo     python -m venv .venv
+  echo     .venv\Scripts\pip install -r requirements.txt
+  echo.
+  pause
+  exit /b 1
+)
+
 if "%CON_MOTOR%"=="1" (
   if not exist ".motor" mkdir ".motor"
   start "Warren motor" /min cmd /c ""%PY%" motor.py >> ".motor\motor.log" 2>&1"
@@ -33,9 +56,15 @@ if "%CON_MOTOR%"=="1" (
 )
 
 "%PY%" -m streamlit run ui\app.py %ARGS_UI%
+set "ERR_UI=%ERRORLEVEL%"
 
 if "%CON_MOTOR%"=="1" (
   echo Deteniendo motor...
   taskkill /fi "WINDOWTITLE eq Warren motor*" /t /f >nul 2>&1
+)
+if not "%ERR_UI%"=="0" (
+  echo.
+  echo La interfaz termino con error ^(codigo %ERR_UI%^). Revisa el mensaje de arriba.
+  pause
 )
 endlocal

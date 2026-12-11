@@ -49,6 +49,8 @@ from ui.ticker_cache import (
 )
 
 _TAB_ESCANER_VELAS_REV = 15
+# Paneles bajo el gráfico de velas: rueda = zoom en el tiempo y arrastrar = desplazar (sincronizado con las velas).
+CONFIG_PANEL_INFERIOR = {"scrollZoom": True, "displaylogo": False}
 
 
 def _marcar_autoescaneo_premarket() -> None:
@@ -1242,6 +1244,7 @@ class TabEscanerVelasView:
         hora_desde,
         cuadro_est: pd.DataFrame | None,
         params: dict | None,
+        rev_velas: str | None = None,
     ) -> None:
         """Gráfico inferior: Confluencia de cada vela y su EMA (periodo elegible)."""
         if advisor is None:
@@ -1287,8 +1290,12 @@ class TabEscanerVelasView:
                 return
             umbral = float((params or {}).get("umbral_veredicto", getattr(advisor, "umbral_veredicto", 7.0)))
             st.plotly_chart(
-                IntradayChartsView.graficar_confluencia_ema(df_conf, ticker, marco, periodo, umbral),
+                IntradayChartsView.alinear_con_precio(
+                    IntradayChartsView.graficar_confluencia_ema(df_conf, ticker, marco, periodo, umbral),
+                    uirevision=rev_velas,
+                ),
                 width="stretch",
+                config=CONFIG_PANEL_INFERIOR,
             )
             st.caption(
                 "Línea fina: Confluencia de cada vela (mismo cálculo que el Impulso; la última coincide con la tabla). "
@@ -2289,6 +2296,8 @@ class TabEscanerVelasView:
         )
         # Recuerda el zoom/desplazamiento del usuario al avanzar velas (⏭/⏮) o al refrescar datos.
         inyectar_conservar_vista_velas()
+        # Los paneles de abajo comparten la `uirevision` de las velas para conservar el zoom al refrescar.
+        rev_velas = getattr(fig_velas.layout, "uirevision", None)
         opciones_graf_inf = ["Volumen", "TTM Squeeze Momentum", "Votos por vela", "Confluencia (EMA)"]
         # Copia de la elección fuera del widget: si Streamlit descarta el estado del selector (p. ej. en
         # una recarga cortada), se restaura la última elección en vez de volver a "Volumen".
@@ -2304,24 +2313,26 @@ class TabEscanerVelasView:
 
         if grafico_inf == "Volumen":
             st.plotly_chart(
-                IntradayChartsView.graficar_volumen(
+                IntradayChartsView.alinear_con_precio(IntradayChartsView.graficar_volumen(
                     datos_mtf[ticker_chart][marco_activo],
                     ticker_chart,
                     marco_activo,
                     hora_desde=hora_desde,
-                ),
+                ), uirevision=rev_velas),
                 width="stretch",
+                config=CONFIG_PANEL_INFERIOR,
             )
             return
         if grafico_inf == "TTM Squeeze Momentum":
             st.plotly_chart(
-                IntradayChartsView.graficar_squeeze(
+                IntradayChartsView.alinear_con_precio(IntradayChartsView.graficar_squeeze(
                     datos_mtf[ticker_chart][marco_activo],
                     ticker_chart,
                     marco_activo,
                     hora_desde=hora_desde,
-                ),
+                ), uirevision=rev_velas),
                 width="stretch",
+                config=CONFIG_PANEL_INFERIOR,
             )
             return
 
@@ -2335,6 +2346,7 @@ class TabEscanerVelasView:
                 hora_desde=hora_desde,
                 cuadro_est=cuadro_est,
                 params=params,
+                rev_velas=rev_velas,
             )
             return
 
@@ -2361,10 +2373,11 @@ class TabEscanerVelasView:
             )
             if not df_votos.empty:
                 st.plotly_chart(
-                    IntradayChartsView.graficar_barras_votos_tiempo(
+                    IntradayChartsView.alinear_con_precio(IntradayChartsView.graficar_barras_votos_tiempo(
                         df_votos, ticker_chart, marco_activo
-                    ),
+                    ), uirevision=rev_velas),
                     width="stretch",
+                    config=CONFIG_PANEL_INFERIOR,
                 )
             else:
                 st.caption("No hay velas suficientes para calcular los votos.")
