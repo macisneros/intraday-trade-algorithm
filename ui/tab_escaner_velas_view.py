@@ -11,6 +11,7 @@ from advisor.calibracion_probabilidad import (
     resolver_config_r_calibracion,
 )
 from advisor.desaceleracion import QUIEBRES_VENTANA_VELAS
+from advisor.niveles_htf import NIVELES_HTF_MARCOS, niveles_htf_cercanos
 from intraday_advisor import MultiTimeframeIntradayAdvisor
 from scanner import IntradayScanner, UNIVERSO_PREMARKET_DEFAULT
 from sync_scheduler import TZ_NY
@@ -1326,6 +1327,61 @@ class TabEscanerVelasView:
     _RE_DIVERGENCIA = re.compile(r"Giro\s*([↑↓])(?:\s*en\s*\$([\d,]+(?:\.\d+)?))?")
 
     @classmethod
+    def _render_avisos_niveles_htf(
+        cls,
+        marco: str,
+        datos_mtf: dict | None,
+        activos_visibles=None,
+    ) -> None:
+        """Avisos informativos de máximo/mínimo del día, semana o mes anterior cerca del precio
+        ("Resistencia 1D cerca en $X"). Se recalculan en cada actualización: aparecen mientras el nivel
+        esté a ≤ 3 ATR (velas del marco activo) y desaparecen solos al alejarse. Con ✕ se ocultan
+        hasta el día siguiente (en esta sesión). No indican dirección: el precio no rebota más en estos
+        niveles que en otros sitios (simulado), solo avisan de que hay una referencia importante cerca."""
+        if str(marco) not in NIVELES_HTF_MARCOS or not isinstance(datos_mtf, dict):
+            return
+        cerrados: set = st.session_state.setdefault("tab3_niveles_htf_cerrados", set())
+        for tk in [str(t).strip().upper() for t in (activos_visibles or [])]:
+            try:
+                cercanos = niveles_htf_cercanos(datos_mtf.get(tk), marco)
+            except Exception:
+                continue
+            for nv in cercanos:
+                clave = f"{tk}|{'+'.join(nv['marcos'])}|{nv['nivel']:.4f}|{nv['fecha']}"
+                if clave in cerrados:
+                    continue
+                es_res = nv["tipo"] == "Resistencia"
+                color = "#ef5350" if es_res else "#26a69a"
+                fondo = "rgba(239,83,80,0.12)" if es_res else "rgba(38,166,154,0.12)"
+                marcos_txt = "·".join(nv["marcos"])
+                nombres_txt = " / ".join(nv["nombres"])
+                if nv["distancia_atr"] < 0.05:
+                    dist_txt = "el precio está <b>en el nivel</b>"
+                else:
+                    arriba_abajo = "arriba" if es_res else "abajo"
+                    dist_txt = (
+                        f"a <b>${nv['distancia']:,.2f}</b> {arriba_abajo} "
+                        f"({nv['distancia_pct']:.2f}% · {nv['distancia_atr']:.1f} ATR)"
+                    )
+                col_txt, col_x = st.columns([30, 1], vertical_alignment="center")
+                with col_txt:
+                    st.markdown(
+                        "<div style='font-size:0.82rem;padding:3px 10px;border-radius:6px;"
+                        f"border-left:4px solid {color};background:{fondo};'>"
+                        f"🧱 <b>{tk}</b> ({marco}) · <b>{nv['tipo']} {marcos_txt}</b> cerca en "
+                        f"<b>${nv['nivel']:,.2f}</b> ({nombres_txt}) · {dist_txt}</div>",
+                        unsafe_allow_html=True,
+                    )
+                with col_x:
+                    def _cerrar_nivel(clave=clave):
+                        st.session_state.setdefault("tab3_niveles_htf_cerrados", set()).add(clave)
+
+                    st.button(
+                        "✕", key=f"cerrar_niv_{clave}", help="Ocultar este aviso hasta mañana",
+                        on_click=_cerrar_nivel,
+                    )
+
+    @classmethod
     def _render_avisos_divergencia(
         cls,
         cuadro_est: pd.DataFrame | None,
@@ -2260,6 +2316,32 @@ class TabEscanerVelasView:
         if solo_vista:
             activos_avisos = [str(ticker_chart).strip().upper()]
 
+        # Casilla "Avisar de máx./mín. 1D·1W·1M cerca" (persistente, activa por defecto).
+        if "tab3_avisos_niveles_htf" not in st.session_state:
+            st.session_state["tab3_avisos_niveles_htf"] = (
+                cargar_preferencias_grafico_disco().get("tab3_avisos_niveles_htf", "1") == "1"
+            )
+
+        def _guardar_avisos_niveles() -> None:
+            guardar_preferencia_grafico_disco(
+                "tab3_avisos_niveles_htf",
+                "1" if st.session_state.get("tab3_avisos_niveles_htf") else "0",
+            )
+
+        avisos_niveles = False
+        if str(marco_activo) in NIVELES_HTF_MARCOS:
+            avisos_niveles = st.checkbox(
+                "🧱 Avisar de máx./mín. 1D·1W·1M cerca",
+                key="tab3_avisos_niveles_htf",
+                on_change=_guardar_avisos_niveles,
+                help=(
+                    "Avisa cuando el precio está a 3 ATR o menos del máximo o mínimo del día anterior (1D), "
+                    "de la semana anterior (1W) o del mes anterior (1M). Por encima del precio es Resistencia; "
+                    "por debajo, Soporte. Es informativo: en las simulaciones el precio no rebota más en estos "
+                    "niveles que en otros sitios, así que no indica hacia dónde irá."
+                ),
+            )
+
         # Los avisos van en su propio fragmento: al pulsar ✕ solo se vuelve a dibujar esta franja de
         # avisos, no todo el panel (descarga, tablas y gráficos), así el aviso se cierra al instante.
         @st.fragment
@@ -2285,6 +2367,12 @@ class TabEscanerVelasView:
                 es_swing=es_swing,
                 activos_visibles=activos_avisos,
             )
+            if avisos_niveles:
+                cls._render_avisos_niveles_htf(
+                    marco=marco_activo,
+                    datos_mtf=datos_mtf,
+                    activos_visibles=activos_avisos,
+                )
 
         with st.container():
             _franja_avisos()
