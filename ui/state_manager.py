@@ -831,10 +831,11 @@ class IntradayStateManager:
             for _k_tks in ("grabar_vivo_tickers", "grabar_retro_tickers"):
                 if _k_tks in mapa:
                     cfg[_k_tks] = cls._parsear_lista_tickers(mapa[_k_tks])
-            if "modo_replay" in mapa:
-                cfg["modo_replay"] = cls._parsear_bool(
-                    mapa["modo_replay"], cfg["modo_replay"]
-                )
+            # El Modo Replay nunca se restaura al iniciar: la app arranca siempre en vivo. Cualquier
+            # pestaña puede haber guardado `modo_replay=True` (el autoguardado escribe la config completa)
+            # y eso dejaba la app en Replay tras reiniciarla. Se conserva el último instante
+            # guardado (`replay_ts_iso`) para que, al activar Replay a mano, vuelva a ese punto.
+            cfg["modo_replay"] = False
             if "replay_ts_iso" in mapa:
                 cfg["replay_ts_iso"] = str(mapa["replay_ts_iso"]).strip()
             if "replay_operaciones_ficticias" in mapa:

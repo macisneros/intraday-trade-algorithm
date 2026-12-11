@@ -38,6 +38,8 @@ class IntradayChartsView:
             uirevision=uirevision,
         )
         fig.update_xaxes(
+            nticks=15,
+            automargin="height",
             showspikes=True,
             spikemode="across",
             spikesnap="cursor",
@@ -803,6 +805,9 @@ class IntradayChartsView:
         fig.update_xaxes(
             type="category",
             nticks=15,
+            # Las fechas inclinadas solo pueden agrandar el margen de abajo, nunca los laterales: así el
+            # área del gráfico mide lo mismo que la de los paneles de abajo (alineación vela a vela).
+            automargin="height",
             showgrid=True,
             gridcolor="rgba(255,255,255,0.06)",
             griddash="dot",
@@ -826,6 +831,8 @@ class IntradayChartsView:
             spikecolor="#9598a1",
             spikethickness=1,
             tickformat=",.2f",
+            # Margen derecho fijo (MARGEN_DER_PRECIO) para que coincida con los paneles de abajo.
+            automargin=False,
         )
         return fig
 
@@ -1107,13 +1114,29 @@ def inyectar_conservar_vista_velas() -> None:
     """
     html = """<!doctype html>
 <html><body><script>
-(function() {
+function instalarVistaVelas() {
   try {
     const hostWin = window.parent || window;
     const doc = hostWin.document;
-    const REV = 5;
-    if (!doc || hostWin.__warrenVistaVelasRev === REV) return;
+    const REV = 6;
+    // Este script vive en un iframe de Streamlit. Si Streamlit lo vuelve a crear (p. ej. al cambiar de
+    // marco temporal), el navegador deja de ejecutar los avisos que registró el iframe anterior, así
+    // que se reinstala cuando el anterior ya no está en la página. INST distingue esta instancia.
+    const marcoPrevio = hostWin.__warrenVistaVelasFrame;
+    const previoVivo = marcoPrevio && marcoPrevio !== window.frameElement && marcoPrevio.isConnected;
+    if (!doc) return;
+    if (hostWin.__warrenVistaVelasRev === REV && previoVivo) {
+      // Ya hay otra instancia viva: esta queda de reserva y toma el relevo si aquella desaparece.
+      const vigilar = window.setInterval(function() {
+        const actual = hostWin.__warrenVistaVelasFrame;
+        if (actual === window.frameElement) { window.clearInterval(vigilar); return; }
+        if (!actual || !actual.isConnected) { window.clearInterval(vigilar); instalarVistaVelas(); }
+      }, 1000);
+      return;
+    }
     hostWin.__warrenVistaVelasRev = REV;
+    hostWin.__warrenVistaVelasFrame = window.frameElement;
+    const INST = String(Date.now()) + Math.random();
     const vistas = hostWin.__warrenVistasVelas = hostWin.__warrenVistasVelas || {};
 
     function esVelas(gd) {
@@ -1165,8 +1188,8 @@ def inyectar_conservar_vista_velas() -> None:
       P.relayout(gd, cambio);
     }
     function prepararEjes(gd) {
-      if (gd.__warrenEjes) return;
-      gd.__warrenEjes = true;
+      if (gd.__warrenEjes === INST) return;
+      gd.__warrenEjes = INST;
       gd.addEventListener("mousedown", function(e) {
         if (e.button !== 0) return;
         const eje = enEjePrecio(e.target) ? "y" : (enEjeTiempo(e.target) ? "x" : null);
@@ -1262,8 +1285,8 @@ def inyectar_conservar_vista_velas() -> None:
         Object.keys(ev).some(function(k) { return k.indexOf("xaxis.range") === 0; }));
     }
     function prepararPanel(gd) {
-      if (!gd.__warrenPanelListo) {
-        gd.__warrenPanelListo = true;
+      if (gd.__warrenPanelListo !== INST) {
+        gd.__warrenPanelListo = INST;
         if (typeof gd.on === "function") gd.on("plotly_relayout", function(ev) {
           if (gd.__warrenSync || !tocaX(ev)) return;
           const v = velasDe(gd);
@@ -1278,14 +1301,14 @@ def inyectar_conservar_vista_velas() -> None:
     }
     function preparar(gd) {
       prepararEjes(gd);
-      if (!gd.__warrenSyncListo && typeof gd.on === "function") {
-        gd.__warrenSyncListo = true;
+      if (gd.__warrenSyncListo !== INST && typeof gd.on === "function") {
+        gd.__warrenSyncListo = INST;
         gd.on("plotly_relayout", function(ev) {
           if (!gd.__warrenSync && tocaX(ev)) sincronizarPaneles(gd);
         });
       }
-      if (gd.__warrenVistaLista) return;
-      gd.__warrenVistaLista = true;
+      if (gd.__warrenVistaLista === INST) return;
+      gd.__warrenVistaLista = INST;
       if (typeof gd.on === "function") gd.on("plotly_relayout", function(ev) { guardar(gd, ev); });
       const v = vistas[String(gd.layout.uirevision)];
       const P = hostWin.Plotly;
@@ -1310,7 +1333,7 @@ def inyectar_conservar_vista_velas() -> None:
       doc.querySelectorAll(".js-plotly-plot").forEach(function(gd) {
         try {
           if (!esPanel(gd)) return;
-          if (!gd.__warrenPanelListo) { prepararPanel(gd); return; }
+          if (gd.__warrenPanelListo !== INST) { prepararPanel(gd); return; }
           const v = velasDe(gd);
           if (v && !interactuando && !v.__warrenAplicando) copiarX(v, gd);
         } catch (e) {}
@@ -1390,7 +1413,8 @@ def inyectar_conservar_vista_velas() -> None:
     }).observe(doc.body, { childList: true, subtree: true });
     revisar();
   } catch (err) {}
-})();
+}
+instalarVistaVelas();
 </script></body></html>"""
     import streamlit as st
 
