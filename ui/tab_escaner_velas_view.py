@@ -2277,6 +2277,19 @@ class TabEscanerVelasView:
         hora_desde = cls._render_control_velas_visibles(
             datos_mtf[ticker_chart][marco_activo], es_swing, marco_activo
         )
+        # Casilla "Avisar de máx./mín. 1D·1W·1M cerca" (persistente, activa por defecto).
+        if "tab3_avisos_niveles_htf" not in st.session_state:
+            st.session_state["tab3_avisos_niveles_htf"] = (
+                cargar_preferencias_grafico_disco().get("tab3_avisos_niveles_htf", "1") == "1"
+            )
+
+        # Con la casilla 🧱 activa, los mismos niveles del aviso se dibujan también en la gráfica.
+        niveles_htf_graf = []
+        if str(marco_activo) in NIVELES_HTF_MARCOS and st.session_state.get("tab3_avisos_niveles_htf"):
+            try:
+                niveles_htf_graf = niveles_htf_cercanos(datos_mtf.get(ticker_chart), marco_activo)
+            except Exception:
+                niveles_htf_graf = []
         fig_velas = IntradayChartsView.graficar_velas_mtf(
             df=datos_mtf[ticker_chart][marco_activo],
             ticker=ticker_chart,
@@ -2287,6 +2300,7 @@ class TabEscanerVelasView:
             posiciones_ticker=posiciones_ticker,
             hora_desde=hora_desde,
             incluir_volumen=False,
+            niveles_htf=niveles_htf_graf,
         )
         # Los avisos van dentro de un contenedor fijo: al cerrar uno cambia lo de dentro, pero no la
         # posición de los gráficos de abajo, así Streamlit no los vuelve a crear (perdían zoom y estado).
@@ -2315,12 +2329,6 @@ class TabEscanerVelasView:
         )
         if solo_vista:
             activos_avisos = [str(ticker_chart).strip().upper()]
-
-        # Casilla "Avisar de máx./mín. 1D·1W·1M cerca" (persistente, activa por defecto).
-        if "tab3_avisos_niveles_htf" not in st.session_state:
-            st.session_state["tab3_avisos_niveles_htf"] = (
-                cargar_preferencias_grafico_disco().get("tab3_avisos_niveles_htf", "1") == "1"
-            )
 
         def _guardar_avisos_niveles() -> None:
             guardar_preferencia_grafico_disco(

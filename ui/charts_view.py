@@ -465,6 +465,7 @@ class IntradayChartsView:
         hora_desde: tuple | None = None,
         n_velas: int = 120,
         incluir_volumen: bool = True,
+        niveles_htf: list[dict] | None = None,
     ) -> go.Figure:
         """Gráfico técnico completo con Velas, Referencia/VWAP, EMAs, SuperTrend, Volumen y Squeeze.
 
@@ -509,6 +510,14 @@ class IntradayChartsView:
                 increasing=dict(line=dict(color="#089981", width=1), fillcolor="#089981"),
                 decreasing=dict(line=dict(color="#f23645", width=1), fillcolor="#f23645"),
                 whiskerwidth=0,
+                # Sin cuadro flotante (tapaba las velas): apertura, máx., mín., cierre y volumen se
+                # muestran en una línea fija arriba a la izquierda (`inyectar_conservar_vista_velas`).
+                hoverinfo="x",  # solo la fecha en el eje X
+                customdata=(
+                    pd.to_numeric(df_plot["Volume"], errors="coerce").fillna(0).values
+                    if "Volume" in df_plot.columns
+                    else None
+                ),
             ),
             row=1,
             col=1,
@@ -680,6 +689,36 @@ class IntradayChartsView:
                     col=1,
                 )
 
+        # Máx./mín. del día, semana o mes anterior cerca del precio (los mismos del aviso 🧱). Si coincide
+        # con una línea que ya está (p. ej. "Mín. ayer" = mínimo 1D) solo se añade la etiqueta.
+        if not es_swing and isinstance(niveles_htf, list) and niveles_htf:
+            ya_dibujados = [
+                float(v) for v in (niveles_clave or {}).values() if v is not None and pd.notna(v)
+            ]
+            for nv in niveles_htf:
+                try:
+                    val_h = float(nv["nivel"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                es_res = str(nv.get("tipo")) == "Resistencia"
+                color_h = "#ef5350" if es_res else "#26a69a"
+                coincide = any(abs(val_h - v) <= max(0.01, val_h * 0.0005) for v in ya_dibujados)
+                fig.add_hline(
+                    y=val_h,
+                    line_dash="longdash",
+                    line_color=("rgba(0,0,0,0)" if coincide else color_h),
+                    line_width=1.3,
+                    annotation_text=(
+                        f"🧱 {'Resistencia' if es_res else 'Soporte'} "
+                        f"{'·'.join(nv.get('marcos') or [])} ${val_h:,.2f}"
+                    ),
+                    annotation_position=("top left" if es_res else "bottom left"),
+                    annotation_font_size=10,
+                    annotation_font_color=color_h,
+                    row=1,
+                    col=1,
+                )
+
         if isinstance(posiciones_ticker, list) and posiciones_ticker:
             for pos in posiciones_ticker:
                 if not isinstance(pos, dict):
@@ -784,6 +823,19 @@ class IntradayChartsView:
                 bgcolor=color_ult,
                 borderpad=3,
             )
+            # Datos para la cuenta atrás del cierre de la vela bajo la etiqueta del precio (la dibuja
+            # `inyectar_conservar_vista_velas`; se oculta sola si la vela ya cerró, p. ej. en Replay).
+            periodo_seg = {"5m": 300, "15m": 900, "1h": 3600, "4h": 14400}.get(str(marco))
+            if periodo_seg:
+                ini_ult = pd.Timestamp(df_plot.index[-1])
+                if ini_ult.tzinfo is None:
+                    ini_ult = ini_ult.tz_localize("America/New_York")
+                fig.update_layout(meta={"warren_velas": {
+                    "periodo": periodo_seg,
+                    "inicio_ms": int(ini_ult.timestamp() * 1000),
+                    "precio": ult_c,
+                    "color": color_ult,
+                }})
 
         fondo = "#0f0f10"
         fig.update_layout(
@@ -1114,7 +1166,7 @@ function instalarVistaVelas() {
   try {
     const hostWin = window.parent || window;
     const doc = hostWin.document;
-    const REV = 7;
+    const REV = 8;
     // Este script vive en un iframe de Streamlit. Si Streamlit lo vuelve a crear (p. ej. al cambiar de
     // marco temporal), el navegador deja de ejecutar los avisos que registró el iframe anterior, así
     // que se reinstala cuando el anterior ya no está en la página. INST distingue esta instancia.
@@ -1355,6 +1407,7 @@ function instalarVistaVelas() {
       lineasVisibles.forEach(function(l) { l.style.display = "none"; });
       lineasVisibles = [];
       ocultarCruzH();
+      if (ohlcRaton) { const g = ohlcRaton; ohlcRaton = null; try { mostrarOHLC(g, null); } catch (e) {} }
     }
     // Línea horizontal del cursor con su precio (o valor) en el eje derecho, como en TradingView. Solo en
     // el gráfico donde está el ratón.
@@ -1438,6 +1491,7 @@ function instalarVistaVelas() {
         return;
       }
       moverCruzH(gd, e, a);
+      ohlcEnRaton(velas, e);
       const grupo = [velas].concat(panelesDe(velas));
       const nuevas = [];
       grupo.forEach(function(otro) {
@@ -1454,6 +1508,129 @@ function instalarVistaVelas() {
       lineasVisibles.forEach(function(l) { if (nuevas.indexOf(l) < 0) l.style.display = "none"; });
       lineasVisibles = nuevas;
     }
+    // Línea fija arriba a la izquierda con apertura, máx., mín., cierre, cambio y volumen de la vela bajo
+    // el ratón (o de la última si el ratón no está en el gráfico), como en TradingView.
+    function datosVelas(gd) {
+      const fd = gd._fullData || [];
+      const t = fd.find(function(x) { return x && x.type === "candlestick"; });
+      if (!t || !t.x) return null;
+      if (gd.__warrenDatosFuente !== t) {
+        const mapa = {};
+        for (let i = 0; i < t.x.length; i++) mapa[String(t.x[i])] = i;
+        gd.__warrenDatosFuente = t;
+        gd.__warrenDatos = { t: t, mapa: mapa };
+      }
+      return gd.__warrenDatos;
+    }
+    function leyendaOHLCDe(gd) {
+      let l = gd.__warrenOHLC;
+      if (!l || !l.isConnected) {
+        if (hostWin.getComputedStyle(gd).position === "static") gd.style.position = "relative";
+        l = doc.createElement("div");
+        l.style.cssText = "position:absolute;pointer-events:none;z-index:6;font:12px Arial,sans-serif;" +
+          "color:#b2b5be;background:rgba(15,15,16,0.65);padding:1px 4px;border-radius:2px;white-space:nowrap;";
+        gd.appendChild(l);
+        gd.__warrenOHLC = l;
+      }
+      return l;
+    }
+    function fmtNum(v) {
+      return Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+    function mostrarOHLC(gd, i) {
+      const d = datosVelas(gd);
+      const sz = (gd._fullLayout || {})._size;
+      if (!d || !sz) return;
+      const t = d.t;
+      const n = t.x.length;
+      if (!n) return;
+      if (i === null || i === undefined || i < 0 || i >= n) i = n - 1;
+      const o = Number(t.open[i]), h = Number(t.high[i]), lo = Number(t.low[i]), c = Number(t.close[i]);
+      if (!isFinite(c)) return;
+      const previo = i > 0 ? Number(t.close[i - 1]) : o;
+      const cambio = c - previo;
+      const pct = previo ? cambio / previo * 100 : 0;
+      const color = c >= o ? "#089981" : "#f23645";
+      const val = function(v) { return '<span style="color:' + color + '">' + fmtNum(v) + "</span>"; };
+      let txt = "A " + val(o) + "&nbsp; Máx " + val(h) + "&nbsp; Mín " + val(lo) + "&nbsp; C " + val(c) +
+        '&nbsp; <span style="color:' + (cambio >= 0 ? "#089981" : "#f23645") + '">' +
+        (cambio >= 0 ? "+" : "") + fmtNum(cambio) + " (" + (cambio >= 0 ? "+" : "") + pct.toFixed(2) + "%)</span>";
+      const cd = t.customdata;
+      if (cd && cd.length > i && isFinite(Number(cd[i]))) {
+        const vol = Number(cd[i]);
+        txt += "&nbsp; Vol " + '<span style="color:' + color + '">' +
+          (Math.abs(vol) < 1000 ? String(Math.round(vol)) : formatoValor(vol, false)) + "</span>";
+      }
+      const l = leyendaOHLCDe(gd);
+      if (l.__warrenTxt !== txt) { l.innerHTML = txt; l.__warrenTxt = txt; }
+      l.style.left = (sz.l + 4) + "px";
+      l.style.top = (sz.t + 4) + "px";
+      l.style.display = "block";
+    }
+    let ohlcRaton = null;
+    function ohlcEnRaton(velas, e) {
+      const ax = (velas._fullLayout || {}).xaxis;
+      const d = datosVelas(velas);
+      if (!ax || !d || typeof ax.p2c !== "function") { mostrarOHLC(velas, null); return; }
+      const px = e.clientX - velas.getBoundingClientRect().left - ax._offset;
+      const k = Math.round(ax.p2c(px));
+      const cat = (ax._categories || [])[k];
+      const i = cat === undefined ? null : d.mapa[String(cat)];
+      mostrarOHLC(velas, i === undefined ? null : i);
+      ohlcRaton = velas;
+    }
+    // Cuenta atrás del cierre de la vela actual, bajo la etiqueta del último precio.
+    function contadorDe(gd) {
+      let c = gd.__warrenContador;
+      if (!c || !c.isConnected) {
+        if (hostWin.getComputedStyle(gd).position === "static") gd.style.position = "relative";
+        c = doc.createElement("div");
+        c.style.cssText = "position:absolute;pointer-events:none;z-index:4;font:10px Arial,sans-serif;" +
+          "color:#ffffff;padding:1px 4px;border-radius:2px;white-space:nowrap;opacity:0.85;display:none;";
+        gd.appendChild(c);
+        gd.__warrenContador = c;
+      }
+      return c;
+    }
+    function actualizarContador(gd) {
+      const m = ((gd.layout || {}).meta || {}).warren_velas;
+      const c = gd.__warrenContador;
+      const fl = gd._fullLayout || {};
+      const ya = fl.yaxis, sz = fl._size;
+      if (!m || !ya || !sz || typeof ya.l2p !== "function") { if (c) c.style.display = "none"; return; }
+      const resto = m.inicio_ms + m.periodo * 1000 - Date.now();
+      const py = ya.l2p(m.precio) + ya._offset;
+      if (!(resto > 0 && resto <= m.periodo * 1000) || py < sz.t || py > sz.t + sz.h) {
+        if (c) c.style.display = "none";
+        return;
+      }
+      const seg = Math.ceil(resto / 1000);
+      const hh = Math.floor(seg / 3600), mm = Math.floor((seg % 3600) / 60), ss = seg % 60;
+      const dos = function(v) { return (v < 10 ? "0" : "") + v; };
+      const el = contadorDe(gd);
+      el.textContent = (hh > 0 ? hh + ":" + dos(mm) : dos(mm)) + ":" + dos(ss);
+      el.style.background = m.color || "#363a45";
+      el.style.left = (sz.l + sz.w + 2) + "px";
+      el.style.top = (py + 11) + "px";
+      el.style.display = "block";
+    }
+    function graficosVelas() {
+      return Array.prototype.filter.call(doc.querySelectorAll(".js-plotly-plot"), function(gd) {
+        return gd.offsetParent !== null && esVelas(gd);
+      });
+    }
+    function refrescarVelas() {
+      graficosVelas().forEach(function(gd) {
+        try {
+          actualizarContador(gd);
+          if (gd !== ohlcRaton) mostrarOHLC(gd, null);
+        } catch (e) {}
+      });
+    }
+    const relojVelas = hostWin.setInterval(function() {
+      if (hostWin.__warrenVistaVelasFrame !== window.frameElement) { hostWin.clearInterval(relojVelas); return; }
+      refrescarVelas();
+    }, 1000);
     doc.addEventListener("mousemove", function(e) {
       ultimoMov = e;
       if (movPend) return;
@@ -1472,6 +1649,7 @@ function instalarVistaVelas() {
       hostWin.requestAnimationFrame(function() { pendiente = false; revisar(); });
     }).observe(doc.body, { childList: true, subtree: true });
     revisar();
+    refrescarVelas();
   } catch (err) {}
 }
 instalarVistaVelas();
