@@ -12,6 +12,7 @@ from advisor.calibracion_probabilidad import (
 )
 from advisor.desaceleracion import QUIEBRES_VENTANA_VELAS
 from advisor.niveles_htf import NIVELES_HTF_MARCOS, niveles_htf_cercanos
+from advisor.perfil_volumen import perfil_volumen_sesion
 from intraday_advisor import MultiTimeframeIntradayAdvisor
 from scanner import IntradayScanner, UNIVERSO_PREMARKET_DEFAULT
 from sync_scheduler import TZ_NY
@@ -2290,6 +2291,45 @@ class TabEscanerVelasView:
                 niveles_htf_graf = niveles_htf_cercanos(datos_mtf.get(ticker_chart), marco_activo)
             except Exception:
                 niveles_htf_graf = []
+        # Casilla "Perfil de volumen" (persistente, desactivada por defecto). Solo en marcos intradía.
+        if "tab3_perfil_volumen" not in st.session_state:
+            st.session_state["tab3_perfil_volumen"] = (
+                cargar_preferencias_grafico_disco().get("tab3_perfil_volumen", "0") == "1"
+            )
+        perfil_graf = None
+        if st.session_state.get("tab3_perfil_volumen"):
+            # Perfil de las velas que se dibujan (mismo recorte que graficar_velas_mtf). Con velas de 5m en
+            # horario normal si cubren ese rango (más preciso); si no (1D, 1W o 4h muy atrás), con las
+            # velas del propio marco.
+            try:
+                df_marco = datos_mtf[ticker_chart][marco_activo]
+                visibles = IntradayChartsView.recortar_velas_visibles(df_marco, es_swing, hora_desde)
+                if not visibles.empty:
+                    duracion = {
+                        "5m": pd.Timedelta(minutes=5),
+                        "15m": pd.Timedelta(minutes=15),
+                        "1h": pd.Timedelta(hours=1),
+                        "4h": pd.Timedelta(hours=4),
+                        "1D": pd.Timedelta(days=1),
+                        "1W": pd.Timedelta(days=7),
+                    }.get(str(marco_activo), pd.Timedelta(minutes=5))
+                    inicio_p = visibles.index[0]
+                    fin_p = visibles.index[-1] + duracion - pd.Timedelta(minutes=1)
+                    df_5m_p = (datos_mtf.get(ticker_chart) or {}).get("5m")
+                    usa_5m = (
+                        str(marco_activo) in ("5m", "15m", "1h", "4h")
+                        and isinstance(df_5m_p, pd.DataFrame)
+                        and not df_5m_p.empty
+                        and df_5m_p.index[0] <= inicio_p
+                    )
+                    perfil_graf = perfil_volumen_sesion(
+                        df_5m_p if usa_5m else df_marco,
+                        inicio=inicio_p,
+                        fin=fin_p,
+                        horario_normal=usa_5m,
+                    )
+            except Exception:
+                perfil_graf = None
         fig_velas = IntradayChartsView.graficar_velas_mtf(
             df=datos_mtf[ticker_chart][marco_activo],
             ticker=ticker_chart,
@@ -2301,6 +2341,7 @@ class TabEscanerVelasView:
             hora_desde=hora_desde,
             incluir_volumen=False,
             niveles_htf=niveles_htf_graf,
+            perfil_volumen=perfil_graf,
         )
         # Los avisos van dentro de un contenedor fijo: al cerrar uno cambia lo de dentro, pero no la
         # posición de los gráficos de abajo, así Streamlit no los vuelve a crear (perdían zoom y estado).
@@ -2318,7 +2359,9 @@ class TabEscanerVelasView:
                 "1" if st.session_state.get("tab3_avisos_solo_vista") else "0",
             )
 
-        solo_vista = st.checkbox(
+        # Las tres casillas en una misma fila.
+        col_vista, col_niveles, col_perfil = st.columns(3)
+        solo_vista = col_vista.checkbox(
             "Permitir notificaciones del activo en vista",
             key="tab3_avisos_solo_vista",
             on_change=_guardar_avisos_vista,
@@ -2338,7 +2381,7 @@ class TabEscanerVelasView:
 
         avisos_niveles = False
         if str(marco_activo) in NIVELES_HTF_MARCOS:
-            avisos_niveles = st.checkbox(
+            avisos_niveles = col_niveles.checkbox(
                 "🧱 Avisar de máx./mín. 1D·1W·1M cerca",
                 key="tab3_avisos_niveles_htf",
                 on_change=_guardar_avisos_niveles,
@@ -2349,6 +2392,24 @@ class TabEscanerVelasView:
                     "niveles que en otros sitios, así que no indica hacia dónde irá."
                 ),
             )
+
+        def _guardar_perfil_volumen() -> None:
+            guardar_preferencia_grafico_disco(
+                "tab3_perfil_volumen",
+                "1" if st.session_state.get("tab3_perfil_volumen") else "0",
+            )
+
+        col_perfil.checkbox(
+            "📊 Perfil de volumen",
+            key="tab3_perfil_volumen",
+            on_change=_guardar_perfil_volumen,
+            help=(
+                "Muestra a la derecha de las velas cuánto volumen se negoció en cada precio en las velas que "
+                "ves en la gráfica (en 5m–4h, solo horario normal 9:30–16:00, con velas de 5m). POC (amarillo) "
+                "es el precio con más volumen; VAH–VAL (azul) es la zona donde se hizo el 70% del volumen. "
+                "Con velas de 5m es aproximado: el volumen de cada vela se reparte entre su mínimo y su máximo."
+            ),
+        )
 
         # Los avisos van en su propio fragmento: al pulsar ✕ solo se vuelve a dibujar esta franja de
         # avisos, no todo el panel (descarga, tablas y gráficos), así el aviso se cierra al instante.

@@ -452,6 +452,67 @@ class IntradayChartsView:
         sel = df[mascara]
         return sel if not sel.empty else df.tail(n)
 
+    @staticmethod
+    def _dibujar_perfil_volumen(fig: go.Figure, perfil: dict) -> None:
+        """Perfil de volumen (de `advisor.perfil_volumen.perfil_volumen_sesion`) en barras horizontales
+        semitransparentes pegadas al borde derecho de las velas, con POC y zona de valor (VAH/VAL)."""
+        try:
+            vol = np.asarray(perfil["volumen"], dtype=float)
+            centros = np.asarray(perfil["centros"], dtype=float)
+            bordes = np.asarray(perfil["bordes"], dtype=float)
+            i_poc, i_val, i_vah = int(perfil["i_poc"]), int(perfil["i_val"]), int(perfil["i_vah"])
+        except (KeyError, TypeError, ValueError):
+            return
+        if len(vol) == 0 or not np.isfinite(vol).all() or vol.max() <= 0:
+            return
+        colores = [
+            "rgba(255,193,7,0.55)" if i == i_poc
+            else ("rgba(41,98,255,0.28)" if i_val <= i <= i_vah else "rgba(120,123,134,0.22)")
+            for i in range(len(vol))
+        ]
+        fig.add_trace(
+            go.Bar(
+                x=vol,
+                y=centros,
+                orientation="h",
+                xaxis="x9",
+                yaxis="y",
+                width=float(bordes[1] - bordes[0]) * 0.9,
+                marker=dict(color=colores, line=dict(width=0)),
+                name="Perfil de volumen",
+                hoverinfo="skip",
+                showlegend=False,
+            )
+        )
+        # Eje propio (oculto y fijo) con el rango invertido: las barras nacen en el borde derecho y la
+        # más larga ocupa ~1/4 del ancho. No se mueve al desplazar ni al hacer zoom en el tiempo.
+        # (x9 para no chocar con los ejes de los subgráficos; su tipo se fija al final de graficar_velas_mtf.)
+        fig.update_layout(
+            xaxis9=dict(overlaying="x", range=[float(vol.max()) * 4.0, 0.0], visible=False, fixedrange=True)
+        )
+        for clave, nombre, color, dash in (
+            ("poc", "POC", "#ffc107", "solid"),
+            ("vah", "VAH", "#5c8dff", "dot"),
+            ("val", "VAL", "#5c8dff", "dot"),
+        ):
+            valor = perfil.get(clave)
+            if valor is None or not np.isfinite(valor):
+                continue
+            fig.add_hline(y=float(valor), line_color=color, line_dash=dash, line_width=1.1, row=1, col=1)
+            # Etiqueta en el eje de precios (como la del último precio), sin tapar velas.
+            fig.add_annotation(
+                x=1,
+                xref="x domain",
+                xanchor="left",
+                y=float(valor),
+                yref="y",
+                text=f"{nombre} {float(valor):,.2f}",
+                showarrow=False,
+                font=dict(color="#0f0f10" if clave == "poc" else "white", size=9),
+                bgcolor=color,
+                borderpad=2,
+            )
+
     @classmethod
     def graficar_velas_mtf(
         cls,
@@ -466,6 +527,7 @@ class IntradayChartsView:
         n_velas: int = 120,
         incluir_volumen: bool = True,
         niveles_htf: list[dict] | None = None,
+        perfil_volumen: dict | None = None,
     ) -> go.Figure:
         """Gráfico técnico completo con Velas, Referencia/VWAP, EMAs, SuperTrend, Volumen y Squeeze.
 
@@ -719,6 +781,9 @@ class IntradayChartsView:
                     col=1,
                 )
 
+        if isinstance(perfil_volumen, dict):
+            cls._dibujar_perfil_volumen(fig, perfil_volumen)
+
         if isinstance(posiciones_ticker, list) and posiciones_ticker:
             for pos in posiciones_ticker:
                 if not isinstance(pos, dict):
@@ -882,6 +947,9 @@ class IntradayChartsView:
             # Margen derecho fijo (MARGEN_DER_PRECIO) para que coincida con los paneles de abajo.
             automargin=False,
         )
+        # El eje del perfil de volumen es numérico (update_xaxes de arriba lo habría puesto por categorías).
+        if "xaxis9" in fig.layout and fig.layout.xaxis9.overlaying == "x":
+            fig.update_layout(xaxis9=dict(type="linear", showspikes=False, showgrid=False, automargin=False))
         return fig
 
     @staticmethod
