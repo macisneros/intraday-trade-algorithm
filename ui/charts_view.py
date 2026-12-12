@@ -824,12 +824,8 @@ class IntradayChartsView:
             gridcolor="rgba(255,255,255,0.06)",
             griddash="dot",
             zeroline=False,
-            showspikes=True,
-            spikemode="across",
-            spikesnap="cursor",
-            spikedash="dash",
-            spikecolor="#9598a1",
-            spikethickness=1,
+            # La línea horizontal del cursor y su precio en el eje los dibuja `inyectar_conservar_vista_velas`.
+            showspikes=False,
             tickformat=",.2f",
             # Margen derecho fijo (MARGEN_DER_PRECIO) para que coincida con los paneles de abajo.
             automargin=False,
@@ -1118,7 +1114,7 @@ function instalarVistaVelas() {
   try {
     const hostWin = window.parent || window;
     const doc = hostWin.document;
-    const REV = 6;
+    const REV = 7;
     // Este script vive en un iframe de Streamlit. Si Streamlit lo vuelve a crear (p. ej. al cambiar de
     // marco temporal), el navegador deja de ejecutar los avisos que registró el iframe anterior, así
     // que se reinstala cuando el anterior ya no está en la página. INST distingue esta instancia.
@@ -1358,6 +1354,69 @@ function instalarVistaVelas() {
     function ocultarLineas() {
       lineasVisibles.forEach(function(l) { l.style.display = "none"; });
       lineasVisibles = [];
+      ocultarCruzH();
+    }
+    // Línea horizontal del cursor con su precio (o valor) en el eje derecho, como en TradingView. Solo en
+    // el gráfico donde está el ratón.
+    let cruzH = null;
+    function cruzDe(gd) {
+      let c = gd.__warrenCruzH;
+      if (!c || !c.linea.isConnected || !c.etiqueta.isConnected) {
+        if (hostWin.getComputedStyle(gd).position === "static") gd.style.position = "relative";
+        const linea = doc.createElement("div");
+        linea.style.cssText = "position:absolute;height:0;border-top:1px dashed #9598a1;" +
+          "pointer-events:none;z-index:5;display:none;";
+        const etiqueta = doc.createElement("div");
+        etiqueta.style.cssText = "position:absolute;transform:translateY(-50%);background:#363a45;" +
+          "color:#ffffff;font:11px Arial,sans-serif;padding:2px 5px;border-radius:2px;white-space:nowrap;" +
+          "pointer-events:none;z-index:6;display:none;";
+        gd.appendChild(linea);
+        gd.appendChild(etiqueta);
+        c = gd.__warrenCruzH = { linea: linea, etiqueta: etiqueta };
+      }
+      return c;
+    }
+    function ocultarCruzH() {
+      if (!cruzH) return;
+      cruzH.linea.style.display = "none";
+      cruzH.etiqueta.style.display = "none";
+      cruzH = null;
+    }
+    function ejeYEn(gd, py) {
+      const fl = gd._fullLayout || {};
+      const claves = Object.keys(fl).filter(function(k) { return /^yaxis[0-9]*$/.test(k); });
+      for (let i = 0; i < claves.length; i++) {
+        const ax = fl[claves[i]];
+        if (!ax || ax.overlaying || typeof ax.p2d !== "function") continue;
+        if (py >= ax._offset && py <= ax._offset + ax._length) return ax;
+      }
+      return null;
+    }
+    function formatoValor(v, esPrecio) {
+      if (!isFinite(v)) return "";
+      if (esPrecio) return v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const a = Math.abs(v);
+      if (a >= 1e9) return (v / 1e9).toFixed(2) + "B";
+      if (a >= 1e6) return (v / 1e6).toFixed(2) + "M";
+      if (a >= 1e3) return (v / 1e3).toFixed(1) + "K";
+      return v.toFixed(2);
+    }
+    function moverCruzH(gd, e, a) {
+      const py = e.clientY - a.r.top;
+      const ax = ejeYEn(gd, py);
+      if (!ax) { ocultarCruzH(); return; }
+      const v = Number(ax.p2d(py - ax._offset));
+      const c = cruzDe(gd);
+      if (cruzH && cruzH !== c) ocultarCruzH();
+      c.linea.style.left = a.sz.l + "px";
+      c.linea.style.width = a.sz.w + "px";
+      c.linea.style.top = py + "px";
+      c.linea.style.display = "block";
+      c.etiqueta.textContent = formatoValor(v, esVelas(gd));
+      c.etiqueta.style.left = (a.sz.l + a.sz.w + 2) + "px";
+      c.etiqueta.style.top = py + "px";
+      c.etiqueta.style.display = "block";
+      cruzH = c;
     }
     function areaDibujo(gd) {
       const sz = (gd._fullLayout || {})._size;
@@ -1378,6 +1437,7 @@ function instalarVistaVelas() {
         ocultarLineas();
         return;
       }
+      moverCruzH(gd, e, a);
       const grupo = [velas].concat(panelesDe(velas));
       const nuevas = [];
       grupo.forEach(function(otro) {
