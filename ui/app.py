@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, time as dt_time
 import importlib
 import json
 import os
@@ -528,11 +528,11 @@ class IntradayDashboardApp:
         pct_cta = (riesgo_total / capital) * 100.0 if (gestion_riesgo_activa and capital > 0.0) else 0.0
 
         col1, col2, col3, col4, col5 = st.columns(5)
-        col1.metric("Marco Temporal", marco_activo)
+        col1.metric("Marco", marco_activo)
         if len(compras_desac) > 0:
             try:
                 col2.metric(
-                    "Compras Accionables",
+                    "🟢 Compras",
                     f"{len(compras_accionables)}",
                     delta=f"{len(compras_desac)} desacelerando",
                     delta_color="off",
@@ -540,17 +540,17 @@ class IntradayDashboardApp:
                 )
             except TypeError:
                 col2.metric(
-                    "Compras Accionables",
+                    "🟢 Compras",
                     f"{len(compras_accionables)}",
                     delta=f"{len(compras_desac)} desacelerando",
                     delta_color="off",
                 )
         else:
-            col2.metric("Compras Accionables", f"{len(compras_accionables)}")
+            col2.metric("🟢 Compras", f"{len(compras_accionables)}")
         if len(ventas_desac) > 0:
             try:
                 col3.metric(
-                    "Ventas Accionables",
+                    "🔴 Ventas",
                     f"{len(ventas_accionables)}",
                     delta=f"{len(ventas_desac)} desacelerando",
                     delta_color="off",
@@ -558,16 +558,21 @@ class IntradayDashboardApp:
                 )
             except TypeError:
                 col3.metric(
-                    "Ventas Accionables",
+                    "🔴 Ventas",
                     f"{len(ventas_accionables)}",
                     delta=f"{len(ventas_desac)} desacelerando",
                     delta_color="off",
                 )
         else:
-            col3.metric("Ventas Accionables", f"{len(ventas_accionables)}")
-        col4.metric("Líder Actividad (RVOL)", f"{lider_rvol} {rvol_top:.1f}x")
+            col3.metric("🔴 Ventas", f"{len(ventas_accionables)}")
+        col4.metric("Líder RVOL", f"{lider_rvol} {rvol_top:.1f}x")
         if not gestion_riesgo_activa:
-            col5.metric("Riesgo por Operación", "-")
+            col5.metric(
+                "Riesgo / op.",
+                "Off",
+                help="La gestión de riesgo está desactivada: actívala en 💼 Gestión de Riesgo (barra lateral) "
+                "para ver el riesgo y el tamaño de cada operación.",
+            )
         elif n_activas > 0:
             if cap_disp_kpi is not None and n_activas_con_cap == 0:
                 delta_txt = "Sin capital disponible"
@@ -575,7 +580,7 @@ class IntradayDashboardApp:
                 delta_txt = f"{n_activas_con_cap} act · ${riesgo_total:,.0f} ({pct_cta:.1f}%)"
             try:
                 col5.metric(
-                    "Riesgo por Operación",
+                    "Riesgo / op.",
                     f"${riesgo_por_op:,.2f}",
                     delta=delta_txt,
                     delta_color="inverse" if pct_cta > 2.0 else "off",
@@ -583,14 +588,14 @@ class IntradayDashboardApp:
                 )
             except TypeError:
                 col5.metric(
-                    "Riesgo por Operación",
+                    "Riesgo / op.",
                     f"${riesgo_por_op:,.2f}",
                     delta=delta_txt,
                     delta_color="inverse" if pct_cta > 2.0 else "off",
                 )
         else:
             col5.metric(
-                "Riesgo por Operación",
+                "Riesgo / op.",
                 f"${riesgo_por_op:,.2f}",
             )
 
@@ -813,7 +818,7 @@ class IntradayDashboardApp:
         descargado_en_epoch = float(sync_meta.get("descargado_en_epoch", time.time()))
         hora_descarga_ny = datetime.fromtimestamp(
             descargado_en_epoch, tz=TZ_NY
-        ).strftime("%H:%M:%S %Z")
+        ).strftime("%H:%M:%S NY")
         ultima_vela_spy = str(sync_meta.get("ultima_vela_spy", "-"))
 
         grabar_activo = bool(params.get("grabar_senales", False)) and not modo_replay
@@ -1854,7 +1859,7 @@ class IntradayDashboardApp:
             )
         )
 
-        with tab1:
+        def _render_premarket_tab1() -> None:
             self.tab_escaner_velas.render_escaner_premarket(
                 tickers_radar=tickers_visibles,
                 tickers_favoritos=favoritos_premarket,
@@ -1862,6 +1867,17 @@ class IntradayDashboardApp:
                 replay_ts_iso=replay_ts_iso,
                 horario_extendido=bool(params.get("horario_extendido", False)),
             )
+
+        # El escáner Pre-Market va arriba solo en pre-market (04:00–09:29 NY, lunes a viernes);
+        # el resto del día va al final, para que lo primero sea el cuadro de decisión.
+        _ahora_ny_t1 = datetime.now(ZoneInfo("America/New_York"))
+        premarket_arriba = (not modo_replay) and _ahora_ny_t1.weekday() < 5 and (
+            dt_time(4, 0) <= _ahora_ny_t1.time() < dt_time(9, 30)
+        )
+
+        with tab1:
+            if premarket_arriba:
+                _render_premarket_tab1()
             self.tab_decision.render(
                 params=params,
                 datos_mtf=datos_mtf,
@@ -1872,6 +1888,8 @@ class IntradayDashboardApp:
                 modelo_calibracion=modelo_calibracion,
                 limite_diario=limite_diario,
             )
+            if not premarket_arriba:
+                _render_premarket_tab1()
 
         with tab2:
             self.tab_escaner_velas.render_escaner_y_diagnostico(

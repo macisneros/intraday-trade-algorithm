@@ -498,6 +498,18 @@ class TabDecisionView:
             cols.extend(["Confluencia", "Confluencia_EMA", "Prob_1R", "Veredicto"])
         return cols
 
+    # Columnas para decidir, en este orden, justo después del Ticker (el contexto queda a la derecha).
+    _COLUMNAS_DECISION_PRIMERO = (
+        "Veredicto", "Prob_1R", "Confluencia", "Confluencia_EMA",
+        "R", "Riesgo_$", "Inversion_$", "Acciones", "SL", "TP",
+    )
+
+    @classmethod
+    def _priorizar_columnas_decision(cls, cols: list[str]) -> list[str]:
+        """Reordena para ver primero lo que hace falta para decidir sin desplazarse a la derecha."""
+        primero = [c for c in ("Ticker",) + cls._COLUMNAS_DECISION_PRIMERO if c in cols]
+        return primero + [c for c in cols if c not in primero]
+
     def _render_tabla_estilizada(
         self,
         df: pd.DataFrame,
@@ -874,7 +886,7 @@ class TabDecisionView:
                 f"{leyenda_prob_5}"
             )
         config_num_ejecucion = {
-            "Ticker": st.column_config.TextColumn("Ticker", help=AYUDA_COLUMNAS_TABLA["Ticker"]),
+            "Ticker": st.column_config.TextColumn("Ticker", help=AYUDA_COLUMNAS_TABLA["Ticker"], pinned=True),
             "Est_Neto": st.column_config.TextColumn("Est_Neto", help=AYUDA_COLUMNAS_TABLA["Est_Neto"]),
             "Ind_Neto": st.column_config.TextColumn("Ind_Neto", help=AYUDA_COLUMNAS_TABLA["Ind_Neto"]),
             "Flujo_Inst": st.column_config.TextColumn("Flujo_Inst", help=AYUDA_COLUMNAS_TABLA["Flujo_Inst"]),
@@ -961,7 +973,9 @@ class TabDecisionView:
             vistas_efectivas["gestion_riesgo"] = False
         if not bool(params.get("contexto_macro_activo", True)):
             vistas_efectivas["contexto"] = False
-        columnas_visibles = self._obtener_columnas_visibles(vistas_efectivas)
+        columnas_visibles = self._priorizar_columnas_decision(
+            self._obtener_columnas_visibles(vistas_efectivas)
+        )
         if str(marco_activo) not in tuple(getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",))):
             columnas_visibles = [c for c in columnas_visibles if c != "Divergencia"]
         ocultar_ejecucion = bool(
@@ -975,7 +989,6 @@ class TabDecisionView:
         )
 
         tickers_disponibles = df_ejecucion["Ticker"].tolist()
-        contenedor_heatmaps = st.container()
 
         if not ocultar_favoritos:
             if "favoritos_ejecucion" not in st.session_state:
@@ -1037,100 +1050,11 @@ class TabDecisionView:
                 )
             )
 
-        with contenedor_heatmaps:
-            slot_pag_hm = st.container()
-            slot_filtro_hm = st.container()
-            slot_graficos_hm = st.container()
-
-        with slot_filtro_hm:
-            hm_filtros_ui = render_barra_filtros_mapas_calor(
-                activos_disponibles=tickers_disponibles,
-                cfg=st.session_state.get("cfg_inicial"),
-                key_pag="hm_tab1",
-            )
-
-        modo_filtro = str(hm_filtros_ui.get("filtro_filas_modo", "Todos los activos")).strip()
-        tickers_filtro_esp = list(hm_filtros_ui.get("filtro_filas_especificos", []) or [])
-        subconjuntos_activos = normalizar_subconjuntos_hm(
-            hm_filtros_ui.get("subconjuntos", [])
-        )
-        habilitar_filtro_estados = bool(subconjuntos_activos)
-
-        aviso_heatmap = ""
-        if modo_filtro == "Solo favoritos" and not favoritos_sel:
-            aviso_heatmap = (
-                "Todavia no hay favoritos marcados para mostrar en los mapas de calor."
-            )
-        elif modo_filtro == "Activos en específico" and not tickers_filtro_esp:
-            aviso_heatmap = (
-                "Selecciona al menos un activo en el filtro de los mapas de calor."
-            )
-
-        cuadro_est_heatmap = filtrar_df_por_ticker(
-            cuadro_est, modo_filtro, favoritos_sel, tickers_filtro_esp
-        )
-        cuadro_ind_heatmap = filtrar_df_por_ticker(
-            cuadro_ind, modo_filtro, favoritos_sel, tickers_filtro_esp
-        )
-
-        est_hm_final, ind_hm_final = filtrar_heatmaps_conjuntos_por_estados(
-            df_est=cuadro_est_heatmap,
-            df_ind=cuadro_ind_heatmap,
-            activo=habilitar_filtro_estados,
-            subconjuntos=subconjuntos_activos,
-        )
-        est_hm_final, ind_hm_final = ordenar_heatmaps_por_metricas(
-            est_hm_final,
-            ind_hm_final,
-            criterio=str(hm_filtros_ui.get("hm_orden_metricas", "Sin ordenamiento")),
-        )
-
-        if not aviso_heatmap and (est_hm_final.empty or ind_hm_final.empty):
-            aviso_heatmap = (
-                "No hay filas que coincidan con los filtros seleccionados en los mapas de calor."
-            )
-
-        if aviso_heatmap or est_hm_final.empty or ind_hm_final.empty:
-            with slot_graficos_hm:
-                st.info(
-                    aviso_heatmap
-                    or "Sin filas para mostrar en los mapas de calor con el filtro actual."
-                )
-        else:
-            with slot_pag_hm:
-                pag_hm = paginar_tabla(
-                    len(est_hm_final),
-                    key="hm_tab1",
-                    permitir_todos=True,
-                    etiqueta_todos="Ver todas las filas",
-                    etiqueta_items="filas",
-                )
-            est_hm_pag = est_hm_final.iloc[pag_hm["inicio"] : pag_hm["fin"]]
-            ind_hm_pag = ind_hm_final.iloc[pag_hm["inicio"] : pag_hm["fin"]]
-            with slot_graficos_hm:
-                col_hm1, col_hm2 = st.columns(2)
-                with col_hm1:
-                    fig_heatmap_est = IntradayChartsView.graficar_matriz_consenso(
-                        est_hm_pag, marco=marco_activo
-                    )
-                    st.plotly_chart(fig_heatmap_est, width="stretch")
-                with col_hm2:
-                    fig_heatmap_ind = IntradayChartsView.graficar_matriz_indicadores(
-                        ind_hm_pag, marco=marco_activo
-                    )
-                    st.plotly_chart(fig_heatmap_ind, width="stretch")
-                render_barra_guardar_cache_tabla(
-                    est_hm_pag,
-                    est_hm_final,
-                    key="hm_tab1",
-                    etiqueta_origen="Mapas de calor",
-                )
-
         if not ocultar_favoritos:
             if not columnas_visibles:
                 st.info("Todavía no se han añadido vistas")
             elif not favoritos_sel:
-                st.info("Todavia no hay favoritos")
+                st.info("Todavía no hay favoritos")
             else:
                 df_favoritos = (
                     df_ejecucion[df_ejecucion["Ticker"].isin(favoritos_sel)]
@@ -1659,3 +1583,99 @@ class TabDecisionView:
                                 st.rerun()
                         except ValueError as exc:
                             st.error(f"⚠️ {str(exc).replace('$', '\\$')}")
+
+        # Mapas de calor al final: primero lo accionable (favoritos, cuadro de ejecución y registro rápido).
+        contenedor_heatmaps = expander_persistente(
+            "🗺️ Matriz de votos y salud (mapas de calor)",
+            key="exp_tab1_mapas_calor",
+            short_id="t1m",
+            default_expanded=True,
+        )
+        with contenedor_heatmaps:
+            slot_pag_hm = st.container()
+            slot_filtro_hm = st.container()
+            slot_graficos_hm = st.container()
+
+        with slot_filtro_hm:
+            hm_filtros_ui = render_barra_filtros_mapas_calor(
+                activos_disponibles=tickers_disponibles,
+                cfg=st.session_state.get("cfg_inicial"),
+                key_pag="hm_tab1",
+            )
+
+        modo_filtro = str(hm_filtros_ui.get("filtro_filas_modo", "Todos los activos")).strip()
+        tickers_filtro_esp = list(hm_filtros_ui.get("filtro_filas_especificos", []) or [])
+        subconjuntos_activos = normalizar_subconjuntos_hm(
+            hm_filtros_ui.get("subconjuntos", [])
+        )
+        habilitar_filtro_estados = bool(subconjuntos_activos)
+
+        aviso_heatmap = ""
+        if modo_filtro == "Solo favoritos" and not favoritos_sel:
+            aviso_heatmap = (
+                "Todavía no hay favoritos marcados para mostrar en los mapas de calor."
+            )
+        elif modo_filtro == "Activos en específico" and not tickers_filtro_esp:
+            aviso_heatmap = (
+                "Selecciona al menos un activo en el filtro de los mapas de calor."
+            )
+
+        cuadro_est_heatmap = filtrar_df_por_ticker(
+            cuadro_est, modo_filtro, favoritos_sel, tickers_filtro_esp
+        )
+        cuadro_ind_heatmap = filtrar_df_por_ticker(
+            cuadro_ind, modo_filtro, favoritos_sel, tickers_filtro_esp
+        )
+
+        est_hm_final, ind_hm_final = filtrar_heatmaps_conjuntos_por_estados(
+            df_est=cuadro_est_heatmap,
+            df_ind=cuadro_ind_heatmap,
+            activo=habilitar_filtro_estados,
+            subconjuntos=subconjuntos_activos,
+        )
+        est_hm_final, ind_hm_final = ordenar_heatmaps_por_metricas(
+            est_hm_final,
+            ind_hm_final,
+            criterio=str(hm_filtros_ui.get("hm_orden_metricas", "Sin ordenamiento")),
+        )
+
+        if not aviso_heatmap and (est_hm_final.empty or ind_hm_final.empty):
+            aviso_heatmap = (
+                "No hay filas que coincidan con los filtros seleccionados en los mapas de calor."
+            )
+
+        if aviso_heatmap or est_hm_final.empty or ind_hm_final.empty:
+            with slot_graficos_hm:
+                st.info(
+                    aviso_heatmap
+                    or "Sin filas para mostrar en los mapas de calor con el filtro actual."
+                )
+        else:
+            with slot_pag_hm:
+                pag_hm = paginar_tabla(
+                    len(est_hm_final),
+                    key="hm_tab1",
+                    permitir_todos=True,
+                    etiqueta_todos="Ver todas las filas",
+                    etiqueta_items="filas",
+                )
+            est_hm_pag = est_hm_final.iloc[pag_hm["inicio"] : pag_hm["fin"]]
+            ind_hm_pag = ind_hm_final.iloc[pag_hm["inicio"] : pag_hm["fin"]]
+            with slot_graficos_hm:
+                col_hm1, col_hm2 = st.columns(2)
+                with col_hm1:
+                    fig_heatmap_est = IntradayChartsView.graficar_matriz_consenso(
+                        est_hm_pag, marco=marco_activo
+                    )
+                    st.plotly_chart(fig_heatmap_est, width="stretch")
+                with col_hm2:
+                    fig_heatmap_ind = IntradayChartsView.graficar_matriz_indicadores(
+                        ind_hm_pag, marco=marco_activo
+                    )
+                    st.plotly_chart(fig_heatmap_ind, width="stretch")
+                render_barra_guardar_cache_tabla(
+                    est_hm_pag,
+                    est_hm_final,
+                    key="hm_tab1",
+                    etiqueta_origen="Mapas de calor",
+                )
