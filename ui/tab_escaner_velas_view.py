@@ -1309,6 +1309,21 @@ class TabEscanerVelasView:
             st.caption(f"No se pudo calcular la Confluencia por vela: {exc}")
 
     @staticmethod
+    def _fuera_horario_regular(av: dict) -> bool:
+        """True si el aviso es de una vela intradía fuera de la sesión regular (09:30–16:00 NY)."""
+        if av.get("swing"):
+            return False
+        try:
+            ts = pd.Timestamp(av.get("ts"))
+        except (TypeError, ValueError):
+            return False
+        if pd.isna(ts):
+            return False
+        ts = ts.tz_localize("America/New_York") if ts.tzinfo is None else ts.tz_convert("America/New_York")
+        hm = ts.hour * 60 + ts.minute
+        return ts.weekday() >= 5 or hm < 9 * 60 + 30 or hm >= 16 * 60
+
+    @staticmethod
     def _velas_desde(df: pd.DataFrame | None, ts: pd.Timestamp) -> int | None:
         """Velas del DataFrame transcurridas desde `ts` (0 = la vela del quiebre es la última)."""
         if not isinstance(df, pd.DataFrame) or df.empty or not isinstance(df.index, pd.DatetimeIndex):
@@ -1391,6 +1406,7 @@ class TabEscanerVelasView:
         datos_mtf: dict | None,
         es_swing: bool,
         activos_visibles=None,
+        solo_horario_regular: bool = False,
     ) -> None:
         """Avisos de posible divergencia (columna Divergencia), igual que los de quiebre brusco: uno por
         episodio y activo, acumulativos, del marco activo y de los activos del modo elegido. Una divergencia
@@ -1481,6 +1497,8 @@ class TabEscanerVelasView:
         )
         filas = []
         for clave, av in list(avisos.items()):
+            if solo_horario_regular and cls._fuera_horario_regular(av):
+                continue
             df_av = _df(av["ticker"], av["marco"])
             velas_atras = cls._velas_desde(df_av, av["ts"])
             if velas_atras is not None and velas_atras >= QUIEBRES_VENTANA_VELAS:
@@ -1543,6 +1561,7 @@ class TabEscanerVelasView:
         datos_mtf: dict | None,
         es_swing: bool,
         activos_visibles=None,
+        solo_horario_regular: bool = False,
     ) -> None:
         """Avisos pequeños sobre la gráfica, uno por cada quiebre brusco de Impulso de CUALQUIER activo
         del escáner (no solo el de la gráfica). Se guardan en la sesión, así que siguen visibles aunque se
@@ -1598,6 +1617,8 @@ class TabEscanerVelasView:
         )
         filas = []
         for clave, av in list(avisos.items()):
+            if solo_horario_regular and cls._fuera_horario_regular(av):
+                continue
             df_av = None
             if isinstance(datos_mtf, dict):
                 df_av = (datos_mtf.get(av["ticker"]) or {}).get(av["marco"])
@@ -1659,6 +1680,7 @@ class TabEscanerVelasView:
         datos_mtf: dict | None,
         es_swing: bool,
         activos_visibles=None,
+        solo_horario_regular: bool = False,
     ) -> None:
         """Avisos de COMPRA/VENTA DESACELERANDO (columna Impulso: "Frenando"), con el mismo comportamiento
         que los de divergencia: uno por tramo y activo, acumulativos, del marco activo y de los activos del
@@ -1724,6 +1746,8 @@ class TabEscanerVelasView:
         )
         filas = []
         for clave, av in list(avisos.items()):
+            if solo_horario_regular and cls._fuera_horario_regular(av):
+                continue
             df_av = None
             if isinstance(datos_mtf, dict):
                 df_av = (datos_mtf.get(av["ticker"]) or {}).get(av["marco"])
@@ -2422,6 +2446,7 @@ class TabEscanerVelasView:
                 datos_mtf=datos_mtf,
                 es_swing=es_swing,
                 activos_visibles=activos_avisos,
+                solo_horario_regular=not bool((params or {}).get("horario_extendido", False)),
             )
             cls._render_avisos_divergencia(
                 cuadro_est=cuadro_est,
@@ -2429,6 +2454,7 @@ class TabEscanerVelasView:
                 datos_mtf=datos_mtf,
                 es_swing=es_swing,
                 activos_visibles=activos_avisos,
+                solo_horario_regular=not bool((params or {}).get("horario_extendido", False)),
             )
             cls._render_avisos_desaceleracion(
                 cuadro_est=cuadro_est,
@@ -2436,6 +2462,7 @@ class TabEscanerVelasView:
                 datos_mtf=datos_mtf,
                 es_swing=es_swing,
                 activos_visibles=activos_avisos,
+                solo_horario_regular=not bool((params or {}).get("horario_extendido", False)),
             )
             if avisos_niveles:
                 cls._render_avisos_niveles_htf(
