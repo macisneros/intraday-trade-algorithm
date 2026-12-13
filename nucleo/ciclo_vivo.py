@@ -126,15 +126,38 @@ def descargar_datos(params: dict, memoria: dict, requeridos: list[str] | None = 
     ttl_diario = max(60, int(getattr(config, "TTL_HISTORICO_DIARIO_SEG", 1800)))
     bloque = int(time.time() // ttl_diario)
     cache_d = memoria.get("diario")
-    if (
-        isinstance(cache_d, dict)
-        and cache_d.get("bloque") == bloque
-        and set(requeridos) <= set(cache_d.get("tickers", ()))
-    ):
+    mismo_bloque = isinstance(cache_d, dict) and cache_d.get("bloque") == bloque
+    if mismo_bloque and set(requeridos) <= set(cache_d.get("tickers", ())):
         diario = cache_d["data"]
     else:
-        diario = proveedor.descargar_diario_semanal(requeridos, usar_threads=True, incluir_spy=False) or {}
-        memoria["diario"] = {"bloque": bloque, "tickers": tuple(requeridos), "data": diario}
+        # En el mismo bloque solo se piden los activos que faltan (p. ej. los que Yahoo no devolvió
+        # la vez anterior); los demás se reutilizan.
+        base = dict(cache_d.get("data") or {}) if mismo_bloque else {}
+        ok_previos = set(cache_d.get("tickers", ())) if mismo_bloque else set()
+        pedir = [t for t in requeridos if t not in ok_previos]
+        nuevo = proveedor.descargar_diario_semanal(pedir, usar_threads=True, incluir_spy=False) or {}
+        diario = {**base, **nuevo}
+
+        def _sin_1d(lista):
+            return [t for t in lista if "1D" not in (diario.get(t) or {})]
+
+        faltan = _sin_1d(pedir)
+        if faltan:
+            # La descarga en lote a veces deja activos sin velas diarias (límite de Yahoo): un reintento
+            # sin hilos. Sin 1D no hay niveles de ayer/semana/mes ni análisis en 1D para ese activo.
+            reintento = proveedor.descargar_diario_semanal(faltan, usar_threads=False, incluir_spy=False) or {}
+            diario.update({t: v for t, v in reintento.items() if "1D" in (v or {})})
+            faltan = _sin_1d(faltan)
+            if faltan:
+                _log.warning("Sin velas diarias (1D) para %s: se reintentará en el siguiente ciclo.", ", ".join(faltan))
+        # Solo cuentan como descargados los que tienen 1D: los demás se vuelven a pedir en el próximo ciclo.
+        memoria["diario"] = {
+            "bloque": bloque,
+            "tickers": tuple(t for t in requeridos if "1D" in (diario.get(t) or {})) + tuple(
+                t for t in ok_previos if t not in requeridos
+            ),
+            "data": diario,
+        }
     memoria["ultima_descarga"] = {
         "intra": intra,
         "diario": diario,

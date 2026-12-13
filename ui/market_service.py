@@ -773,25 +773,32 @@ class MarketDataService:
             diario_data = {}
             diario_fallidos = set()
 
+        def _sin_1d(tk: str) -> bool:
+            return "1D" not in (diario_data.get(tk) or {})
+
+        # Un activo que llegó con 1W pero sin 1D (fallo parcial de Yahoo) también cuenta como faltante:
+        # sin 1D no hay niveles de ayer/semana/mes ni análisis en 1D.
         faltantes_diario = tuple(
-            sorted(
-                t
-                for t in requeridos
-                if t not in diario_data and t not in diario_fallidos
-            )
+            sorted(t for t in requeridos if _sin_1d(t) and t not in diario_fallidos)
         )
         if faltantes_diario:
-            nuevos_diario, _ = cargar_diario_semanal_cacheado(
-                tickers_tuple=faltantes_diario,
-                bloque_diario=bloque_diario,
-                nonce_manual=nonce_manual,
-            )
-            if isinstance(nuevos_diario, dict):
-                for tk_n, marcos_n in nuevos_diario.items():
-                    if marcos_n:
-                        diario_data[tk_n] = marcos_n
+            pedir = faltantes_diario
+            for _intento in range(2):  # el 2º intento solo con los que siguen sin 1D (otra clave de caché)
+                nuevos_diario, _ = cargar_diario_semanal_cacheado(
+                    tickers_tuple=pedir,
+                    bloque_diario=bloque_diario,
+                    nonce_manual=nonce_manual,
+                )
+                if isinstance(nuevos_diario, dict):
+                    for tk_n, marcos_n in nuevos_diario.items():
+                        if marcos_n:
+                            diario_data[tk_n] = {**(diario_data.get(tk_n) or {}), **marcos_n}
+                pedir = tuple(t for t in pedir if _sin_1d(t))
+                # Si no faltaba ninguno o faltan todos (la misma petición daría el mismo resultado en caché).
+                if not pedir or pedir == faltantes_diario:
+                    break
             for tk_f in faltantes_diario:
-                if tk_f not in diario_data or not diario_data[tk_f]:
+                if _sin_1d(tk_f):
                     diario_fallidos.add(tk_f)
             st.session_state["_mtf_diario_cache"] = {
                 "meta": meta_diario,
