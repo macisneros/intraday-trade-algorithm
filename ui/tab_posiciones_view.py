@@ -151,7 +151,7 @@ def _fmt_fecha_ny(ts_iso: str) -> str:
             ts = ts.tz_localize("America/New_York")
         else:
             ts = ts.tz_convert("America/New_York")
-        return ts.strftime("%m-%d %H:%M")
+        return ts.strftime("%d/%m %H:%M")
     except Exception:
         return str(ts_iso)[:16]
 
@@ -3921,11 +3921,16 @@ class TabPosicionesView:
             q2_k,
             "R Neto",
             _fmt_r(r_tot) if np.isfinite(r_tot) else "-",
-            delta=f"Prom: {_fmt_r(r_prom)}" if np.isfinite(r_prom) else None,
+            delta=(
+                f"Prom: {_fmt_r(r_prom)}" if np.isfinite(r_prom)
+                else (None if np.isfinite(r_tot) else "posiciones sin SL")
+            ),
             delta_color="off",
         )
         pf_txt = "∞" if pf == float("inf") else (f"{pf:.2f}" if np.isfinite(pf) else "-")
-        _metric_sin_flecha(q3_k, "Profit Factor", pf_txt)
+        _metric_sin_flecha(
+            q3_k, "Profit Factor", pf_txt, delta=("sin pérdidas aún" if pf == float("inf") else None)
+        )
 
         fig_eq = IntradayChartsView.graficar_curva_ganancia_diario(cerradas_filtradas)
         if fig_eq is not None:

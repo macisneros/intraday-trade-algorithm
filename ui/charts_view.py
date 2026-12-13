@@ -73,7 +73,7 @@ class IntradayChartsView:
             .apply(lambda col: col.map(mapa_valores).fillna(0))
             .to_numpy(dtype=float)
         )
-        text_matrix = df_est[cols_estrategias].to_numpy()
+        text_matrix = df_est[cols_estrategias].replace({"LONG": "▲ LONG", "SHORT": "▼ SHORT"}).to_numpy()
         estilo = cls._etiqueta_estilo(marco)
 
         fig = go.Figure(
@@ -85,9 +85,9 @@ class IntradayChartsView:
                 texttemplate="%{text}",
                 textfont={"size": 12, "color": "white"},
                 colorscale=[
-                    [0.0, "#d9534f"],
+                    [0.0, "#b3312c"],
                     [0.5, "#3a3f4b"],
-                    [1.0, "#2ca02c"],
+                    [1.0, "#1b7a2a"],
                 ],
                 zmin=-1,
                 zmax=1,
@@ -99,8 +99,8 @@ class IntradayChartsView:
 
         fig.update_layout(
             title=f"Matriz de Votos de Estrategias",
-            height=max(320, len(df_est) * 42 + 100),
-            margin=dict(l=20, r=20, t=50, b=20),
+            height=max(320, len(df_est) * 42 + 120),
+            margin=dict(l=20, r=20, t=80, b=20),
             xaxis_side="top",
             yaxis=dict(autorange="reversed"),
             template="plotly_dark",
@@ -125,7 +125,7 @@ class IntradayChartsView:
             .apply(lambda col: col.map(mapa_valores).fillna(0))
             .to_numpy(dtype=float)
         )
-        text_matrix = df_ind[cols_indicadores].to_numpy()
+        text_matrix = df_ind[cols_indicadores].replace({"ALCISTA": "▲ ALCISTA", "BAJISTA": "▼ BAJISTA"}).to_numpy()
         estilo = cls._etiqueta_estilo(marco)
 
         fig = go.Figure(
@@ -137,9 +137,9 @@ class IntradayChartsView:
                 texttemplate="%{text}",
                 textfont={"size": 11, "color": "white"},
                 colorscale=[
-                    [0.0, "#d9534f"],
+                    [0.0, "#b3312c"],
                     [0.5, "#3a3f4b"],
-                    [1.0, "#2ca02c"],
+                    [1.0, "#1b7a2a"],
                 ],
                 zmin=-1,
                 zmax=1,
@@ -151,8 +151,8 @@ class IntradayChartsView:
 
         fig.update_layout(
             title=f"Matriz de Salud de Indicadores",
-            height=max(320, len(df_ind) * 42 + 100),
-            margin=dict(l=20, r=20, t=50, b=20),
+            height=max(320, len(df_ind) * 42 + 120),
+            margin=dict(l=20, r=20, t=80, b=20),
             xaxis_side="top",
             yaxis=dict(autorange="reversed"),
             template="plotly_dark",
@@ -235,7 +235,7 @@ class IntradayChartsView:
         if marco in ("1D", "1W"):
             etiquetas = pd.DatetimeIndex(df_votos["ts"]).strftime("%Y-%m-%d")
         else:
-            etiquetas = pd.DatetimeIndex(df_votos["ts"]).strftime("%m-%d %H:%M")
+            etiquetas = pd.DatetimeIndex(df_votos["ts"]).strftime("%d/%m %H:%M")
         etiquetas = list(etiquetas)
         maximo = 10
         azul = "#3b82f6"
@@ -367,7 +367,7 @@ class IntradayChartsView:
         if marco in ("1D", "1W"):
             etiquetas = list(pd.DatetimeIndex(df_conf["ts"]).strftime("%Y-%m-%d"))
         else:
-            etiquetas = list(pd.DatetimeIndex(df_conf["ts"]).strftime("%m-%d %H:%M"))
+            etiquetas = list(pd.DatetimeIndex(df_conf["ts"]).strftime("%d/%m %H:%M"))
         ema = df_conf["ema"].astype(float)
         fig = go.Figure()
         fig.add_trace(go.Scatter(
@@ -541,7 +541,7 @@ class IntradayChartsView:
         if marco in ("1D", "1W"):
             fechas_str = df_plot.index.strftime("%Y-%m-%d")
         else:
-            fechas_str = df_plot.index.strftime("%m-%d %H:%M")
+            fechas_str = df_plot.index.strftime("%d/%m %H:%M")
 
         titulo_precio = f"{ticker} ({marco} · {estilo}) — Acción del Precio, VWAP/Ref, SuperTrend"
         if incluir_volumen:
@@ -1002,7 +1002,7 @@ class IntradayChartsView:
         if marco in ("1D", "1W"):
             fechas_str = list(df_plot.index.strftime("%Y-%m-%d"))
         else:
-            fechas_str = list(df_plot.index.strftime("%m-%d %H:%M"))
+            fechas_str = list(df_plot.index.strftime("%d/%m %H:%M"))
         fig = go.Figure()
         for traza in cls._trazas_squeeze(df_plot, fechas_str, visible=True):
             fig.add_trace(traza)
@@ -1033,7 +1033,7 @@ class IntradayChartsView:
         if marco in ("1D", "1W"):
             fechas_str = list(df_plot.index.strftime("%Y-%m-%d"))
         else:
-            fechas_str = list(df_plot.index.strftime("%m-%d %H:%M"))
+            fechas_str = list(df_plot.index.strftime("%d/%m %H:%M"))
         colores_vol = [
             "#26a69a" if c >= o else "#ef5350"
             for c, o in zip(df_plot["Close"], df_plot["Open"])

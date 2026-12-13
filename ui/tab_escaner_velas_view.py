@@ -866,27 +866,27 @@ class TabEscanerVelasView:
         df_scan_pag = df_join_pag[[c for c in cols_scan if c in df_join_pag.columns]]
         df_diag_pag = df_join_pag[[c for c in cols_presentes if c in df_join_pag.columns]]
 
-        st.subheader("1. Escáner de Volúmenes y Flujo Institucional (Apertura y RVOL)")
+        st.subheader("📊 Escáner de volumen y flujo institucional (apertura y RVOL)")
         config_num_scanner = {
             "Ticker": st.column_config.TextColumn("Ticker", help=AYUDA_COLUMNAS_TABLA["Ticker"]),
-            "Sesion": st.column_config.TextColumn("Sesion", help=AYUDA_COLUMNAS_TABLA["Sesion"]),
+            "Sesion": st.column_config.TextColumn("Sesión", help=AYUDA_COLUMNAS_TABLA["Sesion"]),
             "Precio": st.column_config.NumberColumn(
                 "Precio", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Precio"]
             ),
             "Var_Dia_%": st.column_config.NumberColumn(
-                "Var_Dia_%", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Var_Dia_%"]
+                "Var. día %", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Var_Dia_%"]
             ),
             "RVOL_Apertura": st.column_config.NumberColumn(
-                "RVOL_Apertura", format="%.2f", help=AYUDA_COLUMNAS_TABLA["RVOL_Apertura"]
+                "RVOL apertura", format="%.2f", help=AYUDA_COLUMNAS_TABLA["RVOL_Apertura"]
             ),
             "RVOL_Actual": st.column_config.NumberColumn(
-                "RVOL_Actual", format="%.2f", help=AYUDA_COLUMNAS_TABLA["RVOL_Actual"]
+                "RVOL actual", format="%.2f", help=AYUDA_COLUMNAS_TABLA["RVOL_Actual"]
             ),
             "Rango_ORB_%": st.column_config.NumberColumn(
-                "Rango_ORB_%", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Rango_ORB_%"]
+                "Rango ORB %", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Rango_ORB_%"]
             ),
             "Score_Actividad": st.column_config.NumberColumn(
-                "Score_Actividad", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Score_Actividad"]
+                "Score actividad", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Score_Actividad"]
             ),
         }
         if pag_tab2 is None:
@@ -902,7 +902,7 @@ class TabEscanerVelasView:
 
         st.divider()
 
-        st.subheader("2. Diagnóstico Numérico Puro")
+        st.subheader("🔢 Diagnóstico numérico")
         if isinstance(params, dict):
             _cfg_r_diag = resolver_config_r_calibracion(params)
             _etq_r_diag = _cfg_r_diag["etiqueta_r"]
@@ -922,7 +922,7 @@ class TabEscanerVelasView:
         config_num_diag = {
             "Ticker": st.column_config.TextColumn("Ticker", help=AYUDA_COLUMNAS_TABLA["Ticker"]),
             "Marco": st.column_config.TextColumn("Marco", help=AYUDA_COLUMNAS_TABLA["Marco"]),
-            "Hora_NY": st.column_config.TextColumn("Hora_NY", help=AYUDA_COLUMNAS_TABLA["Hora_NY"]),
+            "Hora_NY": st.column_config.TextColumn("Hora NY", help=AYUDA_COLUMNAS_TABLA["Hora_NY"]),
             "Regimen": st.column_config.TextColumn("Régimen", help=AYUDA_COLUMNAS_TABLA["Regimen"]),
             "Espacio": st.column_config.TextColumn(
                 _lbl_esp_diag, width="medium", help=_help_esp_diag
@@ -952,13 +952,13 @@ class TabEscanerVelasView:
                 "SuperTrend", help=AYUDA_COLUMNAS_TABLA["SuperTrend"]
             ),
             "BB_%B": st.column_config.NumberColumn(
-                "BB_%B", format="%.2f", help=AYUDA_COLUMNAS_TABLA["BB_%B"]
+                "BB %B", format="%.2f", help=AYUDA_COLUMNAS_TABLA["BB_%B"]
             ),
             "RSI_Val": st.column_config.NumberColumn(
-                "RSI_Val", format="%.2f", help=AYUDA_COLUMNAS_TABLA["RSI_Val"]
+                "RSI", format="%.2f", help=AYUDA_COLUMNAS_TABLA["RSI_Val"]
             ),
             "ADX_Val": st.column_config.NumberColumn(
-                "ADX_Val", format="%.2f", help=AYUDA_COLUMNAS_TABLA["ADX_Val"]
+                "ADX", format="%.2f", help=AYUDA_COLUMNAS_TABLA["ADX_Val"]
             ),
             "Plus_DI": st.column_config.NumberColumn(
                 "+DI", format="%.1f", help=AYUDA_COLUMNAS_TABLA["Plus_DI"]
@@ -976,13 +976,13 @@ class TabEscanerVelasView:
                 "Cierre Vela %", format="%.0f%%", help=AYUDA_COLUMNAS_TABLA["Cierre_Vela_%"]
             ),
             "CMF_Val": st.column_config.NumberColumn(
-                "CMF_Val", format="%.2f", help=AYUDA_COLUMNAS_TABLA["CMF_Val"]
+                "CMF", format="%.2f", help=AYUDA_COLUMNAS_TABLA["CMF_Val"]
             ),
             "Alpha_%": st.column_config.NumberColumn(
-                "Alpha_%", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Alpha_%"]
+                "Alpha %", format="%.2f", help=AYUDA_COLUMNAS_TABLA["Alpha_%"]
             ),
             "Ind_Neto": st.column_config.NumberColumn(
-                "Ind_Neto", format="%d", help=AYUDA_COLUMNAS_TABLA["Ind_Neto"]
+                "Ind. neto", format="%d", help=AYUDA_COLUMNAS_TABLA["Ind_Neto"]
             ),
             "Impulso": st.column_config.TextColumn(
                 "Impulso", width="medium", help=AYUDA_COLUMNAS_TABLA["Impulso"]
