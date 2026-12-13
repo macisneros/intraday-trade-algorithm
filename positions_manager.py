@@ -4,6 +4,8 @@ from datetime import date, datetime, time as dt_time, timedelta
 import json
 import math
 import os
+import shutil
+import tempfile
 import uuid
 from zoneinfo import ZoneInfo
 import numpy as np
@@ -328,16 +330,29 @@ class PositionManager:
         }
         return reg
 
+    @staticmethod
+    def _leer_json(ruta: str):
+        """Contenido JSON de `ruta`, o None si no existe o está dañado."""
+        if not os.path.exists(ruta):
+            return None
+        try:
+            with open(ruta, "r", encoding="utf-8") as fh:
+                return json.load(fh)
+        except Exception:
+            return None
+
     @classmethod
     def cargar_posiciones(cls) -> list[dict]:
         ruta = cls.ruta_archivo()
         if not os.path.exists(ruta):
             return []
-        try:
-            with open(ruta, "r", encoding="utf-8") as fh:
-                raw = json.load(fh)
-        except Exception:
-            return []
+        raw = cls._leer_json(ruta)
+        if raw is None:
+            # Archivo dañado (p. ej. corte a mitad de escritura con una versión anterior): se usa la copia
+            # de seguridad que se guarda en cada escritura, en vez de devolver una lista vacía.
+            raw = cls._leer_json(f"{ruta}.bak")
+            if raw is None:
+                return []
 
         lista = raw.get("posiciones", []) if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
         salida: list[dict] = []
@@ -360,8 +375,34 @@ class PositionManager:
             norm for norm in (cls._normalizar_registro(p) for p in (posiciones or [])) if norm is not None
         ]
         payload = {"version": 1, "posiciones": limpias}
-        with open(ruta, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, ensure_ascii=False, indent=2)
+        if os.path.exists(ruta):
+            if cls._leer_json(ruta) is not None:
+                # Copia de seguridad del último archivo bueno (la usa cargar_posiciones si el actual se daña).
+                try:
+                    shutil.copy2(ruta, f"{ruta}.bak")
+                except Exception:
+                    pass
+            else:
+                # Archivo dañado: se aparta en vez de sobrescribirlo, por si hay que recuperar algo a mano.
+                try:
+                    sello = datetime.now().strftime("%Y%m%d_%H%M%S")
+                    shutil.copy2(ruta, f"{ruta}.danado_{sello}")
+                except Exception:
+                    pass
+        # Escritura atómica: se escribe en un temporal y se reemplaza, así nunca queda un JSON a medias.
+        fd, ruta_tmp = tempfile.mkstemp(dir=carpeta or ".", prefix=".posiciones_", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False, indent=2)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(ruta_tmp, ruta)
+        except Exception:
+            try:
+                os.remove(ruta_tmp)
+            except OSError:
+                pass
+            raise
         return ruta
 
     @classmethod

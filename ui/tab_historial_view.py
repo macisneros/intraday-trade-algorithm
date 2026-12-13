@@ -1,4 +1,5 @@
 import json
+import time
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -100,8 +101,81 @@ def _auto_guardar_edicion_cb(editor_key: str) -> None:
         _aplicar_cambios_editor_por_id(cambios_por_id)
 
 
+_MAX_ENTRADAS_CACHE_CAL = 10
+
+
+def _recortar_cache(mapa: dict, maximo: int = _MAX_ENTRADAS_CACHE_CAL) -> None:
+    """Deja solo las `maximo` entradas más recientes (los dict conservan el orden de inserción)."""
+    while len(mapa) > maximo:
+        mapa.pop(next(iter(mapa)))
+
+
+def _firma_df(df: pd.DataFrame) -> tuple:
+    """Huella del contenido de un DataFrame (cambia si cambia cualquier celda)."""
+    return (
+        tuple(map(str, df.columns)),
+        len(df),
+        int(pd.util.hash_pandas_object(df.astype(str), index=True).sum()),
+    )
+
+
+def _firma_velas(datos_mtf, tickers) -> tuple:
+    """Huella barata de las velas de esos activos: objeto, nº de velas y última vela de cada marco."""
+    partes = []
+    for tk in sorted({str(t) for t in tickers}):
+        marcos = (datos_mtf or {}).get(tk) or {}
+        for marco in sorted(marcos):
+            df_m = marcos[marco]
+            if isinstance(df_m, pd.DataFrame):
+                ult = df_m.index[-1] if len(df_m) else None
+                partes.append((tk, marco, id(df_m), len(df_m), str(ult)))
+    return tuple(partes)
+
+
+def _evaluar_historial_cacheado(df_hist: pd.DataFrame, datos_mtf) -> pd.DataFrame:
+    """`evaluar_historial_con_datos` reutilizando el resultado si no cambió ni el historial ni las velas
+    (se recalcula como mucho cada minuto, por si el resultado depende de la hora)."""
+    try:
+        clave = (
+            _firma_df(df_hist),
+            _firma_velas(datos_mtf, df_hist["ticker"].unique() if "ticker" in df_hist.columns else []),
+            int(time.time() // 60),
+        )
+    except Exception:
+        clave = None
+    previo = st.session_state.get("_cache_eval_historial")
+    if clave is not None and isinstance(previo, tuple) and previo[0] == clave:
+        return previo[1].copy()
+    res = SignalHistoryManager.evaluar_historial_con_datos(df_hist, datos_mtf, persistir_resueltas=True)
+    if clave is not None:
+        st.session_state["_cache_eval_historial"] = (clave, res)
+    return res.copy()
+
+
+def _entrenar_calibrador_cacheado(df_comb: pd.DataFrame, **kwargs):
+    """`CalibradorProbabilidad.entrenar_desde_df` reutilizando el modelo si los datos y ajustes son iguales."""
+    try:
+        clave = (_firma_df(df_comb), tuple(sorted((k, str(v)) for k, v in kwargs.items())))
+    except Exception:
+        clave = None
+    mapa = st.session_state.setdefault("_cache_modelos_calibrador", {})
+    if clave is not None and clave in mapa:
+        return mapa[clave]
+    modelo = CalibradorProbabilidad.entrenar_desde_df(df_comb, **kwargs)
+    if clave is not None:
+        mapa[clave] = modelo
+        _recortar_cache(mapa, 4)
+    return modelo
+
+
 def _aplicar_cambios_editor_por_id(cambios_por_id: dict) -> None:
-    df_hist = SignalHistoryManager.cargar_historial()
+    # Leer, modificar y guardar bajo el bloqueo del historial: así no se pisan señales grabadas a la vez.
+    with SignalHistoryManager.bloqueo_historial():
+        _aplicar_cambios_editor_por_id_sin_lock(cambios_por_id)
+
+
+def _aplicar_cambios_editor_por_id_sin_lock(cambios_por_id: dict) -> None:
+    df_hist = SignalHistoryManager.cargar_historial(estricto=True)
     if df_hist.empty:
         return
 
@@ -201,6 +275,18 @@ class TabHistorialView:
     @staticmethod
     def _configs_r_grabadas() -> tuple[dict[str, dict], dict[str, int]]:
         """Configuraciones de 1R distintas encontradas en el historial grabado → ({clave_json: cfg}, {clave_json: n})."""
+        # Se recalcula solo si el historial cambió (cada guardado cambia su huella).
+        huella = SignalHistoryManager.huella_historial()
+        previo = st.session_state.get("_cache_configs_r_grabadas")
+        if huella is not None and isinstance(previo, tuple) and previo[0] == huella:
+            return dict(previo[1][0]), dict(previo[1][1])
+        res = TabHistorialView._configs_r_grabadas_sin_cache()
+        if huella is not None:
+            st.session_state["_cache_configs_r_grabadas"] = (huella, res)
+        return dict(res[0]), dict(res[1])
+
+    @staticmethod
+    def _configs_r_grabadas_sin_cache() -> tuple[dict[str, dict], dict[str, int]]:
         cfgs: dict[str, dict] = {}
         conteo: dict[str, int] = {}
         try:
@@ -806,6 +892,7 @@ class TabHistorialView:
                     df_velas_cal = pd.DataFrame()
                 st.session_state.setdefault("_cal_velas_ultima_por_marco", {})[str(marco_activo)] = df_velas_cal
                 velas_cache_map[key_cache_velas] = df_velas_cal
+                _recortar_cache(velas_cache_map)
                 errores_velas = df_velas_cal.attrs.get("errores", {}) if isinstance(df_velas_cal, pd.DataFrame) else {}
                 n_velas_cal = len(df_velas_cal) if isinstance(df_velas_cal, pd.DataFrame) else 0
                 msgs_velas: list[tuple[str, str]] = []
@@ -903,7 +990,7 @@ class TabHistorialView:
 
         df_comb = pd.concat(partes_df, ignore_index=True) if partes_df else pd.DataFrame()
         etq_fuente = "Historial + Velas" if usar_velas_cal else "Historial grabado"
-        modelo = CalibradorProbabilidad.entrenar_desde_df(
+        modelo = _entrenar_calibrador_cacheado(
             df_comb,
             marco=marco_eval_cal,
             fuente=etq_fuente,
@@ -917,6 +1004,7 @@ class TabHistorialView:
             st.session_state["_modelos_calibracion_por_firma"] = modelos_map
         if ajustes_objetivo_sel is None:
             modelos_map[(str(marco_activo), firma_cal, av_actual_txt)] = modelo
+            _recortar_cache(modelos_map)
         es_firma_tablero = ajustes_objetivo_sel is None and (
             (not cfg_r["gestion_riesgo_activa"])
             or abs(float(cfg_r["objetivo_r"]) - float(cfg_r_base["objetivo_r_base"])) < 1e-6
@@ -1169,11 +1257,7 @@ class TabHistorialView:
             )
             return
 
-        df_eval = SignalHistoryManager.evaluar_historial_con_datos(
-            df_hist,
-            datos_mtf,
-            persistir_resueltas=True,
-        )
+        df_eval = _evaluar_historial_cacheado(df_hist, datos_mtf)
         df_eval = df_eval.sort_values(
             by=["fecha_ny", "hora_ny"], ascending=[False, False]
         ).reset_index(drop=True)
@@ -1468,16 +1552,16 @@ class TabHistorialView:
                 suprimidas.add(_clave_fila(fila_b))
             st.session_state["_senales_suprimidas"] = suprimidas
 
-            df_actualizado = df_hist[~df_hist["id"].isin(ids_borrar)].reset_index(drop=True)
-            SignalHistoryManager.guardar_historial(df_actualizado)
+            # Borra por id sobre el historial actual (no sobre la copia de cuando se dibujó la página).
+            SignalHistoryManager.eliminar_senales_por_id(ids_borrar)
             st.session_state["_hist_editor_ver"] = ed_ver + 1
             _rerun_app()
 
-        df_export_src = df_f_vista if not df_f_vista.empty else df_f
-        csv_export = df_export_src[cols_export].to_csv(index=False).encode("utf-8")
+        df_export_src = (df_f_vista if not df_f_vista.empty else df_f)[cols_export].copy()
         a2.download_button(
             "⬇️ Descargar CSV",
-            data=csv_export,
+            # Se genera solo al pulsar (no en cada interacción).
+            data=lambda: df_export_src.to_csv(index=False).encode("utf-8"),
             file_name="historial_senales.csv",
             mime="text/csv",
             key="btn_descargar_historial_csv",

@@ -439,6 +439,9 @@ class ContextoMercadoMixin:
     def _metricas_orb_5m(df_5m: pd.DataFrame) -> tuple[float | None, float | None, float]:
         if df_5m is None or df_5m.empty:
             return None, None, 0.0
+        if len(df_5m) > 600 and isinstance(df_5m.index, pd.DatetimeIndex) and df_5m.index.is_monotonic_increasing:
+            # Solo cuenta el último día: basta con la cola (un día de 5m, con pre y post, son 192 velas).
+            df_5m = df_5m.iloc[-600:]
         fechas_5m = (
             df_5m["Fecha"]
             if "Fecha" in df_5m.columns

@@ -404,7 +404,10 @@ def _construir_series_historicas(
             if "Fecha" in df_5m.columns
             else pd.Series(df_5m.index.date, index=df_5m.index)
         )
-        for d_val, grp in df_5m.groupby(fechas_5m):
+        # Solo hace falta el ORB de los días de la ventana (no de todo el histórico de 5m).
+        en_ventana = fechas_5m.isin(set(pd.unique(fechas_m))).to_numpy()
+        df_5m_orb = df_5m[en_ventana]
+        for d_val, grp in df_5m_orb.groupby(fechas_5m[en_ventana]):
             orb_df = grp.between_time("09:30", "09:44")
             if not orb_df.empty and not grp.empty:
                 oh = float(orb_df["High"].max())

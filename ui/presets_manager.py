@@ -5,6 +5,7 @@ from datetime import datetime
 import json
 import os
 import config
+from escritura_atomica import escribir_texto_atomico
 from positions_manager import normalizar_condiciones_cierre
 from ui.table_controls import (
     CLAVE_CFG_A_TABLA_KEY,
@@ -574,8 +575,7 @@ class PresetManager:
         if carpeta:
             os.makedirs(carpeta, exist_ok=True)
         payload = {"version": 1, "presets": presets}
-        with open(ruta, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, ensure_ascii=False, indent=2)
+        escribir_texto_atomico(ruta, json.dumps(payload, ensure_ascii=False, indent=2))
         return ruta
 
     @classmethod

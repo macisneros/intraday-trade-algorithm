@@ -9,6 +9,7 @@ import base64
 import pandas as pd
 import requests
 import streamlit as st
+from escritura_atomica import escribir_texto_atomico
 from ui.browser_notifications import BrowserNotifier
 
 
@@ -175,10 +176,7 @@ class NtfyNotifier:
                     data = {}
             data[clave] = valor
             try:
-                ruta.write_text(
-                    json.dumps(data, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                )
+                escribir_texto_atomico(ruta, json.dumps(data, ensure_ascii=False, indent=2))
             except Exception:
                 pass
 
@@ -446,10 +444,7 @@ class NtfyNotifier:
     def _guardar_historial_archivo(self, ruta: Path, historial: dict) -> None:
         with _NTFY_HIST_LOCK:
             try:
-                ruta.write_text(
-                    json.dumps(historial, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                )
+                escribir_texto_atomico(ruta, json.dumps(historial, ensure_ascii=False, indent=2))
             except Exception:
                 pass
 

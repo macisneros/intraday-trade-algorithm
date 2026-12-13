@@ -229,6 +229,11 @@ def actualizar(id_trabajo: str, **cambios) -> bool:
         estado_nuevo = cambios.pop("estado", None)
         if cancelado:
             estado_nuevo = "cancelado"
+        elif t["estado"] in ESTADOS_FINALES and estado_nuevo not in ESTADOS_FINALES:
+            # Ya se dio por terminado (p. ej. la interfaz lo marcó como error porque el latido caducó):
+            # no se reabre, y se pide al motor que deje de trabajar en él.
+            estado_nuevo = t["estado"]
+            cancelado = True
         info = {k: v for k, v in t.items() if k not in ("id", "tipo", "estado", "cancelar", "consumido", "creado", "actualizado")}
         info.update(cambios)
         con.execute(

@@ -16,6 +16,8 @@ import pickle
 import time
 from pathlib import Path
 
+from escritura_atomica import escribir_bytes_atomico
+
 _MOTOR_ESTADO_REV = 2
 
 # Si el latido tiene más de esto, se considera que el motor está detenido.
@@ -45,9 +47,9 @@ def ruta_historial_ntfy_motor() -> Path:
 
 
 def _escribir_atomico(ruta: Path, datos: bytes) -> None:
-    tmp = ruta.with_name(ruta.name + f".tmp{os.getpid()}")
-    tmp.write_bytes(datos)
-    os.replace(tmp, ruta)
+    # Temporal único por escritura (no solo por proceso: la app escribe desde varios hilos) y solo
+    # legible por el usuario (la foto de configuración lleva el tema de ntfy).
+    escribir_bytes_atomico(ruta, datos, permisos=0o600)
 
 
 # ---------------------------------------------------------------- latido
@@ -85,6 +87,51 @@ def motor_activo(ahora: float | None = None) -> bool:
     except (TypeError, ValueError):
         return False
     return 0 <= edad <= SEGUNDOS_LATIDO_VIGENTE
+
+
+_CICLO_NO_SANO = {
+    "error": "su último ciclo falló",
+    "sin_config": "no tiene la configuración de la interfaz",
+    "sin_datos": "no consiguió descargar velas",
+}
+
+
+def salud_motor(ahora: float | None = None) -> dict:
+    """{"activo", "sano", "motivo"}: `activo` si el latido está vigente; `sano` si además su último ciclo
+    funcionó y no lleva colgado más de 2 velas (el latido lo escribe otro hilo: puede seguir llegando
+    aunque los ciclos fallen o se queden colgados en una descarga)."""
+    ahora = time.time() if ahora is None else float(ahora)
+    if not motor_activo(ahora):
+        return {"activo": False, "sano": False, "motivo": ""}
+    lat = leer_latido() or {}
+    try:
+        import config
+
+        intervalo = float(getattr(config, "SYNC_INTERVALO_SEG", 300))
+    except Exception:
+        intervalo = 300.0
+    limite_seg = 2 * intervalo + 120.0
+    ultimo = lat.get("ultimo_ciclo") if isinstance(lat.get("ultimo_ciclo"), dict) else None
+    try:
+        if ultimo is None:
+            # Recién arrancado: se le da margen hasta su primer ciclo.
+            if ahora - float(lat.get("inicio", ahora)) > limite_seg:
+                return {"activo": True, "sano": False, "motivo": "no ha completado ningún ciclo"}
+            return {"activo": True, "sano": True, "motivo": ""}
+        estado = str(ultimo.get("estado", ""))
+        if estado in _CICLO_NO_SANO:
+            detalle = str(ultimo.get("detalle", "") or "").strip()
+            motivo = _CICLO_NO_SANO[estado] + (f" ({detalle[:120]})" if detalle else "")
+            return {"activo": True, "sano": False, "motivo": motivo}
+        if ahora - float(ultimo.get("ts", ahora)) > limite_seg:
+            return {"activo": True, "sano": False, "motivo": "su ciclo lleva varios minutos sin terminar"}
+    except (TypeError, ValueError):
+        pass
+    return {"activo": True, "sano": True, "motivo": ""}
+
+
+def motor_sano(ahora: float | None = None) -> bool:
+    return bool(salud_motor(ahora).get("sano"))
 
 
 # ---------------------------------------------------------------- foto de configuración

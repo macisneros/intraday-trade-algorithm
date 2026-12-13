@@ -302,9 +302,11 @@ class IntradayDashboardApp:
                         "extra_tickers": [str(t).strip().upper() for t in (extra_tickers or []) if str(t).strip()],
                     }
                 )
-            activo = motor_estado.motor_activo()
+            salud = motor_estado.salud_motor()
         except Exception:
-            activo = False
+            salud = {"activo": False, "sano": False, "motivo": ""}
+        # Solo se le cede la grabación y el ntfy de señales si el motor está encendido Y funciona.
+        activo = bool(salud.get("sano"))
         # Siempre se reserva el hueco en el sidebar (vacío si el motor no corre): el auto-refresco
         # (fragmento) no puede escribir en el sidebar en un sitio que la última ejecución completa
         # no ocupó, p. ej. si el motor arrancó después de cargar la página.
@@ -313,6 +315,11 @@ class IntradayDashboardApp:
             hueco_motor.caption(
                 "🛰️ **Motor en segundo plano activo:** él graba las señales en vivo y envía las "
                 "notificaciones ntfy de señales, aunque cierres esta ventana."
+            )
+        elif salud.get("activo"):
+            hueco_motor.warning(
+                f"⚠️ **El motor está encendido pero {salud.get('motivo') or 'no funciona bien'}.** "
+                "Mientras tanto esta ventana graba las señales y envía los avisos. Revisa `.motor/motor.log`."
             )
         return activo
 

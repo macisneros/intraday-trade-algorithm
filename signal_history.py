@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime
 import io
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -113,6 +114,16 @@ if _TLS_BLOQUEO is None:
     setattr(_sys, "_warren_tls_bloqueo_historial", _TLS_BLOQUEO)
 
 _TABLA_SENALES = "senales"
+
+_log = logging.getLogger(__name__)
+
+
+class HistorialNoLegible(RuntimeError):
+    """No se pudo leer el historial (base bloqueada, error de disco...): NO es lo mismo que "vacío"."""
+
+
+class HistorialProtegido(RuntimeError):
+    """Se intentó guardar un historial con menos señales de las que hay, sin pedir borrar explícitamente."""
 
 ALCANCES_GRABACION_SENALES: tuple[str, ...] = (
     "Todos los activos",
@@ -324,7 +335,10 @@ class SignalHistoryManager:
         return pd.DataFrame(columns=COLUMNAS_HISTORIAL)
 
     @classmethod
-    def cargar_historial(cls) -> pd.DataFrame:
+    def cargar_historial(cls, estricto: bool = False) -> pd.DataFrame:
+        """Historial completo. Si la lectura falla devuelve vacío (para mostrar), salvo con `estricto=True`,
+        que lanza `HistorialNoLegible`: lo usan las rutas que leen, modifican y vuelven a guardar, para no
+        confundir un error de lectura con un historial vacío (y acabar sobrescribiéndolo)."""
         # Fuente de verdad: base de datos SQLite (el CSV queda como copia exportada).
         try:
             con = cls._conectar_db()
@@ -336,7 +350,10 @@ class SignalHistoryManager:
             if df.empty:
                 return cls.df_vacio()
             df = df.fillna("").astype(str)
-        except Exception:
+        except Exception as exc:
+            if estricto:
+                raise HistorialNoLegible(str(exc)) from exc
+            _log.warning("No se pudo leer el historial de señales: %s", exc)
             return cls.df_vacio()
 
         for col in COLUMNAS_HISTORIAL:
@@ -375,7 +392,71 @@ class SignalHistoryManager:
         return df
 
     @classmethod
-    def guardar_historial(cls, df: pd.DataFrame) -> str:
+    def contar_senales(cls) -> int:
+        """Nº de señales grabadas, sin cargar el historial entero (para mostrar el total)."""
+        try:
+            con = cls._conectar_db()
+            try:
+                fila = con.execute(
+                    f'SELECT COUNT(*) FROM "{_TABLA_SENALES}" WHERE TRIM("ticker") <> \'\''
+                ).fetchone()
+            finally:
+                con.close()
+            return int(fila[0]) if fila else 0
+        except Exception:
+            return 0
+
+    @classmethod
+    def huella_historial(cls) -> tuple | None:
+        """Huella barata del historial (nº de filas, ids extremos, tamaño de los textos de configuración):
+        cambia si se graban, borran o editan señales. None si falla."""
+        try:
+            con = cls._conectar_db()
+            try:
+                fila = con.execute(
+                    f'SELECT COUNT(*), MIN("id"), MAX("id"), TOTAL(LENGTH("config_snapshot")), '
+                    f'TOTAL(LENGTH("exito_1r")), TOTAL(LENGTH("nota")) FROM "{_TABLA_SENALES}"'
+                ).fetchone()
+            finally:
+                con.close()
+            return tuple(fila) if fila else None
+        except Exception:
+            return None
+
+    @classmethod
+    def _respaldar_db(cls, con: sqlite3.Connection) -> None:
+        """Copia de seguridad de la base antes de borrar señales (se sobrescribe la anterior)."""
+        try:
+            destino = sqlite3.connect(f"{cls.ruta_db()}.respaldo_antes_de_borrar")
+            try:
+                con.backup(destino)
+            finally:
+                destino.close()
+        except Exception as exc:
+            _log.warning("No se pudo respaldar el historial antes de borrar: %s", exc)
+
+    @classmethod
+    def eliminar_senales_por_id(cls, ids) -> int:
+        """Borra solo las señales con esos ids, sobre el historial ACTUAL (no pisa las que se hayan
+        grabado mientras tanto). Devuelve cuántas se borraron."""
+        ids_set = {str(i) for i in (ids or [])}
+        if not ids_set:
+            return 0
+        with cls.bloqueo_historial():
+            actual = cls.cargar_historial(estricto=True)
+            if actual.empty:
+                return 0
+            mask = actual["id"].astype(str).isin(ids_set)
+            n = int(mask.sum())
+            if n:
+                cls.guardar_historial(actual[~mask].reset_index(drop=True), permitir_borrar=True)
+            return n
+
+    @classmethod
+    def guardar_historial(cls, df: pd.DataFrame, permitir_borrar: bool = False) -> str:
+        """Reescribe el historial. Si `df` trae MENOS señales de las que hay guardadas y no se pide
+        `permitir_borrar`, no guarda nada y lanza `HistorialProtegido` (evita perder señales por una
+        lectura fallida o una copia vieja). Antes de borrar señales deja una copia de seguridad."""
         ruta = cls.ruta_csv()
         carpeta = os.path.dirname(ruta)
         if carpeta:
@@ -404,6 +485,15 @@ class SignalHistoryManager:
         with cls.bloqueo_historial():
             con = cls._conectar_db()
             try:
+                n_guardadas = con.execute(
+                    f'SELECT COUNT(*) FROM "{_TABLA_SENALES}" WHERE TRIM("ticker") <> \'\''
+                ).fetchone()[0]
+                if len(df_txt) < n_guardadas:
+                    if not permitir_borrar:
+                        raise HistorialProtegido(
+                            f"Se iban a guardar {len(df_txt)} señales sobre {n_guardadas}: no se guarda."
+                        )
+                    cls._respaldar_db(con)
                 con.execute("BEGIN IMMEDIATE")
                 try:
                     con.execute(f'DELETE FROM "{_TABLA_SENALES}"')
@@ -427,7 +517,7 @@ class SignalHistoryManager:
 
     @classmethod
     def limpiar_historial(cls) -> None:
-        cls.guardar_historial(cls.df_vacio())
+        cls.guardar_historial(cls.df_vacio(), permitir_borrar=True)
 
     @staticmethod
     def _extraer_precio_y_vela(
@@ -791,20 +881,24 @@ class SignalHistoryManager:
             direccion_grabacion = params.get("grabar_direccion")
         filtro_direccion = normalizar_direccion_grabacion(direccion_grabacion)
 
-        hist = cls.cargar_historial()
+        try:
+            hist = cls.cargar_historial(estricto=True)
+        except HistorialNoLegible as exc:
+            # Sin poder leer lo ya grabado no se graba nada (se reintenta en la siguiente vela).
+            _log.warning("No se graban señales: no se pudo leer el historial (%s)", exc)
+            return 0
         claves_existentes: set[tuple[str, str, str, str]] = set()
         if isinstance(claves_suprimidas, (set, list, tuple)):
             claves_existentes.update(claves_suprimidas)
         if not hist.empty:
-            for _, r in hist.iterrows():
-                claves_existentes.add(
-                    (
-                        str(r["fecha_ny"]).strip(),
-                        str(r["marco"]).strip(),
-                        str(r["ticker"]).strip().upper(),
-                        str(r["veredicto"]).strip().upper(),
-                    )
+            claves_existentes.update(
+                zip(
+                    hist["fecha_ny"].astype(str).str.strip(),
+                    hist["marco"].astype(str).str.strip(),
+                    hist["ticker"].astype(str).str.strip().str.upper(),
+                    hist["veredicto"].astype(str).str.strip().str.upper(),
                 )
+            )
 
         nuevas_filas: list[dict] = []
         marco_str = str(marco or "5m").strip()
@@ -1492,7 +1586,7 @@ class SignalHistoryManager:
         por_id = df_res.set_index(df_res["id"].astype(str))[cols_res]
         por_id = por_id[~por_id.index.duplicated(keep="last")]
         with cls.bloqueo_historial():
-            actual = cls.cargar_historial()
+            actual = cls.cargar_historial(estricto=True)
             if actual.empty:
                 return
             ids = actual["id"].astype(str)

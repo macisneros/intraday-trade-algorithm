@@ -246,5 +246,5 @@ def ejecutar_ciclo(memoria: dict) -> dict:
                 notificador.procesar_avisos_pestana3(cuadro_est, marco=marco, datos_mtf=datos_mtf) or 0
             )
         except Exception:
-            pass
+            _log.exception("Avisos de la pestaña 3 (ntfy) con error")
     return resumen

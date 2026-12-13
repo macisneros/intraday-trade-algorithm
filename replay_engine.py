@@ -82,6 +82,7 @@ def obtener_instantes_disponibles(
             orden_tickers.append(tk)
 
     mejor_idx: pd.DatetimeIndex | None = None
+    df_mejor = None
     for tk in orden_tickers:
         info = datos_mtf.get(tk)
         if not isinstance(info, dict):
@@ -91,17 +92,30 @@ def obtener_instantes_disponibles(
         if idx_ny is not None and len(idx_ny) > 0:
             if mejor_idx is None or len(idx_ny) > len(mejor_idx):
                 mejor_idx = idx_ny
+                df_mejor = df_m
                 if tk == "SPY":
                     break
 
     if mejor_idx is None or len(mejor_idx) == 0:
         return []
 
-    idx_unico = pd.DatetimeIndex(sorted(mejor_idx.unique()))
     min_velas = MIN_VELAS_REPLAY.get(marco_str, 10)
+    # Se llama en cada interacción con los mismos datos: se reutiliza la lista si no cambiaron las velas.
+    clave = (id(df_mejor), len(mejor_idx), str(mejor_idx[0]), str(mejor_idx[-1]), marco_str, min_velas)
+    with _LOCK_CACHE_INSTANTES:
+        previo = _CACHE_INSTANTES.get(clave)
+    if previo is not None:
+        return list(previo)
+
+    idx_unico = mejor_idx.unique().sort_values()
     if len(idx_unico) > min_velas:
         idx_unico = idx_unico[min_velas:]
-    return list(idx_unico)
+    lista = list(idx_unico)
+    with _LOCK_CACHE_INSTANTES:
+        _CACHE_INSTANTES[clave] = lista
+        while len(_CACHE_INSTANTES) > 6:
+            _CACHE_INSTANTES.popitem(last=False)
+    return list(lista)
 
 
 def buscar_indice_instante(
@@ -224,8 +238,12 @@ def _construir_semanal_sin_fuga(
 # Memoria de recortes ya calculados: el mismo ticker, con los mismos datos base y el mismo
 # instante, produce siempre el mismo recorte. Acelera regrabar un rango o moverse por Replay.
 _CACHE_RECORTES: "OrderedDict[tuple, dict[str, pd.DataFrame]]" = OrderedDict()
-_MAX_CACHE_RECORTES = 400
+# Cada entrada (un activo en un instante) ocupa unos 3,8 MB: 400 llegaban a ~1,5 GB de memoria.
+_MAX_CACHE_RECORTES = 120
+
+_CACHE_INSTANTES: "OrderedDict[tuple, list]" = OrderedDict()
 _LOCK_CACHE_RECORTES = threading.Lock()
+_LOCK_CACHE_INSTANTES = threading.Lock()
 
 
 def _firma_info_ticker(info: dict) -> tuple:

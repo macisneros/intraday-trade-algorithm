@@ -1,4 +1,5 @@
 from datetime import date as dt_date, datetime, time as dt_time
+import html
 import math
 import re
 import config
@@ -1369,7 +1370,7 @@ class TabEscanerVelasView:
                     st.markdown(
                         "<div style='font-size:0.82rem;padding:3px 10px;border-radius:6px;"
                         f"border-left:4px solid {color};background:{fondo};'>"
-                        f"🧱 <b>{tk}</b> ({marco}) · <b>{nv['tipo']} {marcos_txt}</b> cerca en "
+                        f"🧱 <b>{html.escape(str(tk))}</b> ({html.escape(str(marco))}) · <b>{nv['tipo']} {marcos_txt}</b> cerca en "
                         f"<b>${nv['nivel']:,.2f}</b> ({nombres_txt}) · {dist_txt}</div>",
                         unsafe_allow_html=True,
                     )
@@ -1519,7 +1520,7 @@ class TabEscanerVelasView:
                 st.markdown(
                     "<div style='font-size:0.82rem;padding:3px 10px;border-radius:6px;"
                     "border-left:4px solid #c084fc;background:rgba(192,132,252,0.12);'>"
-                    f"🔀 <b>{av['ticker']}</b> ({av['marco']}) · Posible divergencia: giro {av['dir']} "
+                    f"🔀 <b>{html.escape(str(av['ticker']))}</b> ({html.escape(str(av['marco']))}) · Posible divergencia: giro {av['dir']} "
                     f"{sentido}{nivel_txt} · <b>{cuando}</b>{hace}{estado}</div>",
                     unsafe_allow_html=True,
                 )
@@ -1637,7 +1638,7 @@ class TabEscanerVelasView:
                 st.markdown(
                     "<div style='font-size:0.82rem;padding:3px 10px;border-radius:6px;"
                     "border-left:4px solid #f59e0b;background:rgba(245,158,11,0.12);'>"
-                    f"⚡ <b>{av['ticker']}</b> ({av['marco']}) · Quiebre brusco de Impulso · "
+                    f"⚡ <b>{html.escape(str(av['ticker']))}</b> ({html.escape(str(av['marco']))}) · Quiebre brusco de Impulso · "
                     f"{flecha} {av['desde']} → NEUTRAL · <b>{cuando}</b>{hace}</div>",
                     unsafe_allow_html=True,
                 )
@@ -1775,7 +1776,7 @@ class TabEscanerVelasView:
                 st.markdown(
                     "<div style='font-size:0.82rem;padding:3px 10px;border-radius:6px;"
                     "border-left:4px solid #f97316;background:rgba(249,115,22,0.14);'>"
-                    f"🐢 <b>{av['ticker']}</b> ({av['marco']}) · Impulso frenando: {flecha} {texto_estado}"
+                    f"🐢 <b>{html.escape(str(av['ticker']))}</b> ({html.escape(str(av['marco']))}) · Impulso frenando: {flecha} {texto_estado}"
                     f"{precio_txt} · <b>{cuando}</b>{hace}{estructura_txt}{estado_txt}</div>",
                     unsafe_allow_html=True,
                 )
@@ -2510,7 +2511,7 @@ class TabEscanerVelasView:
         # Votos por vela (mismos datos que los mapas de calor); solo se calculan si se eligen.
         try:
             p = params or {}
-            advisor_votos = MultiTimeframeIntradayAdvisor(
+            kwargs_votos = dict(
                 filtros_combustible_activos=p.get("filtros_combustible_activos", False),
                 rvol_min_senal=p.get("rvol_min_senal", 1.10),
                 rvol_min_ruptura=p.get("rvol_min_ruptura", 1.25),
@@ -2521,13 +2522,30 @@ class TabEscanerVelasView:
             df_visibles_votos = IntradayChartsView.recortar_velas_visibles(
                 df_marco_votos, es_swing, hora_desde, 120
             )
-            df_votos = IntradayChartsView.votos_por_vela(
-                advisor_votos,
-                df_marco_votos,
-                datos_mtf[ticker_chart].get("5m"),
-                es_swing,
-                df_visibles_votos,
+            df_5m_votos = datos_mtf[ticker_chart].get("5m")
+            # Caché por sesión (como Confluencia (EMA)): solo se recalcula si cambian las velas, la vista
+            # o los ajustes con los que se evalúa.
+            clave_votos = (
+                str(ticker_chart), str(marco_activo), es_swing,
+                len(df_marco_votos), str(df_marco_votos.index[-1]) if len(df_marco_votos) else "",
+                str(df_visibles_votos.index[0]) if len(df_visibles_votos) else "",
+                str(df_visibles_votos.index[-1]) if len(df_visibles_votos) else "",
+                len(df_5m_votos) if isinstance(df_5m_votos, pd.DataFrame) else 0,
+                str(df_5m_votos.index[-1]) if isinstance(df_5m_votos, pd.DataFrame) and len(df_5m_votos) else "",
+                repr(sorted(kwargs_votos.items())),
             )
+            cache_votos = st.session_state.get("_tab3_cache_votos")
+            if isinstance(cache_votos, tuple) and cache_votos[0] == clave_votos:
+                df_votos = cache_votos[1]
+            else:
+                df_votos = IntradayChartsView.votos_por_vela(
+                    MultiTimeframeIntradayAdvisor(**kwargs_votos),
+                    df_marco_votos,
+                    df_5m_votos,
+                    es_swing,
+                    df_visibles_votos,
+                )
+                st.session_state["_tab3_cache_votos"] = (clave_votos, df_votos)
             if not df_votos.empty:
                 st.plotly_chart(
                     IntradayChartsView.alinear_con_precio(IntradayChartsView.graficar_barras_votos_tiempo(

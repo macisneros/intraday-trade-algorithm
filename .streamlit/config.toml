@@ -2,5 +2,8 @@
 toolbarMode = "minimal"
 
 [server]
+# Solo accesible desde este equipo (sin contraseña, cualquiera en la red podría usar la app).
+# Docker lo cambia al arrancar con --server.address=0.0.0.0.
+address = "localhost"
 runOnSave = true
 fileWatcherType = "auto"

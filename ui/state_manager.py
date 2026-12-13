@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 import config
 from positions_manager import CONDICIONES_CIERRE_DEFAULT, normalizar_condiciones_cierre
+from escritura_atomica import escribir_texto_atomico
 from stop_loss_calculator import METODOS_SL_VALIDOS as _METODOS_SL_VALIDOS, normalizar_metodo_sl
 from ui.presets_manager import ORDEN_SECCIONES_PRESET, SECCIONES_PRESET, PresetManager
 from ui.sidebar_helpers import (
@@ -2140,7 +2141,7 @@ class IntradayStateManager:
             {"parametro": "mult_evento_macro", "valor": str(float(params.get("mult_evento_macro", 0.65)))},
             {"parametro": "eventos_macro", "valor": eventos_json},
         ]
-        pd.DataFrame(filas).to_csv(ruta_csv, index=False)
+        escribir_texto_atomico(ruta_csv, pd.DataFrame(filas).to_csv(index=False))
         return ruta_csv
 
     @classmethod

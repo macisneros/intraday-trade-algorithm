@@ -111,7 +111,8 @@ def _datos_motor_para(slot_sync: int, config_desc: list, requeridos: list, ahora
     if me is None:
         return None, False
     try:
-        if not me.motor_activo():
+        # Si el motor está encendido pero sus ciclos fallan o están colgados, no se le espera.
+        if not me.motor_sano():
             return None, False
         meta = me.leer_meta_datos_vivo()
     except Exception:
@@ -213,7 +214,8 @@ def _verificar_ticker_en_yf(ticker_norm: str) -> bool:
         return False
 
 
-@st.cache_data(ttl=300, show_spinner="Descargando velas intradía...")
+# max_entries: cada entrada son ~70 MB de velas; sin límite se acumulaban durante el TTL.
+@st.cache_data(ttl=300, max_entries=3, show_spinner="Descargando velas intradía...")
 def cargar_intradia_cacheado(
     tickers_tuple: tuple[str, ...],
     periodo: str,
@@ -253,7 +255,7 @@ def cargar_diario_semanal_cacheado(
     return datos, time.time()
 
 
-@st.cache_data(ttl=290, show_spinner="Descargando velas...")
+@st.cache_data(ttl=290, max_entries=3, show_spinner="Descargando velas...")
 def cargar_datos_cacheados(
     tickers_tuple: tuple[str, ...],
     periodo: str,

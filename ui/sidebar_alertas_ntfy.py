@@ -1427,7 +1427,7 @@ def render_registro_senales(
                 return f"Específicos ({len(tks_esp)})"
             return "Todos"
 
-        n_grabadas = len(SignalHistoryManager.cargar_historial())
+        n_grabadas = SignalHistoryManager.contar_senales()  # COUNT(*), sin cargar el historial entero
         if modo_replay_prev and grabar_retro:
             st.caption(
                 f"📼 Grabación retrospectiva activa ({_fmt_alc_cap(grabar_retro_alcance, grabar_retro_tickers)}{_fmt_dir_cap()}) · "

@@ -24,7 +24,7 @@ done
 MOTOR_PID=""
 UI_PID=""
 detener_todo() {
-  trap - EXIT INT TERM
+  trap - EXIT INT TERM HUP
   if [ -n "$UI_PID" ] && kill -0 "$UI_PID" 2>/dev/null; then
     kill "$UI_PID" 2>/dev/null || true
   fi
@@ -34,7 +34,7 @@ detener_todo() {
   fi
   wait 2>/dev/null || true
 }
-trap detener_todo EXIT INT TERM
+trap detener_todo EXIT INT TERM HUP  # HUP: cerrar la ventana de Terminal
 
 if [ "$CON_MOTOR" = "1" ]; then
   # Misma carpeta que usa el motor para su estado (TRADING_MOTOR_DIR en Docker)

@@ -479,7 +479,13 @@ class MultiTimeframeIntradayAdvisor(
                 rango_orb = 0.0
                 if isinstance(df_5m, pd.DataFrame) and not df_5m.empty:
                     corte = idx[pos] if pos < len(idx) else None
-                    sub_5 = df_5m[df_5m.index < corte] if corte is not None else df_5m
+                    if corte is None:
+                        sub_5 = df_5m
+                    elif df_5m.index.is_monotonic_increasing:
+                        # Mismo resultado que la máscara index < corte, sin recorrer todo el 5m.
+                        sub_5 = df_5m.iloc[: df_5m.index.searchsorted(corte, side="left")]
+                    else:
+                        sub_5 = df_5m[df_5m.index < corte]
                     if not es_swing and not sub_5.empty:
                         orb_h, orb_l, rango_orb = self._metricas_orb_5m(sub_5)
                 ind_k = self._evaluar_indicadores(sub_m, es_swing=es_swing) or {}
@@ -758,7 +764,9 @@ class MultiTimeframeIntradayAdvisor(
         df_m = self._asegurar_indicadores(df_raw)
         dfs_prep: dict[str, pd.DataFrame | None] = {}
         for m in self.MARCOS_VALIDOS:
-            if (
+            if m == marco:
+                dfs_prep[m] = df_m  # ya preparado arriba (antes se preparaba dos veces)
+            elif (
                 m in datos_mtf[ticker]
                 and datos_mtf[ticker][m] is not None
                 and not datos_mtf[ticker][m].empty
