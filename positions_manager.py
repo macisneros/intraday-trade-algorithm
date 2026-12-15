@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 import config
+from advisor.desaceleracion import VEREDICTOS_NEUTRALES
 
 
 TZ_NY = ZoneInfo("America/New_York")
@@ -717,7 +718,7 @@ class PositionManager:
             evaluaciones_reglas.append((hit_desac, f"Veredicto {veredicto_motor}"))
 
         if cond["en_neutral"]:
-            hit_neu = ver_up in ("ESPERAR / NEUTRAL", "NEUTRAL")
+            hit_neu = ver_up in VEREDICTOS_NEUTRALES
             evaluaciones_reglas.append((hit_neu, f"Veredicto {veredicto_motor}"))
 
         if cond["en_senal_contraria"]:
@@ -2424,7 +2425,7 @@ class PositionManager:
                     impulso_pct_motor = max(0.0, min(100.0, 100.0 - float(decel_raw)))
                 elif decel_raw is not None and decel_raw > 0.0:
                     impulso_pct_motor = max(0.0, min(100.0, 100.0 - float(decel_raw)))
-            elif ver_up in ("ESPERAR / NEUTRAL", "NEUTRAL"):
+            elif ver_up in VEREDICTOS_NEUTRALES:
                 impulso_pct_motor = 0.0
 
         # Evaluar condiciones de salida basadas en el motor Warren

@@ -14,7 +14,12 @@ from advisor.desaceleracion import (
     ESTADO_COMPRA_DESAC,
     ESTADO_VENTA,
     ESTADO_VENTA_DESAC,
+    VEREDICTO_NEUTRAL_LATERAL,
+    VEREDICTOS_NEUTRALES,
+    MARCOS_REINICIO_SESION,
     _construir_series_historicas,
+    _velas_confirmacion,
+    estado_senal_simple,
     evaluar_maquina_estados_tendencia,
     normalizar_sensibilidad_desaceleracion,
 )
@@ -124,6 +129,21 @@ class MultiTimeframeIntradayAdvisor(
         ),
         desac_umbral_bajar: float = getattr(
             config, "DESAC_UMBRAL_BAJAR", 7.0
+        ),
+        confirmacion_entrada_activa: bool = getattr(
+            config, "CONFIRMACION_ENTRADA_ACTIVA", False
+        ),
+        confirmacion_entrada_velas: int = getattr(
+            config, "CONFIRMACION_ENTRADA_VELAS", 2
+        ),
+        confirmacion_quiebre_activa: bool = getattr(
+            config, "CONFIRMACION_QUIEBRE_ACTIVA", False
+        ),
+        confirmacion_quiebre_velas: int = getattr(
+            config, "CONFIRMACION_QUIEBRE_VELAS", 2
+        ),
+        etiqueta_neutral_lateral: bool = getattr(
+            config, "ETIQUETA_NEUTRAL_LATERAL", False
         ),
         desac_salida_personalizada_activa: bool = getattr(
             config, "DESAC_SALIDA_PERSONALIZADA_ACTIVA", False
@@ -327,6 +347,11 @@ class MultiTimeframeIntradayAdvisor(
         self.desac_umbral_bajar = float(
             np.clip(float(desac_umbral_bajar), 2.0, 9.5)
         )
+        self.confirmacion_entrada_activa = bool(confirmacion_entrada_activa)
+        self.confirmacion_entrada_velas = int(np.clip(int(confirmacion_entrada_velas), 2, 5))
+        self.confirmacion_quiebre_activa = bool(confirmacion_quiebre_activa)
+        self.confirmacion_quiebre_velas = int(np.clip(int(confirmacion_quiebre_velas), 2, 5))
+        self.etiqueta_neutral_lateral = bool(etiqueta_neutral_lateral)
         self.desac_salida_personalizada_activa = bool(
             desac_salida_personalizada_activa
         )
@@ -1158,6 +1183,8 @@ class MultiTimeframeIntradayAdvisor(
             "desac_recientes": [],
             "serie_confluencia": [],
         }
+        estado_simple_calculado = False
+        direccion_simple = None
         if self.deteccion_desaceleracion_activa:
             fsm_info = evaluar_maquina_estados_tendencia(
                 advisor=self,
@@ -1180,26 +1207,48 @@ class MultiTimeframeIntradayAdvisor(
                 umbral_confluencia_bajar=self.desac_umbral_bajar,
             )
 
-        elif int(getattr(config, "CONFLUENCIA_EMA_PERIODO", 9)) > 0:
+        else:
             # Sin Impulso no se reconstruye la Confluencia de las velas anteriores: se calcula aquí
-            # solo para la columna "Confluencia (EMA)" (no cambia el veredicto).
-            try:
-                series_conf = _construir_series_historicas(
-                    advisor=self,
-                    ticker=ticker,
-                    marco=marco,
-                    df_m=df_m,
-                    dfs_prep=dfs_prep,
-                    df_spy=df_spy,
-                    es_swing=es_swing,
-                    max_velas=max(30, 4 * int(getattr(config, "CONFLUENCIA_EMA_PERIODO", 9))),
-                )
-                serie_c = [float(v) for v in series_conf.get("score_total", [])]
-                if serie_c:
-                    serie_c[-1] = float(score_total)
-                fsm_info["serie_confluencia"] = serie_c
-            except Exception:
-                fsm_info["serie_confluencia"] = []
+            # para la columna "Confluencia (EMA)" y, si está activa, para la confirmación por velas.
+            periodo_ema = int(getattr(config, "CONFLUENCIA_EMA_PERIODO", 9))
+            n_conf_entrada = _velas_confirmacion(
+                self.confirmacion_entrada_activa, self.confirmacion_entrada_velas
+            )
+            n_conf_salida = _velas_confirmacion(
+                self.confirmacion_quiebre_activa, self.confirmacion_quiebre_velas
+            )
+            usa_estado_simple = n_conf_entrada > 1 or n_conf_salida > 1
+            if periodo_ema > 0 or usa_estado_simple:
+                try:
+                    series_conf = _construir_series_historicas(
+                        advisor=self,
+                        ticker=ticker,
+                        marco=marco,
+                        df_m=df_m,
+                        dfs_prep=dfs_prep,
+                        df_spy=df_spy,
+                        es_swing=es_swing,
+                        max_velas=max(30, 4 * periodo_ema, 10 * max(n_conf_entrada, n_conf_salida)),
+                    )
+                    if periodo_ema > 0:
+                        serie_c = [float(v) for v in series_conf.get("score_total", [])]
+                        if serie_c:
+                            serie_c[-1] = float(score_total)
+                        fsm_info["serie_confluencia"] = serie_c
+                    if usa_estado_simple:
+                        est_simple = estado_senal_simple(
+                            series_conf,
+                            ultimo_buy_ok,
+                            ultimo_sell_ok,
+                            n_conf_entrada,
+                            n_conf_salida,
+                            marco in MARCOS_REINICIO_SESION,
+                        )
+                        direccion_simple = {1: "COMPRA", -1: "VENTA"}.get(est_simple)
+                        estado_simple_calculado = True
+                except Exception:
+                    if periodo_ema > 0:
+                        fsm_info["serie_confluencia"] = []
 
         estado_fsm = fsm_info["estado_actual"]
         bloqueo_1d_fsm = False
@@ -1223,6 +1272,17 @@ class MultiTimeframeIntradayAdvisor(
                 and not bloqueo_1d_fsm
             ):
                 direccion_accionable = estado_fsm
+        elif estado_simple_calculado:
+            # Confirmación por velas sin DESACELERANDO: la señal se mantiene entre velas.
+            if direccion_simple in ("COMPRA", "VENTA") and not entorno_macro_bloqueado:
+                bloqueo_1d_simple = False
+                if self.busqueda_direccional_1d:
+                    senal_1d_s, _ = self.aplicar_filtro_1d_a_senal(
+                        direccion_simple, dfs_prep.get("1D")
+                    )
+                    bloqueo_1d_simple = senal_1d_s != direccion_simple
+                if not bloqueo_1d_simple:
+                    direccion_accionable = direccion_simple
         else:
             if entrada_habilitada:
                 direccion_accionable = candidato
@@ -1316,6 +1376,9 @@ class MultiTimeframeIntradayAdvisor(
             elif candidato in ("COMPRA", "VENTA") and bloqueo_nivel_activo:
                 etq_obs = (espacio_info["obstaculo"] or "NIVEL").upper()
                 veredicto = f"ESPERAR (CERCA {etq_obs})"
+            elif self.etiqueta_neutral_lateral and regimen == "LATERAL":
+                # Sin dirección por el mercado (régimen lateral), no por falta de datos.
+                veredicto = VEREDICTO_NEUTRAL_LATERAL
             else:
                 veredicto = "ESPERAR / NEUTRAL"
             acciones = 0
@@ -1353,7 +1416,7 @@ class MultiTimeframeIntradayAdvisor(
             "-"
             if (
                 self.espacio_solo_con_veredicto
-                and veredicto in ("ESPERAR / NEUTRAL", "NEUTRAL")
+                and veredicto in VEREDICTOS_NEUTRALES
             )
             else espacio_info["texto_espacio"]
         )

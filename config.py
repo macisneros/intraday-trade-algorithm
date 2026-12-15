@@ -133,6 +133,12 @@ DIV_NIVEL_MIN_FUERZA = 1            # 0 = mostrar también "base"; 1 = solo "med
 CONFLUENCIA_EMA_PERIODO = 9                  # Velas de la EMA de la Confluencia (columna "Confluencia (EMA)" y gráfico de la pestaña 3)
 DESAC_AL_BAJAR_UMBRAL = False                # Si True, al bajar |Confluencia| del umbral pasa directo a DESACELERANDO
 DESAC_UMBRAL_BAJAR = 7.0                     # Nivel de Confluencia por debajo del cual pasa a DESACELERANDO (2.0 a 9.5)
+CONFIRMACION_SENALES_ACTIVA = False          # Casilla general del bloque "Confirmación de señales"
+CONFIRMACION_ENTRADA_ACTIVA = False          # Si True, solo pasa a COMPRA/VENTA tras N velas cerradas seguidas con señal
+CONFIRMACION_ENTRADA_VELAS = 2               # N velas para confirmar la entrada (2 a 5)
+CONFIRMACION_QUIEBRE_ACTIVA = False          # Si True, el cruce EMA9/21 o giro de SuperTrend debe mantenerse N velas para ir a NEUTRAL
+CONFIRMACION_QUIEBRE_VELAS = 2               # N velas para confirmar el quiebre (2 a 5)
+ETIQUETA_NEUTRAL_LATERAL = False             # Si True, muestra "ESPERAR / NEUTRAL (LATERAL)" cuando el régimen es lateral
 DESAC_SALIDA_PERSONALIZADA_ACTIVA = False    # Extensión opcional: cierra DESACELERANDO por Confluencia y/o % Impulso
 DESAC_SALIDA_POR_CONFLUENCIA = True          # Condición 1: cierra si |Confluencia| a favor <= umbral
 DESAC_UMBRAL_CONFLUENCIA_SALIDA = 2.0        # Nivel de Confluencia a favor para cerrar DESACELERANDO (0.0 a 10.0)

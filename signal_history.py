@@ -687,6 +687,11 @@ class SignalHistoryManager:
         absorcion_ventas = bool(params.get("absorcion_en_ventas", False))
         pausa_sana_on = bool(params.get("pausa_sana_impulso_activa", True))
         desac_umb_bajar = round(float(params.get("desac_umbral_bajar", 7.0)), 2)
+        conf_ent_on = bool(params.get("confirmacion_entrada_activa", False))
+        conf_ent_velas = int(params.get("confirmacion_entrada_velas", 2))
+        conf_qb_on = bool(params.get("confirmacion_quiebre_activa", False))
+        conf_qb_velas = int(params.get("confirmacion_quiebre_velas", 2))
+        etq_lateral = bool(params.get("etiqueta_neutral_lateral", False))
         desac_sal_on = bool(params.get("desac_salida_personalizada_activa", False))
         desac_sal_conf = bool(params.get("desac_salida_por_confluencia", True))
         desac_umb_conf = round(float(params.get("desac_umbral_confluencia_salida", 2.0)), 2)
@@ -811,6 +816,11 @@ class SignalHistoryManager:
                 "absorcion_en_ventas": absorcion_ventas,
                 "pausa_sana_impulso_activa": pausa_sana_on,
                 "desac_umbral_bajar": desac_umb_bajar,
+                "confirmacion_entrada_activa": conf_ent_on,
+                "confirmacion_entrada_velas": conf_ent_velas,
+                "confirmacion_quiebre_activa": conf_qb_on,
+                "confirmacion_quiebre_velas": conf_qb_velas,
+                "etiqueta_neutral_lateral": etq_lateral,
                 "desac_salida_personalizada_activa": desac_sal_on,
                 "desac_salida_por_confluencia": desac_sal_conf,
                 "desac_umbral_confluencia_salida": desac_umb_conf,

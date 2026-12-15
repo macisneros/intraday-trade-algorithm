@@ -120,6 +120,7 @@ SECCIONES_PRESET: dict[str, dict] = {
             "filtro_anti_chasing",
             "max_ext_vwap_atr",
             "filtro_regimen_chop",
+            "etiqueta_neutral_lateral",
         ),
     },
     "moduladores": {
@@ -185,6 +186,16 @@ SECCIONES_PRESET: dict[str, dict] = {
             "desac_umbral_confluencia_salida",
             "desac_salida_por_impulso",
             "desac_umbral_impulso_salida",
+        ),
+    },
+    "confirmacion": {
+        "etiqueta": "🧷 Confirmación de señales (anti-parpadeo)",
+        "claves": (
+            "confirmacion_senales_activa",
+            "confirmacion_entrada_activa",
+            "confirmacion_entrada_velas",
+            "confirmacion_quiebre_activa",
+            "confirmacion_quiebre_velas",
         ),
     },
     "ntfy": {
@@ -314,6 +325,12 @@ SECCIONES_CHECKBOX_HABILITAR: dict[str, dict] = {
         "claves_ss": ("chk_deteccion_desaceleracion",),
         "activar_parche": {"deteccion_desaceleracion_activa": True},
         "nombre_check": "Activar estado intermedio DESACELERANDO",
+    },
+    "confirmacion": {
+        "claves_params": ("confirmacion_senales_activa",),
+        "claves_ss": ("chk_confirmacion_senales_activa",),
+        "activar_parche": {"confirmacion_senales_activa": True},
+        "nombre_check": "Activar confirmación de señales",
     },
     "ntfy": {
         "claves_params": ("ntfy_activo",),
@@ -495,6 +512,14 @@ class PresetManager:
                 ):
                     datos[clave] = bool(
                         params.get(f"{clave}_guardado", params.get(clave, True))
+                    )
+                elif clave in (
+                    "etiqueta_neutral_lateral",
+                    "confirmacion_entrada_activa",
+                    "confirmacion_quiebre_activa",
+                ):
+                    datos[clave] = bool(
+                        params.get(f"{clave}_guardado", params.get(clave, False))
                     )
                 elif clave == "vistas":
                     vistas_base = (

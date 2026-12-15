@@ -5,6 +5,7 @@ import math
 import numpy as np
 import pandas as pd
 import streamlit as st
+from advisor.desaceleracion import VEREDICTOS_NEUTRALES
 from positions_manager import (
     CONDICIONES_CIERRE_DEFAULT,
     MARCOS_EVAL_CONDICION,
@@ -565,7 +566,7 @@ def _extraer_impulso_pct_de_fila_motor(fila_m: dict | None, direccion: str) -> f
             except (TypeError, ValueError):
                 pass
         return None
-    if ver_up in ("ESPERAR / NEUTRAL", "NEUTRAL"):
+    if ver_up in VEREDICTOS_NEUTRALES:
         return 0.0
     return None
 

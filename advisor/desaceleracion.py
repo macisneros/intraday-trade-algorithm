@@ -11,6 +11,10 @@ ESTADO_COMPRA_DESAC = "COMPRA DESACELERANDO"
 ESTADO_VENTA = "VENTA"
 ESTADO_VENTA_DESAC = "VENTA DESACELERANDO"
 
+# Veredicto neutral cuando el régimen es lateral (opcional). Cuenta como neutral en todas partes.
+VEREDICTO_NEUTRAL_LATERAL = "ESPERAR / NEUTRAL (LATERAL)"
+VEREDICTOS_NEUTRALES = ("ESPERAR / NEUTRAL", "NEUTRAL", VEREDICTO_NEUTRAL_LATERAL)
+
 SENSIBILIDADES_DESACELERACION = ("Sensible", "Balanceada", "Alta precisión")
 
 PRESETS_DESACELERACION: dict[str, dict] = {
@@ -1325,10 +1329,13 @@ def calcular_metricas_desaceleracion_vela(
     }
 
 
-def _es_quiebre_estructural(
+def _partes_quiebre_estructural(
     series: dict, k: int, direccion: int, piso_salida: float
-) -> bool:
-    """Detecta si la tendencia se rompió estructuralmente (salto directo a NEUTRAL)."""
+) -> tuple[bool, bool]:
+    """Devuelve (quiebre_tecnico, quiebre_vwap).
+
+    quiebre_tecnico: SuperTrend en contra o EMA9 cruzada contra EMA21 (puede exigir confirmación).
+    quiebre_vwap: precio 0.25 ATR al otro lado del VWAP con Confluencia agotada (siempre inmediato)."""
     d = int(direccion)
     st_broken = int(series["st_dir"][k]) == -d
     ema_cross = (d * (float(series["ema9"][k]) - float(series["ema21"][k]))) < 0.0
@@ -1336,11 +1343,75 @@ def _es_quiebre_estructural(
     vwap_broken = (
         d * (float(series["close"][k]) - float(series["vwap"][k]))
     ) < (-0.25 * float(series["atr"][k]))
-    return bool(
-        st_broken
-        or ema_cross
-        or (vwap_broken and score_dir <= float(piso_salida))
-    )
+    return bool(st_broken or ema_cross), bool(vwap_broken and score_dir <= float(piso_salida))
+
+
+def _es_quiebre_estructural(
+    series: dict, k: int, direccion: int, piso_salida: float
+) -> bool:
+    """Detecta si la tendencia se rompió estructuralmente (salto directo a NEUTRAL)."""
+    tecnico, vwap = _partes_quiebre_estructural(series, k, direccion, piso_salida)
+    return bool(tecnico or vwap)
+
+
+def estado_senal_simple(
+    series: dict,
+    ultimo_buy_ok: bool,
+    ultimo_sell_ok: bool,
+    velas_entrada: int,
+    velas_salida: int,
+    reset_por_sesion: bool,
+) -> int:
+    """Dirección vigente (1 compra, -1 venta, 0 neutral) sin la máquina de DESACELERANDO.
+
+    Entra cuando la señal se cumple `velas_entrada` velas cerradas seguidas y se mantiene hasta que
+    falla `velas_salida` velas seguidas o se confirma la señal contraria. Con 1 y 1 equivale a
+    evaluar solo la última vela (comportamiento de siempre)."""
+    buy = [bool(v) for v in series.get("raw_buy_ok", [])]
+    sell = [bool(v) for v in series.get("raw_sell_ok", [])]
+    n = min(len(buy), len(sell))
+    if n == 0:
+        return 1 if ultimo_buy_ok else (-1 if ultimo_sell_ok else 0)
+    buy, sell = buy[:n], sell[:n]
+    buy[-1], sell[-1] = bool(ultimo_buy_ok), bool(ultimo_sell_ok)
+    fechas = series.get("fechas")
+    estado, fallos, racha_b, racha_s = 0, 0, 0, 0
+    for i in range(n):
+        if reset_por_sesion and fechas is not None and i > 0 and fechas[i] != fechas[i - 1]:
+            estado, fallos, racha_b, racha_s = 0, 0, 0, 0
+        racha_b = racha_b + 1 if buy[i] else 0
+        racha_s = racha_s + 1 if sell[i] else 0
+        if estado == 0:
+            if racha_b >= velas_entrada:
+                estado = 1
+            elif racha_s >= velas_entrada:
+                estado = -1
+            fallos = 0
+            continue
+        racha_opp = racha_s if estado == 1 else racha_b
+        sigue = buy[i] if estado == 1 else sell[i]
+        if racha_opp >= velas_entrada:
+            estado, fallos = -estado, 0
+        elif racha_opp > 0:
+            # Señal contraria aún sin confirmar: se sale de la dirección actual y espera.
+            estado, fallos = 0, 0
+        elif sigue:
+            fallos = 0
+        else:
+            fallos += 1
+            if fallos >= velas_salida:
+                estado, fallos = 0, 0
+    return estado
+
+
+def _velas_confirmacion(activa, velas) -> int:
+    """Velas seguidas exigidas: 1 (sin confirmación) o de 2 a 5."""
+    if not bool(activa):
+        return 1
+    try:
+        return int(np.clip(int(velas), 2, 5))
+    except (TypeError, ValueError):
+        return 2
 
 
 def evaluar_maquina_estados_tendencia(
@@ -1473,9 +1544,32 @@ def evaluar_maquina_estados_tendencia(
     series["raw_sell_ok"][-1] = bool(ultimo_sell_ok)
 
     reset_por_sesion = marco in MARCOS_REINICIO_SESION
+
+    # Confirmación por velas (opcional). Con 1 vela el comportamiento es el de siempre.
+    n_conf_entrada = _velas_confirmacion(
+        getattr(advisor, "confirmacion_entrada_activa", False),
+        getattr(advisor, "confirmacion_entrada_velas", 2),
+    )
+    n_conf_quiebre = _velas_confirmacion(
+        getattr(advisor, "confirmacion_quiebre_activa", False),
+        getattr(advisor, "confirmacion_quiebre_velas", 2),
+    )
+    # Velas cerradas seguidas con señal de compra / venta (se reinicia al cambiar de sesión).
+    racha_buy = [0] * n
+    racha_sell = [0] * n
+    for i in range(n):
+        corte = i == 0 or (
+            reset_por_sesion and series["fechas"][i] != series["fechas"][i - 1]
+        )
+        prev_b = 0 if corte else racha_buy[i - 1]
+        prev_s = 0 if corte else racha_sell[i - 1]
+        racha_buy[i] = prev_b + 1 if bool(series["raw_buy_ok"][i]) else 0
+        racha_sell[i] = prev_s + 1 if bool(series["raw_sell_ok"][i]) else 0
+
     estados: list[str] = [ESTADO_NEUTRAL] * n
     estado = ESTADO_NEUTRAL
     vela_entrada = -1
+    velas_quiebre = 0
     velas_bajo_umbral = 0
     velas_confluencia_debil = 0
     umbral_debil = min(
@@ -1500,6 +1594,7 @@ def evaluar_maquina_estados_tendencia(
             vela_entrada = -1
             velas_bajo_umbral = 0
             velas_confluencia_debil = 0
+            velas_quiebre = 0
 
         buy_ok = bool(series["raw_buy_ok"][i])
         sell_ok = bool(series["raw_sell_ok"][i])
@@ -1508,11 +1603,12 @@ def evaluar_maquina_estados_tendencia(
         if estado == ESTADO_NEUTRAL:
             velas_bajo_umbral = 0
             velas_confluencia_debil = 0
-            if buy_ok:
+            velas_quiebre = 0
+            if buy_ok and racha_buy[i] >= n_conf_entrada:
                 estado = ESTADO_COMPRA
                 vela_entrada = i
                 ultima_metrica = calcular_metricas_desaceleracion_vela(series, i, 1)
-            elif sell_ok:
+            elif sell_ok and racha_sell[i] >= n_conf_entrada:
                 estado = ESTADO_VENTA
                 vela_entrada = i
                 ultima_metrica = calcular_metricas_desaceleracion_vela(series, i, -1)
@@ -1541,17 +1637,30 @@ def evaluar_maquina_estados_tendencia(
             score_dir = d * float(series["score_total"][i])
             ultima_metrica = calcular_metricas_desaceleracion_vela(series, i, d)
 
-            if opp_ok:
+            racha_opp = racha_sell[i] if d == 1 else racha_buy[i]
+            quiebre_tecnico, quiebre_vwap = _partes_quiebre_estructural(
+                series, i, d, cfg_p["piso_salida"]
+            )
+            velas_quiebre = velas_quiebre + 1 if quiebre_tecnico else 0
+
+            if opp_ok and racha_opp >= n_conf_entrada:
                 estado = ESTADO_VENTA if d == 1 else ESTADO_COMPRA
                 vela_entrada = i
                 velas_bajo_umbral = 0
                 velas_confluencia_debil = 0
+                velas_quiebre = 0
                 ultima_metrica = calcular_metricas_desaceleracion_vela(series, i, -d)
-            elif _es_quiebre_estructural(series, i, d, cfg_p["piso_salida"]):
+            elif (
+                opp_ok
+                or quiebre_vwap
+                or (quiebre_tecnico and velas_quiebre >= n_conf_quiebre)
+            ):
+                # Señal contraria aún sin confirmar: se sale de la dirección actual y espera.
                 estado = ESTADO_NEUTRAL
                 vela_entrada = -1
                 velas_bajo_umbral = 0
                 velas_confluencia_debil = 0
+                velas_quiebre = 0
             else:
                 sc = float(ultima_metrica["score"])
                 cnt = int(ultima_metrica["senales_activas"])

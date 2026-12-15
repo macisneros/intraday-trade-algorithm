@@ -305,6 +305,24 @@ class IntradayStateManager:
             "desac_umbral_bajar": float(
                 getattr(config, "DESAC_UMBRAL_BAJAR", 7.0)
             ),
+            "confirmacion_senales_activa": bool(
+                getattr(config, "CONFIRMACION_SENALES_ACTIVA", False)
+            ),
+            "confirmacion_entrada_activa": bool(
+                getattr(config, "CONFIRMACION_ENTRADA_ACTIVA", False)
+            ),
+            "confirmacion_entrada_velas": int(
+                getattr(config, "CONFIRMACION_ENTRADA_VELAS", 2)
+            ),
+            "confirmacion_quiebre_activa": bool(
+                getattr(config, "CONFIRMACION_QUIEBRE_ACTIVA", False)
+            ),
+            "confirmacion_quiebre_velas": int(
+                getattr(config, "CONFIRMACION_QUIEBRE_VELAS", 2)
+            ),
+            "etiqueta_neutral_lateral": bool(
+                getattr(config, "ETIQUETA_NEUTRAL_LATERAL", False)
+            ),
             "desac_salida_personalizada_activa": bool(
                 getattr(config, "DESAC_SALIDA_PERSONALIZADA_ACTIVA", False)
             ),
@@ -903,6 +921,23 @@ class IntradayStateManager:
                 cfg["desac_umbral_bajar"] = float(
                     np.clip(float(mapa["desac_umbral_bajar"]), 2.0, 9.5)
                 )
+            for _k_conf in ("confirmacion_entrada_activa", "confirmacion_quiebre_activa", "etiqueta_neutral_lateral"):
+                if _k_conf in mapa:
+                    cfg[_k_conf] = cls._parsear_bool(mapa[_k_conf], cfg[_k_conf])
+            if "confirmacion_senales_activa" in mapa:
+                cfg["confirmacion_senales_activa"] = cls._parsear_bool(
+                    mapa["confirmacion_senales_activa"], cfg["confirmacion_senales_activa"]
+                )
+            else:
+                cfg["confirmacion_senales_activa"] = bool(
+                    cfg["confirmacion_entrada_activa"] or cfg["confirmacion_quiebre_activa"]
+                )
+            for _k_conf in ("confirmacion_entrada_velas", "confirmacion_quiebre_velas"):
+                if _k_conf in mapa and str(mapa[_k_conf]).strip():
+                    try:
+                        cfg[_k_conf] = int(np.clip(int(float(mapa[_k_conf])), 2, 5))
+                    except (TypeError, ValueError):
+                        pass
             if "desac_salida_personalizada_activa" in mapa:
                 cfg["desac_salida_personalizada_activa"] = cls._parsear_bool(
                     mapa["desac_salida_personalizada_activa"],
@@ -1710,6 +1745,20 @@ class IntradayStateManager:
                     )
                 ),
             },
+            *[
+                {
+                    "parametro": _k_conf,
+                    "valor": str(bool(params.get(f"{_k_conf}_guardado", params.get(_k_conf, st.session_state.get(f"chk_{_k_conf}", st.session_state.get(f"mem_{_k_conf}", False)))))),
+                }
+                for _k_conf in ("confirmacion_senales_activa", "confirmacion_entrada_activa", "confirmacion_quiebre_activa", "etiqueta_neutral_lateral")
+            ],
+            *[
+                {
+                    "parametro": _k_conf,
+                    "valor": str(int(np.clip(int(params.get(_k_conf, st.session_state.get(f"slider_{_k_conf}", st.session_state.get(f"mem_{_k_conf}", 2)))), 2, 5))),
+                }
+                for _k_conf in ("confirmacion_entrada_velas", "confirmacion_quiebre_velas")
+            ],
             {
                 "parametro": "desac_salida_personalizada_activa",
                 "valor": str(
@@ -2415,6 +2464,19 @@ class IntradayStateManager:
                 np.clip(float(cfg.get("max_ext_vwap_atr", 2.50)), 1.0, 5.0)
             )
             st.session_state["chk_filtro_regimen_chop"] = chop_init
+            _v_lat = bool(cfg.get("etiqueta_neutral_lateral", False))
+            st.session_state["chk_etiqueta_neutral_lateral"] = _v_lat
+            st.session_state["mem_etiqueta_neutral_lateral"] = _v_lat
+
+        if "confirmacion" in sec_set:
+            for _k_conf in ("confirmacion_senales_activa", "confirmacion_entrada_activa", "confirmacion_quiebre_activa"):
+                _v_conf = bool(cfg.get(_k_conf, False))
+                st.session_state[f"chk_{_k_conf}"] = _v_conf
+                st.session_state[f"mem_{_k_conf}"] = _v_conf
+            for _k_conf in ("confirmacion_entrada_velas", "confirmacion_quiebre_velas"):
+                _n_conf = int(np.clip(int(cfg.get(_k_conf, 2)), 2, 5))
+                st.session_state[f"slider_{_k_conf}"] = _n_conf
+                st.session_state[f"mem_{_k_conf}"] = _n_conf
 
         if "moduladores" in sec_set:
             mod_reg_init = bool(

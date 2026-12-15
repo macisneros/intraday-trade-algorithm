@@ -1118,6 +1118,24 @@ def render_ajustes_avanzados(
             disabled=not (chasing_chop_activo and anti_chasing_sel),
             key="slider_max_ext_vwap_atr",
         )
+        if "chk_etiqueta_neutral_lateral" not in st.session_state:
+            st.session_state["chk_etiqueta_neutral_lateral"] = bool(
+                st.session_state.get(
+                    "mem_etiqueta_neutral_lateral", cfg.get("etiqueta_neutral_lateral", False)
+                )
+            )
+        etiqueta_lateral_sel = st.checkbox(
+            "Marcar NEUTRAL en mercado lateral",
+            key="chk_etiqueta_neutral_lateral",
+            disabled=not chasing_chop_activo,
+            help=(
+                "Cuando no hay señal y el régimen es LATERAL (CHOP alto / ADX bajo), el veredicto muestra "
+                "'ESPERAR / NEUTRAL (LATERAL)': la falta de dirección viene del mercado. Cuenta como NEUTRAL "
+                "en posiciones y alertas."
+            ),
+        )
+        st.session_state["mem_etiqueta_neutral_lateral"] = bool(etiqueta_lateral_sel)
+        etiqueta_neutral_lateral = bool(chasing_chop_activo and etiqueta_lateral_sel)
         filtro_regimen_chop = bool(chasing_chop_activo and chop_sel)
         filtro_anti_chasing = bool(chasing_chop_activo and anti_chasing_sel)
 
@@ -1525,25 +1543,6 @@ def render_ajustes_avanzados(
             help="Sensible: avisa antes sin confirmación de 2 velas. Balanceada: confirmación de 2 velas y filtro contra pausas sanas (recomendada). Alta precisión: exige 3+ señales simultáneas.",
         )
 
-        if "chk_desac_al_bajar_umbral" not in st.session_state:
-            st.session_state["chk_desac_al_bajar_umbral"] = bool(
-                st.session_state.get(
-                    "mem_desac_al_bajar_umbral",
-                    cfg.get("desac_al_bajar_umbral", False),
-                )
-            )
-        desac_al_bajar_umbral = st.checkbox(
-            "Pasar a DESACELERANDO si la Confluencia baja del umbral",
-            key="chk_desac_al_bajar_umbral",
-            disabled=not deteccion_desaceleracion_activa,
-            help=(
-                "Ayuda a evitar mantener COMPRA o VENTA cuando la confluencia cae por debajo del nivel "
-                "que elijas en el slider inferior. Si un activo entró en COMPRA/VENTA y su Confluencia "
-                "baja de ese umbral, pasará de inmediato a COMPRA/VENTA DESACELERANDO (mostrando el motivo "
-                "en Impulso). Solo cierra a NEUTRAL por quiebre estructural o con Cierre automático."
-            ),
-        )
-        st.session_state["mem_desac_al_bajar_umbral"] = bool(desac_al_bajar_umbral)
         # Pausa sana: igual que la absorción, solo existe en 5m (copia _pref_ para no perder la elección).
         if "_pref_pausa_sana_impulso_activa" not in st.session_state:
             st.session_state["_pref_pausa_sana_impulso_activa"] = bool(
@@ -1615,6 +1614,25 @@ def render_ajustes_avanzados(
         pausa_sana_impulso_activa = bool(st.session_state["_pref_pausa_sana_impulso_activa"])
         st.session_state["mem_absorcion_en_ventas"] = bool(absorcion_en_ventas)
         st.session_state["mem_pausa_sana_impulso_activa"] = bool(pausa_sana_impulso_activa)
+        if "chk_desac_al_bajar_umbral" not in st.session_state:
+            st.session_state["chk_desac_al_bajar_umbral"] = bool(
+                st.session_state.get(
+                    "mem_desac_al_bajar_umbral",
+                    cfg.get("desac_al_bajar_umbral", False),
+                )
+            )
+        desac_al_bajar_umbral = st.checkbox(
+            "Pasar a DESACELERANDO si la Confluencia baja del umbral",
+            key="chk_desac_al_bajar_umbral",
+            disabled=not deteccion_desaceleracion_activa,
+            help=(
+                "Ayuda a evitar mantener COMPRA o VENTA cuando la confluencia cae por debajo del nivel "
+                "que elijas en el slider inferior. Si un activo entró en COMPRA/VENTA y su Confluencia "
+                "baja de ese umbral, pasará de inmediato a COMPRA/VENTA DESACELERANDO (mostrando el motivo "
+                "en Impulso). Solo cierra a NEUTRAL por quiebre estructural o con Cierre automático."
+            ),
+        )
+        st.session_state["mem_desac_al_bajar_umbral"] = bool(desac_al_bajar_umbral)
         _umb_bajar_fallback = float(
             np.clip(
                 float(
@@ -1627,23 +1645,30 @@ def render_ajustes_avanzados(
                 9.5,
             )
         )
-        _asegurar_estado_slider("slider_desac_umbral_bajar", _umb_bajar_fallback)
-        if float(st.session_state["slider_desac_umbral_bajar"]) < 2.0 or float(st.session_state["slider_desac_umbral_bajar"]) > 9.5:
-            st.session_state["slider_desac_umbral_bajar"] = float(
-                np.clip(float(st.session_state["slider_desac_umbral_bajar"]), 2.0, 9.5)
+        # El slider solo se muestra con la casilla marcada. Oculto, el valor sigue guardado en mem_
+        # (Streamlit borra el estado de los widgets que no se dibujan) y se recupera al volver a marcarla.
+        if desac_al_bajar_umbral:
+            _asegurar_estado_slider("slider_desac_umbral_bajar", _umb_bajar_fallback)
+            if float(st.session_state["slider_desac_umbral_bajar"]) < 2.0 or float(st.session_state["slider_desac_umbral_bajar"]) > 9.5:
+                st.session_state["slider_desac_umbral_bajar"] = float(
+                    np.clip(float(st.session_state["slider_desac_umbral_bajar"]), 2.0, 9.5)
+                )
+            desac_umbral_bajar = float(
+                st.slider(
+                    "Pasar a DESACELERANDO si Confluencia <",
+                    min_value=2.0,
+                    max_value=9.5,
+                    step=0.25,
+                    disabled=not deteccion_desaceleracion_activa,
+                    key="slider_desac_umbral_bajar",
+                    help="Nivel mínimo de Confluencia a favor para sostener COMPRA o VENTA. Puede ser mayor que el umbral de entrada.",
+                )
             )
-        desac_umbral_bajar = float(
-            st.slider(
-                "Pasar a DESACELERANDO si Confluencia <",
-                min_value=2.0,
-                max_value=9.5,
-                step=0.25,
-                disabled=not (deteccion_desaceleracion_activa and desac_al_bajar_umbral),
-                key="slider_desac_umbral_bajar",
-                help="Nivel mínimo de Confluencia a favor para sostener COMPRA o VENTA. Puede ser mayor que el umbral de entrada.",
-            )
-        )
+        else:
+            st.session_state.pop("slider_desac_umbral_bajar", None)
+            desac_umbral_bajar = float(_umb_bajar_fallback)
         st.session_state["mem_desac_umbral_bajar"] = float(desac_umbral_bajar)
+
 
         if "chk_desac_salida_activa" not in st.session_state:
             st.session_state["chk_desac_salida_activa"] = bool(
@@ -1776,6 +1801,100 @@ def render_ajustes_avanzados(
             desac_salida_por_impulso = mem_por_imp
             desac_umbral_impulso_salida = float(mem_umb_imp)
 
+        st.divider()
+
+        st.markdown("**Confirmación de señales (anti-parpadeo)**")
+        st.caption(
+            "Evita entradas de una sola vela y salidas a NEUTRAL por una vela suelta. "
+            "Funciona con o sin el estado intermedio DESACELERANDO."
+        )
+        if "chk_confirmacion_senales_activa" not in st.session_state:
+            st.session_state["chk_confirmacion_senales_activa"] = bool(
+                st.session_state.get(
+                    "mem_confirmacion_senales_activa",
+                    cfg.get(
+                        "confirmacion_senales_activa",
+                        bool(cfg.get("confirmacion_entrada_activa", False))
+                        or bool(cfg.get("confirmacion_quiebre_activa", False)),
+                    ),
+                )
+            )
+        confirmacion_senales_activa = st.checkbox(
+            "Activar confirmación de señales",
+            key="chk_confirmacion_senales_activa",
+            help="Habilita o deshabilita en bloque la confirmación de entrada y de quiebre por varias velas.",
+        )
+        st.session_state["mem_confirmacion_senales_activa"] = bool(confirmacion_senales_activa)
+        _conf_on = bool(confirmacion_senales_activa)
+        _conf_quiebre_on = bool(confirmacion_senales_activa)
+        def _casilla_confirmacion(clave: str) -> None:
+            if f"chk_{clave}" not in st.session_state:
+                st.session_state[f"chk_{clave}"] = bool(
+                    st.session_state.get(f"mem_{clave}", cfg.get(clave, False))
+                )
+
+        def _slider_confirmacion(clave: str) -> None:
+            if f"slider_{clave}" not in st.session_state:
+                st.session_state[f"slider_{clave}"] = int(
+                    np.clip(int(st.session_state.get(f"mem_{clave}", cfg.get(clave, 2))), 2, 5)
+                )
+
+        _casilla_confirmacion("confirmacion_entrada_activa")
+        confirmacion_entrada_activa = st.checkbox(
+            "Confirmar entrada con varias velas",
+            key="chk_confirmacion_entrada_activa",
+            disabled=not _conf_on,
+            help=(
+                "Solo pasa de NEUTRAL a COMPRA o VENTA cuando la señal se cumple en varias velas cerradas "
+                "seguidas. Quita las entradas de una sola vela en días sin dirección, a cambio de entrar "
+                "más tarde (cada vela extra son 5 min en 5m, 15 min en 15m y 1 h en 1h). Una señal "
+                "contraria aún sin confirmar saca a NEUTRAL hasta que se confirme."
+            ),
+        )
+        st.session_state["mem_confirmacion_entrada_activa"] = bool(confirmacion_entrada_activa)
+        _slider_confirmacion("confirmacion_entrada_velas")
+        confirmacion_entrada_velas = int(
+            st.slider(
+                "Velas para confirmar la entrada",
+                min_value=2,
+                max_value=5,
+                step=1,
+                key="slider_confirmacion_entrada_velas",
+                disabled=not (_conf_on and confirmacion_entrada_activa),
+                help="2 es lo recomendado en 5m. Con 4 o 5 la señal llega tan tarde que suele perderse buena parte del movimiento.",
+            )
+        )
+        st.session_state["mem_confirmacion_entrada_velas"] = int(confirmacion_entrada_velas)
+
+        _casilla_confirmacion("confirmacion_quiebre_activa")
+        confirmacion_quiebre_activa = st.checkbox(
+            "Confirmar salida con varias velas",
+            key="chk_confirmacion_quiebre_activa",
+            disabled=not _conf_quiebre_on,
+            help=(
+                "Evita que COMPRA/VENTA caiga a NEUTRAL por una sola vela. Con DESACELERANDO activo: el cruce "
+                "EMA9/EMA21 en contra o el giro del SuperTrend tiene que mantenerse varias velas seguidas "
+                "(la señal contraria y la ruptura del VWAP con la Confluencia agotada siguen siendo inmediatas). "
+                "Sin DESACELERANDO: la señal se mantiene hasta que deja de cumplirse varias velas seguidas; "
+                "una señal contraria la saca a NEUTRAL de inmediato."
+            ),
+        )
+        st.session_state["mem_confirmacion_quiebre_activa"] = bool(confirmacion_quiebre_activa)
+        _slider_confirmacion("confirmacion_quiebre_velas")
+        confirmacion_quiebre_velas = int(
+            st.slider(
+                "Velas para confirmar la salida",
+                min_value=2,
+                max_value=5,
+                step=1,
+                key="slider_confirmacion_quiebre_velas",
+                disabled=not (_conf_quiebre_on and confirmacion_quiebre_activa),
+                help="2 o 3 recomendado. Con 4 o 5 puedes seguir en COMPRA/VENTA mucho después de que la tendencia se rompió.",
+            )
+        )
+        st.session_state["mem_confirmacion_quiebre_velas"] = int(confirmacion_quiebre_velas)
+
+
     return {
         **filtro_filas_info,
         **filtro_estados_info,
@@ -1831,6 +1950,15 @@ def render_ajustes_avanzados(
         "absorcion_en_ventas": bool(absorcion_en_ventas),
         "pausa_sana_impulso_activa": bool(pausa_sana_impulso_activa),
         "desac_umbral_bajar": float(desac_umbral_bajar),
+        "confirmacion_senales_activa": bool(confirmacion_senales_activa),
+        "confirmacion_entrada_activa": bool(confirmacion_senales_activa and confirmacion_entrada_activa),
+        "confirmacion_entrada_activa_guardado": bool(confirmacion_entrada_activa),
+        "confirmacion_entrada_velas": int(confirmacion_entrada_velas),
+        "confirmacion_quiebre_activa": bool(confirmacion_senales_activa and confirmacion_quiebre_activa),
+        "confirmacion_quiebre_activa_guardado": bool(confirmacion_quiebre_activa),
+        "confirmacion_quiebre_velas": int(confirmacion_quiebre_velas),
+        "etiqueta_neutral_lateral": bool(etiqueta_neutral_lateral),
+        "etiqueta_neutral_lateral_guardado": bool(etiqueta_lateral_sel),
         "desac_salida_personalizada_activa": bool(desac_salida_personalizada_activa),
         "desac_salida_por_confluencia": bool(desac_salida_por_confluencia),
         "desac_umbral_confluencia_salida": float(desac_umbral_confluencia_salida),

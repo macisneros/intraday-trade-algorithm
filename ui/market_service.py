@@ -1066,6 +1066,21 @@ class MarketDataService:
                 "pausa_sana_impulso_activa", getattr(config, "PAUSA_SANA_IMPULSO_ACTIVA", True)
             ),
             desac_umbral_bajar=params.get("desac_umbral_bajar", 7.0),
+            confirmacion_entrada_activa=params.get(
+                "confirmacion_entrada_activa", getattr(config, "CONFIRMACION_ENTRADA_ACTIVA", False)
+            ),
+            confirmacion_entrada_velas=params.get(
+                "confirmacion_entrada_velas", getattr(config, "CONFIRMACION_ENTRADA_VELAS", 2)
+            ),
+            confirmacion_quiebre_activa=params.get(
+                "confirmacion_quiebre_activa", getattr(config, "CONFIRMACION_QUIEBRE_ACTIVA", False)
+            ),
+            confirmacion_quiebre_velas=params.get(
+                "confirmacion_quiebre_velas", getattr(config, "CONFIRMACION_QUIEBRE_VELAS", 2)
+            ),
+            etiqueta_neutral_lateral=params.get(
+                "etiqueta_neutral_lateral", getattr(config, "ETIQUETA_NEUTRAL_LATERAL", False)
+            ),
             desac_salida_personalizada_activa=params.get(
                 "desac_salida_personalizada_activa", False
             ),

@@ -280,7 +280,8 @@ AYUDA_COLUMNAS_TABLA: dict[str, str] = {
         "Decisión final combinando confluencia y filtros:\n"
         "- **COMPRA / VENTA**: confluencia suficiente y filtros en orden a favor de esa dirección.\n"
         "- **COMPRA DESACELERANDO / VENTA DESACELERANDO**: la tendencia sigue viva, pero perdiendo fuerza; mejor gestionar/proteger que entrar tarde.\n"
-        "- **ESPERAR / NEUTRAL** (o bloqueos como EXTENDIDO, LATERAL, CERCA, RECHAZO): no hay ventaja clara o un filtro recomienda esperar mejor punto."
+        "- **ESPERAR / NEUTRAL** (o bloqueos como EXTENDIDO, LATERAL, CERCA, RECHAZO): no hay ventaja clara o un filtro recomienda esperar mejor punto. "
+        "**ESPERAR / NEUTRAL (LATERAL)** indica que no hay señal porque el mercado va de lado (opcional)."
     ),
 }
 
@@ -299,6 +300,9 @@ class TabDecisionView:
             return "background-color: #ff1744; color: #ffffff; font-weight: 800;"
         if txt == "VENTA DESACELERANDO":
             return "background-color: #ef6c00; color: #ffffff; font-weight: 800;"
+        if txt == "ESPERAR / NEUTRAL (LATERAL)":
+            # Neutral por mercado sin dirección: gris azulado, distinto de los bloqueos naranjas.
+            return "background-color: #3b4060; color: #dfe4ff; font-weight: 600;"
         if any(k in txt for k in ("EXTENDIDO", "LATERAL", "RECHAZO", "CERCA", "SIN CAPITAL")):
             return "background-color: #f39c12; color: #000000; font-weight: 700;"
         return "background-color: #2f3542; color: #ced6e0; font-weight: 500;"
