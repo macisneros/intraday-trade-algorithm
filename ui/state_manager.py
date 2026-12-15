@@ -323,6 +323,10 @@ class IntradayStateManager:
             "etiqueta_neutral_lateral": bool(
                 getattr(config, "ETIQUETA_NEUTRAL_LATERAL", False)
             ),
+            "histeresis_activa": bool(getattr(config, "HISTERESIS_ACTIVA", False)),
+            "histeresis_umbral_mantener": float(
+                getattr(config, "HISTERESIS_UMBRAL_MANTENER", 4.0)
+            ),
             "desac_salida_personalizada_activa": bool(
                 getattr(config, "DESAC_SALIDA_PERSONALIZADA_ACTIVA", False)
             ),
@@ -921,16 +925,25 @@ class IntradayStateManager:
                 cfg["desac_umbral_bajar"] = float(
                     np.clip(float(mapa["desac_umbral_bajar"]), 2.0, 9.5)
                 )
-            for _k_conf in ("confirmacion_entrada_activa", "confirmacion_quiebre_activa", "etiqueta_neutral_lateral"):
+            for _k_conf in ("confirmacion_entrada_activa", "confirmacion_quiebre_activa", "etiqueta_neutral_lateral", "histeresis_activa"):
                 if _k_conf in mapa:
                     cfg[_k_conf] = cls._parsear_bool(mapa[_k_conf], cfg[_k_conf])
+            if "histeresis_umbral_mantener" in mapa and str(mapa["histeresis_umbral_mantener"]).strip():
+                try:
+                    cfg["histeresis_umbral_mantener"] = float(
+                        np.clip(float(mapa["histeresis_umbral_mantener"]), 1.0, 9.5)
+                    )
+                except (TypeError, ValueError):
+                    pass
             if "confirmacion_senales_activa" in mapa:
                 cfg["confirmacion_senales_activa"] = cls._parsear_bool(
                     mapa["confirmacion_senales_activa"], cfg["confirmacion_senales_activa"]
                 )
             else:
                 cfg["confirmacion_senales_activa"] = bool(
-                    cfg["confirmacion_entrada_activa"] or cfg["confirmacion_quiebre_activa"]
+                    cfg["confirmacion_entrada_activa"]
+                    or cfg["confirmacion_quiebre_activa"]
+                    or cfg["histeresis_activa"]
                 )
             for _k_conf in ("confirmacion_entrada_velas", "confirmacion_quiebre_velas"):
                 if _k_conf in mapa and str(mapa[_k_conf]).strip():
@@ -1750,8 +1763,25 @@ class IntradayStateManager:
                     "parametro": _k_conf,
                     "valor": str(bool(params.get(f"{_k_conf}_guardado", params.get(_k_conf, st.session_state.get(f"chk_{_k_conf}", st.session_state.get(f"mem_{_k_conf}", False)))))),
                 }
-                for _k_conf in ("confirmacion_senales_activa", "confirmacion_entrada_activa", "confirmacion_quiebre_activa", "etiqueta_neutral_lateral")
+                for _k_conf in ("confirmacion_senales_activa", "confirmacion_entrada_activa", "confirmacion_quiebre_activa", "etiqueta_neutral_lateral", "histeresis_activa")
             ],
+            {
+                "parametro": "histeresis_umbral_mantener",
+                "valor": str(
+                    float(
+                        np.clip(
+                            float(
+                                params.get(
+                                    "histeresis_umbral_mantener",
+                                    st.session_state.get("mem_histeresis_umbral_mantener", 4.0),
+                                )
+                            ),
+                            1.0,
+                            9.5,
+                        )
+                    )
+                ),
+            },
             *[
                 {
                     "parametro": _k_conf,
@@ -2469,7 +2499,10 @@ class IntradayStateManager:
             st.session_state["mem_etiqueta_neutral_lateral"] = _v_lat
 
         if "confirmacion" in sec_set:
-            for _k_conf in ("confirmacion_senales_activa", "confirmacion_entrada_activa", "confirmacion_quiebre_activa"):
+            _umb_h = float(np.clip(float(cfg.get("histeresis_umbral_mantener", 4.0)), 1.0, 9.5))
+            st.session_state["slider_histeresis_umbral_mantener"] = _umb_h
+            st.session_state["mem_histeresis_umbral_mantener"] = _umb_h
+            for _k_conf in ("confirmacion_senales_activa", "confirmacion_entrada_activa", "confirmacion_quiebre_activa", "histeresis_activa"):
                 _v_conf = bool(cfg.get(_k_conf, False))
                 st.session_state[f"chk_{_k_conf}"] = _v_conf
                 st.session_state[f"mem_{_k_conf}"] = _v_conf

@@ -1078,6 +1078,12 @@ class MarketDataService:
             confirmacion_quiebre_velas=params.get(
                 "confirmacion_quiebre_velas", getattr(config, "CONFIRMACION_QUIEBRE_VELAS", 2)
             ),
+            histeresis_activa=params.get(
+                "histeresis_activa", getattr(config, "HISTERESIS_ACTIVA", False)
+            ),
+            histeresis_umbral_mantener=params.get(
+                "histeresis_umbral_mantener", getattr(config, "HISTERESIS_UMBRAL_MANTENER", 4.0)
+            ),
             etiqueta_neutral_lateral=params.get(
                 "etiqueta_neutral_lateral", getattr(config, "ETIQUETA_NEUTRAL_LATERAL", False)
             ),

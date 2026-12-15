@@ -1361,20 +1361,34 @@ def estado_senal_simple(
     velas_entrada: int,
     velas_salida: int,
     reset_por_sesion: bool,
-) -> int:
+    umbral_mantener: float | None = None,
+    ultimo_score: float | None = None,
+    devolver_historial: bool = False,
+):
     """Dirección vigente (1 compra, -1 venta, 0 neutral) sin la máquina de DESACELERANDO.
 
     Entra cuando la señal se cumple `velas_entrada` velas cerradas seguidas y se mantiene hasta que
-    falla `velas_salida` velas seguidas o se confirma la señal contraria. Con 1 y 1 equivale a
-    evaluar solo la última vela (comportamiento de siempre)."""
+    falla `velas_salida` velas seguidas o aparece la señal contraria. Con `umbral_mantener`
+    (histéresis), la señal se sostiene mientras la Confluencia a favor sea >= ese nivel, aunque la
+    vela ya no cumpla la señal de entrada. Con 1, 1 y sin histéresis equivale a evaluar solo la
+    última vela (comportamiento de siempre)."""
     buy = [bool(v) for v in series.get("raw_buy_ok", [])]
     sell = [bool(v) for v in series.get("raw_sell_ok", [])]
     n = min(len(buy), len(sell))
     if n == 0:
-        return 1 if ultimo_buy_ok else (-1 if ultimo_sell_ok else 0)
+        est0 = 1 if ultimo_buy_ok else (-1 if ultimo_sell_ok else 0)
+        return [est0] if devolver_historial else est0
     buy, sell = buy[:n], sell[:n]
     buy[-1], sell[-1] = bool(ultimo_buy_ok), bool(ultimo_sell_ok)
+    scores = None
+    if umbral_mantener is not None:
+        scores = [float(v) for v in list(series.get("score_total", []))[:n]]
+        if len(scores) < n:
+            scores = None
+        elif ultimo_score is not None:
+            scores[-1] = float(ultimo_score)
     fechas = series.get("fechas")
+    historial: list[int] = []
     estado, fallos, racha_b, racha_s = 0, 0, 0, 0
     for i in range(n):
         if reset_por_sesion and fechas is not None and i > 0 and fechas[i] != fechas[i - 1]:
@@ -1387,9 +1401,13 @@ def estado_senal_simple(
             elif racha_s >= velas_entrada:
                 estado = -1
             fallos = 0
+            historial.append(estado)
             continue
         racha_opp = racha_s if estado == 1 else racha_b
         sigue = buy[i] if estado == 1 else sell[i]
+        if scores is not None:
+            sc = scores[i]
+            sigue = bool(sigue or (np.isfinite(sc) and estado * sc >= float(umbral_mantener) - 1e-9))
         if racha_opp >= velas_entrada:
             estado, fallos = -estado, 0
         elif racha_opp > 0:
@@ -1401,7 +1419,8 @@ def estado_senal_simple(
             fallos += 1
             if fallos >= velas_salida:
                 estado, fallos = 0, 0
-    return estado
+        historial.append(estado)
+    return historial if devolver_historial else estado
 
 
 def _velas_confirmacion(activa, velas) -> int:

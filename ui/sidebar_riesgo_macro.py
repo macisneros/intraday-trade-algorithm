@@ -1894,6 +1894,58 @@ def render_ajustes_avanzados(
         )
         st.session_state["mem_confirmacion_quiebre_velas"] = int(confirmacion_quiebre_velas)
 
+        # Histéresis (solo sin DESACELERANDO; con él ya existe "Pasar a DESACELERANDO si Confluencia <").
+        _hist_on = bool(confirmacion_senales_activa and not deteccion_desaceleracion_activa)
+        _casilla_confirmacion("histeresis_activa")
+        histeresis_activa = st.checkbox(
+            "Mantener señal mientras la Confluencia sea ≥",
+            key="chk_histeresis_activa",
+            disabled=not _hist_on,
+            help=(
+                "Histéresis: se entra con el umbral de Confluencia de siempre, pero una vez en COMPRA/VENTA "
+                "la señal se mantiene mientras la Confluencia a favor no baje del nivel del slider, aunque "
+                "la vela ya no cumpla los filtros de entrada. Sale a NEUTRAL al bajar de ese nivel (o tras "
+                "las velas de 'Confirmar salida'), con señal contraria o si lo bloquea el filtro 1D o macro. "
+                "Solo sin DESACELERANDO: con él activo usa 'Pasar a DESACELERANDO si Confluencia <'."
+            ),
+        )
+        st.session_state["mem_histeresis_activa"] = bool(histeresis_activa)
+        _asegurar_estado_slider(
+            "slider_histeresis_umbral_mantener",
+            float(
+                np.clip(
+                    float(
+                        st.session_state.get(
+                            "mem_histeresis_umbral_mantener",
+                            cfg.get("histeresis_umbral_mantener", 4.0),
+                        )
+                    ),
+                    1.0,
+                    9.5,
+                )
+            ),
+        )
+        histeresis_umbral_mantener = float(
+            st.slider(
+                "Confluencia mínima para mantener la señal",
+                min_value=1.0,
+                max_value=9.5,
+                step=0.25,
+                key="slider_histeresis_umbral_mantener",
+                disabled=not (_hist_on and histeresis_activa),
+                help=(
+                    "Debe ser menor que tu umbral de entrada; si es mayor o igual, se usa el de entrada "
+                    "(no tendría efecto). Cuanto más bajo, más aguanta la señal."
+                ),
+            )
+        )
+        st.session_state["mem_histeresis_umbral_mantener"] = float(histeresis_umbral_mantener)
+        if deteccion_desaceleracion_activa:
+            st.caption(
+                "La histéresis no aplica con DESACELERANDO activo: su equivalente es "
+                "'Pasar a DESACELERANDO si Confluencia <'."
+            )
+
 
     return {
         **filtro_filas_info,
@@ -1956,6 +2008,9 @@ def render_ajustes_avanzados(
         "confirmacion_entrada_velas": int(confirmacion_entrada_velas),
         "confirmacion_quiebre_activa": bool(confirmacion_senales_activa and confirmacion_quiebre_activa),
         "confirmacion_quiebre_activa_guardado": bool(confirmacion_quiebre_activa),
+        "histeresis_activa": bool(confirmacion_senales_activa and histeresis_activa),
+        "histeresis_activa_guardado": bool(histeresis_activa),
+        "histeresis_umbral_mantener": float(histeresis_umbral_mantener),
         "confirmacion_quiebre_velas": int(confirmacion_quiebre_velas),
         "etiqueta_neutral_lateral": bool(etiqueta_neutral_lateral),
         "etiqueta_neutral_lateral_guardado": bool(etiqueta_lateral_sel),

@@ -138,6 +138,8 @@ CONFIRMACION_ENTRADA_ACTIVA = False          # Si True, solo pasa a COMPRA/VENTA
 CONFIRMACION_ENTRADA_VELAS = 2               # N velas para confirmar la entrada (2 a 5)
 CONFIRMACION_QUIEBRE_ACTIVA = False          # Si True, el cruce EMA9/21 o giro de SuperTrend debe mantenerse N velas para ir a NEUTRAL
 CONFIRMACION_QUIEBRE_VELAS = 2               # N velas para confirmar el quiebre (2 a 5)
+HISTERESIS_ACTIVA = False                    # Sin DESACELERANDO: mantener COMPRA/VENTA mientras la Confluencia a favor >= umbral
+HISTERESIS_UMBRAL_MANTENER = 4.0             # Nivel de Confluencia para mantener la señal (1.0 a 9.5; nunca mayor que el de entrada)
 ETIQUETA_NEUTRAL_LATERAL = False             # Si True, muestra "ESPERAR / NEUTRAL (LATERAL)" cuando el régimen es lateral
 DESAC_SALIDA_PERSONALIZADA_ACTIVA = False    # Extensión opcional: cierra DESACELERANDO por Confluencia y/o % Impulso
 DESAC_SALIDA_POR_CONFLUENCIA = True          # Condición 1: cierra si |Confluencia| a favor <= umbral

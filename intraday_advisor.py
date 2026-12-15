@@ -145,6 +145,10 @@ class MultiTimeframeIntradayAdvisor(
         etiqueta_neutral_lateral: bool = getattr(
             config, "ETIQUETA_NEUTRAL_LATERAL", False
         ),
+        histeresis_activa: bool = getattr(config, "HISTERESIS_ACTIVA", False),
+        histeresis_umbral_mantener: float = getattr(
+            config, "HISTERESIS_UMBRAL_MANTENER", 4.0
+        ),
         desac_salida_personalizada_activa: bool = getattr(
             config, "DESAC_SALIDA_PERSONALIZADA_ACTIVA", False
         ),
@@ -352,6 +356,10 @@ class MultiTimeframeIntradayAdvisor(
         self.confirmacion_quiebre_activa = bool(confirmacion_quiebre_activa)
         self.confirmacion_quiebre_velas = int(np.clip(int(confirmacion_quiebre_velas), 2, 5))
         self.etiqueta_neutral_lateral = bool(etiqueta_neutral_lateral)
+        self.histeresis_activa = bool(histeresis_activa)
+        self.histeresis_umbral_mantener = float(
+            np.clip(float(histeresis_umbral_mantener), 1.0, 9.5)
+        )
         self.desac_salida_personalizada_activa = bool(
             desac_salida_personalizada_activa
         )
@@ -1217,7 +1225,16 @@ class MultiTimeframeIntradayAdvisor(
             n_conf_salida = _velas_confirmacion(
                 self.confirmacion_quiebre_activa, self.confirmacion_quiebre_velas
             )
-            usa_estado_simple = n_conf_entrada > 1 or n_conf_salida > 1
+            # Histéresis: mantener la señal mientras la Confluencia a favor no baje de este nivel
+            # (nunca por encima del umbral de entrada, que ya la sostiene).
+            umbral_mantener = (
+                min(self.histeresis_umbral_mantener, float(self.umbral_veredicto))
+                if self.histeresis_activa
+                else None
+            )
+            usa_estado_simple = (
+                n_conf_entrada > 1 or n_conf_salida > 1 or umbral_mantener is not None
+            )
             if periodo_ema > 0 or usa_estado_simple:
                 try:
                     series_conf = _construir_series_historicas(
@@ -1243,6 +1260,8 @@ class MultiTimeframeIntradayAdvisor(
                             n_conf_entrada,
                             n_conf_salida,
                             marco in MARCOS_REINICIO_SESION,
+                            umbral_mantener=umbral_mantener,
+                            ultimo_score=float(score_total),
                         )
                         direccion_simple = {1: "COMPRA", -1: "VENTA"}.get(est_simple)
                         estado_simple_calculado = True

@@ -196,6 +196,8 @@ SECCIONES_PRESET: dict[str, dict] = {
             "confirmacion_entrada_velas",
             "confirmacion_quiebre_activa",
             "confirmacion_quiebre_velas",
+            "histeresis_activa",
+            "histeresis_umbral_mantener",
         ),
     },
     "ntfy": {
@@ -517,6 +519,7 @@ class PresetManager:
                     "etiqueta_neutral_lateral",
                     "confirmacion_entrada_activa",
                     "confirmacion_quiebre_activa",
+                    "histeresis_activa",
                 ):
                     datos[clave] = bool(
                         params.get(f"{clave}_guardado", params.get(clave, False))

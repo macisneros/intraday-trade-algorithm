@@ -692,6 +692,8 @@ class SignalHistoryManager:
         conf_qb_on = bool(params.get("confirmacion_quiebre_activa", False))
         conf_qb_velas = int(params.get("confirmacion_quiebre_velas", 2))
         etq_lateral = bool(params.get("etiqueta_neutral_lateral", False))
+        histeresis_on = bool(params.get("histeresis_activa", False))
+        histeresis_umb = round(float(params.get("histeresis_umbral_mantener", 4.0)), 2)
         desac_sal_on = bool(params.get("desac_salida_personalizada_activa", False))
         desac_sal_conf = bool(params.get("desac_salida_por_confluencia", True))
         desac_umb_conf = round(float(params.get("desac_umbral_confluencia_salida", 2.0)), 2)
@@ -821,6 +823,8 @@ class SignalHistoryManager:
                 "confirmacion_quiebre_activa": conf_qb_on,
                 "confirmacion_quiebre_velas": conf_qb_velas,
                 "etiqueta_neutral_lateral": etq_lateral,
+                "histeresis_activa": histeresis_on,
+                "histeresis_umbral_mantener": histeresis_umb,
                 "desac_salida_personalizada_activa": desac_sal_on,
                 "desac_salida_por_confluencia": desac_sal_conf,
                 "desac_umbral_confluencia_salida": desac_umb_conf,
