@@ -1119,9 +1119,9 @@ class TabEscanerVelasView:
         if df_resumen.empty:
             return
         marco_res = str((params or {}).get("marco", ""))
-        if (
-            "Divergencia" in df_resumen.columns
-            and marco_res not in tuple(getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",)))
+        if "Divergencia" in df_resumen.columns and (
+            marco_res not in tuple(getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",)))
+            or not bool((params or {}).get("deteccion_divergencia_activa", True))
         ):
             df_resumen = df_resumen.drop(columns=["Divergencia"])
 
@@ -1424,12 +1424,18 @@ class TabEscanerVelasView:
         es_swing: bool,
         activos_visibles=None,
         solo_horario_regular: bool = False,
+        divergencia_activa: bool = True,
     ) -> None:
         """Avisos de posible divergencia (columna Divergencia), igual que los de quiebre brusco: uno por
         episodio y activo, acumulativos, del marco activo y de los activos del modo elegido. Una divergencia
         que sigue marcándose vela tras vela es el MISMO aviso (se actualiza su nivel); si desaparece más de
         3 velas y vuelve, es un aviso nuevo. Cada uno queda hasta que se cierra o pasan 30 velas desde
         la primera vez que se vio. Los cerrados se guardan en disco."""
+        if not divergencia_activa:
+            # Detección de divergencia apagada en Ajustes Avanzados: no se muestran y se descartan
+            # los que quedaron guardados en la sesión.
+            st.session_state.pop("tab3_avisos_divergencia", None)
+            return
         if str(marco) not in tuple(getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",))):
             return
         avisos = st.session_state.setdefault("tab3_avisos_divergencia", {})
@@ -2501,6 +2507,7 @@ class TabEscanerVelasView:
                 es_swing=es_swing,
                 activos_visibles=activos_avisos,
                 solo_horario_regular=not bool((params or {}).get("horario_extendido", False)),
+                divergencia_activa=bool((params or {}).get("deteccion_divergencia_activa", True)),
             )
             cls._render_avisos_desaceleracion(
                 cuadro_est=cuadro_est,

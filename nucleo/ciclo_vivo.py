@@ -182,7 +182,10 @@ def _crear_notificador(foto: dict, params: dict):
             and params.get("deteccion_desaceleracion_activa", True)
         ),
         alertar_posiciones=False,
-        aviso_divergencia=bool(params.get("ntfy_aviso_divergencia", False)),
+        aviso_divergencia=bool(
+            params.get("ntfy_aviso_divergencia", False)
+            and params.get("deteccion_divergencia_activa", True)
+        ),
         modo_async=False,  # el motor es su propio proceso: puede enviar de forma directa
         ntfy_movil_senales=bool(params.get("ntfy_movil_senales", True)),
         ntfy_movil_alertas=False,

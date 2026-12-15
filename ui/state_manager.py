@@ -284,9 +284,11 @@ class IntradayStateManager:
             "filtros_combustible_activos": False,
             "busqueda_direccional_1d": bool(getattr(config, "BUSQUEDA_DIRECCIONAL_1D", False)),
             "modo_busqueda_1d": str(getattr(config, "MODO_BUSQUEDA_1D", "Solo compras")),
+            "deteccion_agotamiento_activa": True,
             "deteccion_desaceleracion_activa": bool(
                 getattr(config, "DETECCION_DESACELERACION_ACTIVA", True)
             ),
+            "deteccion_divergencia_activa": True,
             "sensibilidad_desaceleracion": str(
                 getattr(config, "SENSIBILIDAD_DESACELERACION", "Balanceada")
             ),
@@ -904,11 +906,13 @@ class IntradayStateManager:
                 modo_csv = str(mapa["modo_busqueda_1d"]).strip()
                 if modo_csv in ("Solo compras", "Solo ventas", "A favor de 1D"):
                     cfg["modo_busqueda_1d"] = modo_csv
-            if "deteccion_desaceleracion_activa" in mapa:
-                cfg["deteccion_desaceleracion_activa"] = cls._parsear_bool(
-                    mapa["deteccion_desaceleracion_activa"],
-                    cfg["deteccion_desaceleracion_activa"],
-                )
+            for _k_agot in (
+                "deteccion_agotamiento_activa",
+                "deteccion_desaceleracion_activa",
+                "deteccion_divergencia_activa",
+            ):
+                if _k_agot in mapa:
+                    cfg[_k_agot] = cls._parsear_bool(mapa[_k_agot], cfg[_k_agot])
             if "sensibilidad_desaceleracion" in mapa:
                 sens_csv = str(mapa["sensibilidad_desaceleracion"]).strip()
                 if sens_csv in cls.SENSIBILIDADES_DESACELERACION_VALIDAS:
@@ -1696,12 +1700,41 @@ class IntradayStateManager:
                 ),
             },
             {
+                "parametro": "deteccion_agotamiento_activa",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "deteccion_agotamiento_activa",
+                            st.session_state.get("mem_deteccion_agotamiento_activa", True),
+                        )
+                    )
+                ),
+            },
+            {
+                # Se guarda la casilla tal como la dejó el usuario (no el valor efectivo con la maestra).
                 "parametro": "deteccion_desaceleracion_activa",
                 "valor": str(
                     bool(
                         params.get(
-                            "deteccion_desaceleracion_activa",
-                            st.session_state.get("chk_deteccion_desaceleracion", True),
+                            "deteccion_desaceleracion_activa_guardado",
+                            params.get(
+                                "deteccion_desaceleracion_activa",
+                                st.session_state.get("mem_deteccion_desaceleracion", True),
+                            ),
+                        )
+                    )
+                ),
+            },
+            {
+                "parametro": "deteccion_divergencia_activa",
+                "valor": str(
+                    bool(
+                        params.get(
+                            "deteccion_divergencia_activa_guardado",
+                            params.get(
+                                "deteccion_divergencia_activa",
+                                st.session_state.get("chk_deteccion_divergencia_activa", True),
+                            ),
                         )
                     )
                 ),
@@ -2578,6 +2611,13 @@ class IntradayStateManager:
             st.session_state["chk_deteccion_desaceleracion"] = bool(
                 cfg.get("deteccion_desaceleracion_activa", True)
             )
+            st.session_state["mem_deteccion_desaceleracion"] = bool(
+                cfg.get("deteccion_desaceleracion_activa", True)
+            )
+            for _k_agot in ("deteccion_agotamiento_activa", "deteccion_divergencia_activa"):
+                _v_agot = bool(cfg.get(_k_agot, True))
+                st.session_state[f"chk_{_k_agot}"] = _v_agot
+                st.session_state[f"mem_{_k_agot}"] = _v_agot
             sens_cfg = str(cfg.get("sensibilidad_desaceleracion", "Balanceada")).strip()
             st.session_state["radio_sensibilidad_desaceleracion"] = (
                 sens_cfg

@@ -1,5 +1,7 @@
 import numpy as np
 import streamlit as st
+
+import config
 from ui.ticker_cache import precargar_campo_cache, render_boton_cargar_cache
 from positions_manager import PositionManager
 from stop_loss_calculator import METODOS_SL_VALIDOS, normalizar_metodo_sl
@@ -1516,16 +1518,53 @@ def render_ajustes_avanzados(
 
         st.divider()
 
-        st.markdown("**Desaceleración de Tendencia (Salidas)**")
+        st.markdown("**Agotamiento de Tendencia (Salidas)**")
+        # La maestra agrupa DESACELERANDO y la divergencia (esta última solo se muestra en 5m).
+        _div_visible = str(marco_activo) in tuple(getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",)))
+        if "mem_deteccion_agotamiento_activa" not in st.session_state:
+            st.session_state["mem_deteccion_agotamiento_activa"] = bool(
+                cfg.get("deteccion_agotamiento_activa", True)
+            )
+        if "mem_deteccion_desaceleracion" not in st.session_state:
+            st.session_state["mem_deteccion_desaceleracion"] = bool(
+                st.session_state.get(
+                    "chk_deteccion_desaceleracion", cfg.get("deteccion_desaceleracion_activa", True)
+                )
+            )
+        if "chk_deteccion_agotamiento_activa" not in st.session_state:
+            st.session_state["chk_deteccion_agotamiento_activa"] = bool(
+                st.session_state["mem_deteccion_agotamiento_activa"]
+            )
+        st.session_state["mem_deteccion_agotamiento_activa"] = bool(
+            st.checkbox(
+                "Activar detección de agotamiento",
+                key="chk_deteccion_agotamiento_activa",
+                help=(
+                    "Habilita o deshabilita en bloque el estado intermedio DESACELERANDO y la detección de "
+                    "posible divergencia (giro, solo 5m). Al apagarla se conservan tus casillas de abajo."
+                ),
+            )
+        )
+        _agot_on = bool(st.session_state["mem_deteccion_agotamiento_activa"])
         if "chk_deteccion_desaceleracion" not in st.session_state:
             st.session_state["chk_deteccion_desaceleracion"] = bool(
-                cfg.get("deteccion_desaceleracion_activa", True)
+                st.session_state["mem_deteccion_desaceleracion"]
             )
-        deteccion_desaceleracion_activa = st.checkbox(
-            "Activar estado intermedio DESACELERANDO",
-            key="chk_deteccion_desaceleracion",
-            help="Sigue el ciclo NEUTRAL → COMPRA/VENTA → DESACELERANDO → NEUTRAL para avisar pérdida real de impulso antes del giro y filtrar falsos positivos.",
+        st.session_state["mem_deteccion_desaceleracion"] = bool(
+            st.checkbox(
+                "Activar estado intermedio DESACELERANDO",
+                key="chk_deteccion_desaceleracion",
+                disabled=not _agot_on,
+                help=(
+                    "Sigue el ciclo NEUTRAL → COMPRA/VENTA → DESACELERANDO → NEUTRAL para avisar pérdida real "
+                    "de impulso antes del giro y filtrar falsos positivos."
+                ),
+            )
         )
+        deteccion_agotamiento_activa = bool(_agot_on)
+        # Elección del usuario (se guarda) y valor efectivo (lo que usan la app y el motor).
+        deteccion_desaceleracion_guardado = bool(st.session_state["mem_deteccion_desaceleracion"])
+        deteccion_desaceleracion_activa = bool(_agot_on and deteccion_desaceleracion_guardado)
         sens_opciones = ["Sensible", "Balanceada", "Alta precisión"]
         if "radio_sensibilidad_desaceleracion" not in st.session_state:
             sens_cfg = str(
@@ -1801,6 +1840,37 @@ def render_ajustes_avanzados(
             desac_salida_por_impulso = mem_por_imp
             desac_umbral_impulso_salida = float(mem_umb_imp)
 
+        # La divergencia solo existe en 5m: la casilla se muestra solo en ese marco. La elección vive en
+        # mem_ (Streamlit borra el estado de los widgets que no se dibujan), así no se pierde al cambiar
+        # de marco y reaparece como estaba al volver a 5m.
+        if "mem_deteccion_divergencia_activa" not in st.session_state:
+            st.session_state["mem_deteccion_divergencia_activa"] = bool(
+                cfg.get("deteccion_divergencia_activa", True)
+            )
+        if _div_visible:
+            def _guardar_pref_divergencia() -> None:
+                st.session_state["mem_deteccion_divergencia_activa"] = bool(
+                    st.session_state.get("chk_deteccion_divergencia_activa", True)
+                )
+
+            # mem_ manda: al reaparecer la casilla (vuelta a 5m) el navegador puede reenviar el último valor
+            # que tuvo, que no refleja cambios hechos mientras estaba oculta (p. ej. aplicar un Chunckie).
+            st.session_state["chk_deteccion_divergencia_activa"] = bool(
+                st.session_state["mem_deteccion_divergencia_activa"]
+            )
+            st.checkbox(
+                "Detectar posible divergencia (giro, 5m)",
+                key="chk_deteccion_divergencia_activa",
+                disabled=not _agot_on,
+                on_change=_guardar_pref_divergencia,
+                help=(
+                    "Muestra la columna Divergencia (pestañas 1 y 3), los avisos 🔀 de la pestaña 3 y habilita "
+                    "su notificación en 🔔 Notificaciones. Independiente del estado DESACELERANDO. Solo en 5m."
+                ),
+            )
+        deteccion_divergencia_guardado = bool(st.session_state["mem_deteccion_divergencia_activa"])
+        deteccion_divergencia_activa = bool(_agot_on and deteccion_divergencia_guardado)
+
         st.divider()
 
         st.markdown("**Confirmación de señales (anti-parpadeo)**")
@@ -1995,7 +2065,11 @@ def render_ajustes_avanzados(
         "peso_flujo": peso_flujo,
         "busqueda_direccional_1d": busqueda_direccional_1d,
         "modo_busqueda_1d": modo_busqueda_1d,
-        "deteccion_desaceleracion_activa": deteccion_desaceleracion_activa,
+        "deteccion_agotamiento_activa": bool(deteccion_agotamiento_activa),
+        "deteccion_desaceleracion_activa": bool(deteccion_desaceleracion_activa),
+        "deteccion_desaceleracion_activa_guardado": bool(deteccion_desaceleracion_guardado),
+        "deteccion_divergencia_activa": bool(deteccion_divergencia_activa),
+        "deteccion_divergencia_activa_guardado": bool(deteccion_divergencia_guardado),
         "sensibilidad_desaceleracion": sensibilidad_desaceleracion,
         "desac_al_bajar_umbral": bool(desac_al_bajar_umbral),
         "absorcion_impulso_activa": bool(absorcion_impulso_activa),

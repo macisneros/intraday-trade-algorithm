@@ -374,7 +374,10 @@ class IntradayDashboardApp:
             alertar_posiciones=bool(
                 params.get("ntfy_alertar_posiciones", True)
             ),
-            aviso_divergencia=bool(params.get("ntfy_aviso_divergencia", False)),
+            aviso_divergencia=bool(
+                params.get("ntfy_aviso_divergencia", False)
+                and params.get("deteccion_divergencia_activa", True)
+            ),
             modo_async=True,
             # Con el motor activo, él envía las señales por ntfy (la interfaz solo al navegador)
             ntfy_movil_senales=bool(params.get("ntfy_movil_senales", True)) and not motor_vivo,
@@ -1056,6 +1059,9 @@ class IntradayDashboardApp:
         }
         claves_ignorar_eval = {
             "vistas",
+            # Solo cambian lo que se muestra (columna y avisos de divergencia), no la evaluación.
+            "deteccion_divergencia_activa",
+            "deteccion_divergencia_activa_guardado",
             "ocultar_favoritos",
             "favoritos_ejecucion",
             "filtro_filas_modo",

@@ -172,9 +172,11 @@ SECCIONES_PRESET: dict[str, dict] = {
         ),
     },
     "desaceleracion": {
-        "etiqueta": "🚦 Desaceleración de Tendencia (Salidas)",
+        "etiqueta": "🚦 Agotamiento de Tendencia (Salidas)",
         "claves": (
+            "deteccion_agotamiento_activa",
             "deteccion_desaceleracion_activa",
+            "deteccion_divergencia_activa",
             "sensibilidad_desaceleracion",
             "desac_al_bajar_umbral",
             "desac_umbral_bajar",
@@ -323,10 +325,10 @@ SECCIONES_CHECKBOX_HABILITAR: dict[str, dict] = {
         "nombre_check": "Búsqueda direccional en 1D",
     },
     "desaceleracion": {
-        "claves_params": ("deteccion_desaceleracion_activa",),
-        "claves_ss": ("chk_deteccion_desaceleracion",),
-        "activar_parche": {"deteccion_desaceleracion_activa": True},
-        "nombre_check": "Activar estado intermedio DESACELERANDO",
+        "claves_params": ("deteccion_agotamiento_activa",),
+        "claves_ss": ("mem_deteccion_agotamiento_activa",),
+        "activar_parche": {"deteccion_agotamiento_activa": True},
+        "nombre_check": "Activar detección de agotamiento",
     },
     "confirmacion": {
         "claves_params": ("confirmacion_senales_activa",),
@@ -512,6 +514,11 @@ class PresetManager:
                     "mod_confluencia_rvol",
                     "mod_confluencia_ext_espacio",
                 ):
+                    datos[clave] = bool(
+                        params.get(f"{clave}_guardado", params.get(clave, True))
+                    )
+                elif clave in ("deteccion_desaceleracion_activa", "deteccion_divergencia_activa"):
+                    # La casilla tal como la dejó el usuario (sin aplicar la maestra de la sección).
                     datos[clave] = bool(
                         params.get(f"{clave}_guardado", params.get(clave, True))
                     )

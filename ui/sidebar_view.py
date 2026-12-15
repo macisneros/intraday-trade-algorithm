@@ -408,6 +408,9 @@ class IntradaySidebarView:
                 deteccion_desaceleracion_activa=bool(
                     params.get("deteccion_desaceleracion_activa", True)
                 ),
+                deteccion_divergencia_activa=bool(
+                    params.get("deteccion_divergencia_activa", True)
+                ),
                 marco_activo=str(params.get("marco", "5m")),
             )
         )

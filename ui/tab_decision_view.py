@@ -980,7 +980,9 @@ class TabDecisionView:
         columnas_visibles = self._priorizar_columnas_decision(
             self._obtener_columnas_visibles(vistas_efectivas)
         )
-        if str(marco_activo) not in tuple(getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",))):
+        if str(marco_activo) not in tuple(
+            getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",))
+        ) or not bool(params.get("deteccion_divergencia_activa", True)):
             columnas_visibles = [c for c in columnas_visibles if c != "Divergencia"]
         ocultar_ejecucion = bool(
             vistas_activas.get("ocultar_cuadro_ejecucion", False)

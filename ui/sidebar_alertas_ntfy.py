@@ -175,6 +175,7 @@ def render_notificaciones(
     modo_replay_activo: bool = False,
     deteccion_desaceleracion_activa: bool = True,
     marco_activo: str = "5m",
+    deteccion_divergencia_activa: bool = True,
 ) -> dict:
     tema_default = _leer_secret_seguro("NTFY_TOPIC", "")
     ntfy_tema = str(
@@ -335,11 +336,14 @@ def render_notificaciones(
             st.checkbox(
                 "🔀 Alertar posible divergencia (5m)",
                 key="ntfy_aviso_divergencia",
-                disabled=deshab_senales,
+                disabled=(deshab_senales or not deteccion_divergencia_activa),
                 on_change=_guardar_pref_divergencia,
                 help=(
                     "Avisa cuando aparece una posible divergencia en nivel (el aviso 🔀 de la pestaña 3). "
                     "Solo en el marco de 5m; una por episodio."
+                    if deteccion_divergencia_activa
+                    else "Activa primero 'Detectar posible divergencia (giro, 5m)' en 🔧 Ajustes Avanzados "
+                    "para habilitar esta alerta."
                 ),
             )
         # Elección guardada del usuario (se conserva en otros marcos); fuera de 5m no se envía nada.
