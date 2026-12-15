@@ -1339,6 +1339,23 @@ class TabEscanerVelasView:
             return None
         return len(idx) - 1 - pos
 
+    @staticmethod
+    def _posterior_a_ultima_vela(df: pd.DataFrame | None, ts: pd.Timestamp) -> bool:
+        """True si `ts` es posterior a la última vela del DataFrame (p. ej. un aviso visto en vivo
+        cuando el Modo Replay está en un instante anterior): ese aviso aún no ha ocurrido."""
+        if not isinstance(df, pd.DataFrame) or df.empty or not isinstance(df.index, pd.DatetimeIndex):
+            return False
+        try:
+            ult = pd.Timestamp(df.index[-1])
+            ts_cmp = pd.Timestamp(ts)
+            if ult.tzinfo is not None and ts_cmp.tzinfo is None:
+                ts_cmp = ts_cmp.tz_localize(ult.tzinfo)
+            elif ult.tzinfo is None and ts_cmp.tzinfo is not None:
+                ts_cmp = ts_cmp.tz_localize(None)
+            return ts_cmp > ult
+        except Exception:
+            return False
+
     # Velas sin ver la divergencia tras las que una nueva aparición cuenta como otro aviso.
     _DIV_VELAS_CONTINUIDAD = 3
     _RE_DIVERGENCIA = re.compile(r"Giro\s*([↑↓])(?:\s*en\s*\$([\d,]+(?:\.\d+)?))?")
@@ -1463,6 +1480,7 @@ class TabEscanerVelasView:
                     (
                         k for k, av in avisos.items()
                         if k.startswith(base + "|")
+                        and not cls._posterior_a_ultima_vela(df_tk, av["ts"])
                         and (cls._velas_desde(df_tk, av["ultimo"]) or 0) <= cls._DIV_VELAS_CONTINUIDAD
                     ),
                     None,
@@ -1502,6 +1520,11 @@ class TabEscanerVelasView:
             df_av = _df(av["ticker"], av["marco"])
             velas_atras = cls._velas_desde(df_av, av["ts"])
             if velas_atras is not None and velas_atras >= QUIEBRES_VENTANA_VELAS:
+                avisos.pop(clave, None)
+                continue
+            if cls._posterior_a_ultima_vela(df_av, av["ts"]):
+                # Aviso de un instante posterior (se retrocedió en Modo Replay): aún no ha ocurrido.
+                # Se descarta; si se vuelve a avanzar hasta su hora, se detecta de nuevo.
                 avisos.pop(clave, None)
                 continue
             if av["marco"] != marco:
@@ -1562,12 +1585,18 @@ class TabEscanerVelasView:
         es_swing: bool,
         activos_visibles=None,
         solo_horario_regular: bool = False,
+        desaceleracion_activa: bool = True,
     ) -> None:
         """Avisos pequeños sobre la gráfica, uno por cada quiebre brusco de Impulso de CUALQUIER activo
         del escáner (no solo el de la gráfica). Se guardan en la sesión, así que siguen visibles aunque se
         cambie de activo. Solo se muestran los del marco activo y los de `activos_visibles` (los activos del modo
         elegido: Favoritos, Lista personalizada o Todos), aunque se recogen los de todos. Cada uno queda hasta que el usuario lo cierra o hasta que pasan
         30 velas de su marco desde el quiebre."""
+        if not desaceleracion_activa:
+            # Sin el estado DESACELERANDO no hay máquina de estados que los genere: no se muestran
+            # y se descartan los que quedaron guardados en la sesión de cuando estaba activo.
+            st.session_state.pop("tab3_avisos_quiebre", None)
+            return
         avisos = st.session_state.setdefault("tab3_avisos_quiebre", {})
         if "tab3_quiebres_cerrados" not in st.session_state:
             # Los cerrados se guardan en disco para que no reaparezcan al recargar la página.
@@ -1626,6 +1655,11 @@ class TabEscanerVelasView:
             if velas_atras is not None and velas_atras >= QUIEBRES_VENTANA_VELAS:
                 avisos.pop(clave, None)
                 continue
+            if cls._posterior_a_ultima_vela(df_av, av["ts"]):
+                # Aviso de un instante posterior (se retrocedió en Modo Replay): aún no ha ocurrido.
+                # Se descarta; si se vuelve a avanzar hasta su hora, se detecta de nuevo.
+                avisos.pop(clave, None)
+                continue
             if visibles is not None and av["ticker"] not in visibles:
                 continue
             # Solo los quiebres del marco temporal que se está viendo (los de otros marcos se guardan
@@ -1681,12 +1715,18 @@ class TabEscanerVelasView:
         es_swing: bool,
         activos_visibles=None,
         solo_horario_regular: bool = False,
+        desaceleracion_activa: bool = True,
     ) -> None:
         """Avisos de COMPRA/VENTA DESACELERANDO (columna Impulso: "Frenando"), con el mismo comportamiento
         que los de divergencia: uno por tramo y activo, acumulativos, del marco activo y de los activos del
         modo elegido. Mientras el activo siga desacelerando es el MISMO aviso ("sigue activa"); si sale y
         vuelve a entrar, es uno nuevo. Cada uno queda hasta que se cierra o pasan 30 velas desde que empezó.
         Los cerrados se guardan en disco."""
+        if not desaceleracion_activa:
+            # Sin el estado DESACELERANDO no hay máquina de estados que los genere: no se muestran
+            # y se descartan los que quedaron guardados en la sesión de cuando estaba activo.
+            st.session_state.pop("tab3_avisos_desac", None)
+            return
         avisos = st.session_state.setdefault("tab3_avisos_desac", {})
         if "tab3_desac_cerradas" not in st.session_state:
             st.session_state["tab3_desac_cerradas"] = cargar_desaceleraciones_cerradas_disco()
@@ -1753,6 +1793,11 @@ class TabEscanerVelasView:
                 df_av = (datos_mtf.get(av["ticker"]) or {}).get(av["marco"])
             velas_atras = cls._velas_desde(df_av, av["ts"])
             if velas_atras is not None and velas_atras >= QUIEBRES_VENTANA_VELAS:
+                avisos.pop(clave, None)
+                continue
+            if cls._posterior_a_ultima_vela(df_av, av["ts"]):
+                # Aviso de un instante posterior (se retrocedió en Modo Replay): aún no ha ocurrido.
+                # Se descarta; si se vuelve a avanzar hasta su hora, se detecta de nuevo.
                 avisos.pop(clave, None)
                 continue
             if visibles is not None and av["ticker"] not in visibles:
@@ -2447,6 +2492,7 @@ class TabEscanerVelasView:
                 es_swing=es_swing,
                 activos_visibles=activos_avisos,
                 solo_horario_regular=not bool((params or {}).get("horario_extendido", False)),
+                desaceleracion_activa=bool((params or {}).get("deteccion_desaceleracion_activa", False)),
             )
             cls._render_avisos_divergencia(
                 cuadro_est=cuadro_est,
@@ -2463,6 +2509,7 @@ class TabEscanerVelasView:
                 es_swing=es_swing,
                 activos_visibles=activos_avisos,
                 solo_horario_regular=not bool((params or {}).get("horario_extendido", False)),
+                desaceleracion_activa=bool((params or {}).get("deteccion_desaceleracion_activa", False)),
             )
             if avisos_niveles:
                 cls._render_avisos_niveles_htf(

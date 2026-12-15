@@ -209,6 +209,9 @@ def inyectar_bloqueo_orden_cabeceras() -> None:
     Deshabilita el ordenamiento al hacer clic en las cabeceras de las 6 tablas que
     tienen menú propio de filtros y ordenamiento (preservando tooltips, scroll, edición
     de celdas y el checkbox de selección global en Posiciones Abiertas).
+
+    Además conserva el scroll horizontal de todas las tablas entre re-ejecuciones (p. ej.
+    al avanzar/retroceder en Modo Replay) para que no vuelvan a la izquierda solas.
     """
     html = """<!doctype html>
 <html><body><script>
@@ -255,6 +258,96 @@ def inyectar_bloqueo_orden_cabeceras() -> None:
     EVTS.forEach(function(ev) {
       hostWin.addEventListener(ev, handler, true);
     });
+  } catch (err) {}
+})();
+</script>
+<script>
+// Conservar el scroll horizontal de las tablas: al avanzar/retroceder en Modo Replay (o en
+// cualquier re-ejecución) Streamlit puede volver a montar la tabla o reiniciar su scroll y
+// la deja pegada a la izquierda. Se recuerda el scroll que eligió el usuario por tabla y se
+// restaura si vuelve a la izquierda sin que el usuario haya interactuado con ella.
+(function() {
+  try {
+    const hostWin = window.parent || window;
+    const doc = hostWin.document;
+    if (!doc || hostWin.__warrenScrollTablasRev === 1) return;
+    hostWin.__warrenScrollTablasRev = 1;
+    const SEL_DF = '[data-testid="stDataFrame"]';
+    const SEL_SCROLLER = '.dvn-scroller';
+    const VENTANA_USUARIO_MS = 1500;
+    const guardado = {};
+    let ultimoUsuario = { df: null, ts: 0 };
+
+    const claveTabla = function(scroller) {
+      const df = scroller.closest(SEL_DF);
+      if (!df) return null;
+      const amb = df.parentElement ? df.parentElement.closest('[class*="st-key-"]') : null;
+      let prefijo = "";
+      if (amb) {
+        const m = String(amb.className || "").match(/st-key-[^ ]+/);
+        prefijo = m ? m[0] : "";
+      }
+      const todos = Array.from((amb || doc).querySelectorAll(SEL_DF));
+      return prefijo + "#" + todos.indexOf(df);
+    };
+    const visible = function(scroller) {
+      return scroller.offsetParent !== null && scroller.clientWidth > 0;
+    };
+    const interaccionReciente = function(scroller) {
+      const df = scroller.closest(SEL_DF);
+      return !!df && ultimoUsuario.df === df && (Date.now() - ultimoUsuario.ts) < VENTANA_USUARIO_MS;
+    };
+    const marcarUsuario = function(e) {
+      if (!e.isTrusted || !e.target || typeof e.target.closest !== "function") return;
+      const df = e.target.closest(SEL_DF);
+      if (df) ultimoUsuario = { df: df, ts: Date.now() };
+    };
+    ["wheel", "pointerdown", "mousedown", "touchstart", "keydown"].forEach(function(ev) {
+      doc.addEventListener(ev, marcarUsuario, { capture: true, passive: true });
+    });
+
+    const restaurar = function(scroller) {
+      if (!visible(scroller)) return;
+      const clave = claveTabla(scroller);
+      if (clave === null) return;
+      const objetivo = guardado[clave];
+      if (!objetivo || interaccionReciente(scroller)) return;
+      const maximo = scroller.scrollWidth - scroller.clientWidth;
+      if (maximo <= 0) return;
+      const destino = Math.min(objetivo, maximo);
+      if (scroller.scrollLeft < destino - 2) {
+        scroller.scrollLeft = destino;
+      }
+    };
+
+    doc.addEventListener("scroll", function(e) {
+      const t = e.target;
+      if (!t || !t.classList || !t.classList.contains("dvn-scroller")) return;
+      if (!visible(t)) return;
+      const clave = claveTabla(t);
+      if (clave === null) return;
+      if (interaccionReciente(t)) {
+        guardado[clave] = t.scrollLeft;
+      } else if ((guardado[clave] || 0) > t.scrollLeft + 2) {
+        // Volvió a la izquierda sin que el usuario la moviera: restaurar.
+        hostWin.requestAnimationFrame(function() { restaurar(t); });
+      } else {
+        guardado[clave] = t.scrollLeft;
+      }
+    }, true);
+
+    const revisarTodas = function() {
+      doc.querySelectorAll(SEL_DF + " " + SEL_SCROLLER).forEach(restaurar);
+    };
+    let pendiente = false;
+    try {
+      new hostWin.MutationObserver(function() {
+        if (pendiente) return;
+        pendiente = true;
+        hostWin.setTimeout(function() { pendiente = false; revisarTodas(); }, 60);
+      }).observe(doc.body, { childList: true, subtree: true });
+    } catch (err) {}
+    hostWin.setInterval(revisarTodas, 400);
   } catch (err) {}
 })();
 </script></body></html>"""
