@@ -240,14 +240,18 @@ def _render_alcance_aviso(
 
 
 _AYUDA_MARCOS_MOVIMIENTO = (
-    "En cuánto tiempo se mide el movimiento. Puedes marcar varios:\n\n"
+    "En cuánto tiempo se mide el movimiento. Puedes marcar varios, cada uno con su porcentaje:\n\n"
     "- **5m** · contra el precio de hace 5 min. Golpes repentinos, como una noticia. El más rápido y el que más ruido da.\n"
     "- **15m** · contra hace 15 min. Movimientos bruscos que ya se sostienen. Buen punto de partida.\n"
     "- **30m** · contra hace 30 min. Impulsos fuertes con menos ruido.\n"
     "- **1h** · contra hace 1 hora. Movimientos fuertes y graduales dentro del día.\n"
-    "- **1D** · contra el cierre anterior. Subida o caída total del día, incluido el hueco de apertura.\n\n"
-    "Al abrir el mercado, 5m–1h se comparan con el cierre anterior hasta que pasa ese tiempo. Siempre se usan "
-    "velas de 5m, sin importar tu marco temporal global, y se revisa cada 5 minutos."
+    "- **4h** · contra hace 4 horas. Tendencias de media sesión; avisa más tarde, con poco ruido.\n"
+    "- **1D** · contra el cierre anterior. Subida o caída total del día, incluido el hueco de apertura.\n"
+    "- **1W** · contra el último cierre de la semana pasada. Movimiento acumulado de la semana; el lunes es igual que 1D.\n\n"
+    "Al abrir el mercado, 5m–4h se comparan con el cierre anterior hasta que pasa ese tiempo (en 4h, hasta las "
+    "13:30 NY).\n\n"
+    "**No depende de tu Marco Temporal Global:** estos avisos funcionan igual si estás en 5m, 15m, 1h, 4h, 1D o 1W. "
+    "Todos usan el último precio de las velas de 5m y se revisan cada 5 minutos."
 )
 
 
@@ -280,8 +284,9 @@ def _render_movimientos_fuertes(
         on_change=_tomar,
         args=("ntfy_mov_activo", "ui_mov_activo"),
         help=(
-            "Avisa cuando una acción sube o cae al menos el porcentaje que elijas. Un aviso por movimiento: solo "
-            "repite si el precio avanza otro tanto igual. Es informativo, no cambia veredictos ni cierra posiciones, "
+            "Avisa cuando una acción sube o cae al menos el porcentaje que elijas, medido en los marcos que marques "
+            "(de 5m a 1W) y sea cual sea tu Marco Temporal Global. Si se cumplen varios a la vez llega un solo aviso, y "
+            "solo repite si el precio avanza otro tanto igual. Es informativo, no cambia veredictos ni cierra posiciones, "
             "y puede llegar con unos 5 minutos de retraso: no sustituye a un stop loss en tu bróker."
         ),
     )

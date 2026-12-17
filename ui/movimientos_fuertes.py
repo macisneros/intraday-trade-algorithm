@@ -4,14 +4,18 @@ Siempre se mide con velas de 5m (las más finas de la app), sea cual sea el marc
 no cambia veredictos ni posiciones.
 """
 
+from datetime import timedelta
 import json
 
 import numpy as np
 import pandas as pd
 
-MARCOS_MOVIMIENTO = ("5m", "15m", "30m", "1h", "1D")
-MINUTOS_MARCO = {"5m": 5, "15m": 15, "30m": 30, "1h": 60}
-PCT_DEFECTO = {"5m": 1.0, "15m": 2.0, "30m": 2.5, "1h": 3.0, "1D": 5.0}
+MARCOS_MOVIMIENTO = ("5m", "15m", "30m", "1h", "4h", "1D", "1W")
+MINUTOS_MARCO = {"5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240}
+PCT_DEFECTO = {"5m": 1.0, "15m": 2.0, "30m": 2.5, "1h": 3.0, "4h": 4.0, "1D": 5.0, "1W": 8.0}
+# Los marcos de un grupo comparten la cuenta de avisos repetidos. Van aparte para que un movimiento lento
+# (4h, día, semana) que sigue vigente no silencie uno rápido.
+GRUPO_MARCO = {"5m": "I", "15m": "I", "30m": "I", "1h": "I", "4h": "H", "1D": "D", "1W": "W"}
 PCT_MIN, PCT_MAX, PCT_PASO = 1.0, 10.0, 0.5
 MARCOS_DEFECTO = ("15m", "1D")
 DIRECCIONES_MOVIMIENTO = ("Ambas", "Solo subidas", "Solo caídas")
@@ -100,9 +104,8 @@ def _cierres(df) -> pd.Series | None:
     return c if len(c) >= 2 else None
 
 
-def _cierre_sesion_anterior(c5: pd.Series, df_1d) -> float | None:
-    """Cierre de la sesión anterior al día de la última vela de 5m (1D; si falta, la última vela de 5m previa)."""
-    dia = c5.index[-1].date()
+def _cierre_antes_de(dia, c5: pd.Series, df_1d) -> float | None:
+    """Último cierre anterior a `dia` (de las velas 1D; si faltan, de las de 5m)."""
     for serie in (_cierres(df_1d), c5):
         if serie is not None:
             previas = serie[[d < dia for d in serie.index.date]]
@@ -114,21 +117,29 @@ def _cierre_sesion_anterior(c5: pd.Series, df_1d) -> float | None:
 def medir_movimientos(df_5m, df_1d, marcos) -> dict | None:
     """Cambio % del último precio en cada marco pedido.
 
-    5m–1h se comparan con el precio de hace ese tiempo; al abrir, con el cierre anterior (incluye el hueco).
-    1D se compara con el cierre de la sesión anterior. `veces` = cuántas veces el movimiento medio de ese
+    5m–4h se comparan con el precio de hace ese tiempo; al abrir, con el cierre anterior (incluye el hueco).
+    1D se compara con el cierre de la sesión anterior y 1W con el último de la semana pasada. `veces` = cuántas veces el movimiento medio de ese
     activo en ese mismo marco (solo informativo).
     """
     c5 = _cierres(df_5m)
     if c5 is None:
         return None
     ts, precio = c5.index[-1], float(c5.iloc[-1])
+    hoy = ts.date()
+    c1 = _cierres(df_1d)
     cambios = {}
     for m in marcos:
-        desde_cierre = m == "1D"
+        desde_cierre = m in ("1D", "1W")
+        habitual = np.nan
         if m == "1D":
-            ref = _cierre_sesion_anterior(c5, df_1d)
-            c1 = _cierres(df_1d)
-            habitual = c1.iloc[:-1].pct_change().abs().tail(20).mean() * 100.0 if c1 is not None else np.nan
+            ref = _cierre_antes_de(hoy, c5, df_1d)
+            if c1 is not None:
+                habitual = c1.iloc[:-1].pct_change().abs().tail(20).mean() * 100.0
+        elif m == "1W":
+            ref = _cierre_antes_de(hoy - timedelta(days=hoy.weekday()), c5, df_1d)
+            if c1 is not None:
+                semanas = c1.resample("W-FRI").last().dropna()
+                habitual = semanas.iloc[:-1].pct_change().abs().tail(20).mean() * 100.0
         else:
             pos = int(c5.index.searchsorted(ts - pd.Timedelta(minutes=MINUTOS_MARCO[m]), side="right")) - 1
             ref = float(c5.iloc[pos]) if pos >= 0 else None
@@ -151,8 +162,8 @@ def es_reciente(ts, ahora=None) -> bool:
     return ahora - ts <= pd.Timedelta(minutes=5 + MINUTOS_MAX_ANTIGUEDAD)
 
 
-def corresponde_avisar(previo, *, es_diario: bool, precio: float, ts, signo: int, pct_min: float) -> bool:
-    """Evita repetir: solo avisa de nuevo si es otro episodio (u otro día en 1D) o si el precio avanzó
+def corresponde_avisar(previo, *, grupo: str, precio: float, ts, signo: int, pct_min: float) -> bool:
+    """Evita repetir: solo avisa de nuevo si es otro episodio (otro día en 1D, otra semana en 1W) o si el precio avanzó
     otro `pct_min` % en la misma dirección desde el último aviso."""
     if not isinstance(previo, dict):
         return True
@@ -163,8 +174,11 @@ def corresponde_avisar(previo, *, es_diario: bool, precio: float, ts, signo: int
         return True
     ts_cmp = pd.Timestamp(ts)
     ts_cmp = ts_cmp.tz_localize(None) if ts_cmp.tzinfo is not None else ts_cmp
-    if es_diario:
+    if grupo == "D":
         if ts_prev.date() != ts_cmp.date():
+            return True
+    elif grupo == "W":
+        if ts_prev.isocalendar()[:2] != ts_cmp.isocalendar()[:2]:
             return True
     elif ts_cmp - ts_prev > pd.Timedelta(minutes=MINUTOS_NUEVO_EPISODIO):
         return True

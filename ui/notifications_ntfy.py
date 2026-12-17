@@ -1220,17 +1220,15 @@ class NtfyNotifier:
                 ]
                 if not cumplen:
                     continue
-                # Intradía y 1D llevan su propia cuenta, pero si coinciden sale una sola notificación.
-                grupos = {
-                    f"I|{tk}|{signo}": [m for m in cumplen if m != "1D"],
-                    f"D|{tk}|{signo}": [m for m in cumplen if m == "1D"],
-                }
-                grupos = {k: ms for k, ms in grupos.items() if ms}
+                # Cada grupo (5m–1h, 4h, 1D, 1W) lleva su propia cuenta; si coinciden sale una sola notificación.
+                grupos: dict[str, list[str]] = {}
+                for m in cumplen:
+                    grupos.setdefault(f"{mf.GRUPO_MARCO[m]}|{tk}|{signo}", []).append(m)
                 nuevos = [
                     k for k, ms in grupos.items()
                     if mf.corresponde_avisar(
                         historial.get(k),
-                        es_diario=k.startswith("D|"),
+                        grupo=k[0],
                         precio=precio,
                         ts=ts,
                         signo=signo,
@@ -1243,6 +1241,8 @@ class NtfyNotifier:
                     icono, verbo = ("📈", "sube") if signo > 0 else ("📉", "cae")
                     if principal == "1D":
                         en_marco = "en el día"
+                    elif principal == "1W":
+                        en_marco = "en la semana"
                     else:
                         en_marco = "desde el cierre anterior" if c["desde_cierre"] else f"en {principal}"
                     linea = f"${c['ref']:,.2f} → ${precio:,.2f}"
@@ -1250,9 +1250,10 @@ class NtfyNotifier:
                         linea += f" · {c['veces']:.1f}× su movimiento habitual"
                     lineas = [linea]
                     otros = [m for m in cumplen if m != principal]
+                    nombres = {"1D": "Día", "1W": "Semana"}
                     if principal != "1D" and "1D" in cambios and "1D" not in otros:
                         otros.append("1D")
-                    detalle = [f"{'Día' if m == '1D' else m}: {cambios[m]['pct']:+.1f}%" for m in otros]
+                    detalle = [f"{nombres.get(m, m)}: {cambios[m]['pct']:+.1f}%" for m in otros]
                     if dia_spy and tk != "SPY":
                         detalle.append(f"SPY en el día: {dia_spy['pct']:+.1f}%")
                     if detalle:
@@ -1275,9 +1276,9 @@ class NtfyNotifier:
                     enviados += 1
                     for k in nuevos:
                         historial[k] = dict(valor)
-                        if k.startswith("I|"):
+                        if k[0] in "IH":
                             # Se dio la vuelta: un nuevo movimiento contrario vuelve a avisar.
-                            historial.pop(f"I|{tk}|{-signo}", None)
+                            historial.pop(f"{k[0]}|{tk}|{-signo}", None)
                     hubo_cambios = True
                 for k in grupos:
                     previo = historial.get(k)
