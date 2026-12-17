@@ -2421,7 +2421,7 @@ class TabEscanerVelasView:
         )
         # Los avisos van dentro de un contenedor fijo: al cerrar uno cambia lo de dentro, pero no la
         # posición de los gráficos de abajo, así Streamlit no los vuelve a crear (perdían zoom y estado).
-        # Casilla "Permitir notificaciones del activo en vista" (persistente):
+        # Casilla "Permitir avisos del activo en vista" (persistente):
         #   marcada    -> solo los avisos del activo de la gráfica;
         #   desmarcada -> los avisos de todos los activos del grupo elegido (incluido el de la gráfica).
         if "tab3_avisos_solo_vista" not in st.session_state:
@@ -2438,7 +2438,7 @@ class TabEscanerVelasView:
         # Las tres casillas en una misma fila.
         col_vista, col_niveles, col_perfil = st.columns(3)
         solo_vista = col_vista.checkbox(
-            "Permitir notificaciones del activo en vista",
+            "Permitir avisos del activo en vista",
             key="tab3_avisos_solo_vista",
             on_change=_guardar_avisos_vista,
             help=(
