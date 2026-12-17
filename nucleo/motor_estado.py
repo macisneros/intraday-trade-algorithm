@@ -46,6 +46,20 @@ def ruta_historial_ntfy_motor() -> Path:
     return carpeta_motor() / ".ntfy_historial_motor.json"
 
 
+def ruta_historial_posiciones_movil() -> Path:
+    """Avisos de posiciones ya enviados a la app móvil. Lo comparten el motor y la interfaz (envía uno u otro,
+    nunca los dos): así, al encender o apagar el motor no se repiten."""
+    ruta = carpeta_motor() / ".ntfy_posiciones_movil.json"
+    if not ruta.exists():
+        # La primera vez parte de lo que la interfaz ya había avisado, para no reenviarlo.
+        previo = Path(os.environ.get("TRADING_NTFY_DIR", "").strip() or _RAIZ) / ".ntfy_posiciones_historial.json"
+        try:
+            escribir_bytes_atomico(ruta, previo.read_bytes() if previo.exists() else b"{}")
+        except OSError:
+            pass
+    return ruta
+
+
 def _escribir_atomico(ruta: Path, datos: bytes) -> None:
     # Temporal único por escritura (no solo por proceso: la app escribe desde varios hilos) y solo
     # legible por el usuario (la foto de configuración lleva el tema de ntfy).

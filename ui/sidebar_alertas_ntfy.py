@@ -19,6 +19,7 @@ from ui import retro_background
 _SIDEBAR_ALERTAS_REV = 4
 from ui.sidebar_helpers import ahora_ny_str, expander_persistente
 from ui.ticker_cache import precargar_campo_cache, render_boton_cargar_cache
+from ui import alcances_avisos, movimientos_fuertes
 
 
 
@@ -169,6 +170,203 @@ def _on_cambio_caja_ntfy(caja_modificada: str) -> None:
         st.session_state["ntfy_aviso_duplicado"] = ""
 
 
+def _render_alcance_aviso(
+    aviso: str, todos_los_activos: list[str], deshabilitado: bool, activos_vivos: list[str] | None = None
+) -> None:
+    """Activos (y tipo de señal) propios de un aviso. La elección vive en `ntfy_<aviso>_*`, no en los widgets:
+    así no se pierde al ocultarlos y lo que aplica un Chunckie manda."""
+    ss = st.session_state
+
+    def _tomar(campo: str) -> None:
+        ss[f"ntfy_{aviso}_{campo}"] = ss.get(f"ui_{aviso}_{campo}")
+
+    def _tomar_tickers() -> None:
+        ss[f"ntfy_{aviso}_tickers"] = list(ss.get(f"ui_{aviso}_tickers") or [])
+
+    ss[f"ui_{aviso}_alcance"] = ss[f"ntfy_{aviso}_alcance"]
+    alcance = st.radio(
+        "Enviar notificaciones a:",
+        options=list(alcances_avisos.ALCANCES),
+        key=f"ui_{aviso}_alcance",
+        disabled=deshabilitado,
+        on_change=_tomar,
+        args=("alcance",),
+    )
+    if alcance == "Activos específicos":
+        w_tickers = f"ui_{aviso}_tickers"
+        ss[w_tickers] = [t for t in ss[f"ntfy_{aviso}_tickers"] if t in set(todos_los_activos)]
+        precargar_campo_cache(
+            w_tickers,
+            opciones=todos_los_activos,
+            callback_post=_tomar_tickers,
+            disabled=deshabilitado,
+        )
+        col_tk, col_cache = st.columns([3.4, 0.75], vertical_alignment="bottom")
+        col_tk.multiselect(
+            "Activos:",
+            options=todos_los_activos,
+            key=w_tickers,
+            disabled=deshabilitado,
+            on_change=_tomar_tickers,
+        )
+        render_boton_cargar_cache(
+            col_cache,
+            key=f"btn_cache_load_ntfy_{aviso}",
+            destino_widget_key=w_tickers,
+            modo="multiselect",
+            opciones=todos_los_activos,
+            disabled=deshabilitado,
+            callback_post=_tomar_tickers,
+        )
+        elegidos = ss[f"ntfy_{aviso}_tickers"]
+        if not elegidos:
+            st.caption("⚠️ Elige al menos un activo para recibir estos avisos.")
+        elif activos_vivos is not None:
+            fuera = [t for t in elegidos if t not in set(activos_vivos)]
+            if fuera:
+                st.caption(
+                    f"⚠️ Sin datos en vivo: {', '.join(fuera)}. Agrégalos a 📡 Activos en Radar para recibir avisos."
+                )
+    if aviso in alcances_avisos.AVISOS_CON_TIPO:
+        ss[f"ui_{aviso}_tipo"] = ss[f"ntfy_{aviso}_tipo"]
+        st.radio(
+            "Tipo de señal a notificar:",
+            options=list(alcances_avisos.TIPOS),
+            key=f"ui_{aviso}_tipo",
+            disabled=deshabilitado,
+            on_change=_tomar,
+            args=("tipo",),
+        )
+
+
+_AYUDA_MARCOS_MOVIMIENTO = (
+    "En cuánto tiempo se mide el movimiento. Puedes marcar varios:\n\n"
+    "- **5m** · contra el precio de hace 5 min. Golpes repentinos, como una noticia. El más rápido y el que más ruido da.\n"
+    "- **15m** · contra hace 15 min. Movimientos bruscos que ya se sostienen. Buen punto de partida.\n"
+    "- **30m** · contra hace 30 min. Impulsos fuertes con menos ruido.\n"
+    "- **1h** · contra hace 1 hora. Movimientos fuertes y graduales dentro del día.\n"
+    "- **1D** · contra el cierre anterior. Subida o caída total del día, incluido el hueco de apertura.\n\n"
+    "Al abrir el mercado, 5m–1h se comparan con el cierre anterior hasta que pasa ese tiempo. Siempre se usan "
+    "velas de 5m, sin importar tu marco temporal global, y se revisa cada 5 minutos."
+)
+
+
+def _render_movimientos_fuertes(
+    cfg: dict, todos_los_activos: list[str], activos_radar: list[str] | None, deshabilitado: bool
+) -> dict:
+    """Aviso ⚡ de subidas y caídas fuertes. La elección vive en `ntfy_mov_*` (no en los widgets): así no se
+    pierde al ocultarlos y lo que aplica un Chunckie manda sobre el último valor que recuerda el navegador."""
+    ss = st.session_state
+    if "ntfy_mov_activo" not in ss:
+        ss.update(movimientos_fuertes.normalizar_config(cfg))
+
+    def _tomar(clave: str, widget: str) -> None:
+        ss[clave] = ss.get(widget)
+
+    def _tomar_marcos() -> None:
+        ss["ntfy_mov_marcos"] = movimientos_fuertes.normalizar_marcos(list(ss.get("ui_mov_marcos") or []))
+
+    def _tomar_pct(marco: str) -> None:
+        ss["ntfy_mov_pct"] = {**ss["ntfy_mov_pct"], marco: float(ss[f"ui_mov_pct_{marco}"])}
+
+    def _tomar_tickers() -> None:
+        ss["ntfy_mov_tickers"] = list(ss.get("ui_mov_tickers") or [])
+
+    ss["ui_mov_activo"] = bool(ss["ntfy_mov_activo"])
+    activo = st.checkbox(
+        "⚡ Alertar movimientos fuertes de precio",
+        key="ui_mov_activo",
+        disabled=deshabilitado,
+        on_change=_tomar,
+        args=("ntfy_mov_activo", "ui_mov_activo"),
+        help=(
+            "Avisa cuando una acción sube o cae al menos el porcentaje que elijas. Un aviso por movimiento: solo "
+            "repite si el precio avanza otro tanto igual. Es informativo, no cambia veredictos ni cierra posiciones, "
+            "y puede llegar con unos 5 minutos de retraso: no sustituye a un stop loss en tu bróker."
+        ),
+    )
+    if activo:
+        ss["ui_mov_direccion"] = ss["ntfy_mov_direccion"]
+        st.radio(
+            "Dirección:",
+            options=list(movimientos_fuertes.DIRECCIONES_MOVIMIENTO),
+            format_func=lambda d: {"Solo subidas": "Solo subidas 📈", "Solo caídas": "Solo caídas 📉"}.get(d, d),
+            key="ui_mov_direccion",
+            disabled=deshabilitado,
+            on_change=_tomar,
+            args=("ntfy_mov_direccion", "ui_mov_direccion"),
+        )
+        ss["ui_mov_marcos"] = list(ss["ntfy_mov_marcos"])
+        st.pills(
+            "Medir el movimiento en:",
+            options=list(movimientos_fuertes.MARCOS_MOVIMIENTO),
+            selection_mode="multi",
+            key="ui_mov_marcos",
+            disabled=deshabilitado,
+            on_change=_tomar_marcos,
+            help=_AYUDA_MARCOS_MOVIMIENTO,
+        )
+        if not ss["ntfy_mov_marcos"]:
+            st.caption("⚠️ Marca al menos un marco para recibir estos avisos.")
+        for m in ss["ntfy_mov_marcos"]:
+            ss[f"ui_mov_pct_{m}"] = float(ss["ntfy_mov_pct"][m])
+            st.slider(
+                f"Movimiento mínimo en {m}:",
+                min_value=movimientos_fuertes.PCT_MIN,
+                max_value=movimientos_fuertes.PCT_MAX,
+                step=movimientos_fuertes.PCT_PASO,
+                format="%.1f%%",
+                key=f"ui_mov_pct_{m}",
+                disabled=deshabilitado,
+                on_change=_tomar_pct,
+                args=(m,),
+            )
+        ss["ui_mov_alcance"] = ss["ntfy_mov_alcance"]
+        alcance = st.radio(
+            "Activos a monitorear:",
+            options=list(movimientos_fuertes.ALCANCES_MOVIMIENTO),
+            key="ui_mov_alcance",
+            disabled=deshabilitado,
+            on_change=_tomar,
+            args=("ntfy_mov_alcance", "ui_mov_alcance"),
+            help="Solo para este aviso: es independiente de los activos elegidos para las señales.",
+        )
+        if alcance == "Activos específicos":
+            ss["ui_mov_tickers"] = [t for t in ss["ntfy_mov_tickers"] if t in set(todos_los_activos)]
+            precargar_campo_cache(
+                "ui_mov_tickers",
+                opciones=todos_los_activos,
+                callback_post=_tomar_tickers,
+                disabled=deshabilitado,
+            )
+            col_tk, col_cache = st.columns([3.4, 0.75], vertical_alignment="bottom")
+            col_tk.multiselect(
+                "Activos:",
+                options=todos_los_activos,
+                key="ui_mov_tickers",
+                disabled=deshabilitado,
+                on_change=_tomar_tickers,
+            )
+            render_boton_cargar_cache(
+                col_cache,
+                key="btn_cache_load_ntfy_mov",
+                destino_widget_key="ui_mov_tickers",
+                modo="multiselect",
+                opciones=todos_los_activos,
+                disabled=deshabilitado,
+                callback_post=_tomar_tickers,
+            )
+            if not ss["ntfy_mov_tickers"]:
+                st.caption("⚠️ Elige al menos un activo para recibir estos avisos.")
+            elif activos_radar is not None:
+                fuera = [t for t in ss["ntfy_mov_tickers"] if t not in set(activos_radar)]
+                if fuera:
+                    st.caption(
+                        f"⚠️ Sin datos en vivo: {', '.join(fuera)}. Agrégalos a 📡 Activos en Radar para recibir avisos."
+                    )
+    return movimientos_fuertes.normalizar_config({k: ss.get(k) for k in movimientos_fuertes.CLAVES_CFG})
+
+
 def render_notificaciones(
     cfg: dict,
     todos_los_activos: list[str],
@@ -176,6 +374,8 @@ def render_notificaciones(
     deteccion_desaceleracion_activa: bool = True,
     marco_activo: str = "5m",
     deteccion_divergencia_activa: bool = True,
+    activos_radar: list[str] | None = None,
+    tickers_posiciones: list[str] | None = None,
 ) -> dict:
     tema_default = _leer_secret_seguro("NTFY_TOPIC", "")
     ntfy_tema = str(
@@ -184,6 +384,8 @@ def render_notificaciones(
 
     if "ntfy_activo" not in st.session_state:
         st.session_state["ntfy_activo"] = bool(cfg.get("ntfy_activo", True))
+    if "ntfy_alertar_senales" not in st.session_state:
+        st.session_state["ntfy_alertar_senales"] = bool(cfg.get("ntfy_alertar_senales", True))
     if "ntfy_alertar_desaceleracion" not in st.session_state:
         st.session_state["ntfy_alertar_desaceleracion"] = bool(
             cfg.get("ntfy_alertar_desaceleracion", True)
@@ -192,6 +394,9 @@ def render_notificaciones(
         st.session_state["ntfy_alertar_posiciones"] = bool(
             cfg.get("ntfy_alertar_posiciones", True)
         )
+    if any(k not in st.session_state for k in alcances_avisos.CLAVES_CFG):
+        for clave, valor in alcances_avisos.normalizar_config(cfg).items():
+            st.session_state.setdefault(clave, valor)
     # La casilla de divergencia solo existe en los marcos donde se muestra la divergencia (5m).
     # Su elección se guarda aparte ("_pref_..."): al ocultarse, Streamlit borra el estado del
     # widget, y así al volver a 5m reaparece como el usuario la dejó.
@@ -317,6 +522,7 @@ def render_notificaciones(
         if ntfy_activo and not modo_replay_activo and not ntfy_movil_senales and not browser_notif_senales:
             st.caption("ℹ️ Activa al menos un canal (app móvil o navegador) para recibir notificaciones.")
 
+        st.divider()
         ntfy_alertar_desaceleracion = st.checkbox(
             "Alertar desaceleración y quiebres de salida",
             key="ntfy_alertar_desaceleracion",
@@ -327,6 +533,9 @@ def render_notificaciones(
                 else "Activa primero 'Activar estado intermedio DESACELERANDO' en 🔧 Ajustes Avanzados para habilitar estas alertas."
             ),
         )
+        if ntfy_alertar_desaceleracion and deteccion_desaceleracion_activa:
+            _render_alcance_aviso("desac", todos_los_activos, deshab_senales, activos_radar)
+            st.divider()
         if divergencia_visible:
             def _guardar_pref_divergencia() -> None:
                 st.session_state["_pref_ntfy_aviso_divergencia"] = bool(
@@ -348,17 +557,43 @@ def render_notificaciones(
             )
         # Elección guardada del usuario (se conserva en otros marcos); fuera de 5m no se envía nada.
         ntfy_aviso_divergencia = bool(st.session_state.get("_pref_ntfy_aviso_divergencia", False))
+        if divergencia_visible and ntfy_aviso_divergencia and deteccion_divergencia_activa:
+            _render_alcance_aviso("diverg", todos_los_activos, deshab_senales, activos_radar)
+            st.divider()
         ntfy_alertar_posiciones = st.checkbox(
             "Alertar SL, TP, +1R y desaceleración en posiciones",
             key="ntfy_alertar_posiciones",
             disabled=deshab_senales,
             help="Envía alertas prioritarias cuando una de tus posiciones abiertas toca SL/TP, alcanza +1R (listo para breakeven) o entra en desaceleración.",
         )
+        if ntfy_alertar_posiciones:
+            con_posicion = list(dict.fromkeys(str(t).strip().upper() for t in (tickers_posiciones or [])))
+            _render_alcance_aviso(
+                "pos", list(dict.fromkeys([*con_posicion, *todos_los_activos])), deshab_senales
+            )
+            alcance_pos = st.session_state["ntfy_pos_alcance"]
+            if alcance_pos != "General":
+                incluidos = (
+                    st.session_state.get("favoritos_ejecucion", [])
+                    if alcance_pos == "Solo favoritos"
+                    else st.session_state["ntfy_pos_tickers"]
+                )
+                sin_aviso = [t for t in con_posicion if t not in set(incluidos)]
+                if sin_aviso:
+                    st.caption(f"⚠️ Tienes posiciones abiertas sin avisos de SL/TP: {', '.join(sin_aviso)}.")
+        st.divider()
+        ntfy_alertar_senales = st.checkbox(
+            "Alertar señales de COMPRA y VENTA",
+            key="ntfy_alertar_senales",
+            disabled=deshab_senales,
+            help="Avisa cuando un activo pasa a COMPRA o VENTA. Los activos y el tipo de abajo son solo para este aviso.",
+        )
+        deshab_alcance = deshab_senales or not ntfy_alertar_senales
         ntfy_alcance = st.radio(
             "Enviar notificaciones a:",
             options=alcance_ntfy_opciones,
             key="ntfy_alcance_radio",
-            disabled=deshab_senales,
+            disabled=deshab_alcance,
         )
         ntfy_tipo_senal = str(st.session_state.get("ntfy_tipo_senal_radio", "Ambas"))
         ntfy_reglas_tickers: dict[str, str] = dict(reglas_previas)
@@ -382,14 +617,14 @@ def render_notificaciones(
                         opciones=todos_los_activos,
                         callback_post=_on_cambio_caja_ntfy,
                         callback_args=(caja,),
-                        disabled=deshab_senales,
+                        disabled=deshab_alcance,
                     )
                 cn_1, cn_2 = st.columns([3.4, 0.75], vertical_alignment="bottom")
                 cn_1.multiselect(
                     label,
                     options=todos_los_activos,
                     key=widget_key,
-                    disabled=deshab_senales,
+                    disabled=deshab_alcance,
                     on_change=_on_cambio_caja_ntfy,
                     args=(caja,),
                 )
@@ -399,7 +634,7 @@ def render_notificaciones(
                     destino_widget_key=widget_key,
                     modo="multiselect",
                     opciones=todos_los_activos,
-                    disabled=deshab_senales,
+                    disabled=deshab_alcance,
                     callback_post=_on_cambio_caja_ntfy,
                     callback_args=(caja,),
                 )
@@ -429,9 +664,12 @@ def render_notificaciones(
                 "Tipo de señal a notificar:",
                 options=tipos_senal_opciones,
                 key="ntfy_tipo_senal_radio",
-                disabled=deshab_senales,
+                disabled=deshab_alcance,
             )
             st.session_state.setdefault("ntfy_reglas_tickers", ntfy_reglas_tickers)
+
+        st.divider()
+        mov_params = _render_movimientos_fuertes(cfg, todos_los_activos, activos_radar, deshab_senales)
 
         if ntfy_tema:
             st.caption(f"📡 Topic: `{ntfy_tema}`")
@@ -444,6 +682,7 @@ def render_notificaciones(
 
     return {
         "ntfy_activo": bool(ntfy_activo),
+        "ntfy_alertar_senales": bool(ntfy_alertar_senales),
         "ntfy_alertar_desaceleracion": bool(ntfy_alertar_desaceleracion),
         "ntfy_alertar_posiciones": bool(ntfy_alertar_posiciones),
         "ntfy_aviso_divergencia": bool(ntfy_aviso_divergencia),
@@ -456,6 +695,8 @@ def render_notificaciones(
         "ntfy_tipo_senal": str(ntfy_tipo_senal),
         "ntfy_tickers_especificos": list(st.session_state.get("ntfy_tickers_especificos", [])),
         "ntfy_reglas_tickers": dict(st.session_state.get("ntfy_reglas_tickers", {})),
+        **alcances_avisos.normalizar_config({k: st.session_state.get(k) for k in alcances_avisos.CLAVES_CFG}),
+        **mov_params,
     }
 
 

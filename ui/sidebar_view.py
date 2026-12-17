@@ -2,6 +2,7 @@ import json
 
 import pandas as pd
 import streamlit as st
+from positions_manager import PositionManager
 from ui.sidebar_alertas_ntfy import (
     render_notificaciones,
     render_registro_senales,
@@ -410,6 +411,10 @@ class IntradaySidebarView:
                 ),
                 deteccion_divergencia_activa=bool(
                     params.get("deteccion_divergencia_activa", True)
+                ),
+                activos_radar=list(params["tickers"]),
+                tickers_posiciones=PositionManager.obtener_tickers_abiertos(
+                    [p for p in PositionManager.cargar_posiciones() if not p.get("ficticia")]
                 ),
                 marco_activo=str(params.get("marco", "5m")),
             )

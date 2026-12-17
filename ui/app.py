@@ -145,11 +145,14 @@ with _RELOAD_LOCK:
                 formatear_cuenta_regresiva,
                 proximo_cierre_epoch,
             )
-            from ui.browser_notifications import BrowserNotifier
+            from ui.browser_notifications import SEGUNDOS_RECIENTES, BrowserNotifier
+            from ui import historial_notificaciones
+            from ui import alcances_avisos
             from ui import retro_background
             from ui import replay_prefetch
             from nucleo import motor_estado
             from ui.notifications_ntfy import NtfyNotifier
+            from ui.panel_notificaciones import render_panel_notificaciones
             from ui.sidebar_helpers import ETIQUETAS_MODO_MACRO, ETIQUETAS_SESGO_MACRO
             from ui.state_manager import IntradayStateManager
             from ui.sidebar_view import IntradaySidebarView
@@ -314,7 +317,7 @@ class IntradayDashboardApp:
         if activo:
             hueco_motor.caption(
                 "🛰️ **Motor en segundo plano activo:** él graba las señales en vivo y envía las "
-                "notificaciones ntfy de señales, aunque cierres esta ventana."
+                "notificaciones ntfy de señales y posiciones, aunque cierres esta ventana."
             )
         elif salud.get("activo"):
             hueco_motor.warning(
@@ -360,13 +363,27 @@ class IntradayDashboardApp:
             )
         )
 
+        # Al móvil envía la interfaz solo si el motor no está; entonces usa el registro que comparte con él.
+        # Al salir de ese modo se olvida la copia en memoria, para releer lo que el motor vaya enviando.
+        posiciones_al_movil = bool(params.get("ntfy_movil_senales", True)) and not motor_vivo
+        if not posiciones_al_movil:
+            st.session_state.pop("ntfy_posiciones_movil", None)
+
         notificador = NtfyNotifier(
+            **(
+                {"ruta_historial_posiciones": str(motor_estado.ruta_historial_posiciones_movil())}
+                if posiciones_al_movil
+                else {}
+            ),
             tema=tema_ntfy,
             alcance=ntfy_alcance,
             favoritos=favoritos_actuales,
             tickers_especificos=ntfy_tickers_esp,
             tipo_senal=ntfy_tipo_senal,
             reglas_tickers=ntfy_reglas_tickers,
+            alertar_senales=bool(params.get("ntfy_alertar_senales", True)),
+            alcances_avisos=params,
+            registrar_historial=True,
             alertar_desaceleracion=bool(
                 params.get("ntfy_alertar_desaceleracion", True)
                 and params.get("deteccion_desaceleracion_activa", True)
@@ -417,6 +434,11 @@ class IntradayDashboardApp:
                 )
             except Exception:
                 pass
+            # ⚡ Subidas y caídas fuertes (con sus propios activos y marcos).
+            try:
+                notificador.procesar_movimientos_fuertes(datos_mtf, params)
+            except Exception:
+                pass
             if st.session_state.pop("_browser_notif_recien_activado", False):
                 notificador.emitir_senales_vigentes_browser(
                     cuadro_est,
@@ -427,6 +449,9 @@ class IntradayDashboardApp:
                 notificador.procesar_posiciones_abiertas(
                     evaluaciones_pos,
                     marco=marco_activo,
+                    estado_key=(
+                        "ntfy_posiciones_movil" if posiciones_al_movil else "ntfy_posiciones_enviadas"
+                    ),
                 )
             if cierres_auto_pos:
                 notificador.procesar_cierres_automaticos_posiciones(
@@ -1104,6 +1129,14 @@ class IntradayDashboardApp:
             "ntfy_alertar_desaceleracion",
             "ntfy_alertar_posiciones",
             "ntfy_aviso_divergencia",
+            "ntfy_alertar_senales",
+            *alcances_avisos.CLAVES_CFG,
+            "ntfy_mov_activo",
+            "ntfy_mov_direccion",
+            "ntfy_mov_marcos",
+            "ntfy_mov_pct",
+            "ntfy_mov_alcance",
+            "ntfy_mov_tickers",
             "ntfy_alertas_precio",
             "alertas_precio_activas",
             "alertas_precio_disparadas",
@@ -1958,6 +1991,13 @@ class IntradayDashboardApp:
                 firma_eval_en_instante=_firma_eval_en_instante,
             )
 
+        if not modo_replay and params.get("ntfy_activo", True) and params.get("browser_notif_senales", False):
+            # Sin sonido en la primera carga: tras un F5 serían avisos que quizá ya sonaron.
+            BrowserNotifier.recuperar_perdidos(
+                historial_notificaciones.recientes(SEGUNDOS_RECIENTES),
+                sonido=bool(st.session_state.get("_notif_primera_carga_hecha", False)),
+            )
+            st.session_state["_notif_primera_carga_hecha"] = True
         slot_browser_notif = st.empty()
         BrowserNotifier.render_pendientes(
             habilitado_en_ui=bool(
@@ -1972,6 +2012,7 @@ class IntradayDashboardApp:
 
     def run(self):
         params = self.sidebar.render()
+        render_panel_notificaciones()
         # Sidebar en violeta oscuro mientras el Modo Replay está activo (no es mercado en vivo).
         # El elemento se dibuja SIEMPRE (vacío fuera de Replay): si solo existiera en Replay, al entrar o
         # salir todo lo de debajo cambiaría de posición, Streamlit reconstruiría la página entera y el

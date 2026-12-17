@@ -70,7 +70,8 @@ def _resumen_ntfy_chunckie(datos: dict | None) -> str:
     nav = "Navegador ON" if bool(datos.get("browser_notif_senales", False)) else "Navegador OFF"
     alc = str(datos.get("ntfy_alcance", "General") or "General")
     tipo = str(datos.get("ntfy_tipo_senal", "Ambas") or "Ambas")
-    return f"{estado} · {movil} · {nav} · {alc} ({tipo})"
+    mov = " · ⚡ Movimientos fuertes" if bool(datos.get("ntfy_mov_activo", False)) else ""
+    return f"{estado} · {movil} · {nav} · {alc} ({tipo}){mov}"
 
 
 def _resumen_alertas_chunckie(datos: dict | None) -> str:

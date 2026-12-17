@@ -1,0 +1,190 @@
+"""Historial de las notificaciones enviadas (app móvil y navegador).
+
+Lo escriben la interfaz y el motor, que son procesos distintos: por eso es una base SQLite pequeña y propia.
+Nunca lanza errores: si el historial falla, las notificaciones siguen llegando.
+"""
+
+from contextlib import closing
+from datetime import datetime, timedelta
+import os
+from pathlib import Path
+import re
+import sqlite3
+import time
+from zoneinfo import ZoneInfo
+
+MAX_ENTRADAS = 500
+# La interfaz y el motor pueden enviar el mismo aviso por canales distintos: dentro de este plazo es uno solo.
+SEGUNDOS_MISMO_AVISO = 15 * 60
+
+TIPOS = ("Señales", "Desaceleración", "Posiciones", "Mov. fuertes", "Divergencia", "Precio")
+FECHAS = ("Hoy", "7 días", "Todas")
+_TZ_NY = ZoneInfo("America/New_York")
+_RE_MOVIMIENTO = re.compile(r"^\S+ (\S+) (?:sube|cae) [\d.]+%")
+_RE_POSICION_AMBOS = re.compile(r"Posición (\S+) \(\w+\) · SL y TP")
+_RE_ACTIVO_FINAL = re.compile(r"· (\S+)(?: \(\w+\))?$")
+# Texto del título (los pone ui/notifications_ntfy.py) → tipo. El orden importa: gana el primero.
+_TIPO_POR_TITULO = (
+    ("SL tocado", "Posiciones"),
+    ("TP alcanzado", "Posiciones"),
+    ("Condición de salida", "Posiciones"),
+    ("+1R alcanzado", "Posiciones"),
+    ("Posición desacelerando", "Posiciones"),
+    ("Cierre automático", "Posiciones"),
+    ("Desaceleración", "Desaceleración"),
+    ("Quiebre de Tendencia", "Desaceleración"),
+    ("Posible divergencia", "Divergencia"),
+    ("Alerta Precio", "Precio"),
+)
+
+_ESQUEMA = """
+CREATE TABLE IF NOT EXISTS notificaciones (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    creada REAL NOT NULL,
+    titulo TEXT NOT NULL,
+    mensaje TEXT NOT NULL,
+    canales TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS estado (clave TEXT PRIMARY KEY, valor INTEGER NOT NULL);
+"""
+
+
+def ruta_db() -> Path:
+    # Con los datos redirigidos (pruebas, copias) el historial va con ellos, nunca al archivo real.
+    carpeta = os.environ.get("TRADING_NTFY_DIR", "").strip()
+    if not carpeta:
+        csv = os.environ.get("TRADING_CONFIG_CSV", "").strip()
+        carpeta = str(Path(csv).parent) if csv else str(Path(__file__).resolve().parent.parent)
+    return Path(carpeta) / ".notificaciones.db"
+
+
+def _conectar() -> sqlite3.Connection:
+    ruta = ruta_db()
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(ruta, timeout=3.0)
+    con.row_factory = sqlite3.Row
+    con.executescript(_ESQUEMA)
+    return con
+
+
+def registrar(titulo: str, mensaje: str, canal: str, ahora: float | None = None) -> None:
+    """Guarda una notificación ya enviada por `canal` ('movil' o 'navegador')."""
+    ahora = time.time() if ahora is None else float(ahora)
+    titulo, mensaje = str(titulo or "").strip(), str(mensaje or "").strip()
+    try:
+        with closing(_conectar()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            igual = con.execute(
+                "SELECT id, canales FROM notificaciones WHERE titulo = ? AND mensaje = ? AND creada >= ? "
+                "ORDER BY id DESC LIMIT 1",
+                (titulo, mensaje, ahora - SEGUNDOS_MISMO_AVISO),
+            ).fetchone()
+            if igual is not None and canal not in igual["canales"].split(","):
+                con.execute(
+                    "UPDATE notificaciones SET canales = ? WHERE id = ?",
+                    (f"{igual['canales']},{canal}", igual["id"]),
+                )
+                return
+            con.execute(
+                "INSERT INTO notificaciones (creada, titulo, mensaje, canales) VALUES (?, ?, ?, ?)",
+                (ahora, titulo, mensaje, canal),
+            )
+            con.execute(
+                "DELETE FROM notificaciones WHERE id NOT IN "
+                "(SELECT id FROM notificaciones ORDER BY id DESC LIMIT ?)",
+                (MAX_ENTRADAS,),
+            )
+    except (sqlite3.Error, OSError):
+        pass
+
+
+def clasificar(titulo: str, mensaje: str = "") -> tuple[str, str]:
+    """(tipo, activo) de una notificación según su título; sirve también para las ya guardadas."""
+    m = _RE_MOVIMIENTO.match(titulo)
+    if m:
+        return "Mov. fuertes", m.group(1)
+    m = _RE_POSICION_AMBOS.search(titulo)
+    if m:
+        return "Posiciones", m.group(1)
+    m = _RE_ACTIVO_FINAL.search(titulo)
+    activo = m.group(1) if m else ""
+    for texto, tipo in _TIPO_POR_TITULO:
+        if texto in titulo:
+            return tipo, activo
+    # «Warren Strategy · X»: señal nueva, o una desaceleración ya vigente al activar el navegador.
+    return ("Desaceleración" if "DESACELERANDO" in mensaje else "Señales"), activo
+
+
+def filtrar(filas: list[dict], tipos=(), activos=(), fecha: str = "Todas", ahora: float | None = None) -> list[dict]:
+    """Filtra filas de `listar`. Sin tipos o sin activos elegidos no se filtra por ellos. Los días son de NY."""
+    tipos, activos = set(tipos or ()), set(activos or ())
+    desde = None
+    if fecha in ("Hoy", "7 días"):
+        hoy = datetime.fromtimestamp(time.time() if ahora is None else ahora, _TZ_NY).date()
+        desde = hoy - timedelta(days=0 if fecha == "Hoy" else 6)
+    return [
+        f
+        for f in filas
+        if (not tipos or f["tipo"] in tipos)
+        and (not activos or f["activo"] in activos)
+        and (desde is None or datetime.fromtimestamp(f["creada"], _TZ_NY).date() >= desde)
+    ]
+
+
+def listar(limite: int = MAX_ENTRADAS) -> list[dict]:
+    """Las más recientes primero, con su 'tipo' y su 'activo'."""
+    try:
+        with closing(_conectar()) as con:
+            filas = con.execute("SELECT * FROM notificaciones ORDER BY id DESC LIMIT ?", (int(limite),))
+            return [
+                {**dict(f), **dict(zip(("tipo", "activo"), clasificar(f["titulo"], f["mensaje"])))} for f in filas
+            ]
+    except (sqlite3.Error, OSError):
+        return []
+
+
+def recientes(segundos: float) -> list[dict]:
+    """Las de los últimos `segundos`, de más nueva a más vieja (pocas: se consulta en cada refresco)."""
+    limite = time.time() - float(segundos)
+    return [f for f in listar(20) if f["creada"] >= limite]
+
+
+def resumen() -> dict:
+    """{'total', 'nuevas', 'visto'}: nuevas son las llegadas desde la última vez que se abrió el panel."""
+    try:
+        with closing(_conectar()) as con:
+            fila = con.execute("SELECT valor FROM estado WHERE clave = 'visto'").fetchone()
+            visto = int(fila["valor"]) if fila else 0
+            total, nuevas = con.execute(
+                "SELECT COUNT(*), COALESCE(SUM(id > ?), 0) FROM notificaciones", (visto,)
+            ).fetchone()
+            return {"total": int(total), "nuevas": int(nuevas), "visto": visto}
+    except (sqlite3.Error, OSError):
+        return {"total": 0, "nuevas": 0, "visto": 0}
+
+
+def _ejecutar(sql: str, args: tuple = ()) -> None:
+    try:
+        with closing(_conectar()) as con, con:
+            con.execute(sql, args)
+    except (sqlite3.Error, OSError):
+        pass
+
+
+def marcar_vistas() -> None:
+    _ejecutar(
+        "INSERT OR REPLACE INTO estado (clave, valor) "
+        "SELECT 'visto', MAX(COALESCE((SELECT MAX(id) FROM notificaciones), 0), "
+        "COALESCE((SELECT valor FROM estado WHERE clave = 'visto'), 0))"
+    )
+
+
+def borrar(*ids: int) -> None:
+    if ids:
+        marcas = ",".join("?" * len(ids))
+        _ejecutar(f"DELETE FROM notificaciones WHERE id IN ({marcas})", tuple(int(i) for i in ids))
+
+
+def borrar_hasta(id_maximo: int) -> None:
+    """Borra todas hasta `id_maximo`: una que llegue justo al hacer clic no se pierde sin verse."""
+    _ejecutar("DELETE FROM notificaciones WHERE id <= ?", (int(id_maximo),))

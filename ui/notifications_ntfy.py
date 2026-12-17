@@ -10,6 +10,8 @@ import pandas as pd
 import requests
 import streamlit as st
 from escritura_atomica import escribir_texto_atomico
+from ui import alcances_avisos as alcances_avisos_mod
+from ui import historial_notificaciones
 from ui.browser_notifications import BrowserNotifier
 
 
@@ -69,6 +71,9 @@ class NtfyNotifier:
         alertar_desaceleracion: bool = True,
         alertar_posiciones: bool = True,
         aviso_divergencia: bool = False,
+        alertar_senales: bool = True,
+        alcances_avisos: dict | None = None,
+        registrar_historial: bool = False,
         modo_async: bool = False,
         ntfy_movil_senales: bool = True,
         ntfy_movil_alertas: bool = True,
@@ -106,10 +111,28 @@ class NtfyNotifier:
                 if tk and reg in self.TIPOS_SENAL_VALIDOS:
                     self.reglas_tickers[tk] = reg
                     self.tickers_especificos.add(tk)
+        # Señales nuevas de COMPRA/VENTA (desaceleración, divergencia y posiciones tienen su propia casilla).
+        self.alertar_senales = bool(alertar_senales)
         self.alertar_desaceleracion = bool(alertar_desaceleracion)
+        # Activos y tipo propios de desaceleración, divergencia y posiciones (sin ellos, heredan los de las señales).
+        self.alcances_avisos = alcances_avisos_mod.normalizar_config(
+            {
+                "ntfy_alcance": self.alcance,
+                "ntfy_tipo_senal": self.tipo_senal,
+                "ntfy_tickers_especificos": sorted(self.tickers_especificos),
+                "ntfy_reglas_tickers": self.reglas_tickers,
+                **{
+                    k: v
+                    for k, v in (alcances_avisos or {}).items()
+                    if k in alcances_avisos_mod.CLAVES_CFG
+                },
+            }
+        )
         self.alertar_posiciones = bool(alertar_posiciones)
         # Aviso 🔀 de posible divergencia de la pestaña 3 (los de quiebre y desaceleración ya los cubre alertar_desaceleracion).
         self.aviso_divergencia = bool(aviso_divergencia)
+        # Guarda cada notificación enviada en el panel derecho «Notificaciones» (lo piden la app y el motor).
+        self.registrar_historial = bool(registrar_historial)
         self.modo_async = bool(modo_async)
         self.ntfy_movil_senales = bool(ntfy_movil_senales)
         self.ntfy_movil_alertas = bool(ntfy_movil_alertas)
@@ -131,6 +154,10 @@ class NtfyNotifier:
         self.ruta_historial_avisos = self.ruta_historial.with_name(
             f"{self.ruta_historial.stem}_avisos.json"
         )
+        # Historial de los avisos de movimientos fuertes de precio.
+        self.ruta_historial_movimientos = self.ruta_historial.with_name(
+            f"{self.ruta_historial.stem}_movimientos.json"
+        )
 
     @classmethod
     def reiniciar_estado_red(cls) -> None:
@@ -139,6 +166,10 @@ class NtfyNotifier:
             _NTFY_COOLDOWN_HASTA.clear()
             _NTFY_ULTIMO_DIAG.clear()
             _NTFY_ENVIOS_EN_CURSO.clear()
+
+    def _registrar_en_historial(self, titulo: str, mensaje: str, canal: str) -> None:
+        if self.registrar_historial:
+            historial_notificaciones.registrar(titulo, mensaje, canal)
 
     def _segundos_cooldown_restantes(self) -> float:
         with _NTFY_RED_LOCK:
@@ -236,6 +267,7 @@ class NtfyNotifier:
                 )
                 if 200 <= resp.status_code < 300:
                     self._registrar_exito_red(f"HTTP {resp.status_code} -> {url}")
+                    self._registrar_en_historial(titulo, mensaje, "movil")
                     self._persistir_entrada_historial_hilo(ruta_hist, clave_hist, valor_hist)
                 else:
                     self._registrar_fallo_red(f"HTTP {resp.status_code} -> {url}")
@@ -284,6 +316,7 @@ class NtfyNotifier:
                 resp = requests.post(url, data=payload, headers=headers, timeout=_NTFY_TIMEOUT)
                 if 200 <= resp.status_code < 300:
                     self._registrar_exito_red(f"HTTP {resp.status_code} -> {url}")
+                    self._registrar_en_historial(titulo, mensaje, "movil")
                 else:
                     self._registrar_fallo_red(f"HTTP {resp.status_code} -> {url}")
             except Exception as exc:
@@ -345,6 +378,7 @@ class NtfyNotifier:
                 tag=clave_nav,
             )
             enviadas_nav[clave_nav] = firma_nav
+            self._registrar_en_historial(titulo, mensaje, "navegador")
             return True
         if not self.browser_senales:
             return False
@@ -358,6 +392,7 @@ class NtfyNotifier:
             tag=clave_nav,
         )
         enviadas_nav[clave_nav] = firma_nav
+        self._registrar_en_historial(titulo, mensaje, "navegador")
         return True
 
     def _despachar_evento_canal(
@@ -461,6 +496,19 @@ class NtfyNotifier:
             return ticker in self.tickers_especificos
         return True
 
+    def _permitido_para_aviso(self, aviso: str, ticker: str) -> bool:
+        """Si el ticker está entre los activos propios de ese aviso ('desac', 'diverg' o 'pos')."""
+        alcance = self.alcances_avisos[f"ntfy_{aviso}_alcance"]
+        if alcance == "Solo favoritos":
+            return ticker in self.favoritos
+        if alcance == "Activos específicos":
+            return ticker in self.alcances_avisos[f"ntfy_{aviso}_tickers"]
+        return True
+
+    def _tipo_permitido_para_aviso(self, aviso: str, direccion: str) -> bool:
+        tipo = self.alcances_avisos[f"ntfy_{aviso}_tipo"]
+        return tipo == "Ambas" or tipo == f"Solo {direccion}"
+
     def _tipo_senal_permitido_para_ticker(self, ticker: str) -> str:
         if self.alcance == "Activos específicos":
             return self.reglas_tickers.get(ticker, "Ambas")
@@ -518,6 +566,7 @@ class NtfyNotifier:
             diag = f"HTTP {resp.status_code} -> {url}"
             if ok:
                 self._registrar_exito_red(diag)
+                self._registrar_en_historial(titulo, mensaje, "movil")
             else:
                 self._registrar_fallo_red(diag)
             st.session_state["ntfy_ultimo_diagnostico"] = diag
@@ -755,7 +804,10 @@ class NtfyNotifier:
                 if isinstance(df_m, pd.DataFrame) and not df_m.empty:
                     vela_actual = str(df_m.index[-1])
 
-            if not self._permitido_por_alcance(ticker):
+            en_alcance_senales = self._permitido_por_alcance(ticker)
+            en_alcance_desac = self.alertar_desaceleracion and self._permitido_para_aviso("desac", ticker)
+            # Una señal nueva solo mira los activos de las señales; el resto, también los de desaceleración.
+            if not en_alcance_senales and (not en_alcance_desac or veredicto in ("COMPRA", "VENTA")):
                 nuevo_hab_alc = True if es_neutro_actual else habilitado_notificar
                 if (
                     previo_veredicto != veredicto
@@ -804,7 +856,7 @@ class NtfyNotifier:
                 return conf_txt, rvol_txt_v, impulso_v
 
             es_desaceleracion = (
-                self.alertar_desaceleracion
+                en_alcance_desac
                 and not misma_vela_misma_senal
                 and (
                     (
@@ -818,7 +870,7 @@ class NtfyNotifier:
                 )
             )
             es_quiebre_brusco = (
-                self.alertar_desaceleracion
+                en_alcance_desac
                 and previo_veredicto in ("COMPRA", "VENTA")
                 and veredicto
                 not in (
@@ -834,6 +886,15 @@ class NtfyNotifier:
                 and habilitado_notificar
                 and not misma_vela_misma_senal
             ):
+                if not self.alertar_senales:
+                    # Cuenta como vista: al volver a activar la casilla solo avisan las señales nuevas.
+                    historial[clave_estado] = {
+                        "veredicto": veredicto,
+                        "ultima_vela": vela_actual,
+                        "habilitado_notificar": False,
+                    }
+                    hubo_cambios = True
+                    continue
                 if not self._senal_permitida(ticker, veredicto):
                     historial[clave_estado] = {
                         "veredicto": veredicto,
@@ -875,7 +936,7 @@ class NtfyNotifier:
                         hubo_cambios = True
             elif es_desaceleracion:
                 dir_base = "COMPRA" if veredicto.startswith("COMPRA") else "VENTA"
-                if not self._senal_permitida(ticker, dir_base):
+                if not self._tipo_permitido_para_aviso("desac", dir_base):
                     historial[clave_estado] = {
                         "veredicto": veredicto,
                         "ultima_vela": vela_actual,
@@ -916,7 +977,7 @@ class NtfyNotifier:
                     if persistir_d:
                         hubo_cambios = True
             elif es_quiebre_brusco:
-                if not self._senal_permitida(ticker, previo_veredicto):
+                if not self._tipo_permitido_para_aviso("desac", previo_veredicto):
                     historial[clave_estado] = {
                         "veredicto": veredicto,
                         "ultima_vela": vela_actual,
@@ -1005,7 +1066,7 @@ class NtfyNotifier:
     ) -> int:
         """Envía como notificación (app móvil y/o navegador) el aviso 🔀 de posible divergencia de la
         pestaña 3 (solo 5m), según su casilla del menú 🔔 Notificaciones. Uno por episodio y activo;
-        respeta el alcance y el tipo de señal elegidos (giro ↑ cuenta como COMPRA; giro ↓ como VENTA)."""
+        respeta los activos y el tipo elegidos para este aviso (giro ↑ cuenta como COMPRA; giro ↓ como VENTA)."""
         if not self.aviso_divergencia:
             return 0
         if not self.puede_entregar_senales or cuadro_est is None or getattr(cuadro_est, "empty", True):
@@ -1051,7 +1112,7 @@ class NtfyNotifier:
 
         for _, fila in cuadro_est.iterrows():
             tk = str(fila.get("Ticker", "")).strip().upper()
-            if not tk or not self._permitido_por_alcance(tk):
+            if not tk or not self._permitido_para_aviso("diverg", tk):
                 continue
             df_tk = _df(tk)
             if not isinstance(df_tk, pd.DataFrame) or df_tk.empty:
@@ -1078,7 +1139,7 @@ class NtfyNotifier:
                         if ultimo_previo != ts_ultima_txt:
                             historial[clave] = {"ultimo": ts_ultima_txt}
                             hubo_cambios = True
-                    elif self._senal_permitida(tk, dir_base):
+                    elif self._tipo_permitido_para_aviso("diverg", dir_base):
                         nivel_txt = f" en ${m.group(2)}" if m.group(2) else ""
                         m_niv = re.search(r"\(nivel ([^)]*)\)", _txt(fila.get("Divergencia", "")))
                         if m_niv:
@@ -1107,6 +1168,131 @@ class NtfyNotifier:
             self._guardar_historial_archivo(self.ruta_historial_avisos, historial)
         return enviados
 
+    def procesar_movimientos_fuertes(
+        self,
+        datos_mtf: dict | None,
+        params: dict | None,
+        estado_key: str = "ntfy_movimientos_fuertes",
+        ahora=None,
+    ) -> int:
+        """Avisa (app móvil y/o navegador) de subidas y caídas fuertes según su casilla del menú
+        🔔 Notificaciones. Tiene sus propios activos: no usa el alcance ni el tipo de señal."""
+        from ui import movimientos_fuertes as mf
+
+        cfg = mf.normalizar_config(params)
+        marcos = cfg["ntfy_mov_marcos"]
+        if not cfg["ntfy_mov_activo"] or not marcos:
+            return 0
+        if not self.puede_entregar_senales or not isinstance(datos_mtf, dict):
+            return 0
+
+        if cfg["ntfy_mov_alcance"] == "Solo favoritos":
+            activos = self.favoritos
+        elif cfg["ntfy_mov_alcance"] == "Activos específicos":
+            activos = set(cfg["ntfy_mov_tickers"])
+        else:
+            activos = {str(t).strip().upper() for t in ((params or {}).get("tickers") or [])}
+        signos = {"Solo subidas": (1,), "Solo caídas": (-1,)}.get(cfg["ntfy_mov_direccion"], (1, -1))
+        umbrales = cfg["ntfy_mov_pct"]
+
+        def _medir(tk: str, lista) -> dict | None:
+            info = datos_mtf.get(tk) or {}
+            return mf.medir_movimientos(info.get("5m"), info.get("1D"), lista)
+
+        med_spy = _medir("SPY", ["1D"])
+        dia_spy = ((med_spy or {}).get("cambios") or {}).get("1D")
+
+        historial = self._cargar_historial_archivo(self.ruta_historial_movimientos, estado_key)
+        enviados = 0
+        hubo_cambios = False
+        for tk in datos_mtf:
+            if tk not in activos:
+                continue
+            med = _medir(tk, list(dict.fromkeys([*marcos, "1D"])))
+            if med is None or not mf.es_reciente(med["ts"], ahora):
+                continue
+            precio, ts, cambios = med["precio"], med["ts"], med["cambios"]
+            ts_txt = pd.Timestamp(ts).strftime("%Y-%m-%d %H:%M")
+            for signo in signos:
+                cumplen = [
+                    m for m in marcos
+                    if m in cambios and signo * cambios[m]["pct"] >= umbrales[m] - 1e-9
+                ]
+                if not cumplen:
+                    continue
+                # Intradía y 1D llevan su propia cuenta, pero si coinciden sale una sola notificación.
+                grupos = {
+                    f"I|{tk}|{signo}": [m for m in cumplen if m != "1D"],
+                    f"D|{tk}|{signo}": [m for m in cumplen if m == "1D"],
+                }
+                grupos = {k: ms for k, ms in grupos.items() if ms}
+                nuevos = [
+                    k for k, ms in grupos.items()
+                    if mf.corresponde_avisar(
+                        historial.get(k),
+                        es_diario=k.startswith("D|"),
+                        precio=precio,
+                        ts=ts,
+                        signo=signo,
+                        pct_min=min(umbrales[m] for m in ms),
+                    )
+                ]
+                if nuevos:
+                    principal = max((m for k in nuevos for m in grupos[k]), key=lambda m: abs(cambios[m]["pct"]))
+                    c = cambios[principal]
+                    icono, verbo = ("📈", "sube") if signo > 0 else ("📉", "cae")
+                    if principal == "1D":
+                        en_marco = "en el día"
+                    else:
+                        en_marco = "desde el cierre anterior" if c["desde_cierre"] else f"en {principal}"
+                    linea = f"${c['ref']:,.2f} → ${precio:,.2f}"
+                    if c["veces"] is not None:
+                        linea += f" · {c['veces']:.1f}× su movimiento habitual"
+                    lineas = [linea]
+                    otros = [m for m in cumplen if m != principal]
+                    if principal != "1D" and "1D" in cambios and "1D" not in otros:
+                        otros.append("1D")
+                    detalle = [f"{'Día' if m == '1D' else m}: {cambios[m]['pct']:+.1f}%" for m in otros]
+                    if dia_spy and tk != "SPY":
+                        detalle.append(f"SPY en el día: {dia_spy['pct']:+.1f}%")
+                    if detalle:
+                        lineas.append(" · ".join(detalle))
+                    lineas.append(f"Vela 5m: {ts_txt} NY")
+                    valor = {"precio": precio, "ultima_vela": ts_txt}
+                    entregado, _ = self._despachar_evento_canal(
+                        ruta_hist=self.ruta_historial_movimientos,
+                        historial=historial,
+                        clave_hist=nuevos[0],
+                        valor_hist=valor,
+                        firma_dedup=f"{nuevos[0]}:{ts_txt}:{precio}",
+                        mensaje="\n".join(lineas),
+                        titulo=f"{icono} {tk} {verbo} {abs(c['pct']):.1f}% {en_marco}",
+                        prioridad="high",
+                        tags="chart_with_upwards_trend" if signo > 0 else "chart_with_downwards_trend",
+                    )
+                    if not entregado:
+                        continue
+                    enviados += 1
+                    for k in nuevos:
+                        historial[k] = dict(valor)
+                        if k.startswith("I|"):
+                            # Se dio la vuelta: un nuevo movimiento contrario vuelve a avisar.
+                            historial.pop(f"I|{tk}|{-signo}", None)
+                    hubo_cambios = True
+                for k in grupos:
+                    previo = historial.get(k)
+                    if k not in nuevos and isinstance(previo, dict) and previo.get("ultima_vela") != ts_txt:
+                        # Sigue el mismo movimiento: se actualiza la última vela, no el precio avisado.
+                        historial[k] = {**previo, "ultima_vela": ts_txt}
+                        hubo_cambios = True
+
+        if self.modo_async:
+            self._sincronizar_diagnostico_sesion()
+        if hubo_cambios:
+            st.session_state[estado_key] = historial
+            self._guardar_historial_archivo(self.ruta_historial_movimientos, historial)
+        return enviados
+
     def emitir_senales_vigentes_browser(
         self,
         cuadro_est,
@@ -1124,17 +1310,27 @@ class NtfyNotifier:
         for _, fila in cuadro_est.iterrows():
             ticker = str(fila.get("Ticker", "")).strip().upper()
             veredicto = str(fila.get("Veredicto", "")).strip().upper()
-            if not ticker or not self._permitido_por_alcance(ticker):
+            if not ticker:
                 continue
-            es_accionable = veredicto in ("COMPRA", "VENTA")
+            es_accionable = (
+                self.alertar_senales
+                and veredicto in ("COMPRA", "VENTA")
+                and self._permitido_por_alcance(ticker)
+            )
             es_desac = (
                 self.alertar_desaceleracion
                 and veredicto in ("COMPRA DESACELERANDO", "VENTA DESACELERANDO")
+                and self._permitido_para_aviso("desac", ticker)
             )
             if not (es_accionable or es_desac):
                 continue
             dir_base = "COMPRA" if veredicto.startswith("COMPRA") else "VENTA"
-            if not self._senal_permitida(ticker, dir_base):
+            tipo_ok = (
+                self._tipo_permitido_para_aviso("desac", dir_base)
+                if es_desac
+                else self._senal_permitida(ticker, dir_base)
+            )
+            if not tipo_ok:
                 continue
 
             vela_actual = ""
@@ -1209,7 +1405,7 @@ class NtfyNotifier:
             pid = str(ev.get("id", "")).strip()
             tk = str(ev.get("ticker", "")).strip().upper()
             dir_txt = str(ev.get("direccion", "LONG")).strip().upper()
-            if not pid or not tk:
+            if not pid or not tk or not self._permitido_para_aviso("pos", tk):
                 continue
 
             p_act = ev.get("precio_actual")
@@ -1381,7 +1577,7 @@ class NtfyNotifier:
             pid = str(c.get("id", "")).strip()
             tk = str(c.get("ticker", "")).strip().upper()
             dir_txt = str(c.get("direccion", "LONG")).strip().upper()
-            if not pid or not tk:
+            if not pid or not tk or not self._permitido_para_aviso("pos", tk):
                 continue
             clave = f"{pid}|AUTO_COND"
             fp = f"AUTO:{c.get('salida_ts')}:{c.get('precio_salida')}"

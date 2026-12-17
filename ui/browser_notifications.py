@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
 import streamlit as st
 import streamlit.components.v1 as components
@@ -9,6 +10,10 @@ import streamlit.components.v1 as components
 _BROWSER_NOTIF_REV = 4
 _QUEUE_KEY = "_browser_notif_queue"
 _UNLOCKER_KEY = "_browser_audio_unlocker_rendered"
+# Avisos ya enviados a la página hace poco. Se reenvían en cada refresco durante este plazo por si la página
+# se redibujó antes de mostrarlos; el navegador ignora los que ya mostró (por su uid).
+_RECIENTES_KEY = "_browser_notif_recientes"
+SEGUNDOS_RECIENTES = 120
 
 # Melodías suaves en Hz (frecuencia, duración_seg, retardo_seg, tipo_onda)
 _TONOS_WEB_AUDIO: dict[str, list[tuple[float, float, float, str]]] = {
@@ -131,6 +136,27 @@ class BrowserNotifier:
     def obtener_cola_pendiente(cls) -> list[dict]:
         cola = st.session_state.get(_QUEUE_KEY)
         return list(cola) if isinstance(cola, list) else []
+
+    @classmethod
+    def _recientes(cls) -> list[tuple[float, dict]]:
+        limite = time.time() - SEGUNDOS_RECIENTES
+        guardados = st.session_state.get(_RECIENTES_KEY)
+        return [(t, e) for t, e in guardados if t >= limite] if isinstance(guardados, list) else []
+
+    @classmethod
+    def recuperar_perdidos(cls, notificaciones: list[dict], *, sonido: bool = True) -> int:
+        """Encola los avisos de navegador del historial que esta ventana no ha mostrado: los generó otra que se
+        recargó o se cerró antes de enseñarlos. `notificaciones` viene de más nueva a más vieja."""
+        eventos = cls.obtener_cola_pendiente() + [e for _, e in cls._recientes()]
+        conocidos = {(e.get("title"), e.get("body")) for e in eventos}
+        n = 0
+        for f in reversed(notificaciones):
+            if "navegador" in f["canales"].split(",") and (f["titulo"], f["mensaje"]) not in conocidos:
+                cls.encolar_evento(
+                    titulo=f["titulo"], cuerpo=f["mensaje"], sonido=sonido, tag=f"warren-hist-{f['id']}"
+                )
+                n += 1
+        return n
 
     @classmethod
     def _construir_html_js(cls, eventos: list[dict], solo_desbloqueo: bool = False) -> str:
@@ -536,8 +562,10 @@ class BrowserNotifier:
         """Drena y dispara en el navegador las notificaciones y sonidos pendientes."""
         cola = st.session_state.pop(_QUEUE_KEY, None)
         eventos = [e for e in cola if isinstance(e, dict)] if isinstance(cola, list) else []
-        if eventos:
-            html = cls._construir_html_js(eventos, solo_desbloqueo=False)
+        recientes = cls._recientes() + [(time.time(), e) for e in eventos]
+        st.session_state[_RECIENTES_KEY] = recientes
+        if recientes:
+            html = cls._construir_html_js([e for _, e in recientes], solo_desbloqueo=False)
             cls._emitir_html(html, contenedor=contenedor)
             st.session_state[_UNLOCKER_KEY] = True
             return len(eventos)

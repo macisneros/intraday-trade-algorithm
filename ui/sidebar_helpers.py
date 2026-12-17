@@ -4,6 +4,7 @@ import math
 from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
+from ui import alcances_avisos
 from ui.ticker_cache import precargar_campo_cache, render_boton_cargar_cache
 
 
@@ -646,6 +647,12 @@ def recolectar_activos_disponibles(tickers_sel: list[str], cfg: dict) -> list[st
             + [str(t).strip().upper() for t in cfg.get("filtro_filas_especificos", []) if str(t).strip()]
             + [str(t).strip().upper() for t in cfg.get("ntfy_tickers_especificos", []) if str(t).strip()]
             + [str(t).strip().upper() for t in cfg.get("ntfy_reglas_tickers", {}).keys() if str(t).strip()]
+            + [
+                str(t).strip().upper()
+                for clave in ("ntfy_mov_tickers", *alcances_avisos.CLAVES_TICKERS)
+                for t in cfg.get(clave, [])
+                if str(t).strip()
+            ]
             + [
                 str(a.get("ticker", "")).strip().upper()
                 for a in st.session_state.get("alertas_precio_activas", [])

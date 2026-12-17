@@ -7,6 +7,7 @@ import os
 import config
 from escritura_atomica import escribir_texto_atomico
 from positions_manager import normalizar_condiciones_cierre
+from ui import alcances_avisos
 from ui.table_controls import (
     CLAVE_CFG_A_TABLA_KEY,
     TABLAS_CON_MENU,
@@ -206,6 +207,7 @@ SECCIONES_PRESET: dict[str, dict] = {
         "etiqueta": "🔔 Notificaciones (ntfy y navegador)",
         "claves": (
             "ntfy_activo",
+            "ntfy_alertar_senales",
             "ntfy_alertar_desaceleracion",
             "ntfy_alertar_posiciones",
             "ntfy_aviso_divergencia",
@@ -218,6 +220,13 @@ SECCIONES_PRESET: dict[str, dict] = {
             "ntfy_tipo_senal",
             "ntfy_tickers_especificos",
             "ntfy_reglas_tickers",
+            *alcances_avisos.CLAVES_CFG,
+            "ntfy_mov_activo",
+            "ntfy_mov_direccion",
+            "ntfy_mov_marcos",
+            "ntfy_mov_pct",
+            "ntfy_mov_alcance",
+            "ntfy_mov_tickers",
         ),
     },
     "alertas": {

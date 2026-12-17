@@ -177,11 +177,14 @@ def _crear_notificador(foto: dict, params: dict):
         tickers_especificos=params.get("ntfy_tickers_especificos", []),
         tipo_senal=str(params.get("ntfy_tipo_senal", "Ambas")),
         reglas_tickers=params.get("ntfy_reglas_tickers", {}),
+        alertar_senales=bool(params.get("ntfy_alertar_senales", True)),
+        alcances_avisos=params,
+        registrar_historial=True,
         alertar_desaceleracion=bool(
             params.get("ntfy_alertar_desaceleracion", True)
             and params.get("deteccion_desaceleracion_activa", True)
         ),
-        alertar_posiciones=False,
+        alertar_posiciones=bool(params.get("ntfy_alertar_posiciones", True)),
         aviso_divergencia=bool(
             params.get("ntfy_aviso_divergencia", False)
             and params.get("deteccion_divergencia_activa", True)
@@ -192,7 +195,43 @@ def _crear_notificador(foto: dict, params: dict):
         browser_senales=False,
         browser_alertas=False,
         ruta_historial=str(motor_estado.ruta_historial_ntfy_motor()),
+        ruta_historial_posiciones=str(motor_estado.ruta_historial_posiciones_movil()),
     )
+
+
+def _avisar_posiciones(notificador, params: dict, advisor, cuadro_est, marco: str, datos_mtf: dict) -> int:
+    """SL, TP, +1R, condición de salida y desaceleración de las posiciones abiertas reales. Solo avisa: no
+    cierra ni modifica ninguna."""
+    if not notificador.alertar_posiciones or not notificador.puede_entregar_senales:
+        return 0
+    from positions_manager import PositionManager
+    from ui import notifications_ntfy
+    from ui.market_service import MarketDataService
+
+    abiertas = [
+        p
+        for p in PositionManager.cargar_posiciones()
+        if str(p.get("estado", "")).upper() == "ABIERTA" and not p.get("ficticia")
+    ]
+    if not abiertas:
+        return 0
+    evaluaciones = PositionManager.evaluar_posiciones_abiertas(
+        abiertas,
+        datos_mtf,
+        cuadro_est=cuadro_est,
+        motor_por_tk_marco=MarketDataService.evaluar_motor_para_posiciones(
+            advisor=advisor,
+            posiciones=abiertas,
+            datos_mtf_raw=datos_mtf,
+            cuadro_est_activo=cuadro_est,
+            marco_activo=marco,
+        ),
+        tickers_radar=[str(t).strip().upper() for t in (params.get("tickers") or []) if str(t).strip()],
+    )
+    # Se relee del disco: la interfaz pudo enviar avisos mientras el motor no estaba disponible.
+    clave = "ntfy_posiciones_movil"
+    notifications_ntfy.st.session_state.pop(clave, None)
+    return int(notificador.procesar_posiciones_abiertas(evaluaciones, marco=marco, estado_key=clave) or 0)
 
 
 def ejecutar_ciclo(memoria: dict) -> dict:
@@ -273,4 +312,14 @@ def ejecutar_ciclo(memoria: dict) -> dict:
             )
         except Exception:
             _log.exception("Avisos de la pestaña 3 (ntfy) con error")
+        try:
+            resumen["ntfy_movimientos"] = int(notificador.procesar_movimientos_fuertes(datos_mtf, params) or 0)
+        except Exception:
+            _log.exception("Avisos de movimientos fuertes (ntfy) con error")
+        try:
+            resumen["ntfy_posiciones"] = _avisar_posiciones(
+                notificador, params, advisor, cuadro_est, marco, datos_mtf
+            )
+        except Exception:
+            _log.exception("Avisos de posiciones (ntfy) con error")
     return resumen

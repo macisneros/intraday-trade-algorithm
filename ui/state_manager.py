@@ -8,6 +8,7 @@ import config
 from positions_manager import CONDICIONES_CIERRE_DEFAULT, normalizar_condiciones_cierre
 from escritura_atomica import escribir_texto_atomico
 from stop_loss_calculator import METODOS_SL_VALIDOS as _METODOS_SL_VALIDOS, normalizar_metodo_sl
+from ui import alcances_avisos, movimientos_fuertes
 from ui.presets_manager import ORDEN_SECCIONES_PRESET, SECCIONES_PRESET, PresetManager
 from ui.sidebar_helpers import (
     OPCIONES_ORDEN_HEATMAPS,
@@ -386,6 +387,7 @@ class IntradayStateManager:
             "marcos_consenso_mtf": list(getattr(config, "MARCOS_CONSENSO_MTF", ["5m", "15m", "1h"])),
             "consenso_mtf_estricto": bool(getattr(config, "CONSENSO_MTF_ESTRICTO", True)),
             "ntfy_activo": True,
+            "ntfy_alertar_senales": True,
             "ntfy_alertar_desaceleracion": bool(
                 getattr(config, "NTFY_ALERTAR_DESACELERACION", True)
             ),
@@ -406,6 +408,8 @@ class IntradayStateManager:
             "ntfy_tipo_senal": "Ambas",
             "ntfy_tickers_especificos": [],
             "ntfy_reglas_tickers": {},
+            **alcances_avisos.normalizar_config(None),
+            **movimientos_fuertes.normalizar_config(None),
             "condiciones_cierre_default": dict(CONDICIONES_CIERRE_DEFAULT),
             "premarket_universo_modo": "Radar + Líderes líquidos (~35)",
             "premarket_tickers_extra": "",
@@ -752,7 +756,7 @@ class IntradayStateManager:
                     mapa["ntfy_alertar_desaceleracion"],
                     cfg["ntfy_alertar_desaceleracion"],
                 )
-            for clave_aviso in ("ntfy_aviso_divergencia",):
+            for clave_aviso in ("ntfy_aviso_divergencia", "ntfy_alertar_senales"):
                 if clave_aviso in mapa:
                     cfg[clave_aviso] = cls._parsear_bool(mapa[clave_aviso], cfg.get(clave_aviso, False))
             if "ntfy_alertar_posiciones" in mapa:
@@ -792,6 +796,20 @@ class IntradayStateManager:
                 cfg["ntfy_reglas_tickers"] = cls._parsear_reglas_ntfy_tickers(
                     mapa["ntfy_reglas_tickers"]
                 )
+            # Un CSV anterior no trae estas claves: heredan lo elegido para las señales (ya leído en cfg).
+            cfg.update(
+                alcances_avisos.normalizar_config(
+                    {
+                        **{k: v for k, v in cfg.items() if k not in alcances_avisos.CLAVES_CFG},
+                        **{k: mapa[k] for k in alcances_avisos.CLAVES_CFG if k in mapa},
+                    }
+                )
+            )
+            cfg.update(
+                movimientos_fuertes.normalizar_config(
+                    {k: mapa[k] for k in movimientos_fuertes.CLAVES_CFG if k in mapa}
+                )
+            )
             if "condiciones_cierre_default" in mapa:
                 cfg["condiciones_cierre_default"] = cls._parsear_condiciones_cierre_default(
                     mapa["condiciones_cierre_default"]
@@ -1240,6 +1258,25 @@ class IntradayStateManager:
         if alertas_disparadas_raw is None:
             alertas_disparadas_raw = st.session_state.get("alertas_precio_disparadas", [])
         alertas_disparadas_guardar = cls._parsear_lista_alertas(alertas_disparadas_raw)
+
+        mov_guardar = movimientos_fuertes.normalizar_config(
+            {
+                k: params.get(k, st.session_state.get(k))
+                for k in movimientos_fuertes.CLAVES_CFG
+                if k in params or k in st.session_state
+            }
+        )
+
+        alcances_guardar = alcances_avisos.normalizar_config(
+            {
+                **params,
+                **{
+                    k: params.get(k, st.session_state.get(k))
+                    for k in alcances_avisos.CLAVES_CFG
+                    if k in params or k in st.session_state
+                },
+            }
+        )
 
         ntfy_alcance_val = str(params.get("ntfy_alcance", "General")).strip()
         if ntfy_alcance_val not in cls.ALCANCES_NTFY_VALIDOS:
@@ -1970,6 +2007,22 @@ class IntradayStateManager:
                 "valor": json.dumps(ntfy_reglas_guardar, ensure_ascii=False),
             },
             {
+                "parametro": "ntfy_alertar_senales",
+                "valor": str(
+                    bool(params.get("ntfy_alertar_senales", st.session_state.get("ntfy_alertar_senales", True)))
+                ),
+            },
+            *(
+                {"parametro": k, "valor": ",".join(v) if isinstance(v, list) else str(v)}
+                for k, v in alcances_guardar.items()
+            ),
+            {"parametro": "ntfy_mov_activo", "valor": str(mov_guardar["ntfy_mov_activo"])},
+            {"parametro": "ntfy_mov_direccion", "valor": mov_guardar["ntfy_mov_direccion"]},
+            {"parametro": "ntfy_mov_marcos", "valor": json.dumps(mov_guardar["ntfy_mov_marcos"])},
+            {"parametro": "ntfy_mov_pct", "valor": json.dumps(mov_guardar["ntfy_mov_pct"])},
+            {"parametro": "ntfy_mov_alcance", "valor": mov_guardar["ntfy_mov_alcance"]},
+            {"parametro": "ntfy_mov_tickers", "valor": ",".join(mov_guardar["ntfy_mov_tickers"])},
+            {
                 "parametro": "condiciones_cierre_default",
                 "valor": json.dumps(cond_pos_guardar, ensure_ascii=False),
             },
@@ -2684,6 +2737,7 @@ class IntradayStateManager:
 
         if "ntfy" in sec_set:
             st.session_state["ntfy_activo"] = bool(cfg.get("ntfy_activo", True))
+            st.session_state["ntfy_alertar_senales"] = bool(cfg.get("ntfy_alertar_senales", True))
             st.session_state["ntfy_alertar_desaceleracion"] = bool(
                 cfg.get("ntfy_alertar_desaceleracion", True)
             )
@@ -2735,6 +2789,8 @@ class IntradayStateManager:
             st.session_state["_ntfy_compra_sel"] = list(st.session_state["ntfy_solo_compra_tickers"])
             st.session_state["_ntfy_venta_sel"] = list(st.session_state["ntfy_solo_venta_tickers"])
             st.session_state["_ntfy_ambas_sel"] = list(st.session_state["ntfy_ambas_tickers"])
+            st.session_state.update(alcances_avisos.normalizar_config(cfg))
+            st.session_state.update(movimientos_fuertes.normalizar_config(cfg))
 
         if "alertas" in sec_set:
             st.session_state["ntfy_alertas_precio"] = bool(
@@ -3082,10 +3138,28 @@ class IntradayStateManager:
         cfg_actual = copy.deepcopy(
             st.session_state.get("cfg_inicial") or cls._valores_por_defecto()
         )
+        if "ntfy" in secs_detectadas and "ntfy_alcance" in parche:
+            # Chunckie anterior a los activos por aviso: su alcance también regía desaceleración y divergencia.
+            heredado = alcances_avisos.normalizar_config(parche)
+            parche = {
+                **{k: v for k, v in heredado.items() if not k.startswith("ntfy_pos_")},
+                **parche,
+            }
         for sec in secs_detectadas:
             for clave in SECCIONES_PRESET[sec]["claves"]:
                 if clave in parche:
                     cfg_actual[clave] = copy.deepcopy(parche[clave])
+                elif (
+                    clave
+                    in (
+                        *movimientos_fuertes.CLAVES_CFG,
+                        *alcances_avisos.CLAVES_CFG,
+                        "ntfy_alertar_senales",
+                    )
+                    and clave in st.session_state
+                ):
+                    # Chunckie anterior a estas opciones: se conserva lo que el usuario tiene ahora.
+                    cfg_actual[clave] = copy.deepcopy(st.session_state[clave])
 
         return cls._sincronizar_secciones_a_session_state(
             cfg_actual, secciones=secs_detectadas, desde_chunckie=desde_chunckie
