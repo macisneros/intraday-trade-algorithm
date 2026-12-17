@@ -10,12 +10,12 @@ import json
 import numpy as np
 import pandas as pd
 
-MARCOS_MOVIMIENTO = ("5m", "15m", "30m", "1h", "4h", "1D", "1W")
-MINUTOS_MARCO = {"5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240}
-PCT_DEFECTO = {"5m": 1.0, "15m": 2.0, "30m": 2.5, "1h": 3.0, "4h": 4.0, "1D": 5.0, "1W": 8.0}
+MARCOS_MOVIMIENTO = ("5m", "15m", "1h", "4h", "1D", "1W")
+MINUTOS_MARCO = {"5m": 5, "15m": 15, "1h": 60, "4h": 240}
+PCT_DEFECTO = {"5m": 1.0, "15m": 2.0, "1h": 3.0, "4h": 4.0, "1D": 5.0, "1W": 8.0}
 # Los marcos de un grupo comparten la cuenta de avisos repetidos. Van aparte para que un movimiento lento
 # (4h, día, semana) que sigue vigente no silencie uno rápido.
-GRUPO_MARCO = {"5m": "I", "15m": "I", "30m": "I", "1h": "I", "4h": "H", "1D": "D", "1W": "W"}
+GRUPO_MARCO = {"5m": "I", "15m": "I", "1h": "I", "4h": "H", "1D": "D", "1W": "W"}
 PCT_MIN, PCT_MAX, PCT_PASO = 1.0, 10.0, 0.5
 MARCOS_DEFECTO = ("15m", "1D")
 DIRECCIONES_MOVIMIENTO = ("Ambas", "Solo subidas", "Solo caídas")

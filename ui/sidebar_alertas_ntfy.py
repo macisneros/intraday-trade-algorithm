@@ -243,7 +243,6 @@ _AYUDA_MARCOS_MOVIMIENTO = (
     "En cuánto tiempo se mide el movimiento. Puedes marcar varios, cada uno con su porcentaje:\n\n"
     "- **5m** · contra el precio de hace 5 min. Golpes repentinos, como una noticia. El más rápido y el que más ruido da.\n"
     "- **15m** · contra hace 15 min. Movimientos bruscos que ya se sostienen. Buen punto de partida.\n"
-    "- **30m** · contra hace 30 min. Impulsos fuertes con menos ruido.\n"
     "- **1h** · contra hace 1 hora. Movimientos fuertes y graduales dentro del día.\n"
     "- **4h** · contra hace 4 horas. Tendencias de media sesión; avisa más tarde, con poco ruido.\n"
     "- **1D** · contra el cierre anterior. Subida o caída total del día, incluido el hueco de apertura.\n"
