@@ -1,3 +1,4 @@
+import re
 import uuid
 import numpy as np
 import pandas as pd
@@ -371,6 +372,80 @@ def _render_movimientos_fuertes(
     return movimientos_fuertes.normalizar_config({k: ss.get(k) for k in movimientos_fuertes.CLAVES_CFG})
 
 
+_RE_TOPIC_NTFY = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _render_topic_editable(ntfy_tema: str, tema_default: str) -> str:
+    """Muestra el topic de ntfy con un botón ✏️ para cambiarlo (Guardar / Cancelar).
+    'ntfy_tema' es el valor canónico: se guarda en la configuración y lo usa el motor."""
+    ss = st.session_state
+    ss["ntfy_tema"] = ntfy_tema
+
+    def _editar() -> None:
+        ss["ntfy_tema_input"] = ss.get("ntfy_tema", "")
+        ss["_ntfy_tema_editando"] = True
+        ss["_ntfy_tema_aviso"] = ""
+
+    def _cancelar() -> None:
+        ss["_ntfy_tema_editando"] = False
+        ss["_ntfy_tema_aviso"] = ""
+
+    def _guardar() -> None:
+        nuevo = str(ss.get("ntfy_tema_input", "")).strip()
+        if not nuevo:
+            if tema_default:
+                ss["ntfy_tema"] = str(tema_default).strip()
+                ss["_ntfy_tema_editando"] = False
+                ss["_ntfy_tema_aviso"] = "Topic vacío: se vuelve a usar el de `secrets.toml`."
+            else:
+                ss["_ntfy_tema_aviso"] = "El topic no puede quedar vacío."
+        elif _RE_TOPIC_NTFY.match(nuevo):
+            ss["ntfy_tema"] = nuevo
+            ss["_ntfy_tema_editando"] = False
+            ss["_ntfy_tema_aviso"] = ""
+        else:
+            ss["_ntfy_tema_aviso"] = (
+                "No válido: usa solo letras sin acentos, números, guion o guion bajo (máx. 64)."
+            )
+
+    ayuda = (
+        "Canal de ntfy al que se envían los avisos al móvil. Suscríbete al mismo nombre en la app "
+        "ntfy. Cualquiera que conozca el nombre puede leer tus avisos: usa uno largo y difícil de "
+        "adivinar. Vacío = se usa `NTFY_TOPIC` de `.streamlit/secrets.toml`. Reinicia el motor "
+        "para que también lo use en segundo plano."
+    )
+    if ss.get("_ntfy_tema_editando"):
+        st.text_input(
+            "📡 Topic de ntfy",
+            key="ntfy_tema_input",
+            placeholder="ej. mis-alertas-privadas-123",
+            help=ayuda,
+        )
+        with st.container(horizontal=True, gap="small"):
+            st.button(
+                "Guardar", key="btn_ntfy_tema_guardar", type="primary", icon=":material/check:",
+                width="content", on_click=_guardar,
+            )
+            st.button(
+                "Cancelar", key="btn_ntfy_tema_cancelar", type="secondary", icon=":material/close:",
+                width="content", on_click=_cancelar,
+            )
+    else:
+        c_txt, c_btn = st.columns([5, 1], gap="small", vertical_alignment="center")
+        c_txt.caption(
+            f"📡 Topic: `{ss['ntfy_tema']}`" if ss.get("ntfy_tema") else "📡 Topic: sin configurar",
+            help=ayuda,
+        )
+        c_btn.button(
+            "", key="btn_ntfy_tema_editar", type="tertiary", icon=":material/edit:",
+            on_click=_editar, help="Cambiar el topic",
+        )
+    aviso = ss.get("_ntfy_tema_aviso", "")
+    if aviso:
+        st.caption(f"⚠️ {aviso}")
+    return str(ss.get("ntfy_tema", "") or "").strip()
+
+
 def render_notificaciones(
     cfg: dict,
     todos_los_activos: list[str],
@@ -675,13 +750,13 @@ def render_notificaciones(
         st.divider()
         mov_params = _render_movimientos_fuertes(cfg, todos_los_activos, activos_radar, deshab_senales)
 
-        if ntfy_tema:
-            st.caption(f"📡 Topic: `{ntfy_tema}`")
-        elif ntfy_movil_senales:
+        ntfy_tema = _render_topic_editable(ntfy_tema, tema_default)
+        if not ntfy_tema and ntfy_movil_senales:
             st.warning(
-                "⚠️ Sin topic configurado para app móvil. Define `NTFY_TOPIC` en `.streamlit/secrets.toml`."
+                "⚠️ Sin topic configurado para app móvil. Escríbelo arriba o define `NTFY_TOPIC` en "
+                "`.streamlit/secrets.toml`."
             )
-        elif browser_notif_senales:
+        elif not ntfy_tema and browser_notif_senales:
             st.caption("🌐 Modo navegador activo (app móvil desactivada).")
 
     return {

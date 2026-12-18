@@ -145,7 +145,7 @@ with _RELOAD_LOCK:
                 formatear_cuenta_regresiva,
                 proximo_cierre_epoch,
             )
-            from ui.browser_notifications import SEGUNDOS_RECIENTES, BrowserNotifier
+            from ui.browser_notifications import ESPEJO_DESDE_KEY, SEGUNDOS_RECIENTES, BrowserNotifier
             from ui import historial_notificaciones
             from ui import alcances_avisos
             from ui import retro_background
@@ -341,6 +341,7 @@ class IntradayDashboardApp:
     ) -> None:
         ntfy_activo = bool(params.get("ntfy_activo", True))
         ntfy_alertas_precio = bool(params.get("ntfy_alertas_precio", True))
+        st.session_state["_notif_espejo_movil"] = False
         if not ntfy_activo and not ntfy_alertas_precio:
             return
 
@@ -363,6 +364,13 @@ class IntradayDashboardApp:
                 )
                 if str(t).strip()
             )
+        )
+
+        # Con el motor enviando al móvil, el navegador no decide por su cuenta: repite lo que llegó al móvil
+        # (BrowserNotifier.espejar_movil), así los dos canales reciben los mismos avisos.
+        espejo_movil = bool(motor_vivo and params.get("ntfy_movil_senales", True) and tema_ntfy)
+        st.session_state["_notif_espejo_movil"] = bool(
+            espejo_movil and ntfy_activo and params.get("browser_notif_senales", False)
         )
 
         # Al móvil envía la interfaz solo si el motor no está; entonces usa el registro que comparte con él.
@@ -401,7 +409,7 @@ class IntradayDashboardApp:
             # Con el motor activo, él envía las señales por ntfy (la interfaz solo al navegador)
             ntfy_movil_senales=bool(params.get("ntfy_movil_senales", True)) and not motor_vivo,
             ntfy_movil_alertas=bool(params.get("ntfy_movil_alertas", True)),
-            browser_senales=bool(params.get("browser_notif_senales", False)),
+            browser_senales=bool(params.get("browser_notif_senales", False)) and not espejo_movil,
             browser_sonido_senales=True,
             browser_alertas=bool(params.get("browser_notif_alertas", False)),
             browser_sonido_alertas=True,
@@ -441,12 +449,8 @@ class IntradayDashboardApp:
                 notificador.procesar_movimientos_fuertes(datos_mtf, params)
             except Exception:
                 pass
-            if st.session_state.pop("_browser_notif_recien_activado", False):
-                notificador.emitir_senales_vigentes_browser(
-                    cuadro_est,
-                    marco=marco_activo,
-                    datos_mtf=datos_mtf,
-                )
+            # Al activar el navegador ya no se sueltan de golpe las señales vigentes: el móvil no las recibe.
+            st.session_state.pop("_browser_notif_recien_activado", None)
             if evaluaciones_pos:
                 notificador.procesar_posiciones_abiertas(
                     evaluaciones_pos,
@@ -456,6 +460,10 @@ class IntradayDashboardApp:
                     ),
                 )
             if cierres_auto_pos:
+                # Los cierres automáticos los hace esta ventana, no el motor: van al móvil desde aquí
+                # (y el navegador los repite desde el historial, como el resto).
+                if espejo_movil:
+                    notificador.ntfy_movil_senales = True
                 notificador.procesar_cierres_automaticos_posiciones(
                     cierres_auto_pos,
                 )
@@ -2007,11 +2015,18 @@ class IntradayDashboardApp:
 
         if not modo_replay and params.get("ntfy_activo", True) and params.get("browser_notif_senales", False):
             # Sin sonido en la primera carga: tras un F5 serían avisos que quizá ya sonaron.
+            sonido_hist = bool(st.session_state.get("_notif_primera_carga_hecha", False))
             BrowserNotifier.recuperar_perdidos(
                 historial_notificaciones.recientes(SEGUNDOS_RECIENTES),
-                sonido=bool(st.session_state.get("_notif_primera_carga_hecha", False)),
+                sonido=sonido_hist,
             )
+            if st.session_state.get("_notif_espejo_movil"):
+                BrowserNotifier.espejar_movil(historial_notificaciones.listar(20), sonido=sonido_hist)
+            else:
+                st.session_state.pop(ESPEJO_DESDE_KEY, None)
             st.session_state["_notif_primera_carga_hecha"] = True
+        else:
+            st.session_state.pop(ESPEJO_DESDE_KEY, None)
         slot_browser_notif = st.empty()
         BrowserNotifier.render_pendientes(
             habilitado_en_ui=bool(
@@ -2074,6 +2089,21 @@ class IntradayDashboardApp:
 
         @st.fragment(run_every=intervalo_reloj)
         def barra_sincronizacion():
+            # Con el motor enviando al móvil: si registró un aviso que este navegador aún no repitió,
+            # refrescar para mostrarlo casi a la vez que llega al móvil.
+            desde_espejo = st.session_state.get(ESPEJO_DESDE_KEY)
+            ultimo_espejo = (
+                historial_notificaciones.ultimo_id()
+                if st.session_state.get("_notif_espejo_movil") and desde_espejo is not None
+                else 0
+            )
+            # Una sola recarga por aviso nuevo, aunque esa recarga no llegue a mostrarlo.
+            if ultimo_espejo > int(desde_espejo or 0) and st.session_state.get("_espejo_recarga_id") != ultimo_espejo:
+                st.session_state["_espejo_recarga_id"] = ultimo_espejo
+                try:
+                    st.rerun(scope="app")
+                except TypeError:
+                    st.rerun()
             estado = st.session_state.get("_sync_estado_ui")
             if not isinstance(estado, dict):
                 return

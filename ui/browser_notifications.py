@@ -14,6 +14,8 @@ _UNLOCKER_KEY = "_browser_audio_unlocker_rendered"
 # se redibujó antes de mostrarlos; el navegador ignora los que ya mostró (por su uid).
 _RECIENTES_KEY = "_browser_notif_recientes"
 SEGUNDOS_RECIENTES = 120
+# Con el motor activo, último id del historial ya repetido en el navegador (ver `espejar_movil`).
+ESPEJO_DESDE_KEY = "_browser_notif_espejo_desde_id"
 
 # Melodías suaves en Hz (frecuencia, duración_seg, retardo_seg, tipo_onda)
 _TONOS_WEB_AUDIO: dict[str, list[tuple[float, float, float, str]]] = {
@@ -156,6 +158,33 @@ class BrowserNotifier:
                     titulo=f["titulo"], cuerpo=f["mensaje"], sonido=sonido, tag=f"warren-hist-{f['id']}"
                 )
                 n += 1
+        return n
+
+    @classmethod
+    def espejar_movil(cls, notificaciones: list[dict], *, sonido: bool = True) -> int:
+        """Con el motor activo, él decide los avisos y los envía al móvil; el navegador muestra esos mismos.
+        `notificaciones` viene del historial, de más nueva a más vieja. La primera vez solo repite los de los
+        últimos SEGUNDOS_RECIENTES, para no soltar de golpe los antiguos al abrir la página. Las alertas de
+        precio no se repiten: la interfaz ya las manda a los dos canales a la vez."""
+        desde = st.session_state.get(ESPEJO_DESDE_KEY)
+        if desde is None:
+            limite = time.time() - SEGUNDOS_RECIENTES
+            candidatas = [f for f in notificaciones if f["creada"] >= limite]
+        else:
+            candidatas = [f for f in notificaciones if f["id"] > int(desde)]
+        eventos = cls.obtener_cola_pendiente() + [e for _, e in cls._recientes()]
+        conocidos = {(e.get("title"), e.get("body")) for e in eventos}
+        n = 0
+        for f in reversed(candidatas):
+            canales = f["canales"].split(",")
+            if "movil" not in canales or "navegador" in canales or f.get("tipo") == "Precio":
+                continue
+            if (f["titulo"], f["mensaje"]) in conocidos:
+                continue
+            cls.encolar_evento(titulo=f["titulo"], cuerpo=f["mensaje"], sonido=sonido, tag=f"warren-movil-{f['id']}")
+            n += 1
+        ids = [int(f["id"]) for f in notificaciones]
+        st.session_state[ESPEJO_DESDE_KEY] = max(ids + [int(desde or 0)])
         return n
 
     @classmethod

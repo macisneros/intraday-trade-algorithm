@@ -143,6 +143,16 @@ def listar(limite: int = MAX_ENTRADAS) -> list[dict]:
         return []
 
 
+def ultimo_id() -> int:
+    """Id de la notificación más reciente (0 si no hay). Barato: se consulta cada pocos segundos."""
+    try:
+        with closing(_conectar()) as con:
+            fila = con.execute("SELECT COALESCE(MAX(id), 0) FROM notificaciones").fetchone()
+            return int(fila[0] or 0)
+    except (sqlite3.Error, OSError):
+        return 0
+
+
 def recientes(segundos: float) -> list[dict]:
     """Las de los últimos `segundos`, de más nueva a más vieja (pocas: se consulta en cada refresco)."""
     limite = time.time() - float(segundos)
