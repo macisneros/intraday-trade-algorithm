@@ -2104,6 +2104,17 @@ class IntradayDashboardApp:
                     st.rerun(scope="app")
                 except TypeError:
                     st.rerun()
+            # El contador de «Notificaciones» se dibuja al empezar la recarga: si el motor siguió
+            # registrando avisos mientras tanto (los envía uno tras otro), refrescar para contarlos.
+            visto_panel = st.session_state.get("_notif_panel_ultimo_id")
+            if visto_panel is not None:
+                ultimo_hist = ultimo_espejo or historial_notificaciones.ultimo_id()
+                if ultimo_hist > int(visto_panel) and st.session_state.get("_panel_recarga_id") != ultimo_hist:
+                    st.session_state["_panel_recarga_id"] = ultimo_hist
+                    try:
+                        st.rerun(scope="app")
+                    except TypeError:
+                        st.rerun()
             estado = st.session_state.get("_sync_estado_ui")
             if not isinstance(estado, dict):
                 return

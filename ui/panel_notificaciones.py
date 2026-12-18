@@ -124,6 +124,8 @@ def render_panel_notificaciones() -> None:
     abierto = bool(ss.get("_notif_abierto", False))
     if abierto:
         historial.marcar_vistas()
+    # Último aviso que cuenta este dibujo: si después llegan más, la app se refresca (ver app.py).
+    ss["_notif_panel_ultimo_id"] = historial.ultimo_id()
     datos = historial.resumen()
 
     st.html(_CSS + (_CSS_ABIERTO if abierto else ""))
