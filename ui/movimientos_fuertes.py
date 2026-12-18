@@ -16,7 +16,8 @@ PCT_DEFECTO = {"5m": 1.0, "15m": 2.0, "1h": 3.0, "4h": 4.0, "1D": 5.0, "1W": 8.0
 # Los marcos de un grupo comparten la cuenta de avisos repetidos. Van aparte para que un movimiento lento
 # (4h, día, semana) que sigue vigente no silencie uno rápido.
 GRUPO_MARCO = {"5m": "I", "15m": "I", "1h": "I", "4h": "H", "1D": "D", "1W": "W"}
-PCT_MIN, PCT_MAX, PCT_PASO = 1.0, 10.0, 0.5
+# Sin tope: un movimiento fuerte puede ser mucho mayor (p. ej. en 1D o 1W).
+PCT_MIN, PCT_PASO = 1.0, 0.5
 MARCOS_DEFECTO = ("15m", "1D")
 DIRECCIONES_MOVIMIENTO = ("Ambas", "Solo subidas", "Solo caídas")
 ALCANCES_MOVIMIENTO = ("Todos", "Solo favoritos", "Activos específicos")
@@ -55,7 +56,7 @@ def normalizar_marcos(raw) -> list[str]:
 
 
 def normalizar_pct(raw) -> dict[str, float]:
-    """Porcentaje mínimo de cada marco, dentro de 1%–10% y en pasos de 0.5%."""
+    """Porcentaje mínimo de cada marco: desde 1%, sin tope, en pasos de 0.5%."""
     datos = _desde_json(raw)
     datos = datos if isinstance(datos, dict) else {}
     salida = {}
@@ -66,7 +67,7 @@ def normalizar_pct(raw) -> dict[str, float]:
             v = PCT_DEFECTO[m]
         if not np.isfinite(v):
             v = PCT_DEFECTO[m]
-        salida[m] = float(np.clip(round(v / PCT_PASO) * PCT_PASO, PCT_MIN, PCT_MAX))
+        salida[m] = float(max(round(v / PCT_PASO) * PCT_PASO, PCT_MIN))
     return salida
 
 

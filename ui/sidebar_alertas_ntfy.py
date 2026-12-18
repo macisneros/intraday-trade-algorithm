@@ -271,7 +271,11 @@ def _render_movimientos_fuertes(
         ss["ntfy_mov_marcos"] = movimientos_fuertes.normalizar_marcos(list(ss.get("ui_mov_marcos") or []))
 
     def _tomar_pct(marco: str) -> None:
-        ss["ntfy_mov_pct"] = {**ss["ntfy_mov_pct"], marco: float(ss[f"ui_mov_pct_{marco}"])}
+        # Un valor escrito a mano se ajusta al paso de 0.5% (mínimo 1%, sin tope), como al guardar.
+        paso = movimientos_fuertes.PCT_PASO
+        valor = round(float(ss[f"ui_mov_pct_{marco}"]) / paso) * paso
+        valor = max(valor, movimientos_fuertes.PCT_MIN)
+        ss["ntfy_mov_pct"] = {**ss["ntfy_mov_pct"], marco: float(valor)}
 
     def _tomar_tickers() -> None:
         ss["ntfy_mov_tickers"] = list(ss.get("ui_mov_tickers") or [])
@@ -315,12 +319,11 @@ def _render_movimientos_fuertes(
             st.caption("⚠️ Marca al menos un marco para recibir estos avisos.")
         for m in ss["ntfy_mov_marcos"]:
             ss[f"ui_mov_pct_{m}"] = float(ss["ntfy_mov_pct"][m])
-            st.slider(
-                f"Movimiento mínimo en {m}:",
+            st.number_input(
+                f"Movimiento mínimo en {m} (%):",
                 min_value=movimientos_fuertes.PCT_MIN,
-                max_value=movimientos_fuertes.PCT_MAX,
                 step=movimientos_fuertes.PCT_PASO,
-                format="%.1f%%",
+                format="%.1f",
                 key=f"ui_mov_pct_{m}",
                 disabled=deshabilitado,
                 on_change=_tomar_pct,
