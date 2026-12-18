@@ -103,25 +103,42 @@ def tickers_requeridos(params: dict, foto: dict | None = None) -> list[str]:
     return list(dict.fromkeys(tickers + extras + ["SPY"]))
 
 
-def descargar_datos(params: dict, memoria: dict, requeridos: list[str] | None = None) -> dict:
-    """Descarga intradía (cada ciclo) y diario/semanal (cacheado por bloque, como la interfaz)."""
+def descargar_datos(
+    params: dict, memoria: dict, requeridos: list[str] | None = None, slot: int | None = None
+) -> dict:
+    """Descarga intradía (una vez por bloque de sincronización) y diario/semanal (cacheado por bloque,
+    como la interfaz)."""
     import config
     from market_data import YFinanceMultiTimeframeHandler
 
     if requeridos is None:
         requeridos = tickers_requeridos(params)
     proveedor = YFinanceMultiTimeframeHandler()
-    intra = proveedor.descargar_intradia_mtf(
-        requeridos,
-        periodo=str(params.get("periodo", "5d")),
-        incluir_extendido=bool(params.get("horario_extendido", False)),
-        solo_velas_cerradas=bool(
-            params.get("solo_velas_cerradas", getattr(config, "EVALUAR_SOLO_VELAS_CERRADAS", True))
-        ),
-        ahora_ny=datetime.now(TZ_NY),
-        usar_threads=True,
-        incluir_spy=False,
-    ) or {}
+    previa = memoria.get("ultima_descarga") or {}
+    config_desc = _config_descarga(params)
+    if (
+        slot is not None
+        and previa.get("slot") == int(slot)
+        and previa.get("config") == config_desc
+        and set(requeridos) <= set(previa.get("requeridos") or ())
+        and previa.get("intra")
+    ):
+        # Reevaluación dentro del mismo bloque (p. ej. al cambiar el marco o la confluencia): mismas
+        # velas que la última publicación, que son las que usa la interfaz. Volver a descargar daría
+        # velas corregidas por Yahoo y avisos distintos de lo que muestra la tabla.
+        intra = previa["intra"]
+    else:
+        intra = proveedor.descargar_intradia_mtf(
+            requeridos,
+            periodo=str(params.get("periodo", "5d")),
+            incluir_extendido=bool(params.get("horario_extendido", False)),
+            solo_velas_cerradas=bool(
+                params.get("solo_velas_cerradas", getattr(config, "EVALUAR_SOLO_VELAS_CERRADAS", True))
+            ),
+            ahora_ny=datetime.now(TZ_NY),
+            usar_threads=True,
+            incluir_spy=False,
+        ) or {}
 
     ttl_diario = max(60, int(getattr(config, "TTL_HISTORICO_DIARIO_SEG", 1800)))
     bloque = int(time.time() // ttl_diario)
@@ -158,11 +175,15 @@ def descargar_datos(params: dict, memoria: dict, requeridos: list[str] | None = 
             ),
             "data": diario,
         }
+    misma = intra is previa.get("intra")
     memoria["ultima_descarga"] = {
         "intra": intra,
         "diario": diario,
         "bloque_diario": bloque,
-        "descargado_en": time.time(),
+        "descargado_en": previa.get("descargado_en", time.time()) if misma else time.time(),
+        "slot": None if slot is None else int(slot),
+        "config": config_desc,
+        "requeridos": tuple(requeridos),
     }
     return _unir_marcos(requeridos, intra, diario)
 
@@ -254,7 +275,7 @@ def ejecutar_ciclo(memoria: dict) -> dict:
     buffer_seg = max(0, min(buffer_seg, intervalo - 1))
     slot = calcular_slot_sincronizacion(time.time(), intervalo_seg=intervalo, buffer_seg=buffer_seg)
     requeridos = tickers_requeridos(params, foto)
-    datos_mtf = descargar_datos(params, memoria, requeridos)
+    datos_mtf = descargar_datos(params, memoria, requeridos, slot=slot)
     if not datos_mtf:
         return {"estado": "sin_datos"}
 
