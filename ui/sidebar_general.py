@@ -67,11 +67,12 @@ def render_config_y_radar(cfg: dict, modo_replay_activo: bool = False) -> dict:
                 cfg.get("solo_velas_cerradas", True)
             )
         solo_velas_cerradas = st.toggle(
-            "🕯️ Solo velas 5m cerradas",
+            "🕯️ Solo velas cerradas",
             key="toggle_solo_velas_cerradas",
             help=(
-                "Descarta la vela 5m aún en formación que devuelve yfinance para evitar volumen parcial (RVOL bajo) "
-                "y repintado. Los marcos 15m/1h/4h se construyen a partir de velas 5m cerradas."
+                "Evalúa solo velas cerradas en 5m, 15m, 1h y 4h: descarta la vela aún en formación para evitar "
+                "volumen parcial (RVOL bajo) y repintado. El veredicto (y sus avisos) solo cambia al cerrar cada "
+                "vela del marco: en 15m cada 15 minutos, en 1h cada hora, en 4h a las 13:30 y 16:00."
             ),
         )
 

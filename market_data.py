@@ -209,6 +209,20 @@ class YFinanceMultiTimeframeHandler:
             df_1h = self._remuestrear_intradia(df_5m, "60min")
             df_4h = self._remuestrear_4h(df_1h)
 
+            if solo_velas_cerradas:
+                # La vela de 15m/1h/4h en curso se arma con las 5m ya cerradas y cambia hasta cerrar:
+                # se evalúa solo la última vela cerrada del marco (como el Replay), así el veredicto y
+                # los avisos no cambian a mitad de vela.
+                df_15m, _ = filtrar_velas_cerradas_intradia(
+                    df_15m, marco="15m", ahora_ny=ahora_ny, incluir_extendido=usar_prepost
+                )
+                df_1h, _ = filtrar_velas_cerradas_intradia(
+                    df_1h, marco="1h", ahora_ny=ahora_ny, incluir_extendido=usar_prepost
+                )
+                df_4h, _ = filtrar_velas_cerradas_intradia(
+                    df_4h, marco="4h", ahora_ny=ahora_ny, incluir_extendido=usar_prepost
+                )
+
             if not usar_prepost:
                 df_5m = df_5m.between_time("09:30", "15:59").copy()
                 df_15m = df_15m.between_time("09:30", "15:59").copy()
