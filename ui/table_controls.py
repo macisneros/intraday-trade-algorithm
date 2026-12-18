@@ -72,6 +72,13 @@ TABLAS_CON_MENU: dict[str, dict] = {
         "nombre_corto": "Posiciones Abiertas",
         "permitir_tickers_extra": True,
     },
+    "portafolio": {
+        "sec_id": "tabla_portafolio",
+        "clave_cfg": "tc_portafolio",
+        "etiqueta_chunckie": "💼 Filtros/Orden: Portafolio",
+        "nombre_corto": "Portafolio",
+        "permitir_tickers_extra": False,
+    },
 }
 
 SEC_ID_A_TABLA_KEY: dict[str, str] = {

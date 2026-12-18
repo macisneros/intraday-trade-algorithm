@@ -123,14 +123,14 @@ ABSORCION_EN_VENTAS = True                   # La absorción aplica a COMPRA y V
 # o SPY 58% (297); con ambas 69% (85).
 DIV_NIVEL_ACTIVA = True
 DIV_NIVEL_MARCOS = ("5m",)          # Probada en todos los marcos: solo 5m tuvo ventaja
-DIVERGENCIA_MARCOS_VISIBLES = ("5m",)  # Marcos donde se muestra la columna Divergencia y sus avisos (pestañas 1 y 3)
+DIVERGENCIA_MARCOS_VISIBLES = ("5m",)  # Marcos donde se muestra la columna Divergencia y sus avisos (pestañas 1 y 4)
 DIV_NIVEL_TOQUE_ATR = 0.15          # El máximo (mínimo) llega a menos de 0.15 ATR del nivel
 DIV_NIVEL_CIERRE_ATR = 0.10         # y la vela cierra a menos de 0.10 ATR por encima (debajo) de él
 DIV_NIVEL_LLEGADA_VELAS = 3         # 3 velas antes el cierre estaba claramente del otro lado (llega al nivel)
 DIV_NIVEL_MIN_IND = 3               # Indicadores en contra del movimiento (y ninguno a favor)
 DIV_NIVEL_CONFLUENCIA_ATR = 0.30    # Otro nivel a menos de 0.30 ATR = confluencia de niveles
 DIV_NIVEL_MIN_FUERZA = 1            # 0 = mostrar también "base"; 1 = solo "media" y "fuerte"; 2 = solo "fuerte"
-CONFLUENCIA_EMA_PERIODO = 9                  # Velas de la EMA de la Confluencia (columna "Confluencia (EMA)" y gráfico de la pestaña 3)
+CONFLUENCIA_EMA_PERIODO = 9                  # Velas de la EMA de la Confluencia (columna "Confluencia (EMA)" y gráfico de la pestaña 4)
 DESAC_AL_BAJAR_UMBRAL = False                # Si True, al bajar |Confluencia| del umbral pasa directo a DESACELERANDO
 DESAC_UMBRAL_BAJAR = 7.0                     # Nivel de Confluencia por debajo del cual pasa a DESACELERANDO (2.0 a 9.5)
 CONFIRMACION_SENALES_ACTIVA = False          # Casilla general del bloque "Confirmación de señales"

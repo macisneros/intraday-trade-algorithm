@@ -270,10 +270,65 @@ def render_config_y_radar(cfg: dict, modo_replay_activo: bool = False) -> dict:
     }
 
 
+# Casillas de 👁️ Vistas: clave del widget → valor por defecto. Cada una tiene una copia
+# 'mem_<clave>' fuera del widget: si una ejecución falla antes de dibujar este menú, Streamlit
+# borra el valor de las casillas, y sin la copia volverían desmarcadas y se guardarían así.
+VISTAS_CASILLAS: dict[str, bool] = {
+    "vista_col_ticker": True,
+    "vista_col_contexto": True,
+    "vista_col_mtf": True,
+    "vista_col_estructura": True,
+    "vista_col_gestion_riesgo": True,
+    "vista_col_volumen": True,
+    "vista_col_veredicto": True,
+    "vista_col_metricas": True,
+    "vista_ocultar_cuadro_ejecucion": False,
+    "vista_ocultar_favoritos": False,
+}
+
+
+def _restaurar_casillas_vistas() -> None:
+    for clave, defecto in VISTAS_CASILLAS.items():
+        if clave not in st.session_state:
+            st.session_state[clave] = bool(st.session_state.get(f"mem_{clave}", defecto))
+
+
+def _guardar_copia_casillas_vistas() -> None:
+    for clave in VISTAS_CASILLAS:
+        if clave in st.session_state:
+            st.session_state[f"mem_{clave}"] = bool(st.session_state[clave])
+
+
+def encender_todas_las_vistas() -> None:
+    """Callback: marca todas las columnas de 👁️ Vistas (no toca las casillas de 'Ocultar …')."""
+    for clave, defecto in VISTAS_CASILLAS.items():
+        if defecto:
+            st.session_state[clave] = True
+            st.session_state[f"mem_{clave}"] = True
+    # El botón vive dentro del fragmento principal: recargar toda la app para que la barra
+    # lateral muestre las casillas marcadas y el autoguardado las guarde.
+    st.session_state["_historial_requiere_rerun_app"] = True
+
+
+def render_aviso_sin_vistas(key: str) -> None:
+    """Aviso cuando no hay ninguna columna marcada en 👁️ Vistas, con un botón para marcarlas todas."""
+    st.info(
+        "Todavía no se han añadido vistas: no hay ninguna columna marcada en 👁️ Vistas "
+        "(barra lateral), así que la tabla no tiene nada que mostrar."
+    )
+    st.button(
+        "👁️ Mostrar todas las columnas",
+        key=key,
+        on_click=encender_todas_las_vistas,
+        help="Marca todas las columnas en 👁️ Vistas. Luego puedes desmarcar las que no quieras.",
+    )
+
+
 def render_vistas(
     gestion_riesgo_activa: bool = True,
     contexto_macro_activo: bool = True,
 ) -> dict:
+    _restaurar_casillas_vistas()
     with expander_persistente(
         "👁️ Vistas", key="exp_sb_vistas", short_id="vis", sidebar=True
     ):
@@ -335,7 +390,7 @@ def render_vistas(
             "Veredicto",
             key="vista_col_veredicto",
             help=(
-                "Muestra Confluencia, Prob. Éxito (se calibra en 4️⃣ Señales y Calibración → "
+                "Muestra Confluencia, Prob. Éxito (se calibra en 5️⃣ Señales y Calibración → "
                 "Calibrar con velas actuales) y Veredicto final."
             ),
         )
@@ -375,4 +430,5 @@ def render_vistas(
         if not cols_activas:
             st.caption("Todavía no se han añadido vistas")
 
+    _guardar_copia_casillas_vistas()
     return vistas_sel

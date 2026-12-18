@@ -552,7 +552,7 @@ def render_notificaciones(
                 disabled=(deshab_senales or not deteccion_divergencia_activa),
                 on_change=_guardar_pref_divergencia,
                 help=(
-                    "Avisa cuando aparece una posible divergencia en nivel (el aviso 🔀 de la pestaña 3). "
+                    "Avisa cuando aparece una posible divergencia en nivel (el aviso 🔀 de la pestaña 4). "
                     "Solo en el marco de 5m; una por episodio."
                     if deteccion_divergencia_activa
                     else "Activa primero 'Detectar posible divergencia (giro, 5m)' en 🔧 Ajustes Avanzados "

@@ -164,6 +164,7 @@ with _RELOAD_LOCK:
             from ui.tab_decision_view import TabDecisionView
             from ui.tab_escaner_velas_view import TabEscanerVelasView
             from ui.tab_historial_view import TabHistorialView
+            from ui.tab_portafolio_view import TabPortafolioView
             from ui.tab_posiciones_view import TabPosicionesView
             from ui.table_controls import inyectar_bloqueo_orden_cabeceras
             break
@@ -245,6 +246,7 @@ class IntradayDashboardApp:
         self.tab_escaner_velas = TabEscanerVelasView()
         self.tab_historial = TabHistorialView()
         self.tab_posiciones = TabPosicionesView()
+        self.tab_portafolio = TabPortafolioView()
 
     @classmethod
     def _estilo_de_marco(cls, marco: str) -> str:
@@ -425,7 +427,7 @@ class IntradayDashboardApp:
                 marco=marco_activo,
                 datos_mtf=datos_mtf,
             )
-            # Avisos de la pestaña 3 (⚡ quiebre, 🔀 divergencia, 🐢 Impulso frenando) según sus casillas.
+            # Avisos de la pestaña 4 (⚡ quiebre, 🔀 divergencia, 🐢 Impulso frenando) según sus casillas.
             try:
                 notificador.procesar_avisos_pestana3(
                     cuadro_est,
@@ -1420,7 +1422,7 @@ class IntradayDashboardApp:
             mot_lim = " · ".join(limite_diario.get("motivos") or []).replace("$", "\\$")
             slot_alerta_limite_diario.error(
                 f"🛑 **Límite de pérdida diaria alcanzado:** {mot_lim}. "
-                "Las nuevas entradas requieren confirmación explícita en **5️⃣ Posiciones y Diario**."
+                "Las nuevas entradas requieren confirmación explícita en **6️⃣ Posiciones y Diario**."
             )
         elif not modo_replay and limite_diario.get("alerta_preventiva"):
             slot_alerta_limite_diario.warning(
@@ -1473,7 +1475,7 @@ class IntradayDashboardApp:
                 slot_alerta_posiciones.error(
                     encabezado_al
                     + " · ".join(resumenes_al)
-                    + ". Ve a la pestaña **5️⃣ Posiciones y Diario** para confirmar cierre o mantener abierta."
+                    + ". Ve a la pestaña **6️⃣ Posiciones y Diario** para confirmar cierre o mantener abierta."
                 )
             else:
                 slot_alerta_posiciones.empty()
@@ -1861,10 +1863,11 @@ class IntradayDashboardApp:
 
         etiquetas_tabs = [
             "1️⃣ Radar y Decisión",
-            "2️⃣ Volumen e Indicadores",
-            "3️⃣ Gráfico y Estructura",
-            "4️⃣ Señales y Calibración",
-            "5️⃣ Posiciones y Diario",
+            "2️⃣ Portafolio",
+            "3️⃣ Volumen e Indicadores",
+            "4️⃣ Gráfico y Estructura",
+            "5️⃣ Señales y Calibración",
+            "6️⃣ Posiciones y Diario",
         ]
         # Pestaña inicial desde la URL (?tab=N), que el script de memoria mantiene al día al cambiar de pestaña:
         # así, al recargar (F5), la app abre directamente la última pestaña sin pasar por la 1.
@@ -1879,9 +1882,9 @@ class IntradayDashboardApp:
         except (TypeError, ValueError):
             tab_default = None
         try:
-            tab1, tab2, tab3, tab4, tab5 = st.tabs(etiquetas_tabs, default=tab_default)
+            tab1, tab_port, tab2, tab3, tab4, tab5 = st.tabs(etiquetas_tabs, default=tab_default)
         except TypeError:
-            tab1, tab2, tab3, tab4, tab5 = st.tabs(etiquetas_tabs)
+            tab1, tab_port, tab2, tab3, tab4, tab5 = st.tabs(etiquetas_tabs)
         self._inyectar_memoria_tab_principal()
 
         favoritos_premarket = list(
@@ -1929,6 +1932,17 @@ class IntradayDashboardApp:
             )
             if not premarket_arriba:
                 _render_premarket_tab1()
+
+        with tab_port:
+            self.tab_portafolio.render(
+                params=params,
+                datos_mtf=datos_mtf,
+                cuadro_est=cuadro_est,
+                advisor_activo=advisor_activo,
+                cache_key_tableros=cache_key_tableros,
+                tickers_radar=tickers_visibles,
+                modo_replay=modo_replay,
+            )
 
         with tab2:
             self.tab_escaner_velas.render_escaner_y_diagnostico(
@@ -2110,7 +2124,7 @@ class IntradayDashboardApp:
   try {
     const hostWin = window.parent;
     const doc = hostWin.document;
-    const VERSION = 2;
+    const VERSION = 3;
     if (hostWin.__warrenTabMemV === VERSION) { return; }
     hostWin.__warrenTabMemV = VERSION;
 
@@ -2118,6 +2132,12 @@ class IntradayDashboardApp:
       const hostWin = window;
       const doc = document;
       const LS_KEY = "warren_tab_principal_idx";
+      // La pestaña se recuerda por su nombre: así sobrevive a que se añadan o reordenen pestañas.
+      // LS_KEY guarda además su posición, para la URL cuando las pestañas aún no se han dibujado.
+      const LS_NOMBRE = "warren_tab_principal_nombre";
+      // Orden de las pestañas antes de existir 2️⃣ Portafolio: traduce una posición guardada por la versión anterior.
+      const NOMBRES_ANTIGUOS = ["Radar y Decisión", "Volumen e Indicadores", "Gráfico y Estructura",
+                                "Señales y Calibración", "Posiciones y Diario"];
       const QP = "tab";
       const MARCA = "Radar y Decisi";
       const SEL_TAB = '[data-testid="stTab"], [data-baseweb="tab"], button[role="tab"]';
@@ -2135,19 +2155,42 @@ class IntradayDashboardApp:
         }
         return null;
       };
+      const nombreDe = function(tab) {
+        return (tab.innerText || "").replace(/^[^A-Za-zÁÉÍÓÚÑáéíóúñ]+/, "").trim();
+      };
+      const leerNombre = function() {
+        try { return hostWin.localStorage.getItem(LS_NOMBRE) || ""; } catch (err) { return ""; }
+      };
       const leerGuardada = function() {
+        // Con las pestañas dibujadas, la posición sale del nombre (y se actualiza la guardada).
+        const nombre = leerNombre();
+        const tabs = nombre ? tabsPrincipales() : null;
+        if (tabs) {
+          const pos = tabs.findIndex(function(t) { return nombreDe(t) === nombre; });
+          if (pos !== -1) {
+            try { hostWin.localStorage.setItem(LS_KEY, String(pos + 1)); } catch (err) {}
+            return pos + 1;
+          }
+        }
         try {
           const v = parseInt(hostWin.localStorage.getItem(LS_KEY) || "", 10);
           return (v >= 1 && v <= 9) ? v : null;
         } catch (err) { return null; }
       };
-      // Si aún no hay nada guardado, se toma la pestaña de la URL (?tab=N).
-      if (!leerGuardada()) {
-        try {
-          const v = parseInt(new hostWin.URL(hostWin.location.href).searchParams.get(QP) || "", 10);
-          if (v >= 1 && v <= 9) { hostWin.localStorage.setItem(LS_KEY, String(v)); }
-        } catch (err) {}
-      }
+      try {
+        if (!leerNombre()) {
+          const v = parseInt(hostWin.localStorage.getItem(LS_KEY) || "", 10);
+          if (v >= 1 && v <= NOMBRES_ANTIGUOS.length) {
+            // Memoria de la versión anterior (solo posición): se traduce a nombre y a su posición nueva.
+            hostWin.localStorage.setItem(LS_NOMBRE, NOMBRES_ANTIGUOS[v - 1]);
+            hostWin.localStorage.setItem(LS_KEY, String(v === 1 ? 1 : v + 1));
+          } else {
+            // Si aún no hay nada guardado, se toma la pestaña de la URL (?tab=N).
+            const u = parseInt(new hostWin.URL(hostWin.location.href).searchParams.get(QP) || "", 10);
+            if (u >= 1 && u <= 9) { hostWin.localStorage.setItem(LS_KEY, String(u)); }
+          }
+        }
+      } catch (err) {}
 
       // Mantener ?tab=N en la URL: Streamlit reescribe la URL al cambiar sus query params.
       const conTab = function(url) {
@@ -2166,7 +2209,11 @@ class IntradayDashboardApp:
       const fijarUrl = function() { try { origReplace(hostWin.history.state, "", conTab(null)); } catch (err) {} };
 
       const guardar = function(pos) {
-        try { hostWin.localStorage.setItem(LS_KEY, String(pos + 1)); } catch (err) {}
+        try {
+          hostWin.localStorage.setItem(LS_KEY, String(pos + 1));
+          const tabs = tabsPrincipales();
+          if (tabs && tabs[pos]) { hostWin.localStorage.setItem(LS_NOMBRE, nombreDe(tabs[pos])); }
+        } catch (err) {}
         fijarUrl();
       };
 

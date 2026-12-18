@@ -134,7 +134,7 @@ _MAX_QUIEBRES_CERRADOS = 500
 
 
 def cargar_quiebres_cerrados_disco(*, ruta: str | None = None) -> set[str]:
-    """Claves de avisos de quiebre de Impulso que el usuario cerró (pestaña 3), para que no
+    """Claves de avisos de quiebre de Impulso que el usuario cerró (pestaña 4), para que no
     reaparezcan al recargar la página."""
     data = _leer_payload_cache_disco(ruta=ruta)
     claves = data.get("quiebres_cerrados")
@@ -156,7 +156,7 @@ def guardar_quiebres_cerrados_disco(claves, *, ruta: str | None = None) -> None:
 
 
 def cargar_divergencias_cerradas_disco(*, ruta: str | None = None) -> dict[str, str]:
-    """Avisos de divergencia cerrados (pestaña 3): {"TICKER|MARCO|DIR": "AAAA-MM-DD HH:MM" última vela
+    """Avisos de divergencia cerrados (pestaña 4): {"TICKER|MARCO|DIR": "AAAA-MM-DD HH:MM" última vela
     en que se vio}. Mientras la divergencia siga apareciendo, el aviso cerrado no vuelve."""
     data = _leer_payload_cache_disco(ruta=ruta)
     cerr = data.get("divergencias_cerradas")
@@ -176,7 +176,7 @@ def guardar_divergencias_cerradas_disco(cerradas: dict, *, ruta: str | None = No
 
 
 def cargar_desaceleraciones_cerradas_disco(*, ruta: str | None = None) -> set[str]:
-    """Avisos de COMPRA/VENTA DESACELERANDO cerrados (pestaña 3): "TICKER|MARCO|ESTADO|AAAA-MM-DD HH:MM"."""
+    """Avisos de COMPRA/VENTA DESACELERANDO cerrados (pestaña 4): "TICKER|MARCO|ESTADO|AAAA-MM-DD HH:MM"."""
     data = _leer_payload_cache_disco(ruta=ruta)
     claves = data.get("desaceleraciones_cerradas")
     if not isinstance(claves, list):
@@ -195,7 +195,7 @@ def guardar_desaceleraciones_cerradas_disco(claves, *, ruta: str | None = None) 
 
 
 def cargar_preferencias_grafico_disco(*, ruta: str | None = None) -> dict[str, str]:
-    """Elecciones del gráfico de la pestaña 3 (modo de selección y activo mirado en cada modo), para
+    """Elecciones del gráfico de la pestaña 4 (modo de selección y activo mirado en cada modo), para
     que sobrevivan a reiniciar la app, que abre una pestaña nueva sin los parámetros de la URL."""
     data = _leer_payload_cache_disco(ruta=ruta)
     pref = data.get("preferencias_grafico")

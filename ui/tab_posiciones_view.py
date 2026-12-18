@@ -1060,7 +1060,7 @@ def _etiqueta_estado_abierta(ev: dict) -> str:
 
 
 class TabPosicionesView:
-    """Renderiza la pestaña 5️⃣ Posiciones con barrido post-entrada de SL/TP y diario real."""
+    """Renderiza la pestaña 6️⃣ Posiciones con barrido post-entrada de SL/TP y diario real."""
 
     @staticmethod
     def _estilo_pnl_col(val):

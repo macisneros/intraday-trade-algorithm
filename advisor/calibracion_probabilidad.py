@@ -131,8 +131,8 @@ def resolver_config_r_calibracion(
     """
     Resuelve el objetivo `+R` y la configuración de Stop Loss (`1R`) usada para calibrar:
     - Con Gestión de Riesgo ACTIVA: `+R` = `ratio_rr` (paso 0.5) y `1R` = método SL seleccionado.
-    - Con Gestión de Riesgo DESACTIVADA: `+R` = `objetivo_r_calibracion` (de Tab 4, por defecto `1.0R`)
-      y `1R` = `sl_cfg_calibracion` configurado en Tab 4 (por defecto `ATR + Piso mínimo`).
+    - Con Gestión de Riesgo DESACTIVADA: `+R` = `objetivo_r_calibracion` (de la pestaña 5, por defecto `1.0R`)
+      y `1R` = `sl_cfg_calibracion` configurado en la pestaña 5 (por defecto `ATR + Piso mínimo`).
     """
     p = params if isinstance(params, dict) else {}
     gestion_activa = bool(p.get("gestion_riesgo_activa", True))
@@ -580,7 +580,7 @@ class CalibradorProbabilidad:
                 "etiqueta": f"n/d (N={n_tot})",
                 "detalle": (
                     f"Muestra insuficiente ({n_tot}/{min_m} señales resueltas a {etq_r}/-1R). "
-                    "Graba señales o ejecuta la calibración histórica en 4️⃣ Señales y Calibración."
+                    "Graba señales o ejecuta la calibración histórica en 5️⃣ Señales y Calibración."
                 ),
                 "n_bucket": 0,
                 "n_total": n_tot,

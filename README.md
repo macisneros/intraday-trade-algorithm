@@ -67,8 +67,9 @@ intraday-trade-algorithm/
     ├── sidebar_alertas_ntfy.py     # Notificaciones ntfy (con topic visible), alertas rápidas a niveles y switch Grabar
     ├── sidebar_helpers.py          # Filtros de heatmaps (activos y subconjuntos de estados) y utilidades macro
     ├── tab_decision_view.py        # Pestaña 1: Heatmaps, Favoritos y Cuadro Detallado de Ejecución y Sizing
-    ├── tab_escaner_velas_view.py   # Pestaña 2 (Escáner + Diagnóstico) y Pestaña 3 (Gráfico de Velas)
-    ├── tab_historial_view.py       # Pestaña 4: Historial de Señales, seguimiento de precio y resumen por Setup
+    ├── tab_portafolio_view.py      # Pestaña 2: Portafolio diversificado por sectores (lógica en portafolio_sectores.py)
+    ├── tab_escaner_velas_view.py   # Pestaña 3 (Escáner + Diagnóstico) y Pestaña 4 (Gráfico de Velas)
+    ├── tab_historial_view.py       # Pestaña 5: Historial de Señales, seguimiento de precio y resumen por Setup
     ├── charts_view.py              # Visualizaciones Plotly (heatmaps y gráfico multi-panel con niveles/bandas)
     └── notifications_ntfy.py       # Motor de envíos ntfy, historial anti-duplicados y alertas de precio
 ```
@@ -322,31 +323,37 @@ El bloque **🌐 Contexto Macro y Eventos** modula el puntaje (`Mult_Macro`) y p
 * **🧩 Chunckies:** guarda pedazos de configuración eligiendo únicamente las secciones del sidebar que deseas capturar (persistidos en `user_presets.json`), permite **aplicar uno o varios Chunckies a la vez** en orden (cada uno modifica solo sus bloques sin alterar el resto del sidebar), avisa si hay solapamientos e incluye **`↩️ Deshacer último cambio`**.
 * **Botones de acción:** **`🔄 Actualizar Datos Ahora`** (limpia caché una sola vez sin invalidar interacciones posteriores), **`💾 Guardar Configuración`** (escribe en `user_config.csv`) y **`↩️ Restablecer por Defecto`** (vuelve toda la barra lateral a los valores iniciales de fábrica sin borrar tus Chunckies guardados, tus posiciones ni el historial, con deshacer en 1 clic).
 
-### Las 5 Pestañas Principales
+### Las 6 Pestañas Principales
 1. **1️⃣ Tablero de Decisión:**
    * **5 tarjetas KPI superiores:** Marco Temporal, Compras Accionables, Ventas Accionables, Líder Actividad (RVOL) y Riesgo por Operación (con detalle y aviso de riesgo simultáneo cuando hay señales activas).
    * **Mapas de calor lado a lado:** Matriz de Votos de Estrategias (`E1_ORB` a `E6_PB`) y Matriz de Salud de Indicadores (`I1_EMA` a `I4_BB`).
    * **⭐ Favoritos** y **Cuadro Detallado de Ejecución y Sizing** con orden de columnas:
      `Ticker | Est_Neto | Ind_Neto | Flujo_Inst | Sesgo | MTF Corto | MTF Largo | Contexto | RVOL | Rango_ORB_% | ATR | Régimen | Setup | Dist. VWAP | Espacio | Impulso | Acciones | Inversión $ | SL | TP | Riesgo $ | Confluencia | Veredicto`.
-2. **2️⃣ Escáner RVOL & Diagnóstico:**
+2. **2️⃣ Portafolio:**
+   * Arma un **portafolio diversificado por sectores** con los activos del radar que tienen veredicto: en cada sector entran los de mayor **Confluencia** (máximo de 1 a 5 por sector). Nunca rellena con activos sin veredicto ni abre posiciones.
+   * Controles: **Dirección** (*Solo compras*, *Solo ventas* o *Compras y ventas*), **Marco del veredicto** (el global o cualquier otro, evaluado aparte con la misma configuración), **Máx. por sector** e **Incluir índices** (SPY, QQQ…).
+   * Menú de orden y filtro como el de las demás tablas (sin la columna Veredicto), guardable en Chunckies.
+   * Muestra cantidad, `SL`, `TP` y `Riesgo $` de tu Gestión de Riesgo, el riesgo total y su reparto, y avisa de sectores que concentran más del 40% del riesgo, de poca diversificación o de capital insuficiente.
+   * El sector sale de Yahoo (guardado en `.ticker_cache.json`; los ETF conocidos se clasifican a mano). **📡 Tu radar por sectores** muestra qué sectores faltan y permite añadir ejemplos (ETF sectorial y dos acciones grandes) al radar.
+3. **3️⃣ Escáner RVOL & Diagnóstico:**
    * **Escáner de Actividad (`scanner.py`):** ordena los activos por `Score_Actividad = RVOL_Apertura × (1 + Rango_ORB_%)`, mostrando `Var_Dia_%`, `RVOL_Apertura`, `RVOL_Actual` y `Rango_ORB_%`.
    * **Escáner Pre-Market:** con **Tickers precargados (caché)** activo, la memoria caché rellena *Tickers adicionales*, **escanea automáticamente** y aplica la regla de tabla `Ticker contiene <caché>` (si ya había una regla `Ticker contiene…`, la reemplaza en vez de duplicarla).
    * **Diagnóstico Numérico Puro:** tabla técnica con `Régimen`, `Espacio`, `Precio`, `Volumen`, `VWAP`, `ATR`, `Dist. VWAP`, `EMA_9`, `EMA_21`, `SuperTrend`, `BB_%B`, `RSI_Val`, `ADX_Val`, `+DI`, `-DI`, `CHOP`, `ER`, `Cierre Vela %`, `CMF_Val`, `Alpha_%` e `Ind_Neto`.
-3. **3️⃣ Gráfico de Velas:**
+4. **4️⃣ Gráfico de Velas:**
    * Panel 1: Velas, `VWAP` (o `Ref Vol (20)`), bandas **`VWAP +2σ / -2σ`** (intradía), `EMA 9`, `EMA 21`, `SuperTrend (+/-)`, líneas **`ORB High / Low`** (izquierda) y **niveles clave** (`Máx. ayer`, `Mín. ayer`, `Cierre ayer`, `Máx./Mín. Pre` o `Máx./Mín. semana`, derecha).
    * Panel 2: Volumen coloreado por vela.
    * Panel 3: **TTM Squeeze Momentum** + puntos de estado **`Squeeze On/Off`** sobre la línea cero (rojo = comprimido, verde = liberado).
-4. **4️⃣ Historial de Señales:**
+5. **5️⃣ Historial de Señales:**
    * Muestra las señales grabadas cuando **`🔴 Grabar señales`** estuvo encendido (sin campos de gestión de capital: `Fecha`, `Hora NY`, `Ticker`, `Marco`, `Veredicto`, `Precio Señal`, `Confluencia`, `Setup`, `Régimen`, `Espacio`, `RVOL`, **`Contexto Macro`** y **`Ajustes Avanzados`**).
    * Guarda además un *snapshot* completo de la configuración avanzada y del contexto macro activo en cada señal (inspeccionable desde **`🔎 Detalle de configuración grabada por señal`** y exportable en el CSV).
    * Evalúa automáticamente contra las velas posteriores el **`Precio Actual`**, **`Var %`** (en dirección de la señal), **`Máx. a favor %`**, **`Máx. en contra %`** y **`Estado`** (`A favor` / `En contra` / `Plano` / `Reciente`).
    * Incluye filtros, edición instantánea de **`Operada`** y **`Nota`**, borrado selectivo o total con confirmación, exportación a CSV y tabla de **Resumen por Setup**.
    * **Calibración de Prob. Éxito:** curva de calibración con selectores alineados de *Ajustes Avanzados*, *Activo*, **Veredicto** (*Ambos* / *Compra* / *Venta*) y *Configuración de 1R grabada*. El botón discreto **`ℹ️ Cómo leer la gráfica`** explica la curva (punto de equilibrio `1/(1+R)`, expectativa `p·R − (1−p)`, curva plana y tramos con poca muestra). La muestra de velas se calcula en segundo plano.
    * **Prob. Éxito por dirección:** en las tablas, la probabilidad se busca según el signo de la **Confluencia**: `> +1.5` usa la curva de compras, `< −1.5` la de ventas y entre `−1.5` y `+1.5` la de *Ambos*.
-5. **5️⃣ Posiciones:**
+6. **6️⃣ Posiciones:**
    * **Seguimiento real de posiciones abiertas** (registrables en 1 clic desde **`1️⃣ Tablero de Decisión`**, desde el radar o de forma manual con fecha/hora NY) persistidas en `user_positions.json` (aisladas de *Chunckies* y *Restablecer por Defecto*).
    * **Barrido completo de velas post-entrada:** evalúa el `High`/`Low` de **todas** las velas posteriores a la entrada (`5m`, con respaldo `1D` para swing) para detectar toques de **`SL`** o **`TP`** incluso si el precio rebotó después, estuviste en **Modo Replay** o cerraste el navegador. Nunca cierra silenciosamente: avisa con hora exacta y extremo alcanzado, permitiendo **confirmar el cierre con precio real del bróker** o **ignorar el toque** (avanzando el cursor de vigilancia solo a velas futuras).
-   * **Gestión activa y diario:** métricas de `PnL $/%/R`, riesgo abierto real, MFE/MAE, **Mover SL a Breakeven** en 1 clic (conservando el `R` original), líneas de `Entrada`/`SL`/`TP` en **`3️⃣ Gráfico de Velas`**, alertas `ntfy` dedicadas (`SL`, `TP`, `+1R`, desaceleración), descarga en segundo plano de posiciones fuera del radar y diario de operaciones cerradas con **filtro configurable por fechas** (*Todo*, *Hoy*, *Últimos 2/7/30 días* o *Rango personalizado Desde → Hasta*), **Ganancia Neta (Ganancias − Pérdidas)**, **Win Rate**, **`R` neto/promedio**, **Profit Factor** y **Resumen por Setup**.
+   * **Gestión activa y diario:** métricas de `PnL $/%/R`, riesgo abierto real, MFE/MAE, **Mover SL a Breakeven** en 1 clic (conservando el `R` original), líneas de `Entrada`/`SL`/`TP` en **`4️⃣ Gráfico de Velas`**, alertas `ntfy` dedicadas (`SL`, `TP`, `+1R`, desaceleración), descarga en segundo plano de posiciones fuera del radar y diario de operaciones cerradas con **filtro configurable por fechas** (*Todo*, *Hoy*, *Últimos 2/7/30 días* o *Rango personalizado Desde → Hasta*), **Ganancia Neta (Ganancias − Pérdidas)**, **Win Rate**, **`R` neto/promedio**, **Profit Factor** y **Resumen por Setup**.
 
 ---
 

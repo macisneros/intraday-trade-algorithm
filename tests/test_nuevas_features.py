@@ -1009,7 +1009,7 @@ class TestNuevasFeatures(unittest.TestCase):
 
     def test_tab_historial_operada_no_resetea_data_editor_ni_scroll(self):
         """
-        Regresión: al marcar 'Operada' o editar 'Nota' en 4️⃣ Señales y Calibración,
+        Regresión: al marcar 'Operada' o editar 'Nota' en 5️⃣ Señales y Calibración,
         se guarda al instante en CSV pero el DataFrame base de st.data_editor se mantiene
         congelado (mismos arrow bytes e identidad de widget), evitando que el grid se
         remonte y regrese el scroll horizontal al inicio de la tabla.
@@ -1256,7 +1256,7 @@ TabPosicionesView().render(
             self.assertFalse(at.checkbox(key="pag_all_hm_tab1").value)
             self.assertFalse(at.checkbox(key="pag_all_tab1_ejecucion").value)
 
-            # Escáner Pre-Market, Tab 2 Vol/Diag (paginador único), Historial y Posiciones Abiertas NO tienen 'Ver todos'
+            # Escáner Pre-Market, Tab 3 Vol/Diag (paginador único), Historial y Posiciones Abiertas NO tienen 'Ver todos'
             self.assertNotIn("pag_all_premarket_scan", chk_keys)
             self.assertNotIn("pag_all_tab2_vol_diag", chk_keys)
             self.assertNotIn("pag_all_hist_senales", chk_keys)
@@ -1367,7 +1367,7 @@ TabPosicionesView().render(
             ["A", "B", "C", "D"],
         )
 
-        # 2) Integración UI: menú único Tab 2 (join interno) + multi-orden + controles en todas las tablas + altura completa
+        # 2) Integración UI: menú único Tab 3 (join interno) + multi-orden + controles en todas las tablas + altura completa
         with tempfile.TemporaryDirectory() as tmp:
             hist_csv = os.path.join(tmp, "senales_tc.csv")
             filas_hist = [
@@ -1486,7 +1486,7 @@ TabPosicionesView().render(
                 self.assertFalse(at.selectbox(key=f"tc_flt_col_{k}").disabled)
                 self.assertFalse(at.button(key=f"tc_ord_add_{k}").disabled)
 
-            # Tab 2 tiene UN solo paginador ('tab2_vol_diag') controlando ambas tablas (sin 'tab2_scanner_vol' ni 'tab2_diag_num')
+            # Tab 3 tiene UN solo paginador ('tab2_vol_diag') controlando ambas tablas (sin 'tab2_scanner_vol' ni 'tab2_diag_num')
             self.assertIn("pag_tam_tab2_vol_diag", sb_keys_all)
             self.assertNotIn("pag_tam_tab2_scanner_vol", sb_keys_all)
             self.assertNotIn("pag_tam_tab2_diag_num", sb_keys_all)
@@ -1503,7 +1503,7 @@ TabPosicionesView().render(
             self.assertEqual(at.dataframe[1].value["Ticker"].tolist(), [f"TK{i:02d}" for i in range(10)])
             self.assertEqual(at.dataframe[2].value["Ticker"].tolist(), [f"TK{i:02d}" for i in range(10)])
 
-            # El paginador único de Tab 2 mueve AMBAS tablas a página 2 (TK10..TK13) a la vez
+            # El paginador único de Tab 3 mueve AMBAS tablas a página 2 (TK10..TK13) a la vez
             at.button(key="pag_next_tab2_vol_diag").click().run()
             self.assertEqual(len(at.exception), 0)
             self.assertEqual(at.dataframe[1].value["Ticker"].tolist(), ["TK10", "TK11", "TK12", "TK13"])

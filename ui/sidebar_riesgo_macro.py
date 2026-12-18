@@ -1300,7 +1300,7 @@ def render_ajustes_avanzados(
         _help_slider_esp = (
             "Porcentaje mínimo libre hacia tu Take Profit (+R = Ratio R:R, con 1R = Stop Loss de Gestión de Riesgo) antes del próximo nivel clave."
             if gestion_riesgo_activa
-            else "Porcentaje mínimo libre hacia el objetivo +R de 4️⃣ Señales y Calibración (con 1R calculado mediante ATR + Piso mínimo) antes del próximo nivel clave."
+            else "Porcentaje mínimo libre hacia el objetivo +R de 5️⃣ Señales y Calibración (con 1R calculado mediante ATR + Piso mínimo) antes del próximo nivel clave."
         )
         espacio_min_tp_pct = st.slider(
             _etq_slider_esp,
@@ -1864,7 +1864,7 @@ def render_ajustes_avanzados(
                 disabled=not _agot_on,
                 on_change=_guardar_pref_divergencia,
                 help=(
-                    "Muestra la columna Divergencia (pestañas 1 y 3), los avisos 🔀 de la pestaña 3 y habilita "
+                    "Muestra la columna Divergencia (pestañas 1 y 4), los avisos 🔀 de la pestaña 4 y habilita "
                     "su notificación en 🔔 Notificaciones. Independiente del estado DESACELERANDO. Solo en 5m."
                 ),
             )

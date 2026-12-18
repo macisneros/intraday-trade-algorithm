@@ -25,6 +25,7 @@ from ui.sidebar_helpers import (
     render_barra_filtros_mapas_calor,
 )
 from ui.charts_view import IntradayChartsView
+from ui.sidebar_general import render_aviso_sin_vistas
 from ui.table_controls import (
     aplicar_orden_tabla,
     contenedor_sin_orden_cabecera,
@@ -142,7 +143,7 @@ AYUDA_COLUMNAS_TABLA: dict[str, str] = {
         "- **Libre**: recorrido despejado hasta tu objetivo **+R**.\n"
         "- **X.XR (...) / Cerca: X.XR (...)**: distancia en **R** al obstáculo más cercano.\n"
         "- Con **Gestión de Riesgo** activa: **1R** = tu Stop Loss y **+R** = tu Ratio R:R.\n"
-        "- Sin Gestión de Riesgo: **1R** = método configurado y **+R** = Objetivo (+R) de **4️⃣ Señales y Calibración**."
+        "- Sin Gestión de Riesgo: **1R** = método configurado y **+R** = Objetivo (+R) de **5️⃣ Señales y Calibración**."
     ),
     "Impulso": (
         "Fuerza actual de la tendencia:\n"
@@ -274,7 +275,7 @@ AYUDA_COLUMNAS_TABLA: dict[str, str] = {
         "Probabilidad histórica de que la operación gane al menos lo mismo que arriesgas (relación 1:1, es decir +1R) "
         "antes de tocar tu Stop Loss (-1R), estimada según tu nivel de |Confluencia|:\n"
         "- **1R** = distancia de riesgo entre tu entrada y tu Stop Loss (ej. si arriesgas $100, +1R = ganar $100).\n"
-        "- Se activa al calibrar en **4️⃣ Señales y Calibración → Calibrar con velas actuales** (o al acumular ≥ 20 señales evaluadas)."
+        "- Se activa al calibrar en **5️⃣ Señales y Calibración → Calibrar con velas actuales** (o al acumular ≥ 20 señales evaluadas)."
     ),
     "Veredicto": (
         "Decisión final combinando confluencia y filtros:\n"
@@ -874,18 +875,18 @@ class TabDecisionView:
                 f"con 1R calculado según **{cfg_r_col['metodo_sl']}** (Ratio R:R de **💼 Gestión de Riesgo**).\n"
                 "- Muestra **XX% (N=...)** cuando el calibrador tiene suficientes señales resueltas.\n"
                 f"{leyenda_prob_5}\n"
-                "- Si desactivas **💼 Gestión de Riesgo**, el objetivo **+R** se toma de **Objetivo (+R)** en **4️⃣ Señales y Calibración** (con 1R = **ATR + Piso mínimo**)."
+                "- Si desactivas **💼 Gestión de Riesgo**, el objetivo **+R** se toma de **Objetivo (+R)** en **5️⃣ Señales y Calibración** (con 1R = **ATR + Piso mínimo**)."
             )
         else:
             help_espacio_col = (
                 f"Camino libre en múltiplos de **R** hacia **{etq_r_esp}** antes del próximo soporte/resistencia clave "
-                f"(Gestión de Riesgo desactivada: **+R** tomado de **Objetivo (+R)** y **1R** con **{cfg_r_col['metodo_sl']}** en **4️⃣ Señales y Calibración**):\n"
+                f"(Gestión de Riesgo desactivada: **+R** tomado de **Objetivo (+R)** y **1R** con **{cfg_r_col['metodo_sl']}** en **5️⃣ Señales y Calibración**):\n"
                 f"- **Libre**: recorrido despejado hasta **{etq_r_esp}**.\n"
                 "- **X.XR (...) / Cerca: X.XR (...)**: distancia en **R** al obstáculo más cercano."
             )
             help_prob_col = (
                 f"Probabilidad calibrada de alcanzar **{etq_r_col}** antes de **-1R**, "
-                f"tomando **+R** desde **Objetivo (+R)** y **1R** con **{cfg_r_col['metodo_sl']}** en **4️⃣ Señales y Calibración** (Gestión de Riesgo desactivada).\n"
+                f"tomando **+R** desde **Objetivo (+R)** y **1R** con **{cfg_r_col['metodo_sl']}** en **5️⃣ Señales y Calibración** (Gestión de Riesgo desactivada).\n"
                 "- Muestra **XX% (N=...)** cuando el calibrador tiene suficientes señales resueltas.\n"
                 f"{leyenda_prob_5}"
             )
@@ -1058,7 +1059,7 @@ class TabDecisionView:
 
         if not ocultar_favoritos:
             if not columnas_visibles:
-                st.info("Todavía no se han añadido vistas")
+                render_aviso_sin_vistas("btn_vistas_todas_fav")
             elif not favoritos_sel:
                 st.info("Todavía no hay favoritos")
             else:
@@ -1131,7 +1132,7 @@ class TabDecisionView:
                         chips.append(f"**{ev['ticker']}** ({ev['direccion']}{fict_s}{r_s}{al_s})")
                     st.caption(f"📌 Posiciones abiertas en este radar: {' · '.join(chips)}")
             if not columnas_visibles:
-                st.info("Todavía no se han añadido vistas")
+                render_aviso_sin_vistas("btn_vistas_todas_cuadro")
             else:
                 cols_ej_ok = [c for c in columnas_visibles if c in df_ejecucion.columns]
                 etq_ej = {
@@ -1574,12 +1575,12 @@ class TabDecisionView:
                             if replay_ficticias_t1:
                                 msg_ok = (
                                     f"🧪 Posición **FICTICIA** **{tk_q} ({dir_q})** registrada (@ \\${float(px_q):,.2f}). "
-                                    "Puedes gestionarla paso a paso en **5️⃣ Posiciones y Diario**."
+                                    "Puedes gestionarla paso a paso en **6️⃣ Posiciones y Diario**."
                                 )
                             else:
                                 msg_ok = (
                                     f"✅ Posición **{tk_q} ({dir_q})** registrada (@ \\${float(px_q):,.2f}). "
-                                    "Puedes gestionarla en **5️⃣ Posiciones y Diario**."
+                                    "Puedes gestionarla en **6️⃣ Posiciones y Diario**."
                                 )
                             st.session_state["_tab1_pos_feedback"] = ("success", msg_ok)
                             st.session_state["_posiciones_feedback"] = ("success", msg_ok)

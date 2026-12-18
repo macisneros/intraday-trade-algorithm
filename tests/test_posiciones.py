@@ -421,7 +421,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                     f"No se encontró aviso de posición abierta en Replay: {infos_replay}",
                 )
 
-                # Volver a Vivo y confirmar cierre por SL desde la alerta de 5️⃣ Posiciones
+                # Volver a Vivo y confirmar cierre por SL desde la alerta de 6️⃣ Posiciones
                 at.toggle(key="toggle_modo_replay").set_value(False).run()
                 self.assertEqual(len(at.exception), 0)
                 at.button(key=f"pos_alert_confirm_{pos['id']}").click().run()
@@ -748,10 +748,11 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                     [t.label for t in at.tabs],
                     [
                         "1️⃣ Radar y Decisión",
-                        "2️⃣ Volumen e Indicadores",
-                        "3️⃣ Gráfico y Estructura",
-                        "4️⃣ Señales y Calibración",
-                        "5️⃣ Posiciones y Diario",
+                        "2️⃣ Portafolio",
+                        "3️⃣ Volumen e Indicadores",
+                        "4️⃣ Gráfico y Estructura",
+                        "5️⃣ Señales y Calibración",
+                        "6️⃣ Posiciones y Diario",
                     ],
                 )
                 # Seleccionar la posición abierta en Gestionar Posición Abierta
@@ -911,7 +912,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 )
                 self.assertEqual(ok_viernes["ticker"], "NVDA")
 
-        # UI en sábado: bloquea alta en vivo (Tab 1 y Tab 5 radar), pero Entrada manual arranca en viernes y bloquea sábado previo
+        # UI en sábado: bloquea alta en vivo (Tab 1 y Tab 6 radar), pero Entrada manual arranca en viernes y bloquea sábado previo
         pool = _crear_pool_sintetico_con_rebote_sl()
 
         def fake_intra(tickers_tuple, **kw):
@@ -2647,7 +2648,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                     any("Capturará: **Desactivada**" in str(w.value) for w in at.sidebar.warning),
                     "Con el checkbox desmarcado, el sidebar debe advertir que capturará Desactivada.",
                 )
-                # Marcar el checkbox en 5️⃣ Posiciones (dentro de @st.fragment) debe refrescar el sidebar en vivo
+                # Marcar el checkbox en 6️⃣ Posiciones (dentro de @st.fragment) debe refrescar el sidebar en vivo
                 # y conservar el último estado editado (4.75 y use_conf=True) sin resucitar valores fantasma (4.0).
                 at.checkbox(key="pos_man_cond_activa").set_value(True).run()
                 self.assertTrue(at.checkbox(key="pos_man_cond_use_conf").value)
@@ -2658,7 +2659,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 at.number_input(key="pos_man_cond_conf_min").set_value(4.75).run()
                 self.assertTrue(
                     any("Capturará:" in str(c.value) and "Desac." in str(c.value) for c in at.sidebar.caption),
-                    "Chunckies debe refrescar en vivo la vista previa al marcar reglas dentro de 5️⃣ Posiciones.",
+                    "Chunckies debe refrescar en vivo la vista previa al marcar reglas dentro de 6️⃣ Posiciones.",
                 )
                 at.sidebar.button(key="btn_guardar_preset_parcial").click().run()
                 self.assertEqual(len(at.exception), 0)
@@ -3431,7 +3432,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                     "Falta marca 🧪 Ficticia en el chip de Tab 1.",
                 )
 
-                # Avanzar 1 vela en Replay y cerrar la posición ficticia desde Tab 5
+                # Avanzar 1 vela en Replay y cerrar la posición ficticia desde Tab 6
                 at.sidebar.button(key="btn_replay_next").click().run()
                 self.assertEqual(len(at.exception), 0)
                 ts_replay_cierre = str(at.session_state["replay_ts_iso"])
@@ -3560,7 +3561,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
         self.assertIsNone(c_frac["error"])
         self.assertAlmostEqual(c_frac["cantidad"], 16.6667, places=4)
 
-        # 2) Pruebas UI en Tab 1 (rápida), Tab 5 (radar) y Tab 5 (manual)
+        # 2) Pruebas UI en Tab 1 (rápida), Tab 6 (radar) y Tab 6 (manual)
         pool = _crear_pool_sintetico_con_rebote_sl()
 
         def fake_intra(tickers_tuple, **kw):
@@ -3611,7 +3612,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 self.assertEqual(len(pos_list), 1)
                 self.assertEqual(pos_list[0]["cantidad"], float(int(1000.0 // px_t1)))
 
-                # B) Tab 5: Entrada manual usando Monto ($)
+                # B) Tab 6: Entrada manual usando Monto ($)
                 at.radio(key="pos_modo_alta_radio").set_value("Entrada manual (ticker y fecha/hora)").run()
                 at.radio(key="pos_man_modo_tamano").set_value("Monto ($)").run()
                 at.text_input(key="pos_man_ticker").set_value("NVDA").run()
@@ -3629,7 +3630,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 self.assertEqual(pos_list2[1]["ticker"], "NVDA")
                 self.assertEqual(pos_list2[1]["cantidad"], 8.0)
 
-                # C) Tab 5: Desde señal / radar usando Monto ($)
+                # C) Tab 6: Desde señal / radar usando Monto ($)
                 at.radio(key="pos_modo_alta_radio").set_value("Desde señal / radar").run()
                 at.radio(key="pos_rad_modo_tamano").set_value("Monto ($)").run()
                 tk_r = str(at.selectbox(key="pos_alta_radar_ticker").value)
@@ -3647,7 +3648,7 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
         """
         Regresión: al avanzar/retroceder velas en Replay (o en auto-refresh) y cambiar los
         veredictos/orden del radar (ej. AAPL pasa a VENTA y sube al índice 0, o cambia la
-        etiqueta de AMD), el selector 'Activo a operar' (Tab 1) y 'Activo del radar' (Tab 5)
+        etiqueta de AMD), el selector 'Activo a operar' (Tab 1) y 'Activo del radar' (Tab 6)
         NO deben saltar de AMD a AAPL, y deben sincronizar proto.set_value/raw_value con
         la nueva etiqueta de AMD. Además, cambiar manualmente a otro activo debe funcionar.
         """

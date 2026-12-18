@@ -553,7 +553,7 @@ class TestModuladoresConfluencia(unittest.TestCase):
         self.assertAlmostEqual(r1_off, 0.85, places=4)
         self.assertAlmostEqual(rplus_off, 1.5, places=4)
 
-        # 3) Sin Gestión de Riesgo con sl_cfg_calibracion personalizado desde Tab 4
+        # 3) Sin Gestión de Riesgo con sl_cfg_calibracion personalizado desde Tab 5
         adv_off_custom = MultiTimeframeIntradayAdvisor(
             gestion_riesgo_activa=False,
             objetivo_r_calibracion=2.5,

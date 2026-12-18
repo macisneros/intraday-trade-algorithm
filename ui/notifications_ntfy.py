@@ -129,7 +129,7 @@ class NtfyNotifier:
             }
         )
         self.alertar_posiciones = bool(alertar_posiciones)
-        # Aviso 🔀 de posible divergencia de la pestaña 3 (los de quiebre y desaceleración ya los cubre alertar_desaceleracion).
+        # Aviso 🔀 de posible divergencia de la pestaña 4 (los de quiebre y desaceleración ya los cubre alertar_desaceleracion).
         self.aviso_divergencia = bool(aviso_divergencia)
         # Guarda cada notificación enviada en el panel derecho «Notificaciones» (lo piden la app y el motor).
         self.registrar_historial = bool(registrar_historial)
@@ -150,7 +150,7 @@ class NtfyNotifier:
         self.ruta_historial = _ruta(ruta_historial)
         self.ruta_historial_alertas = _ruta(ruta_historial_alertas)
         self.ruta_historial_posiciones = _ruta(ruta_historial_posiciones)
-        # Historial propio de los avisos de la pestaña 3, junto al de señales (p. ej. el del motor).
+        # Historial propio de los avisos de la pestaña 4, junto al de señales (p. ej. el del motor).
         self.ruta_historial_avisos = self.ruta_historial.with_name(
             f"{self.ruta_historial.stem}_avisos.json"
         )
@@ -1065,7 +1065,7 @@ class NtfyNotifier:
         estado_key: str = "ntfy_avisos_pestana3",
     ) -> int:
         """Envía como notificación (app móvil y/o navegador) el aviso 🔀 de posible divergencia de la
-        pestaña 3 (solo 5m), según su casilla del menú 🔔 Notificaciones. Uno por episodio y activo;
+        pestaña 4 (solo 5m), según su casilla del menú 🔔 Notificaciones. Uno por episodio y activo;
         respeta los activos y el tipo elegidos para este aviso (giro ↑ cuenta como COMPRA; giro ↓ como VENTA)."""
         if not self.aviso_divergencia:
             return 0
@@ -1491,7 +1491,7 @@ class NtfyNotifier:
                         (
                             f"⚡ {tk} ({dir_txt}) cumplió tu condición de salida en {marco_c} "
                             f"({ev.get('condicion_logica', 'O')}): {detalle_c}\n"
-                            f"Precio actual: {p_act_txt} · Confirma cierre o mantén abierta en 5️⃣ Posiciones y Diario"
+                            f"Precio actual: {p_act_txt} · Confirma cierre o mantén abierta en 6️⃣ Posiciones y Diario"
                         ),
                         "high",
                         "zap,rotating_light",

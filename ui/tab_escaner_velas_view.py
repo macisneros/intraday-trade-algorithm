@@ -913,7 +913,7 @@ class TabEscanerVelasView:
                 if _cfg_r_diag["gestion_riesgo_activa"]
                 else (
                     f"Camino libre en múltiplos de **R** hacia **{_etq_r_diag}** antes del próximo soporte/resistencia clave "
-                    f"(Gestión de Riesgo desactivada: **+R** tomado de **Objetivo (+R)** y **1R** con **{_cfg_r_diag['metodo_sl']}** en **4️⃣ Señales y Calibración**)."
+                    f"(Gestión de Riesgo desactivada: **+R** tomado de **Objetivo (+R)** y **1R** con **{_cfg_r_diag['metodo_sl']}** en **5️⃣ Señales y Calibración**)."
                 )
             )
         else:
@@ -1169,7 +1169,7 @@ class TabEscanerVelasView:
             if cfg_r_res["gestion_riesgo_activa"]
             else (
                 f"Camino libre en múltiplos de **R** hacia **{etq_r_esp_res}** antes del próximo soporte/resistencia clave "
-                f"(Gestión de Riesgo desactivada: **+R** tomado de **Objetivo (+R)** y **1R** con **{cfg_r_res['metodo_sl']}** en **4️⃣ Señales y Calibración**)."
+                f"(Gestión de Riesgo desactivada: **+R** tomado de **Objetivo (+R)** y **1R** con **{cfg_r_res['metodo_sl']}** en **5️⃣ Señales y Calibración**)."
             )
         )
         help_esp_res += (
@@ -1183,7 +1183,7 @@ class TabEscanerVelasView:
             if cfg_r_res["gestion_riesgo_activa"]
             else (
                 f"Probabilidad calibrada de alcanzar **{etq_r_res}** antes de **-1R** "
-                f"(Gestión de Riesgo desactivada: **+R** tomado de **Objetivo (+R)** y **1R** con **{cfg_r_res['metodo_sl']}** en **4️⃣ Señales y Calibración**)."
+                f"(Gestión de Riesgo desactivada: **+R** tomado de **Objetivo (+R)** y **1R** con **{cfg_r_res['metodo_sl']}** en **5️⃣ Señales y Calibración**)."
             )
         )
         config_resumen = {

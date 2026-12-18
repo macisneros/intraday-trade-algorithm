@@ -2511,6 +2511,13 @@ class IntradayStateManager:
             ocultar_fav_val = bool(vistas.get("ocultar_favoritos", False))
             st.session_state["vista_ocultar_favoritos"] = ocultar_fav_val
             st.session_state["_prev_vista_ocultar_favoritos"] = ocultar_fav_val
+            # Copias fuera del widget (ver VISTAS_CASILLAS en ui/sidebar_general.py)
+            for _k_vista in (
+                "vista_col_ticker", "vista_col_contexto", "vista_col_mtf", "vista_col_estructura",
+                "vista_col_gestion_riesgo", "vista_col_volumen", "vista_col_veredicto",
+                "vista_col_metricas", "vista_ocultar_cuadro_ejecucion", "vista_ocultar_favoritos",
+            ):
+                st.session_state[f"mem_{_k_vista}"] = bool(st.session_state[_k_vista])
 
         if "macro" in sec_set:
             st.session_state["chk_contexto_macro_activo"] = bool(
@@ -3034,7 +3041,7 @@ class IntradayStateManager:
         fallback: dict | None = None,
     ) -> dict:
         """
-        Lee las condiciones de cierre vivas del último editor modificado en 5️⃣ Posiciones
+        Lee las condiciones de cierre vivas del último editor modificado en 6️⃣ Posiciones
         (Nueva Posición manual/radar o Gestionar Posición Abierta) si coincide con la versión
         vigente de plantilla; en caso contrario devuelve la plantilla guardada.
         """

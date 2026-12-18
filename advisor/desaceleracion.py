@@ -174,7 +174,7 @@ def _direccion_marco_vectorizada(dm: pd.DataFrame) -> np.ndarray:
 # En bajadas no funcionó (por eso ventas apagado).
 # Backtest por marco: en 5m mejora (64% en sus avisos); en 15m empeora (33%, 9 casos);
 # en 1h/4h no hay datos suficientes y en 1D/1W no cambió ningún aviso. Por eso solo 5m.
-# Velas durante las que se avisa un quiebre brusco de Impulso (pestaña 3), sea cual sea el marco.
+# Velas durante las que se avisa un quiebre brusco de Impulso (pestaña 4), sea cual sea el marco.
 QUIEBRES_VENTANA_VELAS = 30
 DESAC_VELAS_CONTINUIDAD = 3   # Avisos de desaceleración: si vuelve a desacelerar en ≤ 3 velas, es el mismo aviso
 
@@ -1806,7 +1806,7 @@ def evaluar_maquina_estados_tendencia(
             }
         )
     # Tramos de COMPRA/VENTA DESACELERANDO que empezaron en las últimas QUIEBRES_VENTANA_VELAS velas
-    # (aviso en la pestaña 3): inicio, última vela del tramo, si sigue activo y precio al empezar.
+    # (aviso en la pestaña 4): inicio, última vela del tramo, si sigue activo y precio al empezar.
     desac_recientes: list[dict] = []
 
     def _estructura_en_tramo(ini: int, fin: int, est_k: str) -> bool:

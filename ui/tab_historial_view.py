@@ -196,7 +196,7 @@ def _aplicar_cambios_editor_por_id_sin_lock(cambios_por_id: dict) -> None:
 
 
 class TabHistorialView:
-    """Renderiza la pestaña 4️⃣ Historial de Señales (sin campos de gestión de capital)."""
+    """Renderiza la pestaña 5️⃣ Historial de Señales (sin campos de gestión de capital)."""
 
     @staticmethod
     @st.fragment(run_every=2)

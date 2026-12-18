@@ -751,7 +751,7 @@ def render_presets_parciales(params_actuales: dict) -> None:
                         st.warning(
                             "⚠️ La plantilla de cierre en este Chunckie está **Desactivada** "
                             "(al aplicarlo desmarcará *⚡ Activar cierre por condiciones*). "
-                            "Para guardarle reglas activas, actívalas en **5️⃣ Posiciones y Diario** y actualízalo abajo."
+                            "Para guardarle reglas activas, actívalas en **6️⃣ Posiciones y Diario** y actualízalo abajo."
                         )
                 if "alertas" in secs_comb:
                     st.caption(
@@ -926,7 +926,7 @@ def render_presets_parciales(params_actuales: dict) -> None:
                 cond_pos_invalidas_ch = PositionManager.validar_condiciones_cierre(cond_vivo_ch)
                 if cond_pos_invalidas_ch:
                     st.warning(
-                        "⚠️ Las reglas activas de cierre en **5️⃣ Posiciones y Diario** tienen un error "
+                        "⚠️ Las reglas activas de cierre en **6️⃣ Posiciones y Diario** tienen un error "
                         f"({cond_pos_invalidas_ch[0]}). Corrígelas antes de guardar este Chunckie."
                     )
                 else:
@@ -937,7 +937,7 @@ def render_presets_parciales(params_actuales: dict) -> None:
                 st.warning(
                     "⚠️ Capturará: **Desactivada**. Si guardas ahora, este Chunckie "
                     "desactivará *⚡ Activar cierre por condiciones* al aplicarlo. "
-                    "Marca primero las reglas en **5️⃣ Posiciones** (*Gestionar Posición Abierta* o *Registrar Nueva Posición*)."
+                    "Marca primero las reglas en **6️⃣ Posiciones** (*Gestionar Posición Abierta* o *Registrar Nueva Posición*)."
                 )
 
         if "ntfy" in secciones_sel and "ntfy" not in secs_bloqueadas_guardar:

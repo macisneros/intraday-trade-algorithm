@@ -1519,7 +1519,7 @@ class MultiTimeframeIntradayAdvisor(
             "Motivos_Desac": fsm_info["motivos_desaceleracion"],
             "Impulso": fsm_info["estado_impulso"],
             "Quiebre_Brusco": bool(fsm_info["quiebre_brusco"]),
-            # Quiebres bruscos de las últimas 30 velas: "AAAA-MM-DD HH:MM|COMPRA;..." (aviso en pestaña 3).
+            # Quiebres bruscos de las últimas 30 velas: "AAAA-MM-DD HH:MM|COMPRA;..." (aviso en pestaña 4).
             "Quiebres_Impulso": ";".join(
                 f"{pd.Timestamp(q['hora']).strftime('%Y-%m-%d %H:%M')}|{q['desde']}"
                 for q in fsm_info.get("quiebres_recientes", [])
