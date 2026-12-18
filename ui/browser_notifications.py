@@ -182,6 +182,10 @@ class BrowserNotifier:
             if (f["titulo"], f["mensaje"]) in conocidos:
                 continue
             cls.encolar_evento(titulo=f["titulo"], cuerpo=f["mensaje"], sonido=sonido, tag=f"warren-movil-{f['id']}")
+            # También salió por la web: el historial lo muestra con los dos iconos.
+            from ui import historial_notificaciones
+
+            historial_notificaciones.agregar_canal(f["id"], "navegador")
             n += 1
         ids = [int(f["id"]) for f in notificaciones]
         st.session_state[ESPEJO_DESDE_KEY] = max(ids + [int(desde or 0)])

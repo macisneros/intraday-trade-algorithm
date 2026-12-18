@@ -113,6 +113,41 @@ def _correr_ciclo(memoria: dict, estado: dict) -> None:
     log.info("Ciclo: %s", res)
 
 
+# Revisión de cambios de ajustes entre cierres de vela.
+_SEG_REVISION_AJUSTES = 2.0
+_SEG_CALMA_AJUSTES = 3.0
+
+
+def _esperar_cierre_o_cambio(detener: threading.Event, hasta: float, firma_ciclo) -> None:
+    """Espera al próximo cierre de vela, salvo que en la interfaz cambien los ajustes de evaluación
+    (umbral de confluencia, pesos, filtros…): entonces vuelve antes para reevaluar con las velas ya
+    cerradas y avisar de las señales nuevas sin esperar al siguiente cierre. Espera unos segundos sin
+    más cambios, para no reevaluar por cada paso de un deslizador."""
+    firma_vista = firma_ciclo
+    cambio_en = None
+    while not detener.is_set():
+        ahora = time.time()
+        if ahora >= hasta:
+            return
+        if firma_ciclo is not None:
+            try:
+                firma_actual = (motor_estado.leer_foto_config() or {}).get("firma_eval")
+            except Exception:
+                firma_actual = firma_vista
+            if firma_actual is not None and firma_actual != firma_vista:
+                firma_vista = firma_actual
+                cambio_en = ahora
+            if (
+                cambio_en is not None
+                and firma_vista != firma_ciclo
+                and ahora - cambio_en >= _SEG_CALMA_AJUSTES
+                and _mercado_en_ventana()
+            ):
+                log.info("Ajustes de evaluación cambiados en la interfaz: se reevalúa ahora.")
+                return
+        detener.wait(max(0.2, min(_SEG_REVISION_AJUSTES, hasta - ahora)))
+
+
 def _proceso_vivo(pid: int) -> bool:
     """¿Sigue vivo el proceso `pid`? En Windows no se usa os.kill(pid, 0): allí CIERRA el proceso."""
     if pid <= 0:
@@ -184,14 +219,15 @@ def main() -> int:
         while not detener.is_set():
             foto = motor_estado.leer_foto_config() or {}
             params = foto.get("params") or {}
+            firma_ciclo = foto.get("firma_eval")
             buffer_seg = int(params.get("sync_buffer_seg", getattr(config, "SYNC_BUFFER_CIERRE_SEG", 15)))
             buffer_seg = max(0, min(buffer_seg, intervalo - 1))
             if args.forzar or _mercado_en_ventana():
                 _correr_ciclo(memoria, estado)
             else:
                 estado["ultimo_ciclo"] = {"estado": "mercado_cerrado", "ts": time.time()}
-            espera = max(1.0, proximo_cierre_epoch(time.time(), intervalo, buffer_seg) - time.time())
-            detener.wait(espera)
+            hasta = proximo_cierre_epoch(time.time(), intervalo, buffer_seg)
+            _esperar_cierre_o_cambio(detener, hasta, firma_ciclo)
     finally:
         detener.set()
         motor_estado.borrar_latido()

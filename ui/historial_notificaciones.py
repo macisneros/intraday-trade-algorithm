@@ -181,6 +181,15 @@ def _ejecutar(sql: str, args: tuple = ()) -> None:
         pass
 
 
+def agregar_canal(id_notif: int, canal: str) -> None:
+    """Anota que la notificación `id_notif` también salió por `canal` (si no lo tenía ya)."""
+    _ejecutar(
+        "UPDATE notificaciones SET canales = canales || ',' || ? "
+        "WHERE id = ? AND (',' || canales || ',') NOT LIKE ('%,' || ? || ',%')",
+        (str(canal), int(id_notif), str(canal)),
+    )
+
+
 def marcar_vistas() -> None:
     _ejecutar(
         "INSERT OR REPLACE INTO estado (clave, valor) "
