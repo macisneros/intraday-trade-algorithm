@@ -3208,6 +3208,7 @@ class IntradayStateManager:
         agregados: list[str] = []
         duplicados: list[str] = []
         invalidos: list[str] = []
+        convertidos: list[tuple[str, str]] = []
 
         actuales_act = list(st.session_state.get("tickers_intradia", []))
         actuales_opc = list(st.session_state.get("opciones_tickers", []))
@@ -3217,6 +3218,17 @@ class IntradayStateManager:
                 duplicados.append(t)
                 continue
             ok, _ = validador(t)
+            if not ok and "." in t:
+                # Acciones de clase: Yahoo las escribe con guion (BRK.B → BRK-B). El punto se prueba
+                # primero porque Yahoo lo usa para la bolsa de origen (SHOP.TO, VOD.L).
+                alt = t.replace(".", "-")
+                if alt in actuales_act:
+                    duplicados.append(alt)
+                    continue
+                ok, _ = validador(alt)
+                if ok:
+                    convertidos.append((t, alt))
+                    t = alt
             if not ok:
                 invalidos.append(t)
                 continue
@@ -3252,6 +3264,11 @@ class IntradayStateManager:
         partes_msg: list[str] = []
         if agregados:
             partes_msg.append(f"✅ Agregado: **{', '.join(agregados)}**")
+        if convertidos:
+            partes_msg.append(
+                "ℹ️ En Yahoo Finance se escribe con guion: "
+                + ", ".join(f"{a} → **{b}**" for a, b in convertidos)
+            )
         if duplicados:
             partes_msg.append(f"ℹ️ Ya en radar: **{', '.join(duplicados)}**")
         if invalidos:
