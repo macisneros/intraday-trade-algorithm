@@ -24,6 +24,32 @@ _NTFY_COOLDOWN_SEG = 60.0
 _NTFY_TIMEOUT = (2.0, 4.0)
 
 
+# Clave del historial de señales con el último marco vigilado y cuándo se vio cada marco.
+_CLAVE_MARCOS_VISTOS = "__marcos_vistos__"
+# Al volver a un marco que no se vigila desde hace más de esto, lo guardado de ese marco
+# está viejo: se avisa de las señales vigentes como si fueran nuevas.
+_SEG_MARCO_RETOMADO = 20 * 60
+
+
+def _marco_retomado(historial: dict, marco: str, ahora: float) -> tuple[bool, bool]:
+    """(retomado, hay_que_guardar). Registra que `marco` se está vigilando ahora."""
+    info = historial.get(_CLAVE_MARCOS_VISTOS)
+    info = dict(info) if isinstance(info, dict) else {}
+    vistos = dict(info.get("visto") or {}) if isinstance(info.get("visto"), dict) else {}
+    ultimo = info.get("ultimo")
+    try:
+        visto = float(vistos.get(marco)) if vistos.get(marco) is not None else None
+    except (TypeError, ValueError):
+        visto = None
+    # Solo al cambiar de marco: si se vuelve rápido al anterior, sus señales ya estaban avisadas.
+    retomado = bool(ultimo) and ultimo != marco and (visto is None or ahora - visto > _SEG_MARCO_RETOMADO)
+    guardar = ultimo != marco or visto is None or ahora - visto >= 60
+    if guardar:
+        vistos[marco] = ahora
+        historial[_CLAVE_MARCOS_VISTOS] = {"ultimo": marco, "visto": vistos}
+    return retomado, guardar
+
+
 def _es_estado_neutro_senal(veredicto: str) -> bool:
     """Devuelve True si el veredicto representa estado neutro (habilita una nueva notificación)."""
     ver_u = str(veredicto or "").strip().upper()
@@ -775,7 +801,7 @@ class NtfyNotifier:
 
         historial = self._cargar_historial(estado_key)
         enviados = 0
-        hubo_cambios = False
+        marco_retomado, hubo_cambios = _marco_retomado(historial, marco, time.time())
 
         for _, fila in cuadro_est.iterrows():
             ticker = str(fila.get("Ticker", "")).strip().upper()
@@ -784,7 +810,9 @@ class NtfyNotifier:
                 continue
 
             clave_estado = f"{marco}:{ticker}"
-            registro_previo = historial.get(clave_estado, {})
+            # Al volver a un marco que no se vigilaba, lo guardado es de otro momento: las señales
+            # vigentes se avisan como nuevas (y no se comparan con un veredicto viejo).
+            registro_previo = {} if marco_retomado else historial.get(clave_estado, {})
             if isinstance(registro_previo, str):
                 registro_previo = {"veredicto": registro_previo, "ultima_vela": ""}
 
