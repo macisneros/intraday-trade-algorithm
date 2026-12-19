@@ -105,6 +105,11 @@ def es_resumen(titulo: str) -> bool:
     return "Señales vigentes" in str(titulo or "")
 
 
+def es_agrupada(titulo: str) -> bool:
+    """Varias señales nuevas de un mismo ciclo en un solo aviso."""
+    return "Señales nuevas en" in str(titulo or "")
+
+
 def activos_resumen(mensaje: str) -> list[str]:
     """Activos que nombra un resumen: vigentes, terminados y ya no vigentes."""
     activos: list[str] = []
@@ -128,7 +133,9 @@ def _fila(f) -> dict:
     fila["tipo"], fila["activo"] = clasificar(fila["titulo"], fila["mensaje"])
     # Todos los activos de la fila: uno, o los que nombra un resumen (para filtrar por activo).
     fila["activos"] = (
-        activos_resumen(fila["mensaje"]) if fila["tipo"] == "Resumen" else ([fila["activo"]] if fila["activo"] else [])
+        activos_resumen(fila["mensaje"])
+        if fila["tipo"] == "Resumen" or es_agrupada(fila["titulo"])
+        else ([fila["activo"]] if fila["activo"] else [])
     )
     return fila
 
@@ -188,6 +195,21 @@ def listar_desde(id_minimo: int, limite: int = 500) -> list[dict]:
             return [_fila(f) for f in filas]
     except (sqlite3.Error, OSError):
         return []
+
+
+def enviadas_movil_hoy(ahora: float | None = None) -> int:
+    """Notificaciones enviadas al móvil hoy (día de NY): para saber si se acerca el límite diario de ntfy."""
+    ahora = time.time() if ahora is None else float(ahora)
+    inicio = datetime.fromtimestamp(ahora, _TZ_NY).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    try:
+        with closing(_conectar()) as con:
+            fila = con.execute(
+                "SELECT COUNT(*) FROM notificaciones WHERE creada >= ? AND (',' || canales || ',') LIKE '%,movil,%'",
+                (inicio,),
+            ).fetchone()
+            return int(fila[0] or 0)
+    except (sqlite3.Error, OSError):
+        return 0
 
 
 def ultimo_id() -> int:

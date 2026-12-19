@@ -39,6 +39,34 @@ _CLAVE_SENALES_PAUSADAS = "__senales_pausadas__"
 _CLAVE_APERTURA = "__resumen_apertura__"
 # Resumen que no se pudo enviar (ntfy falló): se reintenta en el siguiente ciclo.
 _CLAVE_RESUMEN_PENDIENTE = "__resumen_pendiente__"
+# Desde cuántas señales nuevas en un mismo ciclo se juntan en un solo mensaje (solo cerca del límite).
+_MIN_AGRUPAR = 3
+# ntfy.sh gratis admite 250 mensajes al día por IP. Desde este número de envíos al móvil en el día se
+# empiezan a agrupar las señales nuevas, para no llegar al límite.
+_AGRUPAR_DESDE = 200
+# Tamaño máximo de un mensaje agrupado (ntfy admite 4096 bytes; se deja margen).
+_MAX_BYTES_MENSAJE = 3500
+
+
+def _cerca_limite_ntfy() -> bool:
+    try:
+        from ui import historial_notificaciones
+
+        return historial_notificaciones.enviadas_movil_hoy() >= _AGRUPAR_DESDE
+    except Exception:
+        return False
+
+
+def _orden_importancia(fila) -> tuple:
+    """Clave para ordenar señales: primero la confluencia más fuerte (en valor absoluto), luego el RVOL."""
+    def _num(v) -> float:
+        try:
+            x = float(v)
+            return x if pd.notna(x) else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    return (-abs(_num(fila.get("Score_Total", fila.get("Confluencia", 0.0)))), -_num(fila.get("RVOL", 0.0)))
 
 
 def _marco_retomado(historial: dict, marco: str, ahora: float) -> tuple[bool, bool]:
@@ -1112,6 +1140,44 @@ class NtfyNotifier:
             historial[_CLAVE_FIRMA_AVISADAS] = firma_eval
             hubo_cambios = True
 
+        # Cerca del límite diario de ntfy, en el motor (envío directo) las señales nuevas de un ciclo se
+        # juntan en un mensaje si son varias. Lo normal, y en la interfaz siempre, es una por una.
+        agrupar = not self.modo_async and self.ntfy_senales_activo and _cerca_limite_ntfy()
+        nuevas_ciclo: list[dict] = []
+
+        def _marcar_avisada(c: dict) -> None:
+            historial[c["clave"]] = {"veredicto": c["veredicto"], "ultima_vela": c["vela"], "habilitado_notificar": False}
+            self.senales_nuevas.append(c["ticker"])
+            if c["vela"]:
+                # Se guarda junto con el resto del historial (en segundo plano lo guarda el envío).
+                avisadas[c["clave"]] = f"{c['veredicto']}|{c['vela']}"
+                historial[_CLAVE_AVISADAS] = avisadas
+
+        def _enviar_nueva(c: dict) -> bool:
+            """Aviso individual de una señal nueva. Devuelve si hay que guardar el historial."""
+            nonlocal enviados
+            texto = (
+                f"{c['veredicto']} en {c['ticker']} ({marco})\n"
+                f"Confluencia: {c['confluencia']} | RVOL: {c['rvol']}"
+            )
+            nuevo_val_hist = {"veredicto": c["veredicto"], "ultima_vela": c["vela"], "habilitado_notificar": False}
+            entregado_s, persistir_s = self._despachar_evento_canal(
+                ruta_hist=self.ruta_historial,
+                historial=historial,
+                clave_hist=c["clave"],
+                valor_hist=nuevo_val_hist,
+                # Con la dirección: un paso directo COMPRA → VENTA también se muestra en la web.
+                firma_dedup=f"BLOQUEADO_HASTA_NEUTRAL:{c['veredicto']}",
+                mensaje=texto,
+                titulo=f"🆕 Warren Strategy · {c['ticker']}",
+                tags="chart_with_downwards_trend" if c["veredicto"] == "VENTA" else "rocket",
+            )
+            if not entregado_s:
+                return False
+            enviados += 1
+            _marcar_avisada(c)
+            return bool(persistir_s)
+
         for _, fila in cuadro_est.iterrows():
             ticker = str(fila.get("Ticker", "")).strip().upper()
             veredicto = str(fila.get("Veredicto", "")).strip().upper()
@@ -1287,41 +1353,21 @@ class NtfyNotifier:
                     continue
 
                 confluencia_txt, rvol_txt, _ = _formatear_metricas_fila(fila)
-                texto = (
-                    f"{veredicto} en {ticker} ({marco})\n"
-                    f"Confluencia: {confluencia_txt} | RVOL: {rvol_txt}"
-                )
-                nuevo_val_hist = {
+                candidata = {
+                    "ticker": ticker,
                     "veredicto": veredicto,
-                    "ultima_vela": vela_actual,
-                    "habilitado_notificar": False,
+                    "clave": clave_estado,
+                    "vela": vela_actual,
+                    "confluencia": confluencia_txt,
+                    "rvol": rvol_txt,
+                    "orden": _orden_importancia(fila),
                 }
-                tags_sig = (
-                    "chart_with_downwards_trend"
-                    if veredicto == "VENTA"
-                    else "rocket"
-                )
-                entregado_s, persistir_s = self._despachar_evento_canal(
-                    ruta_hist=self.ruta_historial,
-                    historial=historial,
-                    clave_hist=clave_estado,
-                    valor_hist=nuevo_val_hist,
-                    # Con la dirección: un paso directo COMPRA → VENTA también se muestra en la web.
-                    firma_dedup=f"BLOQUEADO_HASTA_NEUTRAL:{veredicto}",
-                    mensaje=texto,
-                    titulo=f"🆕 Warren Strategy · {ticker}",
-                    tags=tags_sig,
-                )
-                if entregado_s:
-                    enviados += 1
-                    self.senales_nuevas.append(ticker)
-                    historial[clave_estado] = nuevo_val_hist
-                    if vela_actual:
-                        # Se guarda junto con el resto del historial (en segundo plano lo guarda el envío).
-                        avisadas[clave_estado] = f"{veredicto}|{vela_actual}"
-                        historial[_CLAVE_AVISADAS] = avisadas
-                    if persistir_s:
-                        hubo_cambios = True
+                if agrupar:
+                    # Se envían al final del ciclo, juntas si son varias.
+                    nuevas_ciclo.append(candidata)
+                    continue
+                if _enviar_nueva(candidata):
+                    hubo_cambios = True
             elif es_desaceleracion:
                 dir_base = "COMPRA" if veredicto.startswith("COMPRA") else "VENTA"
                 if not self._tipo_permitido_para_aviso("desac", dir_base):
@@ -1415,6 +1461,17 @@ class NtfyNotifier:
                     }
                     hubo_cambios = True
 
+        if nuevas_ciclo:
+            if len(nuevas_ciclo) < _MIN_AGRUPAR:
+                for c in nuevas_ciclo:
+                    if _enviar_nueva(c):
+                        hubo_cambios = True
+            else:
+                for c in self._enviar_nuevas_agrupadas(nuevas_ciclo, marco):
+                    enviados += 1
+                    _marcar_avisada(c)
+                    hubo_cambios = True
+
         if self.modo_async:
             self._sincronizar_diagnostico_sesion()
         if hubo_cambios:
@@ -1422,6 +1479,34 @@ class NtfyNotifier:
             self._guardar_historial(historial)
 
         return enviados
+
+    def _enviar_nuevas_agrupadas(self, nuevas: list[dict], marco: str) -> list[dict]:
+        """Varias señales nuevas en un solo mensaje, las más fuertes arriba (|confluencia|, luego RVOL).
+        Si no caben en un mensaje de ntfy se parten en varios, sin cortar ninguna. Devuelve las que se
+        entregaron; las de un mensaje que falló se reintentan en el siguiente ciclo."""
+        ordenadas = sorted(nuevas, key=lambda c: c["orden"])
+        lineas = [f"{c['ticker']} {c['veredicto']} · {c['confluencia']} | RVOL {c['rvol']}" for c in ordenadas]
+        partes: list[list[int]] = [[]]
+        tam = 0
+        for i, linea in enumerate(lineas):
+            n = len(linea.encode("utf-8")) + 1
+            if partes[-1] and tam + n > _MAX_BYTES_MENSAJE:
+                partes.append([])
+                tam = 0
+            partes[-1].append(i)
+            tam += n
+        entregadas: list[dict] = []
+        total = len(ordenadas)
+        for num, idxs in enumerate(partes, start=1):
+            titulo = f"🆕 Señales nuevas en {marco}: {total}" + (f" ({num}/{len(partes)})" if len(partes) > 1 else "")
+            mensaje = "\n".join(lineas[i] for i in idxs)
+            nav_ok = self._notificar_navegador(
+                titulo=titulo, mensaje=mensaje, tags="rocket", tag_id=f"warren-nuevas-{marco}-{num}", firma_dedup=mensaje
+            )
+            ok = self.enviar(mensaje=mensaje, titulo=titulo, tags="rocket") if self.ntfy_senales_activo else nav_ok
+            if ok:
+                entregadas.extend(ordenadas[i] for i in idxs)
+        return entregadas
 
     @staticmethod
     def _velas_desde(df, ts) -> int | None:

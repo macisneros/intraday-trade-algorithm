@@ -51,9 +51,9 @@ _CSS_ABIERTO = """
 
 
 def _cuerpo(f: dict, activos_filtro) -> str:
-    """Texto de la notificación; en un resumen, resalta los activos por los que se está filtrando."""
+    """Texto de la notificación; si nombra varios activos, resalta los que se están filtrando."""
     texto = html.escape(f["mensaje"])
-    if f.get("tipo") != "Resumen" or not activos_filtro:
+    if len(f.get("activos") or []) < 2 or not activos_filtro:
         return texto
     patron = "|".join(re.escape(html.escape(a)) for a in sorted(activos_filtro, key=len, reverse=True))
     return re.sub(rf"(?<![\w.-])({patron})(?![\w.-])", r"<mark><b>\1</b></mark>", texto)
