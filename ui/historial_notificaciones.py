@@ -13,16 +13,19 @@ import sqlite3
 import time
 from zoneinfo import ZoneInfo
 
-MAX_ENTRADAS = 500
+MAX_ENTRADAS = 5000
 # La interfaz y el motor pueden enviar el mismo aviso por canales distintos: dentro de este plazo es uno solo.
 SEGUNDOS_MISMO_AVISO = 15 * 60
 
-TIPOS = ("Señales", "Desaceleración", "Posiciones", "Mov. fuertes", "Divergencia", "Precio")
+TIPOS = ("Señales", "Resumen", "Desaceleración", "Posiciones", "Mov. fuertes", "Divergencia", "Precio")
 FECHAS = ("Hoy", "7 días", "Todas")
 _TZ_NY = ZoneInfo("America/New_York")
 _RE_MOVIMIENTO = re.compile(r"^\S+ (\S+) (?:sube|cae) [\d.]+%")
 _RE_POSICION_AMBOS = re.compile(r"Posición (\S+) \(\w+\) · SL y TP")
 _RE_ACTIVO_FINAL = re.compile(r"· (\S+)(?: \(\w+\))?$")
+# Resumen de señales vigentes: «NVDA COMPRA · +3.10» por línea, y listas «NVDA (COMPRA → ESPERAR), MU».
+_RE_RESUMEN_LINEA = re.compile(r"^(\S+) (?:COMPRA|VENTA)\b")
+_RE_RESUMEN_LISTA = re.compile(r"^(?:Terminadas en esta vela|Ya no vigentes con estos ajustes): (.+)$")
 # Texto del título (los pone ui/notifications_ntfy.py) → tipo. El orden importa: gana el primero.
 _TIPO_POR_TITULO = (
     ("SL tocado", "Posiciones"),
@@ -98,8 +101,42 @@ def registrar(titulo: str, mensaje: str, canal: str, ahora: float | None = None)
         pass
 
 
+def es_resumen(titulo: str) -> bool:
+    return "Señales vigentes" in str(titulo or "")
+
+
+def activos_resumen(mensaje: str) -> list[str]:
+    """Activos que nombra un resumen: vigentes, terminados y ya no vigentes."""
+    activos: list[str] = []
+    for linea in str(mensaje or "").splitlines():
+        linea = linea.strip()
+        m = _RE_RESUMEN_LISTA.match(linea)
+        if m:
+            for parte in m.group(1).split(","):
+                tk = parte.strip().split(" ")[0]
+                if tk and tk != "…":
+                    activos.append(tk)
+            continue
+        m = _RE_RESUMEN_LINEA.match(linea)
+        if m:
+            activos.append(m.group(1))
+    return list(dict.fromkeys(activos))
+
+
+def _fila(f) -> dict:
+    fila = dict(f)
+    fila["tipo"], fila["activo"] = clasificar(fila["titulo"], fila["mensaje"])
+    # Todos los activos de la fila: uno, o los que nombra un resumen (para filtrar por activo).
+    fila["activos"] = (
+        activos_resumen(fila["mensaje"]) if fila["tipo"] == "Resumen" else ([fila["activo"]] if fila["activo"] else [])
+    )
+    return fila
+
+
 def clasificar(titulo: str, mensaje: str = "") -> tuple[str, str]:
     """(tipo, activo) de una notificación según su título; sirve también para las ya guardadas."""
+    if es_resumen(titulo):
+        return "Resumen", ""
     m = _RE_MOVIMIENTO.match(titulo)
     if m:
         return "Mov. fuertes", m.group(1)
@@ -126,7 +163,7 @@ def filtrar(filas: list[dict], tipos=(), activos=(), fecha: str = "Todas", ahora
         f
         for f in filas
         if (not tipos or f["tipo"] in tipos)
-        and (not activos or f["activo"] in activos)
+        and (not activos or bool(activos & set(f.get("activos") or [f["activo"]])))
         and (desde is None or datetime.fromtimestamp(f["creada"], _TZ_NY).date() >= desde)
     ]
 
@@ -136,9 +173,19 @@ def listar(limite: int = MAX_ENTRADAS) -> list[dict]:
     try:
         with closing(_conectar()) as con:
             filas = con.execute("SELECT * FROM notificaciones ORDER BY id DESC LIMIT ?", (int(limite),))
-            return [
-                {**dict(f), **dict(zip(("tipo", "activo"), clasificar(f["titulo"], f["mensaje"])))} for f in filas
-            ]
+            return [_fila(f) for f in filas]
+    except (sqlite3.Error, OSError):
+        return []
+
+
+def listar_desde(id_minimo: int, limite: int = 500) -> list[dict]:
+    """Las posteriores a `id_minimo`, de más nueva a más vieja (todas, aunque lleguen muchas de golpe)."""
+    try:
+        with closing(_conectar()) as con:
+            filas = con.execute(
+                "SELECT * FROM notificaciones WHERE id > ? ORDER BY id DESC LIMIT ?", (int(id_minimo), int(limite))
+            )
+            return [_fila(f) for f in filas]
     except (sqlite3.Error, OSError):
         return []
 

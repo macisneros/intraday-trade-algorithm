@@ -1057,10 +1057,10 @@ def render_seccion_alertas(
         pausadas = set(st.session_state.get("alertas_pausadas_ids", []))
 
         def _limpiar_historial_alerta(aid_objetivo: str) -> None:
-            hist = st.session_state.get("ntfy_historial_alertas_precio")
-            if isinstance(hist, dict) and aid_objetivo in hist:
-                hist.pop(aid_objetivo, None)
-                st.session_state["ntfy_historial_alertas_precio"] = hist
+            # También en disco: el motor lee de ahí si ya la disparó.
+            from ui.notifications_ntfy import olvidar_alerta_precio
+
+            olvidar_alerta_precio(aid_objetivo)
 
         def _marcar_pausada(aid_objetivo: str, pausar: bool) -> None:
             actuales_pausadas = set(st.session_state.get("alertas_pausadas_ids", []))

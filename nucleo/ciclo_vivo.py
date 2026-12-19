@@ -208,6 +208,30 @@ def _mercado_abierto_para_avisos(params: dict, ahora_ny: datetime | None = None)
     )
 
 
+def motor_envia_alertas_precio(params: dict, tema: str) -> bool:
+    """El motor dispara las alertas de precio si van al móvil (la interfaz solo las concilia)."""
+    return bool(
+        params.get("ntfy_alertas_precio", True) and params.get("ntfy_movil_alertas", True) and str(tema or "").strip()
+    )
+
+
+def _avisar_alertas_precio(notificador, foto: dict, params: dict, marco: str, datos_mtf: dict, cuadro_ind) -> int:
+    """Alertas de precio aunque la interfaz esté cerrada. Usa la lista que guardó la interfaz; las ya
+    disparadas quedan en el historial compartido y la interfaz las pasa a «disparadas»."""
+    from ui import notifications_ntfy
+
+    ss = notifications_ntfy.st.session_state
+    ss["alertas_precio_activas"] = list(params.get("alertas_precio_activas") or [])
+    ss["alertas_precio_disparadas"] = []
+    ss["alertas_pausadas_ids"] = list(foto.get("alertas_pausadas_ids") or [])
+    ss["alerta_editando_id"] = foto.get("alerta_editando_id")
+    # Se relee del disco en cada ciclo: la interfaz pudo reactivar o borrar alertas.
+    ss.pop("ntfy_historial_alertas_precio", None)
+    return int(
+        notificador.procesar_alertas_precio(marco=marco, datos_mtf=datos_mtf, cuadro_ind=cuadro_ind) or 0
+    )
+
+
 def _crear_notificador(foto: dict, params: dict):
     from ui.notifications_ntfy import NtfyNotifier
 
@@ -232,7 +256,7 @@ def _crear_notificador(foto: dict, params: dict):
         ),
         modo_async=False,  # el motor es su propio proceso: puede enviar de forma directa
         ntfy_movil_senales=bool(params.get("ntfy_movil_senales", True)),
-        ntfy_movil_alertas=False,
+        ntfy_movil_alertas=bool(params.get("ntfy_movil_alertas", True)),
         browser_senales=False,
         browser_alertas=False,
         ruta_historial=str(motor_estado.ruta_historial_ntfy_motor()),
@@ -329,47 +353,72 @@ def ejecutar_ciclo(memoria: dict) -> dict:
     resumen = {"estado": "ok", "marco": marco, "activos": len(datos_mtf), "grabadas": 0, "ntfy": 0}
 
     if bool(params.get("grabar_senales", False)):
-        resumen["grabadas"] = int(
-            SignalHistoryManager.registrar_senales_desde_cuadro(
-                cuadro_est=cuadro_est,
-                marco=marco,
-                datos_mtf=datos_mtf,
-                cuadro_ind=cuadro_ind,
-                grabar_activo=True,
-                claves_suprimidas=foto.get("claves_suprimidas"),
-                params=params,
-                origen="En vivo",
-                tickers_permitidos=foto.get("tickers_permitidos_vivo"),
+        try:
+            resumen["grabadas"] = int(
+                SignalHistoryManager.registrar_senales_desde_cuadro(
+                    cuadro_est=cuadro_est,
+                    marco=marco,
+                    datos_mtf=datos_mtf,
+                    cuadro_ind=cuadro_ind,
+                    grabar_activo=True,
+                    claves_suprimidas=foto.get("claves_suprimidas"),
+                    params=params,
+                    origen="En vivo",
+                    tickers_permitidos=foto.get("tickers_permitidos_vivo"),
+                )
+                or 0
             )
-            or 0
-        )
+        except Exception:
+            # Un fallo al grabar no debe dejar el ciclo sin avisos.
+            _log.exception("Grabación de señales con error")
 
+    tema = str(foto.get("ntfy_tema") or "").strip()
     if not _mercado_abierto_para_avisos(params):
         # Con el mercado cerrado no se forman velas nuevas: un cambio de veredicto solo puede venir de
         # datos que Yahoo corrige o no devuelve, así que no se avisa (se sigue evaluando y publicando).
         resumen["ntfy_pausado"] = "mercado_cerrado"
-    elif bool(params.get("ntfy_activo", True)) and str(foto.get("ntfy_tema") or "").strip():
-        notificador = _crear_notificador(foto, params)
+        return resumen
+    if not tema:
+        return resumen
+    notificador = _crear_notificador(foto, params)
+    # Cada aviso por separado: si uno falla, los demás se envían igual en este ciclo.
+    if motor_envia_alertas_precio(params, tema):
+        try:
+            resumen["ntfy_alertas_precio"] = _avisar_alertas_precio(
+                notificador, foto, params, marco, datos_mtf, cuadro_ind
+            )
+        except Exception:
+            _log.exception("Alertas de precio (ntfy) con error")
+    if not bool(params.get("ntfy_activo", True)):
+        return resumen
+    try:
         resumen["ntfy"] = int(
             notificador.procesar_cuadro(
-                cuadro_est, marco=marco, datos_mtf=datos_mtf, firma_eval=foto.get("firma_eval")
+                cuadro_est,
+                marco=marco,
+                datos_mtf=datos_mtf,
+                firma_eval=foto.get("firma_eval"),
+                mercado_abierto=True,
             )
             or 0
         )
-        try:
-            resumen["ntfy_avisos"] = int(
-                notificador.procesar_avisos_pestana3(cuadro_est, marco=marco, datos_mtf=datos_mtf) or 0
-            )
-        except Exception:
-            _log.exception("Avisos de la pestaña 4 (ntfy) con error")
-        try:
-            resumen["ntfy_movimientos"] = int(notificador.procesar_movimientos_fuertes(datos_mtf, params) or 0)
-        except Exception:
-            _log.exception("Avisos de movimientos fuertes (ntfy) con error")
-        try:
-            resumen["ntfy_posiciones"] = _avisar_posiciones(
-                notificador, params, advisor, cuadro_est, marco, datos_mtf
-            )
-        except Exception:
-            _log.exception("Avisos de posiciones (ntfy) con error")
+        notificador.enviar_resumen_si_toca(cuadro_est, marco)
+    except Exception:
+        _log.exception("Señales y resumen (ntfy) con error")
+    try:
+        resumen["ntfy_avisos"] = int(
+            notificador.procesar_avisos_pestana3(cuadro_est, marco=marco, datos_mtf=datos_mtf) or 0
+        )
+    except Exception:
+        _log.exception("Avisos de la pestaña 4 (ntfy) con error")
+    try:
+        resumen["ntfy_movimientos"] = int(notificador.procesar_movimientos_fuertes(datos_mtf, params) or 0)
+    except Exception:
+        _log.exception("Avisos de movimientos fuertes (ntfy) con error")
+    try:
+        resumen["ntfy_posiciones"] = _avisar_posiciones(
+            notificador, params, advisor, cuadro_est, marco, datos_mtf
+        )
+    except Exception:
+        _log.exception("Avisos de posiciones (ntfy) con error")
     return resumen

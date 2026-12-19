@@ -2,6 +2,7 @@
 
 from datetime import datetime
 import html
+import re
 from zoneinfo import ZoneInfo
 
 import streamlit as st
@@ -47,6 +48,15 @@ _CSS_ABIERTO = """
 @media (min-width: 800px) { #warren-toast-stack { right: 420px !important; } }
 </style>
 """
+
+
+def _cuerpo(f: dict, activos_filtro) -> str:
+    """Texto de la notificación; en un resumen, resalta los activos por los que se está filtrando."""
+    texto = html.escape(f["mensaje"])
+    if f.get("tipo") != "Resumen" or not activos_filtro:
+        return texto
+    patron = "|".join(re.escape(html.escape(a)) for a in sorted(activos_filtro, key=len, reverse=True))
+    return re.sub(rf"(?<![\w.-])({patron})(?![\w.-])", r"<mark><b>\1</b></mark>", texto)
 
 
 def _hora(creada: float) -> str:
@@ -99,7 +109,7 @@ def _render_filtros(filas: list[dict]) -> list[dict]:
     ss["ui_notif_activos"] = list(f["activos"] or [])
     st.multiselect(
         "Activo:",
-        options=sorted({x["activo"] for x in filas if x["activo"]} | set(f["activos"] or [])),
+        options=sorted({a for x in filas for a in (x.get("activos") or [])} | set(f["activos"] or [])),
         key="ui_notif_activos",
         placeholder="Todos",
         on_change=_tomar_filtro,
@@ -182,7 +192,7 @@ def render_panel_notificaciones() -> None:
             nueva = '<span class="notif-nueva">● Nueva</span> · ' if f["id"] > visto else ""
             col_txt.html(
                 f'<div class="notif-titulo">{html.escape(f["titulo"])}</div>'
-                f'<div class="notif-cuerpo">{html.escape(f["mensaje"])}</div>'
+                f'<div class="notif-cuerpo">{_cuerpo(f, filtros["activos"])}</div>'
                 f'<div class="notif-hora">{nueva}{_hora(f["creada"])} · {canales}</div>'
             )
             col_x.button(

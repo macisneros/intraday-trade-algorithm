@@ -33,6 +33,12 @@ _SEG_MARCO_RETOMADO = 20 * 60
 _CLAVE_AVISADAS = "__avisadas__"
 # Ajustes de evaluación con los que se registraron esas señales: si cambian, se pueden volver a avisar.
 _CLAVE_FIRMA_AVISADAS = "__firma_avisadas__"
+# Marca de que «Alertar señales» estuvo apagado: al volver a encenderlo se envía el resumen.
+_CLAVE_SENALES_PAUSADAS = "__senales_pausadas__"
+# Día (NY) del último resumen de apertura enviado.
+_CLAVE_APERTURA = "__resumen_apertura__"
+# Resumen que no se pudo enviar (ntfy falló): se reintenta en el siguiente ciclo.
+_CLAVE_RESUMEN_PENDIENTE = "__resumen_pendiente__"
 
 
 def _marco_retomado(historial: dict, marco: str, ahora: float) -> tuple[bool, bool]:
@@ -52,6 +58,46 @@ def _marco_retomado(historial: dict, marco: str, ahora: float) -> tuple[bool, bo
         vistos[marco] = ahora
         historial[_CLAVE_MARCOS_VISTOS] = {"ultimo": marco, "visto": vistos}
     return retomado, guardar
+
+
+def ruta_historial_alertas_precio(ruta: str | Path = ".ntfy_alertas_precio_historial.json") -> Path:
+    """Historial de alertas de precio disparadas, compartido por la interfaz y el motor."""
+    pr = Path(ruta)
+    dir_ntfy = os.environ.get("TRADING_NTFY_DIR", "").strip()
+    return Path(dir_ntfy) / pr.name if (dir_ntfy and not pr.is_absolute()) else pr
+
+
+def leer_historial_alertas_precio(ruta: Path | None = None) -> dict:
+    ruta = Path(ruta) if ruta is not None else ruta_historial_alertas_precio()
+    with _NTFY_HIST_LOCK:
+        try:
+            raw = json.loads(ruta.read_text(encoding="utf-8")) if ruta.exists() else {}
+        except Exception:
+            raw = {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def olvidar_alerta_precio(aid: str) -> None:
+    """Al reactivar o borrar una alerta: se olvida que se disparó, en memoria y en disco (el motor
+    lee el disco), para que pueda volver a dispararse."""
+    aid = str(aid or "").strip()
+    if not aid:
+        return
+    claves = (aid, f"{aid}|hasta", f"{aid}|info")
+    hist = st.session_state.get("ntfy_historial_alertas_precio")
+    if isinstance(hist, dict):
+        for k in claves:
+            hist.pop(k, None)
+    ruta = ruta_historial_alertas_precio()
+    with _NTFY_HIST_LOCK:
+        try:
+            raw = json.loads(ruta.read_text(encoding="utf-8")) if ruta.exists() else {}
+            if isinstance(raw, dict) and any(k in raw for k in claves):
+                for k in claves:
+                    raw.pop(k, None)
+                escribir_texto_atomico(ruta, json.dumps(raw, ensure_ascii=False, indent=2))
+        except Exception:
+            pass
 
 
 def _es_estado_neutro_senal(veredicto: str) -> bool:
@@ -425,6 +471,115 @@ class NtfyNotifier:
         self._registrar_en_historial(titulo, mensaje, "navegador")
         return True
 
+    def enviar_resumen_si_toca(self, cuadro_est, marco: str, estado_key: str = "ntfy_ultimo_veredicto") -> bool:
+        """Tras `procesar_cuadro`: envía el resumen de señales vigentes si cambiaron los ajustes, se volvió
+        al marco, se reactivaron las señales, es la apertura o alguna señal dejó de estar vigente. Si ntfy
+        falla, queda pendiente y se reintenta en el siguiente ciclo."""
+        ajustes = bool(getattr(self, "ajustes_cambiados", False))
+        apertura = bool(getattr(self, "resumen_apertura", False)) and not ajustes
+        terminadas = list(getattr(self, "senales_terminadas", []) or [])
+        ya_no = list(getattr(self, "ya_no_vigentes", []) or [])
+        if not (ajustes or apertura or terminadas or ya_no):
+            return False
+        ok = self.enviar_resumen_vigentes(
+            cuadro_est,
+            marco,
+            getattr(self, "senales_nuevas", []),
+            apertura=apertura,
+            terminadas=terminadas,
+            ya_no_vigentes=ya_no,
+            por_ajustes=ajustes,
+        )
+        historial = self._cargar_historial(estado_key)
+        previo = historial.get(_CLAVE_RESUMEN_PENDIENTE)
+        nuevo = (
+            {
+                "marco": marco,
+                "ajustes": ajustes,
+                "apertura": apertura,
+                "terminadas": [list(x) for x in terminadas],
+                "ya_no": ya_no,
+            }
+            if ok is False
+            else None
+        )
+        if previo != nuevo:
+            if nuevo is None:
+                historial.pop(_CLAVE_RESUMEN_PENDIENTE, None)
+            else:
+                historial[_CLAVE_RESUMEN_PENDIENTE] = nuevo
+            st.session_state[estado_key] = historial
+            self._guardar_historial(historial)
+        return bool(ok)
+
+    @staticmethod
+    def _lista_corta(items: list[str], maximo: int = 30) -> str:
+        texto = ", ".join(items[:maximo])
+        return texto + (f" … y {len(items) - maximo} más" if len(items) > maximo else "")
+
+    def enviar_resumen_vigentes(
+        self,
+        cuadro_est,
+        marco: str,
+        nuevas=(),
+        apertura: bool = False,
+        terminadas=(),
+        ya_no_vigentes=(),
+        por_ajustes: bool = True,
+    ) -> bool | None:
+        """Un solo mensaje con todas las señales vigentes (COMPRA/VENTA, también desacelerando) del alcance
+        de las señales, y las que dejaron de estarlo. Las nuevas ya llegan aparte, marcadas con 🆕."""
+        if not self.alertar_senales or not self.puede_entregar_senales or cuadro_est is None:
+            return None
+        filas = []
+        for _, fila in cuadro_est.iterrows():
+            ticker = str(fila.get("Ticker", "")).strip().upper()
+            veredicto = str(fila.get("Veredicto", "")).strip().upper()
+            if not ticker or _es_estado_neutro_senal(veredicto):
+                continue
+            direccion = "COMPRA" if veredicto.startswith("COMPRA") else "VENTA"
+            if not self._permitido_por_alcance(ticker) or not self._senal_permitida(ticker, direccion):
+                continue
+            try:
+                score = float(fila.get("Score_Total", fila.get("Confluencia", 0.0)))
+            except (TypeError, ValueError):
+                score = 0.0
+            filas.append((-abs(score) if pd.notna(score) else 0.0, ticker, veredicto, score))
+        filas.sort()
+        maximo = 30
+        lineas = [f"{t} {v} · {s:+.2f}" if pd.notna(s) else f"{t} {v}" for _, t, v, s in filas[:maximo]]
+        if len(filas) > maximo:
+            lineas.append(f"… y {len(filas) - maximo} más")
+        if not lineas:
+            lineas = ["Ninguna señal vigente con estos ajustes." if por_ajustes else "Ninguna señal vigente."]
+        terminadas = [tuple(x) for x in terminadas or ()]
+        if terminadas:
+            lineas += [
+                "",
+                "Terminadas en esta vela: "
+                + self._lista_corta([f"{t} ({p} → {a})" for t, p, a in terminadas]),
+            ]
+        if ya_no_vigentes:
+            lineas += ["", "Ya no vigentes con estos ajustes: " + self._lista_corta(list(ya_no_vigentes))]
+        # Sin « · X» al final: el historial lo tomaría por el nombre de un activo.
+        titulo = (
+            f"📋 Señales vigentes al abrir en {marco}: {len(filas)}"
+            if apertura
+            else f"📋 Señales vigentes en {marco}: {len(filas)}"
+        )
+        mensaje = "\n".join(lineas)
+        self._notificar_navegador(
+            titulo=titulo,
+            mensaje=mensaje,
+            tags="clipboard",
+            tag_id=f"warren-resumen-{marco}",
+            firma_dedup=mensaje,
+        )
+        if self.ntfy_senales_activo:
+            # El móvil manda: si ntfy falla, devuelve False y quien llama lo reintenta.
+            return bool(self.enviar(mensaje=mensaje, titulo=titulo, prioridad="low", tags="clipboard"))
+        return None
+
     def _despachar_evento_canal(
         self,
         *,
@@ -672,13 +827,62 @@ class NtfyNotifier:
                 f"Aviso al guardar estado: {exc}"
             )
 
+    @staticmethod
+    def _rango_precio_velas(ticker: str, datos_mtf: dict | None, desde, hasta) -> dict | None:
+        """Máximo, mínimo y cierre de las velas 5m posteriores a `hasta` (la última ya revisada) y
+        desde `desde` (inicio de la vela en que se creó la alerta). Sin ninguna de las dos, solo la
+        última vela. None si no hay velas nuevas."""
+        if not isinstance(datos_mtf, dict):
+            return None
+        df = (datos_mtf.get(ticker) or {}).get("5m")
+        if not isinstance(df, pd.DataFrame) or df.empty or not {"High", "Low", "Close"} <= set(df.columns):
+            return None
+        sub = df
+        try:
+            if hasta is not None:
+                sub = sub[sub.index > hasta]
+            if desde is not None:
+                sub = sub[sub.index >= desde]
+            if hasta is None and desde is None:
+                sub = sub.iloc[-1:]
+        except TypeError:
+            sub = df.iloc[-1:]
+        sub = sub.dropna(subset=["High", "Low", "Close"])
+        if sub.empty:
+            return None
+        return {
+            "max": float(sub["High"].max()),
+            "min": float(sub["Low"].min()),
+            "cierre": float(sub["Close"].iloc[-1]),
+            "ultima": sub.index[-1],
+        }
+
+    @staticmethod
+    def _ts_ny(texto):
+        """'2026-12-18 10:02 NY' (o una marca de vela) → Timestamp de NY; None si no se entiende."""
+        t = str(texto or "").replace(" NY", "").strip()
+        if not t:
+            return None
+        try:
+            ts = pd.Timestamp(t)
+        except (TypeError, ValueError):
+            return None
+        if ts.tzinfo is None:
+            ts = ts.tz_localize("America/New_York")
+        return ts.tz_convert("America/New_York")
+
     def procesar_alertas_precio(
         self,
         marco: str,
         datos_mtf: dict | None = None,
         cuadro_ind: pd.DataFrame | None = None,
         params_guardar: dict | None = None,
+        solo_conciliar: bool = False,
     ) -> int:
+        """Dispara las alertas de precio cumplidas. Compara el máximo/mínimo de las velas 5m desde la
+        última revisión (no solo el cierre), así un toque dentro de la vela no se pierde.
+        Con `solo_conciliar` (el motor es quien las envía) no dispara: solo pasa a «disparadas» las
+        que el motor ya avisó, según el historial compartido en disco."""
         activas = list(st.session_state.get("alertas_precio_activas", []))
         if not activas:
             return 0
@@ -686,9 +890,12 @@ class NtfyNotifier:
         editando_id = st.session_state.get("alerta_editando_id")
         pausadas_ids = set(st.session_state.get("alertas_pausadas_ids", []))
         disparadas = list(st.session_state.get("alertas_precio_disparadas", []))
-        historial_alertas = self._cargar_historial_archivo(
-            self.ruta_historial_alertas, "ntfy_historial_alertas_precio"
-        )
+        if solo_conciliar:
+            historial_alertas = leer_historial_alertas_precio(self.ruta_historial_alertas)
+        else:
+            historial_alertas = self._cargar_historial_archivo(
+                self.ruta_historial_alertas, "ntfy_historial_alertas_precio"
+            )
 
         aun_activas: list[dict] = []
         hubo_cambios_estado = False
@@ -708,35 +915,80 @@ class NtfyNotifier:
             if not ticker or precio_obj <= 0 or condicion not in (">=", "<="):
                 continue
 
+            firma_disparo = f"{aid}:{ticker}:{condicion}:{precio_obj:.4f}"
+            ya_notificada_esta_firma = historial_alertas.get(aid) == firma_disparo
+
+            if solo_conciliar:
+                if ya_notificada_esta_firma:
+                    info = historial_alertas.get(f"{aid}|info") or {}
+                    if info.get("mensaje"):
+                        # El motor la envió al móvil; aquí se muestra también en la web.
+                        self._notificar_navegador(
+                            titulo=str(info.get("titulo") or f"⚡ Alerta Precio · {ticker}"),
+                            mensaje=str(info["mensaje"]),
+                            tags="bell,dart",
+                            es_alerta_precio=True,
+                            tag_id=f"warren-alerta-{aid}",
+                        )
+                    disparadas.append(
+                        {
+                            **alerta,
+                            "disparada_en": str(info.get("disparada_en") or ahora_ny),
+                            "precio_disparo": info.get("precio_disparo"),
+                        }
+                    )
+                    hubo_cambios_estado = True
+                    enviados += 1
+                else:
+                    aun_activas.append(alerta)
+                continue
+
             if (editando_id and aid == editando_id) or (aid in pausadas_ids):
                 aun_activas.append(alerta)
                 continue
 
-            precio_actual = self._obtener_precio_actual(
-                ticker=ticker,
-                marco=marco,
-                datos_mtf=datos_mtf,
-                cuadro_ind=cuadro_ind,
-            )
+            desde = self._ts_ny(alerta.get("creada_en"))
+            if desde is not None:
+                desde = desde.floor("5min")
+            hasta_txt = historial_alertas.get(f"{aid}|hasta")
+            hasta = self._ts_ny(hasta_txt) if hasta_txt else None
+            rango = self._rango_precio_velas(ticker, datos_mtf, desde, hasta)
+            if rango is not None:
+                precio_actual = rango["cierre"]
+                precio_toque = rango["max"] if condicion == ">=" else rango["min"]
+            else:
+                precio_actual = self._obtener_precio_actual(
+                    ticker=ticker,
+                    marco=marco,
+                    datos_mtf=datos_mtf,
+                    cuadro_ind=cuadro_ind,
+                )
+                precio_toque = precio_actual
             if precio_actual is None:
                 aun_activas.append(alerta)
                 continue
 
             cumplida = (
-                (precio_actual >= precio_obj)
+                (precio_toque >= precio_obj)
                 if condicion == ">="
-                else (precio_actual <= precio_obj)
+                else (precio_toque <= precio_obj)
             )
-
-            firma_disparo = f"{aid}:{ticker}:{condicion}:{precio_obj:.4f}"
-            ya_notificada_esta_firma = historial_alertas.get(aid) == firma_disparo
+            if rango is not None and not cumplida and str(rango["ultima"]) != str(hasta_txt or ""):
+                # Velas ya revisadas sin toque: la próxima vez solo se miran las nuevas.
+                historial_alertas[f"{aid}|hasta"] = str(rango["ultima"])
+                hubo_cambios_hist = True
 
             if cumplida and not ya_notificada_esta_firma:
                 if self.puede_entregar_alertas:
+                    linea_precio = (
+                        f"Precio alcanzado: ${precio_toque:,.2f} · actual ${precio_actual:,.2f} [{marco}]"
+                        if abs(precio_toque - precio_actual) > 1e-9
+                        else f"Precio actual: ${precio_actual:,.2f} [{marco}]"
+                    )
                     mensaje_alerta = (
                         f"🎯 PRECIO OBJETIVO ALCANZADO ({ticker})\n"
                         f"Condición: {condicion} ${precio_obj:,.2f}\n"
-                        f"Precio actual: ${precio_actual:,.2f} [{marco}]\n"
+                        f"{linea_precio}\n"
                         f"Hora NY: {ahora_ny}"
                     )
                     titulo_alerta = f"⚡ Alerta Precio · {ticker}"
@@ -761,12 +1013,18 @@ class NtfyNotifier:
                     if notifico_ok:
                         enviados += 1
                         historial_alertas[aid] = firma_disparo
+                        historial_alertas[f"{aid}|info"] = {
+                            "disparada_en": ahora_ny,
+                            "precio_disparo": round(float(precio_toque), 4),
+                            "titulo": titulo_alerta,
+                            "mensaje": mensaje_alerta,
+                        }
                         hubo_cambios_hist = True
                         disparadas.append(
                             {
                                 **alerta,
                                 "disparada_en": ahora_ny,
-                                "precio_disparo": round(float(precio_actual), 4),
+                                "precio_disparo": round(float(precio_toque), 4),
                             }
                         )
                         hubo_cambios_estado = True
@@ -780,7 +1038,7 @@ class NtfyNotifier:
             else:
                 aun_activas.append(alerta)
 
-        if hubo_cambios_hist:
+        if hubo_cambios_hist and not solo_conciliar:
             st.session_state["ntfy_historial_alertas_precio"] = historial_alertas
             self._guardar_historial_archivo(self.ruta_historial_alertas, historial_alertas)
 
@@ -800,16 +1058,52 @@ class NtfyNotifier:
         datos_mtf: dict | None = None,
         estado_key: str = "ntfy_ultimo_veredicto",
         firma_eval: str | None = None,
+        mercado_abierto: bool = False,
     ) -> int:
+        # Para el resumen de señales vigentes: si hay que enviarlo y qué señales se avisaron ahora.
+        self.ajustes_cambiados = False
+        self.resumen_apertura = False
+        self.senales_nuevas = []
+        # Señales que dejaron de estar vigentes en este ciclo: por el mercado o por un cambio de ajustes.
+        self.senales_terminadas = []
+        self.ya_no_vigentes = []
         if not self.puede_entregar_senales or cuadro_est is None or cuadro_est.empty:
             return 0
 
         historial = self._cargar_historial(estado_key)
         enviados = 0
         marco_retomado, hubo_cambios = _marco_retomado(historial, marco, time.time())
+        if marco_retomado:
+            # Al volver a un marco que no se vigilaba: lo vigente llega en el resumen, sin avisos sueltos.
+            self.ajustes_cambiados = True
+        if not self.alertar_senales:
+            if not historial.get(_CLAVE_SENALES_PAUSADAS):
+                historial[_CLAVE_SENALES_PAUSADAS] = True
+                hubo_cambios = True
+        elif historial.pop(_CLAVE_SENALES_PAUSADAS, None):
+            # Se volvió a encender «Alertar señales»: lo que apareció mientras estaba apagado va en el resumen.
+            self.ajustes_cambiados = True
+            hubo_cambios = True
+        pendiente = historial.get(_CLAVE_RESUMEN_PENDIENTE)
+        if isinstance(pendiente, dict) and pendiente.get("marco") == marco:
+            self.ajustes_cambiados = self.ajustes_cambiados or bool(pendiente.get("ajustes"))
+            self.resumen_apertura = bool(pendiente.get("apertura"))
+            self.senales_terminadas = [tuple(x) for x in pendiente.get("terminadas") or []]
+            self.ya_no_vigentes = list(pendiente.get("ya_no") or [])
+        if mercado_abierto:
+            hoy_ny = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+            if historial.get(_CLAVE_APERTURA) != hoy_ny:
+                # Primera evaluación del día con el mercado abierto: resumen de lo que sigue vigente.
+                self.resumen_apertura = historial.get(_CLAVE_APERTURA) is not None
+                historial[_CLAVE_APERTURA] = hoy_ny
+                hubo_cambios = True
         avisadas = historial.get(_CLAVE_AVISADAS)
         avisadas = dict(avisadas) if isinstance(avisadas, dict) else {}
+        cambio_ajustes = False
         if firma_eval is not None and historial.get(_CLAVE_FIRMA_AVISADAS) != firma_eval:
+            # La primera vez (sin ajustes previos guardados) no cuenta como cambio.
+            cambio_ajustes = historial.get(_CLAVE_FIRMA_AVISADAS) is not None
+            self.ajustes_cambiados = self.ajustes_cambiados or cambio_ajustes
             # Cambiaste la confluencia, los pesos o los filtros: una señal que vuelve por ese cambio
             # es una decisión tuya y se avisa aunque ya se hubiera avisado en esta vela.
             if avisadas:
@@ -825,9 +1119,22 @@ class NtfyNotifier:
                 continue
 
             clave_estado = f"{marco}:{ticker}"
-            # Al volver a un marco que no se vigilaba, lo guardado es de otro momento: las señales
-            # vigentes se avisan como nuevas (y no se comparan con un veredicto viejo).
-            registro_previo = {} if marco_retomado else historial.get(clave_estado, {})
+            vela_actual = ""
+            if isinstance(datos_mtf, dict):
+                df_m = datos_mtf.get(ticker, {}).get(marco)
+                if isinstance(df_m, pd.DataFrame) and not df_m.empty:
+                    vela_actual = str(df_m.index[-1])
+            if marco_retomado:
+                # Lo guardado de este marco es de otro momento: el estado actual pasa a ser el punto de
+                # partida, sin avisos (ni quiebres falsos por comparar con un veredicto viejo).
+                historial[clave_estado] = {
+                    "veredicto": veredicto,
+                    "ultima_vela": vela_actual,
+                    "habilitado_notificar": _es_estado_neutro_senal(veredicto),
+                }
+                hubo_cambios = True
+                continue
+            registro_previo = historial.get(clave_estado, {})
             if isinstance(registro_previo, str):
                 registro_previo = {"veredicto": registro_previo, "ultima_vela": ""}
 
@@ -840,15 +1147,31 @@ class NtfyNotifier:
             es_neutro_actual = _es_estado_neutro_senal(veredicto)
             if es_neutro_actual:
                 _limpiar_bloqueo_browser_clave(clave_estado)
-
-            vela_actual = ""
-            if isinstance(datos_mtf, dict):
-                df_m = datos_mtf.get(ticker, {}).get(marco)
-                if isinstance(df_m, pd.DataFrame) and not df_m.empty:
-                    vela_actual = str(df_m.index[-1])
+            direccion_previa = (
+                "COMPRA" if previo_veredicto.startswith("COMPRA") else "VENTA" if previo_veredicto.startswith("VENTA") else ""
+            )
+            if veredicto in ("COMPRA", "VENTA") and direccion_previa and direccion_previa != veredicto:
+                # Cambio directo de dirección (COMPRA → VENTA o al revés): es una señal nueva.
+                habilitado_notificar = True
 
             en_alcance_senales = self._permitido_por_alcance(ticker)
             en_alcance_desac = self.alertar_desaceleracion and self._permitido_para_aviso("desac", ticker)
+            if (
+                direccion_previa
+                and es_neutro_actual
+                and en_alcance_senales
+                and self.alertar_senales
+                and self._senal_permitida(ticker, direccion_previa)
+            ):
+                # Dejó de estar vigente: va en el resumen (por tus ajustes o por el mercado).
+                if cambio_ajustes:
+                    if ticker not in self.ya_no_vigentes:
+                        self.ya_no_vigentes.append(ticker)
+                elif ticker not in [t for t, _, _ in self.senales_terminadas]:
+                    self.senales_terminadas.append((ticker, previo_veredicto, veredicto or "NEUTRAL"))
+            if cambio_ajustes:
+                # El cambio viene de tus ajustes, no del mercado: sin desaceleraciones ni quiebres.
+                en_alcance_desac = False
             # Una señal nueva solo mira los activos de las señales; el resto, también los de desaceleración.
             if not en_alcance_senales and (not en_alcance_desac or veredicto in ("COMPRA", "VENTA")):
                 nuevo_hab_alc = True if es_neutro_actual else habilitado_notificar
@@ -983,13 +1306,15 @@ class NtfyNotifier:
                     historial=historial,
                     clave_hist=clave_estado,
                     valor_hist=nuevo_val_hist,
-                    firma_dedup="BLOQUEADO_HASTA_NEUTRAL",
+                    # Con la dirección: un paso directo COMPRA → VENTA también se muestra en la web.
+                    firma_dedup=f"BLOQUEADO_HASTA_NEUTRAL:{veredicto}",
                     mensaje=texto,
-                    titulo=f"Warren Strategy · {ticker}",
+                    titulo=f"🆕 Warren Strategy · {ticker}",
                     tags=tags_sig,
                 )
                 if entregado_s:
                     enviados += 1
+                    self.senales_nuevas.append(ticker)
                     historial[clave_estado] = nuevo_val_hist
                     if vela_actual:
                         # Se guarda junto con el resto del historial (en segundo plano lo guarda el envío).
@@ -1427,7 +1752,7 @@ class NtfyNotifier:
                 tags=tags_sig,
                 es_alerta_precio=False,
                 tag_id=f"warren-{clave_estado}",
-                firma_dedup="BLOQUEADO_HASTA_NEUTRAL",
+                firma_dedup=f"BLOQUEADO_HASTA_NEUTRAL:{dir_base}",
             )
             if enviado_b:
                 emitidos += 1

@@ -305,6 +305,9 @@ class IntradayDashboardApp:
                         # Para que el motor descargue lo mismo y su Cuadro sea reutilizable aquí
                         "firma_eval": firma_eval,
                         "extra_tickers": [str(t).strip().upper() for t in (extra_tickers or []) if str(t).strip()],
+                        # Alertas de precio: el motor no dispara las pausadas ni la que se está editando
+                        "alertas_pausadas_ids": [str(a) for a in st.session_state.get("alertas_pausadas_ids", [])],
+                        "alerta_editando_id": st.session_state.get("alerta_editando_id"),
                     }
                 )
             salud = motor_estado.salud_motor()
@@ -417,11 +420,16 @@ class IntradayDashboardApp:
         )
 
         if ntfy_alertas_precio:
+            from nucleo.ciclo_vivo import motor_envia_alertas_precio
+
             alertas_disparadas_ahora = notificador.procesar_alertas_precio(
                 marco=marco_activo,
                 datos_mtf=datos_mtf,
                 cuadro_ind=cuadro_ind,
                 params_guardar=params,
+                # Con el motor activo, él las dispara aunque esta ventana esté cerrada; aquí solo se
+                # pasan a «disparadas» las que ya envió.
+                solo_conciliar=bool(motor_vivo and motor_envia_alertas_precio(params, tema_ntfy)),
             )
 
             if alertas_disparadas_ahora > 0:
@@ -431,12 +439,20 @@ class IntradayDashboardApp:
                     st.rerun()
 
         if ntfy_activo:
+            from sync_scheduler import es_mercado_abierto_ny
+
             notificador.procesar_cuadro(
                 cuadro_est,
                 marco=marco_activo,
                 datos_mtf=datos_mtf,
                 firma_eval=firma_eval,
+                mercado_abierto=es_mercado_abierto_ny(
+                    datetime.now(ZoneInfo("America/New_York")),
+                    incluir_extendido=bool(params.get("horario_extendido", False)),
+                ),
             )
+            # Resumen de señales vigentes: al cambiar ajustes, volver al marco, reactivar señales o abrir.
+            notificador.enviar_resumen_si_toca(cuadro_est, marco_activo)
             # Avisos de la pestaña 4 (⚡ quiebre, 🔀 divergencia, 🐢 Impulso frenando) según sus casillas.
             try:
                 notificador.procesar_avisos_pestana3(
@@ -2024,7 +2040,14 @@ class IntradayDashboardApp:
                 sonido=sonido_hist,
             )
             if st.session_state.get("_notif_espejo_movil"):
-                BrowserNotifier.espejar_movil(historial_notificaciones.listar(20), sonido=sonido_hist)
+                # Todas las llegadas desde la última vez (no solo las 20 últimas): en una ráfaga no se pierde ninguna.
+                desde_espejo = st.session_state.get(ESPEJO_DESDE_KEY)
+                BrowserNotifier.espejar_movil(
+                    historial_notificaciones.listar(20)
+                    if desde_espejo is None
+                    else historial_notificaciones.listar_desde(int(desde_espejo)),
+                    sonido=sonido_hist,
+                )
             else:
                 st.session_state.pop(ESPEJO_DESDE_KEY, None)
             st.session_state["_notif_primera_carga_hecha"] = True
