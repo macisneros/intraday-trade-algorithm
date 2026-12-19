@@ -144,6 +144,8 @@ def descargar_datos(
     bloque = int(time.time() // ttl_diario)
     cache_d = memoria.get("diario")
     mismo_bloque = isinstance(cache_d, dict) and cache_d.get("bloque") == bloque
+    # Velas diarias del bloque anterior: respaldo si Yahoo no devuelve las de algún activo.
+    respaldo_d = dict(cache_d.get("data") or {}) if isinstance(cache_d, dict) else {}
     if mismo_bloque and set(requeridos) <= set(cache_d.get("tickers", ())):
         diario = cache_d["data"]
     else:
@@ -166,11 +168,20 @@ def descargar_datos(
             diario.update({t: v for t, v in reintento.items() if "1D" in (v or {})})
             faltan = _sin_1d(faltan)
             if faltan:
-                _log.warning("Sin velas diarias (1D) para %s: se reintentará en el siguiente ciclo.", ", ".join(faltan))
+                # Sin 1D el activo se evaluaría sin el contexto diario y su veredicto cambiaría solo por el
+                # fallo de Yahoo: se usan las velas diarias anteriores mientras tanto.
+                con_respaldo = [t for t in faltan if "1D" in (respaldo_d.get(t) or {})]
+                for t in con_respaldo:
+                    diario[t] = respaldo_d[t]
+                _log.warning(
+                    "Sin velas diarias (1D) para %s: se reintentará en el siguiente ciclo%s.",
+                    ", ".join(faltan),
+                    f" (se usan las anteriores para {', '.join(con_respaldo)})" if con_respaldo else "",
+                )
         # Solo cuentan como descargados los que tienen 1D: los demás se vuelven a pedir en el próximo ciclo.
         memoria["diario"] = {
             "bloque": bloque,
-            "tickers": tuple(t for t in requeridos if "1D" in (diario.get(t) or {})) + tuple(
+            "tickers": tuple(t for t in requeridos if "1D" in (diario.get(t) or {}) and t not in faltan) + tuple(
                 t for t in ok_previos if t not in requeridos
             ),
             "data": diario,
@@ -186,6 +197,15 @@ def descargar_datos(
         "requeridos": tuple(requeridos),
     }
     return _unir_marcos(requeridos, intra, diario)
+
+
+def _mercado_abierto_para_avisos(params: dict, ahora_ny: datetime | None = None) -> bool:
+    """Sesión regular (o extendida si está activada), con 5 min de gracia para la última vela."""
+    from sync_scheduler import es_mercado_abierto_ny
+
+    return es_mercado_abierto_ny(
+        ahora_ny or datetime.now(TZ_NY), incluir_extendido=bool(params.get("horario_extendido", False))
+    )
 
 
 def _crear_notificador(foto: dict, params: dict):
@@ -324,9 +344,18 @@ def ejecutar_ciclo(memoria: dict) -> dict:
             or 0
         )
 
-    if bool(params.get("ntfy_activo", True)) and str(foto.get("ntfy_tema") or "").strip():
+    if not _mercado_abierto_para_avisos(params):
+        # Con el mercado cerrado no se forman velas nuevas: un cambio de veredicto solo puede venir de
+        # datos que Yahoo corrige o no devuelve, así que no se avisa (se sigue evaluando y publicando).
+        resumen["ntfy_pausado"] = "mercado_cerrado"
+    elif bool(params.get("ntfy_activo", True)) and str(foto.get("ntfy_tema") or "").strip():
         notificador = _crear_notificador(foto, params)
-        resumen["ntfy"] = int(notificador.procesar_cuadro(cuadro_est, marco=marco, datos_mtf=datos_mtf) or 0)
+        resumen["ntfy"] = int(
+            notificador.procesar_cuadro(
+                cuadro_est, marco=marco, datos_mtf=datos_mtf, firma_eval=foto.get("firma_eval")
+            )
+            or 0
+        )
         try:
             resumen["ntfy_avisos"] = int(
                 notificador.procesar_avisos_pestana3(cuadro_est, marco=marco, datos_mtf=datos_mtf) or 0

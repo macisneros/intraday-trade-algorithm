@@ -29,6 +29,10 @@ _CLAVE_MARCOS_VISTOS = "__marcos_vistos__"
 # Al volver a un marco que no se vigila desde hace más de esto, lo guardado de ese marco
 # está viejo: se avisa de las señales vigentes como si fueran nuevas.
 _SEG_MARCO_RETOMADO = 20 * 60
+# Clave del historial de señales con la última señal avisada por activo y marco: "VEREDICTO|vela".
+_CLAVE_AVISADAS = "__avisadas__"
+# Ajustes de evaluación con los que se registraron esas señales: si cambian, se pueden volver a avisar.
+_CLAVE_FIRMA_AVISADAS = "__firma_avisadas__"
 
 
 def _marco_retomado(historial: dict, marco: str, ahora: float) -> tuple[bool, bool]:
@@ -795,6 +799,7 @@ class NtfyNotifier:
         marco: str,
         datos_mtf: dict | None = None,
         estado_key: str = "ntfy_ultimo_veredicto",
+        firma_eval: str | None = None,
     ) -> int:
         if not self.puede_entregar_senales or cuadro_est is None or cuadro_est.empty:
             return 0
@@ -802,6 +807,16 @@ class NtfyNotifier:
         historial = self._cargar_historial(estado_key)
         enviados = 0
         marco_retomado, hubo_cambios = _marco_retomado(historial, marco, time.time())
+        avisadas = historial.get(_CLAVE_AVISADAS)
+        avisadas = dict(avisadas) if isinstance(avisadas, dict) else {}
+        if firma_eval is not None and historial.get(_CLAVE_FIRMA_AVISADAS) != firma_eval:
+            # Cambiaste la confluencia, los pesos o los filtros: una señal que vuelve por ese cambio
+            # es una decisión tuya y se avisa aunque ya se hubiera avisado en esta vela.
+            if avisadas:
+                avisadas = {}
+                historial[_CLAVE_AVISADAS] = avisadas
+            historial[_CLAVE_FIRMA_AVISADAS] = firma_eval
+            hubo_cambios = True
 
         for _, fila in cuadro_est.iterrows():
             ticker = str(fila.get("Ticker", "")).strip().upper()
@@ -909,6 +924,22 @@ class NtfyNotifier:
                 )
             )
 
+            # Una señal se avisa una vez por vela: si en la misma vela el veredicto va y viene
+            # (p. ej. Yahoo corrige datos tras el cierre), no se repite. Al retomar un marco, sí.
+            ya_avisada_en_vela = bool(
+                vela_actual
+                and not marco_retomado
+                and avisadas.get(clave_estado) == f"{veredicto}|{vela_actual}"
+            )
+            if ya_avisada_en_vela and veredicto in ("COMPRA", "VENTA") and habilitado_notificar:
+                historial[clave_estado] = {
+                    "veredicto": veredicto,
+                    "ultima_vela": vela_actual,
+                    "habilitado_notificar": False,
+                }
+                hubo_cambios = True
+                continue
+
             if (
                 veredicto in ("COMPRA", "VENTA")
                 and habilitado_notificar
@@ -960,6 +991,10 @@ class NtfyNotifier:
                 if entregado_s:
                     enviados += 1
                     historial[clave_estado] = nuevo_val_hist
+                    if vela_actual:
+                        # Se guarda junto con el resto del historial (en segundo plano lo guarda el envío).
+                        avisadas[clave_estado] = f"{veredicto}|{vela_actual}"
+                        historial[_CLAVE_AVISADAS] = avisadas
                     if persistir_s:
                         hubo_cambios = True
             elif es_desaceleracion:

@@ -338,6 +338,7 @@ class IntradayDashboardApp:
         evaluaciones_pos: list[dict] | None = None,
         cierres_auto_pos: list[dict] | None = None,
         motor_vivo: bool = False,
+        firma_eval: str | None = None,
     ) -> None:
         ntfy_activo = bool(params.get("ntfy_activo", True))
         ntfy_alertas_precio = bool(params.get("ntfy_alertas_precio", True))
@@ -434,6 +435,7 @@ class IntradayDashboardApp:
                 cuadro_est,
                 marco=marco_activo,
                 datos_mtf=datos_mtf,
+                firma_eval=firma_eval,
             )
             # Avisos de la pestaña 4 (⚡ quiebre, 🔀 divergencia, 🐢 Impulso frenando) según sus casillas.
             try:
@@ -1769,6 +1771,7 @@ class IntradayDashboardApp:
                 cuadro_est=cuadro_est,
                 evaluaciones_pos=evaluaciones_pos,
                 motor_vivo=motor_vivo,
+                firma_eval=firma_params_eval,
             )
 
         self._render_kpis(
