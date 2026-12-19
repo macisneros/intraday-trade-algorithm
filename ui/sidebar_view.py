@@ -8,11 +8,10 @@ from ui.sidebar_alertas_ntfy import (
     render_registro_senales,
     render_seccion_alertas,
 )
-from ui import config_por_marco
+from ui import cambios_pendientes, config_por_marco
 from ui.sidebar_general import render_config_y_radar, render_vistas
 from ui.sidebar_helpers import normalizar_subconjuntos_hm, recolectar_activos_disponibles
 from ui.sidebar_presets import (
-    construir_snapshot_actual,
     procesar_accion_config_pendiente,
     render_presets_parciales,
 )
@@ -487,6 +486,9 @@ class IntradaySidebarView:
                 int(st.session_state.get("_replay_cache_ver", 0)) + 1
             )
 
+        # Aviso de cambios sin guardar del marco actual: se dibuja después de procesar el botón, para que
+        # al pulsar «Guardar» desaparezca en el mismo instante.
+        aviso_pendientes = st.sidebar.empty()
         # Con '💾 Guardar configuración automáticamente' activo, el guardado es automático y el botón se oculta.
         if bool(params_completos.get("auto_guardar_config", False)):
             self._auto_guardar_configuracion(params_completos)
@@ -495,20 +497,14 @@ class IntradaySidebarView:
             st.sidebar.success("✅ Configuración guardada")
         else:
             self._auto_guardar_configuracion(params_completos)
-
-        if st.sidebar.button(
-            "↩️ Restablecer por Defecto",
-            key="btn_restablecer_config_defecto",
+        hay_cambios = cambios_pendientes.render(aviso_pendientes, params_completos)
+        if hay_cambios and st.sidebar.button(
+            "🗑️ Descartar cambios",
+            key="btn_descartar_cambios_config",
             use_container_width=True,
-            help=(
-                "Restaura toda la barra lateral a los valores iniciales de fábrica "
-                "(conserva tus Chunckies guardados, tus posiciones y el historial de señales). Puedes deshacerlo con 1 clic."
-            ),
+            help="Vuelve a la última configuración guardada: se pierden los cambios del aviso de arriba.",
         ):
-            st.session_state["_pending_cfg_action"] = {
-                "tipo": "restablecer_defecto",
-                "backup_snapshot": construir_snapshot_actual(params_completos),
-            }
+            st.session_state["_pending_cfg_action"] = {"tipo": "descartar_cambios"}
             st.rerun()
 
         footer_fb = st.session_state.pop("_sidebar_footer_feedback", None)
@@ -520,22 +516,6 @@ class IntradaySidebarView:
                 st.sidebar.warning(msg_f)
             else:
                 st.sidebar.info(msg_f)
-
-        undo_footer = st.session_state.get("_preset_undo_snapshot")
-        if (
-            isinstance(undo_footer, dict)
-            and undo_footer.get("etiqueta") == "restablecimiento por defecto"
-        ):
-            if st.sidebar.button(
-                "↩️ Deshacer restablecimiento",
-                key="btn_deshacer_restablecimiento",
-                use_container_width=True,
-            ):
-                st.session_state["_pending_cfg_action"] = {
-                    "tipo": "deshacer_cambio",
-                    "destino_feedback": "footer",
-                }
-                st.rerun()
 
         ocultar_favoritos = bool(vistas_sel.get("ocultar_favoritos", False))
         prev_ocultar_fav = st.session_state.get("_prev_vista_ocultar_favoritos", ocultar_favoritos)

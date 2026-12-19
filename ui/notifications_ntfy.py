@@ -880,15 +880,13 @@ class NtfyNotifier:
         if not isinstance(params_guardar, dict):
             return
 
-        actualizado = dict(params_guardar)
-        actualizado["alertas_precio_activas"] = list(aun_activas)
-        actualizado["alertas_precio_disparadas"] = list(disparadas)
-        st.session_state["cfg_inicial"] = dict(actualizado)
-
         try:
             from ui.state_manager import IntradayStateManager
 
-            IntradayStateManager.guardar_configuracion(actualizado)
+            # Solo las alertas: no escribe ajustes de la sesión que aún no se guardaron.
+            IntradayStateManager.guardar_claves(
+                {"alertas_precio_activas": list(aun_activas), "alertas_precio_disparadas": list(disparadas)}
+            )
         except Exception as exc:
             st.session_state["ntfy_ultimo_diagnostico"] = (
                 f"Aviso al guardar estado: {exc}"

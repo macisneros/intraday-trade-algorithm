@@ -1037,12 +1037,31 @@ class IntradayStateManager:
         return cfg
 
     @classmethod
+    def guardar_claves(cls, cambios: dict) -> str:
+        """Guarda solo estas claves sobre la configuración del archivo: los demás cambios de la sesión que
+        aún no se guardaron (sin pulsar «Guardar») no se escriben."""
+        cfg = cls.cargar_configuracion()
+        cfg.update(copy.deepcopy(cambios))
+        ruta = cls.guardar_configuracion(cfg)
+        inicial = st.session_state.get("cfg_inicial")
+        if isinstance(inicial, dict):
+            inicial.update(copy.deepcopy(cambios))
+        return ruta
+
+    @classmethod
     def guardar_configuracion(cls, params: dict) -> str:
         ruta_csv = cls._ruta_csv()
         carpeta = os.path.dirname(ruta_csv)
         if carpeta:
             os.makedirs(carpeta, exist_ok=True)
+        filas = cls.filas_configuracion(params)
+        escribir_texto_atomico(ruta_csv, pd.DataFrame(filas).to_csv(index=False))
+        return ruta_csv
 
+    @classmethod
+    def filas_configuracion(cls, params: dict, efectos: bool = True) -> list[dict]:
+        """Filas (parametro, valor) que se escriben en el archivo de configuración. Con `efectos=False` no
+        toca la sesión: sirve para comparar lo que se guardaría con lo guardado (aviso de cambios)."""
         if "riesgo_pct_ui" in params and params["riesgo_pct_ui"] is not None:
             riesgo_pct_guardar = round(
                 float(np.clip(float(params["riesgo_pct_ui"]), 0.1, 15.0)), 4
@@ -1155,40 +1174,41 @@ class IntradayStateManager:
             delta_sl_valor_val if tipo_delta_sl_val == "%" else 0.0
         )
 
-        # Actualiza memoria secundaria en sesión y cfg sin tocar keys de widgets ya instanciados
-        st.session_state["mem_exposicion_max_pct"] = exposicion_max_pct_val
-        st.session_state["mem_acciones_fraccionadas"] = permitir_frac_val
-        st.session_state["mem_metodo_sl"] = metodo_sl_val
-        st.session_state["mem_mult_atr_sl"] = mult_atr_sl_val
-        st.session_state["mem_piso_sl_pct"] = piso_sl_pct_val
-        st.session_state["mem_piso_sl_valor"] = piso_sl_pct_val
-        st.session_state["mem_tipo_piso_sl"] = tipo_piso_sl_val
-        st.session_state["mem_sl_pct_fijo"] = sl_pct_fijo_val
-        st.session_state["mem_lookback_estructura_sl"] = lookback_sl_val
-        st.session_state["mem_mult_rango_sl"] = mult_rango_sl_val
-        st.session_state["mem_delta_sl_valor"] = delta_sl_valor_val
-        st.session_state["mem_tipo_delta_sl"] = tipo_delta_sl_val
-        st.session_state["mem_delta_sl_pct"] = delta_sl_pct_val
+        if efectos:
+            # Actualiza memoria secundaria en sesión y cfg sin tocar keys de widgets ya instanciados
+            st.session_state["mem_exposicion_max_pct"] = exposicion_max_pct_val
+            st.session_state["mem_acciones_fraccionadas"] = permitir_frac_val
+            st.session_state["mem_metodo_sl"] = metodo_sl_val
+            st.session_state["mem_mult_atr_sl"] = mult_atr_sl_val
+            st.session_state["mem_piso_sl_pct"] = piso_sl_pct_val
+            st.session_state["mem_piso_sl_valor"] = piso_sl_pct_val
+            st.session_state["mem_tipo_piso_sl"] = tipo_piso_sl_val
+            st.session_state["mem_sl_pct_fijo"] = sl_pct_fijo_val
+            st.session_state["mem_lookback_estructura_sl"] = lookback_sl_val
+            st.session_state["mem_mult_rango_sl"] = mult_rango_sl_val
+            st.session_state["mem_delta_sl_valor"] = delta_sl_valor_val
+            st.session_state["mem_tipo_delta_sl"] = tipo_delta_sl_val
+            st.session_state["mem_delta_sl_pct"] = delta_sl_pct_val
 
-        cfg_mem = st.session_state.get("cfg_inicial")
-        if isinstance(cfg_mem, dict):
-            cfg_mem.update(
-                {
-                    "exposicion_max_pct": exposicion_max_pct_val,
-                    "permitir_fraccionadas": permitir_frac_val,
-                    "metodo_sl": metodo_sl_val,
-                    "mult_atr_sl": mult_atr_sl_val,
-                    "piso_sl_pct": piso_sl_pct_val,
-                    "piso_sl_valor": piso_sl_pct_val,
-                    "tipo_piso_sl": tipo_piso_sl_val,
-                    "sl_pct_fijo": sl_pct_fijo_val,
-                    "lookback_estructura_sl": lookback_sl_val,
-                    "mult_rango_sl": mult_rango_sl_val,
-                    "delta_sl_valor": delta_sl_valor_val,
-                    "tipo_delta_sl": tipo_delta_sl_val,
-                    "delta_sl_pct": delta_sl_pct_val,
-                }
-            )
+            cfg_mem = st.session_state.get("cfg_inicial")
+            if isinstance(cfg_mem, dict):
+                cfg_mem.update(
+                    {
+                        "exposicion_max_pct": exposicion_max_pct_val,
+                        "permitir_fraccionadas": permitir_frac_val,
+                        "metodo_sl": metodo_sl_val,
+                        "mult_atr_sl": mult_atr_sl_val,
+                        "piso_sl_pct": piso_sl_pct_val,
+                        "piso_sl_valor": piso_sl_pct_val,
+                        "tipo_piso_sl": tipo_piso_sl_val,
+                        "sl_pct_fijo": sl_pct_fijo_val,
+                        "lookback_estructura_sl": lookback_sl_val,
+                        "mult_rango_sl": mult_rango_sl_val,
+                        "delta_sl_valor": delta_sl_valor_val,
+                        "tipo_delta_sl": tipo_delta_sl_val,
+                        "delta_sl_pct": delta_sl_pct_val,
+                    }
+                )
 
         eventos_df = params.get("eventos_macro")
         if isinstance(eventos_df, pd.DataFrame):
@@ -2353,8 +2373,7 @@ class IntradayStateManager:
             {"parametro": "mult_evento_macro", "valor": str(float(params.get("mult_evento_macro", 0.65)))},
             {"parametro": "eventos_macro", "valor": eventos_json},
         ]
-        escribir_texto_atomico(ruta_csv, pd.DataFrame(filas).to_csv(index=False))
-        return ruta_csv
+        return filas
 
     @classmethod
     def _sincronizar_secciones_a_session_state(
@@ -3151,14 +3170,8 @@ class IntradayStateManager:
             "_pos_cond_editor_activo_ver",
         ):
             st.session_state.pop(_k_ed, None)
-        cfg_base = copy.deepcopy(
-            params_base
-            if isinstance(params_base, dict) and params_base
-            else (st.session_state.get("cfg_inicial") or cls.cargar_configuracion())
-        )
-        cfg_base["condiciones_cierre_default"] = dict(cond_norm)
-        st.session_state["cfg_inicial"] = dict(cfg_base)
-        cls.guardar_configuracion(cfg_base)
+        # Solo esta clave: no escribe ajustes de la sesión que aún no se guardaron (`params_base` ya no se usa).
+        cls.guardar_claves({"condiciones_cierre_default": dict(cond_norm)})
         return cond_norm
 
     @classmethod

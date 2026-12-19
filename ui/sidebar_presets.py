@@ -408,6 +408,21 @@ def procesar_accion_config_pendiente() -> None:
         )
         return
 
+    if tipo == "descartar_cambios":
+        # Vuelve a lo último guardado en el archivo, como si se recargara la página.
+        cfg_guardada = IntradayStateManager.cargar_configuracion()
+        IntradayStateManager.aplicar_config_a_session_state(cfg_guardada)
+        st.session_state["ntfy_marcos_vigilados"] = list(cfg_guardada.get("ntfy_marcos_vigilados") or [])
+        from ui import config_por_marco
+
+        config_por_marco.olvidar_sesion()
+        st.session_state.pop("_replay_snapshot_cache", None)
+        st.session_state["_sidebar_footer_feedback"] = (
+            "success",
+            "✅ Cambios descartados: se restauró la última configuración guardada.",
+        )
+        return
+
     if tipo == "deshacer_cambio":
         snap = st.session_state.pop("_preset_undo_snapshot", None)
         if not isinstance(snap, dict) or not isinstance(snap.get("datos"), dict):

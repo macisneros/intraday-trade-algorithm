@@ -579,9 +579,7 @@ class TabHistorialView:
                 try:
                     from ui.state_manager import IntradayStateManager
 
-                    IntradayStateManager.guardar_configuracion(
-                        {**params, "sl_cfg_calibracion": sl_cfg_cal}
-                    )
+                    IntradayStateManager.guardar_claves({"sl_cfg_calibracion": sl_cfg_cal})
                     st.session_state["_ultimo_sl_cfg_cal_guardado"] = sig_sl_save
                 except Exception:
                     pass
@@ -675,9 +673,7 @@ class TabHistorialView:
                 try:
                     from ui.state_manager import IntradayStateManager
 
-                    IntradayStateManager.guardar_configuracion(
-                        {**params, "objetivo_r_calibracion": float(objetivo_r_sel)}
-                    )
+                    IntradayStateManager.guardar_claves({"objetivo_r_calibracion": float(objetivo_r_sel)})
                     st.session_state["_ultimo_obj_r_cal_guardado"] = float(objetivo_r_sel)
                 except Exception:
                     pass

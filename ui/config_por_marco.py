@@ -271,6 +271,41 @@ def _aplicar(valores_marco: dict) -> None:
     IntradayStateManager.aplicar_parche_a_session_state(parche, secciones=list(SECCIONES_APLICAR))
 
 
+def _restablecer_guardado(*marcos: str) -> None:
+    """Sin guardado automático, cambiar de marco descarta lo no guardado: estos marcos vuelven a los
+    ajustes del archivo (evaluación, stop, notificaciones y % de movimiento fuerte). Un marco que aún no
+    tiene ajustes guardados conserva los de la sesión."""
+    from ui import movimientos_fuertes
+    from ui.state_manager import IntradayStateManager
+
+    try:
+        guardado = IntradayStateManager.cargar_configuracion()
+    except Exception:
+        return
+    for almacen, clave, normalizador in (
+        (_almacen(), CLAVE_CFG, normalizar),
+        (_almacen_eval(), CLAVE_EVAL, normalizar_eval),
+        (_almacen_ntfy(), CLAVE_NTFY, normalizar_ntfy),
+    ):
+        de_archivo = normalizador(guardado.get(clave))
+        for m in marcos:
+            if m in de_archivo:
+                almacen[m] = copy.deepcopy(de_archivo[m])
+    pct_sesion = st.session_state.get("ntfy_mov_pct")
+    if isinstance(pct_sesion, dict):
+        pct_archivo = movimientos_fuertes.normalizar_pct(guardado.get("ntfy_mov_pct"))
+        st.session_state["ntfy_mov_pct"] = {
+            **pct_sesion,
+            **{m: pct_archivo[m] for m in marcos if m in pct_archivo},
+        }
+
+
+def olvidar_sesion() -> None:
+    """Descarta los ajustes por marco de la sesión: se vuelven a leer de la configuración guardada."""
+    for clave in (_SS_ALMACEN, _SS_EVAL, _SS_NTFY, _SS_MARCO_ACTIVO):
+        st.session_state.pop(clave, None)
+
+
 def al_iniciar_render() -> None:
     """Al principio de la barra lateral, antes de dibujar los controles: si cambió el marco, carga sus
     ajustes. Va antes de los presets, así un preset que cambia el marco gana sobre lo guardado."""
@@ -278,6 +313,8 @@ def al_iniciar_render() -> None:
     previo = st.session_state.get(_SS_MARCO_ACTIVO)
     if not marco or not previo or marco == previo:
         return
+    if not bool(st.session_state.get("toggle_auto_guardar_config", False)):
+        _restablecer_guardado(str(previo), str(marco))
     valores = _almacen().get(str(marco))
     if valores:
         _aplicar(valores)
@@ -374,3 +411,18 @@ def render_indicador(marco: str) -> None:
     aviso = st.session_state.pop(_SS_AVISO, None)
     if aviso:
         st.success(aviso)
+
+
+# Comparación de valores de la sesión y del archivo (la usa ui/cambios_pendientes.py).
+
+def _igual(a, b) -> bool:
+    """Compara valores de la sesión y del archivo sin dar por distintos 2 y 2.0, o una tupla y una lista."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return bool(a) == bool(b) if isinstance(a, bool) and isinstance(b, bool) else a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return abs(float(a) - float(b)) < 1e-9
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_igual(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return set(a) == set(b) and all(_igual(a[k], b[k]) for k in a)
+    return a == b
