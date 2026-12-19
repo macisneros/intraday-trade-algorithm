@@ -69,22 +69,40 @@ def _orden_importancia(fila) -> tuple:
     return (-abs(_num(fila.get("Score_Total", fila.get("Confluencia", 0.0)))), -_num(fila.get("RVOL", 0.0)))
 
 
-def _marco_retomado(historial: dict, marco: str, ahora: float) -> tuple[bool, bool]:
-    """(retomado, hay_que_guardar). Registra que `marco` se está vigilando ahora."""
+def _clave_de_marco(base: str, marco: str) -> str:
+    """Clave de estado propia de un marco: cada marco vigilado lleva su propio estado."""
+    return f"{base}{marco}"
+
+
+def _marco_retomado(
+    historial: dict, marco: str, ahora: float, vigilados: list[str] | None = None
+) -> tuple[bool, bool]:
+    """(retomado, hay_que_guardar). Registra que `marco` se está vigilando ahora. `vigilados`: todos los
+    marcos que se vigilan a la vez (None: solo este)."""
     info = historial.get(_CLAVE_MARCOS_VISTOS)
     info = dict(info) if isinstance(info, dict) else {}
     vistos = dict(info.get("visto") or {}) if isinstance(info.get("visto"), dict) else {}
     ultimo = info.get("ultimo")
+    activos = info.get("activos")
+    if not isinstance(activos, list):
+        activos = [ultimo] if ultimo else []
     try:
         visto = float(vistos.get(marco)) if vistos.get(marco) is not None else None
     except (TypeError, ValueError):
         visto = None
-    # Solo al cambiar de marco: si se vuelve rápido al anterior, sus señales ya estaban avisadas.
-    retomado = bool(ultimo) and ultimo != marco and (visto is None or ahora - visto > _SEG_MARCO_RETOMADO)
-    guardar = ultimo != marco or visto is None or ahora - visto >= 60
+    # Solo al empezar a vigilar el marco: si se vuelve rápido a uno anterior, sus señales ya estaban avisadas.
+    retomado = bool(activos) and marco not in activos and (visto is None or ahora - visto > _SEG_MARCO_RETOMADO)
+    vigilados_set = set(vigilados) if vigilados else {marco}
+    nuevos_activos = [m for m in activos if m in vigilados_set and m != marco] + [marco]
+    guardar = (
+        ultimo != marco
+        or sorted(nuevos_activos) != sorted(activos)
+        or visto is None
+        or ahora - visto >= 60
+    )
     if guardar:
         vistos[marco] = ahora
-        historial[_CLAVE_MARCOS_VISTOS] = {"ultimo": marco, "visto": vistos}
+        historial[_CLAVE_MARCOS_VISTOS] = {"ultimo": marco, "visto": vistos, "activos": nuevos_activos}
     return retomado, guardar
 
 
@@ -525,7 +543,13 @@ class NtfyNotifier:
             por_ajustes=ajustes,
         )
         historial = self._cargar_historial(estado_key)
-        previo = historial.get(_CLAVE_RESUMEN_PENDIENTE)
+        clave_pend = _clave_de_marco(_CLAVE_RESUMEN_PENDIENTE, marco)
+        legado = historial.get(_CLAVE_RESUMEN_PENDIENTE)
+        if isinstance(legado, dict) and legado.get("marco") == marco:
+            # Pendiente guardado antes de que cada marco tuviera el suyo.
+            historial.pop(_CLAVE_RESUMEN_PENDIENTE, None)
+            historial.setdefault(clave_pend, legado)
+        previo = historial.get(clave_pend)
         nuevo = (
             {
                 "marco": marco,
@@ -539,9 +563,9 @@ class NtfyNotifier:
         )
         if previo != nuevo:
             if nuevo is None:
-                historial.pop(_CLAVE_RESUMEN_PENDIENTE, None)
+                historial.pop(clave_pend, None)
             else:
-                historial[_CLAVE_RESUMEN_PENDIENTE] = nuevo
+                historial[clave_pend] = nuevo
             st.session_state[estado_key] = historial
             self._guardar_historial(historial)
         return bool(ok)
@@ -1102,6 +1126,7 @@ class NtfyNotifier:
         estado_key: str = "ntfy_ultimo_veredicto",
         firma_eval: str | None = None,
         mercado_abierto: bool = False,
+        marcos_vigilados: list[str] | None = None,
     ) -> int:
         # Para el resumen de señales vigentes: si hay que enviarlo y qué señales se avisaron ahora.
         self.ajustes_cambiados = False
@@ -1115,19 +1140,41 @@ class NtfyNotifier:
 
         historial = self._cargar_historial(estado_key)
         enviados = 0
-        marco_retomado, hubo_cambios = _marco_retomado(historial, marco, time.time())
+        marco_retomado, hubo_cambios = _marco_retomado(historial, marco, time.time(), marcos_vigilados)
+        # Estado propio de este marco. Lo guardado antes con una sola clave se toma como de este marco.
+        k_pausadas = _clave_de_marco(_CLAVE_SENALES_PAUSADAS, marco)
+        k_pendiente = _clave_de_marco(_CLAVE_RESUMEN_PENDIENTE, marco)
+        k_apertura = _clave_de_marco(_CLAVE_APERTURA, marco)
+        k_avisadas = _clave_de_marco(_CLAVE_AVISADAS, marco)
+        k_firma = _clave_de_marco(_CLAVE_FIRMA_AVISADAS, marco)
+        if historial.pop(_CLAVE_SENALES_PAUSADAS, None):
+            historial[k_pausadas] = True
+            hubo_cambios = True
+        legado_pend = historial.get(_CLAVE_RESUMEN_PENDIENTE)
+        if isinstance(legado_pend, dict) and legado_pend.get("marco") == marco:
+            historial.pop(_CLAVE_RESUMEN_PENDIENTE, None)
+            historial.setdefault(k_pendiente, legado_pend)
+            hubo_cambios = True
+        if k_apertura not in historial and historial.get(_CLAVE_APERTURA) is not None:
+            historial[k_apertura] = historial[_CLAVE_APERTURA]
+            hubo_cambios = True
+        if k_avisadas not in historial and isinstance(historial.get(_CLAVE_AVISADAS), dict):
+            historial[k_avisadas] = {
+                k: v for k, v in historial[_CLAVE_AVISADAS].items() if str(k).startswith(f"{marco}:")
+            }
+            hubo_cambios = True
         if marco_retomado:
             # Al volver a un marco que no se vigilaba: lo vigente llega en el resumen, sin avisos sueltos.
             self.ajustes_cambiados = True
         if not self.alertar_senales:
-            if not historial.get(_CLAVE_SENALES_PAUSADAS):
-                historial[_CLAVE_SENALES_PAUSADAS] = True
+            if not historial.get(k_pausadas):
+                historial[k_pausadas] = True
                 hubo_cambios = True
-        elif historial.pop(_CLAVE_SENALES_PAUSADAS, None):
+        elif historial.pop(k_pausadas, None):
             # Se volvió a encender «Alertar señales»: lo que apareció mientras estaba apagado va en el resumen.
             self.ajustes_cambiados = True
             hubo_cambios = True
-        pendiente = historial.get(_CLAVE_RESUMEN_PENDIENTE)
+        pendiente = historial.get(k_pendiente)
         if isinstance(pendiente, dict) and pendiente.get("marco") == marco:
             self.ajustes_cambiados = self.ajustes_cambiados or bool(pendiente.get("ajustes"))
             self.resumen_apertura = bool(pendiente.get("apertura"))
@@ -1135,24 +1182,24 @@ class NtfyNotifier:
             self.ya_no_vigentes = list(pendiente.get("ya_no") or [])
         if mercado_abierto:
             hoy_ny = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
-            if historial.get(_CLAVE_APERTURA) != hoy_ny:
+            if historial.get(k_apertura) != hoy_ny:
                 # Primera evaluación del día con el mercado abierto: resumen de lo que sigue vigente.
-                self.resumen_apertura = historial.get(_CLAVE_APERTURA) is not None
-                historial[_CLAVE_APERTURA] = hoy_ny
+                self.resumen_apertura = historial.get(k_apertura) is not None
+                historial[k_apertura] = hoy_ny
                 hubo_cambios = True
-        avisadas = historial.get(_CLAVE_AVISADAS)
+        avisadas = historial.get(k_avisadas)
         avisadas = dict(avisadas) if isinstance(avisadas, dict) else {}
         cambio_ajustes = False
-        if firma_eval is not None and historial.get(_CLAVE_FIRMA_AVISADAS) != firma_eval:
+        if firma_eval is not None and historial.get(k_firma) != firma_eval:
             # La primera vez (sin ajustes previos guardados) no cuenta como cambio.
-            cambio_ajustes = historial.get(_CLAVE_FIRMA_AVISADAS) is not None
+            cambio_ajustes = historial.get(k_firma) is not None
             self.ajustes_cambiados = self.ajustes_cambiados or cambio_ajustes
             # Cambiaste la confluencia, los pesos o los filtros: una señal que vuelve por ese cambio
             # es una decisión tuya y se avisa aunque ya se hubiera avisado en esta vela.
             if avisadas:
                 avisadas = {}
-                historial[_CLAVE_AVISADAS] = avisadas
-            historial[_CLAVE_FIRMA_AVISADAS] = firma_eval
+                historial[k_avisadas] = avisadas
+            historial[k_firma] = firma_eval
             hubo_cambios = True
 
         # Cerca del límite diario de ntfy, en el motor (envío directo) las señales nuevas de un ciclo se
@@ -1166,7 +1213,7 @@ class NtfyNotifier:
             if c["vela"]:
                 # Se guarda junto con el resto del historial (en segundo plano lo guarda el envío).
                 avisadas[c["clave"]] = f"{c['veredicto']}|{c['vela']}"
-                historial[_CLAVE_AVISADAS] = avisadas
+                historial[k_avisadas] = avisadas
 
         def _enviar_nueva(c: dict) -> bool:
             """Aviso individual de una señal nueva. Devuelve si hay que guardar el historial."""
@@ -1740,7 +1787,8 @@ class NtfyNotifier:
                     elif principal == "1W":
                         en_marco = "en la semana"
                     else:
-                        en_marco = "desde el cierre anterior" if c["desde_cierre"] else f"en {principal}"
+                        # Con el marco delante: así el historial sabe en qué marco se midió.
+                        en_marco = f"en {principal} (desde el cierre anterior)" if c["desde_cierre"] else f"en {principal}"
                     linea = f"${c['ref']:,.2f} → ${precio:,.2f}"
                     if c["veces"] is not None:
                         linea += f" · {c['veces']:.1f}× su movimiento habitual"

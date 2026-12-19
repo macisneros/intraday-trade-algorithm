@@ -8,6 +8,7 @@ from ui.sidebar_alertas_ntfy import (
     render_registro_senales,
     render_seccion_alertas,
 )
+from ui import config_por_marco
 from ui.sidebar_general import render_config_y_radar, render_vistas
 from ui.sidebar_helpers import normalizar_subconjuntos_hm, recolectar_activos_disponibles
 from ui.sidebar_presets import (
@@ -365,6 +366,8 @@ class IntradaySidebarView:
                 pass
 
     def render(self) -> dict:
+        # Antes que los presets: si cambió el marco, sus propios ajustes (un preset aplicado después gana).
+        config_por_marco.al_iniciar_render()
         procesar_accion_config_pendiente()
         cfg = st.session_state["cfg_inicial"]
 
@@ -458,6 +461,11 @@ class IntradaySidebarView:
         params["forzar_recarga"] = False
 
         params_completos = self._enriquecer_params_desde_session(params)
+        # Guarda los ajustes del marco actual en su lugar (y los deja en params para guardarlos).
+        config_por_marco.al_terminar_render(params_completos)
+        # El motor evalúa los marcos vigilados con los ajustes propios de cada uno.
+        params[config_por_marco.CLAVE_EVAL] = params_completos.get(config_por_marco.CLAVE_EVAL, {})
+        params[config_por_marco.CLAVE_NTFY] = params_completos.get(config_por_marco.CLAVE_NTFY, {})
         render_presets_parciales(params_completos)
 
         st.sidebar.divider()

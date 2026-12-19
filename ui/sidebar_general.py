@@ -28,6 +28,9 @@ def render_config_y_radar(cfg: dict, modo_replay_activo: bool = False) -> dict:
             key="radio_marco_global",
             help="Recomendados para Day Trading: 5m, 15m, 1h. Recomendados para Swing Trading: 4h, 1D, 1W.",
         )
+        from ui import config_por_marco
+
+        config_por_marco.render_indicador(marco_global)
         estilo_actual = estilo_activo(marco_global)
 
         if "toggle_auto_refresh" not in st.session_state:

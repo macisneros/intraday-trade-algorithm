@@ -29,6 +29,13 @@ _RE_MOVIMIENTO = re.compile(r"^\S+ (\S+) (?:sube|cae) [\d.]+%")
 _RE_POSICION_AMBOS = re.compile(r"Posición (\S+) \(\w+\) · SL y TP")
 _RE_ACTIVO_FINAL = re.compile(r"· (\S+)(?: \(\w+\))?$")
 # Resumen de señales vigentes: «NVDA COMPRA · +3.10» por línea, y listas «NVDA (COMPRA → ESPERAR), MU».
+# Marco temporal de un aviso, según cómo lo escribe ui/notifications_ntfy.py.
+MARCOS = ("5m", "15m", "1h", "4h", "1D", "1W")
+_M = "(5m|15m|1h|4h|1D|1W)"
+_RE_MARCO_TITULO = re.compile(rf"Señales (?:vigentes(?: al abrir)?|nuevas) en {_M}\b")
+_RE_MARCO_PARENTESIS = re.compile(rf"\({_M}\)")
+_RE_MARCO_CORCHETES = re.compile(rf"\[{_M}\]")
+_RE_MARCO_MOVIMIENTO = re.compile(rf"(?:sube|cae) [\d.]+% en {_M}\b")
 _RE_RESUMEN_LINEA = re.compile(r"^(\S+) (?:COMPRA|VENTA)\b")
 _RE_RESUMEN_LISTA = re.compile(r"^(?:Terminadas en esta vela|Ya no vigentes con estos ajustes): (.+)$")
 # Texto del título (los pone ui/notifications_ntfy.py) → tipo. El orden importa: gana el primero.
@@ -139,9 +146,31 @@ def activos_resumen(mensaje: str) -> list[str]:
     return list(dict.fromkeys(activos))
 
 
+def deducir_marco(titulo: str, mensaje: str = "") -> str:
+    """Marco temporal que nombra el aviso; "" si no tiene (p. ej. SL/TP de una posición)."""
+    titulo, mensaje = str(titulo or ""), str(mensaje or "")
+    m = _RE_MARCO_TITULO.search(titulo)
+    if m:
+        return m.group(1)
+    m = _RE_MARCO_MOVIMIENTO.search(titulo)
+    if m:
+        return m.group(1)
+    if _RE_MOVIMIENTO.match(titulo):
+        if titulo.endswith("en el día"):
+            return "1D"
+        if titulo.endswith("en la semana"):
+            return "1W"
+    for regex in (_RE_MARCO_PARENTESIS, _RE_MARCO_CORCHETES):
+        m = regex.search(mensaje) or regex.search(titulo)
+        if m:
+            return m.group(1)
+    return ""
+
+
 def _fila(f) -> dict:
     fila = dict(f)
     fila["tipo"], fila["activo"] = clasificar(fila["titulo"], fila["mensaje"])
+    fila["marco"] = deducir_marco(fila["titulo"], fila["mensaje"])
     # Todos los activos de la fila: uno, o los que nombra un resumen (para filtrar por activo).
     fila["activos"] = (
         activos_resumen(fila["mensaje"])
@@ -170,9 +199,11 @@ def clasificar(titulo: str, mensaje: str = "") -> tuple[str, str]:
     return ("Desaceleración" if "DESACELERANDO" in mensaje else "Señales"), activo
 
 
-def filtrar(filas: list[dict], tipos=(), activos=(), fecha: str = "Todas", ahora: float | None = None) -> list[dict]:
-    """Filtra filas de `listar`. Sin tipos o sin activos elegidos no se filtra por ellos. Los días son de NY."""
-    tipos, activos = set(tipos or ()), set(activos or ())
+def filtrar(
+    filas: list[dict], tipos=(), activos=(), fecha: str = "Todas", ahora: float | None = None, marcos=()
+) -> list[dict]:
+    """Filtra filas de `listar`. Sin tipos, activos o marcos elegidos no se filtra por ellos. Los días son de NY."""
+    tipos, activos, marcos = set(tipos or ()), set(activos or ()), set(marcos or ())
     desde = None
     if fecha in ("Hoy", "7 días"):
         hoy = datetime.fromtimestamp(time.time() if ahora is None else ahora, _TZ_NY).date()
@@ -183,6 +214,7 @@ def filtrar(filas: list[dict], tipos=(), activos=(), fecha: str = "Todas", ahora
         if (not tipos or f["tipo"] in tipos)
         and (not activos or bool(activos & set(f.get("activos") or [f["activo"]])))
         and (desde is None or datetime.fromtimestamp(f["creada"], _TZ_NY).date() >= desde)
+        and (not marcos or f.get("marco", deducir_marco(f.get("titulo"), f.get("mensaje"))) in marcos)
     ]
 
 

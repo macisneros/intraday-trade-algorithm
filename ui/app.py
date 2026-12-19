@@ -438,33 +438,39 @@ class IntradayDashboardApp:
                 except TypeError:
                     st.rerun()
 
+        from nucleo.ciclo_vivo import marcos_vigilados as _marcos_vigilados
+
         if ntfy_activo:
             from sync_scheduler import es_mercado_abierto_ny
 
-            notificador.procesar_cuadro(
-                cuadro_est,
-                marco=marco_activo,
-                datos_mtf=datos_mtf,
-                firma_eval=firma_eval,
-                mercado_abierto=es_mercado_abierto_ny(
-                    datetime.now(ZoneInfo("America/New_York")),
-                    incluir_extendido=bool(params.get("horario_extendido", False)),
-                ),
-            )
-            # Resumen de señales vigentes: al cambiar ajustes, volver al marco, reactivar señales o abrir.
-            notificador.enviar_resumen_si_toca(cuadro_est, marco_activo)
-            # Avisos de la pestaña 4 (⚡ quiebre, 🔀 divergencia, 🐢 Impulso frenando) según sus casillas.
-            try:
-                notificador.procesar_avisos_pestana3(
+            # Sin el motor solo se puede vigilar el marco que se está viendo (el único que se calcula aquí).
+            if marco_activo in _marcos_vigilados(params):
+                notificador.procesar_cuadro(
                     cuadro_est,
                     marco=marco_activo,
                     datos_mtf=datos_mtf,
+                    firma_eval=firma_eval,
+                    mercado_abierto=es_mercado_abierto_ny(
+                        datetime.now(ZoneInfo("America/New_York")),
+                        incluir_extendido=bool(params.get("horario_extendido", False)),
+                    ),
                 )
-            except Exception:
-                pass
+                # Resumen de señales vigentes: al cambiar ajustes, volver al marco, reactivar señales o abrir.
+                notificador.enviar_resumen_si_toca(cuadro_est, marco_activo)
+                # Avisos de la pestaña 4 (⚡ quiebre, 🔀 divergencia, 🐢 Impulso frenando) según sus casillas.
+                try:
+                    notificador.procesar_avisos_pestana3(
+                        cuadro_est,
+                        marco=marco_activo,
+                        datos_mtf=datos_mtf,
+                    )
+                except Exception:
+                    pass
             # ⚡ Subidas y caídas fuertes (con sus propios activos y marcos).
             try:
-                notificador.procesar_movimientos_fuertes(datos_mtf, params)
+                from nucleo.ciclo_vivo import avisar_movimientos
+
+                avisar_movimientos(notificador, params, datos_mtf)
             except Exception:
                 pass
             # Al activar el navegador ya no se sueltan de golpe las señales vigentes: el móvil no las recibe.
@@ -1163,6 +1169,12 @@ class IntradayDashboardApp:
             "ntfy_mov_direccion",
             "ntfy_mov_marcos",
             "ntfy_mov_pct",
+            # Ajustes guardados de cada marco y marcos vigilados: no cambian la evaluación del que se ve
+            # (sus propios valores ya están en params).
+            "config_por_marco",
+            "eval_por_marco",
+            "ntfy_por_marco",
+            "ntfy_marcos_vigilados",
             "ntfy_mov_alcance",
             "ntfy_mov_tickers",
             "ntfy_alertas_precio",

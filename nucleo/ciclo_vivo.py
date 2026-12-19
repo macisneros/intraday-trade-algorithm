@@ -208,6 +208,116 @@ def _mercado_abierto_para_avisos(params: dict, ahora_ny: datetime | None = None)
     )
 
 
+def marcos_vigilados(params: dict) -> list[str]:
+    """Marcos cuyas señales se notifican. Sin la opción guardada (configuración anterior), el que se ve."""
+    vigilados = params.get("ntfy_marcos_vigilados")
+    if vigilados is None:
+        return [str(params.get("marco", "5m"))]
+    return [str(m) for m in vigilados if str(m).strip()]
+
+
+def params_notif_de_marco(params: dict, marco: str) -> dict:
+    """Params con los ajustes de notificación propios de `marco` (activos, tipo de señal, si avisa
+    señales y movimientos). Los del marco que se ve ya están en params."""
+    if str(marco) == str(params.get("marco")):
+        return params
+    from ui import config_por_marco
+
+    return {**params, **(config_por_marco.normalizar_ntfy(params.get(config_por_marco.CLAVE_NTFY)).get(str(marco)) or {})}
+
+
+def avisar_movimientos(notificador, params: dict, datos_mtf: dict) -> int:
+    """Movimientos fuertes de cada marco vigilado que tenga el aviso encendido. Los marcos con la misma
+    dirección y activos se miden juntos, así si varios se cumplen a la vez llega un solo aviso."""
+    import json
+
+    grupos: dict[str, tuple[dict, list[str]]] = {}
+    for m in marcos_vigilados(params):
+        p = params_notif_de_marco(params, m)
+        if not p.get("ntfy_mov_activo"):
+            continue
+        clave = json.dumps(
+            [p.get("ntfy_mov_direccion"), p.get("ntfy_mov_alcance"), sorted(p.get("ntfy_mov_tickers") or [])],
+            default=str,
+        )
+        grupos.setdefault(clave, (p, []))[1].append(m)
+    total = 0
+    for p, marcos in grupos.values():
+        total += int(
+            notificador.procesar_movimientos_fuertes(
+                datos_mtf, {**p, "ntfy_mov_activo": True, "ntfy_mov_marcos": marcos}
+            )
+            or 0
+        )
+    return total
+
+
+def tickers_notificables(params: dict, foto: dict) -> set[str] | None:
+    """Activos de los que pueden llegar avisos con estos ajustes de notificación (señales,
+    desaceleración y divergencia). None: todos."""
+    favoritos = {str(t).strip().upper() for t in (foto.get("favoritos_ntfy") or [])}
+    marco = str(params.get("marco", "5m"))
+    avisos = []
+    if params.get("ntfy_alertar_senales", True):
+        reglas = params.get("ntfy_reglas_tickers") if isinstance(params.get("ntfy_reglas_tickers"), dict) else {}
+        avisos.append((params.get("ntfy_alcance"), [*(params.get("ntfy_tickers_especificos") or []), *reglas]))
+    if params.get("ntfy_alertar_desaceleracion", True) and params.get("deteccion_desaceleracion_activa", True):
+        avisos.append((params.get("ntfy_desac_alcance"), params.get("ntfy_desac_tickers") or []))
+    import config as _config
+
+    if (
+        params.get("ntfy_aviso_divergencia", False)
+        and params.get("deteccion_divergencia_activa", True)
+        and marco in tuple(getattr(_config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",)))
+    ):
+        avisos.append((params.get("ntfy_diverg_alcance"), params.get("ntfy_diverg_tickers") or []))
+    total: set[str] = set()
+    for alcance, especificos in avisos:
+        alcance = str(alcance or "General")
+        if alcance == "Solo favoritos":
+            total |= favoritos
+        elif alcance == "Activos específicos":
+            total |= {str(t).strip().upper() for t in especificos}
+        else:
+            return None
+    return total
+
+
+def evaluacion_de_marco(params: dict, foto: dict, marco: str) -> tuple[dict, dict, str] | None:
+    """(params, estado_ui, firma) para evaluar `marco` con sus propios ajustes: los compartidos son los
+    actuales y los de evaluación, los guardados de ese marco. None si ese marco aún no tiene ajustes
+    guardados (se guardan al visitarlo en la interfaz)."""
+    import json
+
+    from ui import config_por_marco
+    from ui.sidebar_helpers import estilo_activo
+
+    estado_ui = dict(foto.get("estado_ui") or {})
+    if marco == str(params.get("marco")):
+        ent = {"params": {k: v for k, v in params.items() if config_por_marco.es_clave_eval(k)}, "estado_ui": {}}
+        params_m = dict(params)
+    else:
+        ent = config_por_marco.normalizar_eval(params.get("eval_por_marco")).get(marco)
+        if not ent:
+            return None
+        params_m = {**params, **ent["params"], "marco": marco, "estilo_marco": estilo_activo(marco)}
+        # Activos, tipo de señal y avisos de las notificaciones de ese marco.
+        params_m.update(config_por_marco.normalizar_ntfy(params.get(config_por_marco.CLAVE_NTFY)).get(marco) or {})
+        estado_ui = {**estado_ui, **ent["estado_ui"]}
+        # Solo se evalúan los activos que ese marco puede notificar (el marco que se ve se evalúa entero
+        # porque la tabla lo necesita).
+        notificables = tickers_notificables(params_m, foto)
+        if notificables is not None:
+            params_m["tickers"] = [t for t in params_m.get("tickers") or [] if t in notificables]
+    firma = json.dumps(
+        {"params": ent["params"], "estado_ui": {k: v for k, v in estado_ui.items() if not str(k).startswith("_")}},
+        sort_keys=True,
+        default=str,
+        ensure_ascii=False,
+    )
+    return params_m, estado_ui, firma
+
+
 def motor_envia_alertas_precio(params: dict, tema: str) -> bool:
     """El motor dispara las alertas de precio si van al móvil (la interfaz solo las concilia)."""
     return bool(
@@ -391,28 +501,57 @@ def ejecutar_ciclo(memoria: dict) -> dict:
             _log.exception("Alertas de precio (ntfy) con error")
     if not bool(params.get("ntfy_activo", True)):
         return resumen
-    try:
-        resumen["ntfy"] = int(
-            notificador.procesar_cuadro(
-                cuadro_est,
-                marco=marco,
-                datos_mtf=datos_mtf,
-                firma_eval=foto.get("firma_eval"),
-                mercado_abierto=True,
+    # Señales de cada marco vigilado, evaluado con sus propios ajustes. Solo se calculan estos marcos
+    # (el que se ve ya está calculado para la tabla).
+    resumen["ntfy"] = 0
+    resumen["ntfy_avisos"] = 0
+    resumen["marcos_vigilados"] = []
+    vigilados = marcos_vigilados(params)
+    for marco_v in vigilados:
+        try:
+            evaluacion = evaluacion_de_marco(params, foto, marco_v)
+            if evaluacion is None:
+                _log.warning("El marco %s no tiene ajustes guardados: se vigilará al visitarlo en la interfaz.", marco_v)
+                continue
+            params_v, estado_ui_v, firma_v = evaluacion
+            if marco_v == marco:
+                cuadro_v = cuadro_est
+                notificador_v = notificador
+            else:
+                if not params_v.get("tickers"):
+                    # Con sus ajustes de notificación, ese marco no puede avisar de ningún activo.
+                    continue
+                notificador_v = _crear_notificador(foto, params_v)
+                _, _, cuadro_v = MarketDataService.construir_advisor_y_tableros(
+                    params=params_v, datos_mtf=datos_mtf, estado_ui=estado_ui_v
+                )
+            resumen["marcos_vigilados"].append(marco_v)
+        except Exception:
+            _log.exception("Evaluación del marco vigilado %s con error", marco_v)
+            continue
+        try:
+            resumen["ntfy"] += int(
+                notificador_v.procesar_cuadro(
+                    cuadro_v,
+                    marco=marco_v,
+                    datos_mtf=datos_mtf,
+                    firma_eval=firma_v,
+                    mercado_abierto=True,
+                    marcos_vigilados=vigilados,
+                )
+                or 0
             )
-            or 0
-        )
-        notificador.enviar_resumen_si_toca(cuadro_est, marco)
-    except Exception:
-        _log.exception("Señales y resumen (ntfy) con error")
+            notificador_v.enviar_resumen_si_toca(cuadro_v, marco_v)
+        except Exception:
+            _log.exception("Señales y resumen (ntfy) de %s con error", marco_v)
+        try:
+            resumen["ntfy_avisos"] += int(
+                notificador_v.procesar_avisos_pestana3(cuadro_v, marco=marco_v, datos_mtf=datos_mtf) or 0
+            )
+        except Exception:
+            _log.exception("Avisos de la pestaña 4 (ntfy) de %s con error", marco_v)
     try:
-        resumen["ntfy_avisos"] = int(
-            notificador.procesar_avisos_pestana3(cuadro_est, marco=marco, datos_mtf=datos_mtf) or 0
-        )
-    except Exception:
-        _log.exception("Avisos de la pestaña 4 (ntfy) con error")
-    try:
-        resumen["ntfy_movimientos"] = int(notificador.procesar_movimientos_fuertes(datos_mtf, params) or 0)
+        resumen["ntfy_movimientos"] = avisar_movimientos(notificador, params, datos_mtf)
     except Exception:
         _log.exception("Avisos de movimientos fuertes (ntfy) con error")
     try:

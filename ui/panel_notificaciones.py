@@ -93,7 +93,7 @@ def _ver_mas() -> None:
 
 
 def _quitar_filtros() -> None:
-    st.session_state["_notif_filtros"] = {"tipos": [], "activos": [], "fecha": "Todas"}
+    st.session_state["_notif_filtros"] = {"tipos": [], "marcos": [], "activos": [], "fecha": "Todas"}
 
 
 def _tomar_filtro(campo: str) -> None:
@@ -109,6 +109,7 @@ def _render_filtros(filas: list[dict]) -> list[dict]:
     if "_notif_filtros" not in ss:
         _quitar_filtros()
     f = ss["_notif_filtros"]
+    f.setdefault("marcos", [])
 
     ss["ui_notif_tipos"] = list(f["tipos"] or [])
     st.pills(
@@ -118,6 +119,16 @@ def _render_filtros(filas: list[dict]) -> list[dict]:
         key="ui_notif_tipos",
         on_change=_tomar_filtro,
         args=("tipos",),
+    )
+    ss["ui_notif_marcos"] = list(f["marcos"] or [])
+    st.pills(
+        "Marco temporal:",
+        options=list(historial.MARCOS),
+        selection_mode="multi",
+        key="ui_notif_marcos",
+        on_change=_tomar_filtro,
+        args=("marcos",),
+        help="Los avisos sin marco (SL/TP de posiciones) solo se ven sin este filtro.",
     )
     # Un activo elegido sigue en la lista aunque ya no le queden notificaciones.
     ss["ui_notif_activos"] = list(f["activos"] or [])
@@ -138,7 +149,7 @@ def _render_filtros(filas: list[dict]) -> list[dict]:
         on_change=_tomar_filtro,
         args=("fecha",),
     )
-    return historial.filtrar(filas, f["tipos"], f["activos"], f["fecha"])
+    return historial.filtrar(filas, f["tipos"], f["activos"], f["fecha"], marcos=f["marcos"])
 
 
 @st.fragment(run_every=20)
@@ -173,7 +184,9 @@ def render_panel_notificaciones() -> None:
             return
         filas = _render_filtros(todas)
         filtros = ss["_notif_filtros"]
-        filtrando = bool(filtros["tipos"] or filtros["activos"] or filtros["fecha"] != "Todas")
+        filtrando = bool(
+            filtros["tipos"] or filtros.get("marcos") or filtros["activos"] or filtros["fecha"] != "Todas"
+        )
         cuenta = f"{len(filas)} de {len(todas)}" if filtrando else str(len(todas))
         slot_titulo.markdown(f"**🔔 Historial de notificaciones** ({cuenta})")
         if not filtrando:

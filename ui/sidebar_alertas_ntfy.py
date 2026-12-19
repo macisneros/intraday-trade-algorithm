@@ -18,7 +18,7 @@ from signal_history import (
 from ui import retro_background
 
 _SIDEBAR_ALERTAS_REV = 4
-from ui.sidebar_helpers import ahora_ny_str, expander_persistente
+from ui.sidebar_helpers import OPCIONES_MARCO, ahora_ny_str, expander_persistente
 from ui.ticker_cache import precargar_campo_cache, render_boton_cargar_cache
 from ui import alcances_avisos, movimientos_fuertes
 
@@ -241,7 +241,7 @@ def _render_alcance_aviso(
 
 
 _AYUDA_MARCOS_MOVIMIENTO = (
-    "En cuánto tiempo se mide el movimiento. Puedes marcar varios, cada uno con su porcentaje:\n\n"
+    "Cada marco mide el movimiento en su propio tiempo, con su porcentaje:\n\n"
     "- **5m** · contra el precio de hace 5 min. Golpes repentinos, como una noticia. El más rápido y el que más ruido da.\n"
     "- **15m** · contra hace 15 min. Movimientos bruscos que ya se sostienen. Buen punto de partida.\n"
     "- **1h** · contra hace 1 hora. Movimientos fuertes y graduales dentro del día.\n"
@@ -250,13 +250,17 @@ _AYUDA_MARCOS_MOVIMIENTO = (
     "- **1W** · contra el último cierre de la semana pasada. Movimiento acumulado de la semana; el lunes es igual que 1D.\n\n"
     "Al abrir el mercado, 5m–4h se comparan con el cierre anterior hasta que pasa ese tiempo (en 4h, hasta las "
     "13:30 NY).\n\n"
-    "**No depende de tu Marco Temporal Global:** estos avisos funcionan igual si estás en 5m, 15m, 1h, 4h, 1D o 1W. "
+    "Se miden en los marcos vigilados que tengan este aviso encendido, estés viendo el marco que estés. "
     "Todos usan el último precio de las velas de 5m y se revisan cada 5 minutos."
 )
 
 
 def _render_movimientos_fuertes(
-    cfg: dict, todos_los_activos: list[str], activos_radar: list[str] | None, deshabilitado: bool
+    cfg: dict,
+    todos_los_activos: list[str],
+    activos_radar: list[str] | None,
+    deshabilitado: bool,
+    marco: str,
 ) -> dict:
     """Aviso ⚡ de subidas y caídas fuertes. La elección vive en `ntfy_mov_*` (no en los widgets): así no se
     pierde al ocultarlos y lo que aplica un Chunckie manda sobre el último valor que recuerda el navegador."""
@@ -266,9 +270,6 @@ def _render_movimientos_fuertes(
 
     def _tomar(clave: str, widget: str) -> None:
         ss[clave] = ss.get(widget)
-
-    def _tomar_marcos() -> None:
-        ss["ntfy_mov_marcos"] = movimientos_fuertes.normalizar_marcos(list(ss.get("ui_mov_marcos") or []))
 
     def _tomar_pct(marco: str) -> None:
         # Un valor escrito a mano se ajusta al paso de 0.5% (mínimo 1%, sin tope), como al guardar.
@@ -282,15 +283,15 @@ def _render_movimientos_fuertes(
 
     ss["ui_mov_activo"] = bool(ss["ntfy_mov_activo"])
     activo = st.checkbox(
-        "⚡ Alertar movimientos fuertes de precio",
+        f"⚡ Alertar movimientos fuertes de precio en {marco}",
         key="ui_mov_activo",
         disabled=deshabilitado,
         on_change=_tomar,
         args=("ntfy_mov_activo", "ui_mov_activo"),
         help=(
-            "Avisa cuando una acción sube o cae al menos el porcentaje que elijas, medido en los marcos que marques "
-            "(de 5m a 1W) y sea cual sea tu Marco Temporal Global. Si se cumplen varios a la vez llega un solo aviso, y "
-            "solo repite si el precio avanza otro tanto igual. Es informativo, no cambia veredictos ni cierra posiciones, "
+            f"Avisa cuando una acción sube o cae al menos el porcentaje que elijas, medido en {marco}. Se mide en "
+            "cada marco vigilado que tenga este aviso encendido, con su propio porcentaje, dirección y activos. "
+            "Solo repite si el precio avanza otro tanto igual. Es informativo, no cambia veredictos ni cierra posiciones, "
             "y puede llegar con unos 5 minutos de retraso: no sustituye a un stop loss en tu bróker."
         ),
     )
@@ -305,29 +306,18 @@ def _render_movimientos_fuertes(
             on_change=_tomar,
             args=("ntfy_mov_direccion", "ui_mov_direccion"),
         )
-        ss["ui_mov_marcos"] = list(ss["ntfy_mov_marcos"])
-        st.pills(
-            "Medir el movimiento en:",
-            options=list(movimientos_fuertes.MARCOS_MOVIMIENTO),
-            selection_mode="multi",
-            key="ui_mov_marcos",
-            disabled=deshabilitado,
-            on_change=_tomar_marcos,
-            help=_AYUDA_MARCOS_MOVIMIENTO,
-        )
-        if not ss["ntfy_mov_marcos"]:
-            st.caption("⚠️ Marca al menos un marco para recibir estos avisos.")
-        for m in ss["ntfy_mov_marcos"]:
-            ss[f"ui_mov_pct_{m}"] = float(ss["ntfy_mov_pct"][m])
+        if marco in movimientos_fuertes.MARCOS_MOVIMIENTO:
+            ss[f"ui_mov_pct_{marco}"] = float(ss["ntfy_mov_pct"][marco])
             st.number_input(
-                f"Movimiento mínimo en {m} (%):",
+                f"Movimiento mínimo en {marco} (%):",
                 min_value=movimientos_fuertes.PCT_MIN,
                 step=movimientos_fuertes.PCT_PASO,
                 format="%.1f",
-                key=f"ui_mov_pct_{m}",
+                key=f"ui_mov_pct_{marco}",
                 disabled=deshabilitado,
                 on_change=_tomar_pct,
-                args=(m,),
+                args=(marco,),
+                help=_AYUDA_MARCOS_MOVIMIENTO,
             )
         ss["ui_mov_alcance"] = ss["ntfy_mov_alcance"]
         alcance = st.radio(
@@ -337,7 +327,7 @@ def _render_movimientos_fuertes(
             disabled=deshabilitado,
             on_change=_tomar,
             args=("ntfy_mov_alcance", "ui_mov_alcance"),
-            help="Solo para este aviso: es independiente de los activos elegidos para las señales.",
+            help=f"Solo para este aviso en {marco}: es independiente de los activos elegidos para las señales.",
         )
         if alcance == "Activos específicos":
             ss["ui_mov_tickers"] = [t for t in ss["ntfy_mov_tickers"] if t in set(todos_los_activos)]
@@ -464,6 +454,9 @@ def render_notificaciones(
         st.session_state.get("ntfy_tema") or cfg.get("ntfy_tema") or tema_default
     ).strip()
 
+    from ui import config_por_marco
+
+    config_por_marco.migrar_ntfy(cfg, marco_activo)
     if "ntfy_activo" not in st.session_state:
         st.session_state["ntfy_activo"] = bool(cfg.get("ntfy_activo", True))
     if "ntfy_alertar_senales" not in st.session_state:
@@ -503,6 +496,12 @@ def render_notificaciones(
         st.session_state["browser_notif_senales"] = bool(
             cfg.get("browser_notif_senales", False)
         )
+    if "ntfy_marcos_vigilados" not in st.session_state:
+        # Sin elección guardada: el marco que se usaba hasta ahora (antes se avisaba solo el que se veía).
+        guardados = [m for m in (cfg.get("ntfy_marcos_vigilados") or []) if m in OPCIONES_MARCO]
+        st.session_state["ntfy_marcos_vigilados"] = guardados or [
+            marco_activo if marco_activo in OPCIONES_MARCO else OPCIONES_MARCO[0]
+        ]
 
     alcance_ntfy_opciones = ["General", "Solo favoritos", "Activos específicos"]
     if "ntfy_alcance_radio" not in st.session_state:
@@ -604,6 +603,51 @@ def render_notificaciones(
         if ntfy_activo and not modo_replay_activo and not ntfy_movil_senales and not browser_notif_senales:
             st.caption("ℹ️ Activa al menos un canal (app móvil o navegador) para recibir notificaciones.")
 
+        marco_cfg = marco_activo if marco_activo in OPCIONES_MARCO else OPCIONES_MARCO[0]
+        st.divider()
+        ntfy_marcos_vigilados = st.multiselect(
+            "⏱️ Marcos vigilados:",
+            options=OPCIONES_MARCO,
+            key="ntfy_marcos_vigilados",
+            disabled=deshab_senales,
+            placeholder="Ningún marco",
+            help=(
+                "Se avisan las señales de estos marcos, cada uno con sus propios ajustes y activos, aunque "
+                "estés viendo otro. Solo se calculan estos marcos (y el que estás viendo, para la tabla). "
+                "Los activos de cada marco se editan abajo al ver ese marco en ⏱️ Marco Temporal Global. "
+                "Varios marcos a la vez requieren el motor en segundo plano."
+            ),
+        )
+        marco_vigilado = marco_cfg in (ntfy_marcos_vigilados or [])
+        if not deshab_senales:
+            if not ntfy_marcos_vigilados:
+                st.caption("ℹ️ Sin marcos vigilados no se avisan señales.")
+            else:
+                sin_ajustes = config_por_marco.marcos_sin_ajustes_motor(ntfy_marcos_vigilados)
+                if sin_ajustes:
+                    st.caption(
+                        "⚠️ Visita una vez " + ", ".join(sin_ajustes) + " para que el motor tenga sus ajustes; "
+                        "hasta entonces no se vigila."
+                    )
+            st.caption(
+                f"Lo que se avisa en **{marco_cfg}** (señales, movimientos fuertes y sus activos) se elige abajo"
+                + ("." if marco_vigilado else " (no vigilado: agrégalo para editarlo).")
+            )
+            if not marco_vigilado:
+                def _vigilar_marco_actual() -> None:
+                    actuales = set(st.session_state.get("ntfy_marcos_vigilados") or []) | {marco_cfg}
+                    st.session_state["ntfy_marcos_vigilados"] = [m for m in OPCIONES_MARCO if m in actuales]
+
+                st.button(
+                    f"➕ Vigilar {marco_cfg}",
+                    key="btn_ntfy_vigilar_marco_actual",
+                    on_click=_vigilar_marco_actual,
+                    use_container_width=True,
+                    help=f"Agrega {marco_cfg}, el marco que estás viendo, a los marcos vigilados.",
+                )
+        # Sin vigilar, este marco no avisa: sus activos se ven pero no se editan.
+        deshab_marco = deshab_senales or not marco_vigilado
+
         st.divider()
         ntfy_alertar_desaceleracion = st.checkbox(
             "Alertar desaceleración y quiebres de salida",
@@ -616,7 +660,7 @@ def render_notificaciones(
             ),
         )
         if ntfy_alertar_desaceleracion and deteccion_desaceleracion_activa:
-            _render_alcance_aviso("desac", todos_los_activos, deshab_senales, activos_radar)
+            _render_alcance_aviso("desac", todos_los_activos, deshab_marco, activos_radar)
             st.divider()
         if divergencia_visible:
             def _guardar_pref_divergencia() -> None:
@@ -640,7 +684,7 @@ def render_notificaciones(
         # Elección guardada del usuario (se conserva en otros marcos); fuera de 5m no se envía nada.
         ntfy_aviso_divergencia = bool(st.session_state.get("_pref_ntfy_aviso_divergencia", False))
         if divergencia_visible and ntfy_aviso_divergencia and deteccion_divergencia_activa:
-            _render_alcance_aviso("diverg", todos_los_activos, deshab_senales, activos_radar)
+            _render_alcance_aviso("diverg", todos_los_activos, deshab_marco, activos_radar)
             st.divider()
         ntfy_alertar_posiciones = st.checkbox(
             "Alertar SL, TP, +1R y desaceleración en posiciones",
@@ -665,12 +709,15 @@ def render_notificaciones(
                     st.caption(f"⚠️ Tienes posiciones abiertas sin avisos de SL/TP: {', '.join(sin_aviso)}.")
         st.divider()
         ntfy_alertar_senales = st.checkbox(
-            "Alertar señales de COMPRA y VENTA",
+            f"Alertar señales de COMPRA y VENTA en {marco_cfg}",
             key="ntfy_alertar_senales",
-            disabled=deshab_senales,
-            help="Avisa cuando un activo pasa a COMPRA o VENTA. Los activos y el tipo de abajo son solo para este aviso.",
+            disabled=deshab_marco,
+            help=(
+                f"Avisa cuando un activo pasa a COMPRA o VENTA en {marco_cfg}. Cada marco vigilado decide si avisa "
+                "sus señales; los activos y el tipo de abajo son solo para este aviso."
+            ),
         )
-        deshab_alcance = deshab_senales or not ntfy_alertar_senales
+        deshab_alcance = deshab_marco or not ntfy_alertar_senales
         ntfy_alcance = st.radio(
             "Enviar notificaciones a:",
             options=alcance_ntfy_opciones,
@@ -751,7 +798,17 @@ def render_notificaciones(
             st.session_state.setdefault("ntfy_reglas_tickers", ntfy_reglas_tickers)
 
         st.divider()
-        mov_params = _render_movimientos_fuertes(cfg, todos_los_activos, activos_radar, deshab_senales)
+        mov_params = _render_movimientos_fuertes(cfg, todos_los_activos, activos_radar, deshab_marco, marco_cfg)
+        # Los movimientos se miden en los marcos vigilados que tienen el aviso encendido.
+        mov_params["ntfy_mov_marcos"] = [
+            m
+            for m in (ntfy_marcos_vigilados or [])
+            if (
+                mov_params["ntfy_mov_activo"]
+                if m == marco_cfg
+                else bool(config_por_marco.valor_ntfy_de_marco(m, "ntfy_mov_activo", False))
+            )
+        ]
 
         ntfy_tema = _render_topic_editable(ntfy_tema, tema_default)
         if not ntfy_tema and ntfy_movil_senales:
@@ -765,6 +822,7 @@ def render_notificaciones(
     return {
         "ntfy_activo": bool(ntfy_activo),
         "ntfy_alertar_senales": bool(ntfy_alertar_senales),
+        "ntfy_marcos_vigilados": [m for m in OPCIONES_MARCO if m in (ntfy_marcos_vigilados or [])],
         "ntfy_alertar_desaceleracion": bool(ntfy_alertar_desaceleracion),
         "ntfy_alertar_posiciones": bool(ntfy_alertar_posiciones),
         "ntfy_aviso_divergencia": bool(ntfy_aviso_divergencia),

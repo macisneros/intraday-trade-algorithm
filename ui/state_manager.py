@@ -220,6 +220,12 @@ class IntradayStateManager:
         )
         return {
             "marco": "5m",
+            # Ajustes de evaluación y de stop de cada marco (ui/config_por_marco.py): {marco: {clave: valor}}.
+            "config_por_marco": {},
+            "eval_por_marco": {},
+            "ntfy_por_marco": {},
+            # Marcos cuyas señales se notifican (el motor evalúa solo estos y el que se está viendo).
+            "ntfy_marcos_vigilados": [],
             "auto_refresh": True,
             "auto_guardar_config": False,
             "cache_precargada": False,
@@ -463,6 +469,31 @@ class IntradayStateManager:
                 if str(k).strip()
             }
 
+            if "config_por_marco" in mapa:
+                try:
+                    from ui import config_por_marco
+
+                    cfg["config_por_marco"] = config_por_marco.normalizar(json.loads(mapa["config_por_marco"]))
+                except (ValueError, TypeError):
+                    pass
+            if "eval_por_marco" in mapa:
+                try:
+                    from ui import config_por_marco
+
+                    cfg["eval_por_marco"] = config_por_marco.normalizar_eval(json.loads(mapa["eval_por_marco"]))
+                except (ValueError, TypeError):
+                    pass
+            if "ntfy_por_marco" in mapa:
+                try:
+                    from ui import config_por_marco
+
+                    cfg["ntfy_por_marco"] = config_por_marco.normalizar_ntfy(json.loads(mapa["ntfy_por_marco"]))
+                except (ValueError, TypeError):
+                    pass
+            if "ntfy_marcos_vigilados" in mapa:
+                cfg["ntfy_marcos_vigilados"] = [
+                    m for m in (x.strip() for x in str(mapa["ntfy_marcos_vigilados"]).split(",")) if m in cls.MARCOS_VALIDOS
+                ]
             if "marco" in mapa and mapa["marco"] in cls.MARCOS_VALIDOS:
                 cfg["marco"] = mapa["marco"]
             if "auto_refresh" in mapa:
@@ -1301,6 +1332,22 @@ class IntradayStateManager:
                 ),
             },
             {"parametro": "marco", "valor": params["marco"]},
+            {
+                "parametro": "config_por_marco",
+                "valor": json.dumps(params.get("config_por_marco") or {}, ensure_ascii=False, default=str),
+            },
+            {
+                "parametro": "eval_por_marco",
+                "valor": json.dumps(params.get("eval_por_marco") or {}, ensure_ascii=False, default=str),
+            },
+            {
+                "parametro": "ntfy_por_marco",
+                "valor": json.dumps(params.get("ntfy_por_marco") or {}, ensure_ascii=False, default=str),
+            },
+            {
+                "parametro": "ntfy_marcos_vigilados",
+                "valor": ",".join(str(m) for m in (params.get("ntfy_marcos_vigilados") or [])),
+            },
             {"parametro": "auto_refresh", "valor": str(bool(params["auto_refresh"]))},
             {
                 "parametro": "auto_guardar_config",
