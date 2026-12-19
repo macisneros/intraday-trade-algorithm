@@ -50,6 +50,20 @@ _CSS_ABIERTO = """
 """
 
 
+def _iconos_canales(canales_txt: str) -> str:
+    """🌐 si salió en la web; 📱 si llegó al móvil, o 📵 si el móvil la rechazó (ntfy falló o llegó a su
+    límite) y ningún reintento llegó."""
+    canales = set(str(canales_txt or "").split(","))
+    iconos = []
+    if "navegador" in canales:
+        iconos.append(_ICONO_CANAL["navegador"])
+    if "movil" in canales:
+        iconos.append(_ICONO_CANAL["movil"])
+    elif historial.CANAL_SIN_MOVIL in canales:
+        iconos.append("📵")
+    return " ".join(iconos)
+
+
 def _cuerpo(f: dict, activos_filtro) -> str:
     """Texto de la notificación; si nombra varios activos, resalta los que se están filtrando."""
     texto = html.escape(f["mensaje"])
@@ -188,7 +202,7 @@ def render_panel_notificaciones() -> None:
         visto = int(ss.get("_notif_visto_al_abrir", 0))
         for f in filas[:limite]:
             col_txt, col_x = st.columns([6, 1], gap="small")
-            canales = " ".join(_ICONO_CANAL.get(c, "") for c in f["canales"].split(","))
+            canales = _iconos_canales(f["canales"])
             nueva = '<span class="notif-nueva">● Nueva</span> · ' if f["id"] > visto else ""
             col_txt.html(
                 f'<div class="notif-titulo">{html.escape(f["titulo"])}</div>'

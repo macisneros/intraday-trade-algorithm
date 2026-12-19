@@ -166,6 +166,8 @@ class BrowserNotifier:
         `notificaciones` viene del historial, de más nueva a más vieja. La primera vez solo repite los de los
         últimos SEGUNDOS_RECIENTES, para no soltar de golpe los antiguos al abrir la página. Las alertas de
         precio no se repiten: la interfaz ya las manda a los dos canales a la vez."""
+        from ui import historial_notificaciones
+
         desde = st.session_state.get(ESPEJO_DESDE_KEY)
         if desde is None:
             limite = time.time() - SEGUNDOS_RECIENTES
@@ -177,14 +179,14 @@ class BrowserNotifier:
         n = 0
         for f in reversed(candidatas):
             canales = f["canales"].split(",")
-            if "movil" not in canales or "navegador" in canales or f.get("tipo") == "Precio":
+            # Lo que llegó al móvil, y también lo que el motor no pudo enviarle (ntfy falló o llegó al límite).
+            enviada_por_motor = "movil" in canales or historial_notificaciones.CANAL_SIN_MOVIL in canales
+            if not enviada_por_motor or "navegador" in canales or f.get("tipo") == "Precio":
                 continue
             if (f["titulo"], f["mensaje"]) in conocidos:
                 continue
             cls.encolar_evento(titulo=f["titulo"], cuerpo=f["mensaje"], sonido=sonido, tag=f"warren-movil-{f['id']}")
-            # También salió por la web: el historial lo muestra con los dos iconos.
-            from ui import historial_notificaciones
-
+            # También salió por la web: el historial lo muestra con su icono.
             historial_notificaciones.agregar_canal(f["id"], "navegador")
             n += 1
         ids = [int(f["id"]) for f in notificaciones]

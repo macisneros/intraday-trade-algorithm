@@ -275,6 +275,12 @@ class NtfyNotifier:
         if self.registrar_historial:
             historial_notificaciones.registrar(titulo, mensaje, canal)
 
+    def _registrar_sin_movil(self, titulo: str, mensaje: str) -> None:
+        """El motor no pudo enviar al móvil: queda en el historial para que la web lo muestre (con 🌐) y no
+        se pierda. En la interfaz no hace falta: ella misma lo muestra en la web y lo registra."""
+        if not self.modo_async:
+            self._registrar_en_historial(titulo, mensaje, historial_notificaciones.CANAL_SIN_MOVIL)
+
     def _segundos_cooldown_restantes(self) -> float:
         with _NTFY_RED_LOCK:
             hasta = _NTFY_COOLDOWN_HASTA.get(self.base_url, 0.0)
@@ -742,7 +748,9 @@ class NtfyNotifier:
         prioridad: str = "default",
         tags: str | None = None,
         ignorar_cooldown: bool = False,
+        registrar: bool = True,
     ) -> bool:
+        """Envía a ntfy. Con `registrar` en False no lo anota en el historial (lo hace quien llama)."""
         if not mensaje:
             st.session_state["ntfy_ultimo_diagnostico"] = "Mensaje vacío"
             return False
@@ -759,6 +767,8 @@ class NtfyNotifier:
                 st.session_state["ntfy_ultimo_diagnostico"] = (
                     f"ntfy temporalmente inaccesible (reintento en {int(rest) + 1}s)"
                 )
+                if registrar:
+                    self._registrar_sin_movil(titulo, mensaje)
                 return False
 
         url = f"{self.base_url}/{self.tema}"
@@ -779,14 +789,19 @@ class NtfyNotifier:
             diag = f"HTTP {resp.status_code} -> {url}"
             if ok:
                 self._registrar_exito_red(diag)
-                self._registrar_en_historial(titulo, mensaje, "movil")
+                if registrar:
+                    self._registrar_en_historial(titulo, mensaje, "movil")
             else:
                 self._registrar_fallo_red(diag)
+                if registrar:
+                    self._registrar_sin_movil(titulo, mensaje)
             st.session_state["ntfy_ultimo_diagnostico"] = diag
             return ok
         except Exception as exc:
             diag = f"Error red ntfy: {exc}"
             self._registrar_fallo_red(diag)
+            if registrar:
+                self._registrar_sin_movil(titulo, mensaje)
             st.session_state["ntfy_ultimo_diagnostico"] = diag
             return False
 
@@ -1481,9 +1496,10 @@ class NtfyNotifier:
         return enviados
 
     def _enviar_nuevas_agrupadas(self, nuevas: list[dict], marco: str) -> list[dict]:
-        """Varias señales nuevas en un solo mensaje, las más fuertes arriba (|confluencia|, luego RVOL).
-        Si no caben en un mensaje de ntfy se parten en varios, sin cortar ninguna. Devuelve las que se
-        entregaron; las de un mensaje que falló se reintentan en el siguiente ciclo."""
+        """Cerca del límite de ntfy: varias señales nuevas en un solo mensaje al móvil, las más fuertes
+        arriba (|confluencia|, luego RVOL). Si no caben en un mensaje se parten en varios, sin cortar
+        ninguna. Solo se agrupa el móvil: en el historial (y por tanto en la web) cada señal queda como su
+        aviso individual. Devuelve las que llegaron; las de un mensaje que falló se reintentan."""
         ordenadas = sorted(nuevas, key=lambda c: c["orden"])
         lineas = [f"{c['ticker']} {c['veredicto']} · {c['confluencia']} | RVOL {c['rvol']}" for c in ordenadas]
         partes: list[list[int]] = [[]]
@@ -1499,16 +1515,23 @@ class NtfyNotifier:
         total = len(ordenadas)
         for num, idxs in enumerate(partes, start=1):
             titulo = f"🆕 Señales nuevas en {marco}: {total}" + (f" ({num}/{len(partes)})" if len(partes) > 1 else "")
-            mensaje = "\n".join(lineas[i] for i in idxs)
-            nav_ok = self._notificar_navegador(
-                titulo=titulo, mensaje=mensaje, tags="rocket", tag_id=f"warren-nuevas-{marco}-{num}", firma_dedup=mensaje
+            ok = self.enviar(
+                mensaje="\n".join(lineas[i] for i in idxs), titulo=titulo, tags="rocket", registrar=False
             )
-            ok = self.enviar(mensaje=mensaje, titulo=titulo, tags="rocket") if self.ntfy_senales_activo else nav_ok
-            if ok:
-                entregadas.extend(ordenadas[i] for i in idxs)
+            for i in idxs:
+                c = ordenadas[i]
+                titulo_ind = f"🆕 Warren Strategy · {c['ticker']}"
+                texto_ind = (
+                    f"{c['veredicto']} en {c['ticker']} ({marco})\n"
+                    f"Confluencia: {c['confluencia']} | RVOL: {c['rvol']}"
+                )
+                if ok:
+                    self._registrar_en_historial(titulo_ind, texto_ind, "movil")
+                    entregadas.append(c)
+                else:
+                    self._registrar_sin_movil(titulo_ind, texto_ind)
         return entregadas
 
-    @staticmethod
     def _velas_desde(df, ts) -> int | None:
         """Velas de `df` transcurridas desde `ts` (0 = `ts` es la última vela)."""
         if not isinstance(df, pd.DataFrame) or df.empty or not isinstance(df.index, pd.DatetimeIndex):

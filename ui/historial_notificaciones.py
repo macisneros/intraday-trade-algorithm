@@ -16,6 +16,11 @@ from zoneinfo import ZoneInfo
 MAX_ENTRADAS = 5000
 # La interfaz y el motor pueden enviar el mismo aviso por canales distintos: dentro de este plazo es uno solo.
 SEGUNDOS_MISMO_AVISO = 15 * 60
+# Canal de un aviso que el motor no pudo enviar al móvil (ntfy falló o llegó a su límite). La web lo
+# muestra igual; si un reintento llega al móvil, se suma a la misma fila.
+CANAL_SIN_MOVIL = "sin_movil"
+# Un aviso que no llegó al móvil se reintenta en cada ciclo: en este plazo es la misma fila.
+SEGUNDOS_PENDIENTE_MOVIL = 12 * 3600
 
 TIPOS = ("Señales", "Resumen", "Desaceleración", "Posiciones", "Mov. fuertes", "Divergencia", "Precio")
 FECHAS = ("Hoy", "7 días", "Todas")
@@ -78,16 +83,22 @@ def registrar(titulo: str, mensaje: str, canal: str, ahora: float | None = None)
         with closing(_conectar()) as con, con:
             con.execute("BEGIN IMMEDIATE")
             igual = con.execute(
-                "SELECT id, canales FROM notificaciones WHERE titulo = ? AND mensaje = ? AND creada >= ? "
+                "SELECT id, creada, canales FROM notificaciones WHERE titulo = ? AND mensaje = ? AND creada >= ? "
                 "ORDER BY id DESC LIMIT 1",
-                (titulo, mensaje, ahora - SEGUNDOS_MISMO_AVISO),
+                (titulo, mensaje, ahora - SEGUNDOS_PENDIENTE_MOVIL),
             ).fetchone()
-            if igual is not None and canal not in igual["canales"].split(","):
-                con.execute(
-                    "UPDATE notificaciones SET canales = ? WHERE id = ?",
-                    (f"{igual['canales']},{canal}", igual["id"]),
-                )
-                return
+            if igual is not None:
+                canales = igual["canales"].split(",")
+                reciente = float(igual["creada"]) >= ahora - SEGUNDOS_MISMO_AVISO
+                pendiente_movil = CANAL_SIN_MOVIL in canales and "movil" not in canales
+                if reciente or pendiente_movil:
+                    # El mismo aviso: se suma el canal a su fila (o ya estaba y no se repite).
+                    if canal not in canales:
+                        con.execute(
+                            "UPDATE notificaciones SET canales = ? WHERE id = ?",
+                            (f"{igual['canales']},{canal}", igual["id"]),
+                        )
+                    return
             con.execute(
                 "INSERT INTO notificaciones (creada, titulo, mensaje, canales) VALUES (?, ?, ?, ?)",
                 (ahora, titulo, mensaje, canal),
