@@ -218,7 +218,10 @@ describe('BarraAjustes', () => {
     expect(screen.getByRole('button', { name: /Guardar Configuración/ })).toBeDisabled();
     await user.clear(capital);
     await user.type(capital, '30000');
-    expect(await screen.findByText('⚠️ Cambios sin guardar')).toBeInTheDocument();
+    const aviso = await screen.findByLabelText('Cambios sin guardar');
+    expect(within(aviso).getByText('✏️ Cambios sin guardar')).toBeInTheDocument();
+    expect(within(aviso).getByText('Generales')).toBeInTheDocument();
+    expect(aviso).toHaveTextContent('Capital: 25000 → 30000');
     await user.click(screen.getByRole('button', { name: /Guardar Configuración/ }));
     await waitFor(() => expect(onGuardado).toHaveBeenCalled());
     const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
@@ -234,6 +237,7 @@ describe('BarraAjustes', () => {
     const mult = screen.getByLabelText('Multiplicador ATR (SL)');
     await user.clear(mult);
     await user.type(mult, '2.5');
+    expect(await screen.findByLabelText('Cambios sin guardar')).toHaveTextContent(/Propios de 1h.*Multiplicador ATR del stop: .* → 2\.5/);
     await user.click(screen.getByRole('button', { name: /Guardar Configuración/ }));
     await waitFor(() => {
       const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');

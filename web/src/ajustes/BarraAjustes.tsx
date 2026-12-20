@@ -4,6 +4,7 @@ import {
   ActionIcon,
   Alert,
   Badge,
+  Box,
   Button,
   Checkbox,
   Divider,
@@ -34,6 +35,7 @@ import {
 } from '../api/cliente';
 import type { AvanzadosMarco, MacroResponse, NotificacionesAjustesResponse } from '../api/tipos';
 import { SeccionMacro } from './SeccionMacro';
+import { MAX_LINEAS_CAMBIOS, lineasDeCambios, type LineaCambio } from './cambiosPendientes';
 import { SeccionAvanzados } from './SeccionAvanzados';
 import { SeccionVistas } from './SeccionVistas';
 import { SeccionNotificaciones } from './SeccionNotificaciones';
@@ -232,6 +234,24 @@ export function BarraAjustes({ onGuardado }: Props) {
     }
     return salida;
   }, [ntfyEditado, ntfyOriginal]);
+  // Detalle de «✏️ Cambios sin guardar»: por marco (stop, avanzados, notificaciones) y generales.
+  const detalleCambios = useMemo(() => {
+    const marcos: { marco: string; lineas: LineaCambio[] }[] = [];
+    for (const m of MARCOS) {
+      const lineas = [
+        ...(cambiosStop[m] && config ? lineasDeCambios(leerStop(config, m), cambiosStop[m]) : []),
+        ...(cambiosAvz[m] ? lineasDeCambios((avzOriginal[m]?.valores as Valores) ?? {}, cambiosAvz[m]) : []),
+        ...(cambiosNtfy[m] ? lineasDeCambios((ntfyOriginal[m]?.marco_valores as Valores) ?? {}, cambiosNtfy[m]) : []),
+      ];
+      if (lineas.length) marcos.push({ marco: m, lineas });
+    }
+    const origGen: Valores = {
+      ...originalCompartidos,
+      ...((macro?.valores as Valores | undefined) ?? {}),
+      ...(ntfyGenOriginal ?? {}),
+    };
+    return { marcos, generales: lineasDeCambios(origGen, cambiosCompartidos) };
+  }, [cambiosStop, cambiosAvz, cambiosNtfy, cambiosCompartidos, config, avzOriginal, ntfyOriginal, originalCompartidos, macro, ntfyGenOriginal]);
   const hayCambios =
     Object.keys(cambiosCompartidos).length > 0 ||
     Object.keys(cambiosStop).length > 0 ||
@@ -1081,11 +1101,14 @@ export function BarraAjustes({ onGuardado }: Props) {
       {(!autoGuardarOn || hayCambios || feedback) && (
         <Paper withBorder p="xs" radius="md" className="pie-ajustes">
           <Stack gap="xs">
-            {hayCambios && (
-              <Text size="xs" c={autoGuardarOn ? 'teal' : 'yellow'}>
-                {autoGuardarOn ? '💾 Guardando cambios automáticamente…' : '⚠️ Cambios sin guardar'}
-              </Text>
-            )}
+            {hayCambios &&
+              (autoGuardarOn ? (
+                <Text size="xs" c="teal">
+                  💾 Guardando cambios automáticamente…
+                </Text>
+              ) : (
+                <AvisoCambiosPendientes detalle={detalleCambios} />
+              ))}
             {feedback && (
               <Alert color={COLOR_FEEDBACK[feedback.nivel]} variant="light" p="xs" withCloseButton onClose={() => setFeedback(null)}>
                 <Text size="xs">{feedback.texto}</Text>
@@ -1158,5 +1181,54 @@ function BloqueCapital({
         </Alert>
       ) : null}
     </Stack>
+  );
+}
+
+/** «✏️ Cambios sin guardar» con cada ajuste distinto (máx. 25 líneas), como en la barra lateral de Streamlit. */
+function AvisoCambiosPendientes({ detalle }: { detalle: { marcos: { marco: string; lineas: LineaCambio[] }[]; generales: LineaCambio[] } }) {
+  let restantes = MAX_LINEAS_CAMBIOS;
+  const bloques: { titulo: string; lineas: LineaCambio[]; extra: number }[] = [];
+  const agregar = (titulo: string, lineas: LineaCambio[]) => {
+    if (!lineas.length) return;
+    const visibles = lineas.slice(0, Math.max(restantes, 0));
+    restantes -= visibles.length;
+    bloques.push({ titulo, lineas: visibles, extra: lineas.length - visibles.length });
+  };
+  for (const { marco, lineas } of detalle.marcos) agregar(`Propios de ${marco}`, lineas);
+  agregar('Generales', detalle.generales);
+  return (
+    <Alert color="yellow" variant="light" p="xs" aria-label="Cambios sin guardar">
+      <Stack gap={4}>
+        <Text size="xs" fw={700}>
+          ✏️ Cambios sin guardar
+        </Text>
+        {bloques.map((b) => (
+          <div key={b.titulo}>
+            <Text size="xs" fw={700}>
+              {b.titulo}
+            </Text>
+            <Box component="ul" m={0} pl="md">
+              {b.lineas.map((l, i) => (
+                <li key={i}>
+                  <Text size="xs" component="span">
+                    {l.nombre}: <b>{l.antes}</b> → <b>{l.ahora}</b>
+                  </Text>
+                </li>
+              ))}
+              {b.extra > 0 ? (
+                <li>
+                  <Text size="xs" component="span">
+                    … y {b.extra} más
+                  </Text>
+                </li>
+              ) : null}
+            </Box>
+          </div>
+        ))}
+        <Text size="xs" fs="italic" c="dimmed">
+          Si no guardas, se descartan al recargar la página.
+        </Text>
+      </Stack>
+    </Alert>
   );
 }
