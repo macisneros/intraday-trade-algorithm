@@ -1,6 +1,6 @@
 """Escáner Pre-Market de Gappers (04:00–09:29 NY) sin Streamlit.
 
-Reutiliza `data_loader.YFinanceMultiTimeframeHandler` y `scanner.IntradayScanner.generar_escaner_premarket`.
+Reutiliza `market_data.YFinanceMultiTimeframeHandler` y `scanner.IntradayScanner.generar_escaner_premarket`.
 Este módulo NO importa streamlit ni ui/.
 """
 from __future__ import annotations
@@ -54,7 +54,7 @@ def descargar_datos_premarket(
     periodo_1d: str = "1mo",
 ) -> dict[str, dict[str, pd.DataFrame]]:
     """Descarga en lote velas 5m (prepost=True) y 1D para el escáner pre-market."""
-    from data_loader import YFinanceMultiTimeframeHandler
+    from market_data import YFinanceMultiTimeframeHandler
 
     tks = list(dict.fromkeys(str(t).strip().upper() for t in tickers if str(t).strip()))
     if not tks:

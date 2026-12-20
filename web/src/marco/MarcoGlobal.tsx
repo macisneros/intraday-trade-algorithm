@@ -1,6 +1,6 @@
 import { SegmentedControl, Tooltip } from '@mantine/core';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { cambiarMarcoGlobal, obtenerConfig } from '../api/cliente';
+import { cambiarMarcoGlobal, ErrorApi, obtenerConfig } from '../api/cliente';
 import { MARCOS_TEMPORALES } from '../api/tipos';
 import { MarcoContext, useMarcoGlobal } from './useMarcoGlobal';
 
@@ -77,7 +77,15 @@ export function MarcoGlobalProvider({
         .then((r) => {
           if (r.cambiado) onCambiado?.();
         })
-        .catch((e) => setError(e instanceof Error ? e.message : 'No se pudo guardar el marco.'))
+        .catch((e) =>
+          setError(
+            e instanceof ErrorApi && (e.status === 404 || e.status === 405)
+              ? 'La API en marcha es de una versión anterior: reinicia la app para poder guardar el marco.'
+              : e instanceof Error
+                ? e.message
+                : 'No se pudo guardar el marco.',
+          ),
+        )
         .finally(() => {
           pendiente.current -= 1;
           setGuardando(false);

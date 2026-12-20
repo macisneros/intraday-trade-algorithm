@@ -155,3 +155,29 @@ class TestApiMarcoGlobal(unittest.TestCase):
         r = self.client.put("/api/ajustes/marco", json={"marco": "1h"}, headers={"Origin": "http://evil.example"})
         self.assertEqual(r.status_code, 403)
         self.assertEqual(config_persistencia.cargar_configuracion()["marco"], "5m")
+
+
+class TestPreMarketDescarga(unittest.TestCase):
+    """🌅 Escáner Pre-Market: descarga con el mismo proveedor que Streamlit (`market_data`)."""
+
+    def test_descarga_usa_el_proveedor_de_market_data(self):
+        import pandas as pd
+
+        from nucleo import premarket_datos
+
+        class _ProveedorFalso:
+            llamadas: list = []
+
+            def _descargar_lote_yf(self, tks, **kw):
+                _ProveedorFalso.llamadas.append(kw["intervalo"])
+                return {}
+
+            def _extraer_df_ticker(self, raw, tk, unico=False):
+                return pd.DataFrame()
+
+            def _preparar_intradia(self, df, usar_prepost=False):
+                return pd.DataFrame()
+
+        with patch("market_data.YFinanceMultiTimeframeHandler", _ProveedorFalso):
+            premarket_datos.descargar_datos_premarket(["AAPL"])
+        self.assertEqual(_ProveedorFalso.llamadas, ["5m", "1d"])
