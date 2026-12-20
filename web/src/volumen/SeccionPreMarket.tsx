@@ -21,6 +21,7 @@ import { usePrecargarCache } from '../cache/useTickerCache';
 import { MenuTabla } from '../tablas/MenuTabla';
 import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
+import { esTextoONulo, usePersistente } from '../util/usePersistente';
 
 const UNIVERSOS = [
   'Radar + Líderes líquidos (~35)',
@@ -57,7 +58,7 @@ function formatearCeldaPre(col: string, val: unknown): string {
 }
 
 export function SeccionPreMarket({ onRadarCambiado }: { onRadarCambiado?: () => void } = {}) {
-  const [abierto, setAbierto] = useState<string | null>(null);
+  const [abierto, setAbierto] = usePersistente<string | null>('warren.premarket.abierto', null, esTextoONulo);
   const [universo, setUniverso] = useState<string>(UNIVERSOS[0]);
   const [extras, setExtras] = useState<string>('');
   const [dirGap, setDirGap] = useState<string>('Todos');

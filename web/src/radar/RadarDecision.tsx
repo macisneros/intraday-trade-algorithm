@@ -28,6 +28,7 @@ import { MapasCalor } from './MapasCalor';
 import { PosicionRapida } from './PosicionRapida';
 import { TablaRadar } from './TablaRadar';
 import { SeccionPreMarket } from '../volumen/SeccionPreMarket';
+import { esListaTextos, usePersistente } from '../util/usePersistente';
 
 const CLAVE_MARCO = 'warren.radar.marco';
 const REFRESCO_MS = 60_000;
@@ -102,7 +103,7 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
   const [tickersCacheFallback, setTickersCacheFallback] = useState<string[]>([]);
   const [guardandoFav, setGuardandoFav] = useState(false);
   const [encendiendoVistas, setEncendiendoVistas] = useState(false);
-  const [seccionesAbiertas, setSeccionesAbiertas] = useState<string[]>(['heatmaps']);
+  const [seccionesAbiertas, setSeccionesAbiertas] = usePersistente<string[]>('warren.radar.secciones', ['heatmaps'], esListaTextos);
   const abortRef = useRef<AbortController | null>(null);
   const { sincronizar: sincronizarCache } = useTickerCache();
 

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -183,6 +183,8 @@ describe('BarraAjustes', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    // Cada prueba empieza con las secciones por defecto (se recuerdan en el navegador).
+    window.localStorage.clear();
     fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/api/config') return json(CONFIG);
       if (url === '/api/ajustes/macro') return json(MACRO);
@@ -367,5 +369,17 @@ describe('BarraAjustes', () => {
       },
       { timeout: 2500 },
     );
+  });
+
+  it('recuerda las secciones que cerraste al volver a abrir la barra', async () => {
+    const user = userEvent.setup();
+    renderBarra();
+    const riesgo = await screen.findByRole('button', { name: '💼 Gestión de Riesgo' });
+    expect(riesgo).toHaveAttribute('aria-expanded', 'true');
+    await user.click(riesgo);
+    expect(riesgo).toHaveAttribute('aria-expanded', 'false');
+    cleanup();
+    renderBarra();
+    expect(await screen.findByRole('button', { name: '💼 Gestión de Riesgo' })).toHaveAttribute('aria-expanded', 'false');
   });
 });

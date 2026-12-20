@@ -53,6 +53,7 @@ import {
   separarTickers,
   type Valores,
 } from './campos';
+import { esListaTextos, usePersistente } from '../util/usePersistente';
 
 interface Props {
   /** Se llama tras guardar, para que las pantallas vuelvan a pedir sus datos. */
@@ -103,7 +104,7 @@ export function BarraAjustes({ onGuardado }: Props) {
   const [errorAvz, setErrorAvz] = useState<string | null>(null);
   const [macro, setMacro] = useState<MacroResponse | null>(null);
   const [macroEdit, setMacroEdit] = useState<Valores>({});
-  const [abiertos, setAbiertos] = useState<string[]>(['cfg', 'radar', 'riesgo']);
+  const [abiertos, setAbiertos] = usePersistente<string[]>('warren.ajustes.secciones', ['cfg', 'radar', 'riesgo'], esListaTextos);
   const [marcoNtfy, setMarcoNtfy] = useState<string>('5m');
   const [ntfyOriginal, setNtfyOriginal] = useState<Record<string, NotificacionesAjustesResponse>>({});
   const [ntfyGenOriginal, setNtfyGenOriginal] = useState<Valores | null>(null);
