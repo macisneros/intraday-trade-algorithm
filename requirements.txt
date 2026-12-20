@@ -7,3 +7,6 @@ requests>=2.34.2,<3
 streamlit>=1.67.0,<2
 plotly>=7.2.0,<8
 watchdog
+fastapi>=0.168.0,<1
+uvicorn>=0.55.0,<1
+httpx>=0.29.0,<1
