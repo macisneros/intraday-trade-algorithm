@@ -445,7 +445,7 @@ class NtfyEventosMixin:
     ) -> int:
         """Avisa (app móvil y/o navegador) de subidas y caídas fuertes según su casilla del menú
         🔔 Notificaciones. Tiene sus propios activos: no usa el alcance ni el tipo de señal."""
-        from ui import movimientos_fuertes as mf
+        from nucleo import movimientos_fuertes as mf
 
         cfg = mf.normalizar_config(params)
         marcos = cfg["ntfy_mov_marcos"]

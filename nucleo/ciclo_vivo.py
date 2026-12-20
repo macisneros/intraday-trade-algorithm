@@ -30,7 +30,7 @@ class _SesionSinInterfaz(dict):
 
 def preparar_entorno_sin_interfaz() -> None:
     """
-    Prepara el proceso del motor fuera de Streamlit silenciando avisos de caché sin servidor.
+    Prepara el proceso del motor fuera de Streamlit.
     Solo se llama desde motor.py (nunca dentro de la interfaz).
     """
     global _ENTORNO_LISTO
@@ -44,15 +44,6 @@ def preparar_entorno_sin_interfaz() -> None:
         "streamlit.runtime.state.session_state_proxy",
     ):
         logging.getLogger(nombre).setLevel(logging.ERROR)
-    try:
-        from streamlit import logger as _st_logger
-
-        _st_logger.set_log_level("error")  # también aplica a los registros que se creen después
-    except Exception:
-        pass
-    from ui import market_service as _ms  # noqa: F401  (registra sus cachés antes de silenciar)
-
-    # Fuera de Streamlit, sus avisos de «modo sin servidor» son ruido: se silencian.
     for nombre in list(logging.root.manager.loggerDict):
         if nombre.startswith("streamlit"):
             logging.getLogger(nombre).setLevel(logging.ERROR)
@@ -395,7 +386,7 @@ def _avisar_posiciones(notificador, params: dict, advisor, cuadro_est, marco: st
     if not notificador.alertar_posiciones or not notificador.puede_entregar_senales:
         return 0
     from positions_manager import PositionManager
-    from ui.market_service import MarketDataService
+    from nucleo.market_service import MarketDataService
 
     abiertas = [
         p
@@ -426,7 +417,7 @@ def _avisar_posiciones(notificador, params: dict, advisor, cuadro_est, marco: st
 def ejecutar_ciclo(memoria: dict) -> dict:
     """Corre un ciclo completo. Devuelve un resumen (para el registro del motor)."""
     from signal_history import SignalHistoryManager
-    from ui.market_service import MarketDataService
+    from nucleo.market_service import MarketDataService
 
     foto = motor_estado.leer_foto_config()
     if not foto or not isinstance(foto.get("params"), dict):

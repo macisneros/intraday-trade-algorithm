@@ -68,6 +68,8 @@ with _RELOAD_LOCK:
         "nucleo.firmas_eval",
         "nucleo.motor_estado",
         "nucleo.cola_trabajos",
+        "nucleo.market_service",
+        "nucleo.retro_background",
         "ui.alcances_avisos",
         "ui.movimientos_fuertes",
         "ui.historial_notificaciones",

@@ -49,8 +49,7 @@ def _hilo_latido(detener: threading.Event, estado: dict) -> None:
 
 def _hilo_cola_trabajos(detener: threading.Event, estado: dict) -> None:
     """Procesa los trabajos que encarga la interfaz (p. ej. grabaciones retrospectivas)."""
-    from nucleo import cola_trabajos
-    from ui import retro_background
+    from nucleo import cola_trabajos, retro_background
 
     ejecutores = {retro_background.TIPO_COLA: retro_background.ejecutar_trabajo_de_cola}
     try:
