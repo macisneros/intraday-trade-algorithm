@@ -221,7 +221,7 @@ def escanear_premarket(cuerpo: PreMarketRequest, request: Request) -> dict:
         horario_extendido=horario_ext,
     )
     res["columnas"] = [
-        {"id": cid, "etiqueta": etq, "ayuda": "", "formato": fmt}
+        {"id": cid, "etiqueta": etq, "ayuda": premarket_datos.AYUDAS_PREMARKET.get(cid, ""), "formato": fmt}
         for cid, etq, fmt in premarket_datos.COLUMNAS_PREMARKET
     ]
     return sanear_json(res)

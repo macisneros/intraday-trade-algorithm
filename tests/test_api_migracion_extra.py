@@ -206,6 +206,10 @@ class TestApiMigracionExtra(unittest.TestCase):
         self.assertEqual(body["filas"][0]["Ticker"], "NVDA")
         self.assertAlmostEqual(body["filas"][0]["Gap_%"], 4.8, places=1)
         self.assertEqual(body["filas"][0]["En_Radar"], "✅")
+        # Cada cabecera lleva su ayuda (tooltip), como en Streamlit.
+        ayudas = {c["id"]: c["ayuda"] for c in body["columnas"]}
+        self.assertTrue(all(ayudas.values()), ayudas)
+        self.assertIn("Semáforo objetivo", ayudas["Lectura_Pre"])
 
     def test_estado_global_copiar_marco_restablecer_y_deshacer_preset(self):
         # Estado global sin velas publicadas responde 200 sin secretos

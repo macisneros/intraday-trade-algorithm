@@ -13,6 +13,7 @@ import {
   Table,
   Text,
   TextInput,
+  Tooltip,
 } from '@mantine/core';
 import { escanearPreMarketApi, guardarAjustes, obtenerConfig } from '../api/cliente';
 import type { FilaRadar, PreMarketResponse } from '../api/tipos';
@@ -20,6 +21,7 @@ import { BarraGuardarCache, BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache } from '../cache/useTickerCache';
 import { MenuTabla } from '../tablas/MenuTabla';
 import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
+import { renderAyuda } from '../radar/AyudaMarkdown';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
 import { esTextoONulo, usePersistente } from '../util/usePersistente';
 
@@ -291,7 +293,20 @@ export function SeccionPreMarket({ onRadarCambiado }: { onRadarCambiado?: () => 
                       <Table.Thead>
                         <Table.Tr>
                           {datos.columnas.map((c) => (
-                            <Table.Th key={c.id}>{c.etiqueta}</Table.Th>
+                            <Table.Th key={c.id}>
+                              <Tooltip
+                                label={renderAyuda(c.ayuda || c.etiqueta)}
+                                multiline
+                                w={320}
+                                withArrow
+                                openDelay={250}
+                                events={{ hover: true, focus: true, touch: true }}
+                              >
+                                <span tabIndex={0} aria-label={c.ayuda ? `${c.etiqueta}: ${c.ayuda}` : c.etiqueta}>
+                                  {c.etiqueta}
+                                </span>
+                              </Tooltip>
+                            </Table.Th>
                           ))}
                         </Table.Tr>
                       </Table.Thead>

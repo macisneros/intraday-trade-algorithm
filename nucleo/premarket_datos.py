@@ -36,6 +36,24 @@ COLUMNAS_PREMARKET: tuple[tuple[str, str, str | None], ...] = (
 )
 
 
+# Ayuda de cada columna al pasar el ratón por la cabecera (mismos textos que el escáner de Streamlit).
+AYUDAS_PREMARKET: dict[str, str] = {
+    "Ticker": "Símbolo bursátil del activo escaneado en la sesión pre-market.",
+    "En_Radar": "Indica con ✅ si este activo ya está en tu Radar principal.",
+    "Sesion": "Fecha de la sesión pre-market escaneada (hora de Nueva York).",
+    "Hora_Pre": "Hora NY de la última vela pre-market (04:00–09:29 NY) usada para el Precio Pre.",
+    "Lectura_Pre": "Semáforo objetivo para priorizar qué mandar al Radar:\n- **🔥 Sigue subiendo ↑ / Sigue bajando ↓**: gap 1.5%–8%, ya rompió el Máx. (o Mín.) de ayer y sigue pegado a ese extremo del rango pre-market (sin devolver el movimiento). Candidato a continuar en esa dirección tras la apertura.\n- **🎯 Nivel clave**: gap 1.0%–8%, aún sin romper y a ≤ 0.5% de Máx./Mín. ayer.\n- **🔄 Posible Gap-Fill**: gap 1.5%–8% con fuerte retroceso/rebote en el rango pre-market.\n- **⚠️ Muy extendido**: |Gap %| ≥ 8% (alto riesgo de latigazo en apertura).\n- **👀 Observar**: gap intermedio (≥ 1%) o volumen pre-market alto (≥ 3% del diario).\n- **⚪ Ruido**: movimiento pequeño (< 1%) sin volumen inusual.",
+    "Precio_Pre": "Último precio registrado durante el horario pre-market (04:00–09:29 NY).",
+    "Cierre_Ayer": "Precio de cierre oficial de la sesión regular anterior (base para calcular el Gap %).",
+    "Gap_%": "Salto porcentual entre el Cierre Ayer y el Precio Pre:\n- **Positivo (+)**: Gap Up (abre más arriba que ayer).\n- **Negativo (-)**: Gap Down (abre más abajo que ayer).\n- Gaps de **1.5% a 8%** suelen ofrecer las mejores jugadas de apertura.",
+    "Vol_Pre": "Acciones negociadas acumuladas en pre-market (04:00–09:29 NY).\n- Nota: Yahoo Finance a veces reporta 0 en velas pre-market; en ese caso el ranking prioriza Gap % y ruptura de niveles de ayer.",
+    "Vol_Pre_%_1D": "Volumen pre-market expresado como % del volumen diario promedio (20 días):\n- **≥ 3%**: interés institucional inusual antes de la apertura.\n- **0.0%**: sin reporte de volumen pre-market desde Yahoo Finance.",
+    "Pos_Rango_Pre_%": "Dónde está el precio dentro del rango Mín–Máx del pre-market (0% = mínimo, 100% = máximo):\n- En **Gap Up**: ≥ 70% confirma fuerza compradora; ≤ 35% sugiere retroceso (Gap-Fill).\n- En **Gap Down**: ≤ 30% confirma presión vendedora; ≥ 65% sugiere rebote (Gap-Fill).",
+    "Cercania_Ayer": "Posición del precio pre-market respecto al Máximo o Mínimo de la sesión anterior:\n- **Sobre Máx. ayer / Bajo Mín. ayer**: ya rompió el rango previo (favorables para continuación).\n- **≤ 0.50% de distancia**: pegado a un nivel clave listo para quiebre o rechazo a las 9:30.",
+    "Score_Gap": "Puntaje de ordenamiento del escáner pre-market:\n- Combina magnitud del **|Gap %|**, impulso por **Vol % 1D** y bono **1.25×** si ya rompió el Máx./Mín. de ayer.",
+}
+
+
 def parsear_tickers_extra(texto: str) -> list[str]:
     limpios: list[str] = []
     vistos: set[str] = set()
