@@ -76,6 +76,11 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
   - `presets.py`: `GET /api/presets` (solo lectura, sin secretos).
   - `ws.py`: `WebSocket /ws/eventos` (empuja notificaciones nuevas, cambios en `datos_vivo.json` y cambios de salud del motor).
 
+### `web/` (frontend React + TypeScript + Vite + Mantine oscuro, solo lectura)
+- `web/vite.config.ts`: servidor de desarrollo en `127.0.0.1:5173` con proxy `/api` → `http://127.0.0.1:8600` y `/ws` → `ws://127.0.0.1:8600`.
+- `web/src/api/`: tipos TypeScript (`tipos.ts`), cliente `fetch` tipado (`cliente.ts`) y hook WebSocket (`useEventosWs.ts`).
+- `web/src/notificaciones/`: pantalla **Panel de notificaciones** (`formato.ts`, `CuerpoNotificacion.tsx`, `TarjetaNotificacion.tsx`, `FiltrosNotificaciones.tsx`, `PanelNotificaciones.tsx`) con pruebas Vitest + Testing Library (`formato.test.ts`, `PanelNotificaciones.test.tsx`).
+
 ### `ui/` (interfaz Streamlit y adaptadores delgados)
 - **Orquestador principal:**
   - `ui/app.py`: controlador principal Streamlit, guarda `sys.path`, recarga automática (`_ORDEN_RECARGA`) y `@st.fragment` en vivo.
@@ -134,6 +139,15 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
   .venv\Scripts\python -m uvicorn api.main:app --host 127.0.0.1 --port 8600
   ```
   Documentación interactiva disponible en `http://127.0.0.1:8600/docs`. Nunca exponer en `0.0.0.0`.
+- **Frontend React (`web/`, solo desarrollo en `127.0.0.1:5173`):**
+  ```bash
+  cd web
+  npm install        # primera vez
+  npm run dev        # abre http://127.0.0.1:5173 (requiere la API en 127.0.0.1:8600)
+  npm run build      # compila producción en web/dist/
+  npm run test       # pruebas Vitest + Testing Library
+  npm run lint       # ESLint
+  ```
 
 ---
 
