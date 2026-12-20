@@ -81,7 +81,12 @@ def listar_notificaciones(
             por_defecto=[],
         )
 
-    no_vistas, ultimo_id = leer_con_reintento(hist.resumen, por_defecto=(0, 0))
+    res = leer_con_reintento(
+        hist.resumen,
+        por_defecto={"total": 0, "nuevas": 0, "visto": 0},
+    )
+    no_vistas = int((res or {}).get("nuevas", 0))
+    ultimo_id = int(leer_con_reintento(hist.ultimo_id, por_defecto=0) or 0)
 
     marcos_f = _partir_valores(marco)
     tipos_f = _partir_valores(tipo)

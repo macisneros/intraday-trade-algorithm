@@ -15,7 +15,7 @@ def _cargar_config_segura() -> dict:
     cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto=None)
     if isinstance(cfg, dict) and cfg:
         return cfg
-    return config_schema.valores_defecto()
+    return config_schema._valores_por_defecto()
 
 
 @router.get("/config", response_model=ConfigResponse)
