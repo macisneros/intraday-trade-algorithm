@@ -4,6 +4,13 @@ export const LINEAS_SIN_COLAPSAR = 8;
 export const LINEAS_VISIBLES = 6;
 export const CANAL_SIN_MOVIL = 'sin_movil';
 
+export const FILTROS_INICIALES: FiltrosNotificacionesState = {
+  tipos: [],
+  marcos: [],
+  activos: [],
+  fecha: 'Todas',
+};
+
 const RE_ENCABEZADO = /^[^\n]{3,80}:$/;
 const RE_GRUPO_EN_LINEA =
   /^(Terminadas en esta vela:|Ya no vigentes con estos ajustes:|Siguen vigentes, pero ya no se avisan:) (.+)$/;

@@ -13,6 +13,7 @@ import { useEventosWs } from '../api/useEventosWs';
 import { FiltrosNotificaciones } from './FiltrosNotificaciones';
 import { TarjetaNotificacion } from './TarjetaNotificacion';
 import {
+  FILTROS_INICIALES,
   coincideConFiltros,
   fusionarSinDuplicados,
   hayFiltrosActivos,
@@ -20,13 +21,6 @@ import {
 
 const POR_PAGINA = 50;
 const CLAVE_STORAGE_FILTROS = 'warren.web.notif.filtros';
-
-export const FILTROS_INICIALES: FiltrosNotificacionesState = {
-  tipos: [],
-  marcos: [],
-  activos: [],
-  fecha: 'Todas',
-};
 
 function leerFiltrosGuardados(): FiltrosNotificacionesState {
   try {
