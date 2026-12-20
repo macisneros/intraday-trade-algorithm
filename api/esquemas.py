@@ -162,6 +162,9 @@ class RadarResponse(BaseModel):
     kpis: KpisRadar | None = None
     columnas: list[ColumnaRadar] = Field(default_factory=list)
     filas: list[dict[str, Any]] = Field(default_factory=list)
+    # Resumen del activo de 4️⃣ Gráfico (columnas fijas, sin depender de 👁️ Vistas).
+    resumen_columnas: list[ColumnaRadar] = Field(default_factory=list)
+    resumen_filas: list[dict[str, Any]] = Field(default_factory=list)
     favoritos: list[str] = Field(default_factory=list)
     mostrar_favoritos: bool = True
     mostrar_cuadro: bool = True

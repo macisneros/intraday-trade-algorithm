@@ -79,14 +79,14 @@ class TestApiRadar(unittest.TestCase):
         self._env_patch.stop()
         self._tmp.cleanup()
 
-    def _publicar(self, *, favoritos=("NVDA",), firma="f1") -> None:
+    def _publicar(self, *, favoritos=("NVDA",), firma="f1", vistas=None) -> None:
         params = {
             "marco": "5m",
             "tickers": ["NVDA", "AAPL"],
             "capital": 25000.0,
             "riesgo_pct": 0.01,
             "gestion_riesgo_activa": True,
-            "vistas": {},
+            "vistas": dict(vistas or {}),
             "ntfy_tema": "tema-secreto-no-debe-salir",
         }
         foto = {
@@ -114,6 +114,31 @@ class TestApiRadar(unittest.TestCase):
             "estado_ui": {},
         }
         self.assertTrue(motor_estado.publicar_datos_vivo(paquete))
+
+    def test_resumen_del_grafico_no_depende_de_las_vistas(self):
+        # Como en Streamlit (4️⃣ Gráfico): columnas fijas y en su orden aunque 👁️ Vistas oculte estructura y volumen.
+        self._publicar(vistas={"estructura": False, "volumen": False})
+        d = self.client.get("/api/radar/5m").json()
+        self.assertTrue(d["disponible"], d["motivo"])
+        ids_cuadro = [c["id"] for c in d["columnas"]]
+        self.assertNotIn("Regimen", ids_cuadro)
+        self.assertNotIn("RVOL", ids_cuadro)
+        ids = [c["id"] for c in d["resumen_columnas"]]
+        self.assertEqual(
+            ids,
+            ["Regimen", "Setup", "Divergencia", "Ext_ATR", "Espacio", "Impulso", "RVOL", "ATR", "Confluencia", "Prob_1R", "Veredicto"],
+        )
+        etiquetas = {c["id"]: c["etiqueta"] for c in d["resumen_columnas"]}
+        self.assertEqual(etiquetas["Ext_ATR"], "Dist. VWAP")
+        nvda = next(f for f in d["resumen_filas"] if f["Ticker"] == "NVDA")
+        self.assertEqual(nvda["Regimen"].split()[0], "TENDENCIA")
+        self.assertEqual(nvda["RVOL"], 1.5)
+
+    def test_resumen_del_grafico_oculta_divergencia_fuera_de_5m(self):
+        self._publicar()
+        d = self.client.get("/api/radar/15m").json()
+        if d["disponible"]:
+            self.assertNotIn("Divergencia", [c["id"] for c in d["resumen_columnas"]])
 
     def test_marco_invalido_da_404(self):
         self.assertEqual(self.client.get("/api/radar/2h").status_code, 404)

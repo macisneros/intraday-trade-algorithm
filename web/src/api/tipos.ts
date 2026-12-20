@@ -155,6 +155,9 @@ export interface RadarResponse {
   kpis: KpisRadar | null;
   columnas: ColumnaRadar[];
   filas: FilaRadar[];
+  /** Resumen del activo de 4️⃣ Gráfico: columnas fijas, sin depender de 👁️ Vistas. */
+  resumen_columnas?: ColumnaRadar[];
+  resumen_filas?: FilaRadar[];
   favoritos: string[];
   mostrar_favoritos: boolean;
   mostrar_cuadro: boolean;

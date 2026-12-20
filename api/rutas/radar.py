@@ -70,6 +70,27 @@ _COLUMNAS_FIJAS: dict[str, tuple[str, str | None]] = {
     "Veredicto": ("Veredicto", None),
 }
 
+# Resumen del activo encima de la gráfica (4️⃣): columnas fijas y en este orden, sin depender de 👁️ Vistas
+# (como `TabEscanerVelasView.COLUMNAS_RESUMEN_GRAFICO` en Streamlit). «R» (1R en $) lo añade la gráfica.
+COLUMNAS_RESUMEN_GRAFICO = (
+    "Regimen",
+    "Setup",
+    "Divergencia",
+    "Ext_ATR",
+    "Espacio",
+    "Impulso",
+    "RVOL",
+    "ATR",
+    "Confluencia",
+    "Prob_1R",
+    "Veredicto",
+)
+_AYUDA_ESPACIO_USD = (
+    "\nTras el guion va el mismo espacio en **dólares por acción** (Espacio en R × R). "
+    "Si es **Libre** sin ningún obstáculo delante, no se muestra monto. El ORB High/Low solo "
+    "cuenta como obstáculo si está activada **Incluir ORB High/Low como obstáculos** en el sidebar."
+)
+
 _CACHE_MAX = 12
 _CACHE_LOCK = threading.Lock()
 _CACHE_EVAL: "OrderedDict[tuple, tuple]" = OrderedDict()
@@ -477,6 +498,24 @@ def obtener_radar(marco: str) -> RadarResponse:
 
     ids = [c.id for c in columnas]
     filas = [sanear_json(f) for f in df_ej[ids].to_dict(orient="records")] if ids else []
+
+    # Resumen del activo de 4️⃣ Gráfico: siempre las mismas columnas, aunque estén ocultas en 👁️ Vistas.
+    divergencia_visible = marco_norm in tuple(getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",))) and bool(
+        params_m.get("deteccion_divergencia_activa", True)
+    )
+    resumen_columnas: list[ColumnaRadar] = []
+    for c in COLUMNAS_RESUMEN_GRAFICO:
+        if c not in df_ej.columns or (c == "Divergencia" and not divergencia_visible):
+            continue
+        etiqueta, formato = _COLUMNAS_FIJAS.get(c, (c, None))
+        ayuda = ce.AYUDA_COLUMNAS_TABLA.get(c, "")
+        if c == "Prob_1R":
+            etiqueta, ayuda = etq["lbl_prob_col"], etq["help_prob_col"]
+        elif c == "Espacio":
+            etiqueta, ayuda = etq["lbl_espacio_col"], etq["help_espacio_col"] + _AYUDA_ESPACIO_USD
+        resumen_columnas.append(ColumnaRadar(id=c, etiqueta=etiqueta, ayuda=ayuda, formato=formato))
+    ids_res = ["Ticker", *[c.id for c in resumen_columnas]] if "Ticker" in df_ej.columns else []
+    resumen_filas = [sanear_json(f) for f in df_ej[ids_res].to_dict(orient="records")] if resumen_columnas else []
     disponibles = [str(t) for t in df_ej["Ticker"].tolist()]
     favs_fuente = params_m.get("favoritos_ejecucion")
     if favs_fuente is None:
@@ -533,6 +572,8 @@ def obtener_radar(marco: str) -> RadarResponse:
         kpis=kpis,
         columnas=columnas,
         filas=filas,
+        resumen_columnas=resumen_columnas,
+        resumen_filas=resumen_filas,
         favoritos=favoritos,
         mostrar_favoritos=not bool(vistas.get("ocultar_favoritos", False)),
         mostrar_cuadro=not bool(vistas.get("ocultar_cuadro_ejecucion", False)),

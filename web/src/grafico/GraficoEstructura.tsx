@@ -36,8 +36,11 @@ const CLAVE_PREFS = 'warren.grafico';
 const REFRESCO_MS = 60_000;
 const MODOS = ['Todos los activos', 'Favoritos', 'Lista personalizada'] as const;
 type Modo = (typeof MODOS)[number];
-// Columnas del resumen del activo (las mismas que muestra Streamlit encima de la gráfica).
-const COLS_RESUMEN = ['Ticker', 'Veredicto', 'Confluencia', 'Setup', 'Regimen', 'Divergencia', 'Ext_ATR', 'Espacio', 'Prob_1R', 'Impulso', 'RVOL', 'ATR', 'SL', 'TP'];
+// Respaldo si la API aún no manda `resumen_columnas` (mismo orden que Streamlit encima de la gráfica).
+const COLS_RESUMEN = ['Regimen', 'Setup', 'Divergencia', 'Ext_ATR', 'Espacio', 'Impulso', 'RVOL', 'ATR', 'Confluencia', 'Prob_1R', 'Veredicto'];
+const AYUDA_R_ESPACIO =
+  '1R: distancia en dólares por acción entre el precio y el Stop Loss (calculado con el método de Stop Loss del marco). ' +
+  'Es la unidad con la que se mide el **Espacio**.';
 
 const AYUDA_HTF =
   'Dibuja el máximo o mínimo del día anterior (1D), de la semana anterior (1W) o del mes anterior (1M) cuando ' +
@@ -256,7 +259,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   });
 
   const filaResumen = useMemo(() => {
-    const base = (radar?.filas ?? []).filter((f) => String(f.Ticker) === ticker);
+    const base = (radar?.resumen_filas ?? radar?.filas ?? []).filter((f) => String(f.Ticker) === ticker);
     if (!base.length) return base;
     const f = { ...base[0] };
     const espUsd = datos?.espacio_usd;
@@ -274,12 +277,14 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     return [f];
   }, [radar, ticker, datos?.espacio_usd, datos?.r_espacio]);
   const colsResumen = useMemo(() => {
-    const base = (radar?.columnas ?? [])
-      .filter((c) => COLS_RESUMEN.includes(c.id))
-      .sort((a, b) => COLS_RESUMEN.indexOf(a.id) - COLS_RESUMEN.indexOf(b.id));
+    const base = radar?.resumen_columnas
+      ? [...radar.resumen_columnas]
+      : (radar?.columnas ?? [])
+          .filter((c) => COLS_RESUMEN.includes(c.id))
+          .sort((a, b) => COLS_RESUMEN.indexOf(a.id) - COLS_RESUMEN.indexOf(b.id));
     if (typeof datos?.r_espacio === 'number' && datos.r_espacio > 0) {
       const idxEsp = base.findIndex((c) => c.id === 'Espacio');
-      const colR = { id: 'R_Espacio', etiqueta: '1R ($)', ayuda: 'Distancia de 1R usada para calcular Espacio.', formato: null };
+      const colR = { id: 'R_Espacio', etiqueta: 'R', ayuda: AYUDA_R_ESPACIO, formato: null };
       if (idxEsp >= 0) base.splice(idxEsp + 1, 0, colR);
       else base.push(colR);
     }
