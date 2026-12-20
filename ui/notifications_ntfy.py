@@ -69,6 +69,32 @@ def _orden_importancia(fila) -> tuple:
     return (-abs(_num(fila.get("Score_Total", fila.get("Confluencia", 0.0)))), -_num(fila.get("RVOL", 0.0)))
 
 
+_DIAS_CORTOS = ("lun", "mar", "mié", "jue", "vie", "sáb", "dom")
+
+
+def texto_vela(marco: str, vela) -> str:
+    """Línea con la vela en que ocurrió el evento (no la hora en que llega el aviso). "" si no se sabe."""
+    if vela is None or str(vela).strip() == "":
+        return ""
+    try:
+        ts = pd.Timestamp(vela)
+        if ts.tzinfo is not None:
+            ts = ts.tz_convert("America/New_York")
+    except (TypeError, ValueError):
+        return ""
+    dia = _DIAS_CORTOS[ts.weekday()]
+    if str(marco) == "1W":
+        return f"Vela 1W: semana del {dia} {ts.strftime('%d/%m/%Y')}"
+    if str(marco) == "1D":
+        return f"Vela 1D: {dia} {ts.strftime('%d/%m/%Y')}"
+    return f"Vela {marco}: {dia} {ts.strftime('%d/%m/%Y %H:%M')} NY"
+
+
+def _con_vela(texto: str, marco: str, vela) -> str:
+    linea = texto_vela(marco, vela)
+    return f"{texto}\n{linea}" if linea else texto
+
+
 def _clave_de_marco(base: str, marco: str) -> str:
     """Clave de estado propia de un marco: cada marco vigilado lleva su propio estado."""
     return f"{base}{marco}"
@@ -1216,9 +1242,11 @@ class NtfyNotifier:
         def _enviar_nueva(c: dict) -> bool:
             """Aviso individual de una señal nueva. Devuelve si hay que guardar el historial."""
             nonlocal enviados
-            texto = (
+            texto = _con_vela(
                 f"{c['veredicto']} en {c['ticker']} ({marco})\n"
-                f"Confluencia: {c['confluencia']} | RVOL: {c['rvol']}"
+                f"Confluencia: {c['confluencia']} | RVOL: {c['rvol']}",
+                marco,
+                c["vela"],
             )
             nuevo_val_hist = {"veredicto": c["veredicto"], "ultima_vela": c["vela"], "habilitado_notificar": False}
             entregado_s, persistir_s = self._despachar_evento_canal(
@@ -1440,10 +1468,12 @@ class NtfyNotifier:
                     continue
 
                 confluencia_txt, _, impulso_txt = _formatear_metricas_fila(fila)
-                texto = (
+                texto = _con_vela(
                     f"⚠️ {veredicto} en {ticker} ({marco})\n"
                     f"Confluencia: {confluencia_txt} | Impulso: {impulso_txt}\n"
-                    f"Revisar salida / ajustar SL"
+                    f"Revisar salida / ajustar SL",
+                    marco,
+                    vela_actual,
                 )
                 nuevo_val_hist = {
                     "veredicto": veredicto,
@@ -1481,10 +1511,12 @@ class NtfyNotifier:
                     continue
 
                 confluencia_txt, rvol_txt, _ = _formatear_metricas_fila(fila)
-                texto = (
+                texto = _con_vela(
                     f"🚨 QUIEBRE {previo_veredicto} → {veredicto} en {ticker} ({marco})\n"
                     f"Confluencia: {confluencia_txt} | RVOL: {rvol_txt}\n"
-                    f"Cambio brusco sin desaceleración previa — revisar salida inmediata"
+                    f"Cambio brusco sin desaceleración previa — revisar salida inmediata",
+                    marco,
+                    vela_actual,
                 )
                 nuevo_val_hist = {
                     "veredicto": veredicto,
@@ -1566,9 +1598,11 @@ class NtfyNotifier:
             for i in idxs:
                 c = ordenadas[i]
                 titulo_ind = f"🆕 Warren Strategy · {c['ticker']}"
-                texto_ind = (
+                texto_ind = _con_vela(
                     f"{c['veredicto']} en {c['ticker']} ({marco})\n"
-                    f"Confluencia: {c['confluencia']} | RVOL: {c['rvol']}"
+                    f"Confluencia: {c['confluencia']} | RVOL: {c['rvol']}",
+                    marco,
+                    c["vela"],
                 )
                 if ok:
                     self._registrar_en_historial(titulo_ind, texto_ind, "movil")
@@ -1690,8 +1724,11 @@ class NtfyNotifier:
                             clave,
                             {"ultimo": ts_ultima_txt},
                             f"🔀 Posible divergencia · {tk}",
-                            f"🔀 {tk} ({marco}) · Posible divergencia: giro {direccion} {sentido}{nivel_txt}\n"
-                            f"Vela: {ts_ultima_txt}",
+                            _con_vela(
+                                f"🔀 {tk} ({marco}) · Posible divergencia: giro {direccion} {sentido}{nivel_txt}",
+                                marco,
+                                ts_ultima,
+                            ),
                             "twisted_rightwards_arrows",
                         ):
                             enviados += 1
@@ -1893,7 +1930,9 @@ class NtfyNotifier:
             except (TypeError, ValueError):
                 rvol_txt = str(rvol_raw)
 
-            texto = f"{veredicto} en {ticker} ({marco})\nConfluencia: {conf_txt} | RVOL: {rvol_txt}"
+            texto = _con_vela(
+                f"{veredicto} en {ticker} ({marco})\nConfluencia: {conf_txt} | RVOL: {rvol_txt}", marco, vela_actual
+            )
             tags_sig = (
                 "warning"
                 if es_desac
@@ -2063,9 +2102,11 @@ class NtfyNotifier:
                         f"{pid}|DESAC",
                         f"DESAC:{marco}:{dia_vela}",
                         f"⚠️ Posición desacelerando · {tk} ({dir_txt})",
-                        (
+                        _con_vela(
                             f"⚠️ {tk} ({dir_txt}) entró en {ev.get('veredicto_motor')} ({marco})\n"
-                            f"Actual: {p_act_txt} | Impulso: {ev.get('impulso_motor', '-')} · Revisar salida/SL"
+                            f"Actual: {p_act_txt} | Impulso: {ev.get('impulso_motor', '-')} · Revisar salida/SL",
+                            marco,
+                            ev.get("ultima_vela_ts"),
                         ),
                         "default",
                         "warning",
