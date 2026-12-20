@@ -168,6 +168,20 @@ class RadarResponse(BaseModel):
     posiciones_en_radar: str | None = None
 
 
+class VolumenResponse(BaseModel):
+    """Pestaña 3️⃣: escáner de volumen y diagnóstico numérico unidos por Ticker."""
+
+    disponible: bool
+    marco: str
+    motivo: str = ""
+    datos_id: str | None = None
+    columnas_escaner: list[ColumnaRadar] = Field(default_factory=list)
+    columnas_diagnostico: list[ColumnaRadar] = Field(default_factory=list)
+    filas: list[dict[str, Any]] = Field(default_factory=list)
+    umbral_espacio_pct: float = 50.0
+    umbral_espacio_atr: float = 1.5
+
+
 class PortafolioResponse(BaseModel):
     """Pestaña «2️⃣ Portafolio»: portafolio diversificado por sectores (solo propone, no abre posiciones)."""
 

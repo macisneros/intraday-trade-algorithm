@@ -114,12 +114,13 @@ export function formatearCelda(valor: Valor, formato: string | null | undefined)
   if (valor === null || valor === undefined) return '';
   if (typeof valor === 'boolean') return valor ? 'Sí' : 'No';
   if (!formato || typeof valor !== 'number' || !Number.isFinite(valor)) return String(valor);
-  const m = /^(.*)%(\+?)\.(\d+)f(.*)$/.exec(formato);
+  if (formato === '%d') return String(Math.round(valor));
+  const m = /^(.*?)%(\+?)\.(\d+)f(.*)$/.exec(formato);
   if (!m) return String(valor);
   const [, antes, signo, decimales, despues] = m;
   const num = valor.toFixed(Number(decimales));
   const conSigno = signo && valor >= 0 ? `+${num}` : num;
-  return `${antes}${conSigno}${despues}`;
+  return `${antes}${conSigno}${despues.replace('%%', '%')}`;
 }
 
 export type DireccionOrden = 'asc' | 'desc';

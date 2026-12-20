@@ -53,6 +53,7 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
   - `nucleo/notificador_ntfy.py`: orquestador `NtfyNotifierBase` sin Streamlit (usado directamente por el motor con sesión en dict y extendido por `ui/notifications_ntfy.py`).
 - **Posiciones y coordinación (sin Streamlit):**
   - `nucleo/config_escritura.py`: validación y guardado de ajustes desde la API (General, Activos en Radar, Gestión de Riesgo y stop/R:R por marco): actualiza `user_config.csv`, la foto del motor y la marca `config_externa.json` para que Streamlit recargue sin pisar el cambio.
+  - `nucleo/senales_detalle.py`: Resumen por Setup y textos del detalle de configuración grabada (Contexto Macro y Ajustes Avanzados) de la pestaña 5️⃣, compartidos por Streamlit y la API.
   - `nucleo/portafolio_sectores.py`: portafolio diversificado por sectores de la pestaña 2️⃣ (sectores con caché, selección por Confluencia, avisos); `ui/portafolio_sectores.py` es su fachada.
   - `nucleo/ticker_cache_disco.py`: lectura/escritura atómica de `.ticker_cache.json` sin Streamlit (re-exportada por `ui/ticker_cache.py`).
   - `nucleo/cuadro_ejecucion.py`: tabla «Cuadro Detallado de Ejecución y Sizing», ayudas de columnas, etiquetas de Prob. Éxito/Espacio y KPIs superiores de la pestaña 1 (compartido por Streamlit y la API).
@@ -75,12 +76,14 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
   - `salud.py`: `GET /api/salud` (latido, salud del motor y metadatos de `datos_vivo`).
   - `config.py`: `GET /api/config` y `GET /api/config/marcos/{marco}` (sin secretos).
   - `grafico.py`: `GET /api/grafico/{ticker}/{marco}` (pestaña 4️⃣: velas e indicadores publicados, ORB, niveles clave, 🧱 niveles 1D·1W·1M, perfil de volumen y líneas de posiciones abiertas; horas NY como UTC para lightweight-charts).
+  - `volumen.py`: `GET /api/volumen/{marco}` (pestaña 3️⃣: escáner de volumen y flujo institucional unido por Ticker con el Diagnóstico numérico del marco; reutiliza los Cuadros del Radar, sin descargar).
   - `mercado.py`: `GET /api/cuadro/{marco}` y `GET /api/velas/{ticker}/{marco}` (lee `datos_vivo.pkl` publicado por el motor, sin recalcular ni descargar).
   - `notificaciones.py`: `GET /api/notificaciones` (filtros por marco, tipo, activo, fecha NY, `desde_id` y paginación sobre `.notificaciones.db`).
   - `portafolio.py`: `GET /api/portafolio` (pestaña 2️⃣: dirección, marco, máx. por sector e índices; usa el mismo Cuadro que el Radar, sin descargar velas).
   - `posiciones.py`: `GET /api/posiciones` (solo lectura, filtros por estado/ticker/ficticias).
   - `presets.py`: `GET /api/presets` (solo lectura, sin secretos).
   - `ajustes.py`: `PUT /api/ajustes` (guarda ajustes compartidos y stop/R:R de un marco; 422 con errores por campo, 403 fuera de `localhost`/`127.0.0.1`, 415 sin JSON) y `POST /api/ajustes/validar-tickers`.
+  - `senales.py`: `GET /api/senales` (historial con seguimiento actual, sin persistir), `GET /api/senales/{id}/detalle`, `PATCH /api/senales/{id}` (solo Operada/Nota, bajo el bloqueo del historial; 403 fuera de `localhost`) y `POST /api/senales/csv`. Eliminar y vaciar siguen en Streamlit.
   - `radar.py`: `GET /api/radar/{marco}` (KPIs, Favoritos y Cuadro Detallado de la pestaña 1; reutiliza el Cuadro publicado o evalúa el marco con las velas ya publicadas, sin descargar).
   - `ws.py`: `WebSocket /ws/eventos` (empuja notificaciones nuevas, cambios en `datos_vivo.json` y cambios de salud del motor).
 
@@ -89,8 +92,10 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
 - `web/src/api/`: tipos TypeScript (`tipos.ts`), cliente `fetch` tipado (`cliente.ts`) y hook WebSocket (`useEventosWs.ts`).
 - `web/src/radar/`: pantalla **1️⃣ Radar y Decisión** (`formato.ts`, `AyudaMarkdown.tsx`, `TablaRadar.tsx`, `RadarDecision.tsx`) con pruebas Vitest (`formato.test.ts`, `RadarDecision.test.tsx`).
 - `web/src/portafolio/`: pantalla **2️⃣ Portafolio** (`formato.ts`, `Portafolio.tsx`) con pruebas Vitest (`formato.test.ts`, `Portafolio.test.tsx`).
+- `web/src/volumen/`: pantalla **3️⃣ Volumen e Indicadores** (`formato.ts`, `VolumenIndicadores.tsx`) con prueba Vitest (`VolumenIndicadores.test.tsx`): un mismo filtro, orden y paginación para las dos tablas.
 - `web/src/grafico/`: pantalla **4️⃣ Gráfico y Estructura** con `lightweight-charts` (`formato.ts`, `GraficoVelas.tsx`, `GraficoEstructura.tsx`) y pruebas Vitest (`formato.test.ts`, `GraficoEstructura.test.tsx`). Votos por vela, Confluencia (EMA) y los avisos de quiebre/divergencia/desaceleración siguen en Streamlit.
-- `web/src/pendientes/`: pestañas 3️⃣, 5️⃣ y 6️⃣ aún no migradas (`descripciones.ts`, `PestanaPendiente.tsx`): muestran qué tendrán y remiten a Streamlit.
+- `web/src/senales/`: pantalla **5️⃣ Señales y Calibración** (`formato.ts`, `SenalesCalibracion.tsx`) con prueba Vitest (`SenalesCalibracion.test.tsx`): KPIs, señales registradas con Operada/Nota editables, CSV, Resumen por Setup y detalle de configuración. La Probabilidad Calibrada sigue en Streamlit.
+- `web/src/pendientes/`: pestaña 6️⃣ aún no migrada (`descripciones.ts`, `PestanaPendiente.tsx`): muestran qué tendrán y remiten a Streamlit.
 - `web/src/ajustes/`: barra lateral **⚙️ Ajustes** (cajón izquierdo) con ⚙️ Configuración, 📡 Activos en Radar y 💼 Gestión de Riesgo (`campos.ts`, `BarraAjustes.tsx`) y pruebas Vitest (`campos.test.ts`, `BarraAjustes.test.tsx`). Las demás secciones siguen en Streamlit.
 - `web/src/notificaciones/`: pantalla **Panel de notificaciones** (`formato.ts`, `CuerpoNotificacion.tsx`, `TarjetaNotificacion.tsx`, `FiltrosNotificaciones.tsx`, `PanelNotificaciones.tsx`) con pruebas Vitest + Testing Library (`formato.test.ts`, `PanelNotificaciones.test.tsx`).
 
@@ -118,7 +123,7 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
 ### `tests/` (155 pruebas en 16 archivos `unittest.TestCase`)
 - Pruebas originales (95): `test_desaceleracion.py` (19), `test_grabar_direccion.py` (5), `test_multiplicador_estructura.py` (10), `test_nuevas_features.py` (11), `test_posiciones.py` (33), `test_presets_y_reset.py` (6), `test_retro_horario_cache.py` (4), `test_sync_scheduler.py` (7).
 - Pruebas de `nucleo/` (50): `test_nucleo_config.py` (11), `test_nucleo_ntfy_senales.py` (10), `test_nucleo_ntfy_eventos.py` (8), `test_nucleo_historial.py` (6), `test_nucleo_motor_horario.py` (7), `test_nucleo_presets_posiciones.py` (8).
-- Pruebas de `api/`: `test_api_lectura.py`, `test_api_ws.py`, `test_api_radar.py` (6), `test_api_ajustes.py` (8), `test_api_portafolio.py` (6), `test_api_grafico.py` (3).
+- Pruebas de `api/`: `test_api_lectura.py`, `test_api_ws.py`, `test_api_radar.py` (6), `test_api_ajustes.py` (8), `test_api_portafolio.py` (6), `test_api_grafico.py` (3), `test_api_volumen.py` (3), `test_api_senales.py` (5).
 
 ---
 

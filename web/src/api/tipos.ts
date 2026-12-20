@@ -279,3 +279,62 @@ export interface GraficoResponse {
   ultima_alcista: boolean;
   cierre_vela_ms: number | null;
 }
+
+/** Pestaña 3️⃣: escáner de volumen y diagnóstico numérico (mismas filas, unidas por Ticker). */
+export interface VolumenResponse {
+  disponible: boolean;
+  marco: string;
+  motivo: string;
+  datos_id: string | null;
+  columnas_escaner: ColumnaRadar[];
+  columnas_diagnostico: ColumnaRadar[];
+  filas: FilaRadar[];
+  umbral_espacio_pct: number;
+  umbral_espacio_atr: number;
+}
+
+/** Pestaña 5️⃣: una señal registrada con su seguimiento actual. */
+export interface SenalHistorial {
+  id: string;
+  fecha_ny: string;
+  hora_ny: string;
+  ticker: string;
+  marco: string;
+  veredicto: string;
+  origen: string;
+  precio_senal: number | null;
+  precio_actual: number | null;
+  var_pct: number | null;
+  max_favor_pct: number | null;
+  max_contra_pct: number | null;
+  estado: string;
+  confluencia: number | null;
+  setup: string | null;
+  regimen: string | null;
+  espacio: string | null;
+  objetivo_r: string | null;
+  metodo_r: string | null;
+  rvol: number | null;
+  contexto_macro: string | null;
+  ajustes_avanzados: string | null;
+  operada: boolean;
+  nota: string;
+}
+
+export interface SenalesResponse {
+  disponible: boolean;
+  motivo: string;
+  grabacion_en_vivo: boolean;
+  velas_disponibles: boolean;
+  filas: SenalHistorial[];
+}
+
+export interface DetalleSenal {
+  id: string;
+  etiqueta: string;
+  con_snapshot: boolean;
+  macro_activo: boolean;
+  texto_macro: string;
+  eventos: Record<string, string | number | boolean | null>[];
+  texto_ajustes: string;
+}

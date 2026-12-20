@@ -32,6 +32,8 @@ from api.rutas import posiciones as rutas_posiciones  # noqa: E402
 from api.rutas import presets as rutas_presets  # noqa: E402
 from api.rutas import radar as rutas_radar  # noqa: E402
 from api.rutas import salud as rutas_salud  # noqa: E402
+from api.rutas import senales as rutas_senales  # noqa: E402
+from api.rutas import volumen as rutas_volumen  # noqa: E402
 from api.rutas import ws as rutas_ws  # noqa: E402
 
 _PREFIJOS_RESERVADOS = ("api", "ws", "docs", "redoc", "openapi.json")
@@ -77,11 +79,13 @@ def crear_app() -> FastAPI:
     aplicacion.include_router(rutas_config.router)
     aplicacion.include_router(rutas_mercado.router)
     aplicacion.include_router(rutas_grafico.router)
+    aplicacion.include_router(rutas_volumen.router)
     aplicacion.include_router(rutas_notificaciones.router)
     aplicacion.include_router(rutas_portafolio.router)
     aplicacion.include_router(rutas_posiciones.router)
     aplicacion.include_router(rutas_presets.router)
     aplicacion.include_router(rutas_radar.router)
+    aplicacion.include_router(rutas_senales.router)
     aplicacion.include_router(rutas_ajustes.router)
     aplicacion.include_router(rutas_ws.router)
 

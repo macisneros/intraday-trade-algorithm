@@ -11,29 +11,43 @@ interface Props {
   umbralEspacioAtr: number;
   paginar?: boolean;
   etiqueta: string;
+  /** Orden controlado desde fuera (p. ej. para ordenar dos tablas a la vez). */
+  orden?: { col: string | null; dir: DireccionOrden };
+  onOrden?: (orden: { col: string | null; dir: DireccionOrden }) => void;
 }
 
 const TAMANOS_PAGINA = ['10', '25', '50', 'Todos'];
 
-export function TablaRadar({ columnas, filas, umbralEspacioPct, umbralEspacioAtr, paginar = false, etiqueta }: Props) {
-  const [orden, setOrden] = useState<{ col: string | null; dir: DireccionOrden }>({ col: null, dir: 'desc' });
+export function TablaRadar({
+  columnas,
+  filas,
+  umbralEspacioPct,
+  umbralEspacioAtr,
+  paginar = false,
+  etiqueta,
+  orden: ordenExterno,
+  onOrden,
+}: Props) {
+  const [ordenInterno, setOrdenInterno] = useState<{ col: string | null; dir: DireccionOrden }>({ col: null, dir: 'desc' });
+  const orden = ordenExterno ?? ordenInterno;
   const [pagina, setPagina] = useState(1);
   const [tamano, setTamano] = useState<string>('25');
 
-  const ordenadas = useMemo(() => ordenarFilas(filas, orden.col, orden.dir), [filas, orden]);
+  // Con orden externo, las filas ya llegan ordenadas (y paginadas) desde fuera.
+  const ordenadas = useMemo(
+    () => (ordenExterno ? filas : ordenarFilas(filas, orden.col, orden.dir)),
+    [filas, orden, ordenExterno],
+  );
   const porPagina = tamano === 'Todos' ? Math.max(1, ordenadas.length) : Number(tamano);
   const totalPaginas = paginar ? Math.max(1, Math.ceil(ordenadas.length / porPagina)) : 1;
   const paginaSegura = Math.min(pagina, totalPaginas);
   const visibles = paginar ? ordenadas.slice((paginaSegura - 1) * porPagina, paginaSegura * porPagina) : ordenadas;
 
   const alternarOrden = (col: string) => {
-    setOrden((prev) =>
-      prev.col !== col
-        ? { col, dir: 'desc' }
-        : prev.dir === 'desc'
-          ? { col, dir: 'asc' }
-          : { col: null, dir: 'desc' },
-    );
+    const nuevo: { col: string | null; dir: DireccionOrden } =
+      orden.col !== col ? { col, dir: 'desc' } : orden.dir === 'desc' ? { col, dir: 'asc' } : { col: null, dir: 'desc' };
+    if (onOrden) onOrden(nuevo);
+    else setOrdenInterno(nuevo);
     setPagina(1);
   };
 

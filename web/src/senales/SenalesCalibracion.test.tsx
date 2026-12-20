@@ -1,0 +1,76 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MantineProvider } from '@mantine/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SenalHistorial } from '../api/tipos';
+import { SenalesCalibracion } from './SenalesCalibracion';
+import { FILTROS_VACIOS, filtrarSenales, kpisSenales, resumenPorSetup } from './formato';
+
+vi.mock('../api/useEventosWs', () => ({ useEventosWs: () => 'conectado' }));
+
+function senal(p: Partial<SenalHistorial>): SenalHistorial {
+  return {
+    id: 'a', fecha_ny: '2026-12-18', hora_ny: '10:00', ticker: 'AAPL', marco: '5m', veredicto: 'COMPRA', origen: 'En vivo',
+    precio_senal: 100, precio_actual: 101, var_pct: 1, max_favor_pct: 2, max_contra_pct: 0.5, estado: 'A favor', confluencia: 7.5,
+    setup: 'Ruptura', regimen: 'TENDENCIA', espacio: 'Libre', objetivo_r: '+2R', metodo_r: 'ATR', rvol: 1.5, contexto_macro: '',
+    ajustes_avanzados: '', operada: false, nota: '', ...p,
+  };
+}
+
+const FILAS = [
+  senal({ id: 'a' }),
+  senal({ id: 'b', ticker: 'NVDA', veredicto: 'VENTA', estado: 'En contra', var_pct: -2, max_favor_pct: 0.4, max_contra_pct: 3, setup: 'Squeeze', origen: 'Retrospectiva', operada: true, nota: 'entré tarde' }),
+  senal({ id: 'c', ticker: 'MSFT', estado: 'Reciente', var_pct: null, setup: 'Ruptura' }),
+];
+
+describe('formato de señales', () => {
+  it('KPIs y resumen por setup como en Streamlit', () => {
+    expect(kpisSenales(FILAS)).toEqual({ registradas: '3', aFavor: '1/2 (50%)', varProm: '-0.50%', mfeProm: '+1.20%' });
+    expect(resumenPorSetup(FILAS)).toEqual([
+      { Setup: 'Ruptura', Señales: 2, 'A favor (%)': '100.0%', 'Var % prom.': '+1.00%', 'Máx. a favor prom.': '+2.00%', 'Máx. en contra prom.': '-0.50%' },
+      { Setup: 'Squeeze', Señales: 1, 'A favor (%)': '0.0%', 'Var % prom.': '-2.00%', 'Máx. a favor prom.': '+0.40%', 'Máx. en contra prom.': '-3.00%' },
+    ]);
+  });
+
+  it('filtra por texto (ticker o nota), origen y operadas', () => {
+    expect(filtrarSenales(FILAS, { ...FILTROS_VACIOS, busqueda: 'tarde' }).map((s) => s.id)).toEqual(['b']);
+    expect(filtrarSenales(FILAS, { ...FILTROS_VACIOS, origen: 'En vivo' }).map((s) => s.id)).toEqual(['a', 'c']);
+    expect(filtrarSenales(FILAS, { ...FILTROS_VACIOS, soloOperadas: true }).map((s) => s.id)).toEqual(['b']);
+  });
+});
+
+describe('SenalesCalibracion', () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const json = (c: unknown) => new Response(JSON.stringify(c), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (url === '/api/senales') return json({ disponible: true, motivo: '', grabacion_en_vivo: true, velas_disponibles: true, filas: FILAS });
+      if (url.endsWith('/detalle'))
+        return json({ id: 'a', etiqueta: 'x', con_snapshot: true, macro_activo: false, texto_macro: '', eventos: [], texto_ajustes: '- **Umbral confluencia:** 5.0 (personalizado)' });
+      if (init?.method === 'PATCH') return json({ id: 'a', guardado: true });
+      return json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('muestra KPIs y guarda Operada al marcarla', async () => {
+    const user = userEvent.setup();
+    render(
+      <MantineProvider forceColorScheme="dark">
+        <SenalesCalibracion />
+      </MantineProvider>,
+    );
+    const tabla = await screen.findByRole('table', { name: 'Señales registradas' });
+    expect(screen.getByText('1/2 (50%)')).toBeInTheDocument();
+    expect(screen.getByText(/Grabación en vivo activa/)).toBeInTheDocument();
+    expect(within(tabla).getByText('📼 Retrospectiva')).toBeInTheDocument();
+    await user.click(screen.getByLabelText('Operada AAPL 2026-12-18 10:00'));
+    await waitFor(() => {
+      const llamada = fetchMock.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === 'PATCH');
+      expect(llamada?.[0]).toBe('/api/senales/a');
+      expect(JSON.parse(String((llamada?.[1] as RequestInit).body))).toEqual({ operada: true });
+    });
+    expect(screen.getByLabelText('Operada AAPL 2026-12-18 10:00')).toBeChecked();
+  });
+});

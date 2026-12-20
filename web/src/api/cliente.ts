@@ -7,6 +7,9 @@ import type {
   ParametrosPortafolio,
   PortafolioResponse,
   RadarResponse,
+  VolumenResponse,
+  SenalesResponse,
+  DetalleSenal,
   ResultadoCambios,
   ResultadoTicker,
   SaludMotorResponse,
@@ -98,6 +101,10 @@ export async function obtenerRadar(marco: string, signal?: AbortSignal): Promise
   return fetchJson<RadarResponse>(`/api/radar/${encodeURIComponent(marco)}`, signal);
 }
 
+export async function obtenerVolumen(marco: string, signal?: AbortSignal): Promise<VolumenResponse> {
+  return fetchJson<VolumenResponse>(`/api/volumen/${encodeURIComponent(marco)}`, signal);
+}
+
 export async function obtenerPortafolio(p: ParametrosPortafolio, signal?: AbortSignal): Promise<PortafolioResponse> {
   const q = new URLSearchParams({
     direccion: p.direccion,
@@ -129,7 +136,7 @@ export async function obtenerConfig(signal?: AbortSignal): Promise<ConfigRespons
   return fetchJson<ConfigResponse>('/api/config', signal);
 }
 
-async function enviarJson<T>(url: string, metodo: 'PUT' | 'POST', cuerpo: unknown): Promise<T> {
+async function enviarJson<T>(url: string, metodo: 'PUT' | 'POST' | 'PATCH', cuerpo: unknown): Promise<T> {
   const respuesta = await fetch(url, {
     method: metodo,
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -162,4 +169,27 @@ export async function guardarAjustes(cambios: CambiosAjustes): Promise<Resultado
 
 export async function validarTickers(tickers: string[]): Promise<ResultadoTicker[]> {
   return enviarJson<ResultadoTicker[]>('/api/ajustes/validar-tickers', 'POST', { tickers });
+}
+
+export async function obtenerSenales(signal?: AbortSignal): Promise<SenalesResponse> {
+  return fetchJson<SenalesResponse>('/api/senales', signal);
+}
+
+export async function obtenerDetalleSenal(id: string, signal?: AbortSignal): Promise<DetalleSenal> {
+  return fetchJson<DetalleSenal>(`/api/senales/${encodeURIComponent(id)}/detalle`, signal);
+}
+
+export async function cambiarSenal(id: string, cambio: { operada?: boolean; nota?: string }): Promise<{ id: string; guardado: boolean }> {
+  return enviarJson(`/api/senales/${encodeURIComponent(id)}`, 'PATCH', cambio);
+}
+
+/** CSV de las señales indicadas (mismas columnas que «⬇️ Descargar CSV» de Streamlit). */
+export async function descargarCsvSenales(ids: string[]): Promise<Blob> {
+  const r = await fetch('/api/senales/csv', {
+    method: 'POST',
+    headers: { Accept: 'text/csv', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids }),
+  });
+  if (!r.ok) throw new ErrorApi(`HTTP ${r.status}`, r.status);
+  return r.blob();
 }

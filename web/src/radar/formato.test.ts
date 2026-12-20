@@ -46,6 +46,8 @@ describe('formatos numéricos', () => {
   it('aplica los formatos de st.column_config', () => {
     expect(formatearCelda(0.7418, '$%.2f')).toBe('$0.74');
     expect(formatearCelda(4.94, '%+.2f ATR')).toBe('+4.94 ATR');
+    expect(formatearCelda(1234567.4, '%d')).toBe('1234567');
+    expect(formatearCelda(45.4, '%.0f%%')).toBe('45%');
     expect(formatearCelda(-1.5, '%+.2f ATR')).toBe('-1.50 ATR');
     expect(formatearCelda(7.2234, '%.2f')).toBe('7.22');
     expect(formatearCelda('3/3 LONG', null)).toBe('3/3 LONG');

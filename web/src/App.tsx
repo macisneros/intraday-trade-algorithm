@@ -2,6 +2,8 @@ import { Badge, Button, Container, Drawer, Group, ScrollArea, Stack, Tabs, Text,
 import { useState } from 'react';
 import { BarraAjustes } from './ajustes/BarraAjustes';
 import { GraficoEstructura } from './grafico/GraficoEstructura';
+import { VolumenIndicadores } from './volumen/VolumenIndicadores';
+import { SenalesCalibracion } from './senales/SenalesCalibracion';
 import { PanelNotificaciones } from './notificaciones/PanelNotificaciones';
 import { PESTANAS_PENDIENTES } from './pendientes/descripciones';
 import { PestanaPendiente } from './pendientes/PestanaPendiente';
@@ -85,10 +87,16 @@ export function App() {
           <Tabs.Panel value="portafolio" pt="md">
             <Portafolio versionAjustes={versionAjustes} onRadarCambiado={() => setVersionAjustes((v) => v + 1)} />
           </Tabs.Panel>
-          <Tabs.Panel value="grafico" pt="md">
-            <GraficoEstructura />
+          <Tabs.Panel value="volumen" pt="md">
+            <VolumenIndicadores versionAjustes={versionAjustes} />
           </Tabs.Panel>
-          {(['volumen', 'senales', 'posiciones'] as const).map((id) => (
+          <Tabs.Panel value="grafico" pt="md">
+            <GraficoEstructura versionAjustes={versionAjustes} />
+          </Tabs.Panel>
+          <Tabs.Panel value="senales" pt="md">
+            <SenalesCalibracion />
+          </Tabs.Panel>
+          {(['posiciones'] as const).map((id) => (
             <Tabs.Panel key={id} value={id} pt="md">
               <PestanaPendiente {...PESTANAS_PENDIENTES[id]} />
             </Tabs.Panel>

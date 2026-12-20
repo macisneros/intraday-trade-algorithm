@@ -77,7 +77,7 @@ function prefsIniciales(): Prefs {
   }
 }
 
-export function GraficoEstructura() {
+export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: number }) {
   const [prefs, setPrefs] = useState<Prefs>(prefsIniciales);
   const [radar, setRadar] = useState<RadarResponse | null>(null);
   const [datos, setDatos] = useState<GraficoResponse | null>(null);
@@ -156,6 +156,15 @@ export function GraficoEstructura() {
     const id = window.setInterval(() => setAhora(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
+
+  // Tras guardar ajustes (p. ej. otra lista de activos): ahora y otra vez cuando el motor ya reevaluó (~3 s).
+  useEffect(() => {
+    if (!versionAjustes) return;
+    void cargarRadar();
+    const id = window.setTimeout(() => void cargarRadar(), 5000);
+    return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [versionAjustes]);
 
   useEventosWs({
     onCuadroActualizado: () => {

@@ -145,8 +145,8 @@ def _firma(params_m: dict, estado_ui: dict) -> str:
     )
 
 
-def _cuadro_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dict, datos_mtf: dict, marco: str):
-    """(cuadro_est, origen). Reutiliza el del motor si coincide; si no, lo evalúa con las velas publicadas."""
+def _cuadros_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dict, datos_mtf: dict, marco: str):
+    """(cuadro_ind, cuadro_est, origen). Reutiliza los del motor si coinciden; si no, los evalúa con las velas publicadas."""
     cuadros = paquete.get("cuadros")
     if (
         marco == str((foto.get("params") or {}).get("marco"))
@@ -156,23 +156,30 @@ def _cuadro_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dict,
         and paquete.get("firma_eval") == foto.get("firma_eval")
         and dict(paquete.get("estado_ui") or {}) == dict(foto.get("estado_ui") or {})
     ):
-        return cuadros[2], "motor"
+        ind = cuadros[1] if isinstance(cuadros[1], pd.DataFrame) else None
+        return ind, cuadros[2], "motor"
 
     clave = (str(paquete.get("id")), marco, _firma(params_m, estado_ui))
     hit, valor = _cache_get(_CACHE_EVAL, clave)
     if hit:
-        return valor, "calculado"
+        return valor[0], valor[1], "calculado"
     with _CALCULO_LOCK:
         hit, valor = _cache_get(_CACHE_EVAL, clave)
         if hit:
-            return valor, "calculado"
+            return valor[0], valor[1], "calculado"
         from nucleo.market_service import MarketDataService
 
-        _, _, cuadro_est = MarketDataService.construir_advisor_y_tableros(
+        _, cuadro_ind, cuadro_est = MarketDataService.construir_advisor_y_tableros(
             params=params_m, datos_mtf=datos_mtf, estado_ui=copy.deepcopy(estado_ui)
         )
-        _cache_put(_CACHE_EVAL, clave, cuadro_est)
-        return cuadro_est, "calculado"
+        _cache_put(_CACHE_EVAL, clave, (cuadro_ind, cuadro_est))
+        return cuadro_ind, cuadro_est, "calculado"
+
+
+def _cuadro_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dict, datos_mtf: dict, marco: str):
+    """(cuadro_est, origen). Reutiliza el del motor si coincide; si no, lo evalúa con las velas publicadas."""
+    _, cuadro_est, origen = _cuadros_de_marco(paquete, foto, params_m, estado_ui, datos_mtf, marco)
+    return cuadro_est, origen
 
 
 def _modelo_calibracion(params_m: dict, marco: str, datos_mtf: dict) -> dict | None:
