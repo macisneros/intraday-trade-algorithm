@@ -1619,6 +1619,19 @@ class NtfyNotifier:
         if desde != desde_prev:
             historial[k_desde] = desde
             hubo_cambios = True
+        # Si toca resumen, queda pendiente junto con este estado: si la página se recarga antes de
+        # enviarlo, sale en la siguiente evaluación. `enviar_resumen_si_toca` lo borra al enviarlo.
+        if self.ajustes_cambiados or self.resumen_apertura or self.senales_terminadas or self.ya_no_vigentes:
+            pend_ahora = {
+                "marco": marco,
+                "ajustes": bool(self.ajustes_cambiados),
+                "apertura": bool(self.resumen_apertura) and not self.ajustes_cambiados,
+                "terminadas": [list(x) for x in self.senales_terminadas],
+                "ya_no": list(self.ya_no_vigentes),
+            }
+            if historial.get(k_pendiente) != pend_ahora:
+                historial[k_pendiente] = pend_ahora
+                hubo_cambios = True
         if self.modo_async:
             self._sincronizar_diagnostico_sesion()
         if hubo_cambios:
