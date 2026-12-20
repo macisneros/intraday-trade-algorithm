@@ -68,6 +68,7 @@ with _RELOAD_LOCK:
         "nucleo.cuadro_ejecucion",
         "nucleo.ticker_cache_disco",
         "nucleo.portafolio_sectores",
+        "nucleo.senales_detalle",
         "nucleo.firmas_eval",
         "nucleo.motor_estado",
         "nucleo.config_escritura",
