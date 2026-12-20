@@ -319,6 +319,9 @@ class NtfyNotifier:
         self.aviso_divergencia = bool(aviso_divergencia)
         # Guarda cada notificación enviada en el panel derecho «Notificaciones» (lo piden la app y el motor).
         self.registrar_historial = bool(registrar_historial)
+        # Fuera del horario que ve el usuario: se evalúa y se anota el estado como si se hubiera avisado,
+        # pero no se envía nada (ni web ni móvil) ni se guarda en el historial.
+        self.silencioso = False
         self.modo_async = bool(modo_async)
         self.ntfy_movil_senales = bool(ntfy_movil_senales)
         self.ntfy_movil_alertas = bool(ntfy_movil_alertas)
@@ -354,7 +357,7 @@ class NtfyNotifier:
             _NTFY_ENVIOS_EN_CURSO.clear()
 
     def _registrar_en_historial(self, titulo: str, mensaje: str, canal: str) -> None:
-        if self.registrar_historial:
+        if self.registrar_historial and not self.silencioso:
             historial_notificaciones.registrar(titulo, mensaje, canal)
 
     def _registrar_sin_movil(self, titulo: str, mensaje: str) -> None:
@@ -550,6 +553,8 @@ class NtfyNotifier:
         tag_id: str = "",
         firma_dedup: str = "",
     ) -> bool:
+        if self.silencioso:
+            return True
         clave_nav = str(tag_id or f"warren-{'alerta' if es_alerta_precio else 'notif'}-{titulo}").strip()
         firma_nav = str(firma_dedup or f"{titulo}|{mensaje}").strip()
         enviadas_nav = st.session_state.get("_browser_notif_enviadas")
@@ -889,6 +894,8 @@ class NtfyNotifier:
         registrar: bool = True,
     ) -> bool:
         """Envía a ntfy. Con `registrar` en False no lo anota en el historial (lo hace quien llama)."""
+        if self.silencioso:
+            return True
         if not mensaje:
             st.session_state["ntfy_ultimo_diagnostico"] = "Mensaje vacío"
             return False

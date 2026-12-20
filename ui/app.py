@@ -443,6 +443,13 @@ class IntradayDashboardApp:
         if ntfy_activo:
             from sync_scheduler import es_mercado_abierto_ny
 
+            mercado_abierto_ahora = es_mercado_abierto_ny(
+                datetime.now(ZoneInfo("America/New_York")),
+                incluir_extendido=bool(params.get("horario_extendido", False)),
+            )
+            # Fuera del horario que ves (regular o extendido) no se avisa de señales, desaceleraciones ni
+            # movimientos: se evalúa y se anota en silencio, así al abrir no llegan avisos atrasados.
+            notificador.silencioso = not mercado_abierto_ahora
             # Sin el motor solo se puede vigilar el marco que se está viendo (el único que se calcula aquí).
             if marco_activo in _marcos_vigilados(params):
                 notificador.procesar_cuadro(
@@ -450,10 +457,7 @@ class IntradayDashboardApp:
                     marco=marco_activo,
                     datos_mtf=datos_mtf,
                     firma_eval=firma_eval,
-                    mercado_abierto=es_mercado_abierto_ny(
-                        datetime.now(ZoneInfo("America/New_York")),
-                        incluir_extendido=bool(params.get("horario_extendido", False)),
-                    ),
+                    mercado_abierto=mercado_abierto_ahora,
                 )
                 # Resumen de señales vigentes: al cambiar ajustes, volver al marco, reactivar señales o abrir.
                 notificador.enviar_resumen_si_toca(cuadro_est, marco_activo)
@@ -473,6 +477,7 @@ class IntradayDashboardApp:
                 avisar_movimientos(notificador, params, datos_mtf)
             except Exception:
                 pass
+            notificador.silencioso = False
             # Al activar el navegador ya no se sueltan de golpe las señales vigentes: el móvil no las recibe.
             st.session_state.pop("_browser_notif_recien_activado", None)
             if evaluaciones_pos:

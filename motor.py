@@ -90,11 +90,15 @@ def _hilo_cola_trabajos(detener: threading.Event, estado: dict) -> None:
         log.info("Trabajo %s terminado en %.1f s", info["id"][:8], time.time() - t0)
 
 
-def _mercado_en_ventana() -> bool:
+def _mercado_en_ventana(foto: dict | None = None) -> bool:
+    """¿Estamos en el horario que ve el usuario? Con horario extendido, 04:00–20:05 NY; si no, el regular
+    (09:30–16:05 NY), de lunes a viernes. Fuera de él no se descarga, evalúa ni avisa nada."""
     from sync_scheduler import es_mercado_abierto_ny
 
-    # Ventana amplia (04:00–20:05 NY, lunes a viernes); fuera de ella no se descarga nada.
-    return es_mercado_abierto_ny(datetime.now(TZ_NY), incluir_extendido=True)
+    if foto is None:
+        foto = motor_estado.leer_foto_config() or {}
+    extendido = bool(((foto or {}).get("params") or {}).get("horario_extendido", False))
+    return es_mercado_abierto_ny(datetime.now(TZ_NY), incluir_extendido=extendido)
 
 
 def _correr_ciclo(memoria: dict, estado: dict) -> None:
@@ -137,8 +141,8 @@ def _firma_ajustes(foto: dict) -> str | None:
 def _esperar_cierre_o_cambio(detener: threading.Event, hasta: float, firma_ciclo) -> None:
     """Espera al próximo cierre de vela, salvo que en la interfaz cambien los ajustes de evaluación
     (umbral de confluencia, pesos, filtros…) o los de notificaciones (casillas, alcances, tipos,
-    activos, dirección y % mínimo de movimientos): entonces vuelve antes para reevaluar con las velas ya cerradas y avisar sin esperar al
-    siguiente cierre. Espera unos segundos sin más cambios, para no reevaluar por cada paso de un
+    activos, dirección y % mínimo de movimientos): entonces vuelve antes para reevaluar con las velas
+    ya cerradas y avisar sin esperar al siguiente cierre. Espera unos segundos sin más cambios, para no reevaluar por cada paso de un
     deslizador."""
     firma_vista = firma_ciclo
     cambio_en = None
@@ -147,8 +151,10 @@ def _esperar_cierre_o_cambio(detener: threading.Event, hasta: float, firma_ciclo
         if ahora >= hasta:
             return
         if firma_ciclo is not None:
+            foto_actual = None
             try:
-                firma_actual = _firma_ajustes(motor_estado.leer_foto_config() or {})
+                foto_actual = motor_estado.leer_foto_config() or {}
+                firma_actual = _firma_ajustes(foto_actual)
             except Exception:
                 firma_actual = firma_vista
             if firma_actual is not None and firma_actual != firma_vista:
@@ -158,7 +164,7 @@ def _esperar_cierre_o_cambio(detener: threading.Event, hasta: float, firma_ciclo
                 cambio_en is not None
                 and firma_vista != firma_ciclo
                 and ahora - cambio_en >= _SEG_CALMA_AJUSTES
-                and _mercado_en_ventana()
+                and _mercado_en_ventana(foto_actual)
             ):
                 log.info("Ajustes de evaluación o de notificaciones cambiados en la interfaz: se reevalúa ahora.")
                 return
@@ -239,7 +245,7 @@ def main() -> int:
             firma_ciclo = _firma_ajustes(foto)
             buffer_seg = int(params.get("sync_buffer_seg", getattr(config, "SYNC_BUFFER_CIERRE_SEG", 15)))
             buffer_seg = max(0, min(buffer_seg, intervalo - 1))
-            if args.forzar or _mercado_en_ventana():
+            if args.forzar or _mercado_en_ventana(foto):
                 _correr_ciclo(memoria, estado)
             else:
                 estado["ultimo_ciclo"] = {"estado": "mercado_cerrado", "ts": time.time()}
