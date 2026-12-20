@@ -1,0 +1,113 @@
+"""Paridad con Streamlit de lo que faltaba en la app React: plantilla de condiciones de cierre, topic de ntfy
+(solo escritura) y capital ocupado en Gestión de Riesgo. Con datos temporales aislados."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from api.main import app
+from nucleo import config_persistencia, motor_estado
+
+
+def _env_aislado(base: Path) -> dict[str, str]:
+    return {
+        "TRADING_CONFIG_CSV": str(base / "user_config.csv"),
+        "TRADING_DB_PATH": str(base / "senales.db"),
+        "TRADING_SIGNALS_CSV": str(base / "senales.csv"),
+        "TRADING_MOTOR_DIR": str(base / ".motor"),
+        "TRADING_NTFY_DIR": str(base / ".ntfy"),
+        "TRADING_POSITIONS_JSON": str(base / "user_positions.json"),
+        "TRADING_PRESETS_JSON": str(base / "user_presets.json"),
+        "TRADING_TICKER_CACHE_JSON": str(base / ".ticker_cache.json"),
+    }
+
+
+_H = {"Origin": "http://127.0.0.1:8600"}
+
+
+class TestApiParidadStreamlit(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._env = patch.dict(os.environ, _env_aislado(Path(self._tmp.name)), clear=False)
+        self._env.start()
+        self.client = TestClient(app)
+        cfg = config_persistencia.cargar_configuracion()
+        cfg["ntfy_tema"] = "tema-viejo"
+        config_persistencia.guardar_configuracion(cfg)
+        motor_estado.guardar_foto_config({"params": dict(cfg), "estado_ui": {}, "ntfy_tema": "tema-viejo"})
+
+    def tearDown(self):
+        self._env.stop()
+        self._tmp.cleanup()
+
+    def test_plantilla_condiciones_guardar_y_desactivar(self):
+        cond = {"activa": True, "marco_eval": "15m", "logica": "Y", "en_neutral": True, "usar_impulso_min": True, "impulso_min": 35}
+        r = self.client.put("/api/posiciones/plantilla-condiciones", json={"condiciones": cond}, headers=_H)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["resumen"], "15m · Neutral Y Imp<35%")
+        guardada = config_persistencia.cargar_configuracion()["condiciones_cierre_default"]
+        self.assertTrue(guardada["activa"])
+        self.assertEqual(guardada["impulso_min"], 35.0)
+        vista = self.client.get("/api/posiciones/vista").json()
+        self.assertTrue(vista["condiciones_cierre_default"]["activa"])
+        self.assertEqual(config_persistencia.cargar_configuracion()["ntfy_tema"], "tema-viejo")
+        r = self.client.put("/api/posiciones/plantilla-condiciones", json={"condiciones": {"activa": False}}, headers=_H)
+        self.assertIn("desactivada", r.json()["mensaje"])
+        self.assertFalse(config_persistencia.cargar_configuracion()["condiciones_cierre_default"]["activa"])
+
+    def test_tema_ntfy_solo_escritura(self):
+        r = self.client.put("/api/ajustes/ntfy-tema", json={"tema": "mi-canal_123"}, headers=_H)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertNotIn("mi-canal_123", r.text)
+        self.assertEqual(config_persistencia.cargar_configuracion()["ntfy_tema"], "mi-canal_123")
+        foto = motor_estado.leer_foto_config()
+        self.assertEqual(foto["ntfy_tema"], "mi-canal_123")
+        self.assertNotIn("mi-canal_123", self.client.get("/api/config").text)
+
+    def test_tema_ntfy_invalido_y_origen_ajeno(self):
+        r = self.client.put("/api/ajustes/ntfy-tema", json={"tema": "con espacio ñ"}, headers=_H)
+        self.assertEqual(r.status_code, 422)
+        r = self.client.put("/api/ajustes/ntfy-tema", json={"tema": "otro"}, headers={"Origin": "http://evil.example"})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(config_persistencia.cargar_configuracion()["ntfy_tema"], "tema-viejo")
+
+    def test_config_incluye_capital_invertido(self):
+        from positions_manager import PositionManager
+
+        PositionManager.guardar_posiciones(
+            [
+                {"id": "a", "ticker": "AAPL", "direccion": "LONG", "precio_entrada": 100.0, "cantidad": 3, "estado": "ABIERTA"},
+                {"id": "b", "ticker": "MSFT", "direccion": "LONG", "precio_entrada": 50.0, "cantidad": 2, "estado": "CERRADA"},
+            ]
+        )
+        d = self.client.get("/api/config").json()
+        self.assertEqual(d["capital_invertido"], 300.0)
+        self.assertEqual(d["n_abiertas"], 1)
+
+
+    def test_restablecer_pone_valores_efectivos_en_la_foto(self):
+        from nucleo import ajustes_avanzados
+
+        cfg = config_persistencia.cargar_configuracion()
+        foto = motor_estado.leer_foto_config()
+        foto["estado_ui"] = {"chk_ponderacion_score": True, "slider_peso_est": 0.9}
+        motor_estado.guardar_foto_config(foto)
+        r = self.client.post("/api/ajustes/restablecer", json={"confirmar": True}, headers=_H)
+        self.assertEqual(r.status_code, 200, r.text)
+        foto = motor_estado.leer_foto_config()
+        cfg = config_persistencia.cargar_configuracion()
+        v = ajustes_avanzados.valores_de_marco(cfg, cfg["marco"])
+        for k, val in ajustes_avanzados.params_efectivos(v, float(cfg.get("espacio_min_atr", 1.5) or 1.5)).items():
+            self.assertEqual(foto["params"][k], val, k)
+        for k, val in ajustes_avanzados.estado_ui(v).items():
+            self.assertEqual(foto["estado_ui"][k], val, k)
+        self.assertEqual(foto["ntfy_tema"], "tema-viejo")
+
+
+if __name__ == "__main__":
+    unittest.main()

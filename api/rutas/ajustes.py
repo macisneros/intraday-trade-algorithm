@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from api.lectura_segura import leer_paquete_datos_vivo_seguro
@@ -276,3 +276,56 @@ def restablecer_ajustes(payload: RestablecerBody, request: Request) -> dict:
     if not payload.confirmar:
         raise HTTPException(status_code=422, detail="Debes confirmar el restablecimiento a valores por defecto.")
     return config_escritura.restablecer_valores_por_defecto(conservar_tickers=payload.conservar_tickers)
+
+
+class CambioTemaNtfy(BaseModel):
+    tema: str = ""
+
+
+@router.put("/ajustes/ntfy-tema", dependencies=[Depends(_exigir_origen_local)])
+def cambiar_tema_ntfy(req: CambioTemaNtfy, request: Request) -> dict:
+    """✏️ Cambia el topic de ntfy (solo escritura: nunca se devuelve su valor).
+
+    Igual que la barra lateral de Streamlit: vacío vuelve al `NTFY_TOPIC` de `.streamlit/secrets.toml`
+    (si existe); si no, solo letras sin acentos, números, guion o guion bajo (máx. 64). El motor lo usa desde su
+    siguiente ciclo, como cuando se guarda en Streamlit.
+    """
+    import re
+    import tomllib
+    from pathlib import Path
+
+    from nucleo import config_persistencia, motor_estado
+
+    nuevo = str(req.tema or "").strip()
+    if not nuevo:
+        defecto = ""
+        try:
+            ruta = Path(__file__).resolve().parents[2] / ".streamlit" / "secrets.toml"
+            if ruta.is_file():
+                defecto = str(tomllib.loads(ruta.read_text(encoding="utf-8")).get("NTFY_TOPIC", "") or "").strip()
+        except Exception:
+            defecto = ""
+        if not defecto:
+            raise HTTPException(status_code=422, detail={"errores": {"ntfy_tema": "El topic no puede quedar vacío."}})
+        nuevo = defecto
+        aviso = "Topic vacío: se vuelve a usar el de `secrets.toml`."
+    elif re.fullmatch(r"[A-Za-z0-9_-]{1,64}", nuevo):
+        aviso = ""
+    else:
+        raise HTTPException(
+            status_code=422,
+            detail={"errores": {"ntfy_tema": "No válido: usa solo letras sin acentos, números, guion o guion bajo (máx. 64)."}},
+        )
+    config_persistencia.guardar_claves({"ntfy_tema": nuevo})
+    foto = motor_estado.leer_foto_config()
+    if isinstance(foto, dict):
+        foto = dict(foto)
+        foto["ntfy_tema"] = nuevo
+        if isinstance(foto.get("params"), dict):
+            foto["params"] = {**foto["params"], "ntfy_tema": nuevo}
+        motor_estado.guardar_foto_config(foto)
+    try:
+        motor_estado.marcar_config_externa("api")
+    except Exception:
+        pass
+    return {"ntfy_tema_configurado": True, "aviso": aviso, "mensaje": "✅ Topic de ntfy actualizado."}

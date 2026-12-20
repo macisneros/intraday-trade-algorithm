@@ -204,16 +204,7 @@ def deshacer_ultimo_preset() -> dict:
         foto = motor_estado.leer_foto_config()
         motor_avisado = False
         if isinstance(foto, dict) and isinstance(foto.get("params"), dict):
-            foto_n = dict(foto)
-            antes = copy.deepcopy(foto["params"])
-            params_n = copy.deepcopy(cfg_prev)
-            if "riesgo_pct" in params_n:
-                r_ui = float(params_n["riesgo_pct"])
-                params_n["riesgo_pct_ui"] = r_ui
-                params_n["riesgo_pct"] = r_ui / 100.0
-            foto_n["params"] = params_n
-            foto_n["firma_eval"] = config_escritura._firma_eval_nueva(antes, params_n, foto.get("firma_eval"))
-            motor_estado.guardar_foto_config(foto_n)
+            motor_estado.guardar_foto_config(config_escritura.foto_desde_config(cfg_prev, foto))
             motor_avisado = True
         motor_estado.marcar_config_externa("api")
         _ULTIMO_BACKUP_PRESET = None

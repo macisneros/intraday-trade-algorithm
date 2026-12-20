@@ -23,6 +23,7 @@ import type {
   ParamsRiesgoPos,
 } from '../api/tipos';
 import { EditorCondicionesCierre } from './EditorCondicionesCierre';
+import { PlantillaCierre } from './PlantillaCierre';
 import {
   CONDICIONES_CIERRE_DEFECTO,
   MARCOS_CONDICION,
@@ -569,6 +570,15 @@ export function RegistrarPosicion({
                 marcoDefault={marco}
                 marcos={marcosCondicion}
                 desaceleracionActiva={paramsRiesgo?.desaceleracion_activa ?? true}
+              />
+            ) : null}
+            {!esPromediar ? (
+              <PlantillaCierre
+                modo="alta"
+                condiciones={condiciones}
+                plantilla={condDefault}
+                hayErrores={erroresCond.length > 0}
+                onGuardada={(m) => onExito(m)}
               />
             ) : null}
 

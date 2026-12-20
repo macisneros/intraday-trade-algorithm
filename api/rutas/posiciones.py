@@ -1211,3 +1211,34 @@ def aplicar_trailing_sl(pos_id: str, req: TrailingSlRequest, request: Request) -
             "mensaje": f"📈 Trailing SL de {upd['ticker']} movido a {_fmt_precio(upd['sl'])}.",
         }
     )
+
+
+class PlantillaCondicionesRequest(BaseModel):
+    condiciones: dict = Field(default_factory=dict)
+
+
+@router.put("/posiciones/plantilla-condiciones", dependencies=[Depends(_exigir_origen_local)])
+def guardar_plantilla_condiciones(req: PlantillaCondicionesRequest, request: Request) -> dict:
+    """⭐ Guarda (o 🚫 desactiva) la plantilla por defecto de condiciones de cierre, como en Streamlit.
+
+    Solo escribe `condiciones_cierre_default` y avisa a Streamlit para que la recargue sin pisar otros ajustes.
+    """
+    _exigir_origen_local(request)
+    from positions_manager import resumir_condiciones_cierre
+
+    cond = normalizar_condiciones_cierre(req.condiciones)
+    config_persistencia.guardar_claves({"condiciones_cierre_default": dict(cond)})
+    foto = motor_estado.leer_foto_config()
+    if isinstance(foto, dict) and isinstance(foto.get("params"), dict):
+        # La vista de posiciones lee la foto compartida: sin Streamlit abierto nadie más la pondría al día.
+        foto = {**foto, "params": {**foto["params"], "condiciones_cierre_default": dict(cond)}}
+        motor_estado.guardar_foto_config(foto)
+    try:
+        motor_estado.marcar_config_externa("api")
+    except Exception:
+        pass
+    if cond.get("activa"):
+        mensaje = "⭐ Plantilla de condiciones de cierre guardada por defecto (también disponible en 🧩 Chunckies)."
+    else:
+        mensaje = "🚫 Plantilla por defecto de condiciones de cierre desactivada."
+    return sanear_respuesta({"condiciones": cond, "resumen": resumir_condiciones_cierre(cond), "mensaje": mensaje})

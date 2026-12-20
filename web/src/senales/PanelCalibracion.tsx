@@ -188,6 +188,8 @@ export function PanelCalibracion() {
     });
   })();
   const binsCal = Array.isArray(datos?.bins) ? datos.bins : [];
+  const excl = datos?.excluidas_config ?? {};
+  const nExcluidas = Object.values(excl).reduce((a, v) => a + (Number(v) || 0), 0);
   const eqPct = typeof datos?.equilibrio_pct === 'number' ? datos.equilibrio_pct : 50;
   const gestionActiva = datos?.gestion_riesgo_activa ?? true;
   const metodoSl = String(slCfgEdit.metodo_sl ?? datos?.metodo_sl ?? METODOS_SL[0]);
@@ -442,15 +444,62 @@ export function PanelCalibracion() {
               </Paper>
               <Paper withBorder p="xs" radius="sm">
                 <Text size="xs" c="dimmed">
-                  Estado de muestra
+                  Estado del calibrador
                 </Text>
                 <Text fw={700} size="lg" c={datos.suficiente ? 'teal' : 'yellow'}>
-                  {datos.suficiente ? 'Calibrada' : `Insuficiente (${datos.n_total}/${datos.min_muestras ?? 20})`}
+                  {datos.suficiente ? '✅ Calibrado' : `⏳ Mín. ${datos.min_muestras ?? 20} señales`}
                 </Text>
               </Paper>
             </SimpleGrid>
 
-            {binsCal.length > 0 ? (
+            {nExcluidas > 0 ? (
+              <Text size="xs" c="dimmed">
+                🧮 Muestra filtrada por configuración {ajustesObj && ajustesObj !== SENTINEL_ACTUAL ? 'elegida' : 'actual'}: se
+                excluyeron <b>{nExcluidas}</b> señal(es) grabada(s) con otro <b>Objetivo (+R)</b> ({excl.objetivo_r ?? 0}), otro{' '}
+                <b>método de R</b> ({excl.metodo_r ?? 0}) u otros <b>Ajustes Avanzados</b> ({excl.ajustes_avanzados ?? 0}). Solo
+                cuentan las grabadas con la misma configuración.
+              </Text>
+            ) : null}
+            {!datos.suficiente ? (
+              <Alert color="blue" variant="light">
+                Hay <b>{datos.n_total}</b> señal(es) resuelta(s) a {etqR}/-1R
+                {activo !== 'Todos' ? (
+                  <>
+                    {' '}
+                    para <b>{activo}</b>
+                  </>
+                ) : null}
+                {veredicto !== 'Ambos' ? (
+                  <>
+                    {' '}
+                    en <b>{veredicto.charAt(0) + veredicto.slice(1).toLowerCase()}</b>
+                  </>
+                ) : null}{' '}
+                (mínimo recomendado: <b>{datos.min_muestras ?? 20}</b>; cada activo y cada veredicto necesitan su propio mínimo).{' '}
+                {ajustesObj && ajustesObj !== SENTINEL_ACTUAL ? (
+                  <>
+                    Con una configuración grabada elegida en <b>Ajustes Avanzados de la muestra</b> solo cuentan las señales
+                    grabadas con esos ajustes (las velas actuales no se suman). Elige &apos;⚙️ Configuración actual&apos; para
+                    incluir la muestra de velas, o graba más señales con esa configuración.
+                  </>
+                ) : fuente === 'historial' ? (
+                  <>
+                    La <b>Fuente de calibración</b> es &apos;Solo historial grabado&apos;: cámbiala a &apos;Historial grabado +
+                    velas actuales&apos; y pulsa <b>📊 Calibrar con velas actuales</b>, o graba más señales.
+                  </>
+                ) : (
+                  <>
+                    Pulsa <b>📊 Calibrar con velas actuales</b> arriba o graba más señales para activar la columna{' '}
+                    <b>Prob. Éxito</b> en el Tablero.
+                  </>
+                )}
+              </Alert>
+            ) : datos.config_mezcladas ? (
+              <Text size="xs" c="dimmed">
+                ⚠️ La muestra mezcla señales grabadas con configuraciones distintas de Ajustes Avanzados.
+              </Text>
+            ) : null}
+            {datos.suficiente && binsCal.length > 0 ? (
               <>
                 <CurvaCalibracionSvg
                   bins={binsCal}
@@ -484,12 +533,7 @@ export function PanelCalibracion() {
                   </Table.Tbody>
                 </Table>
               </>
-            ) : (
-              <Alert color="blue" variant="light">
-                No hay suficientes señales resueltas ({datos.n_total}/{datos.min_muestras ?? 20}) para construir la curva
-                con estos filtros.
-              </Alert>
-            )}
+            ) : null}
 
             <Accordion variant="contained">
               <Accordion.Item value="guia">

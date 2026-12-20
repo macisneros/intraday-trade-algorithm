@@ -342,6 +342,16 @@ def obtener_calibracion(
         if isinstance(foto, dict) and isinstance(foto.get("params"), dict)
         else leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
     )
+    if isinstance(foto, dict) and params_cfg:
+        # Los ajustes (stop/1R y avanzados) propios del marco pedido, igual que el Tablero de ese marco.
+        from api.rutas.radar import _params_de_marco
+
+        try:
+            pm = _params_de_marco(params_cfg, foto, marco_norm)
+        except Exception:
+            pm = None
+        if pm:
+            params_cfg = pm[0]
     cfg_r = resolver_config_r_calibracion(params_cfg, objetivo_r_override=objetivo_r)
     etq_r = cfg_r["etiqueta_r"]
 
@@ -518,5 +528,6 @@ def obtener_calibracion(
             "velas_disponibles": bool(datos_mtf),
             "n_velas_resueltas": n_velas_resueltas,
             "excluidas_config": excluidas_cfg,
+            "config_mezcladas": bool(modelo.get("config_mezcladas")),
         }
     )

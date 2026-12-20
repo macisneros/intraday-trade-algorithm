@@ -498,6 +498,33 @@ def copiar_ajustes_entre_marcos(origen: str, destino: str) -> dict:
     }
 
 
+def foto_desde_config(cfg: dict, foto: dict) -> dict:
+    """Foto del motor para una configuración completa del archivo (restablecer o deshacer un Chunckie).
+
+    El archivo guarda los 🔧 Ajustes Avanzados como los eligió el usuario; la foto lleva los valores que
+    entrega la barra lateral (efectivos) y el `estado_ui` de ponderación y búsqueda en 1D, que el evaluador lee
+    antes que `params`. Sin esto el motor seguiría evaluando con interruptores o pesos de antes.
+    """
+    from nucleo import ajustes_avanzados
+
+    params_n = copy.deepcopy(cfg)
+    if "riesgo_pct" in params_n:
+        r_ui = float(params_n["riesgo_pct"])
+        params_n["riesgo_pct_ui"] = r_ui
+        params_n["riesgo_pct"] = r_ui / 100.0
+    foto_n = dict(foto)
+    vigente = str(params_n.get("marco", "") or "")
+    if vigente in MARCOS:
+        elegidos = ajustes_avanzados.aplicar_a_config(params_n, vigente, {}, marco_vigente=vigente, foto=True)
+        foto_n["estado_ui"] = {**dict(foto.get("estado_ui") or {}), **ajustes_avanzados.estado_ui(elegidos)}
+    if isinstance(params_n.get("favoritos_ejecucion"), list):
+        foto_n["favoritos_ntfy"] = list(params_n["favoritos_ejecucion"])
+    antes = foto.get("params") if isinstance(foto.get("params"), dict) else {}
+    foto_n["params"] = params_n
+    foto_n["firma_eval"] = _firma_eval_nueva(copy.deepcopy(antes), params_n, foto.get("firma_eval"))
+    return foto_n
+
+
 def restablecer_valores_por_defecto(*, conservar_tickers: bool = True) -> dict:
     """Restablece la configuración a valores por defecto conservando siempre `ntfy_tema` (y opcionalmente tickers)."""
     from nucleo import config_schema
@@ -515,16 +542,7 @@ def restablecer_valores_por_defecto(*, conservar_tickers: bool = True) -> dict:
         foto = motor_estado.leer_foto_config()
         motor_avisado = False
         if isinstance(foto, dict) and isinstance(foto.get("params"), dict):
-            foto_n = dict(foto)
-            antes = copy.deepcopy(foto["params"])
-            params_n = copy.deepcopy(defecto)
-            if "riesgo_pct" in params_n:
-                r_ui = float(params_n["riesgo_pct"])
-                params_n["riesgo_pct_ui"] = r_ui
-                params_n["riesgo_pct"] = r_ui / 100.0
-            foto_n["params"] = params_n
-            foto_n["firma_eval"] = _firma_eval_nueva(antes, params_n, foto.get("firma_eval"))
-            motor_estado.guardar_foto_config(foto_n)
+            motor_estado.guardar_foto_config(foto_desde_config(defecto, foto))
             motor_avisado = True
         motor_estado.marcar_config_externa("api")
 

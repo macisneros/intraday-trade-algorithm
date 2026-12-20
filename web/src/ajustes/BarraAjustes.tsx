@@ -11,6 +11,7 @@ import {
   Loader,
   NumberInput,
   Paper,
+  Progress,
   SegmentedControl,
   Select,
   Stack,
@@ -78,6 +79,7 @@ function Campo({ ayuda, children }: { ayuda?: string; children: ReactNode }) {
 
 export function BarraAjustes({ onGuardado }: Props) {
   const [config, setConfig] = useState<Valores | null>(null);
+  const [capAbierto, setCapAbierto] = useState({ invertido: 0, n: 0 });
   const [error, setError] = useState<string | null>(null);
   const [compartidos, setCompartidos] = useState<Valores>({});
   const [stopPorMarco, setStopPorMarco] = useState<Record<string, Valores>>({});
@@ -121,6 +123,7 @@ export function BarraAjustes({ onGuardado }: Props) {
       setMacro(m);
       setMacroEdit(m.valores as Valores);
       setConfig(r.config);
+      setCapAbierto({ invertido: r.capital_invertido ?? 0, n: r.n_abiertas ?? 0 });
       setCompartidos(leerCompartidos(r.config));
       setStopPorMarco({});
       setAvzOriginal({});
@@ -727,6 +730,15 @@ export function BarraAjustes({ onGuardado }: Props) {
                   <b>{formatoUsd(((capital * riesgoPct) / 100) * ratio)}</b> · Tope/op:{' '}
                   <b>{formatoUsd((capital * exposicion) / 100, 0)}</b>
                 </Text>
+              ) : null}
+              {!deshabRiesgo ? (
+                <BloqueCapital
+                  capital={capital}
+                  invertido={capAbierto.invertido}
+                  nAbiertas={capAbierto.n}
+                  topeOp={(capital * exposicion) / 100}
+                  riesgoMayorQueTope={riesgoPct >= exposicion}
+                />
               ) : (
                 <Text size="xs" c="dimmed">
                   ⏸️ Gestión de riesgo desactivada (solo análisis técnico).
@@ -1091,6 +1103,59 @@ export function BarraAjustes({ onGuardado }: Props) {
           </Stack>
         </Paper>
       )}
+    </Stack>
+  );
+}
+
+/** «💰 Disponible» e «Invertido» con su barra y avisos, igual que la barra lateral de Streamlit. */
+function BloqueCapital({
+  capital,
+  invertido,
+  nAbiertas,
+  topeOp,
+  riesgoMayorQueTope,
+}: {
+  capital: number;
+  invertido: number;
+  nAbiertas: number;
+  topeOp: number;
+  riesgoMayorQueTope: boolean;
+}) {
+  const cap = Math.max(0, capital);
+  const disponible = Math.max(0, cap - invertido);
+  const deficit = Math.max(0, invertido - cap);
+  const pctInv = cap > 0 ? (invertido / cap) * 100 : 0;
+  const pctDisp = cap > 0 ? (disponible / cap) * 100 : 0;
+  return (
+    <Stack gap={4}>
+      <Text size="xs" c="dimmed">
+        💰 Disponible: <b>{formatoUsd(disponible)}</b> ({pctDisp.toFixed(1)}%) · Invertido: <b>{formatoUsd(invertido)}</b> ({nAbiertas}{' '}
+        pos.)
+      </Text>
+      <Progress value={Math.min(100, Math.max(0, pctInv))} size="sm" aria-label="Capital invertido" />
+      {deficit > 0.01 ? (
+        <Alert color="red" variant="light" p="xs">
+          <Text size="xs">
+            🚨 Capital invertido ({formatoUsd(invertido)}) supera tu Capital de Cuenta ({formatoUsd(cap)}) por {formatoUsd(deficit)}.
+          </Text>
+        </Alert>
+      ) : disponible <= 0.01 && nAbiertas > 0 ? (
+        <Alert color="yellow" variant="light" p="xs">
+          <Text size="xs">⛔ Sin capital disponible para abrir nuevas operaciones.</Text>
+        </Alert>
+      ) : disponible < topeOp ? (
+        <Text size="xs" c="dimmed">
+          Tope efectivo próxima op.: <b>{formatoUsd(disponible)}</b> (limitado por disponible)
+        </Text>
+      ) : null}
+      {riesgoMayorQueTope ? (
+        <Alert color="yellow" variant="light" p="xs">
+          <Text size="xs">
+            ⚠️ Tu riesgo máximo es mayor o igual que tu exposición máxima por operación; el tamaño de la posición quedará limitado
+            por el tope de inversión.
+          </Text>
+        </Alert>
+      ) : null}
     </Stack>
   );
 }

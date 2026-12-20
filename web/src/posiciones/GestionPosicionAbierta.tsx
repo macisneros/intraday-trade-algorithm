@@ -23,6 +23,7 @@ import {
 } from '../api/cliente';
 import type { CondicionesCierre, DetallePosAbierta, ParamsRiesgoPos } from '../api/tipos';
 import { EditorCondicionesCierre } from './EditorCondicionesCierre';
+import { PlantillaCierre } from './PlantillaCierre';
 import {
   CONDICIONES_CIERRE_DEFECTO,
   MARCOS_CONDICION,
@@ -38,10 +39,12 @@ export function GestionPosicionAbierta({
   paramsRiesgo,
   motivosValidos = MOTIVOS_CIERRE_DEFECTO,
   marcosCondicion = MARCOS_CONDICION,
+  plantillaCondiciones,
   onExito,
   onError,
 }: {
   detalles: DetallePosAbierta[];
+  plantillaCondiciones?: CondicionesCierre;
   paramsRiesgo?: ParamsRiesgoPos;
   motivosValidos?: string[];
   marcosCondicion?: string[];
@@ -345,6 +348,14 @@ export function GestionPosicionAbierta({
                   marcoDefault={pos.marco}
                   marcos={marcosCondicion}
                   desaceleracionActiva={paramsRiesgo?.desaceleracion_activa ?? true}
+                />
+                <PlantillaCierre
+                  modo="edicion"
+                  condiciones={condEdit}
+                  plantilla={plantillaCondiciones}
+                  hayErrores={erroresCond.length > 0}
+                  onCargar={setCondEdit}
+                  onGuardada={(m) => onExito(m)}
                 />
 
                 <Checkbox

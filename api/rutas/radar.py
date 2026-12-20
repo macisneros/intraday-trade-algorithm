@@ -200,8 +200,25 @@ def _cuadro_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dict,
     return cuadro_est, origen
 
 
-def _modelo_calibracion(params_m: dict, marco: str, datos_mtf: dict) -> dict | None:
-    """Modelo de Prob. Éxito desde el historial grabado (mismo cálculo que la interfaz sin calibración manual).
+def _velas_calibradas(marco: str, firma_r: str, datos_id: str | None):
+    """Muestra de velas actuales ya calculada en 5️⃣ Señales y Calibración para este marco y 1R (si existe).
+
+    Igual que la interfaz: el Tablero suma esa muestra al historial grabado cuando ya se calibró con velas.
+    """
+    if not datos_id:
+        return None
+    try:
+        from api.rutas import senales as _senales
+
+        with _senales._LOCK:
+            df_v = _senales._CACHE_VELAS_CAL.get((str(marco), firma_r, str(datos_id)))
+    except Exception:
+        return None
+    return df_v if isinstance(df_v, pd.DataFrame) and not df_v.empty else None
+
+
+def _modelo_calibracion(params_m: dict, marco: str, datos_mtf: dict, datos_id: str | None = None) -> dict | None:
+    """Modelo de Prob. Éxito desde el historial grabado (+ velas actuales si ya se calibró con ellas en 5️⃣).
 
     Solo si la base de señales ya existe: así nunca se crea ni se migra nada desde la API.
     """
@@ -214,29 +231,40 @@ def _modelo_calibracion(params_m: dict, marco: str, datos_mtf: dict) -> dict | N
         cfg_r = resolver_config_r_calibracion(params_m)
         firma_av = str(SignalHistoryManager.construir_snapshot_config(params_m, marco=marco)[1] or "").strip()
         df_hist = leer_con_reintento(SignalHistoryManager.cargar_historial, por_defecto=None)
-        if not isinstance(df_hist, pd.DataFrame) or df_hist.empty:
+        hay_hist = isinstance(df_hist, pd.DataFrame) and not df_hist.empty
+        df_velas = _velas_calibradas(marco, cfg_r["firma"], datos_id)
+        if not hay_hist and df_velas is None:
             return None
         clave = (
             str(marco),
             cfg_r["firma"],
             firma_av,
-            int(len(df_hist)),
-            str(df_hist["id"].iloc[-1]) if "id" in df_hist.columns else "",
+            int(len(df_hist)) if hay_hist else 0,
+            str(df_hist["id"].iloc[-1]) if hay_hist and "id" in df_hist.columns else "",
+            int(len(df_velas)) if df_velas is not None else 0,
+            str(datos_id or "") if df_velas is not None else "",
         )
         hit, valor = _cache_get(_CACHE_CAL, clave)
         if hit:
             return valor
-        df_r = SignalHistoryManager.evaluar_historial_para_objetivo_r(
-            df_hist,
-            datos_mtf,
-            objetivo_r=cfg_r["objetivo_r"],
-            sl_cfg=cfg_r["sl_cfg"],
-            params_ajustes=params_m,
-        )
+        partes: list[pd.DataFrame] = []
+        if hay_hist:
+            partes.append(
+                SignalHistoryManager.evaluar_historial_para_objetivo_r(
+                    df_hist,
+                    datos_mtf,
+                    objetivo_r=cfg_r["objetivo_r"],
+                    sl_cfg=cfg_r["sl_cfg"],
+                    params_ajustes=params_m,
+                )
+            )
+        if df_velas is not None:
+            partes.append(df_velas)
+        df_r = pd.concat(partes, ignore_index=True) if partes else pd.DataFrame()
         modelo = CalibradorProbabilidad.entrenar_desde_df(
             df_r,
             marco=marco,
-            fuente="Historial grabado",
+            fuente="Historial + Velas" if df_velas is not None else "Historial grabado",
             objetivo_r=cfg_r["objetivo_r"],
             metodo_sl=cfg_r["metodo_sl"],
             por_activo=True,
@@ -390,7 +418,7 @@ def obtener_radar(marco: str) -> RadarResponse:
         abiertas = [
             p for p in posiciones if isinstance(p, dict) and str(p.get("estado", "ABIERTA")).upper() == "ABIERTA"
         ]
-    modelo = _modelo_calibracion(params_m, marco_norm, datos_mtf)
+    modelo = _modelo_calibracion(params_m, marco_norm, datos_mtf, base.get("datos_id"))
     tabla = ce.construir_tabla_ejecucion(
         params=params_m,
         datos_mtf=datos_mtf,

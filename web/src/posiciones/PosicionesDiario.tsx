@@ -680,6 +680,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                 paramsRiesgo={datos.params_riesgo}
                 motivosValidos={motivosValidos}
                 marcosCondicion={marcosCondicion}
+                plantillaCondiciones={datos.condiciones_cierre_default}
                 onExito={(msg) => alExito(msg, 'success')}
                 onError={alError}
               />

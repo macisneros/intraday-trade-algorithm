@@ -28,6 +28,9 @@ class ConfigResponse(BaseModel):
     marcos_validos: list[str]
     ntfy_tema_configurado: bool
     config: dict[str, Any]
+    # Capital ocupado por las posiciones abiertas (reales y ficticias), para «💰 Disponible» en Gestión de Riesgo.
+    capital_invertido: float = 0.0
+    n_abiertas: int = 0
 
 
 class ConfigMarcoResponse(BaseModel):

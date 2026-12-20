@@ -25,11 +25,20 @@ def obtener_configuracion() -> ConfigResponse:
     tema_configurado = bool(str(cfg.get("ntfy_tema") or "").strip())
     marco_activo = str(cfg.get("marco", "5m") or "5m")
     cfg_limpia = sanear_respuesta(cfg)
+    from positions_manager import PositionManager
+
+    posiciones = leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or []
+    try:
+        cap = PositionManager.calcular_capital_disponible(posiciones, capital_cuenta=float(cfg.get("capital", 0) or 0))
+    except Exception:
+        cap = {"capital_invertido": 0.0, "n_abiertas": 0}
     return ConfigResponse(
         marco_activo=marco_activo,
         marcos_validos=list(MARCOS_VALIDOS),
         ntfy_tema_configurado=tema_configurado,
         config=cfg_limpia,
+        capital_invertido=float(cap.get("capital_invertido", 0.0) or 0.0),
+        n_abiertas=int(cap.get("n_abiertas", 0) or 0),
     )
 
 

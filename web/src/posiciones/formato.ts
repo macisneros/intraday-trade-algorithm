@@ -23,6 +23,28 @@ export const CONDICIONES_CIERRE_DEFECTO: CondicionesCierre = {
   solo_en_ganancia: false,
 };
 
+/** Resumen compacto de las reglas activas (igual que `resumir_condiciones_cierre` en Python). */
+export function resumirCondicionesCierre(c: CondicionesCierre | null | undefined, marcoFallback = ''): string {
+  if (!c || !c.activa) return '-';
+  const partes: string[] = [];
+  if (c.en_desacelerando) partes.push('Desac.');
+  if (c.en_neutral) partes.push('Neutral');
+  if (c.en_senal_contraria) partes.push('Contraria');
+  if (c.en_quiebre_brusco) partes.push('Quiebre');
+  if (c.usar_confluencia_min) partes.push(`Score<${Number(c.confluencia_min).toFixed(1)}`);
+  if (c.usar_impulso_min) partes.push(`Imp<${Number(c.impulso_min).toFixed(0)}%`);
+  if (!partes.length) return '-';
+  const marco = c.marco_eval || marcoFallback.trim();
+  const logica = String(c.logica).toUpperCase() === 'Y' ? 'Y' : 'O';
+  return `${marco ? `${marco} · ` : ''}${partes.join(` ${logica} `)}${c.solo_en_ganancia ? ' (+PnL)' : ''}`;
+}
+
+/** Compara dos juegos de condiciones campo a campo (para «📥 Cargar plantilla»). */
+export function mismasCondiciones(a: CondicionesCierre, b: CondicionesCierre): boolean {
+  const claves = Object.keys(CONDICIONES_CIERRE_DEFECTO) as (keyof CondicionesCierre)[];
+  return claves.every((k) => (typeof a[k] === 'number' ? Math.abs(Number(a[k]) - Number(b[k])) < 1e-9 : a[k] === b[k]));
+}
+
 export function fmtPrecio(val: number | null | undefined): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '-';
   return `$${val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;

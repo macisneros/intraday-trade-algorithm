@@ -1,4 +1,5 @@
 import type {
+  CondicionesCierre,
   AlertaPrecioItem,
   AlertasPrecioResponse,
   AvanzadosMarco,
@@ -268,6 +269,11 @@ export async function guardarAjustes(cambios: CambiosAjustes): Promise<Resultado
   return enviarJson<ResultadoCambios>('/api/ajustes', 'PUT', cambios);
 }
 
+/** ✏️ Cambia el topic de ntfy (solo escritura; la API nunca devuelve su valor). */
+export async function cambiarTemaNtfy(tema: string): Promise<{ ntfy_tema_configurado: boolean; aviso: string; mensaje: string }> {
+  return enviarJson('/api/ajustes/ntfy-tema', 'PUT', { tema });
+}
+
 export async function obtenerMacro(): Promise<MacroResponse> {
   return fetchJson<MacroResponse>('/api/ajustes/macro');
 }
@@ -442,6 +448,13 @@ export async function cerrarMasivoEodApi(payload: {
   confirmar: boolean;
 }): Promise<RespuestaAccionPos> {
   return enviarJson<RespuestaAccionPos>('/api/posiciones/cerrar-eod', 'POST', payload);
+}
+
+/** ⭐ Guarda o 🚫 desactiva la plantilla por defecto de condiciones de cierre. */
+export async function guardarPlantillaCondicionesApi(
+  condiciones: CondicionesCierre,
+): Promise<{ condiciones: CondicionesCierre; resumen: string; mensaje: string }> {
+  return enviarJson('/api/posiciones/plantilla-condiciones', 'PUT', { condiciones });
 }
 
 export async function eliminarPosicionesAbiertasApi(ids: string[], confirmar: boolean): Promise<RespuestaAccionPos> {

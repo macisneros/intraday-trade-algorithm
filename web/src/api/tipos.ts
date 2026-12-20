@@ -183,6 +183,8 @@ export interface ConfigResponse {
   marcos_validos: string[];
   ntfy_tema_configurado: boolean;
   config: Record<string, unknown>;
+  capital_invertido?: number;
+  n_abiertas?: number;
 }
 
 export interface CambiosAjustes {
@@ -820,6 +822,7 @@ export interface CalibracionResponse {
   velas_disponibles: boolean;
   n_velas_resueltas: number;
   excluidas_config: Record<string, number>;
+  config_mezcladas?: boolean;
 }
 
 export interface PreMarketResponse {

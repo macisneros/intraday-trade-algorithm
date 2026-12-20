@@ -1,5 +1,6 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
+  ActionIcon,
   Alert,
   Button,
   Checkbox,
@@ -8,12 +9,14 @@ import {
   Loader,
   MultiSelect,
   NumberInput,
+  PasswordInput,
   Radio,
   SegmentedControl,
   Stack,
   Text,
   Tooltip,
 } from '@mantine/core';
+import { ErrorApi, cambiarTemaNtfy } from '../api/cliente';
 import type { NotificacionesAjustesResponse } from '../api/tipos';
 import { BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache } from '../cache/useTickerCache';
@@ -654,18 +657,86 @@ export function SeccionNotificaciones({
       )}
 
       <Divider />
-      <Text size="xs" c="dimmed">
-        📡 Topic de ntfy: <b>{temaConfigurado ? 'configurado' : 'sin configurar'}</b> (por seguridad el topic solo se
-        edita en Streamlit o <code>.streamlit/secrets.toml</code>).
-      </Text>
-      {!temaConfigurado && movilOn && (
-        <Alert color="yellow" variant="light" p="xs">
-          <Text size="xs">
-            ⚠️ Sin topic configurado para app móvil. Define <code>NTFY_TOPIC</code> en{' '}
-            <code>.streamlit/secrets.toml</code> o en Streamlit.
-          </Text>
-        </Alert>
+      <EditorTemaNtfy configurado={temaConfigurado} avisarFalta={movilOn} />
+    </Stack>
+  );
+}
+
+const AYUDA_TEMA =
+  'Canal de ntfy al que se envían los avisos al móvil. Suscríbete al mismo nombre en la app ntfy. Cualquiera que ' +
+  'conozca el nombre puede leer tus avisos: usa uno largo y difícil de adivinar. Vacío = se usa `NTFY_TOPIC` de ' +
+  '`.streamlit/secrets.toml`. Reinicia el motor para que también lo use en segundo plano.';
+
+/** 📡 Topic de ntfy con ✏️ para cambiarlo. Por seguridad nunca se muestra el valor guardado. */
+function EditorTemaNtfy({ configurado, avisarFalta }: { configurado: boolean; avisarFalta: boolean }) {
+  const [editando, setEditando] = useState(false);
+  const [texto, setTexto] = useState('');
+  const [ok, setOk] = useState(configurado);
+  const [aviso, setAviso] = useState('');
+  const [guardando, setGuardando] = useState(false);
+  useEffect(() => setOk(configurado), [configurado]);
+
+  const guardar = async () => {
+    setGuardando(true);
+    setAviso('');
+    try {
+      const r = await cambiarTemaNtfy(texto.trim());
+      setOk(r.ntfy_tema_configurado);
+      setEditando(false);
+      setTexto('');
+      setAviso(r.aviso || r.mensaje);
+    } catch (e) {
+      setAviso(e instanceof ErrorApi && e.errores?.ntfy_tema ? e.errores.ntfy_tema : e instanceof Error ? e.message : 'No se pudo guardar.');
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  return (
+    <Stack gap={4}>
+      {editando ? (
+        <>
+          <Tooltip label={AYUDA_TEMA} multiline w={300} withArrow>
+            <PasswordInput
+              size="xs"
+              label="📡 Topic de ntfy"
+              placeholder="ej. mis-alertas-privadas-123"
+              value={texto}
+              onChange={(e) => setTexto(e.currentTarget.value)}
+              autoComplete="off"
+            />
+          </Tooltip>
+          <Group gap="xs">
+            <Button size="compact-xs" loading={guardando} onClick={() => void guardar()}>
+              ✓ Guardar
+            </Button>
+            <Button size="compact-xs" variant="default" onClick={() => { setEditando(false); setAviso(''); }}>
+              ✕ Cancelar
+            </Button>
+          </Group>
+        </>
+      ) : (
+        <Group gap={6} wrap="nowrap">
+          <Tooltip label={AYUDA_TEMA} multiline w={300} withArrow>
+            <Text size="xs" c="dimmed">
+              📡 Topic: <b>{ok ? 'configurado (oculto por seguridad)' : 'sin configurar'}</b>
+            </Text>
+          </Tooltip>
+          <ActionIcon size="sm" variant="subtle" aria-label="Cambiar el topic" title="Cambiar el topic" onClick={() => setEditando(true)}>
+            ✏️
+          </ActionIcon>
+        </Group>
       )}
+      {aviso ? (
+        <Text size="xs" c={aviso.startsWith('✅') ? 'teal' : 'yellow'}>
+          {aviso.startsWith('✅') ? aviso : `⚠️ ${aviso}`}
+        </Text>
+      ) : null}
+      {!ok && avisarFalta ? (
+        <Alert color="yellow" variant="light" p="xs">
+          <Text size="xs">⚠️ Sin topic configurado para app móvil. Pulsa ✏️ para definirlo.</Text>
+        </Alert>
+      ) : null}
     </Stack>
   );
 }
