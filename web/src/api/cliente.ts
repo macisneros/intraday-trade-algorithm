@@ -1,20 +1,25 @@
 import type {
+  CalculoTamanoResponse,
   CambiosAjustes,
   ConfigResponse,
+  DetalleSenal,
+  EditarPosicionAbiertaPayload,
   FechaFiltro,
+  FiltrosDiario,
   GraficoResponse,
   NotificacionesResponse,
+  NuevaPosicionPayload,
   ParametrosPortafolio,
+  PlanRadarResponse,
   PortafolioResponse,
   RadarResponse,
-  VolumenResponse,
-  SenalesResponse,
-  DetalleSenal,
-  FiltrosDiario,
-  VistaPosiciones,
+  RespuestaAccionPos,
   ResultadoCambios,
   ResultadoTicker,
   SaludMotorResponse,
+  SenalesResponse,
+  VistaPosiciones,
+  VolumenResponse,
 } from './tipos';
 
 export class ErrorApi extends Error {
@@ -211,4 +216,95 @@ export function consultaDiario(f: FiltrosDiario): string {
 
 export async function obtenerVistaPosiciones(f: FiltrosDiario, signal?: AbortSignal): Promise<VistaPosiciones> {
   return fetchJson<VistaPosiciones>(`/api/posiciones/vista?${consultaDiario(f)}`, signal);
+}
+
+export async function obtenerPlanRadar(
+  ticker: string,
+  direccion?: 'LONG' | 'SHORT',
+  ficticia = false,
+  signal?: AbortSignal,
+): Promise<PlanRadarResponse> {
+  const q = new URLSearchParams({ ticker, ficticia: String(ficticia) });
+  if (direccion) q.set('direccion', direccion);
+  return fetchJson<PlanRadarResponse>(`/api/posiciones/plan-radar?${q.toString()}`, signal);
+}
+
+export async function calcularTamanoDesdeMonto(
+  montoUsd: number,
+  precioEntrada: number,
+  signal?: AbortSignal,
+): Promise<CalculoTamanoResponse> {
+  const q = new URLSearchParams({
+    monto_usd: String(montoUsd),
+    precio_entrada: String(precioEntrada),
+  });
+  return fetchJson<CalculoTamanoResponse>(`/api/posiciones/calcular-tamano?${q.toString()}`, signal);
+}
+
+export async function registrarPosicion(payload: NuevaPosicionPayload): Promise<RespuestaAccionPos> {
+  return enviarJson<RespuestaAccionPos>('/api/posiciones', 'POST', payload);
+}
+
+export async function cerrarPosicionApi(
+  posId: string,
+  payload: {
+    precio_salida: number;
+    motivo_cierre: string;
+    salida_ts?: string | null;
+    nota?: string | null;
+    cantidad_cerrar?: number | null;
+  },
+): Promise<RespuestaAccionPos> {
+  return enviarJson<RespuestaAccionPos>(`/api/posiciones/${encodeURIComponent(posId)}/cerrar`, 'POST', payload);
+}
+
+export async function ignorarAlertaPosicion(
+  posId: string,
+  payload: { nivel: 'SL' | 'TP' | 'AMBOS' | 'CONDICION'; hasta_ts?: string | null },
+): Promise<RespuestaAccionPos> {
+  return enviarJson<RespuestaAccionPos>(`/api/posiciones/${encodeURIComponent(posId)}/ignorar-alerta`, 'POST', payload);
+}
+
+export async function editarPosicionAbierta(
+  posId: string,
+  payload: EditarPosicionAbiertaPayload,
+): Promise<RespuestaAccionPos> {
+  return enviarJson<RespuestaAccionPos>(`/api/posiciones/${encodeURIComponent(posId)}`, 'PATCH', payload);
+}
+
+export async function moverSlBreakevenApi(posId: string, tsReferencia?: string | null): Promise<RespuestaAccionPos> {
+  return enviarJson<RespuestaAccionPos>(`/api/posiciones/${encodeURIComponent(posId)}/breakeven`, 'POST', {
+    ts_referencia: tsReferencia ?? null,
+  });
+}
+
+export async function aplicarTrailingSlApi(
+  posId: string,
+  payload: { nuevo_sl: number; precio_actual_ref?: number | null; ts_referencia?: string | null },
+): Promise<RespuestaAccionPos> {
+  return enviarJson<RespuestaAccionPos>(`/api/posiciones/${encodeURIComponent(posId)}/trailing-sl`, 'POST', payload);
+}
+
+export async function cerrarMasivoEodApi(payload: {
+  motivo_cierre: string;
+  nota?: string;
+  solo_ficticias?: boolean | null;
+  confirmar: boolean;
+}): Promise<RespuestaAccionPos> {
+  return enviarJson<RespuestaAccionPos>('/api/posiciones/cerrar-eod', 'POST', payload);
+}
+
+export async function eliminarPosicionesAbiertasApi(ids: string[], confirmar: boolean): Promise<RespuestaAccionPos> {
+  return enviarJson<RespuestaAccionPos>('/api/posiciones/abiertas/eliminar', 'POST', { ids, confirmar });
+}
+
+export async function editarPosicionCerradaApi(
+  posId: string,
+  payload: { motivo_cierre?: string; nota?: string },
+): Promise<RespuestaAccionPos> {
+  return enviarJson<RespuestaAccionPos>(`/api/posiciones/cerradas/${encodeURIComponent(posId)}`, 'PATCH', payload);
+}
+
+export async function eliminarPosicionesCerradasApi(ids: string[], confirmar: boolean): Promise<RespuestaAccionPos> {
+  return enviarJson<RespuestaAccionPos>('/api/posiciones/cerradas/eliminar', 'POST', { ids, confirmar });
 }

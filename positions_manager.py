@@ -1,17 +1,74 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import date, datetime, time as dt_time, timedelta
+from functools import wraps
 import json
 import math
 import os
+from pathlib import Path
 import shutil
+import sys as _sys
 import tempfile
+import threading as _threading
 import uuid
 from zoneinfo import ZoneInfo
+
+try:  # macOS / Linux
+    import fcntl
+except ImportError:  # Windows: no existe fcntl; se usa msvcrt
+    fcntl = None
+    import msvcrt
+
 import numpy as np
 import pandas as pd
 import config
 from advisor.desaceleracion import VEREDICTOS_NEUTRALES
+
+
+def _bloquear_archivo_pos(fh) -> None:
+    """Bloqueo exclusivo entre procesos del archivo .lock de posiciones."""
+    if fcntl is not None:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        return
+    while True:
+        try:
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            return
+        except OSError:
+            continue
+
+
+def _desbloquear_archivo_pos(fh) -> None:
+    if fcntl is not None:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        return
+    try:
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+
+
+_LOCK_POSICIONES = getattr(_sys, "_warren_lock_posiciones", None)
+if _LOCK_POSICIONES is None:
+    _LOCK_POSICIONES = _threading.RLock()
+    setattr(_sys, "_warren_lock_posiciones", _LOCK_POSICIONES)
+
+_TLS_BLOQUEO_POS = getattr(_sys, "_warren_tls_bloqueo_posiciones", None)
+if _TLS_BLOQUEO_POS is None:
+    _TLS_BLOQUEO_POS = _threading.local()
+    setattr(_sys, "_warren_tls_bloqueo_posiciones", _TLS_BLOQUEO_POS)
+
+
+def _con_bloqueo_pos(fn):
+    @wraps(fn)
+    def _envuelto(cls, *args, **kwargs):
+        with cls.bloqueo_posiciones():
+            return fn(cls, *args, **kwargs)
+
+    return _envuelto
 
 
 TZ_NY = ZoneInfo("America/New_York")
@@ -271,6 +328,33 @@ class PositionManager:
         return os.path.abspath(os.path.join(base_dir, "user_positions.json"))
 
     @classmethod
+    @contextmanager
+    def bloqueo_posiciones(cls):
+        """Exclusión mutua reentrante entre hilos y procesos para leer-modificar-escribir posiciones."""
+        with _LOCK_POSICIONES:
+            prof = int(getattr(_TLS_BLOQUEO_POS, "profundidad", 0))
+            if prof == 0:
+                ruta_lock = Path(f"{cls.ruta_archivo()}.lock")
+                ruta_lock.parent.mkdir(parents=True, exist_ok=True)
+                fh = open(ruta_lock, "a+", encoding="utf-8")
+                _bloquear_archivo_pos(fh)
+                _TLS_BLOQUEO_POS.fh = fh
+            _TLS_BLOQUEO_POS.profundidad = prof + 1
+            try:
+                yield
+            finally:
+                _TLS_BLOQUEO_POS.profundidad = int(getattr(_TLS_BLOQUEO_POS, "profundidad", 1)) - 1
+                if _TLS_BLOQUEO_POS.profundidad <= 0:
+                    _TLS_BLOQUEO_POS.profundidad = 0
+                    fh_c = getattr(_TLS_BLOQUEO_POS, "fh", None)
+                    _TLS_BLOQUEO_POS.fh = None
+                    if fh_c is not None:
+                        try:
+                            _desbloquear_archivo_pos(fh_c)
+                        finally:
+                            fh_c.close()
+
+    @classmethod
     def _normalizar_registro(cls, raw: dict) -> dict | None:
         if not isinstance(raw, dict):
             return None
@@ -367,6 +451,7 @@ class PositionManager:
         return salida
 
     @classmethod
+    @_con_bloqueo_pos
     def guardar_posiciones(cls, posiciones: list[dict]) -> str:
         ruta = cls.ruta_archivo()
         carpeta = os.path.dirname(ruta)
@@ -1103,6 +1188,7 @@ class PositionManager:
         }
 
     @classmethod
+    @_con_bloqueo_pos
     def abrir_posicion(
         cls,
         *,
@@ -1247,6 +1333,7 @@ class PositionManager:
         return nueva
 
     @classmethod
+    @_con_bloqueo_pos
     def actualizar_posicion(
         cls,
         pos_id: str,
@@ -1370,6 +1457,7 @@ class PositionManager:
         return actualizada
 
     @classmethod
+    @_con_bloqueo_pos
     def anadir_a_posicion(
         cls,
         pos_id: str,
@@ -1480,6 +1568,7 @@ class PositionManager:
         return actualizada
 
     @classmethod
+    @_con_bloqueo_pos
     def mover_sl_breakeven(
         cls,
         pos_id: str,
@@ -1612,6 +1701,7 @@ class PositionManager:
         return sugerencias
 
     @classmethod
+    @_con_bloqueo_pos
     def aplicar_trailing_sl(
         cls,
         pos_id: str,
@@ -1669,6 +1759,7 @@ class PositionManager:
         )
 
     @classmethod
+    @_con_bloqueo_pos
     def ignorar_toque_nivel(
         cls,
         pos_id: str,
@@ -1704,6 +1795,7 @@ class PositionManager:
         return actualizada
 
     @classmethod
+    @_con_bloqueo_pos
     def ignorar_condicion_cierre(
         cls,
         pos_id: str,
@@ -1765,6 +1857,7 @@ class PositionManager:
         return cerradas_auto
 
     @classmethod
+    @_con_bloqueo_pos
     def cerrar_posicion(
         cls,
         pos_id: str,
@@ -1859,6 +1952,7 @@ class PositionManager:
         return cerrada
 
     @classmethod
+    @_con_bloqueo_pos
     def cerrar_todas_posiciones_abiertas(
         cls,
         evaluaciones_abiertas: list[dict] | None,
@@ -1975,6 +2069,7 @@ class PositionManager:
         }
 
     @classmethod
+    @_con_bloqueo_pos
     def actualizar_posicion_cerrada(
         cls,
         pos_id: str,
@@ -1999,6 +2094,7 @@ class PositionManager:
         return actualizada
 
     @classmethod
+    @_con_bloqueo_pos
     def eliminar_posiciones_cerradas(cls, pos_ids: list[str] | set[str]) -> int:
         """Elimina en lote únicamente posiciones cerradas cuyos IDs coincidan (nunca toca abiertas)."""
         objetivos = {str(pid) for pid in (pos_ids or []) if str(pid).strip()}
@@ -2016,6 +2112,7 @@ class PositionManager:
         return eliminadas
 
     @classmethod
+    @_con_bloqueo_pos
     def eliminar_posiciones_abiertas(cls, pos_ids: list[str] | set[str]) -> int:
         """Elimina en lote únicamente posiciones abiertas cuyos IDs coincidan (nunca toca cerradas)."""
         objetivos = {str(pid) for pid in (pos_ids or []) if str(pid).strip()}
@@ -2033,6 +2130,7 @@ class PositionManager:
         return eliminadas
 
     @classmethod
+    @_con_bloqueo_pos
     def eliminar_posicion(cls, pos_id: str) -> bool:
         posiciones = cls.cargar_posiciones()
         nuevas = [p for p in posiciones if p["id"] != pos_id]

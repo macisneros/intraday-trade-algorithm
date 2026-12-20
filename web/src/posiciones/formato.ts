@@ -1,8 +1,115 @@
 import type { CSSProperties } from 'react';
-import type { FiltrosDiario } from '../api/tipos';
+import type { CondicionesCierre, FiltrosDiario } from '../api/tipos';
 
 export const PERIODOS_DIARIO = ['Todo el historial', 'Hoy', 'Últimos 2 días', 'Últimos 7 días', 'Últimos 30 días', 'Rango personalizado'];
 export const TIPOS_DIARIO = ['Todas', 'Solo reales', 'Solo ficticias'];
+export const MARCOS_CONDICION = ['5m', '15m', '1h', '4h', '1D', '1W'];
+export const MOTIVOS_CIERRE_DEFECTO = ['TP', 'SL', 'Breakeven', 'Desaceleración', 'Condición', 'Cierre EOD', 'Manual'];
+export const SETUPS_MANUALES = ['-', 'PULLBACK', 'SQUEEZE', 'RUPTURA', 'TENDENCIA'];
+
+export const CONDICIONES_CIERRE_DEFECTO: CondicionesCierre = {
+  activa: false,
+  marco_eval: '',
+  accion: 'confirmar',
+  logica: 'O',
+  en_desacelerando: false,
+  en_neutral: false,
+  en_senal_contraria: true,
+  en_quiebre_brusco: false,
+  usar_confluencia_min: false,
+  confluencia_min: 4.0,
+  usar_impulso_min: false,
+  impulso_min: 40.0,
+  solo_en_ganancia: false,
+};
+
+export function fmtPrecio(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '-';
+  return `$${val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+export function fmtSignedUsd(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '-';
+  if (Math.abs(val) < 0.005) return '$0.00';
+  const abs = Math.abs(val).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return val > 0 ? `+$${abs}` : `-$${abs}`;
+}
+
+export function fmtQty(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '-';
+  if (Math.abs(val - Math.round(val)) < 1e-6) return String(Math.round(val));
+  return val < 1 ? val.toFixed(4) : val.toFixed(2);
+}
+
+/** Validación en vivo equivalente a `PositionManager.validar_condiciones_cierre`. */
+export function validarCondicionesCierre(cond: CondicionesCierre): string[] {
+  if (!cond.activa) return [];
+  const errores: string[] = [];
+  const alguna =
+    cond.en_desacelerando ||
+    cond.en_neutral ||
+    cond.en_senal_contraria ||
+    cond.en_quiebre_brusco ||
+    cond.usar_confluencia_min ||
+    cond.usar_impulso_min;
+  if (!alguna) {
+    errores.push(
+      'Activa al menos una condición del motor Warren (Veredicto, Confluencia, Impulso o Quiebre brusco) o desactiva el cierre condicional.',
+    );
+    return errores;
+  }
+  if (cond.usar_impulso_min && cond.impulso_min <= 0) {
+    errores.push("El umbral de Impulso % debe ser mayor a 0% (el mínimo posible es 0%, por lo que '< 0%' nunca se cumpliría).");
+  }
+  if (cond.logica === 'Y') {
+    const estados: string[] = [];
+    if (cond.en_desacelerando) estados.push('DESACELERANDO');
+    if (cond.en_neutral) estados.push('NEUTRAL');
+    if (cond.en_senal_contraria) estados.push('Señal contraria');
+    if (estados.length >= 2) {
+      errores.push(
+        `Con lógica 'Y (todas a la vez)' no pueden cumplirse varios veredictos a la vez (${estados.join(', ')} son excluyentes entre sí). Cambia a lógica 'O' o deja marcado solo uno de ellos.`,
+      );
+    }
+    if (cond.en_quiebre_brusco && (cond.en_desacelerando || cond.en_senal_contraria)) {
+      const conf: string[] = [];
+      if (cond.en_desacelerando) conf.push('DESACELERANDO');
+      if (cond.en_senal_contraria) conf.push('Señal contraria');
+      errores.push(
+        `Con lógica 'Y (todas a la vez)' no puedes combinar 'Quiebre brusco' con ${conf.join(' ni ')} (un quiebre brusco siempre pasa directo a NEUTRAL). Cambia a lógica 'O' o desmarca una de las dos.`,
+      );
+    }
+  }
+  return errores;
+}
+
+/** Advertencias de redundancia equivalentes a `PositionManager.advertencias_condiciones_cierre`. */
+export function advertenciasCondicionesCierre(cond: CondicionesCierre): string[] {
+  if (!cond.activa || validarCondicionesCierre(cond).length > 0) return [];
+  const avisos: string[] = [];
+  if (cond.en_quiebre_brusco && cond.en_neutral) {
+    if (cond.logica === 'O') {
+      avisos.push("Con lógica 'O', 'Veredicto NEUTRAL' ya se dispara en todo 'Quiebre brusco' (puedes desmarcar 'Quiebre brusco' si ya cubres NEUTRAL).");
+    } else {
+      avisos.push("Con lógica 'Y', 'Quiebre brusco' ya implica 'Veredicto NEUTRAL' (la regla se comporta igual dejando solo 'Quiebre brusco').");
+    }
+  }
+  if (cond.usar_impulso_min) {
+    const cero: string[] = [];
+    if (cond.en_neutral) cero.push('NEUTRAL');
+    if (cond.en_senal_contraria) cero.push('Señal contraria');
+    if (cond.en_quiebre_brusco) cero.push('Quiebre brusco');
+    if (cero.length) {
+      const lista = cero.join(', ');
+      if (cond.logica === 'O') {
+        avisos.push(`Con lógica 'O', 'Impulso % < ${Math.round(cond.impulso_min)}%' ya cubre ${lista} (en esos estados el impulso a favor cae a 0%).`);
+      } else {
+        avisos.push(`Con lógica 'Y', cuando se cumple ${lista} el impulso a favor ya es 0%, por lo que 'Impulso % < ${Math.round(cond.impulso_min)}%' es redundante.`);
+      }
+    }
+  }
+  return avisos;
+}
 export const FILTROS_DIARIO_DEFECTO: FiltrosDiario = {
   periodo: 'Todo el historial',
   desde: '',

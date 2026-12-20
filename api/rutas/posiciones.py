@@ -1,14 +1,384 @@
-"""Endpoint `GET /api/posiciones`: listado en solo lectura desde `user_positions.json`."""
+"""Endpoints de la pestaña 6️⃣ Posiciones y Diario (lectura y escritura local segura).
+
+Todas las escrituras:
+- exigen origen local y `application/json` mediante `_exigir_origen_local(request)` (403 fuera de localhost, 415 sin JSON);
+- usan `PositionManager` (con `bloqueo_posiciones()` y escritura atómica con respaldo `.bak`).
+
+Este módulo NO importa ui/ ni streamlit.
+"""
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query
+from datetime import datetime, time as dt_time, timedelta
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
 
 from api.esquemas import PosicionesResponse
 from api.lectura_segura import leer_con_reintento
+from api.rutas.ajustes import _exigir_origen_local
 from api.seguridad import sanear_respuesta
-from positions_manager import PositionManager
+from nucleo import config_persistencia, config_schema, motor_estado
+from nucleo.market_service import MarketDataService, _REGEX_TICKER_VALIDO
+from nucleo.posiciones_logica import (
+    _estilo_estado_col,
+    _estilo_pnl_col,
+    _estilo_tipo_col,
+    _fmt_precio,
+    _fmt_qty,
+    _fmt_r,
+    _fmt_signed_usd,
+    calcular_cantidad_desde_monto,
+)
+from nucleo.posiciones_vista import (
+    EVENTOS_ALERTA,
+    detalle_alerta_salida,
+    etiquetas_selector_abiertas,
+    etiquetas_selector_cerradas,
+    extraer_plan_ticker_desde_tablero,
+    fila_abierta,
+    fila_cerrada,
+)
+from nucleo.ticker_cache_disco import _leer_payload_cache_disco, normalizar_lista_tickers
+from positions_manager import (
+    MARCOS_EVAL_CONDICION,
+    MOTIVOS_CIERRE_VALIDOS,
+    TZ_NY,
+    PositionManager,
+    normalizar_condiciones_cierre,
+)
+from stop_loss_calculator import es_veredicto_accionable
 
 router = APIRouter(prefix="/api", tags=["posiciones"])
+
+PERIODOS_DIARIO = [
+    "Todo el historial",
+    "Hoy",
+    "Últimos 2 días",
+    "Últimos 7 días",
+    "Últimos 30 días",
+    "Rango personalizado",
+]
+TIPOS_DIARIO = ["Todas", "Solo reales", "Solo ficticias"]
+
+
+# ---------------------------------------------------------------------------
+# Modelos de escritura
+# ---------------------------------------------------------------------------
+
+
+class NuevaPosicionRequest(BaseModel):
+    origen: str = "manual"
+    ticker: str
+    direccion: str = "LONG"
+    precio_entrada: float
+    cantidad: float | None = None
+    monto_usd: float | None = None
+    sl: float | None = None
+    tp: float | None = None
+    marco: str = "5m"
+    setup: str = "-"
+    entrada_ts: str | None = None
+    nota: str = ""
+    ficticia: bool = False
+    condiciones_cierre: dict[str, Any] | None = None
+    promediar_pos_id: str | None = None
+    ignorar_limites_riesgo: bool = False
+    permitir_fuera_mercado: bool = False
+    permitir_duplicado: bool = False
+    validar_ticker_mercado: bool = False
+
+
+class CerrarPosicionRequest(BaseModel):
+    precio_salida: float
+    motivo_cierre: str = "Manual"
+    salida_ts: str | None = None
+    nota: str | None = None
+    cantidad_cerrar: float | None = None
+
+
+class IgnorarAlertaRequest(BaseModel):
+    nivel: str = "AMBOS"
+    hasta_ts: str | None = None
+
+
+class EditarPosicionAbiertaRequest(BaseModel):
+    precio_entrada: float | None = None
+    sl: float | None = None
+    tp: float | None = None
+    cantidad: float | None = None
+    nota: str | None = None
+    en_breakeven: bool | None = None
+    condiciones_cierre: dict[str, Any] | None = None
+    ignorar_limites_riesgo: bool = False
+    ts_referencia: str | None = None
+
+
+class BreakevenRequest(BaseModel):
+    ts_referencia: str | None = None
+
+
+class TrailingSlRequest(BaseModel):
+    nuevo_sl: float
+    precio_actual_ref: float | None = None
+    ts_referencia: str | None = None
+
+
+class CerrarEodRequest(BaseModel):
+    motivo_cierre: str = "Cierre EOD"
+    nota: str | None = None
+    solo_ficticias: bool | None = None
+    confirmar: bool = False
+
+
+class EliminarLoteRequest(BaseModel):
+    ids: list[str] = Field(default_factory=list)
+    confirmar: bool = False
+
+
+class EditarPosicionCerradaRequest(BaseModel):
+    motivo_cierre: str | None = None
+    nota: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Auxiliares internos
+# ---------------------------------------------------------------------------
+
+
+def _metrica(titulo: str, valor: str, delta: str | None = None, delta_mala: bool = False) -> dict:
+    return {"titulo": titulo, "valor": valor, "delta": delta, "delta_mala": bool(delta_mala)}
+
+
+def _riesgo_desde_params(params: dict) -> dict:
+    """Normaliza parámetros de riesgo/capital desde `params` sin depender de Streamlit."""
+    capital = float(params.get("capital", 25000.0) or 25000.0)
+    r_raw = params.get("riesgo_pct")
+    if r_raw is None:
+        r_ui = params.get("riesgo_pct_ui")
+        r_dec = (float(r_ui) / 100.0) if r_ui is not None else 0.005
+    else:
+        r_f = float(r_raw)
+        r_dec = r_f / 100.0 if r_f > 0.5 else r_f
+    exp_pct = float(params.get("exposicion_max_pct", 50.0) or 50.0)
+    permitir_frac = bool(params.get("permitir_fraccionadas", False))
+    gestion = bool(params.get("gestion_riesgo_activa", True))
+    return {
+        "capital": capital,
+        "riesgo_pct": max(0.0, r_dec),
+        "exposicion_max_pct": exp_pct,
+        "permitir_fraccionadas": permitir_frac,
+        "gestion_riesgo_activa": gestion,
+    }
+
+
+def _cargar_params_y_foto() -> tuple[dict, dict]:
+    foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
+    foto = foto if isinstance(foto, dict) else {}
+    params = dict(foto.get("params") or {})
+    if not params:
+        cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto=None)
+        if not isinstance(cfg, dict) or not cfg:
+            cfg = config_schema._valores_por_defecto()
+        params = dict(cfg)
+        if "riesgo_pct" in params and float(params["riesgo_pct"]) > 0.5:
+            params["riesgo_pct"] = float(params["riesgo_pct"]) / 100.0
+    return params, foto
+
+
+def _evaluar_contexto(
+    todas: list[dict], params: dict, foto: dict, *, evaluar_abiertas: bool = True
+) -> tuple[list[dict], dict, pd.DataFrame | None]:
+    """Evalúa abiertas con el mismo motor que Streamlit y devuelve (evaluaciones, datos_mtf, cuadro_est)."""
+    from api.lectura_segura import leer_paquete_datos_vivo_seguro
+    from api.rutas.radar import _params_de_marco, _silenciar_avisos_streamlit, _tableros_de_marco, _unir_marcos
+
+    _silenciar_avisos_streamlit()
+    meta, paquete = leer_paquete_datos_vivo_seguro()
+    datos_mtf: dict = {}
+    if isinstance(meta, dict) and isinstance(paquete, dict):
+        datos_mtf = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
+    marco = str(params.get("marco", "5m") or "5m")
+    tickers = [str(t).strip().upper() for t in (params.get("tickers") or []) if str(t).strip()]
+    advisor = cuadro_est = None
+    motor_por = None
+    hay_abiertas = any(str(p.get("estado", "")).upper() == "ABIERTA" for p in todas)
+    if datos_mtf:
+        sel = _params_de_marco({**params, "modo_replay": False}, foto, marco)
+        if sel is not None:
+            try:
+                advisor, _, cuadro_est, _ = _tableros_de_marco(paquete, foto, sel[0], sel[1], datos_mtf, marco)
+                if evaluar_abiertas and hay_abiertas and advisor is not None:
+                    motor_por = MarketDataService.evaluar_motor_para_posiciones(
+                        advisor=advisor,
+                        posiciones=todas,
+                        datos_mtf_raw=datos_mtf,
+                        cuadro_est_activo=cuadro_est,
+                        marco_activo=marco,
+                    )
+            except Exception:
+                motor_por = None
+    evs = (
+        PositionManager.evaluar_posiciones_abiertas(
+            todas, datos_mtf, cuadro_est=cuadro_est, motor_por_tk_marco=motor_por, tickers_radar=tickers
+        )
+        if (evaluar_abiertas and hay_abiertas)
+        else []
+    )
+    return evs, datos_mtf, cuadro_est
+
+
+def _rango_diario(periodo: str, desde: str | None, hasta: str | None, hoy):
+    from datetime import date
+
+    dias = {"Hoy": 0, "Últimos 2 días": 1, "Últimos 7 días": 6, "Últimos 30 días": 29}
+    if periodo in dias:
+        return hoy - timedelta(days=dias[periodo]), hoy, False
+    if periodo == "Rango personalizado":
+        try:
+            d = min(date.fromisoformat(str(desde)), hoy) if desde else None
+            h = min(date.fromisoformat(str(hasta)), hoy) if hasta else None
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Fechas no válidas (formato AAAA-MM-DD).")
+        if d and h and d > h:
+            return h, d, True
+        return d, h, False
+    return None, None, False
+
+
+def _fecha_hora_default_manual(params: dict) -> tuple[str, str, str]:
+    ahora_ny = PositionManager.ahora_ny()
+    horario_ext = bool(params.get("horario_extendido", False))
+    ultimo_habil = PositionManager.ultimo_dia_habil_ny(ahora_ny.date())
+    inicio_ses = dt_time(4, 0) if horario_ext else dt_time(9, 30)
+    fin_ses = dt_time(20, 0) if horario_ext else dt_time(16, 0)
+    if PositionManager.es_fin_de_semana_ny(ahora_ny):
+        fecha_def = ultimo_habil
+        hora_def = dt_time(15, 55)
+    elif ahora_ny.time() < inicio_ses:
+        fecha_def = PositionManager.ultimo_dia_habil_ny(ahora_ny.date() - timedelta(days=1))
+        hora_def = dt_time(15, 55)
+    elif ahora_ny.time() > fin_ses:
+        fecha_def = ultimo_habil
+        hora_def = dt_time(19, 55) if horario_ext else dt_time(15, 55)
+    else:
+        fecha_def = ultimo_habil
+        hora_def = dt_time(ahora_ny.hour, ahora_ny.minute)
+    return ultimo_habil.isoformat(), fecha_def.isoformat(), hora_def.strftime("%H:%M")
+
+
+def _detalle_abierta(ev: dict, etiqueta: str, datos_mtf: dict, marco_activo: str) -> dict:
+    p_ent = float(ev["precio_entrada"])
+    p_act = ev.get("precio_actual")
+    dir_e = str(ev.get("direccion", "LONG")).upper()
+    marco_pos = str(ev.get("marco", marco_activo) or marco_activo)
+    en_ganancia_be = p_act is not None and (
+        (float(p_act) > p_ent) if dir_e == "LONG" else (float(p_act) < p_ent)
+    )
+    tp_act = ev.get("tp")
+    tp_valido_be = tp_act is None or (
+        (float(tp_act) > p_ent) if dir_e == "LONG" else (float(tp_act) < p_ent)
+    )
+    sl_act = ev.get("sl")
+    sl_ya_en_ganancia = bool(
+        sl_act is not None
+        and float(sl_act) > 0.0
+        and ((float(sl_act) > p_ent + 1e-4) if dir_e == "LONG" else (float(sl_act) < p_ent - 1e-4))
+    )
+    puede_be = (
+        not bool(ev.get("en_breakeven"))
+        and not sl_ya_en_ganancia
+        and en_ganancia_be
+        and tp_valido_be
+    )
+    help_be = (
+        "Mueve el Stop Loss exactamente al precio de entrada (riesgo abierto $0, conservando el R original)."
+        if puede_be
+        else (
+            "Tu SL actual ya protege ganancia por encima del breakeven."
+            if sl_ya_en_ganancia
+            else (
+                "Esta posición ya está en Breakeven."
+                if bool(ev.get("en_breakeven"))
+                else "Disponible solo cuando la posición está en ganancia (precio actual a favor de la entrada) y con TP válido."
+            )
+        )
+    )
+    tk = str(ev.get("ticker", "")).strip().upper()
+    datos_tk = datos_mtf.get(tk, {}) if isinstance(datos_mtf, dict) else {}
+    marco_trail = marco_pos
+    df_trail = datos_tk.get(marco_trail) if isinstance(datos_tk, dict) else None
+    if (not isinstance(df_trail, pd.DataFrame) or df_trail.empty) and isinstance(datos_tk, dict):
+        df_alt = datos_tk.get(marco_activo)
+        if isinstance(df_alt, pd.DataFrame) and not df_alt.empty:
+            df_trail = df_alt
+            marco_trail = marco_activo
+    niveles_trail = PositionManager.calcular_niveles_trailing_sl(
+        ev, df_marco=df_trail, precio_actual=p_act
+    )
+    return {
+        "id": ev["id"],
+        "ticker": tk,
+        "direccion": dir_e,
+        "ficticia": bool(ev.get("ficticia", False)),
+        "marco": marco_pos,
+        "setup": str(ev.get("setup", "-") or "-"),
+        "precio_entrada": p_ent,
+        "precio_actual": p_act,
+        "sl": sl_act,
+        "tp": tp_act,
+        "cantidad": float(ev.get("cantidad") or 0.0),
+        "nota": str(ev.get("nota", "") or ""),
+        "en_breakeven": bool(ev.get("en_breakeven", False)),
+        "entrada_ts": str(ev.get("entrada_ts", "") or ""),
+        "ultima_vela_ts": str(ev.get("ultima_vela_ts", "") or ""),
+        "sl_tocado_ts": str(ev.get("sl_tocado_ts", "") or ""),
+        "tp_tocado_ts": str(ev.get("tp_tocado_ts", "") or ""),
+        "pnl_usd": ev.get("pnl_usd"),
+        "r_actual": ev.get("r_actual"),
+        "inversion_usd": ev.get("inversion_usd"),
+        "riesgo_abierto_usd": ev.get("riesgo_abierto_usd"),
+        "veredicto_motor": str(ev.get("veredicto_motor", "-") or "-"),
+        "confluencia_motor": ev.get("confluencia_motor"),
+        "impulso_motor": str(ev.get("impulso_motor", "-") or "-"),
+        "impulso_pct_motor": ev.get("impulso_pct_motor"),
+        "condicion_activa": bool(ev.get("condicion_activa", False)),
+        "condicion_marco": str(ev.get("condicion_marco") or marco_pos),
+        "condicion_resumen": str(ev.get("condicion_resumen", "-") or "-"),
+        "condicion_cumplida": bool(ev.get("condicion_cumplida", False)),
+        "condiciones_cierre": normalizar_condiciones_cierre(ev.get("condiciones_cierre")),
+        "etiqueta_selector": etiqueta,
+        "en_ganancia": en_ganancia_be,
+        "puede_be": puede_be,
+        "help_be": help_be,
+        "marco_trailing": marco_trail,
+        "niveles_trailing": niveles_trail,
+    }
+
+
+def _tickers_radar_ordenados(cuadro_est: pd.DataFrame | None) -> list[dict[str, str]]:
+    if not isinstance(cuadro_est, pd.DataFrame) or cuadro_est.empty or "Ticker" not in cuadro_est.columns:
+        return []
+    df_ord = cuadro_est.copy()
+    df_ord["_prio"] = df_ord["Veredicto"].apply(lambda v: 0 if es_veredicto_accionable(v) else 1)
+    df_ord = df_ord.sort_values(["_prio", "Ticker"])
+    salida: list[dict[str, str]] = []
+    vistos: set[str] = set()
+    for _, f in df_ord.iterrows():
+        tk = str(f.get("Ticker", "")).strip().upper()
+        if not tk or tk in vistos:
+            continue
+        vistos.add(tk)
+        salida.append({"ticker": tk, "veredicto": str(f.get("Veredicto", "NEUTRAL") or "NEUTRAL").strip()})
+    return salida
+
+
+# ---------------------------------------------------------------------------
+# Endpoints de lectura
+# ---------------------------------------------------------------------------
 
 
 @router.get("/posiciones", response_model=PosicionesResponse)
@@ -54,74 +424,6 @@ def listar_posiciones(
     )
 
 
-# ---------------------------------------------------------------------------
-# Pestaña 6️⃣ Posiciones y Diario (vista de solo lectura)
-# ---------------------------------------------------------------------------
-
-PERIODOS_DIARIO = ["Todo el historial", "Hoy", "Últimos 2 días", "Últimos 7 días", "Últimos 30 días", "Rango personalizado"]
-TIPOS_DIARIO = ["Todas", "Solo reales", "Solo ficticias"]
-
-
-def _metrica(titulo: str, valor: str, delta: str | None = None, delta_mala: bool = False) -> dict:
-    return {"titulo": titulo, "valor": valor, "delta": delta, "delta_mala": bool(delta_mala)}
-
-
-def _evaluar_abiertas(todas: list[dict], params: dict, foto: dict) -> list[dict]:
-    """Igual que la interfaz: precio, R, MFE/MAE, toques de SL/TP y condiciones del motor en el marco de cada posición."""
-    from api.lectura_segura import leer_paquete_datos_vivo_seguro
-    from api.rutas.radar import _params_de_marco, _silenciar_avisos_streamlit, _tableros_de_marco, _unir_marcos
-
-    _silenciar_avisos_streamlit()
-    if not any(str(p.get("estado", "")).upper() == "ABIERTA" for p in todas):
-        return []
-    meta, paquete = leer_paquete_datos_vivo_seguro()
-    datos_mtf = {}
-    if isinstance(meta, dict) and isinstance(paquete, dict):
-        datos_mtf = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
-    marco = str(params.get("marco", "5m") or "5m")
-    tickers = [str(t).strip().upper() for t in (params.get("tickers") or []) if str(t).strip()]
-    advisor = cuadro_est = None
-    motor_por = None
-    if datos_mtf:
-        sel = _params_de_marco({**params, "modo_replay": False}, foto, marco)
-        if sel is not None:
-            try:
-                advisor, _, cuadro_est, _ = _tableros_de_marco(paquete, foto, sel[0], sel[1], datos_mtf, marco)
-                if advisor is not None:
-                    from nucleo.market_service import MarketDataService
-
-                    motor_por = MarketDataService.evaluar_motor_para_posiciones(
-                        advisor=advisor,
-                        posiciones=todas,
-                        datos_mtf_raw=datos_mtf,
-                        cuadro_est_activo=cuadro_est,
-                        marco_activo=marco,
-                    )
-            except Exception:
-                motor_por = None
-    return PositionManager.evaluar_posiciones_abiertas(
-        todas, datos_mtf, cuadro_est=cuadro_est, motor_por_tk_marco=motor_por, tickers_radar=tickers
-    )
-
-
-def _rango_diario(periodo: str, desde: str | None, hasta: str | None, hoy):
-    from datetime import date, timedelta
-
-    dias = {"Hoy": 0, "Últimos 2 días": 1, "Últimos 7 días": 6, "Últimos 30 días": 29}
-    if periodo in dias:
-        return hoy - timedelta(days=dias[periodo]), hoy, False
-    if periodo == "Rango personalizado":
-        try:
-            d = min(date.fromisoformat(str(desde)), hoy) if desde else None
-            h = min(date.fromisoformat(str(hasta)), hoy) if hasta else None
-        except ValueError:
-            raise HTTPException(status_code=422, detail="Fechas no válidas (formato AAAA-MM-DD).")
-        if d and h and d > h:
-            return h, d, True
-        return d, h, False
-    return None, None, False
-
-
 @router.get("/posiciones/vista")
 def vista_posiciones(
     periodo: str = Query(default="Todo el historial"),
@@ -132,42 +434,31 @@ def vista_posiciones(
     tipo: str = Query(default="Todas"),
     usar_favoritos: bool = Query(default=False),
 ) -> dict:
-    """Alertas de salida, KPIs, posiciones abiertas y Diario de cerradas, con los mismos textos que Streamlit."""
-    from datetime import datetime, time as dt_time
-
-    import numpy as np
-
-    from nucleo import motor_estado
-    from nucleo.posiciones_logica import (
-        _estilo_estado_col,
-        _estilo_pnl_col,
-        _estilo_tipo_col,
-        _fmt_r,
-        _fmt_signed_usd,
-    )
-    from nucleo.posiciones_vista import EVENTOS_ALERTA, alerta_salida, fila_abierta, fila_cerrada
-    from positions_manager import TZ_NY
-
+    """Alertas de salida, KPIs, posiciones abiertas, datos de gestión/alta y Diario de cerradas."""
     if periodo not in PERIODOS_DIARIO:
         raise HTTPException(status_code=422, detail=f"Periodo no válido. Opciones: {', '.join(PERIODOS_DIARIO)}.")
     if tipo not in TIPOS_DIARIO:
         raise HTTPException(status_code=422, detail=f"Tipo no válido. Opciones: {', '.join(TIPOS_DIARIO)}.")
-    foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
-    foto = foto if isinstance(foto, dict) else {}
-    params = dict(foto.get("params") or {})
-    capital = float(params.get("capital", 25000.0))
-    gestion = bool(params.get("gestion_riesgo_activa", True))
+
+    params, foto = _cargar_params_y_foto()
+    sl_cfg = _riesgo_desde_params(params)
+    capital = sl_cfg["capital"]
+    riesgo_pct = sl_cfg["riesgo_pct"]
+    exposicion_max_pct = sl_cfg["exposicion_max_pct"]
+    permitir_fraccionadas = sl_cfg["permitir_fraccionadas"]
+    gestion = sl_cfg["gestion_riesgo_activa"]
+    desac_activa = bool(params.get("deteccion_desaceleracion_activa", True))
     marco = str(params.get("marco", "5m") or "5m")
 
     todas = leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or []
     todas = [p for p in todas if isinstance(p, dict)]
     cerradas = [p for p in todas if str(p.get("estado", "")).upper() == "CERRADA"]
-    evs = _evaluar_abiertas(todas, params, foto)
+    evs, datos_mtf, cuadro_est = _evaluar_contexto(todas, params, foto)
     resumen = PositionManager.resumir_portafolio(evs, cerradas, capital_cuenta=capital)
 
     # 1) Alertas
     criticas = [ev for ev in evs if ev.get("evento_critico") in EVENTOS_ALERTA]
-    alertas = [dict(zip(("nivel", "texto"), alerta_salida(ev, marco)), id=ev["id"]) for ev in criticas]
+    alertas = [detalle_alerta_salida(ev, marco) for ev in criticas]
     titulo_alertas = None
     if criticas:
         titulo_alertas = (
@@ -194,14 +485,19 @@ def vista_posiciones(
         partes.append(f"🧪 {n_fict} ficticia(s)")
     pnl_fl = float(resumen.get("pnl_flotante_usd", 0.0))
     riesgo = float(resumen.get("riesgo_abierto_usd", 0.0))
-    riesgo_pct = float(resumen.get("riesgo_abierto_pct", 0.0))
+    riesgo_pct_ab = float(resumen.get("riesgo_abierto_pct", 0.0))
     inv = float(resumen.get("inversion_total_usd", 0.0))
     cap_disp = float(resumen.get("capital_disponible_usd", max(0.0, capital - inv)))
     deficit = float(resumen.get("deficit_capital_usd", 0.0))
     kpis = [
         _metrica("Posiciones Abiertas", f"{n_ab}", " · ".join(partes) or None, n_tot > 0),
         _metrica("PnL Flotante", _fmt_signed_usd(pnl_fl) if n_ab > 0 else "$0.00"),
-        _metrica("Riesgo Abierto Real", f"${riesgo:,.2f}", f"{riesgo_pct:.2f}% cuenta" if (n_ab > 0 and gestion) else None, riesgo_pct > 2.0),
+        _metrica(
+            "Riesgo Abierto Real",
+            f"${riesgo:,.2f}",
+            f"{riesgo_pct_ab:.2f}% cuenta" if (n_ab > 0 and gestion) else None,
+            riesgo_pct_ab > 2.0,
+        ),
         _metrica(
             "Capital Invertido",
             f"${inv:,.2f}",
@@ -210,7 +506,7 @@ def vista_posiciones(
         ),
     ]
 
-    # 3) Tabla de abiertas
+    # 3) Tabla de abiertas + detalle para gestión
     def _estilos(fila: dict, cols_pnl) -> dict:
         est = {c: _estilo_pnl_col(fila[c]) for c in cols_pnl if c in fila}
         est["Tipo"] = _estilo_tipo_col(fila.get("Tipo"))
@@ -218,18 +514,49 @@ def vista_posiciones(
             est["Estado"] = _estilo_estado_col(fila.get("Estado"))
         return {k: v for k, v in est.items() if v}
 
+    mapa_etq_ab = etiquetas_selector_abiertas(evs)
     abiertas = []
     for ev in evs:
         f = fila_abierta(ev)
-        abiertas.append({"id": ev["id"], "fila": sanear_respuesta(f), "estilos": _estilos(f, ("PnL $", "PnL %", "R"))})
-    ahora = datetime.now(TZ_NY)
-    intradia = [ev for ev in evs if str(ev.get("marco", "5m") or "5m") in ("5m", "15m", "1h")]
-    aviso_eod = None
-    if ahora.weekday() < 5 and dt_time(15, 45) <= ahora.time() <= dt_time(16, 0) and intradia:
-        aviso_eod = (
-            f"⏰ Cerca del cierre de mercado NY (16:00): tienes **{len(intradia)}** posición(es) intradía abierta(s). "
-            "El cierre masivo (Flat EOD) sigue en Streamlit por ahora."
+        abiertas.append(
+            {
+                "id": ev["id"],
+                "fila": sanear_respuesta(f),
+                "estilos": _estilos(f, ("PnL $", "PnL %", "R")),
+                "detalle": _detalle_abierta(ev, mapa_etq_ab.get(ev["id"], ev["ticker"]), datos_mtf, marco),
+            }
         )
+
+    ahora = PositionManager.ahora_ny()
+    intradia = [ev for ev in evs if str(ev.get("marco", "5m") or "5m") in ("5m", "15m", "1h")]
+    en_ventana_eod = bool(
+        ahora.weekday() < 5 and dt_time(15, 45) <= ahora.time() <= dt_time(16, 0) and intradia
+    )
+    aviso_eod = None
+    if en_ventana_eod:
+        aviso_eod = (
+            f"⏰ Cerca del cierre de mercado NY (16:00): tienes **{len(intradia)}** "
+            "posición(es) intradía abierta(s). Puedes cerrar todo de una vez con **Cierre masivo (Flat EOD)** abajo."
+        )
+    cerrables_eod = [
+        ev for ev in evs if ev.get("precio_actual") is not None and float(ev["precio_actual"]) > 0.0
+    ]
+    sin_precio_eod = [
+        str(ev.get("ticker", "")).upper()
+        for ev in evs
+        if ev.get("precio_actual") is None or float(ev.get("precio_actual") or 0.0) <= 0.0
+    ]
+    pnl_est_eod = round(sum(float(ev.get("pnl_usd") or 0.0) for ev in cerrables_eod), 2)
+    eod_info = {
+        "en_ventana": en_ventana_eod,
+        "n_intradia": len(intradia),
+        "n_cerrables": len(cerrables_eod),
+        "n_total": len(evs),
+        "n_ficticias": sum(1 for e in cerrables_eod if bool(e.get("ficticia", False))),
+        "pnl_estimado": pnl_est_eod,
+        "pnl_estimado_txt": _fmt_signed_usd(pnl_est_eod),
+        "sin_precio": sin_precio_eod,
+    }
 
     # 4) Diario de cerradas
     hoy = ahora.date()
@@ -278,11 +605,29 @@ def vista_posiciones(
         ),
     ]
     ordenadas = sorted(filtradas, key=lambda p: str(p.get("salida_ts") or p.get("entrada_ts") or ""), reverse=True)
+    mapa_etq_cerr = etiquetas_selector_cerradas(ordenadas)
     filas_cerr = []
     for p in ordenadas:
         f = fila_cerrada(p)
-        filas_cerr.append({"id": p["id"], "fila": sanear_respuesta(f), "estilos": _estilos(f, ("PnL $", "PnL %", "R"))})
-    # Curva de ganancia neta acumulada (mismo cálculo que la gráfica de Streamlit)
+        filas_cerr.append(
+            {
+                "id": p["id"],
+                "fila": sanear_respuesta(f),
+                "estilos": _estilos(f, ("PnL $", "PnL %", "R")),
+                "detalle": {
+                    "id": p["id"],
+                    "ticker": str(p.get("ticker", "")).upper(),
+                    "direccion": str(p.get("direccion", "LONG")).upper(),
+                    "ficticia": bool(p.get("ficticia", False)),
+                    "motivo_cierre": str(p.get("motivo_cierre", "Manual") or "Manual"),
+                    "nota": str(p.get("nota", "") or ""),
+                    "salida_ts": str(p.get("salida_ts", "") or ""),
+                    "pnl_usd_realizado": p.get("pnl_usd_realizado"),
+                    "etiqueta_selector": mapa_etq_cerr.get(p["id"], p["ticker"]),
+                },
+            }
+        )
+    # Curva de ganancia neta acumulada
     curva = [{"etiqueta": "Inicio", "acumulado": 0.0, "detalle": "Inicio del periodo"}]
     acum = 0.0
     con_pnl = sorted(
@@ -317,15 +662,64 @@ def vista_posiciones(
                     "estilos": {c: e for c in cols_est if (e := _estilo_pnl_col(reg.get(c)))},
                 }
             )
+
+    limite_diario = PositionManager.evaluar_limite_perdida_diaria(
+        evs,
+        cerradas,
+        capital_cuenta=capital,
+        activo=bool(gestion and params.get("limite_perdida_diaria_activo", False)),
+        tipo_limite=str(params.get("limite_perdida_diaria_tipo", "%")),
+        valor_limite=float(params.get("limite_perdida_diaria_valor", 2.0)),
+        max_perdidas_seguidas=int(params.get("limite_perdidas_seguidas", 0)),
+        incluir_flotante=bool(params.get("limite_perdida_incluir_flotante", True)),
+    )
+    horario_mkt = PositionManager.evaluar_horario_mercado_ny(ahora)
+    ultimo_habil_iso, fecha_def_iso, hora_def_str = _fecha_hora_default_manual(params)
+    cond_tpl = config_schema._parsear_condiciones_cierre_default(params.get("condiciones_cierre_default"))
+    payload_cache = leer_con_reintento(_leer_payload_cache_disco, por_defecto={}) or {}
+    tickers_cache = normalizar_lista_tickers(payload_cache.get("tickers") if isinstance(payload_cache, dict) else [])
+
     return sanear_respuesta(
         {
             "marco": marco,
             "gestion_riesgo_activa": gestion,
+            "params_riesgo": {
+                "capital": capital,
+                "riesgo_pct": riesgo_pct,
+                "exposicion_max_pct": exposicion_max_pct,
+                "permitir_fraccionadas": permitir_fraccionadas,
+                "gestion_riesgo_activa": gestion,
+                "desaceleracion_activa": desac_activa,
+                "horario_extendido": bool(params.get("horario_extendido", False)),
+                "capital_disponible_real": float(
+                    PositionManager.calcular_capital_disponible(evs, capital_cuenta=capital, solo_ficticias=False)[
+                        "capital_disponible"
+                    ]
+                ),
+                "capital_disponible_ficticia": float(
+                    PositionManager.calcular_capital_disponible(evs, capital_cuenta=capital, solo_ficticias=True)[
+                        "capital_disponible"
+                    ]
+                ),
+            },
+            "condiciones_cierre_default": cond_tpl,
+            "limite_diario": limite_diario,
+            "horario_mercado": {
+                **horario_mkt,
+                "ultimo_dia_habil": ultimo_habil_iso,
+                "fecha_default": fecha_def_iso,
+                "hora_default": hora_def_str,
+            },
+            "motivos_cierre_validos": list(MOTIVOS_CIERRE_VALIDOS),
+            "marcos_condicion": list(MARCOS_EVAL_CONDICION),
+            "tickers_radar": _tickers_radar_ordenados(cuadro_est),
+            "tickers_cache": list(tickers_cache),
             "titulo_alertas": titulo_alertas,
             "alertas": alertas,
             "kpis": kpis,
             "abiertas": abiertas,
             "aviso_eod": aviso_eod,
+            "eod": eod_info,
             "diario": {
                 "total": len(cerradas),
                 "n_filtradas": len(filtradas),
@@ -340,12 +734,93 @@ def vista_posiciones(
                 "curva": curva,
                 "filas": filas_cerr,
                 "setups": setups,
-                "opciones_tickers": sorted({str(p.get("ticker", "")).strip().upper() for p in cerradas if str(p.get("ticker", "")).strip()}),
-                "opciones_motivos": sorted({str(p.get("motivo_cierre", "")).strip() for p in cerradas if str(p.get("motivo_cierre", "")).strip()}),
+                "opciones_tickers": sorted(
+                    {str(p.get("ticker", "")).strip().upper() for p in cerradas if str(p.get("ticker", "")).strip()}
+                ),
+                "opciones_motivos": sorted(
+                    {str(p.get("motivo_cierre", "")).strip() for p in cerradas if str(p.get("motivo_cierre", "")).strip()}
+                ),
                 "favoritos": favoritos,
             },
         }
     )
+
+
+@router.get("/posiciones/plan-radar")
+def obtener_plan_radar(
+    ticker: str = Query(...),
+    direccion: str | None = Query(default=None),
+    ficticia: bool = Query(default=False),
+) -> dict:
+    """Extrae precio, dirección, acciones, SL, TP y Setup sugeridos para un ticker del radar."""
+    tk = str(ticker or "").strip().upper()
+    if not tk:
+        raise HTTPException(status_code=422, detail="El ticker no puede estar vacío.")
+    dir_ov = str(direccion).strip().upper() if direccion else None
+    if dir_ov and dir_ov not in ("LONG", "SHORT"):
+        raise HTTPException(status_code=422, detail="La dirección debe ser 'LONG' o 'SHORT'.")
+
+    params, foto = _cargar_params_y_foto()
+    todas = leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or []
+    abiertas_pool = [
+        p
+        for p in todas
+        if isinstance(p, dict)
+        and str(p.get("estado", "")).upper() == "ABIERTA"
+        and bool(p.get("ficticia", False)) == bool(ficticia)
+    ]
+    _, datos_mtf, cuadro_est = _evaluar_contexto(todas, params, foto, evaluar_abiertas=False)
+    plan = extraer_plan_ticker_desde_tablero(
+        tk,
+        cuadro_est,
+        datos_mtf,
+        params,
+        direccion_override=dir_ov,
+        posiciones_abiertas=abiertas_pool,
+    )
+    sl_cfg = _riesgo_desde_params(params)
+    capital = sl_cfg["capital"]
+    exp_pct = sl_cfg["exposicion_max_pct"]
+    cap_info = PositionManager.calcular_capital_disponible(
+        abiertas_pool, capital_cuenta=capital, solo_ficticias=bool(ficticia)
+    )
+    return sanear_respuesta(
+        {
+            "plan": plan,
+            "capital_disponible": cap_info["capital_disponible"],
+            "tope_exposicion": round(capital * (exp_pct / 100.0), 2),
+        }
+    )
+
+
+@router.get("/posiciones/calcular-tamano")
+def calcular_tamano_desde_monto(
+    monto_usd: float = Query(..., gt=0.0),
+    precio_entrada: float = Query(..., gt=0.0),
+) -> dict:
+    """Convierte un monto de inversión ($) a cantidad de acciones usando `nucleo/posiciones_logica.py`."""
+    params, _ = _cargar_params_y_foto()
+    sl_cfg = _riesgo_desde_params(params)
+    conv = calcular_cantidad_desde_monto(
+        float(monto_usd),
+        float(precio_entrada),
+        permitir_fraccionadas=sl_cfg["permitir_fraccionadas"],
+        gestion_riesgo_activa=sl_cfg["gestion_riesgo_activa"],
+    )
+    caption = None
+    if not conv["error"]:
+        qty_calc = float(conv["cantidad"])
+        if conv["solo_enteras"] and float(conv["sobrante_usd"]) >= 0.01:
+            caption = (
+                f"🧮 ${monto_usd:,.2f} ÷ ${precio_entrada:,.2f} = {_fmt_qty(qty_calc)} acc. enteras · "
+                f"Inversión real: ${conv['inversion_real']:,.2f} (sobrante: ${conv['sobrante_usd']:,.2f})"
+            )
+        else:
+            caption = (
+                f"🧮 ${monto_usd:,.2f} ÷ ${precio_entrada:,.2f} = {_fmt_qty(qty_calc)} acc. · "
+                f"Inversión: ${conv['inversion_real']:,.2f}"
+            )
+    return sanear_respuesta({**conv, "caption": caption})
 
 
 @router.get("/posiciones/diario.csv")
@@ -359,23 +834,13 @@ def diario_csv(
     usar_favoritos: bool = Query(default=False),
 ):
     """«⬇️ Exportar diario CSV» con los mismos filtros (y columnas) que Streamlit."""
-    from datetime import datetime
-
-    import pandas as pd
-    from fastapi.responses import Response
-
-    from positions_manager import TZ_NY
-
     if periodo not in PERIODOS_DIARIO or tipo not in TIPOS_DIARIO:
         raise HTTPException(status_code=422, detail="Periodo o tipo no válido.")
     todas = leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or []
     cerradas = [p for p in todas if isinstance(p, dict) and str(p.get("estado", "")).upper() == "CERRADA"]
-    d_desde, d_hasta, _ = _rango_diario(periodo, desde, hasta, datetime.now(TZ_NY).date())
+    d_desde, d_hasta, _ = _rango_diario(periodo, desde, hasta, PositionManager.ahora_ny().date())
     if usar_favoritos:
-        from nucleo import motor_estado
-
-        foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
-        params = dict((foto or {}).get("params") or {}) if isinstance(foto, dict) else {}
+        params, _ = _cargar_params_y_foto()
         tickers = list(params.get("favoritos_ejecucion") or [])
     filtradas = PositionManager.filtrar_cerradas(
         cerradas,
@@ -391,4 +856,350 @@ def diario_csv(
         content=pd.DataFrame(filas).to_csv(index=False).encode("utf-8"),
         media_type="text/csv",
         headers={"Content-Disposition": 'attachment; filename="diario_posiciones_cerradas.csv"'},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Endpoints de escritura (origen local + JSON + bloqueo y escritura atómica)
+# ---------------------------------------------------------------------------
+
+
+@router.post("/posiciones", status_code=201, dependencies=[Depends(_exigir_origen_local)])
+def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
+    """Registra una posición nueva (real o ficticia) o promedia (scale-in) una abierta existente."""
+    _exigir_origen_local(request)
+    tk = str(req.ticker or "").strip().upper()
+    if not tk or not _REGEX_TICKER_VALIDO.match(tk):
+        raise HTTPException(
+            status_code=422,
+            detail="El ticker tiene un formato inválido (usa letras/números sin espacios, ej. NVDA).",
+        )
+    params, foto = _cargar_params_y_foto()
+    sl_cfg = _riesgo_desde_params(params)
+    params_riesgo = {**params, **sl_cfg}
+
+    cantidad_eff = req.cantidad
+    if req.monto_usd is not None:
+        conv = calcular_cantidad_desde_monto(
+            float(req.monto_usd),
+            float(req.precio_entrada),
+            permitir_fraccionadas=params_riesgo["permitir_fraccionadas"],
+            gestion_riesgo_activa=bool(params_riesgo.get("gestion_riesgo_activa", True)),
+        )
+        if conv["error"]:
+            raise HTTPException(status_code=422, detail=str(conv["error"]))
+        cantidad_eff = float(conv["cantidad"])
+    if cantidad_eff is None or float(cantidad_eff) <= 0.0:
+        raise HTTPException(status_code=422, detail="La cantidad de acciones debe ser mayor a 0.")
+
+    if req.validar_ticker_mercado:
+        from api.lectura_segura import leer_paquete_datos_vivo_seguro
+
+        _, paquete = leer_paquete_datos_vivo_seguro()
+        ss = {"ultimo_datos_mtf_raw": (paquete or {}).get("intra") or {}}
+        ok_tk, motivo_tk = MarketDataService.validar_ticker(tk, session_state=ss)
+        if not ok_tk:
+            raise HTTPException(
+                status_code=422,
+                detail=f"El ticker {tk} no es válido o no tiene datos recientes en mercado ({motivo_tk}).",
+            )
+
+    dir_norm = str(req.direccion or "LONG").strip().upper()
+    if dir_norm not in ("LONG", "SHORT"):
+        raise HTTPException(status_code=422, detail="La dirección debe ser 'LONG' o 'SHORT'.")
+    sl_val = float(req.sl) if (req.sl is not None and float(req.sl) > 0.0) else None
+    tp_val = float(req.tp) if (req.tp is not None and float(req.tp) > 0.0) else None
+
+    try:
+        with PositionManager.bloqueo_posiciones():
+            if req.promediar_pos_id:
+                upd = PositionManager.anadir_a_posicion(
+                    req.promediar_pos_id,
+                    cantidad_extra=float(cantidad_eff),
+                    precio_extra=float(req.precio_entrada),
+                    nota_extra=req.nota,
+                    params_riesgo=params_riesgo,
+                    ignorar_limites_riesgo=bool(req.ignorar_limites_riesgo),
+                    ts_referencia_iso=req.entrada_ts,
+                )
+                if upd is None:
+                    raise HTTPException(status_code=404, detail="Posición abierta a promediar no encontrada.")
+                pref_f = "🧪 [Ficticia] " if upd.get("ficticia") else ""
+                msg = (
+                    f"➕ {pref_f}Promediada posición {tk} ({dir_norm}): +{_fmt_qty(cantidad_eff)} acc @ "
+                    f"{_fmt_precio(req.precio_entrada)} · Total: {_fmt_qty(upd['cantidad'])} acc · "
+                    f"Nuevo promedio: {_fmt_precio(upd['precio_entrada'])}."
+                )
+                return sanear_respuesta({"posicion": upd, "promediada": True, "mensaje": msg})
+
+            nueva = PositionManager.abrir_posicion(
+                ticker=tk,
+                direccion=dir_norm,
+                precio_entrada=float(req.precio_entrada),
+                cantidad=float(cantidad_eff),
+                sl=sl_val,
+                tp=tp_val,
+                marco=str(req.marco or "5m").strip() or "5m",
+                setup=str(req.setup or "-").strip() or "-",
+                entrada_ts=req.entrada_ts,
+                nota=req.nota,
+                condiciones_cierre=req.condiciones_cierre,
+                params_riesgo=params_riesgo,
+                ignorar_limites_riesgo=bool(req.ignorar_limites_riesgo),
+                permitir_duplicado=bool(req.permitir_duplicado),
+                horario_extendido=False,
+                permitir_fuera_mercado=bool(req.permitir_fuera_mercado),
+                ficticia=bool(req.ficticia),
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    pref_tag = "🧪 Posición FICTICIA" if nueva.get("ficticia") else "📌 Posición"
+    msg = (
+        f"{pref_tag} {tk} ({dir_norm}) abierta: {_fmt_qty(cantidad_eff)} acc @ {_fmt_precio(req.precio_entrada)} "
+        f"(SL {_fmt_precio(sl_val)} · TP {_fmt_precio(tp_val)})."
+    )
+    return sanear_respuesta({"posicion": nueva, "promediada": False, "mensaje": msg})
+
+
+@router.post("/posiciones/cerrar-eod", dependencies=[Depends(_exigir_origen_local)])
+def cerrar_masivo_eod(req: CerrarEodRequest, request: Request) -> dict:
+    """Cierre masivo Flat EOD a precio de mercado actual (requiere confirmación explícita)."""
+    _exigir_origen_local(request)
+    if not req.confirmar:
+        raise HTTPException(status_code=422, detail="Debes confirmar el cierre masivo antes de ejecutarlo.")
+    motivo = str(req.motivo_cierre or "Cierre EOD").strip() or "Cierre EOD"
+    params, foto = _cargar_params_y_foto()
+    with PositionManager.bloqueo_posiciones():
+        todas = PositionManager.cargar_posiciones()
+        evs, _, _ = _evaluar_contexto(todas, params, foto)
+        if req.solo_ficticias is not None:
+            evs = [ev for ev in evs if bool(ev.get("ficticia", False)) == bool(req.solo_ficticias)]
+        res = PositionManager.cerrar_todas_posiciones_abiertas(
+            evs,
+            motivo_cierre=motivo,
+            salida_ts=datetime.now(TZ_NY).replace(microsecond=0).isoformat(),
+            nota=req.nota,
+            solo_con_precio_mercado=True,
+            solo_ficticias=req.solo_ficticias,
+        )
+    n_c = int(res.get("n_cerradas", 0))
+    n_o = int(res.get("n_omitidas", 0))
+    pnl_c = float(res.get("pnl_total_usd", 0.0))
+    if n_c > 0:
+        suf_om = (
+            f" · Omitidas sin precio: {', '.join(o['ticker'] for o in res['omitidas'])}" if n_o > 0 else ""
+        )
+        msg = (
+            f"🧹 Cierre masivo ({motivo}): cerradas {n_c} posición(es) · "
+            f"PnL neto realizado: {_fmt_signed_usd(pnl_c)}{suf_om}."
+        )
+    else:
+        msg = "⚠️ No se pudo cerrar ninguna posición abierta por falta de precio de mercado actual."
+    return sanear_respuesta({**res, "mensaje": msg})
+
+
+@router.post("/posiciones/abiertas/eliminar", dependencies=[Depends(_exigir_origen_local)])
+def eliminar_abiertas_lote(req: EliminarLoteRequest, request: Request) -> dict:
+    """Elimina en lote posiciones abiertas seleccionadas (requiere confirmación)."""
+    _exigir_origen_local(request)
+    if not req.confirmar:
+        raise HTTPException(status_code=422, detail="Debes confirmar antes de borrar posiciones abiertas.")
+    ids = [str(i).strip() for i in req.ids if str(i).strip()]
+    if not ids:
+        raise HTTPException(status_code=422, detail="Selecciona al menos una posición abierta.")
+    with PositionManager.bloqueo_posiciones():
+        n_del = PositionManager.eliminar_posiciones_abiertas(ids)
+    return {
+        "eliminadas": n_del,
+        "mensaje": f"🗑️ Se eliminaron {n_del} posición(es) abierta(s) seleccionada(s).",
+    }
+
+
+@router.post("/posiciones/cerradas/eliminar", dependencies=[Depends(_exigir_origen_local)])
+def eliminar_cerradas_lote(req: EliminarLoteRequest, request: Request) -> dict:
+    """Elimina en lote operaciones cerradas del Diario (requiere confirmación)."""
+    _exigir_origen_local(request)
+    if not req.confirmar:
+        raise HTTPException(status_code=422, detail="Debes confirmar antes de eliminar operaciones cerradas.")
+    ids = [str(i).strip() for i in req.ids if str(i).strip()]
+    if not ids:
+        raise HTTPException(status_code=422, detail="Selecciona al menos una operación cerrada.")
+    with PositionManager.bloqueo_posiciones():
+        n_del = PositionManager.eliminar_posiciones_cerradas(ids)
+    return {
+        "eliminadas": n_del,
+        "mensaje": f"🧹 Se eliminaron {n_del} operación(es) cerrada(s) del diario.",
+    }
+
+
+@router.patch("/posiciones/cerradas/{pos_id}", dependencies=[Depends(_exigir_origen_local)])
+def editar_posicion_cerrada(pos_id: str, req: EditarPosicionCerradaRequest, request: Request) -> dict:
+    """Edita motivo de cierre y/o nota de una operación cerrada en el Diario."""
+    _exigir_origen_local(request)
+    if req.motivo_cierre is None and req.nota is None:
+        raise HTTPException(status_code=422, detail="Nada que actualizar.")
+    if req.nota is not None and len(req.nota) > 2000:
+        raise HTTPException(status_code=422, detail="La nota es demasiado larga (máx. 2000 caracteres).")
+    with PositionManager.bloqueo_posiciones():
+        upd = PositionManager.actualizar_posicion_cerrada(
+            pos_id,
+            motivo_cierre=req.motivo_cierre,
+            nota=req.nota,
+        )
+    if upd is None:
+        raise HTTPException(status_code=404, detail="Operación cerrada no encontrada.")
+    return sanear_respuesta(
+        {
+            "posicion": upd,
+            "mensaje": f"💾 Registro cerrado de {upd['ticker']} actualizado ({upd.get('motivo_cierre', '-')}).",
+        }
+    )
+
+
+@router.patch("/posiciones/{pos_id}", dependencies=[Depends(_exigir_origen_local)])
+def editar_posicion_abierta(pos_id: str, req: EditarPosicionAbiertaRequest, request: Request) -> dict:
+    """Edita entrada, SL, TP, cantidad, nota y condiciones de cierre de una posición abierta."""
+    _exigir_origen_local(request)
+    campos = req.model_fields_set
+    if not campos:
+        raise HTTPException(status_code=422, detail="Nada que actualizar.")
+    params, _ = _cargar_params_y_foto()
+    sl_cfg = _riesgo_desde_params(params)
+    params_riesgo = {**params, **sl_cfg}
+
+    kwargs: dict[str, Any] = {
+        "params_riesgo": params_riesgo,
+        "ignorar_limites_riesgo": bool(req.ignorar_limites_riesgo),
+        "ts_referencia_iso": req.ts_referencia,
+    }
+    if "precio_entrada" in campos and req.precio_entrada is not None:
+        kwargs["precio_entrada"] = float(req.precio_entrada)
+    if "sl" in campos:
+        kwargs["sl"] = float(req.sl) if (req.sl is not None and float(req.sl) > 0.0) else None
+    if "tp" in campos:
+        kwargs["tp"] = float(req.tp) if (req.tp is not None and float(req.tp) > 0.0) else None
+    if "cantidad" in campos and req.cantidad is not None:
+        kwargs["cantidad"] = float(req.cantidad)
+    if "nota" in campos and req.nota is not None:
+        kwargs["nota"] = req.nota
+    if "en_breakeven" in campos and req.en_breakeven is not None:
+        kwargs["en_breakeven"] = bool(req.en_breakeven)
+    if "condiciones_cierre" in campos:
+        kwargs["condiciones_cierre"] = req.condiciones_cierre
+
+    try:
+        with PositionManager.bloqueo_posiciones():
+            existentes = PositionManager.cargar_posiciones()
+            obj = next((p for p in existentes if p["id"] == pos_id), None)
+            if obj is None or str(obj.get("estado", "")).upper() != "ABIERTA":
+                raise HTTPException(status_code=404, detail="Posición abierta no encontrada.")
+            upd = PositionManager.actualizar_posicion(pos_id, **kwargs)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if upd is None:
+        raise HTTPException(status_code=404, detail="Posición abierta no encontrada.")
+    return sanear_respuesta({"posicion": upd, "mensaje": f"💾 Posición {upd['ticker']} actualizada."})
+
+
+@router.post("/posiciones/{pos_id}/cerrar", dependencies=[Depends(_exigir_origen_local)])
+def cerrar_posicion(pos_id: str, req: CerrarPosicionRequest, request: Request) -> dict:
+    """Cierra total o parcialmente una posición abierta (desde una alerta o desde el panel Gestionar)."""
+    _exigir_origen_local(request)
+    try:
+        with PositionManager.bloqueo_posiciones():
+            existentes = PositionManager.cargar_posiciones()
+            obj = next((p for p in existentes if p["id"] == pos_id), None)
+            if obj is None or str(obj.get("estado", "")).upper() != "ABIERTA":
+                raise HTTPException(status_code=404, detail="Posición abierta no encontrada.")
+            cerr = PositionManager.cerrar_posicion(
+                pos_id,
+                precio_salida=float(req.precio_salida),
+                motivo_cierre=req.motivo_cierre,
+                salida_ts=req.salida_ts,
+                nota=req.nota,
+                cantidad_cerrar=req.cantidad_cerrar,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if cerr is None:
+        raise HTTPException(status_code=404, detail="Posición abierta no encontrada.")
+    pref_f = "🧪 [Ficticia] " if cerr.get("ficticia") else ""
+    if cerr.get("es_parcial"):
+        msg = (
+            f"✂️ {pref_f}Cierre parcial en {cerr['ticker']}: cerradas {_fmt_qty(cerr.get('cantidad'))} acc "
+            f"a {_fmt_precio(req.precio_salida)} ({cerr.get('motivo_cierre')}) · "
+            f"PnL parcial: {_fmt_signed_usd(cerr.get('pnl_usd_realizado'))} ({_fmt_r(cerr.get('r_realizado'))}) · "
+            f"Quedan {_fmt_qty(cerr.get('cantidad_restante'))} acc abiertas."
+        )
+    else:
+        msg = (
+            f"✅ {pref_f}Posición {cerr['ticker']} cerrada por {cerr.get('motivo_cierre')} a "
+            f"{_fmt_precio(req.precio_salida)} "
+            f"(PnL: {_fmt_signed_usd(cerr.get('pnl_usd_realizado'))} · {_fmt_r(cerr.get('r_realizado'))})."
+        )
+    return sanear_respuesta({"cerrada": cerr, "mensaje": msg})
+
+
+@router.post("/posiciones/{pos_id}/ignorar-alerta", dependencies=[Depends(_exigir_origen_local)])
+def ignorar_alerta_posicion(pos_id: str, req: IgnorarAlertaRequest, request: Request) -> dict:
+    """Ignora un toque previo de SL/TP o la alerta de condición en la vela actual."""
+    _exigir_origen_local(request)
+    nivel = str(req.nivel or "AMBOS").strip().upper()
+    if nivel not in ("SL", "TP", "AMBOS", "CONDICION"):
+        raise HTTPException(status_code=422, detail="Nivel inválido (usa SL, TP, AMBOS o CONDICION).")
+    with PositionManager.bloqueo_posiciones():
+        existentes = PositionManager.cargar_posiciones()
+        obj = next((p for p in existentes if p["id"] == pos_id), None)
+        if obj is None or str(obj.get("estado", "")).upper() != "ABIERTA":
+            raise HTTPException(status_code=404, detail="Posición abierta no encontrada.")
+        if nivel == "CONDICION":
+            upd = PositionManager.ignorar_condicion_cierre(pos_id, hasta_ts_iso=req.hasta_ts)
+            msg = f"👁️ Alerta de condición en {obj['ticker']} ignorada para la vela actual. Volverá a evaluarse en la siguiente vela."
+        else:
+            upd = PositionManager.ignorar_toque_nivel(pos_id, nivel=nivel, hasta_ts_iso=req.hasta_ts)
+            msg = f"👁️ Toque previo de {obj['ticker']} ignorado. Se vigilarán solo las velas nuevas posteriores."
+    return sanear_respuesta({"posicion": upd, "mensaje": msg})
+
+
+@router.post("/posiciones/{pos_id}/breakeven", dependencies=[Depends(_exigir_origen_local)])
+def mover_a_breakeven(pos_id: str, req: BreakevenRequest, request: Request) -> dict:
+    """Mueve el Stop Loss de una posición abierta exactamente a su precio de entrada."""
+    _exigir_origen_local(request)
+    try:
+        with PositionManager.bloqueo_posiciones():
+            upd = PositionManager.mover_sl_breakeven(pos_id, ts_referencia_iso=req.ts_referencia)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if upd is None:
+        raise HTTPException(status_code=404, detail="Posición abierta no encontrada.")
+    return sanear_respuesta(
+        {
+            "posicion": upd,
+            "mensaje": f"🛡️ SL de {upd['ticker']} movido a Breakeven ({_fmt_precio(upd['precio_entrada'])}).",
+        }
+    )
+
+
+@router.post("/posiciones/{pos_id}/trailing-sl", dependencies=[Depends(_exigir_origen_local)])
+def aplicar_trailing_sl(pos_id: str, req: TrailingSlRequest, request: Request) -> dict:
+    """Aplica un nuevo nivel de Trailing Stop Loss a favor."""
+    _exigir_origen_local(request)
+    try:
+        with PositionManager.bloqueo_posiciones():
+            upd = PositionManager.aplicar_trailing_sl(
+                pos_id,
+                nuevo_sl=float(req.nuevo_sl),
+                precio_actual_ref=req.precio_actual_ref,
+                ts_referencia_iso=req.ts_referencia,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if upd is None:
+        raise HTTPException(status_code=404, detail="Posición abierta no encontrada.")
+    return sanear_respuesta(
+        {
+            "posicion": upd,
+            "mensaje": f"📈 Trailing SL de {upd['ticker']} movido a {_fmt_precio(upd['sl'])}.",
+        }
     )

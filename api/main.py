@@ -71,7 +71,7 @@ def crear_app() -> FastAPI:
         CORSMiddleware,
         allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
         allow_credentials=False,
-        allow_methods=["GET", "PUT", "POST", "OPTIONS"],
+        allow_methods=["GET", "PUT", "POST", "PATCH", "OPTIONS"],
         allow_headers=["*"],
     )
 

@@ -58,7 +58,7 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
   - `nucleo/ticker_cache_disco.py`: lectura/escritura atómica de `.ticker_cache.json` sin Streamlit (re-exportada por `ui/ticker_cache.py`).
   - `nucleo/cuadro_ejecucion.py`: tabla «Cuadro Detallado de Ejecución y Sizing», ayudas de columnas, etiquetas de Prob. Éxito/Espacio y KPIs superiores de la pestaña 1 (compartido por Streamlit y la API).
   - `nucleo/posiciones_logica.py`: formateadores, cálculo de tamaño de posición desde monto, estados de abiertas y estilos CSS de celdas.
-  - `nucleo/posiciones_vista.py`: filas de «📌 Posiciones Abiertas» y del Diario de cerradas y texto de las alertas de salida (SL/TP/condición), compartidos por Streamlit y la API.
+  - `nucleo/posiciones_vista.py`: filas de «📌 Posiciones Abiertas» y del Diario de cerradas, texto y acciones sugeridas de alertas de salida (`detalle_alerta_salida`), etiquetas de selectores y `extraer_plan_ticker_desde_tablero`, compartidos por Streamlit y la API.
   - `nucleo/firmas_eval.py`: `CLAVES_IGNORAR_EVAL`, clasificación de marcos swing, formateo puro de barra de estado y recorte incremental de Replay.
   - `nucleo/coordinacion_motor.py`: armado de foto de config para el motor y política de canales UI vs motor (`espejo_movil`, `posiciones_al_movil`, `solo_conciliar`).
 - **Motor en segundo plano y datos de mercado:**
@@ -68,7 +68,7 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
   - `nucleo/cola_trabajos.py`: cola persistente en SQLite (`.motor/cola_trabajos.db`) para encargos de la interfaz al motor (grabaciones retrospectivas).
   - `nucleo/ciclo_vivo.py`: ciclo en vivo sin interfaz (descargar velas → evaluar marcos vigilados → grabar señales → enviar notificaciones `ntfy`). Cero imports de `ui/` ni `streamlit`.
 
-### `api/` (API local FastAPI, sin `ui/` ni `streamlit`; solo escribe ajustes vía `PUT /api/ajustes`)
+### `api/` (API local FastAPI, sin `ui/` ni `streamlit`; escrituras locales seguras con `_exigir_origen_local`)
 - `api/main.py`: aplicación FastAPI (`crear_app`, CORS acotado a `127.0.0.1`/`localhost`) pensada para escuchar únicamente en `127.0.0.1:8600`.
 - `api/esquemas.py`: modelos Pydantic v2 de respuesta.
 - `api/seguridad.py`: redacción recursiva de secretos (`ntfy_tema`, `NTFY_TOPIC`, tokens/claves) y saneamiento JSON (`NaN`/`Inf`/`Timestamp`).
@@ -81,7 +81,7 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
   - `mercado.py`: `GET /api/cuadro/{marco}` y `GET /api/velas/{ticker}/{marco}` (lee `datos_vivo.pkl` publicado por el motor, sin recalcular ni descargar).
   - `notificaciones.py`: `GET /api/notificaciones` (filtros por marco, tipo, activo, fecha NY, `desde_id` y paginación sobre `.notificaciones.db`).
   - `portafolio.py`: `GET /api/portafolio` (pestaña 2️⃣: dirección, marco, máx. por sector e índices; usa el mismo Cuadro que el Radar, sin descargar velas).
-  - `posiciones.py`: `GET /api/posiciones` (solo lectura, filtros por estado/ticker/ficticias), `GET /api/posiciones/vista` (pestaña 6️⃣: alertas de salida, KPIs, abiertas evaluadas con el motor, Diario filtrado por periodo/ticker/⭐ Favoritos/motivo/tipo, curva y Resumen por Setup) y `GET /api/posiciones/diario.csv`.
+  - `posiciones.py`: `GET /api/posiciones`, `GET /api/posiciones/vista` (pestaña 6️⃣: alertas con acciones sugeridas, KPIs, abiertas evaluadas con detalle/trailing, EOD, parámetros/horario/límite diario, Diario y Resumen por Setup), `GET /api/posiciones/plan-radar`, `GET /api/posiciones/calcular-tamano`, `GET /api/posiciones/diario.csv`, y escrituras locales seguras (403 fuera de localhost, 415 sin JSON, bajo `PositionManager.bloqueo_posiciones()`): `POST /api/posiciones`, `POST /api/posiciones/{id}/cerrar`, `POST /api/posiciones/{id}/ignorar-alerta`, `PATCH /api/posiciones/{id}`, `POST /api/posiciones/{id}/breakeven`, `POST /api/posiciones/{id}/trailing-sl`, `POST /api/posiciones/cerrar-eod`, `POST /api/posiciones/abiertas/eliminar`, `PATCH /api/posiciones/cerradas/{id}` y `POST /api/posiciones/cerradas/eliminar`.
   - `presets.py`: `GET /api/presets` (solo lectura, sin secretos).
   - `ajustes.py`: `PUT /api/ajustes` (guarda ajustes compartidos y stop/R:R de un marco; 422 con errores por campo, 403 fuera de `localhost`/`127.0.0.1`, 415 sin JSON) y `POST /api/ajustes/validar-tickers`.
   - `senales.py`: `GET /api/senales` (historial con seguimiento actual, sin persistir), `GET /api/senales/{id}/detalle`, `PATCH /api/senales/{id}` (solo Operada/Nota, bajo el bloqueo del historial; 403 fuera de `localhost`) y `POST /api/senales/csv`. Eliminar y vaciar siguen en Streamlit.
@@ -96,7 +96,7 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
 - `web/src/volumen/`: pantalla **3️⃣ Volumen e Indicadores** (`formato.ts`, `VolumenIndicadores.tsx`) con prueba Vitest (`VolumenIndicadores.test.tsx`): un mismo filtro, orden y paginación para las dos tablas.
 - `web/src/grafico/`: pantalla **4️⃣ Gráfico y Estructura** con `lightweight-charts` (`formato.ts`, `GraficoVelas.tsx`, `GraficoEstructura.tsx`) y pruebas Vitest (`formato.test.ts`, `GraficoEstructura.test.tsx`). Votos por vela, Confluencia (EMA) y los avisos de quiebre/divergencia/desaceleración siguen en Streamlit.
 - `web/src/senales/`: pantalla **5️⃣ Señales y Calibración** (`formato.ts`, `SenalesCalibracion.tsx`) con prueba Vitest (`SenalesCalibracion.test.tsx`): KPIs, señales registradas con Operada/Nota editables, CSV, Resumen por Setup y detalle de configuración. La Probabilidad Calibrada sigue en Streamlit.
-- `web/src/posiciones/`: pantalla **6️⃣ Posiciones y Diario** (`formato.ts`, `PosicionesDiario.tsx`) con prueba Vitest (`PosicionesDiario.test.tsx`): alertas, KPIs, posiciones abiertas, Diario con filtros, curva de ganancia, CSV y Resumen por Setup. Solo lectura: registrar, cerrar, editar SL/TP/condiciones, Flat EOD y borrar siguen en Streamlit.
+- `web/src/posiciones/`: pantalla **6️⃣ Posiciones y Diario** (`formato.ts`, `PosicionesDiario.tsx`, `EditorCondicionesCierre.tsx`, `GestionPosicionAbierta.tsx`, `RegistrarPosicion.tsx`, `DiarioEdicion.tsx`) con pruebas Vitest (`PosicionesDiario.test.tsx`): alertas con cierre/ignorar, KPIs, posiciones abiertas seleccionables con borrado confirmado, cierre masivo Flat EOD, gestión completa (cierre total/parcial, edición SL/TP/condiciones, Breakeven, Trailing SL), registro real/ficticio con cálculo desde monto, y Diario con edición/borrado confirmado, curva, CSV y Resumen por Setup.
 - `web/src/ajustes/`: barra lateral **⚙️ Ajustes** (cajón izquierdo) con ⚙️ Configuración, 📡 Activos en Radar y 💼 Gestión de Riesgo (`campos.ts`, `BarraAjustes.tsx`) y pruebas Vitest (`campos.test.ts`, `BarraAjustes.test.tsx`). Las demás secciones siguen en Streamlit.
 - `web/src/notificaciones/`: pantalla **Panel de notificaciones** (`formato.ts`, `CuerpoNotificacion.tsx`, `TarjetaNotificacion.tsx`, `FiltrosNotificaciones.tsx`, `PanelNotificaciones.tsx`) con pruebas Vitest + Testing Library (`formato.test.ts`, `PanelNotificaciones.test.tsx`).
 
@@ -124,7 +124,7 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
 ### `tests/` (155 pruebas en 16 archivos `unittest.TestCase`)
 - Pruebas originales (95): `test_desaceleracion.py` (19), `test_grabar_direccion.py` (5), `test_multiplicador_estructura.py` (10), `test_nuevas_features.py` (11), `test_posiciones.py` (33), `test_presets_y_reset.py` (6), `test_retro_horario_cache.py` (4), `test_sync_scheduler.py` (7).
 - Pruebas de `nucleo/` (50): `test_nucleo_config.py` (11), `test_nucleo_ntfy_senales.py` (10), `test_nucleo_ntfy_eventos.py` (8), `test_nucleo_historial.py` (6), `test_nucleo_motor_horario.py` (7), `test_nucleo_presets_posiciones.py` (8).
-- Pruebas de `api/`: `test_api_lectura.py`, `test_api_ws.py`, `test_api_radar.py` (6), `test_api_ajustes.py` (8), `test_api_portafolio.py` (6), `test_api_grafico.py` (3), `test_api_volumen.py` (3), `test_api_senales.py` (5), `test_api_posiciones_vista.py` (4).
+- Pruebas de `api/`: `test_api_lectura.py`, `test_api_ws.py`, `test_api_radar.py` (6), `test_api_ajustes.py` (8), `test_api_portafolio.py` (6), `test_api_grafico.py` (3), `test_api_volumen.py` (3), `test_api_senales.py` (5), `test_api_posiciones_vista.py` (4), `test_api_posiciones_escritura.py` (7).
 
 ---
 

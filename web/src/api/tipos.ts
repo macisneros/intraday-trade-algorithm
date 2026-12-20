@@ -347,6 +347,114 @@ export interface MetricaPos {
   delta_mala: boolean;
 }
 
+export interface CondicionesCierre {
+  activa: boolean;
+  marco_eval: string;
+  accion: string;
+  logica: 'O' | 'Y';
+  en_desacelerando: boolean;
+  en_neutral: boolean;
+  en_senal_contraria: boolean;
+  en_quiebre_brusco: boolean;
+  usar_confluencia_min: boolean;
+  confluencia_min: number;
+  usar_impulso_min: boolean;
+  impulso_min: number;
+  solo_en_ganancia: boolean;
+}
+
+export interface NivelTrailingSl {
+  id: string;
+  etiqueta: string;
+  sl: number;
+  bloquea_ganancia: boolean;
+  r_protegido: number | null;
+  pnl_protegido_usd: number | null;
+}
+
+export interface AlertaSalidaPos {
+  id: string;
+  ticker: string;
+  direccion: string;
+  ficticia: boolean;
+  evento_critico: string;
+  nivel: 'error' | 'success' | 'warning';
+  texto: string;
+  motivo_sugerido: string;
+  precio_sugerido: number;
+  nivel_ignorar: 'SL' | 'TP' | 'AMBOS' | 'CONDICION';
+  salida_ts_sugerido: string;
+  ultima_vela_ts: string;
+  nota_cierre: string | null;
+  etiqueta_ignorar: string;
+  ayuda_ignorar: string;
+}
+
+export interface DetallePosAbierta {
+  id: string;
+  ticker: string;
+  direccion: 'LONG' | 'SHORT';
+  ficticia: boolean;
+  marco: string;
+  setup: string;
+  precio_entrada: number;
+  precio_actual: number | null;
+  sl: number | null;
+  tp: number | null;
+  cantidad: number;
+  nota: string;
+  en_breakeven: boolean;
+  entrada_ts: string;
+  ultima_vela_ts: string;
+  sl_tocado_ts: string;
+  tp_tocado_ts: string;
+  pnl_usd: number | null;
+  r_actual: number | null;
+  inversion_usd: number | null;
+  riesgo_abierto_usd: number | null;
+  veredicto_motor: string;
+  confluencia_motor: number | null;
+  impulso_motor: string;
+  impulso_pct_motor: number | null;
+  condicion_activa: boolean;
+  condicion_marco: string;
+  condicion_resumen: string;
+  condicion_cumplida: boolean;
+  condiciones_cierre: CondicionesCierre;
+  etiqueta_selector: string;
+  en_ganancia: boolean;
+  puede_be: boolean;
+  help_be: string;
+  marco_trailing: string;
+  niveles_trailing: NivelTrailingSl[];
+}
+
+export interface DetallePosCerrada {
+  id: string;
+  ticker: string;
+  direccion: string;
+  ficticia: boolean;
+  motivo_cierre: string;
+  nota: string;
+  salida_ts: string;
+  pnl_usd_realizado: number | null;
+  etiqueta_selector: string;
+}
+
+export interface FilaPosAbierta {
+  id: string;
+  fila: Record<string, string | number | null>;
+  estilos: Record<string, string>;
+  detalle?: DetallePosAbierta;
+}
+
+export interface FilaPosCerrada {
+  id: string;
+  fila: Record<string, string | number | null>;
+  estilos: Record<string, string>;
+  detalle?: DetallePosCerrada;
+}
+
 export interface FilaPos {
   id: string;
   fila: Record<string, string | number | null>;
@@ -363,14 +471,63 @@ export interface FiltrosDiario {
   usarFavoritos: boolean;
 }
 
+export interface ParamsRiesgoPos {
+  capital: number;
+  riesgo_pct: number;
+  exposicion_max_pct: number;
+  permitir_fraccionadas: boolean;
+  gestion_riesgo_activa: boolean;
+  desaceleracion_activa: boolean;
+  horario_extendido: boolean;
+  capital_disponible_real: number;
+  capital_disponible_ficticia: number;
+}
+
+export interface InfoEodPos {
+  en_ventana: boolean;
+  n_intradia: number;
+  n_cerrables: number;
+  n_total: number;
+  n_ficticias: number;
+  pnl_estimado: number;
+  pnl_estimado_txt: string;
+  sin_precio: string[];
+}
+
+export interface HorarioMercadoPos {
+  en_horario_regular: boolean;
+  es_fin_de_semana: boolean;
+  hora_ny_txt: string;
+  motivo: string;
+  ultimo_dia_habil: string;
+  fecha_default: string;
+  hora_default: string;
+}
+
+export interface LimiteDiarioPos {
+  activo: boolean;
+  alcanzado: boolean;
+  alerta_preventiva: boolean;
+  motivos: string[];
+}
+
 export interface VistaPosiciones {
   marco: string;
   gestion_riesgo_activa: boolean;
+  params_riesgo?: ParamsRiesgoPos;
+  condiciones_cierre_default?: CondicionesCierre;
+  limite_diario?: LimiteDiarioPos;
+  horario_mercado?: HorarioMercadoPos;
+  motivos_cierre_validos?: string[];
+  marcos_condicion?: string[];
+  tickers_radar?: { ticker: string; veredicto: string }[];
+  tickers_cache?: string[];
   titulo_alertas: string | null;
-  alertas: { id: string; nivel: 'error' | 'success' | 'warning'; texto: string }[];
+  alertas: AlertaSalidaPos[];
   kpis: MetricaPos[];
-  abiertas: FilaPos[];
+  abiertas: FilaPosAbierta[];
   aviso_eod: string | null;
+  eod?: InfoEodPos;
   diario: {
     total: number;
     n_filtradas: number;
@@ -383,10 +540,76 @@ export interface VistaPosiciones {
     ganancia_neta: string;
     metricas: MetricaPos[];
     curva: { etiqueta: string; acumulado: number; detalle: string }[];
-    filas: FilaPos[];
+    filas: FilaPosCerrada[];
     setups: { fila: Record<string, string | number | null>; estilos: Record<string, string> }[];
     opciones_tickers: string[];
     opciones_motivos: string[];
     favoritos: string[];
   };
+}
+
+export interface PlanRadarResponse {
+  plan: {
+    ticker: string;
+    direccion: 'LONG' | 'SHORT';
+    precio_entrada: number;
+    cantidad: number;
+    sl: number;
+    tp: number;
+    setup: string;
+    marco: string;
+    veredicto: string;
+    confluencia: number | null;
+    entrada_ts: string;
+  };
+  capital_disponible: number;
+  tope_exposicion: number;
+}
+
+export interface CalculoTamanoResponse {
+  cantidad: number;
+  inversion_real: number;
+  sobrante_usd: number;
+  solo_enteras: boolean;
+  error: string | null;
+  caption: string | null;
+}
+
+export interface NuevaPosicionPayload {
+  origen?: 'radar' | 'manual';
+  ticker: string;
+  direccion: 'LONG' | 'SHORT';
+  precio_entrada: number;
+  cantidad?: number | null;
+  monto_usd?: number | null;
+  sl?: number | null;
+  tp?: number | null;
+  marco?: string;
+  setup?: string;
+  entrada_ts?: string | null;
+  nota?: string;
+  ficticia?: boolean;
+  condiciones_cierre?: CondicionesCierre | null;
+  promediar_pos_id?: string | null;
+  ignorar_limites_riesgo?: boolean;
+  permitir_fuera_mercado?: boolean;
+  permitir_duplicado?: boolean;
+  validar_ticker_mercado?: boolean;
+}
+
+export interface EditarPosicionAbiertaPayload {
+  precio_entrada?: number;
+  sl?: number | null;
+  tp?: number | null;
+  cantidad?: number;
+  nota?: string;
+  en_breakeven?: boolean;
+  condiciones_cierre?: CondicionesCierre;
+  ignorar_limites_riesgo?: boolean;
+  ts_referencia?: string | null;
+}
+
+export interface RespuestaAccionPos {
+  mensaje: string;
+  [k: string]: unknown;
 }

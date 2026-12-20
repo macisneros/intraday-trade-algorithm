@@ -3,51 +3,298 @@ import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PosicionesDiario } from './PosicionesDiario';
-import { cssAObjeto, ordenarPor, sinEscapes, valorOrden } from './formato';
+import {
+  CONDICIONES_CIERRE_DEFECTO,
+  advertenciasCondicionesCierre,
+  cssAObjeto,
+  ordenarPor,
+  sinEscapes,
+  validarCondicionesCierre,
+  valorOrden,
+} from './formato';
 
 vi.mock('../api/useEventosWs', () => ({ useEventosWs: () => 'conectado' }));
 
 const VISTA = {
   marco: '5m',
   gestion_riesgo_activa: true,
+  params_riesgo: {
+    capital: 25000,
+    riesgo_pct: 0.01,
+    exposicion_max_pct: 50,
+    permitir_fraccionadas: false,
+    gestion_riesgo_activa: true,
+    desaceleracion_activa: true,
+    horario_extendido: false,
+    capital_disponible_real: 20000,
+    capital_disponible_ficticia: 25000,
+  },
+  condiciones_cierre_default: CONDICIONES_CIERRE_DEFECTO,
+  limite_diario: { activo: false, alcanzado: false, alerta_preventiva: false, motivos: [] },
+  horario_mercado: {
+    en_horario_regular: true,
+    es_fin_de_semana: false,
+    hora_ny_txt: '2026-12-18 11:00 NY',
+    motivo: '',
+    ultimo_dia_habil: '2026-12-18',
+    fecha_default: '2026-12-18',
+    hora_default: '11:00',
+  },
+  motivos_cierre_validos: ['TP', 'SL', 'Breakeven', 'Desaceleración', 'Condición', 'Cierre EOD', 'Manual'],
+  marcos_condicion: ['5m', '15m', '1h', '4h', '1D', '1W'],
+  tickers_radar: [{ ticker: 'TSLA', veredicto: 'COMPRA' }],
+  tickers_cache: ['AMD'],
   titulo_alertas: '🚨 Toques de SL / TP detectados (barrido de velas post-entrada)',
-  alertas: [{ id: 't1', nivel: 'error', texto: '🚨 **AAPL (LONG)** cruzó tu **SL (\\$336.50)**.' }],
+  alertas: [
+    {
+      id: 't1',
+      ticker: 'AAPL',
+      direccion: 'LONG',
+      ficticia: false,
+      evento_critico: 'SL_TOCADO',
+      nivel: 'error' as const,
+      texto: '🚨 **AAPL (LONG)** cruzó tu **SL (\\$336.50)**.',
+      motivo_sugerido: 'SL',
+      precio_sugerido: 336.5,
+      nivel_ignorar: 'SL' as const,
+      salida_ts_sugerido: '2026-12-18T10:05:00-05:00',
+      ultima_vela_ts: '2026-12-18T10:10:00-05:00',
+      nota_cierre: null,
+      etiqueta_ignorar: '👁️ Mantener abierta (ignorar toque)',
+      ayuda_ignorar: 'Marca este toque previo como revisado.',
+    },
+  ],
   kpis: [{ titulo: 'Posiciones Abiertas', valor: '2', delta: '⚠️ 1 alerta(s) SL/TP', delta_mala: true }],
   abiertas: [
-    { id: 't1', fila: { Ticker: 'AAPL', 'PnL $': '+$80.30', Estado: '🚨 SL tocado' }, estilos: { 'PnL $': 'color: #4caf50; font-weight: 700;' } },
-    { id: 't2', fila: { Ticker: 'NVDA', 'PnL $': '-$1,200.00', Estado: 'Abierta' }, estilos: {} },
+    {
+      id: 't1',
+      fila: { Ticker: 'AAPL', 'PnL $': '+$80.30', Estado: '🚨 SL tocado' },
+      estilos: { 'PnL $': 'color: #4caf50; font-weight: 700;' },
+      detalle: {
+        id: 't1',
+        ticker: 'AAPL',
+        direccion: 'LONG' as const,
+        ficticia: false,
+        marco: '5m',
+        setup: 'PULLBACK',
+        precio_entrada: 340,
+        precio_actual: 348.03,
+        sl: 336.5,
+        tp: 355,
+        cantidad: 10,
+        nota: 'entrada inicial',
+        en_breakeven: false,
+        entrada_ts: '2026-12-18T09:45:00-05:00',
+        ultima_vela_ts: '2026-12-18T10:10:00-05:00',
+        sl_tocado_ts: '2026-12-18T10:05:00-05:00',
+        tp_tocado_ts: '',
+        pnl_usd: 80.3,
+        r_actual: 2.29,
+        inversion_usd: 3400,
+        riesgo_abierto_usd: 35,
+        veredicto_motor: 'COMPRA',
+        confluencia_motor: 5.5,
+        impulso_motor: 'Fuerte',
+        impulso_pct_motor: 85,
+        condicion_activa: false,
+        condicion_marco: '5m',
+        condicion_resumen: '-',
+        condicion_cumplida: false,
+        condiciones_cierre: CONDICIONES_CIERRE_DEFECTO,
+        etiqueta_selector: 'AAPL · LONG (10 @ $340.00 · SL $336.50 · TP $355.00 · 18/12 09:45)',
+        en_ganancia: true,
+        puede_be: true,
+        help_be: 'Mover SL a entrada',
+        marco_trailing: '5m',
+        niveles_trailing: [
+          { id: 'mas_1r', etiqueta: '+1R', sl: 343.5, bloquea_ganancia: true, r_protegido: 1.0, pnl_protegido_usd: 35 },
+        ],
+      },
+    },
+    {
+      id: 't2',
+      fila: { Ticker: 'NVDA', 'PnL $': '-$1,200.00', Estado: '🟢 En curso' },
+      estilos: {},
+      detalle: {
+        id: 't2',
+        ticker: 'NVDA',
+        direccion: 'LONG' as const,
+        ficticia: false,
+        marco: '5m',
+        setup: '-',
+        precio_entrada: 130,
+        precio_actual: 118,
+        sl: 115,
+        tp: 145,
+        cantidad: 100,
+        nota: '',
+        en_breakeven: false,
+        entrada_ts: '2026-12-18T09:50:00-05:00',
+        ultima_vela_ts: '2026-12-18T10:10:00-05:00',
+        sl_tocado_ts: '',
+        tp_tocado_ts: '',
+        pnl_usd: -1200,
+        r_actual: -0.8,
+        inversion_usd: 13000,
+        riesgo_abierto_usd: 1500,
+        veredicto_motor: 'NEUTRAL',
+        confluencia_motor: 0,
+        impulso_motor: '-',
+        impulso_pct_motor: 0,
+        condicion_activa: false,
+        condicion_marco: '5m',
+        condicion_resumen: '-',
+        condicion_cumplida: false,
+        condiciones_cierre: CONDICIONES_CIERRE_DEFECTO,
+        etiqueta_selector: 'NVDA · LONG (100 @ $130.00 · SL $115.00 · TP $145.00 · 18/12 09:50)',
+        en_ganancia: false,
+        puede_be: false,
+        help_be: 'Solo en ganancia',
+        marco_trailing: '5m',
+        niveles_trailing: [],
+      },
+    },
   ],
-  aviso_eod: null,
+  aviso_eod: '⏰ Cerca del cierre de mercado NY (16:00): tienes **2** posición(es) intradía abierta(s). Puedes cerrar todo de una vez con **Cierre masivo (Flat EOD)** abajo.',
+  eod: {
+    en_ventana: true,
+    n_intradia: 2,
+    n_cerrables: 2,
+    n_total: 2,
+    n_ficticias: 0,
+    pnl_estimado: -1119.7,
+    pnl_estimado_txt: '-$1,119.70',
+    sin_precio: [],
+  },
   diario: {
-    total: 1, n_filtradas: 1, rango_txt: 'Todo (2026-12-07 → 2026-12-09)', rango_invertido: false, fecha_min: '2026-12-07', fecha_max: '2026-12-09',
-    ganancia_bruta: '+$10.00', perdida_bruta: '$0.00', ganancia_neta: '+$10.00',
+    total: 1,
+    n_filtradas: 1,
+    rango_txt: 'Todo (2026-12-07 → 2026-12-09)',
+    rango_invertido: false,
+    fecha_min: '2026-12-07',
+    fecha_max: '2026-12-09',
+    ganancia_bruta: '+$10.00',
+    perdida_bruta: '$0.00',
+    ganancia_neta: '+$10.00',
     metricas: [{ titulo: 'Win Rate', valor: '100.0%', delta: null, delta_mala: false }],
-    curva: [{ etiqueta: 'Inicio', acumulado: 0, detalle: 'Inicio' }, { etiqueta: '#1 SKYD', acumulado: 10, detalle: '#1 SKYD' }],
-    filas: [{ id: 'c1', fila: { 'Salida NY': '09/12 14:23', Ticker: 'SKYD', 'PnL $': '+$10.00' }, estilos: {} }],
-    setups: [], opciones_tickers: ['SKYD'], opciones_motivos: ['Manual'], favoritos: ['AAPL'],
+    curva: [
+      { etiqueta: 'Inicio', acumulado: 0, detalle: 'Inicio' },
+      { etiqueta: '#1 SKYD', acumulado: 10, detalle: '#1 SKYD' },
+    ],
+    filas: [
+      {
+        id: 'c1',
+        fila: { 'Salida NY': '09/12 14:23', Ticker: 'SKYD', 'PnL $': '+$10.00' },
+        estilos: {},
+        detalle: {
+          id: 'c1',
+          ticker: 'SKYD',
+          direccion: 'LONG',
+          ficticia: false,
+          motivo_cierre: 'Manual',
+          nota: 'nota previa',
+          salida_ts: '2026-12-09T14:23:00-05:00',
+          pnl_usd_realizado: 10,
+          etiqueta_selector: '09/12 14:23 · SKYD (LONG) · Manual · +$10.00',
+        },
+      },
+    ],
+    setups: [],
+    opciones_tickers: ['SKYD'],
+    opciones_motivos: ['Manual'],
+    favoritos: ['AAPL'],
   },
 };
 
 describe('formato de posiciones', () => {
-  it('convierte estilos, quita escapes y ordena celdas con formato', () => {
+  it('convierte estilos, quita escapes, ordena y valida condiciones de cierre', () => {
     expect(cssAObjeto('background-color: #7a1c1c; font-weight: 700;')).toEqual({ backgroundColor: '#7a1c1c', fontWeight: '700' });
     expect(sinEscapes('SL (\\$336.50)')).toBe('SL ($336.50)');
     expect(valorOrden('-$1,200.00')).toBe(-1200);
     expect(valorOrden('+1.33R')).toBe(1.33);
     expect(ordenarPor(VISTA.abiertas, 'PnL $', 'asc').map((f) => f.id)).toEqual(['t2', 't1']);
+
+    const errY = validarCondicionesCierre({
+      ...CONDICIONES_CIERRE_DEFECTO,
+      activa: true,
+      logica: 'Y',
+      en_desacelerando: true,
+      en_neutral: true,
+    });
+    expect(errY.length).toBeGreaterThan(0);
+
+    const avO = advertenciasCondicionesCierre({
+      ...CONDICIONES_CIERRE_DEFECTO,
+      activa: true,
+      logica: 'O',
+      en_neutral: true,
+      en_quiebre_brusco: true,
+      en_senal_contraria: false,
+    });
+    expect(avO.length).toBe(1);
   });
 });
 
 describe('PosicionesDiario', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
+
   beforeEach(() => {
     window.localStorage.clear();
-    fetchMock = vi.fn(async () => new Response(JSON.stringify(VISTA), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.startsWith('/api/posiciones/vista')) {
+        return new Response(JSON.stringify(VISTA), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.startsWith('/api/posiciones/plan-radar')) {
+        return new Response(
+          JSON.stringify({
+            plan: {
+              ticker: 'TSLA',
+              direccion: 'LONG',
+              precio_entrada: 250,
+              cantidad: 10,
+              sl: 245,
+              tp: 260,
+              setup: 'RUPTURA',
+              marco: '5m',
+              veredicto: 'COMPRA',
+              confluencia: 6,
+              entrada_ts: '2026-12-18T11:00:00-05:00',
+            },
+            capital_disponible: 20000,
+            tope_exposicion: 12500,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.startsWith('/api/posiciones/calcular-tamano')) {
+        return new Response(
+          JSON.stringify({
+            cantidad: 10,
+            inversion_real: 1000,
+            sobrante_usd: 50,
+            solo_enteras: true,
+            error: null,
+            caption: '🧮 $1,050.00 ÷ $100.00 = 10 acc. enteras · Inversión real: $1,000.00 (sobrante: $50.00)',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (method !== 'GET') {
+        return new Response(JSON.stringify({ mensaje: `OK ${method} ${url}` }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
     vi.stubGlobal('fetch', fetchMock);
   });
+
   afterEach(() => vi.unstubAllGlobals());
 
-  it('muestra alertas, KPIs, abiertas y diario, y filtra por periodo', async () => {
+  it('muestra alertas, KPIs, abiertas y diario sin el aviso de Streamlit, y permite cerrar/ignorar desde alerta', async () => {
     const user = userEvent.setup();
     render(
       <MantineProvider forceColorScheme="dark">
@@ -55,11 +302,153 @@ describe('PosicionesDiario', () => {
       </MantineProvider>,
     );
     expect(await screen.findByText(/cruzó tu/)).toHaveTextContent('SL ($336.50)');
+    expect(screen.queryByText(/se siguen haciendo en Streamlit/i)).not.toBeInTheDocument();
     expect(screen.getByText('⚠️ 1 alerta(s) SL/TP')).toBeInTheDocument();
+
     const abiertas = screen.getByRole('table', { name: 'Posiciones abiertas' });
     expect(within(abiertas).getByText('+$80.30')).toHaveStyle({ color: '#4caf50' });
     expect(screen.getByRole('table', { name: 'Operaciones cerradas' })).toHaveTextContent('SKYD');
     expect(screen.getByRole('img', { name: 'Ganancia neta acumulada' })).toBeInTheDocument();
+
+    // Cerrar desde la alerta con motivo/precio sugeridos
+    await user.click(screen.getByRole('button', { name: /Confirmar cierre por SL/ }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([u, o]) => String(u) === '/api/posiciones/t1/cerrar' && o?.method === 'POST'),
+      ).toBe(true),
+    );
+
+    // Ignorar toque desde la alerta
+    await user.click(screen.getByRole('button', { name: /Mantener abierta \(ignorar toque\)/ }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([u, o]) => String(u) === '/api/posiciones/t1/ignorar-alerta' && o?.method === 'POST'),
+      ).toBe(true),
+    );
+  });
+
+  it('permite borrar abiertas seleccionadas con confirmación y ejecutar cierre masivo Flat EOD', async () => {
+    const user = userEvent.setup();
+    render(
+      <MantineProvider forceColorScheme="dark">
+        <PosicionesDiario />
+      </MantineProvider>,
+    );
+    await screen.findByRole('table', { name: 'Posiciones abiertas' });
+
+    // Seleccionar fila AAPL -> botón deshabilitado hasta confirmar
+    const btnDel = screen.getByRole('button', { name: /Borrar posiciones seleccionadas/ });
+    expect(btnDel).toBeDisabled();
+    await user.click(screen.getByLabelText('Seleccionar AAPL'));
+    expect(btnDel).toBeDisabled();
+    await user.click(screen.getByLabelText(/Confirmo borrar permanentemente 1 posición/));
+    expect(btnDel).toBeEnabled();
+    await user.click(btnDel);
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([u, o]) => String(u) === '/api/posiciones/abiertas/eliminar' && o?.method === 'POST'),
+      ).toBe(true),
+    );
+
+    // Flat EOD con confirmación
+    const btnEod = screen.getByRole('button', { name: /Cerrar todas las abiertas \(2\)/ });
+    expect(btnEod).toBeDisabled();
+    await user.click(screen.getByLabelText(/Confirmo cerrar 2 posición\(es\) abierta\(s\)/));
+    expect(btnEod).toBeEnabled();
+    await user.click(btnEod);
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([u, o]) => String(u) === '/api/posiciones/cerrar-eod' && o?.method === 'POST'),
+      ).toBe(true),
+    );
+  });
+
+  it('permite registrar una nueva posición ficticia calculando tamaño desde monto', async () => {
+    const user = userEvent.setup();
+    render(
+      <MantineProvider forceColorScheme="dark">
+        <PosicionesDiario />
+      </MantineProvider>,
+    );
+    await screen.findByText('➕ Registrar Nueva Posición');
+    await user.click(screen.getByText('➕ Registrar Nueva Posición'));
+    await user.click(screen.getByLabelText('Entrada manual (ticker y fecha/hora)'));
+    await user.click(screen.getByLabelText(/Marcar como posición Ficticia/));
+    await user.type(screen.getByLabelText('Ticker'), 'PLTR');
+    await user.click(screen.getByLabelText('Monto ($)'));
+
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/api/posiciones/calcular-tamano'))).toBe(true),
+    );
+    expect(await screen.findByText(/10 acc\. enteras/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Registrar posición manual FICTICIA/ }));
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([u, o]) => String(u) === '/api/posiciones' && o?.method === 'POST');
+      expect(call).toBeDefined();
+      const body = JSON.parse(String(call?.[1]?.body ?? '{}'));
+      expect(body.ticker).toBe('PLTR');
+      expect(body.ficticia).toBe(true);
+      expect(body.monto_usd).toBeGreaterThan(0);
+    });
+  });
+
+  it('permite editar nota/motivo y borrar operaciones cerradas en el Diario con confirmación', async () => {
+    const user = userEvent.setup();
+    render(
+      <MantineProvider forceColorScheme="dark">
+        <PosicionesDiario />
+      </MantineProvider>,
+    );
+    await screen.findByText('🛠️ Editar nota/motivo o limpiar operaciones cerradas');
+    await user.click(screen.getByText('🛠️ Editar nota/motivo o limpiar operaciones cerradas'));
+
+    const inputNota = screen.getByLabelText('Nota');
+    await user.clear(inputNota);
+    await user.type(inputNota, 'salida perfecta');
+    await user.click(screen.getByRole('button', { name: '💾 Guardar cambios' }));
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([u, o]) => String(u) === '/api/posiciones/cerradas/c1' && o?.method === 'PATCH');
+      expect(call).toBeDefined();
+      const body = JSON.parse(String(call?.[1]?.body ?? '{}'));
+      expect(body.nota).toBe('salida perfecta');
+    });
+
+    // Borrar cerrada con confirmación
+    await user.click(screen.getByRole('button', { name: '🗑️ Borrar cerrada' }));
+    await user.click(screen.getByRole('button', { name: 'Confirmar borrado' }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([u, o]) => String(u) === '/api/posiciones/cerradas/eliminar' && o?.method === 'POST'),
+      ).toBe(true),
+    );
+  });
+
+  it('permite editar SL/TP y condiciones de cierre en Gestionar Posición Abierta y filtrar favoritos', async () => {
+    const user = userEvent.setup();
+    render(
+      <MantineProvider forceColorScheme="dark">
+        <PosicionesDiario />
+      </MantineProvider>,
+    );
+    await screen.findByText('⚙️ Gestionar Posición Abierta');
+
+    // Seleccionar AAPL en el selector de Gestionar Posición Abierta
+    await user.click(screen.getByRole('textbox', { name: 'Selecciona una posición abierta:' }));
+    await user.click(await screen.findByText(/AAPL · LONG/));
+
+    // Activar condiciones de cierre y guardar con Actualizar
+    const cbCond = screen.getAllByLabelText(/Activar cierre por condiciones del motor Warren/)[0];
+    await user.click(cbCond);
+    await user.click(screen.getByRole('button', { name: '💾 Actualizar' }));
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([u, o]) => String(u) === '/api/posiciones/t1' && o?.method === 'PATCH');
+      expect(call).toBeDefined();
+      const body = JSON.parse(String(call?.[1]?.body ?? '{}'));
+      expect(body.condiciones_cierre.activa).toBe(true);
+    });
+
+    // Filtro ⭐ Favoritos en Diario
     await user.click(screen.getByLabelText('⭐ Filtrar por Favoritos'));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('usar_favoritos=true'))).toBe(true));
     expect(JSON.parse(window.localStorage.getItem('warren.posiciones') ?? '{}').usarFavoritos).toBe(true);

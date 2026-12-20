@@ -1,0 +1,443 @@
+"""Pruebas aisladas de los endpoints de escritura de la pestaña 6️⃣ Posiciones y Diario."""
+from __future__ import annotations
+
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import pandas as pd
+from fastapi.testclient import TestClient
+
+from api.main import app
+from nucleo import motor_estado
+from positions_manager import TZ_NY, PositionManager
+
+
+def _env_aislado(base: Path) -> dict[str, str]:
+    return {
+        "TRADING_CONFIG_CSV": str(base / "user_config.csv"),
+        "TRADING_DB_PATH": str(base / "senales.db"),
+        "TRADING_SIGNALS_CSV": str(base / "senales.csv"),
+        "TRADING_MOTOR_DIR": str(base / ".motor"),
+        "TRADING_NTFY_DIR": str(base / ".ntfy"),
+        "TRADING_POSITIONS_JSON": str(base / "user_positions.json"),
+        "TRADING_PRESETS_JSON": str(base / "user_presets.json"),
+        "TRADING_TICKER_CACHE_JSON": str(base / ".ticker_cache.json"),
+    }
+
+
+def _velas_5m(filas: list[tuple[str, float, float, float, float]]) -> pd.DataFrame:
+    idx = pd.DatetimeIndex([pd.Timestamp(ts, tz="America/New_York") for ts, *_ in filas])
+    return pd.DataFrame(
+        {
+            "Open": [o for _, o, _, _, _ in filas],
+            "High": [h for _, _, h, _, _ in filas],
+            "Low": [l for _, _, _, l, _ in filas],
+            "Close": [c for _, _, _, _, c in filas],
+            "Volume": [1000] * len(filas),
+        },
+        index=idx,
+    )
+
+
+def _cerrada(pid: str, tk: str, salida: str, pnl: float, motivo: str = "TP") -> dict:
+    return {
+        "id": pid,
+        "ticker": tk,
+        "estado": "CERRADA",
+        "direccion": "LONG",
+        "precio_entrada": 100.0,
+        "precio_salida": 100.0 + pnl,
+        "cantidad": 1.0,
+        "sl": 99.0,
+        "tp": 102.0,
+        "entrada_ts": salida,
+        "salida_ts": salida,
+        "motivo_cierre": motivo,
+        "setup": "RUPTURA",
+        "ficticia": False,
+        "nota": "nota inicial",
+        "pnl_usd_realizado": pnl,
+        "pnl_pct_realizado": pnl,
+        "r_realizado": pnl,
+    }
+
+
+class TestApiPosicionesEscritura(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._env = patch.dict(os.environ, _env_aislado(Path(self._tmp.name)), clear=False)
+        self._env.start()
+        motor_estado.guardar_foto_config(
+            {
+                "params": {
+                    "marco": "5m",
+                    "capital": 25000.0,
+                    "riesgo_pct": 0.01,
+                    "exposicion_max_pct": 50.0,
+                    "permitir_fraccionadas": False,
+                    "gestion_riesgo_activa": True,
+                    "tickers": ["AAPL", "NVDA"],
+                },
+                "estado_ui": {},
+                "ntfy_tema": "secreto_no_filtrar",
+            }
+        )
+        posiciones = [
+            {
+                "id": "ab1",
+                "ticker": "AAPL",
+                "estado": "ABIERTA",
+                "direccion": "LONG",
+                "precio_entrada": 100.0,
+                "sl_inicial": 98.0,
+                "sl": 98.0,
+                "tp": 110.0,
+                "cantidad": 10.0,
+                "marco": "5m",
+                "entrada_ts": "2026-12-18T10:00:00-05:00",
+            },
+            {
+                "id": "ab2",
+                "ticker": "MSFT",
+                "estado": "ABIERTA",
+                "direccion": "LONG",
+                "precio_entrada": 200.0,
+                "sl_inicial": 195.0,
+                "sl": 195.0,
+                "tp": 215.0,
+                "cantidad": 5.0,
+                "marco": "5m",
+                "entrada_ts": "2026-12-18T10:05:00-05:00",
+            },
+            _cerrada("c1", "NVDA", "2026-12-17T11:00:00-05:00", 5.0, motivo="TP"),
+            _cerrada("c2", "META", "2026-12-17T12:00:00-05:00", -2.0, motivo="SL"),
+        ]
+        Path(os.environ["TRADING_POSITIONS_JSON"]).write_text(
+            json.dumps({"version": 1, "posiciones": posiciones}), encoding="utf-8"
+        )
+        self._p = patch("api.lectura_segura.leer_paquete_datos_vivo_seguro", return_value=(None, None))
+        self._p.start()
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        self._p.stop()
+        self._env.stop()
+        self._tmp.cleanup()
+
+    def test_seguridad_403_fuera_de_localhost_y_415_sin_json(self):
+        rutas = [
+            ("post", "/api/posiciones", {"ticker": "NVDA", "precio_entrada": 100, "cantidad": 1}),
+            ("post", "/api/posiciones/ab1/cerrar", {"precio_salida": 102, "motivo_cierre": "Manual"}),
+            ("post", "/api/posiciones/ab1/ignorar-alerta", {"nivel": "SL"}),
+            ("patch", "/api/posiciones/ab1", {"nota": "x"}),
+            ("post", "/api/posiciones/ab1/breakeven", {}),
+            ("post", "/api/posiciones/ab1/trailing-sl", {"nuevo_sl": 101}),
+            ("post", "/api/posiciones/cerrar-eod", {"confirmar": True}),
+            ("post", "/api/posiciones/abiertas/eliminar", {"ids": ["ab1"], "confirmar": True}),
+            ("patch", "/api/posiciones/cerradas/c1", {"nota": "editada"}),
+            ("post", "/api/posiciones/cerradas/eliminar", {"ids": ["c1"], "confirmar": True}),
+        ]
+        for metodo, ruta, body in rutas:
+            fn = getattr(self.client, metodo)
+            r_403 = fn(ruta, json=body, headers={"Origin": "https://evil.example.com"})
+            self.assertEqual(r_403.status_code, 403, f"Esperado 403 en {metodo.upper()} {ruta}")
+            r_415 = fn(
+                ruta,
+                content=json.dumps(body),
+                headers={"Origin": "http://127.0.0.1:8600", "Content-Type": "text/plain"},
+            )
+            self.assertEqual(r_415.status_code, 415, f"Esperado 415 en {metodo.upper()} {ruta}")
+
+    def test_registrar_real_y_ficticia_con_calculo_desde_monto_y_promediar(self):
+        r_calc = self.client.get("/api/posiciones/calcular-tamano", params={"monto_usd": 1050, "precio_entrada": 100})
+        self.assertEqual(r_calc.status_code, 200)
+        d_calc = r_calc.json()
+        self.assertEqual(d_calc["cantidad"], 10.0)
+        self.assertTrue(d_calc["solo_enteras"])
+        self.assertEqual(d_calc["sobrante_usd"], 50.0)
+        self.assertIn("10 acc. enteras", d_calc["caption"])
+
+        # Registrar posición real usando monto_usd
+        r_alta = self.client.post(
+            "/api/posiciones",
+            json={
+                "origen": "manual",
+                "ticker": "TSLA",
+                "direccion": "LONG",
+                "precio_entrada": 100.0,
+                "monto_usd": 1050.0,
+                "sl": 95.0,
+                "tp": 115.0,
+                "marco": "15m",
+                "setup": "PULLBACK",
+                "entrada_ts": "2026-12-18T11:00:00-05:00",
+                "nota": "entrada real",
+                "ficticia": False,
+                "permitir_fuera_mercado": False,
+            },
+            headers={"Origin": "http://127.0.0.1:8600"},
+        )
+        self.assertEqual(r_alta.status_code, 201, r_alta.text)
+        pos_real = r_alta.json()["posicion"]
+        self.assertEqual(pos_real["ticker"], "TSLA")
+        self.assertEqual(pos_real["cantidad"], 10.0)
+        self.assertFalse(pos_real["ficticia"])
+
+        # Registrar posición ficticia con condiciones de cierre
+        r_fict = self.client.post(
+            "/api/posiciones",
+            json={
+                "ticker": "AMD",
+                "direccion": "SHORT",
+                "precio_entrada": 150.0,
+                "cantidad": 4.0,
+                "sl": 155.0,
+                "tp": 135.0,
+                "entrada_ts": "2026-12-18T11:30:00-05:00",
+                "ficticia": True,
+                "condiciones_cierre": {
+                    "activa": True,
+                    "marco_eval": "15m",
+                    "logica": "O",
+                    "en_senal_contraria": True,
+                },
+            },
+            headers={"Origin": "http://localhost:5173"},
+        )
+        self.assertEqual(r_fict.status_code, 201, r_fict.text)
+        pos_fict = r_fict.json()["posicion"]
+        self.assertTrue(pos_fict["ficticia"])
+        self.assertTrue(pos_fict["condiciones_cierre"]["activa"])
+        self.assertEqual(pos_fict["condiciones_cierre"]["marco_eval"], "15m")
+
+        # Promediar (scale-in) la posición real de TSLA
+        r_prom = self.client.post(
+            "/api/posiciones",
+            json={
+                "ticker": "TSLA",
+                "direccion": "LONG",
+                "precio_entrada": 110.0,
+                "cantidad": 10.0,
+                "promediar_pos_id": pos_real["id"],
+                "nota": "scale-in",
+            },
+        )
+        self.assertEqual(r_prom.status_code, 201, r_prom.text)
+        self.assertTrue(r_prom.json()["promediada"])
+        self.assertEqual(r_prom.json()["posicion"]["cantidad"], 20.0)
+        self.assertEqual(r_prom.json()["posicion"]["precio_entrada"], 105.0)
+        # Archivo .bak creado por escritura atómica
+        self.assertTrue(Path(f"{os.environ['TRADING_POSITIONS_JSON']}.bak").exists())
+
+    def test_alertas_cerrar_e_ignorar_toque_y_condicion(self):
+        df_aapl = _velas_5m(
+            [
+                ("2026-12-18 10:00", 100.0, 101.0, 99.5, 100.5),
+                ("2026-12-18 10:05", 100.5, 100.6, 97.5, 99.0),  # toca SL 98.0 y rebota a 99.0
+            ]
+        )
+        paquete = {"tickers": ["AAPL"], "intra": {"AAPL": {"5m": df_aapl}}, "diario": {}}
+        with patch("api.lectura_segura.leer_paquete_datos_vivo_seguro", return_value=({"id": "v1"}, paquete)):
+            vista = self.client.get("/api/posiciones/vista").json()
+            self.assertEqual(len(vista["alertas"]), 1)
+            al = vista["alertas"][0]
+            self.assertEqual(al["id"], "ab1")
+            self.assertEqual(al["motivo_sugerido"], "SL")
+            self.assertEqual(al["precio_sugerido"], 98.0)
+            self.assertEqual(al["nivel_ignorar"], "SL")
+
+            # Ignorar el toque -> desaparece la alerta
+            r_ign = self.client.post(
+                "/api/posiciones/ab1/ignorar-alerta",
+                json={"nivel": al["nivel_ignorar"], "hasta_ts": al["ultima_vela_ts"]},
+            )
+            self.assertEqual(r_ign.status_code, 200)
+            vista2 = self.client.get("/api/posiciones/vista").json()
+            self.assertEqual(vista2["alertas"], [])
+
+            # Ignorar alerta de condición
+            r_ign_c = self.client.post(
+                "/api/posiciones/ab1/ignorar-alerta",
+                json={"nivel": "CONDICION", "hasta_ts": al["ultima_vela_ts"]},
+            )
+            self.assertEqual(r_ign_c.status_code, 200)
+            self.assertTrue(bool(r_ign_c.json()["posicion"]["condicion_ignorada_ts"]))
+
+            # Cerrar con motivo y precio sugeridos
+            r_cerr = self.client.post(
+                "/api/posiciones/ab1/cerrar",
+                json={
+                    "precio_salida": al["precio_sugerido"],
+                    "motivo_cierre": al["motivo_sugerido"],
+                    "salida_ts": al["salida_ts_sugerido"],
+                },
+            )
+            self.assertEqual(r_cerr.status_code, 200)
+            self.assertEqual(r_cerr.json()["cerrada"]["motivo_cierre"], "SL")
+            self.assertEqual(r_cerr.json()["cerrada"]["pnl_usd_realizado"], -20.0)
+
+    def test_editar_sl_tp_condiciones_breakeven_trailing_y_parcial(self):
+        # Editar SL/TP y condiciones de cierre válidas
+        r_ed = self.client.patch(
+            "/api/posiciones/ab1",
+            json={
+                "sl": 98.5,
+                "tp": 112.0,
+                "nota": "ajustada desde React",
+                "condiciones_cierre": {
+                    "activa": True,
+                    "marco_eval": "15m",
+                    "logica": "O",
+                    "en_desacelerando": True,
+                    "en_senal_contraria": True,
+                },
+            },
+        )
+        self.assertEqual(r_ed.status_code, 200, r_ed.text)
+        p = r_ed.json()["posicion"]
+        self.assertEqual(p["sl"], 98.5)
+        self.assertEqual(p["tp"], 112.0)
+        self.assertEqual(p["nota"], "ajustada desde React")
+        self.assertTrue(p["condiciones_cierre"]["activa"])
+        self.assertTrue(p["condiciones_cierre"]["en_desacelerando"])
+
+        # Lógica Y con dos veredictos excluyentes -> 422
+        r_bad = self.client.patch(
+            "/api/posiciones/ab1",
+            json={
+                "condiciones_cierre": {
+                    "activa": True,
+                    "marco_eval": "5m",
+                    "logica": "Y",
+                    "en_desacelerando": True,
+                    "en_neutral": True,
+                }
+            },
+        )
+        self.assertEqual(r_bad.status_code, 422)
+
+        # Mover SL a Breakeven
+        r_be = self.client.post("/api/posiciones/ab1/breakeven", json={})
+        self.assertEqual(r_be.status_code, 200)
+        self.assertEqual(r_be.json()["posicion"]["sl"], 100.0)
+        self.assertTrue(r_be.json()["posicion"]["en_breakeven"])
+
+        # Aplicar Trailing SL a favor (102.0 con precio actual 105.0)
+        r_tr = self.client.post(
+            "/api/posiciones/ab1/trailing-sl",
+            json={"nuevo_sl": 102.0, "precio_actual_ref": 105.0},
+        )
+        self.assertEqual(r_tr.status_code, 200)
+        self.assertEqual(r_tr.json()["posicion"]["sl"], 102.0)
+
+        # Retroceder Trailing SL -> 422
+        r_tr_bad = self.client.post(
+            "/api/posiciones/ab1/trailing-sl",
+            json={"nuevo_sl": 101.0, "precio_actual_ref": 105.0},
+        )
+        self.assertEqual(r_tr_bad.status_code, 422)
+
+        # Cierre parcial de 4 de 10 acciones
+        r_parc = self.client.post(
+            "/api/posiciones/ab1/cerrar",
+            json={"precio_salida": 105.0, "motivo_cierre": "Manual", "cantidad_cerrar": 4.0},
+        )
+        self.assertEqual(r_parc.status_code, 200)
+        self.assertTrue(r_parc.json()["cerrada"]["es_parcial"])
+        self.assertEqual(r_parc.json()["cerrada"]["cantidad_restante"], 6.0)
+
+    def test_cierre_masivo_flat_eod_y_aviso_ventana(self):
+        df_aapl = _velas_5m([("2026-12-18 15:45", 102.0, 103.0, 101.5, 102.5)])
+        paquete = {"tickers": ["AAPL"], "intra": {"AAPL": {"5m": df_aapl}}, "diario": {}}
+        viernes_1550 = datetime(2026, 12, 18, 15, 50, tzinfo=TZ_NY)
+        with (
+            patch("api.lectura_segura.leer_paquete_datos_vivo_seguro", return_value=({"id": "v2"}, paquete)),
+            patch.object(PositionManager, "ahora_ny", return_value=viernes_1550),
+        ):
+            vista = self.client.get("/api/posiciones/vista").json()
+            self.assertTrue(vista["eod"]["en_ventana"])
+            self.assertIsNotNone(vista["aviso_eod"])
+            self.assertIn("Cierre masivo (Flat EOD)", vista["aviso_eod"])
+            self.assertNotIn("sigue en Streamlit", vista["aviso_eod"])
+            self.assertEqual(vista["eod"]["n_cerrables"], 1)
+            self.assertEqual(vista["eod"]["sin_precio"], ["MSFT"])
+
+            # Sin confirmación -> 422
+            self.assertEqual(
+                self.client.post("/api/posiciones/cerrar-eod", json={"confirmar": False}).status_code,
+                422,
+            )
+
+            # Con confirmación -> cierra AAPL y omite MSFT sin precio
+            r_eod = self.client.post(
+                "/api/posiciones/cerrar-eod",
+                json={"motivo_cierre": "Cierre EOD", "nota": "flat 15:50", "confirmar": True},
+            )
+            self.assertEqual(r_eod.status_code, 200)
+            d_eod = r_eod.json()
+            self.assertEqual(d_eod["n_cerradas"], 1)
+            self.assertEqual(d_eod["n_omitidas"], 1)
+            self.assertEqual(d_eod["pnl_total_usd"], 25.0)
+            abiertas_rest = [p for p in PositionManager.cargar_posiciones() if p["estado"] == "ABIERTA"]
+            self.assertEqual([p["id"] for p in abiertas_rest], ["ab2"])
+
+    def test_borrar_abiertas_seleccionadas_con_confirmacion(self):
+        self.assertEqual(
+            self.client.post("/api/posiciones/abiertas/eliminar", json={"ids": ["ab1"], "confirmar": False}).status_code,
+            422,
+        )
+        # Pasar un ID cerrado junto con uno abierto: nunca debe borrar cerradas
+        r_del = self.client.post(
+            "/api/posiciones/abiertas/eliminar",
+            json={"ids": ["ab1", "c1"], "confirmar": True},
+        )
+        self.assertEqual(r_del.status_code, 200)
+        self.assertEqual(r_del.json()["eliminadas"], 1)
+        todas = PositionManager.cargar_posiciones()
+        ids = {p["id"] for p in todas}
+        self.assertNotIn("ab1", ids)
+        self.assertIn("ab2", ids)
+        self.assertIn("c1", ids)
+
+    def test_diario_editar_nota_motivo_y_borrar_cerradas_con_confirmacion(self):
+        # Editar cerrada
+        r_ed = self.client.patch(
+            "/api/posiciones/cerradas/c1",
+            json={"motivo_cierre": "Manual", "nota": "toma de ganancia antes de resistencia"},
+        )
+        self.assertEqual(r_ed.status_code, 200)
+        self.assertEqual(r_ed.json()["posicion"]["motivo_cierre"], "Manual")
+        self.assertEqual(r_ed.json()["posicion"]["nota"], "toma de ganancia antes de resistencia")
+
+        # Intentar editar abierta como cerrada -> 404
+        self.assertEqual(
+            self.client.patch("/api/posiciones/cerradas/ab1", json={"nota": "no"}).status_code,
+            404,
+        )
+
+        # Borrar cerradas sin confirmación -> 422
+        self.assertEqual(
+            self.client.post("/api/posiciones/cerradas/eliminar", json={"ids": ["c1"], "confirmar": False}).status_code,
+            422,
+        )
+
+        # Borrar cerradas con confirmación (nunca toca abiertas aunque se pase ab1)
+        r_del = self.client.post(
+            "/api/posiciones/cerradas/eliminar",
+            json={"ids": ["c1", "ab1"], "confirmar": True},
+        )
+        self.assertEqual(r_del.status_code, 200)
+        self.assertEqual(r_del.json()["eliminadas"], 1)
+        ids = {p["id"] for p in PositionManager.cargar_posiciones()}
+        self.assertNotIn("c1", ids)
+        self.assertIn("c2", ids)
+        self.assertIn("ab1", ids)
+
+
+if __name__ == "__main__":
+    unittest.main()

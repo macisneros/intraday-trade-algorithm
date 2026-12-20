@@ -1,9 +1,14 @@
 """Filas y textos de la pestaña 6️⃣ Posiciones y Diario, sin Streamlit.
 
-Compartidos por la interfaz Streamlit (`ui/posiciones_abiertas_view.py`, `ui/posiciones_diario_view.py`)
+Compartidos por la interfaz Streamlit (`ui/posiciones_abiertas_view.py`, `ui/posiciones_diario_view.py`, `ui/posiciones_widgets.py`)
 y la API (`api/rutas/posiciones.py`).
 """
 from __future__ import annotations
+
+from datetime import datetime
+import math
+import numpy as np
+import pandas as pd
 
 from nucleo.posiciones_logica import (
     _etiqueta_estado_abierta,
@@ -15,6 +20,7 @@ from nucleo.posiciones_logica import (
     _fmt_signed_pct,
     _fmt_signed_usd,
 )
+from positions_manager import TZ_NY, PositionManager
 
 EVENTOS_ALERTA = ("SL_TOCADO", "TP_TOCADO", "SL_Y_TP_MISMA_VELA", "CONDICION_CIERRE")
 
@@ -112,3 +118,251 @@ def alerta_salida(ev: dict, marco_activo_cfg: str) -> tuple[str, str]:
         f"(`{ev.get('condicion_logica', 'O')}`): **{detalle_c}** "
         f"(precio actual {_fmt_precio_md(p_act)})."
     )
+
+
+def detalle_alerta_salida(ev: dict, marco_activo_cfg: str) -> dict:
+    """Devuelve nivel, texto y acciones sugeridas (motivo, precio, ignorar) de una alerta de salida."""
+    nivel, texto = alerta_salida(ev, marco_activo_cfg)
+    crit = ev["evento_critico"]
+    p_act = ev.get("precio_actual")
+    ult_ts = str(ev.get("ultima_vela_ts") or "")
+    nota_cierre = None
+    if crit == "SL_Y_TP_MISMA_VELA":
+        motivo_sug = "SL"
+        precio_sug = float(ev.get("sl") or p_act or ev["precio_entrada"])
+        nivel_ignorar = "AMBOS"
+        salida_ts_sug = str(ev.get("sl_tocado_ts") or ult_ts)
+    elif crit == "SL_TOCADO":
+        motivo_sug = "Breakeven" if ev.get("en_breakeven") else "SL"
+        precio_sug = float(ev.get("sl") or p_act or ev["precio_entrada"])
+        nivel_ignorar = "SL"
+        salida_ts_sug = str(ev.get("sl_tocado_ts") or ult_ts)
+    elif crit == "TP_TOCADO":
+        motivo_sug = "TP"
+        precio_sug = float(ev.get("tp") or p_act or ev["precio_entrada"])
+        nivel_ignorar = "TP"
+        salida_ts_sug = str(ev.get("tp_tocado_ts") or ult_ts)
+    else:
+        motivos_c = list(ev.get("condicion_motivos") or [])
+        detalle_c = " · ".join(motivos_c) if motivos_c else str(ev.get("condicion_resumen", "Condición"))
+        marco_c = ev.get("condicion_marco") or ev.get("marco", marco_activo_cfg)
+        motivo_sug = "Condición"
+        precio_sug = float(p_act or ev["precio_entrada"])
+        nivel_ignorar = "CONDICION"
+        salida_ts_sug = ult_ts
+        nota_base_al = str(ev.get("nota", "") or "").strip()
+        tag_c = f"Condición ({marco_c}): {detalle_c}"
+        nota_cierre = f"{nota_base_al} | {tag_c}" if nota_base_al else tag_c
+
+    es_cond = nivel_ignorar == "CONDICION"
+    return {
+        "id": ev["id"],
+        "ticker": ev["ticker"],
+        "direccion": ev["direccion"],
+        "ficticia": bool(ev.get("ficticia", False)),
+        "evento_critico": crit,
+        "nivel": nivel,
+        "texto": texto,
+        "motivo_sugerido": motivo_sug,
+        "precio_sugerido": max(0.01, round(precio_sug, 2)),
+        "nivel_ignorar": nivel_ignorar,
+        "salida_ts_sugerido": salida_ts_sug,
+        "ultima_vela_ts": ult_ts,
+        "nota_cierre": nota_cierre,
+        "etiqueta_ignorar": (
+            "👁️ Mantener abierta (ignorar vela)" if es_cond else "👁️ Mantener abierta (ignorar toque)"
+        ),
+        "ayuda_ignorar": (
+            "Ignora esta alerta de condición en la vela actual; volverá a avisarte si persiste en una vela nueva."
+            if es_cond
+            else "Marca este toque previo como revisado; volverá a avisarte solo si una nueva vela cruza el nivel."
+        ),
+    }
+
+
+def extraer_plan_ticker_desde_tablero(
+    ticker: str,
+    cuadro_est: pd.DataFrame | None,
+    datos_mtf: dict | None,
+    params: dict,
+    direccion_override: str | None = None,
+    posiciones_abiertas: list[dict] | None = None,
+) -> dict:
+    """Extrae precio, dirección, acciones, SL, TP y Setup sugeridos para un ticker del radar."""
+    tk = str(ticker or "").strip().upper()
+    marco = str(params.get("marco", "5m") or "5m")
+    ts_ult, precio_ult = PositionManager.obtener_ultima_vela_ny(
+        datos_mtf, tk, marco_preferido=marco
+    )
+    p_base = round(float(precio_ult), 2) if precio_ult is not None else 100.0
+    plan = {
+        "ticker": tk,
+        "direccion": "LONG",
+        "precio_entrada": p_base,
+        "cantidad": 10.0,
+        "sl": 0.0,
+        "tp": 0.0,
+        "setup": "-",
+        "marco": marco,
+        "veredicto": "NEUTRAL",
+        "confluencia": None,
+        "entrada_ts": ts_ult.isoformat() if ts_ult is not None else datetime.now(TZ_NY).replace(microsecond=0).isoformat(),
+    }
+
+    if isinstance(cuadro_est, pd.DataFrame) and not cuadro_est.empty and "Ticker" in cuadro_est.columns:
+        coinc = cuadro_est[cuadro_est["Ticker"].astype(str).str.upper() == tk]
+        if not coinc.empty:
+            fila = coinc.iloc[0]
+            ver = str(fila.get("Veredicto", "NEUTRAL") or "NEUTRAL").strip()
+            plan["veredicto"] = ver
+            plan["setup"] = str(fila.get("Setup", "-") or "-").strip() or "-"
+            try:
+                conf_v = float(fila.get("Score_Total"))
+                if np.isfinite(conf_v):
+                    plan["confluencia"] = conf_v
+            except (TypeError, ValueError):
+                pass
+
+            ver_up = ver.upper()
+            if ver_up.startswith("VENTA"):
+                plan["direccion"] = "SHORT"
+            elif ver_up.startswith("COMPRA"):
+                plan["direccion"] = "LONG"
+            elif plan["confluencia"] is not None and plan["confluencia"] < 0:
+                plan["direccion"] = "SHORT"
+            else:
+                plan["direccion"] = "LONG"
+
+    if direccion_override in ("LONG", "SHORT"):
+        plan["direccion"] = direccion_override
+
+    # Recalcular plan vivo con la lógica actual de gestión de riesgo
+    df_m = (
+        datos_mtf.get(tk, {}).get(marco)
+        if isinstance(datos_mtf, dict) and isinstance(datos_mtf.get(tk), dict)
+        else None
+    )
+    atr_val = 0.0
+    if isinstance(df_m, pd.DataFrame) and not df_m.empty:
+        for col_atr in ("ATR", "ATR_14"):
+            if col_atr in df_m.columns:
+                s_atr = pd.to_numeric(df_m[col_atr], errors="coerce").dropna()
+                if not s_atr.empty and float(s_atr.iloc[-1]) > 0.0:
+                    atr_val = float(s_atr.iloc[-1])
+                    break
+
+    orb_h, orb_l = None, None
+    df_5m = (
+        datos_mtf.get(tk, {}).get("5m")
+        if isinstance(datos_mtf, dict) and isinstance(datos_mtf.get(tk), dict)
+        else None
+    )
+    if isinstance(df_5m, pd.DataFrame) and not df_5m.empty:
+        try:
+            fechas_5m = (
+                df_5m["Fecha"]
+                if "Fecha" in df_5m.columns
+                else pd.Series(df_5m.index.date, index=df_5m.index)
+            )
+            orb_df = df_5m[fechas_5m == fechas_5m.max()].between_time("09:30", "09:44")
+            if not orb_df.empty:
+                orb_h = float(orb_df["High"].max())
+                orb_l = float(orb_df["Low"].min())
+        except Exception:
+            pass
+
+    from sl_live_sync import obtener_parametros_sl_activos, recalcular_fila_ejecucion
+
+    ver_calc = "COMPRA" if plan["direccion"] == "LONG" else "VENTA"
+    sl_cfg_plan = obtener_parametros_sl_activos(params)
+    cap_disp_plan = None
+    if (
+        bool(params.get("gestion_riesgo_activa", True))
+        and posiciones_abiertas is not None
+    ):
+        cap_disp_plan = float(
+            PositionManager.calcular_capital_disponible(
+                posiciones_abiertas,
+                capital_cuenta=float(sl_cfg_plan.get("capital", params.get("capital", 25000.0))),
+            )["capital_disponible"]
+        )
+
+    if plan["precio_entrada"] > 0.0 and atr_val > 0.0:
+        calc = recalcular_fila_ejecucion(
+            precio=plan["precio_entrada"],
+            atr=atr_val,
+            veredicto=ver_calc,
+            df_marco=df_m,
+            orb_high=orb_h,
+            orb_low=orb_l,
+            params=params,
+            capital_disponible=cap_disp_plan,
+        )
+        if calc.get("sin_capital_disponible"):
+            calc_ref = recalcular_fila_ejecucion(
+                precio=plan["precio_entrada"],
+                atr=atr_val,
+                veredicto=ver_calc,
+                df_marco=df_m,
+                orb_high=orb_h,
+                orb_low=orb_l,
+                params=params,
+                capital_disponible=None,
+            )
+            if calc_ref.get("sl") is not None:
+                plan["sl"] = round(float(calc_ref["sl"]), 2)
+            if calc_ref.get("tp") is not None:
+                plan["tp"] = round(float(calc_ref["tp"]), 2)
+        else:
+            if calc.get("sl") is not None:
+                plan["sl"] = round(float(calc["sl"]), 2)
+            if calc.get("tp") is not None:
+                plan["tp"] = round(float(calc["tp"]), 2)
+            if calc.get("acciones") is not None and float(calc["acciones"]) > 0.0:
+                plan["cantidad"] = float(calc["acciones"])
+
+    if (
+        cap_disp_plan is not None
+        and cap_disp_plan > 0.0
+        and plan["precio_entrada"] > 0.0
+        and plan["cantidad"] * plan["precio_entrada"] > cap_disp_plan
+    ):
+        raw_acc = cap_disp_plan / plan["precio_entrada"]
+        if bool(sl_cfg_plan.get("permitir_fraccionadas", False)):
+            plan["cantidad"] = max(0.01, math.floor(raw_acc * 100.0) / 100.0)
+        else:
+            plan["cantidad"] = float(max(1, int(math.floor(raw_acc))))
+    return plan
+
+
+def etiquetas_selector_abiertas(evaluaciones: list[dict]) -> dict[str, str]:
+    """Etiquetas únicas para el selector de posiciones abiertas (mismo formato que Streamlit)."""
+    base = [
+        (
+            ev["id"],
+            f"{'🧪 [Ficticia] ' if ev.get('ficticia') else ''}{ev['ticker']} · {ev['direccion']} ({_fmt_qty(ev['cantidad'])} @ "
+            f"{_fmt_precio(ev['precio_entrada'])} · SL {_fmt_precio(ev.get('sl'))} · "
+            f"TP {_fmt_precio(ev.get('tp'))} · {_fmt_fecha_ny(ev.get('entrada_ts', ''))})",
+        )
+        for ev in evaluaciones
+    ]
+    conteo: dict[str, int] = {}
+    for _, etq in base:
+        conteo[etq] = conteo.get(etq, 0) + 1
+    return {pid: (f"{etq} · #{pid[-4:]}" if conteo[etq] > 1 else etq) for pid, etq in base}
+
+
+def etiquetas_selector_cerradas(cerradas_ord: list[dict]) -> dict[str, str]:
+    """Etiquetas únicas para el selector/limpieza del Diario (mismo formato que Streamlit)."""
+    base = [
+        (
+            p["id"],
+            f"{'🧪 [Ficticia] ' if p.get('ficticia') else ''}{_fmt_fecha_ny(p.get('salida_ts', ''))} · {p['ticker']} ({p['direccion']}) · "
+            f"{p.get('motivo_cierre', '-')} · {_fmt_signed_usd(p.get('pnl_usd_realizado'))}",
+        )
+        for p in cerradas_ord
+    ]
+    conteo: dict[str, int] = {}
+    for _, etq in base:
+        conteo[etq] = conteo.get(etq, 0) + 1
+    return {pid: (f"{etq} · #{pid[-4:]}" if conteo[etq] > 1 else etq) for pid, etq in base}
