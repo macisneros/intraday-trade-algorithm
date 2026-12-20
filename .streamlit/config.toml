@@ -1,6 +1,11 @@
 [client]
 toolbarMode = "minimal"
 
+[logger]
+# Oculta el mensaje de bienvenida de Streamlit en la terminal y, con él, el aviso
+# «Help agents write better apps» que Streamlit muestra en la página.
+hideWelcomeMessage = true
+
 [theme]
 # Siempre en tema oscuro, sea cual sea el tema del sistema o del navegador.
 base = "dark"

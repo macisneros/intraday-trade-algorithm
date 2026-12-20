@@ -2098,7 +2098,7 @@ class IntradayDashboardApp:
             else ""
         )
         st.markdown(f"<style>{css_replay}</style>", unsafe_allow_html=True)
-        st.title("⚡ Mesa de Análisis")
+        st.title("🤖 Warren Strategy")
         inyectar_bloqueo_orden_cabeceras()
 
         if not params["tickers"]:
