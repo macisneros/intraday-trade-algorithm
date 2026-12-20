@@ -9,7 +9,7 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
 ### Raíz (`/`)
 | Archivo | Responsabilidad |
 |---|---|
-| `iniciar.sh` / `iniciar.bat` / `iniciar.command` | Lanzadores recomendados (Linux/Mac/Windows): inician `motor.py`, la API FastAPI + React compilado (`127.0.0.1:8600`) y la interfaz Streamlit (`8501`); al cerrar la UI detienen los tres procesos. |
+| `iniciar.sh` / `iniciar.bat` / `iniciar.command` | Lanzadores recomendados (Linux/Mac/Windows): inician `motor.py` y la app React + FastAPI (`http://127.0.0.1:8600`), abriendo el navegador; al cerrar detienen ambos procesos. |
 | `motor.py` | Proceso independiente en segundo plano: latido periódico, ciclo en vivo cada cierre de vela dentro de horario NY (regular o extendido), reevaluación ~3 s tras cambios de ajustes/notificaciones y procesamiento de la cola de trabajos retrospectivos. |
 | `main.py` | Entrada CLI (modo consola) y lanzador `--ui` (solo Streamlit, sin motor). |
 | `config.py` | Valores por defecto del sistema (watchlist, riesgo, 6 métodos SL, filtros, desaceleración, divergencia, macro, sincronización). |
@@ -52,6 +52,7 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
   - `nucleo/ntfy_eventos.py`: alertas de precio, divergencia, movimientos fuertes, posiciones abiertas y cierres automáticos.
   - `nucleo/notificador_ntfy.py`: orquestador `NtfyNotifierBase` sin Streamlit (usado directamente por el motor con sesión en dict y extendido por `ui/notifications_ntfy.py`).
 - **Posiciones y coordinación (sin Streamlit):**
+  - `nucleo/cuadro_ejecucion.py`: tabla «Cuadro Detallado de Ejecución y Sizing», ayudas de columnas, etiquetas de Prob. Éxito/Espacio y KPIs superiores de la pestaña 1 (compartido por Streamlit y la API).
   - `nucleo/posiciones_logica.py`: formateadores, cálculo de tamaño de posición desde monto, estados de abiertas y estilos CSS de celdas.
   - `nucleo/firmas_eval.py`: `CLAVES_IGNORAR_EVAL`, clasificación de marcos swing, formateo puro de barra de estado y recorte incremental de Replay.
   - `nucleo/coordinacion_motor.py`: armado de foto de config para el motor y política de canales UI vs motor (`espejo_movil`, `posiciones_al_movil`, `solo_conciliar`).
@@ -74,11 +75,13 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
   - `notificaciones.py`: `GET /api/notificaciones` (filtros por marco, tipo, activo, fecha NY, `desde_id` y paginación sobre `.notificaciones.db`).
   - `posiciones.py`: `GET /api/posiciones` (solo lectura, filtros por estado/ticker/ficticias).
   - `presets.py`: `GET /api/presets` (solo lectura, sin secretos).
+  - `radar.py`: `GET /api/radar/{marco}` (KPIs, Favoritos y Cuadro Detallado de la pestaña 1; reutiliza el Cuadro publicado o evalúa el marco con las velas ya publicadas, sin descargar).
   - `ws.py`: `WebSocket /ws/eventos` (empuja notificaciones nuevas, cambios en `datos_vivo.json` y cambios de salud del motor).
 
 ### `web/` (frontend React + TypeScript + Vite + Mantine oscuro, solo lectura)
 - `web/vite.config.ts`: servidor de desarrollo en `127.0.0.1:5173` con proxy `/api` → `http://127.0.0.1:8600` y `/ws` → `ws://127.0.0.1:8600`.
 - `web/src/api/`: tipos TypeScript (`tipos.ts`), cliente `fetch` tipado (`cliente.ts`) y hook WebSocket (`useEventosWs.ts`).
+- `web/src/radar/`: pantalla **1️⃣ Radar y Decisión** (`formato.ts`, `AyudaMarkdown.tsx`, `TablaRadar.tsx`, `RadarDecision.tsx`) con pruebas Vitest (`formato.test.ts`, `RadarDecision.test.tsx`).
 - `web/src/notificaciones/`: pantalla **Panel de notificaciones** (`formato.ts`, `CuerpoNotificacion.tsx`, `TarjetaNotificacion.tsx`, `FiltrosNotificaciones.tsx`, `PanelNotificaciones.tsx`) con pruebas Vitest + Testing Library (`formato.test.ts`, `PanelNotificaciones.test.tsx`).
 
 ### `ui/` (interfaz Streamlit y adaptadores delgados)
@@ -105,17 +108,18 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
 ### `tests/` (155 pruebas en 16 archivos `unittest.TestCase`)
 - Pruebas originales (95): `test_desaceleracion.py` (19), `test_grabar_direccion.py` (5), `test_multiplicador_estructura.py` (10), `test_nuevas_features.py` (11), `test_posiciones.py` (33), `test_presets_y_reset.py` (6), `test_retro_horario_cache.py` (4), `test_sync_scheduler.py` (7).
 - Pruebas de `nucleo/` (50): `test_nucleo_config.py` (11), `test_nucleo_ntfy_senales.py` (10), `test_nucleo_ntfy_eventos.py` (8), `test_nucleo_historial.py` (6), `test_nucleo_motor_horario.py` (7), `test_nucleo_presets_posiciones.py` (8).
-- Pruebas de `api/` (10): `test_api_lectura.py` (8), `test_api_ws.py` (2).
+- Pruebas de `api/`: `test_api_lectura.py`, `test_api_ws.py`, `test_api_radar.py` (6).
 
 ---
 
 ## 2. Cómo arrancar la aplicación
 
-### Modo normal (motor + API/React + interfaz Streamlit)
+### Modo normal (motor + React + API FastAPI)
 - **macOS / Linux:** `./iniciar.sh` (o doble clic en `iniciar.command` en macOS).
 - **Windows:** `iniciar.bat`.
-- Abre **Streamlit** en `http://localhost:8501` y la **API + React** en `http://127.0.0.1:8600` (compilando `web/dist` automáticamente si falta y existe `npm`).
-- Flags opcionales: `--sin-motor` (sin motor en segundo plano), `--sin-api` (sin FastAPI/React).
+- Abre **React + FastAPI** en `http://127.0.0.1:8600` (compilando `web/dist` automáticamente si falta y existe `npm`, y sin levantar Streamlit).
+- Flags opcionales: `--sin-motor` (sin motor en segundo plano), `--sin-navegador` (no abre el navegador automáticamente).
+- *(La interfaz Streamlit anterior sigue disponible manualmente con `.venv/bin/python -m streamlit run ui/app.py` si la necesitas.)*
 
 ### Arranque manual para pruebas / desarrollo
 - **Interfaz en puerto alternativo** (NUNCA usar el puerto `8510`, pertenece a otro proyecto):
