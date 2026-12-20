@@ -1,3 +1,4 @@
+import copy
 import os
 from datetime import datetime
 import json
@@ -39,6 +40,9 @@ _CLAVE_SENALES_PAUSADAS = "__senales_pausadas__"
 _CLAVE_APERTURA = "__resumen_apertura__"
 # Resumen que no se pudo enviar (ntfy falló): se reintenta en el siguiente ciclo.
 _CLAVE_RESUMEN_PENDIENTE = "__resumen_pendiente__"
+# Vela en que cada activo entró en su veredicto actual, por marco ({ticker: {veredicto, vela, conocido}}).
+# «conocido» es False si ya estaba así cuando se empezó a vigilar (no se vio el cambio).
+_CLAVE_DESDE = "__desde__"
 # Desde cuántas señales nuevas en un mismo ciclo se juntan en un solo mensaje (solo cerca del límite).
 _MIN_AGRUPAR = 3
 # ntfy.sh gratis admite 250 mensajes al día por IP. Desde este número de envíos al móvil en el día se
@@ -88,6 +92,24 @@ def texto_vela(marco: str, vela) -> str:
     if str(marco) == "1D":
         return f"Vela 1D: {dia} {ts.strftime('%d/%m/%Y')}"
     return f"Vela {marco}: {dia} {ts.strftime('%d/%m/%Y %H:%M')} NY"
+
+
+def texto_desde(marco: str, vela, conocido: bool = True) -> str:
+    """«desde vie 18/12 15:55» (o «ya vigente el …» si no se vio cuándo empezó). "" si no se sabe."""
+    linea = texto_vela(marco, vela)
+    if not linea:
+        return ""
+    ts = pd.Timestamp(vela)
+    if ts.tzinfo is not None:
+        ts = ts.tz_convert("America/New_York")
+    dia = _DIAS_CORTOS[ts.weekday()]
+    if str(marco) == "1W":
+        cuando = f"sem. del {ts.strftime('%d/%m')}"
+    elif str(marco) == "1D":
+        cuando = f"{dia} {ts.strftime('%d/%m')}"
+    else:
+        cuando = f"{dia} {ts.strftime('%d/%m %H:%M')}"
+    return f"desde {cuando}" if conocido else f"ya vigente el {cuando}"
 
 
 def _con_vela(texto: str, marco: str, vela) -> str:
@@ -567,6 +589,7 @@ class NtfyNotifier:
             terminadas=terminadas,
             ya_no_vigentes=ya_no,
             por_ajustes=ajustes,
+            desde=getattr(self, "desde_senales", None),
         )
         historial = self._cargar_historial(estado_key)
         clave_pend = _clave_de_marco(_CLAVE_RESUMEN_PENDIENTE, marco)
@@ -610,6 +633,7 @@ class NtfyNotifier:
         terminadas=(),
         ya_no_vigentes=(),
         por_ajustes: bool = True,
+        desde: dict | None = None,
     ) -> bool | None:
         """Un solo mensaje con todas las señales vigentes (COMPRA/VENTA, también desacelerando) del alcance
         de las señales, y las que dejaron de estarlo. Las nuevas ya llegan aparte, marcadas con 🆕."""
@@ -631,7 +655,18 @@ class NtfyNotifier:
             filas.append((-abs(score) if pd.notna(score) else 0.0, ticker, veredicto, score))
         filas.sort()
         maximo = 30
-        lineas = [f"{t} {v} · {s:+.2f}" if pd.notna(s) else f"{t} {v}" for _, t, v, s in filas[:maximo]]
+        desde = desde if isinstance(desde, dict) else {}
+
+        def _linea(t: str, v: str, s) -> str:
+            linea = f"{t} {v} · {s:+.2f}" if pd.notna(s) else f"{t} {v}"
+            reg = desde.get(t)
+            if isinstance(reg, dict) and reg.get("veredicto") == v:
+                cuando = texto_desde(marco, reg.get("vela"), bool(reg.get("conocido", True)))
+                if cuando:
+                    linea += f" · {cuando}"
+            return linea
+
+        lineas = [_linea(t, v, s) for _, t, v, s in filas[:maximo]]
         if len(filas) > maximo:
             lineas.append(f"… y {len(filas) - maximo} más")
         if not lineas:
@@ -1171,6 +1206,9 @@ class NtfyNotifier:
         k_apertura = _clave_de_marco(_CLAVE_APERTURA, marco)
         k_avisadas = _clave_de_marco(_CLAVE_AVISADAS, marco)
         k_firma = _clave_de_marco(_CLAVE_FIRMA_AVISADAS, marco)
+        k_desde = _clave_de_marco(_CLAVE_DESDE, marco)
+        desde_prev = historial.get(k_desde) if isinstance(historial.get(k_desde), dict) else {}
+        desde = copy.deepcopy(desde_prev)
         if historial.pop(_CLAVE_SENALES_PAUSADAS, None):
             historial[k_pausadas] = True
             hubo_cambios = True
@@ -1278,6 +1316,19 @@ class NtfyNotifier:
                 df_m = datos_mtf.get(ticker, {}).get(marco)
                 if isinstance(df_m, pd.DataFrame) and not df_m.empty:
                     vela_actual = str(df_m.index[-1])
+            # Cuándo entró en su veredicto actual (para el resumen de señales vigentes).
+            if _es_estado_neutro_senal(veredicto):
+                desde.pop(ticker, None)
+            else:
+                reg_d = desde.get(ticker)
+                if not isinstance(reg_d, dict) or reg_d.get("veredicto") != veredicto:
+                    previo_d = historial.get(clave_estado)
+                    previo_ver = str(previo_d.get("veredicto", "") if isinstance(previo_d, dict) else previo_d or "")
+                    # Se vio el cambio si ya se seguía este activo en otro estado (y no se retoma el marco).
+                    conocido = not marco_retomado and (
+                        isinstance(reg_d, dict) or (bool(previo_ver) and previo_ver.strip().upper() != veredicto)
+                    )
+                    desde[ticker] = {"veredicto": veredicto, "vela": vela_actual, "conocido": conocido}
             if marco_retomado:
                 # Lo guardado de este marco es de otro momento: el estado actual pasa a ser el punto de
                 # partida, sin avisos (ni quiebres falsos por comparar con un veredicto viejo).
@@ -1564,6 +1615,10 @@ class NtfyNotifier:
                     _marcar_avisada(c)
                     hubo_cambios = True
 
+        self.desde_senales = desde
+        if desde != desde_prev:
+            historial[k_desde] = desde
+            hubo_cambios = True
         if self.modo_async:
             self._sincronizar_diagnostico_sesion()
         if hubo_cambios:
