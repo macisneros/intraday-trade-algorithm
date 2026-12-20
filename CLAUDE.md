@@ -55,10 +55,26 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
   - `nucleo/posiciones_logica.py`: formateadores, cálculo de tamaño de posición desde monto, estados de abiertas y estilos CSS de celdas.
   - `nucleo/firmas_eval.py`: `CLAVES_IGNORAR_EVAL`, clasificación de marcos swing, formateo puro de barra de estado y recorte incremental de Replay.
   - `nucleo/coordinacion_motor.py`: armado de foto de config para el motor y política de canales UI vs motor (`espejo_movil`, `posiciones_al_movil`, `solo_conciliar`).
-- **Motor en segundo plano:**
+- **Motor en segundo plano y datos de mercado:**
+  - `nucleo/market_service.py`: lógica pura de `MarketDataService` (recorte de sesión regular, referencia de precio, evaluación de tableros/posiciones, lectura del paquete publicado por el motor y descargas en fondo), sin dependencia de Streamlit.
+  - `nucleo/retro_background.py`: ejecución de grabaciones retrospectivas en segundo plano o delegadas al motor vía cola de trabajos, sin dependencia de Streamlit.
   - `nucleo/motor_estado.py`: latido del motor, foto de configuración compartida (`config_interfaz.pkl`), velas/tableros publicados (`datos_vivo.pkl`) y rutas compartidas de historial móvil.
   - `nucleo/cola_trabajos.py`: cola persistente en SQLite (`.motor/cola_trabajos.db`) para encargos de la interfaz al motor (grabaciones retrospectivas).
-  - `nucleo/ciclo_vivo.py`: ciclo en vivo sin interfaz (descargar velas → evaluar marcos vigilados → grabar señales → enviar notificaciones `ntfy`). *(Pendiente en fase siguiente: extraer `MarketDataService` de `ui/market_service.py` para eliminar el último import de `ui/` desde el motor.)*
+  - `nucleo/ciclo_vivo.py`: ciclo en vivo sin interfaz (descargar velas → evaluar marcos vigilados → grabar señales → enviar notificaciones `ntfy`). Cero imports de `ui/` ni `streamlit`.
+
+### `api/` (API local FastAPI de solo lectura, sin `ui/` ni `streamlit`)
+- `api/main.py`: aplicación FastAPI (`crear_app`, CORS acotado a `127.0.0.1`/`localhost`) pensada para escuchar únicamente en `127.0.0.1:8600`.
+- `api/esquemas.py`: modelos Pydantic v2 de respuesta.
+- `api/seguridad.py`: redacción recursiva de secretos (`ntfy_tema`, `NTFY_TOPIC`, tokens/claves) y saneamiento JSON (`NaN`/`Inf`/`Timestamp`).
+- `api/lectura_segura.py`: lectura tolerante a concurrencia (reintentos breves, caché por id de `datos_vivo.pkl`, sin escribir archivos).
+- `api/rutas/`:
+  - `salud.py`: `GET /api/salud` (latido, salud del motor y metadatos de `datos_vivo`).
+  - `config.py`: `GET /api/config` y `GET /api/config/marcos/{marco}` (sin secretos).
+  - `mercado.py`: `GET /api/cuadro/{marco}` y `GET /api/velas/{ticker}/{marco}` (lee `datos_vivo.pkl` publicado por el motor, sin recalcular ni descargar).
+  - `notificaciones.py`: `GET /api/notificaciones` (filtros por marco, tipo, activo, fecha NY, `desde_id` y paginación sobre `.notificaciones.db`).
+  - `posiciones.py`: `GET /api/posiciones` (solo lectura, filtros por estado/ticker/ficticias).
+  - `presets.py`: `GET /api/presets` (solo lectura, sin secretos).
+  - `ws.py`: `WebSocket /ws/eventos` (empuja notificaciones nuevas, cambios en `datos_vivo.json` y cambios de salud del motor).
 
 ### `ui/` (interfaz Streamlit y adaptadores delgados)
 - **Orquestador principal:**
@@ -81,8 +97,10 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
   - `ui/sidebar_view.py`, `ui/sidebar_general.py`, `ui/sidebar_riesgo_macro.py`, `ui/sidebar_alertas_ntfy.py`, `ui/sidebar_helpers.py`.
   - `ui/tab_decision_view.py`, `ui/tab_portafolio_view.py`, `ui/portafolio_sectores.py`, `ui/tab_escaner_velas_view.py`, `ui/tab_historial_view.py`, `ui/charts_view.py`, `ui/table_controls.py`, `ui/autoajuste_tablas.py`.
 
-### `tests/` (95 pruebas en 8 archivos `unittest.TestCase`)
-- `test_desaceleracion.py` (19), `test_grabar_direccion.py` (5), `test_multiplicador_estructura.py` (10), `test_nuevas_features.py` (11), `test_posiciones.py` (33), `test_presets_y_reset.py` (6), `test_retro_horario_cache.py` (4), `test_sync_scheduler.py` (7).
+### `tests/` (155 pruebas en 16 archivos `unittest.TestCase`)
+- Pruebas originales (95): `test_desaceleracion.py` (19), `test_grabar_direccion.py` (5), `test_multiplicador_estructura.py` (10), `test_nuevas_features.py` (11), `test_posiciones.py` (33), `test_presets_y_reset.py` (6), `test_retro_horario_cache.py` (4), `test_sync_scheduler.py` (7).
+- Pruebas de `nucleo/` (50): `test_nucleo_config.py` (11), `test_nucleo_ntfy_senales.py` (10), `test_nucleo_ntfy_eventos.py` (8), `test_nucleo_historial.py` (6), `test_nucleo_motor_horario.py` (7), `test_nucleo_presets_posiciones.py` (8).
+- Pruebas de `api/` (10): `test_api_lectura.py` (8), `test_api_ws.py` (2).
 
 ---
 
@@ -107,6 +125,15 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
   .venv/bin/python motor.py            # bucle continuo
   .venv/bin/python motor.py --una-vez  # un solo ciclo (usar TRADING_MOTOR_DIR temporal al probar)
   ```
+- **API FastAPI (solo lectura, loopback `127.0.0.1:8600`):**
+  ```bash
+  .venv/bin/python -m uvicorn api.main:app --host 127.0.0.1 --port 8600
+  ```
+  En Windows:
+  ```bat
+  .venv\Scripts\python -m uvicorn api.main:app --host 127.0.0.1 --port 8600
+  ```
+  Documentación interactiva disponible en `http://127.0.0.1:8600/docs`. Nunca exponer en `0.0.0.0`.
 
 ---
 
