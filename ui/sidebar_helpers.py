@@ -6,6 +6,8 @@ import pandas as pd
 import streamlit as st
 from nucleo import alcances_avisos
 from nucleo.esquema_heatmaps_macro import (
+    limpiar_texto_celda,
+    normalizar_df_eventos,
     ALIAS_ESCENAS_MACRO,
     CLAVES_FILTRO_ESTADOS_HM,
     ESCENAS_MACRO,
@@ -466,88 +468,6 @@ def paginar_tabla(
         etiqueta_items=etiqueta_items,
     )
     return estado
-
-
-def limpiar_texto_celda(series: pd.Series, default_val: str) -> pd.Series:
-    return (
-        series.fillna(default_val)
-        .astype(str)
-        .str.strip()
-        .replace(
-            {
-                "": default_val,
-                "None": default_val,
-                "NONE": default_val,
-                "nan": default_val,
-                "NaN": default_val,
-            }
-        )
-    )
-
-
-def normalizar_df_eventos(raw_eventos) -> pd.DataFrame:
-    cols = ["activo", "hora_ny", "evento", "impacto", "activos", "todo_el_dia"]
-    if isinstance(raw_eventos, pd.DataFrame):
-        df = raw_eventos.copy()
-    elif isinstance(raw_eventos, list):
-        df = pd.DataFrame(raw_eventos)
-    else:
-        df = pd.DataFrame()
-
-    fila_base = {
-        "hora_ny": "08:30",
-        "evento": "Dato Macro",
-        "impacto": "ALTO",
-        "activos": "TODOS",
-        "todo_el_dia": False,
-        "activo": False,
-    }
-
-    if df.empty:
-        return pd.DataFrame([fila_base], columns=cols)
-
-    if "activos" not in df.columns:
-        if "mercado" in df.columns:
-            df["activos"] = df["mercado"].apply(
-                lambda v: "TODOS"
-                if str(v).strip().upper()
-                in ("", "NONE", "NAN", "ALL", "USD", "SPY", "QQQ", "EQUITIES", "MACRO")
-                else str(v).strip().upper()
-            )
-        else:
-            df["activos"] = "TODOS"
-
-    for col, default_val in [
-        ("hora_ny", "08:30"),
-        ("evento", "Evento Macro"),
-        ("impacto", "ALTO"),
-        ("activos", "TODOS"),
-        ("todo_el_dia", False),
-        ("activo", False),
-    ]:
-        if col not in df.columns:
-            df[col] = default_val
-
-    hora_raw = limpiar_texto_celda(df["hora_ny"], "")
-    evento_raw = limpiar_texto_celda(df["evento"], "")
-    activos_raw = limpiar_texto_celda(df["activos"], "")
-    es_fila_vacia = (hora_raw == "") & (evento_raw == "") & (activos_raw == "")
-    df = df[~es_fila_vacia].copy()
-
-    if df.empty:
-        return pd.DataFrame([fila_base], columns=cols)
-
-    df["hora_ny"] = limpiar_texto_celda(df["hora_ny"], "08:30")
-    df["evento"] = limpiar_texto_celda(df["evento"], "Evento Macro")
-    df["impacto"] = (
-        limpiar_texto_celda(df["impacto"], "ALTO")
-        .str.upper()
-        .where(lambda s: s.isin(["ALTO", "MEDIO", "BAJO"]), "ALTO")
-    )
-    df["activos"] = limpiar_texto_celda(df["activos"], "TODOS").str.upper()
-    df["todo_el_dia"] = df["todo_el_dia"].fillna(False).astype(bool)
-    df["activo"] = df["activo"].fillna(False).astype(bool)
-    return df[cols].reset_index(drop=True)
 
 
 def ahora_ny_str() -> str:

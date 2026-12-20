@@ -43,6 +43,7 @@ CAMPOS_COMPARTIDOS: dict[str, tuple] = {
     "solo_velas_cerradas": ("bool",),
     "sync_buffer_seg": ("int", 5, 60, 5),
     "horario_extendido": ("bool",),
+    "cache_precargada": ("bool",),
     "periodo": ("opcion", ("5d", "10d", "1mo", "60d")),
     # 💼 Gestión de Riesgo (lo que es tuyo, no del marco)
     "gestion_riesgo_activa": ("bool",),
@@ -55,7 +56,45 @@ CAMPOS_COMPARTIDOS: dict[str, tuple] = {
     "limite_perdida_diaria_valor": ("float", 0.1, 1_000_000.0, None),
     "limite_perdidas_seguidas": ("int", 0, 20, 1),
     "limite_perdida_incluir_flotante": ("bool",),
+    # 🎯 Alertas de precio (interruptores compartidos)
+    "ntfy_alertas_precio": ("bool",),
+    "ntfy_movil_alertas": ("bool",),
+    "browser_notif_alertas": ("bool",),
+    "browser_sonido_alertas": ("bool",),
+    # 📹 Registro de señales (configuración compartida)
+    "grabar_senales": ("bool",),
+    "grabar_vivo_alcance": ("opcion", ("Todos los activos", "Favoritos", "Activos específicos")),
+    "grabar_direccion": ("opcion", ("Ambos", "Compras", "Ventas")),
+    "grabar_retro_alcance": ("opcion", ("Todos los activos", "Favoritos", "Activos específicos")),
+    # 🗺️ Filtros de Mapas de calor
+    "filtro_filas_modo": ("opcion", ("Todos los activos", "Solo favoritos", "Activos en específico")),
+    "hm_filtro_estados_activo": ("bool",),
+    "hm_orden_metricas": (
+        "opcion",
+        (
+            "Sin ordenamiento",
+            "Mayor cantidad de métricas en verde",
+            "Menor cantidad de métricas en verde",
+            "Mayor cantidad de métricas en rojo",
+            "Menor cantidad de métricas en rojo",
+            "Mayor cantidad de métricas en gris",
+            "Menor cantidad de métricas en gris",
+        ),
+    ),
 }
+
+CLAVES_VISTAS = (
+    "ticker",
+    "contexto",
+    "mtf",
+    "estructura",
+    "gestion_riesgo",
+    "volumen",
+    "veredicto",
+    "metricas",
+    "ocultar_cuadro_ejecucion",
+    "ocultar_favoritos",
+)
 
 # Stop Loss y R:R: propios de cada marco (nucleo.config_por_marco.CLAVES_STOP).
 CAMPOS_STOP: dict[str, tuple] = {
@@ -129,17 +168,88 @@ def normalizar_tickers(raw) -> list[str]:
     return vistos
 
 
+def _normalizar_tickers_opcionales(clave: str, raw) -> list[str]:
+    if not isinstance(raw, (list, tuple)):
+        raise ErrorCambios({clave: "debe ser una lista"})
+    vistos: list[str] = []
+    malos = []
+    for t in raw:
+        tk = str(t or "").strip().upper()
+        if not tk:
+            continue
+        if not _REGEX_TICKER.match(tk):
+            malos.append(tk)
+            continue
+        if tk not in vistos:
+            vistos.append(tk)
+    if malos:
+        raise ErrorCambios({clave: f"formato inválido: {', '.join(malos)}"})
+    return vistos
+
+
+def _validar_vistas(raw) -> dict[str, bool]:
+    if not isinstance(raw, dict):
+        raise ValueError("debe ser un objeto de vistas")
+    salida: dict[str, bool] = {}
+    for k, v in raw.items():
+        if k not in CLAVES_VISTAS:
+            raise ValueError(f"vista desconocida: {k}")
+        if not isinstance(v, bool):
+            raise ValueError(f"{k}: debe ser verdadero o falso")
+        salida[k] = v
+    return salida
+
+
 def validar_cambios(compartidos: dict | None, stop: dict | None, marco_stop: str | None) -> tuple[dict, dict]:
     """Valida y normaliza. Lanza ErrorCambios con un mensaje por clave si algo no es válido."""
     errores: dict[str, str] = {}
     ok_comp: dict = {}
     ok_stop: dict = {}
+    from nucleo import ajustes_notificaciones, contexto_macro
+
+    macro = {k: v for k, v in (compartidos or {}).items() if k in contexto_macro.CLAVES}
+    if macro:
+        ok_macro, err_macro = contexto_macro.validar(macro, config_persistencia.cargar_configuracion())
+        ok_comp.update(ok_macro)
+        errores.update(err_macro)
+    notif_gen = {k: v for k, v in (compartidos or {}).items() if k in ajustes_notificaciones.CLAVES_GENERALES}
+    if notif_gen:
+        ok_ng, err_ng = ajustes_notificaciones.validar_generales(notif_gen)
+        ok_comp.update(ok_ng)
+        errores.update(err_ng)
     for k, v in (compartidos or {}).items():
+        if k in contexto_macro.CLAVES or k in ajustes_notificaciones.CLAVES_GENERALES:
+            continue
         if k == "tickers":
             try:
                 ok_comp["tickers"] = normalizar_tickers(v)
             except ErrorCambios as e:
                 errores.update(e.errores)
+            continue
+        if k in ("grabar_vivo_tickers", "grabar_retro_tickers", "favoritos_ejecucion", "filtro_filas_especificos"):
+            try:
+                ok_comp[k] = _normalizar_tickers_opcionales(k, v)
+            except ErrorCambios as e:
+                errores.update(e.errores)
+            continue
+        if k == "hm_subconjuntos_estados":
+            from nucleo.esquema_heatmaps_macro import normalizar_subconjuntos_hm
+
+            ok_comp[k] = normalizar_subconjuntos_hm(v)
+            continue
+        if k == "vistas":
+            try:
+                ok_comp["vistas"] = _validar_vistas(v)
+            except ValueError as e:
+                errores["vistas"] = str(e)
+            continue
+        if k.startswith("tc_"):
+            from nucleo.esquema_tablas import CLAVE_CFG_A_TABLA_KEY, normalizar_estado_menu_tabla
+
+            if k not in CLAVE_CFG_A_TABLA_KEY:
+                errores[k] = "tabla desconocida"
+            else:
+                ok_comp[k] = normalizar_estado_menu_tabla(v)
             continue
         spec = CAMPOS_COMPARTIDOS.get(k)
         if spec is None:
@@ -211,7 +321,15 @@ def _firma_eval_nueva(params_antes: dict, params_despues: dict, firma_antes):
     return b
 
 
-def _actualizar_foto_motor(comp: dict, marco_stop: str | None, stop: dict) -> bool:
+def _actualizar_foto_motor(
+    comp: dict,
+    marco_stop: str | None,
+    stop: dict,
+    avanzados: dict | None = None,
+    marco_avanzados: str | None = None,
+    notificaciones: dict | None = None,
+    marco_notificaciones: str | None = None,
+) -> bool:
     """Pone los cambios en la foto que lee el motor. False si aún no existe (la interfaz nunca se abrió)."""
     foto = motor_estado.leer_foto_config()
     if not isinstance(foto, dict) or not isinstance(foto.get("params"), dict):
@@ -223,11 +341,38 @@ def _actualizar_foto_motor(comp: dict, marco_stop: str | None, stop: dict) -> bo
             # En la foto (como en params de Streamlit) el riesgo va en tanto por uno.
             params["riesgo_pct"] = float(v) / 100.0
             params["riesgo_pct_ui"] = float(v)
+        elif k == "vistas":
+            params["vistas"] = {**(params.get("vistas") if isinstance(params.get("vistas"), dict) else {}), **v}
+        elif k == "ntfy_mov_pct":
+            actual_pct = params.get("ntfy_mov_pct") if isinstance(params.get("ntfy_mov_pct"), dict) else {}
+            params["ntfy_mov_pct"] = {**actual_pct, **v}
         else:
             params[k] = copy.deepcopy(v)
     if stop and marco_stop:
         _aplicar_stop_a_config(params, marco_stop, stop, marco_vigente=str(params.get("marco", "")))
     foto = dict(foto)
+    if "favoritos_ejecucion" in comp:
+        foto["favoritos_ntfy"] = list(comp["favoritos_ejecucion"])
+    if avanzados and marco_avanzados:
+        from nucleo import ajustes_avanzados
+
+        vigente = str(params.get("marco", ""))
+        elegidos = ajustes_avanzados.aplicar_a_config(
+            params, marco_avanzados, avanzados, marco_vigente=vigente, foto=True
+        )
+        if marco_avanzados == vigente:
+            # Ponderación y búsqueda en 1D: el evaluador las lee del estado de la interfaz.
+            foto["estado_ui"] = {**dict(foto.get("estado_ui") or {}), **ajustes_avanzados.estado_ui(elegidos)}
+    if notificaciones and marco_notificaciones:
+        from nucleo import ajustes_notificaciones
+
+        ajustes_notificaciones.aplicar_a_config(
+            params, marco_notificaciones, notificaciones, marco_vigente=str(params.get("marco", ""))
+        )
+    elif "ntfy_marcos_vigilados" in comp:
+        from nucleo import ajustes_notificaciones
+
+        ajustes_notificaciones.recomputar_mov_marcos(params)
     foto["params"] = params
     foto["firma_eval"] = _firma_eval_nueva(antes, params, foto.get("firma_eval"))
     motor_estado.guardar_foto_config(foto)
@@ -238,24 +383,153 @@ def aplicar_cambios(
     compartidos: dict | None = None,
     stop: dict | None = None,
     marco_stop: str | None = None,
+    avanzados: dict | None = None,
+    marco_avanzados: str | None = None,
+    notificaciones: dict | None = None,
+    marco_notificaciones: str | None = None,
 ) -> dict:
     """Valida, guarda en el archivo de configuración, avisa al motor y a Streamlit. Devuelve un resumen.
 
     Lanza ErrorCambios si algún valor no es válido (en ese caso no se guarda nada).
     """
-    comp, stp = validar_cambios(compartidos, stop, marco_stop)
-    if not comp and not stp:
+    from nucleo import ajustes_avanzados, ajustes_notificaciones
+
+    errores: dict[str, str] = {}
+    try:
+        comp, stp = validar_cambios(compartidos, stop, marco_stop)
+    except ErrorCambios as e:
+        errores.update(e.errores)
+        comp, stp = {}, {}
+    avz: dict = {}
+    if avanzados:
+        if marco_avanzados not in MARCOS:
+            errores["marco_avanzados"] = f"marco inválido; valores válidos: {', '.join(MARCOS)}"
+        try:
+            avz = ajustes_avanzados.validar(avanzados)
+        except ajustes_avanzados.ErrorAvanzados as e:
+            errores.update(e.errores)
+    ntf: dict = {}
+    if notificaciones:
+        if marco_notificaciones not in MARCOS:
+            errores["marco_notificaciones"] = f"marco inválido; valores válidos: {', '.join(MARCOS)}"
+        try:
+            ntf = ajustes_notificaciones.validar_marco(notificaciones)
+        except ajustes_notificaciones.ErrorNotificaciones as e:
+            errores.update(e.errores)
+    if errores:
+        raise ErrorCambios(errores)
+    if not comp and not stp and not avz and not ntf:
         return {"guardado": False, "claves": [], "motor_avisado": False}
     with _LOCK:
         cfg = config_persistencia.cargar_configuracion()
-        cfg.update(copy.deepcopy(comp))
+        for k, v in comp.items():
+            if k == "vistas":
+                base_vistas = cfg.get("vistas") if isinstance(cfg.get("vistas"), dict) else {}
+                cfg["vistas"] = {**base_vistas, **v}
+            elif k == "ntfy_mov_pct":
+                base_pct = cfg.get("ntfy_mov_pct") if isinstance(cfg.get("ntfy_mov_pct"), dict) else {}
+                cfg["ntfy_mov_pct"] = {**base_pct, **v}
+            else:
+                cfg[k] = copy.deepcopy(v)
         if stp:
             _aplicar_stop_a_config(cfg, str(marco_stop), stp, marco_vigente=str(cfg.get("marco", "")))
+        if avz:
+            ajustes_avanzados.aplicar_a_config(cfg, str(marco_avanzados), avz, marco_vigente=str(cfg.get("marco", "")))
+        if ntf:
+            ajustes_notificaciones.aplicar_a_config(
+                cfg, str(marco_notificaciones), ntf, marco_vigente=str(cfg.get("marco", ""))
+            )
+        elif "ntfy_marcos_vigilados" in comp:
+            ajustes_notificaciones.recomputar_mov_marcos(cfg)
         config_persistencia.guardar_configuracion(cfg)
-        motor_avisado = _actualizar_foto_motor(comp, marco_stop, stp)
+        motor_avisado = _actualizar_foto_motor(
+            comp, marco_stop, stp, avz, marco_avanzados, ntf, marco_notificaciones
+        )
         motor_estado.marcar_config_externa("api")
     return {
         "guardado": True,
-        "claves": sorted([*comp, *stp]),
+        "claves": sorted([*comp, *stp, *avz, *ntf]),
         "motor_avisado": motor_avisado,
+    }
+
+
+def copiar_ajustes_entre_marcos(origen: str, destino: str) -> dict:
+    """Copia Stop Loss/R:R, Ajustes Avanzados y Notificaciones de un marco a otro."""
+    from nucleo import ajustes_avanzados, ajustes_notificaciones
+
+    if origen not in MARCOS or destino not in MARCOS:
+        raise ValueError(f"Marcos inválidos; valores válidos: {', '.join(MARCOS)}")
+    if origen == destino:
+        raise ValueError("El marco origen y destino deben ser distintos.")
+
+    with _LOCK:
+        cfg = config_persistencia.cargar_configuracion()
+        vigente = str(cfg.get("marco", "5m") or "5m")
+
+        por_m = config_por_marco.normalizar(cfg.get("config_por_marco"))
+        bloque_o = por_m.get(origen) if isinstance(por_m.get(origen), dict) else {}
+        stp = {k: copy.deepcopy(bloque_o.get(k, cfg.get(k))) for k in config_por_marco.CLAVES_STOP if k in bloque_o or k in cfg}
+        avz = ajustes_avanzados.valores_de_marco(cfg, origen)
+        ntf = ajustes_notificaciones.valores_de_marco(cfg, origen)
+
+        if stp:
+            _aplicar_stop_a_config(cfg, destino, stp, marco_vigente=vigente)
+        if avz:
+            ajustes_avanzados.aplicar_a_config(cfg, destino, avz, marco_vigente=vigente)
+        if ntf:
+            ajustes_notificaciones.aplicar_a_config(cfg, destino, ntf, marco_vigente=vigente)
+
+        mov_pct = cfg.get("ntfy_mov_pct") if isinstance(cfg.get("ntfy_mov_pct"), dict) else {}
+        if origen in mov_pct:
+            mov_pct = dict(mov_pct)
+            mov_pct[destino] = mov_pct[origen]
+            cfg["ntfy_mov_pct"] = mov_pct
+
+        config_persistencia.guardar_configuracion(cfg)
+        motor_avisado = _actualizar_foto_motor({}, destino, stp, avz, destino, ntf, destino)
+        motor_estado.marcar_config_externa("api")
+
+    return {
+        "ok": True,
+        "origen": origen,
+        "destino": destino,
+        "motor_avisado": motor_avisado,
+        "mensaje": f"✅ Ajustes de {origen} copiados a {destino}.",
+    }
+
+
+def restablecer_valores_por_defecto(*, conservar_tickers: bool = True) -> dict:
+    """Restablece la configuración a valores por defecto conservando siempre `ntfy_tema` (y opcionalmente tickers)."""
+    from nucleo import config_schema
+
+    with _LOCK:
+        actual = config_persistencia.cargar_configuracion()
+        defecto = copy.deepcopy(config_schema._valores_por_defecto())
+        if actual.get("ntfy_tema"):
+            defecto["ntfy_tema"] = actual["ntfy_tema"]
+        if conservar_tickers and actual.get("tickers"):
+            defecto["tickers"] = list(actual["tickers"])
+        if actual.get("favoritos_ejecucion") and conservar_tickers:
+            defecto["favoritos_ejecucion"] = [t for t in actual["favoritos_ejecucion"] if t in defecto["tickers"]]
+        config_persistencia.guardar_configuracion(defecto)
+        foto = motor_estado.leer_foto_config()
+        motor_avisado = False
+        if isinstance(foto, dict) and isinstance(foto.get("params"), dict):
+            foto_n = dict(foto)
+            antes = copy.deepcopy(foto["params"])
+            params_n = copy.deepcopy(defecto)
+            if "riesgo_pct" in params_n:
+                r_ui = float(params_n["riesgo_pct"])
+                params_n["riesgo_pct_ui"] = r_ui
+                params_n["riesgo_pct"] = r_ui / 100.0
+            foto_n["params"] = params_n
+            foto_n["firma_eval"] = _firma_eval_nueva(antes, params_n, foto.get("firma_eval"))
+            motor_estado.guardar_foto_config(foto_n)
+            motor_avisado = True
+        motor_estado.marcar_config_externa("api")
+
+    return {
+        "ok": True,
+        "motor_avisado": motor_avisado,
+        "mensaje": "✅ Configuración restablecida a valores por defecto.",
     }
