@@ -12,7 +12,6 @@ import {
   SimpleGrid,
   Stack,
   Text,
-  TextInput,
   Title,
 } from '@mantine/core';
 import { guardarAjustes, obtenerRadar } from '../api/cliente';
@@ -23,7 +22,6 @@ import { usePrecargarCache, useTickerCache } from '../cache/useTickerCache';
 import { MenuTabla } from '../tablas/MenuTabla';
 import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
-import { FILTROS_VEREDICTO, filtrarFilas, type FiltroVeredicto } from './formato';
 import { MapasCalor } from './MapasCalor';
 import { PosicionRapida } from './PosicionRapida';
 import { TablaRadar } from './TablaRadar';
@@ -96,8 +94,6 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
   const [datos, setDatos] = useState<RadarResponse | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [busqueda, setBusqueda] = useState('');
-  const [filtroVer, setFiltroVer] = useState<FiltroVeredicto>('Todos');
   const [menuCuadro, setMenuCuadro] = useEstadoMenuTabla('tab1_ejecucion');
   const [favoritosLocal, setFavoritosLocal] = useState<string[] | null>(null);
   const [tickersCacheFallback, setTickersCacheFallback] = useState<string[]>([]);
@@ -215,9 +211,8 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
   const k = datos?.kpis;
   const filasFiltradas = useMemo(() => {
     if (!datos) return [];
-    const base = filtrarFilas(datos.filas, busqueda, filtroVer);
-    return aplicarFiltrosYOrden(base, menuCuadro, (f, col) => f[col]);
-  }, [datos, busqueda, filtroVer, menuCuadro]);
+    return aplicarFiltrosYOrden(datos.filas, menuCuadro, (f, col) => f[col]);
+  }, [datos, menuCuadro]);
   const filasFav = datos
     ? favoritosActivos
         .map((tk) => datos.filas.find((f) => String(f.Ticker).toUpperCase() === tk))
@@ -365,23 +360,6 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
             <AvisoSinVistas onEncender={() => void encenderTodasLasVistas()} cargando={encendiendoVistas} />
           ) : (
             <>
-              <Group gap="xs" wrap="wrap">
-                <TextInput
-                  size="xs"
-                  placeholder="Buscar activo…"
-                  value={busqueda}
-                  onChange={(e) => setBusqueda(e.currentTarget.value)}
-                  aria-label="Buscar activo"
-                  w={180}
-                />
-                <SegmentedControl
-                  size="xs"
-                  value={filtroVer}
-                  onChange={(v) => setFiltroVer(v as FiltroVeredicto)}
-                  data={[...FILTROS_VEREDICTO]}
-                  aria-label="Filtrar por veredicto"
-                />
-              </Group>
               <MenuTabla
                 tablaKey="tab1_ejecucion"
                 columnas={datos.columnas}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Divider, Group, Loader, Pagination, SegmentedControl, Select, Stack, Text, TextInput, Title } from '@mantine/core';
+import { Alert, Divider, Group, Loader, Pagination, SegmentedControl, Select, Stack, Text, Title } from '@mantine/core';
 import { obtenerVolumen } from '../api/cliente';
 import { MARCOS_TEMPORALES, type VolumenResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
@@ -9,7 +9,6 @@ import { TablaRadar } from '../radar/TablaRadar';
 import { MenuTabla } from '../tablas/MenuTabla';
 import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
-import { filtrarVolumen } from './formato';
 
 const CLAVE_PREFS = 'warren.volumen';
 const REFRESCO_MS = 60_000;
@@ -37,8 +36,6 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
   const [datos, setDatos] = useState<VolumenResponse | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [busqueda, setBusqueda] = useState('');
-  const [regimen, setRegimen] = useState<string | null>(null);
   const [orden, setOrden] = useState<{ col: string | null; dir: DireccionOrden }>({ col: null, dir: 'desc' });
   const [menuVol, setMenuVol] = useEstadoMenuTabla('tab2_vol_diag');
   const [pagina, setPagina] = useState(1);
@@ -94,10 +91,6 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [versionAjustes]);
 
-  const regimenes = useMemo(
-    () => [...new Set((datos?.filas ?? []).map((f) => String(f.Regimen ?? '')).filter((r) => r && r !== '-'))].sort(),
-    [datos],
-  );
   const colsMenuVol = useMemo(() => {
     if (!datos) return [];
     const vistos = new Set<string>();
@@ -113,10 +106,9 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
 
   // Un solo filtro, orden y paginación para las dos tablas (mismos activos y mismo orden, como en Streamlit).
   const vista = useMemo(() => {
-    const base = filtrarVolumen(datos?.filas ?? [], busqueda, regimen);
-    const trasMenu = aplicarFiltrosYOrden(base, menuVol, (f, col) => f[col]);
+    const trasMenu = aplicarFiltrosYOrden(datos?.filas ?? [], menuVol, (f, col) => f[col]);
     return orden.col ? ordenarFilas(trasMenu, orden.col, orden.dir) : trasMenu;
-  }, [datos, busqueda, regimen, menuVol, orden]);
+  }, [datos, menuVol, orden]);
   const porPagina = prefs.tamano === 'Todos' ? Math.max(1, vista.length) : Number(prefs.tamano);
   const totalPaginas = Math.max(1, Math.ceil(vista.length / porPagina));
   const paginaSegura = Math.min(pagina, totalPaginas);
@@ -143,28 +135,6 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
     <Stack gap="sm">
       <Group justify="space-between" align="flex-end">
         <Group align="flex-end" gap="sm">
-          <TextInput
-            label="Buscar activo"
-            placeholder="Ticker…"
-            value={busqueda}
-            onChange={(e) => {
-              setBusqueda(e.currentTarget.value);
-              setPagina(1);
-            }}
-            w={160}
-          />
-          <Select
-            label="Régimen"
-            placeholder="Todos"
-            data={regimenes}
-            value={regimen}
-            onChange={(v) => {
-              setRegimen(v);
-              setPagina(1);
-            }}
-            clearable
-            w={200}
-          />
           {cargando ? <Loader size="xs" mb={10} /> : null}
         </Group>
         <SegmentedControl

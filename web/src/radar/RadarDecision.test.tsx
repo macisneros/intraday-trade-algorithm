@@ -155,16 +155,12 @@ describe('RadarDecision', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/radar/5m', expect.anything());
   });
 
-  it('filtra por veredicto y por activo', async () => {
-    const user = userEvent.setup();
+  it('no muestra filtros de búsqueda ni de veredicto que Streamlit no tenía', async () => {
     renderRadar();
     const tabla = await screen.findByRole('table', { name: 'Cuadro Detallado de Ejecución y Sizing' });
     expect(tabla).toHaveTextContent('AAPL');
-    await user.click(screen.getByText('Compras'));
-    await waitFor(() => expect(tabla).not.toHaveTextContent('AAPL'));
-    await user.click(screen.getByText('Todos'));
-    await user.type(screen.getByLabelText('Buscar activo'), 'zzz');
-    expect(await screen.findByText(/Ningún activo cumple los filtros/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Buscar activo')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Filtrar por veredicto')).not.toBeInTheDocument();
   });
 
   it('cambia de marco y lo recuerda', async () => {
