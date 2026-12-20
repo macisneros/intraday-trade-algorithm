@@ -446,6 +446,32 @@ class TestApiLectura(unittest.TestCase):
                     f"Se encontró import prohibido de ui/streamlit en {archivo}",
                 )
 
+    def test_servir_spa_web_dist_y_respetar_404_en_api(self):
+        from api import main as api_main
+
+        dist_fake = self.base / "web_dist"
+        (dist_fake / "assets").mkdir(parents=True, exist_ok=True)
+        (dist_fake / "index.html").write_text("<html><body>Warren React</body></html>", encoding="utf-8")
+        (dist_fake / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+
+        with patch.object(api_main, "ruta_web_dist", return_value=dist_fake):
+            r_root = self.client.get("/")
+            self.assertEqual(r_root.status_code, 200)
+            self.assertIn("Warren React", r_root.text)
+
+            r_asset = self.client.get("/assets/app.js")
+            self.assertEqual(r_asset.status_code, 200)
+            self.assertIn("console.log", r_asset.text)
+
+            r_api_404 = self.client.get("/api/no-existe-esta-ruta")
+            self.assertEqual(r_api_404.status_code, 404)
+
+        # Si web/dist no existe aún, `/` responde 200 JSON sin error 500.
+        with patch.object(api_main, "ruta_web_dist", return_value=self.base / "dist_ausente"):
+            r_sin = self.client.get("/")
+            self.assertEqual(r_sin.status_code, 200)
+            self.assertFalse(r_sin.json()["frontend_compilado"])
+
 
 if __name__ == "__main__":
     unittest.main()

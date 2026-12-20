@@ -9,7 +9,7 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
 ### Raíz (`/`)
 | Archivo | Responsabilidad |
 |---|---|
-| `iniciar.sh` / `iniciar.bat` / `iniciar.command` | Lanzadores recomendados (Linux/Mac/Windows): inician `motor.py` en segundo plano y la interfaz Streamlit; al cerrar la UI detienen ambos. |
+| `iniciar.sh` / `iniciar.bat` / `iniciar.command` | Lanzadores recomendados (Linux/Mac/Windows): inician `motor.py`, la API FastAPI + React compilado (`127.0.0.1:8600`) y la interfaz Streamlit (`8501`); al cerrar la UI detienen los tres procesos. |
 | `motor.py` | Proceso independiente en segundo plano: latido periódico, ciclo en vivo cada cierre de vela dentro de horario NY (regular o extendido), reevaluación ~3 s tras cambios de ajustes/notificaciones y procesamiento de la cola de trabajos retrospectivos. |
 | `main.py` | Entrada CLI (modo consola) y lanzador `--ui` (solo Streamlit, sin motor). |
 | `config.py` | Valores por defecto del sistema (watchlist, riesgo, 6 métodos SL, filtros, desaceleración, divergencia, macro, sincronización). |
@@ -111,10 +111,11 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
 
 ## 2. Cómo arrancar la aplicación
 
-### Modo normal (motor + interfaz)
+### Modo normal (motor + API/React + interfaz Streamlit)
 - **macOS / Linux:** `./iniciar.sh` (o doble clic en `iniciar.command` en macOS).
 - **Windows:** `iniciar.bat`.
-- Solo interfaz (sin motor): `./iniciar.sh --sin-motor` o `iniciar.bat --sin-motor`.
+- Abre **Streamlit** en `http://localhost:8501` y la **API + React** en `http://127.0.0.1:8600` (compilando `web/dist` automáticamente si falta y existe `npm`).
+- Flags opcionales: `--sin-motor` (sin motor en segundo plano), `--sin-api` (sin FastAPI/React).
 
 ### Arranque manual para pruebas / desarrollo
 - **Interfaz en puerto alternativo** (NUNCA usar el puerto `8510`, pertenece a otro proyecto):

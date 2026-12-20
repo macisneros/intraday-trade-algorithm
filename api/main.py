@@ -1,5 +1,8 @@
 """Aplicación principal FastAPI de Warren Strategy (solo lectura en esta fase).
 
+Sirve la API en `/api/*`, el WebSocket en `/ws/eventos` y, si está compilado `web/dist`,
+la interfaz React en `/`.
+
 Arranque recomendado (solo loopback, puerto 8600):
     .venv/bin/python -m uvicorn api.main:app --host 127.0.0.1 --port 8600
 
@@ -10,10 +13,12 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 
-_RAIZ = str(Path(__file__).resolve().parent.parent)
+_RAIZ_PATH = Path(__file__).resolve().parent.parent
+_RAIZ = str(_RAIZ_PATH)
 if _RAIZ not in sys.path:
     sys.path.insert(0, _RAIZ)
 
@@ -25,9 +30,27 @@ from api.rutas import presets as rutas_presets  # noqa: E402
 from api.rutas import salud as rutas_salud  # noqa: E402
 from api.rutas import ws as rutas_ws  # noqa: E402
 
+_PREFIJOS_RESERVADOS = ("api", "ws", "docs", "redoc", "openapi.json")
+
+
+def ruta_web_dist() -> Path:
+    """Carpeta del build de producción del frontend React (`web/dist`)."""
+    return _RAIZ_PATH / "web" / "dist"
+
+
+def _archivo_seguro_en_dist(dist_dir: Path, ruta_relativa: str) -> Path | None:
+    """Resuelve un archivo dentro de `dist_dir` evitando traversal (`..`)."""
+    try:
+        base = dist_dir.resolve()
+        candidato = (base / ruta_relativa).resolve()
+        candidato.relative_to(base)
+    except (OSError, ValueError):
+        return None
+    return candidato if candidato.is_file() else None
+
 
 def crear_app() -> FastAPI:
-    """Construye y configura la instancia de FastAPI con todos los routers de lectura."""
+    """Construye y configura la instancia de FastAPI con todos los routers de lectura y SPA."""
     aplicacion = FastAPI(
         title="Warren Strategy API",
         description=(
@@ -37,7 +60,7 @@ def crear_app() -> FastAPI:
         version="0.1.0",
     )
 
-    # CORS acotado exclusivamente a orígenes locales de desarrollo (futuro frontend React).
+    # CORS acotado exclusivamente a orígenes locales de desarrollo (Vite en 5173).
     aplicacion.add_middleware(
         CORSMiddleware,
         allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
@@ -53,6 +76,35 @@ def crear_app() -> FastAPI:
     aplicacion.include_router(rutas_posiciones.router)
     aplicacion.include_router(rutas_presets.router)
     aplicacion.include_router(rutas_ws.router)
+
+    @aplicacion.get("/", include_in_schema=False)
+    def servir_spa_raiz():
+        index_html = ruta_web_dist() / "index.html"
+        if index_html.is_file():
+            return FileResponse(index_html)
+        return JSONResponse(
+            {
+                "app": "Warren Strategy API",
+                "frontend_compilado": False,
+                "mensaje": "Compila el frontend con `cd web && npm run build` para abrir la app React aquí.",
+                "docs": "/docs",
+            }
+        )
+
+    @aplicacion.get("/{ruta:path}", include_in_schema=False)
+    def servir_spa_estatico(ruta: str):
+        primer_segmento = ruta.split("/", 1)[0].lower()
+        if primer_segmento in _PREFIJOS_RESERVADOS:
+            raise HTTPException(status_code=404, detail="Recurso no encontrado.")
+        dist_dir = ruta_web_dist()
+        archivo = _archivo_seguro_en_dist(dist_dir, ruta)
+        if archivo is not None:
+            return FileResponse(archivo)
+        index_html = dist_dir / "index.html"
+        if index_html.is_file():
+            return FileResponse(index_html)
+        raise HTTPException(status_code=404, detail="Recurso no encontrado.")
+
     return aplicacion
 
 
