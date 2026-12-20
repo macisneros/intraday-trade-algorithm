@@ -6,64 +6,21 @@ import tempfile
 import pandas as pd
 import streamlit as st
 
+# Lectura/escritura en disco movidas a nucleo/ (sin Streamlit); se re-exportan con los mismos nombres.
+from nucleo.ticker_cache_disco import (  # noqa: F401
+    _ARCHIVO_CACHE_DEFAULT,
+    _escribir_payload_cache_disco,
+    _leer_payload_cache_disco,
+    _ruta_archivo_cache,
+    normalizar_lista_tickers,
+)
+
 _TICKER_CACHE_REV = 5
 KEY_TICKERS_CACHE = "tickers_memoria_cache"
 KEY_TICKERS_CACHE_ORIGEN = "_tickers_memoria_cache_origen"
 _KEY_CACHE_CARGADA = "_tickers_memoria_cache_cargada_disco"
-_ARCHIVO_CACHE_DEFAULT = ".ticker_cache.json"
 KEY_TOGGLE_CACHE_PRECARGADA = "toggle_cache_precargada"
 _KEY_FIRMAS_APLICADAS = "_cache_precarga_firmas"
-
-
-def _ruta_archivo_cache() -> str:
-    env_ruta = os.environ.get("TRADING_TICKER_CACHE_JSON", "").strip()
-    if env_ruta:
-        return os.path.abspath(env_ruta)
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    if os.path.basename(base_dir) == "ui":
-        base_dir = os.path.dirname(base_dir)
-    return os.path.abspath(os.path.join(base_dir, _ARCHIVO_CACHE_DEFAULT))
-
-
-def _leer_payload_cache_disco(ruta: str | None = None) -> dict:
-    path = os.path.abspath(ruta) if ruta else _ruta_archivo_cache()
-    if not os.path.exists(path):
-        return {}
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-        if isinstance(data, dict):
-            return data
-        if isinstance(data, list):
-            return {"tickers": normalizar_lista_tickers(data), "origen": ""}
-    except Exception:
-        pass
-    return {}
-
-
-def _escribir_payload_cache_disco(payload: dict, ruta: str | None = None) -> None:
-    path = os.path.abspath(ruta) if ruta else _ruta_archivo_cache()
-    dir_dest = os.path.dirname(path) or "."
-    tmp_path = None
-    try:
-        os.makedirs(dir_dest, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=dir_dest,
-            prefix=".ticker_cache_",
-            suffix=".tmp",
-            delete=False,
-        ) as tf:
-            json.dump(payload, tf, ensure_ascii=False)
-            tmp_path = tf.name
-        os.replace(tmp_path, path)
-    except Exception:
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except Exception:
-                pass
 
 
 def cargar_cache_desde_disco(ruta: str | None = None) -> tuple[list[str], str]:
@@ -272,20 +229,6 @@ def validar_tickers_manuales_multiselect(
         ss["_tickers_validados_ok"] = val_ok
         ss["_tickers_validados_bad"] = val_bad
     return validos, invalidos
-
-
-def normalizar_lista_tickers(valores) -> list[str]:
-    """Normaliza una colección de tickers a mayúsculas sin vacíos ni duplicados preservando orden."""
-    if not valores:
-        return []
-    salida: list[str] = []
-    vistos: set[str] = set()
-    for v in valores:
-        tk = str(v or "").strip().upper()
-        if tk and tk not in vistos:
-            vistos.add(tk)
-            salida.append(tk)
-    return salida
 
 
 def extraer_tickers_tabla(

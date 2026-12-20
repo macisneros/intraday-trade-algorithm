@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
-from sl_live_sync import recalcular_fila_ejecucion
+from nucleo.cuadro_ejecucion import calcular_kpis
 
 
 def render_kpis(
@@ -14,93 +14,27 @@ def render_kpis(
     resumen_portafolio: dict | None = None,
     datos_mtf: dict | None = None,
 ) -> None:
-    veredictos_norm = (
-        cuadro_est["Veredicto"].astype(str).str.strip().str.upper()
-        if "Veredicto" in cuadro_est.columns
-        else pd.Series(dtype=str)
+    kpis = calcular_kpis(
+        params=params,
+        marco_activo=marco_activo,
+        cuadro_est=cuadro_est,
+        scanner_df=scanner_df,
+        resumen_portafolio=resumen_portafolio,
+        datos_mtf=datos_mtf,
     )
-    compras_accionables = cuadro_est[veredictos_norm.isin({"COMPRA", "LONG", "BUY"})]
-    ventas_accionables = cuadro_est[veredictos_norm.isin({"VENTA", "SHORT", "SELL"})]
-    compras_desac = cuadro_est[veredictos_norm == "COMPRA DESACELERANDO"]
-    ventas_desac = cuadro_est[veredictos_norm == "VENTA DESACELERANDO"]
-    accionables = cuadro_est[
-        veredictos_norm.isin({"COMPRA", "LONG", "BUY", "VENTA", "SHORT", "SELL"})
-    ]
-    n_activas = int(len(accionables))
-
-    lider_rvol = scanner_df.iloc[0]["Ticker"] if not scanner_df.empty else "-"
-    rvol_top = scanner_df.iloc[0]["RVOL_Apertura"] if not scanner_df.empty else 0.0
-
-    gestion_riesgo_activa = bool(params.get("gestion_riesgo_activa", True))
-    capital = float(params.get("capital", 0.0) or 0.0)
-    riesgo_por_op = capital * float(params.get("riesgo_pct", 0.0) or 0.0)
-    cap_disp_kpi = (
-        float(resumen_portafolio.get("capital_disponible_usd", capital))
-        if (isinstance(resumen_portafolio, dict) and int(resumen_portafolio.get("n_abiertas", 0)) > 0)
-        else None
-    )
-
-    riesgo_total = 0.0
-    n_activas_con_cap = n_activas
-    if gestion_riesgo_activa and n_activas > 0:
-        if cap_disp_kpi is not None and isinstance(datos_mtf, dict):
-            n_activas_con_cap = 0
-            for _, fila_ac in accionables.iterrows():
-                tk_ac = str(fila_ac.get("Ticker", "")).strip().upper()
-                ver_ac = str(fila_ac.get("Veredicto", "")).strip()
-                df_m_ac = datos_mtf.get(tk_ac, {}).get(marco_activo) if isinstance(datos_mtf.get(tk_ac), dict) else None
-                px_ac, atr_ac = 0.0, 0.0
-                if isinstance(df_m_ac, pd.DataFrame) and not df_m_ac.empty:
-                    if "Close" in df_m_ac.columns:
-                        s_c = pd.to_numeric(df_m_ac["Close"], errors="coerce").dropna()
-                        if not s_c.empty:
-                            px_ac = float(s_c.iloc[-1])
-                    for col_a in ("ATR", "ATR_14"):
-                        if col_a in df_m_ac.columns:
-                            s_a = pd.to_numeric(df_m_ac[col_a], errors="coerce").dropna()
-                            if not s_a.empty and float(s_a.iloc[-1]) > 0.0:
-                                atr_ac = float(s_a.iloc[-1])
-                                break
-                orb_h_ac, orb_l_ac = None, None
-                df_5m_ac = datos_mtf.get(tk_ac, {}).get("5m") if isinstance(datos_mtf.get(tk_ac), dict) else None
-                if isinstance(df_5m_ac, pd.DataFrame) and not df_5m_ac.empty:
-                    try:
-                        fechas_5m_ac = (
-                            df_5m_ac["Fecha"]
-                            if "Fecha" in df_5m_ac.columns
-                            else pd.Series(df_5m_ac.index.date, index=df_5m_ac.index)
-                        )
-                        orb_df_ac = df_5m_ac[
-                            fechas_5m_ac == fechas_5m_ac.max()
-                        ].between_time("09:30", "09:44")
-                        if not orb_df_ac.empty:
-                            orb_h_ac = float(orb_df_ac["High"].max())
-                            orb_l_ac = float(orb_df_ac["Low"].min())
-                    except Exception:
-                        pass
-                calc_ac = recalcular_fila_ejecucion(
-                    precio=px_ac,
-                    atr=atr_ac,
-                    veredicto=ver_ac,
-                    df_marco=df_m_ac,
-                    orb_high=orb_h_ac,
-                    orb_low=orb_l_ac,
-                    params=params,
-                    capital_disponible=cap_disp_kpi,
-                )
-                if calc_ac.get("accionable") and calc_ac.get("riesgo_usd") is not None:
-                    riesgo_total += float(calc_ac["riesgo_usd"])
-                    n_activas_con_cap += 1
-        elif "Riesgo_USD" in accionables.columns:
-            serie_r = pd.to_numeric(accionables["Riesgo_USD"], errors="coerce").dropna()
-            riesgo_total = (
-                float(serie_r.sum())
-                if not serie_r.empty
-                else float(n_activas * riesgo_por_op)
-            )
-        else:
-            riesgo_total = float(n_activas * riesgo_por_op)
-    pct_cta = (riesgo_total / capital) * 100.0 if (gestion_riesgo_activa and capital > 0.0) else 0.0
+    compras_accionables = range(kpis["compras"])
+    ventas_accionables = range(kpis["ventas"])
+    compras_desac = range(kpis["compras_desacelerando"])
+    ventas_desac = range(kpis["ventas_desacelerando"])
+    n_activas = kpis["n_activas"]
+    n_activas_con_cap = kpis["n_activas_con_capital"]
+    lider_rvol = kpis["lider_rvol"]
+    rvol_top = kpis["rvol_top"]
+    gestion_riesgo_activa = kpis["gestion_riesgo_activa"]
+    riesgo_por_op = kpis["riesgo_por_op"]
+    riesgo_total = kpis["riesgo_total"]
+    pct_cta = kpis["pct_cta"]
+    cap_disp_kpi = kpis["cap_disp_kpi"]
 
     col1, col2, col3, col4, col5 = st.columns(5)
     col1.metric("Marco", marco_activo)
