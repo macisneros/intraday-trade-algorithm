@@ -304,6 +304,7 @@ class NtfyEventosMixin:
 
         return enviados
 
+    @staticmethod
     def _velas_desde(df, ts) -> int | None:
         """Velas de `df` transcurridas desde `ts` (0 = `ts` es la última vela)."""
         if not isinstance(df, pd.DataFrame) or df.empty or not isinstance(df.index, pd.DatetimeIndex):
@@ -321,6 +322,9 @@ class NtfyEventosMixin:
         if pos >= len(idx):
             return None
         return len(idx) - 1 - pos
+
+    # Velas sin ver la divergencia tras las que una nueva aparición cuenta como otro aviso.
+    _AVISO_DIV_VELAS_CONTINUIDAD = 3
 
     def procesar_avisos_pestana3(
         self,

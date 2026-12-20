@@ -338,12 +338,8 @@ class TestNucleoNtfyEventos(unittest.TestCase):
         self.assertIn("giro ↑ al alza", envios[0]["mensaje"])
         self.assertIn("nivel Soporte 1D", envios[0]["mensaje"])
 
-    @unittest.expectedFailure
     def test_divergencia_segundo_ciclo_mismo_episodio_no_duplica(self) -> None:
-        # Bugs reales en nucleo/ntfy_eventos.py:
-        # 1) L307 y L397: `def _velas_desde(df, ts)` no tiene `@staticmethod` (ni `self`),
-        #    y al llamarse `self._velas_desde(df_tk, ultimo_previo)` lanza TypeError.
-        # 2) L400: referencia `self._AVISO_DIV_VELAS_CONTINUIDAD`, atributo ausente en NtfyEventosMixin.
+        # La misma divergencia vista en el ciclo siguiente (mismo episodio) no se vuelve a avisar.
         envios: list[dict] = []
         n = self._crear(envios, aviso_divergencia=True)
         df_1 = _serie_5m([100.0, 101.0], inicio="2026-12-18 10:00")
