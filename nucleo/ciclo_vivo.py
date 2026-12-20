@@ -221,7 +221,7 @@ def params_notif_de_marco(params: dict, marco: str) -> dict:
     señales y movimientos). Los del marco que se ve ya están en params."""
     if str(marco) == str(params.get("marco")):
         return params
-    from ui import config_por_marco
+    from nucleo import config_por_marco
 
     return {**params, **(config_por_marco.normalizar_ntfy(params.get(config_por_marco.CLAVE_NTFY)).get(str(marco)) or {})}
 
@@ -232,7 +232,7 @@ def firma_notificaciones(foto: dict) -> str:
     Si cambian en la interfaz, el motor reevalúa sin esperar al siguiente cierre de vela."""
     import json
 
-    from ui import alcances_avisos, config_por_marco
+    from nucleo import alcances_avisos, config_por_marco
 
     foto = foto or {}
     params = foto.get("params") or {}
@@ -316,8 +316,8 @@ def evaluacion_de_marco(params: dict, foto: dict, marco: str) -> tuple[dict, dic
     guardados (se guardan al visitarlo en la interfaz)."""
     import json
 
-    from ui import config_por_marco
-    from ui.sidebar_helpers import estilo_activo
+    from nucleo import config_por_marco
+    from nucleo.esquema_heatmaps_macro import estilo_activo
 
     estado_ui = dict(foto.get("estado_ui") or {})
     if marco == str(params.get("marco")):

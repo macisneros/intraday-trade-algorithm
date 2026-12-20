@@ -54,6 +54,8 @@ with _RELOAD_LOCK:
         "nucleo.historial_notificaciones",
         "nucleo.esquema_tablas",
         "nucleo.esquema_heatmaps_macro",
+        "nucleo.presets_manager",
+        "nucleo.config_por_marco",
         "nucleo.motor_estado",
         "nucleo.cola_trabajos",
         "ui.alcances_avisos",
