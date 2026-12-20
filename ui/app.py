@@ -65,6 +65,7 @@ with _RELOAD_LOCK:
         "nucleo.ntfy_eventos",
         "nucleo.notificador_ntfy",
         "nucleo.posiciones_logica",
+        "nucleo.firmas_eval",
         "nucleo.motor_estado",
         "nucleo.cola_trabajos",
         "ui.alcances_avisos",
@@ -72,6 +73,7 @@ with _RELOAD_LOCK:
         "ui.historial_notificaciones",
         "ui.market_service",
         "nucleo.ciclo_vivo",
+        "nucleo.coordinacion_motor",
         "ui.tareas_fondo",
         "ui.retro_background",
         "ui.ticker_cache",
@@ -99,6 +101,10 @@ with _RELOAD_LOCK:
         "ui.tab_decision_view",
         "ui.tab_escaner_velas_view",
         "ui.tab_historial_view",
+        "ui.app_styles_js",
+        "ui.app_kpis_banners",
+        "ui.app_notificaciones",
+        "ui.app_replay_retro",
     )
 
     def _modulos_del_proyecto() -> dict:
@@ -192,6 +198,29 @@ with _RELOAD_LOCK:
             from ui.tab_historial_view import TabHistorialView
             from ui.tab_portafolio_view import TabPortafolioView
             from ui.tab_posiciones_view import TabPosicionesView
+            from nucleo.firmas_eval import (
+                CLAVES_IGNORAR_EVAL,
+                MARCOS_SWING,
+                estilo_de_marco,
+                formatear_barra_estado,
+                recortar_datos_replay_incremental,
+            )
+            from ui.app_kpis_banners import render_kpis
+            from ui.app_notificaciones import (
+                procesar_notificaciones,
+                resolver_tema_ntfy,
+                sincronizar_motor_segundo_plano,
+            )
+            from ui.app_replay_retro import (
+                ejecutar_grabacion_vivo_y_retro,
+                programar_precalculo_replay,
+            )
+            from ui.app_styles_js import (
+                _JS_MEMORIA_TAB_PRINCIPAL,
+                inyectar_css_global,
+                inyectar_css_replay,
+                inyectar_memoria_tab_principal,
+            )
             from ui.table_controls import inyectar_bloqueo_orden_cabeceras
             break
         except KeyError:
@@ -200,10 +229,12 @@ with _RELOAD_LOCK:
             importlib.invalidate_caches()
 
 
+
 class IntradayDashboardApp:
     """Orquestador principal de la interfaz web Streamlit para Day Trading y Swing Trading."""
 
-    MARCOS_SWING = {"4h", "1D", "1W"}
+    MARCOS_SWING = MARCOS_SWING
+    _JS_MEMORIA_TAB_PRINCIPAL = _JS_MEMORIA_TAB_PRINCIPAL
 
     def __init__(self):
         st.set_page_config(
@@ -217,55 +248,7 @@ class IntradayDashboardApp:
                 "About": None,
             },
         )
-        st.markdown(
-            """
-            <style>
-            [data-testid="stDeployButton"],
-            .stDeployButton,
-            [data-testid="stToolbarActionButton"],
-            [data-testid="stMainMenu"] {
-                display: none !important;
-                visibility: hidden !important;
-            }
-            /* Mostrar todas las etiquetas de Activos en Radar sin recorte de 4.5 filas */
-            .st-key-radar_tickers_multiselect [data-testid="stMultiSelect"] :has(> [data-testid="stMultiSelectTagsContainer"]),
-            .st-key-radar_tickers_multiselect [data-testid="stMultiSelectTagsContainer"],
-            .st-key-radar_tickers_multiselect [data-baseweb="select"] > div {
-                max-height: none !important;
-                overflow-y: visible !important;
-            }
-            /* Campos de entrada libre de tickers: sin flecha desplegable ni popup "No results" */
-            .st-key-pos_diario_filtro_tickers [data-baseweb="select"] svg[title="open"],
-            .st-key-tc_flt_val_cat_hist_senales_ticker [data-baseweb="select"] svg[title="open"],
-            .st-key-tc_flt_val_cat_hist_senales_Ticker [data-baseweb="select"] svg[title="open"],
-            .st-key-tc_flt_val_cat_pos_abiertas_Ticker [data-baseweb="select"] svg[title="open"],
-            .st-key-tc_flt_val_cat_pos_abiertas_ticker [data-baseweb="select"] svg[title="open"],
-            .st-key-tc_flt_val_cat_premarket_scan_Ticker [data-baseweb="select"] svg[title="open"],
-            .st-key-tc_flt_val_cat_premarket_scan_ticker [data-baseweb="select"] svg[title="open"] {
-                display: none !important;
-            }
-            body:has(
-                .st-key-pos_diario_filtro_tickers:focus-within,
-                .st-key-pos_diario_filtro_tickers [aria-expanded="true"],
-                .st-key-tc_flt_val_cat_hist_senales_ticker:focus-within,
-                .st-key-tc_flt_val_cat_hist_senales_ticker [aria-expanded="true"],
-                .st-key-tc_flt_val_cat_hist_senales_Ticker:focus-within,
-                .st-key-tc_flt_val_cat_hist_senales_Ticker [aria-expanded="true"],
-                .st-key-tc_flt_val_cat_pos_abiertas_Ticker:focus-within,
-                .st-key-tc_flt_val_cat_pos_abiertas_Ticker [aria-expanded="true"],
-                .st-key-tc_flt_val_cat_pos_abiertas_ticker:focus-within,
-                .st-key-tc_flt_val_cat_pos_abiertas_ticker [aria-expanded="true"],
-                .st-key-tc_flt_val_cat_premarket_scan_Ticker:focus-within,
-                .st-key-tc_flt_val_cat_premarket_scan_Ticker [aria-expanded="true"],
-                .st-key-tc_flt_val_cat_premarket_scan_ticker:focus-within,
-                .st-key-tc_flt_val_cat_premarket_scan_ticker [aria-expanded="true"]
-            ) div[data-baseweb="popover"]:has([data-testid="stSelectboxVirtualDropdownEmpty"]) {
-                display: none !important;
-            }
-            </style>
-            """,
-            unsafe_allow_html=True,
-        )
+        inyectar_css_global()
         IntradayStateManager.inicializar()
         self.sidebar = IntradaySidebarView()
         self.tab_decision = TabDecisionView()
@@ -276,16 +259,11 @@ class IntradayDashboardApp:
 
     @classmethod
     def _estilo_de_marco(cls, marco: str) -> str:
-        return "Swing Trading" if str(marco) in cls.MARCOS_SWING else "Day Trading"
+        return estilo_de_marco(marco)
 
     @staticmethod
     def _resolver_tema_ntfy(params: dict) -> str:
-        tema_secret = ""
-        try:
-            tema_secret = str(st.secrets.get("NTFY_TOPIC", ""))
-        except Exception:
-            tema_secret = ""
-        return str(params.get("ntfy_tema") or tema_secret).strip()
+        return resolver_tema_ntfy(params)
 
     def _sincronizar_motor_segundo_plano(
         self,
@@ -295,67 +273,13 @@ class IntradayDashboardApp:
         firma_eval: str | None = None,
         extra_tickers=None,
     ) -> bool:
-        """Guarda la configuración para motor.py y devuelve si el motor está corriendo."""
-        try:
-            if guardar_foto:
-                favoritos_ntfy = list(
-                    dict.fromkeys(
-                        str(t).strip().upper()
-                        for t in st.session_state.get(
-                            "multiselect_favoritos_ejecucion",
-                            st.session_state.get("favoritos_ejecucion", []),
-                        )
-                        if str(t).strip()
-                    )
-                )
-                suprimidas = st.session_state.get("_senales_suprimidas")
-                motor_estado.guardar_foto_config(
-                    {
-                        "params": {
-                            k: v for k, v in params.items()
-                            if k not in ("forzar_recarga",) and not callable(v)
-                        },
-                        "estado_ui": {
-                            k: st.session_state[k]
-                            for k in retro_background.CLAVES_ESTADO_EVALUADOR
-                            if k in st.session_state
-                        },
-                        "tickers_permitidos_vivo": (
-                            None if tickers_perm_vivo is None else sorted(tickers_perm_vivo)
-                        ),
-                        "claves_suprimidas": (
-                            set(suprimidas) if isinstance(suprimidas, (set, list, tuple, dict)) else None
-                        ),
-                        "ntfy_tema": self._resolver_tema_ntfy(params),
-                        "favoritos_ntfy": favoritos_ntfy,
-                        # Para que el motor descargue lo mismo y su Cuadro sea reutilizable aquí
-                        "firma_eval": firma_eval,
-                        "extra_tickers": [str(t).strip().upper() for t in (extra_tickers or []) if str(t).strip()],
-                        # Alertas de precio: el motor no dispara las pausadas ni la que se está editando
-                        "alertas_pausadas_ids": [str(a) for a in st.session_state.get("alertas_pausadas_ids", [])],
-                        "alerta_editando_id": st.session_state.get("alerta_editando_id"),
-                    }
-                )
-            salud = motor_estado.salud_motor()
-        except Exception:
-            salud = {"activo": False, "sano": False, "motivo": ""}
-        # Solo se le cede la grabación y el ntfy de señales si el motor está encendido Y funciona.
-        activo = bool(salud.get("sano"))
-        # Siempre se reserva el hueco en el sidebar (vacío si el motor no corre): el auto-refresco
-        # (fragmento) no puede escribir en el sidebar en un sitio que la última ejecución completa
-        # no ocupó, p. ej. si el motor arrancó después de cargar la página.
-        hueco_motor = st.sidebar.empty()
-        if activo:
-            hueco_motor.caption(
-                "🛰️ **Motor en segundo plano activo:** él graba las señales en vivo y envía las "
-                "notificaciones ntfy de señales y posiciones, aunque cierres esta ventana."
-            )
-        elif salud.get("activo"):
-            hueco_motor.warning(
-                f"⚠️ **El motor está encendido pero {salud.get('motivo') or 'no funciona bien'}.** "
-                "Mientras tanto esta ventana graba las señales y envía los avisos. Revisa `.motor/motor.log`."
-            )
-        return activo
+        return sincronizar_motor_segundo_plano(
+            params,
+            tickers_perm_vivo,
+            guardar_foto=guardar_foto,
+            firma_eval=firma_eval,
+            extra_tickers=extra_tickers,
+        )
 
     def _procesar_notificaciones(
         self,
@@ -369,159 +293,17 @@ class IntradayDashboardApp:
         motor_vivo: bool = False,
         firma_eval: str | None = None,
     ) -> None:
-        ntfy_activo = bool(params.get("ntfy_activo", True))
-        ntfy_alertas_precio = bool(params.get("ntfy_alertas_precio", True))
-        st.session_state["_notif_espejo_movil"] = False
-        if not ntfy_activo and not ntfy_alertas_precio:
-            return
-
-        tema_secret = ""
-        try:
-            tema_secret = str(st.secrets.get("NTFY_TOPIC", ""))
-        except Exception:
-            tema_secret = ""
-        tema_ntfy = str(params.get("ntfy_tema") or tema_secret).strip()
-        ntfy_alcance = str(params.get("ntfy_alcance", "General"))
-        ntfy_tipo_senal = str(params.get("ntfy_tipo_senal", "Ambas"))
-        ntfy_tickers_esp = params.get("ntfy_tickers_especificos", [])
-        ntfy_reglas_tickers = params.get("ntfy_reglas_tickers", {})
-        favoritos_actuales = list(
-            dict.fromkeys(
-                str(t).strip().upper()
-                for t in st.session_state.get(
-                    "multiselect_favoritos_ejecucion",
-                    st.session_state.get("favoritos_ejecucion", []),
-                )
-                if str(t).strip()
-            )
+        procesar_notificaciones(
+            params=params,
+            marco_activo=marco_activo,
+            datos_mtf=datos_mtf,
+            cuadro_ind=cuadro_ind,
+            cuadro_est=cuadro_est,
+            evaluaciones_pos=evaluaciones_pos,
+            cierres_auto_pos=cierres_auto_pos,
+            motor_vivo=motor_vivo,
+            firma_eval=firma_eval,
         )
-
-        # Con el motor enviando al móvil, el navegador no decide por su cuenta: repite lo que llegó al móvil
-        # (BrowserNotifier.espejar_movil), así los dos canales reciben los mismos avisos.
-        espejo_movil = bool(motor_vivo and params.get("ntfy_movil_senales", True) and tema_ntfy)
-        st.session_state["_notif_espejo_movil"] = bool(
-            espejo_movil and ntfy_activo and params.get("browser_notif_senales", False)
-        )
-
-        # Al móvil envía la interfaz solo si el motor no está; entonces usa el registro que comparte con él.
-        # Al salir de ese modo se olvida la copia en memoria, para releer lo que el motor vaya enviando.
-        posiciones_al_movil = bool(params.get("ntfy_movil_senales", True)) and not motor_vivo
-        if not posiciones_al_movil:
-            st.session_state.pop("ntfy_posiciones_movil", None)
-
-        notificador = NtfyNotifier(
-            **(
-                {"ruta_historial_posiciones": str(motor_estado.ruta_historial_posiciones_movil())}
-                if posiciones_al_movil
-                else {}
-            ),
-            tema=tema_ntfy,
-            alcance=ntfy_alcance,
-            favoritos=favoritos_actuales,
-            tickers_especificos=ntfy_tickers_esp,
-            tipo_senal=ntfy_tipo_senal,
-            reglas_tickers=ntfy_reglas_tickers,
-            alertar_senales=bool(params.get("ntfy_alertar_senales", True)),
-            alcances_avisos=params,
-            registrar_historial=True,
-            alertar_desaceleracion=bool(
-                params.get("ntfy_alertar_desaceleracion", True)
-                and params.get("deteccion_desaceleracion_activa", True)
-            ),
-            alertar_posiciones=bool(
-                params.get("ntfy_alertar_posiciones", True)
-            ),
-            aviso_divergencia=bool(
-                params.get("ntfy_aviso_divergencia", False)
-                and params.get("deteccion_divergencia_activa", True)
-            ),
-            modo_async=True,
-            # Con el motor activo, él envía las señales por ntfy (la interfaz solo al navegador)
-            ntfy_movil_senales=bool(params.get("ntfy_movil_senales", True)) and not motor_vivo,
-            ntfy_movil_alertas=bool(params.get("ntfy_movil_alertas", True)),
-            browser_senales=bool(params.get("browser_notif_senales", False)) and not espejo_movil,
-            browser_sonido_senales=True,
-            browser_alertas=bool(params.get("browser_notif_alertas", False)),
-            browser_sonido_alertas=True,
-        )
-
-        if ntfy_alertas_precio:
-            from nucleo.ciclo_vivo import motor_envia_alertas_precio
-
-            alertas_disparadas_ahora = notificador.procesar_alertas_precio(
-                marco=marco_activo,
-                datos_mtf=datos_mtf,
-                cuadro_ind=cuadro_ind,
-                params_guardar=params,
-                # Con el motor activo, él las dispara aunque esta ventana esté cerrada; aquí solo se
-                # pasan a «disparadas» las que ya envió.
-                solo_conciliar=bool(motor_vivo and motor_envia_alertas_precio(params, tema_ntfy)),
-            )
-
-            if alertas_disparadas_ahora > 0:
-                try:
-                    st.rerun(scope="app")
-                except TypeError:
-                    st.rerun()
-
-        from nucleo.ciclo_vivo import marcos_vigilados as _marcos_vigilados
-
-        if ntfy_activo:
-            from sync_scheduler import es_mercado_abierto_ny
-
-            mercado_abierto_ahora = es_mercado_abierto_ny(
-                datetime.now(ZoneInfo("America/New_York")),
-                incluir_extendido=bool(params.get("horario_extendido", False)),
-            )
-            # Fuera del horario que ves (regular o extendido) no se avisa de señales, desaceleraciones ni
-            # movimientos: se evalúa y se anota en silencio, así al abrir no llegan avisos atrasados.
-            notificador.silencioso = not mercado_abierto_ahora
-            # Sin el motor solo se puede vigilar el marco que se está viendo (el único que se calcula aquí).
-            if marco_activo in _marcos_vigilados(params):
-                notificador.procesar_cuadro(
-                    cuadro_est,
-                    marco=marco_activo,
-                    datos_mtf=datos_mtf,
-                    firma_eval=firma_eval,
-                    mercado_abierto=mercado_abierto_ahora,
-                )
-                # Resumen de señales vigentes: al cambiar ajustes, volver al marco, reactivar señales o abrir.
-                notificador.enviar_resumen_si_toca(cuadro_est, marco_activo)
-                # Avisos de la pestaña 4 (⚡ quiebre, 🔀 divergencia, 🐢 Impulso frenando) según sus casillas.
-                try:
-                    notificador.procesar_avisos_pestana3(
-                        cuadro_est,
-                        marco=marco_activo,
-                        datos_mtf=datos_mtf,
-                    )
-                except Exception:
-                    pass
-            # ⚡ Subidas y caídas fuertes (con sus propios activos y marcos).
-            try:
-                from nucleo.ciclo_vivo import avisar_movimientos
-
-                avisar_movimientos(notificador, params, datos_mtf)
-            except Exception:
-                pass
-            notificador.silencioso = False
-            # Al activar el navegador ya no se sueltan de golpe las señales vigentes: el móvil no las recibe.
-            st.session_state.pop("_browser_notif_recien_activado", None)
-            if evaluaciones_pos:
-                notificador.procesar_posiciones_abiertas(
-                    evaluaciones_pos,
-                    marco=marco_activo,
-                    estado_key=(
-                        "ntfy_posiciones_movil" if posiciones_al_movil else "ntfy_posiciones_enviadas"
-                    ),
-                )
-            if cierres_auto_pos:
-                # Los cierres automáticos los hace esta ventana, no el motor: van al móvil desde aquí
-                # (y el navegador los repite desde el historial, como el resto).
-                if espejo_movil:
-                    notificador.ntfy_movil_senales = True
-                notificador.procesar_cierres_automaticos_posiciones(
-                    cierres_auto_pos,
-                )
 
     @staticmethod
     def _render_kpis(
@@ -532,259 +314,18 @@ class IntradayDashboardApp:
         resumen_portafolio: dict | None = None,
         datos_mtf: dict | None = None,
     ) -> None:
-        veredictos_norm = (
-            cuadro_est["Veredicto"].astype(str).str.strip().str.upper()
-            if "Veredicto" in cuadro_est.columns
-            else pd.Series(dtype=str)
+        render_kpis(
+            params=params,
+            marco_activo=marco_activo,
+            cuadro_est=cuadro_est,
+            scanner_df=scanner_df,
+            resumen_portafolio=resumen_portafolio,
+            datos_mtf=datos_mtf,
         )
-        compras_accionables = cuadro_est[veredictos_norm.isin({"COMPRA", "LONG", "BUY"})]
-        ventas_accionables = cuadro_est[veredictos_norm.isin({"VENTA", "SHORT", "SELL"})]
-        compras_desac = cuadro_est[veredictos_norm == "COMPRA DESACELERANDO"]
-        ventas_desac = cuadro_est[veredictos_norm == "VENTA DESACELERANDO"]
-        accionables = cuadro_est[
-            veredictos_norm.isin({"COMPRA", "LONG", "BUY", "VENTA", "SHORT", "SELL"})
-        ]
-        n_activas = int(len(accionables))
-
-        lider_rvol = scanner_df.iloc[0]["Ticker"] if not scanner_df.empty else "-"
-        rvol_top = scanner_df.iloc[0]["RVOL_Apertura"] if not scanner_df.empty else 0.0
-
-        gestion_riesgo_activa = bool(params.get("gestion_riesgo_activa", True))
-        capital = float(params.get("capital", 0.0) or 0.0)
-        riesgo_por_op = capital * float(params.get("riesgo_pct", 0.0) or 0.0)
-        cap_disp_kpi = (
-            float(resumen_portafolio.get("capital_disponible_usd", capital))
-            if (isinstance(resumen_portafolio, dict) and int(resumen_portafolio.get("n_abiertas", 0)) > 0)
-            else None
-        )
-
-        riesgo_total = 0.0
-        n_activas_con_cap = n_activas
-        if gestion_riesgo_activa and n_activas > 0:
-            if cap_disp_kpi is not None and isinstance(datos_mtf, dict):
-                n_activas_con_cap = 0
-                for _, fila_ac in accionables.iterrows():
-                    tk_ac = str(fila_ac.get("Ticker", "")).strip().upper()
-                    ver_ac = str(fila_ac.get("Veredicto", "")).strip()
-                    df_m_ac = datos_mtf.get(tk_ac, {}).get(marco_activo) if isinstance(datos_mtf.get(tk_ac), dict) else None
-                    px_ac, atr_ac = 0.0, 0.0
-                    if isinstance(df_m_ac, pd.DataFrame) and not df_m_ac.empty:
-                        if "Close" in df_m_ac.columns:
-                            s_c = pd.to_numeric(df_m_ac["Close"], errors="coerce").dropna()
-                            if not s_c.empty:
-                                px_ac = float(s_c.iloc[-1])
-                        for col_a in ("ATR", "ATR_14"):
-                            if col_a in df_m_ac.columns:
-                                s_a = pd.to_numeric(df_m_ac[col_a], errors="coerce").dropna()
-                                if not s_a.empty and float(s_a.iloc[-1]) > 0.0:
-                                    atr_ac = float(s_a.iloc[-1])
-                                    break
-                    orb_h_ac, orb_l_ac = None, None
-                    df_5m_ac = datos_mtf.get(tk_ac, {}).get("5m") if isinstance(datos_mtf.get(tk_ac), dict) else None
-                    if isinstance(df_5m_ac, pd.DataFrame) and not df_5m_ac.empty:
-                        try:
-                            fechas_5m_ac = (
-                                df_5m_ac["Fecha"]
-                                if "Fecha" in df_5m_ac.columns
-                                else pd.Series(df_5m_ac.index.date, index=df_5m_ac.index)
-                            )
-                            orb_df_ac = df_5m_ac[
-                                fechas_5m_ac == fechas_5m_ac.max()
-                            ].between_time("09:30", "09:44")
-                            if not orb_df_ac.empty:
-                                orb_h_ac = float(orb_df_ac["High"].max())
-                                orb_l_ac = float(orb_df_ac["Low"].min())
-                        except Exception:
-                            pass
-                    calc_ac = recalcular_fila_ejecucion(
-                        precio=px_ac,
-                        atr=atr_ac,
-                        veredicto=ver_ac,
-                        df_marco=df_m_ac,
-                        orb_high=orb_h_ac,
-                        orb_low=orb_l_ac,
-                        params=params,
-                        capital_disponible=cap_disp_kpi,
-                    )
-                    if calc_ac.get("accionable") and calc_ac.get("riesgo_usd") is not None:
-                        riesgo_total += float(calc_ac["riesgo_usd"])
-                        n_activas_con_cap += 1
-            elif "Riesgo_USD" in accionables.columns:
-                serie_r = pd.to_numeric(accionables["Riesgo_USD"], errors="coerce").dropna()
-                riesgo_total = (
-                    float(serie_r.sum())
-                    if not serie_r.empty
-                    else float(n_activas * riesgo_por_op)
-                )
-            else:
-                riesgo_total = float(n_activas * riesgo_por_op)
-        pct_cta = (riesgo_total / capital) * 100.0 if (gestion_riesgo_activa and capital > 0.0) else 0.0
-
-        col1, col2, col3, col4, col5 = st.columns(5)
-        col1.metric("Marco", marco_activo)
-        if len(compras_desac) > 0:
-            try:
-                col2.metric(
-                    "🟢 Compras",
-                    f"{len(compras_accionables)}",
-                    delta=f"{len(compras_desac)} desacelerando",
-                    delta_color="off",
-                    delta_arrow="off",
-                )
-            except TypeError:
-                col2.metric(
-                    "🟢 Compras",
-                    f"{len(compras_accionables)}",
-                    delta=f"{len(compras_desac)} desacelerando",
-                    delta_color="off",
-                )
-        else:
-            col2.metric("🟢 Compras", f"{len(compras_accionables)}")
-        if len(ventas_desac) > 0:
-            try:
-                col3.metric(
-                    "🔴 Ventas",
-                    f"{len(ventas_accionables)}",
-                    delta=f"{len(ventas_desac)} desacelerando",
-                    delta_color="off",
-                    delta_arrow="off",
-                )
-            except TypeError:
-                col3.metric(
-                    "🔴 Ventas",
-                    f"{len(ventas_accionables)}",
-                    delta=f"{len(ventas_desac)} desacelerando",
-                    delta_color="off",
-                )
-        else:
-            col3.metric("🔴 Ventas", f"{len(ventas_accionables)}")
-        col4.metric("Líder RVOL", f"{lider_rvol} {rvol_top:.1f}x")
-        if not gestion_riesgo_activa:
-            col5.metric(
-                "Riesgo / op.",
-                "Off",
-                help="La gestión de riesgo está desactivada: actívala en 💼 Gestión de Riesgo (barra lateral) "
-                "para ver el riesgo y el tamaño de cada operación.",
-            )
-        elif n_activas > 0:
-            if cap_disp_kpi is not None and n_activas_con_cap == 0:
-                delta_txt = "Sin capital disponible"
-            else:
-                delta_txt = f"{n_activas_con_cap} act · ${riesgo_total:,.0f} ({pct_cta:.1f}%)"
-            try:
-                col5.metric(
-                    "Riesgo / op.",
-                    f"${riesgo_por_op:,.2f}",
-                    delta=delta_txt,
-                    delta_color="inverse" if pct_cta > 2.0 else "off",
-                    delta_arrow="off",
-                )
-            except TypeError:
-                col5.metric(
-                    "Riesgo / op.",
-                    f"${riesgo_por_op:,.2f}",
-                    delta=delta_txt,
-                    delta_color="inverse" if pct_cta > 2.0 else "off",
-                )
-        else:
-            col5.metric(
-                "Riesgo / op.",
-                f"${riesgo_por_op:,.2f}",
-            )
-
-        slot_aviso_riesgo = st.empty()
-        avisos_riesgo = []
-        if gestion_riesgo_activa and (n_activas >= 3 or pct_cta > 2.0):
-            if n_activas == 1:
-                avisos_riesgo.append(
-                    f"⚠️ Riesgo elevado: hay **1** señal activa por "
-                    f"**\\${riesgo_total:,.2f}** (**{pct_cta:.2f}%** de la cuenta)."
-                )
-            else:
-                avisos_riesgo.append(
-                    f"⚠️ Riesgo simultáneo: hay **{n_activas}** señales activas que suman "
-                    f"**\\${riesgo_total:,.2f}** (**{pct_cta:.2f}%** de la cuenta). "
-                    "Si los activos se mueven juntos (mismo sector o índice), considera elegir solo los de mejor confluencia o reducir tamaño."
-                )
-        if isinstance(resumen_portafolio, dict) and gestion_riesgo_activa:
-            r_ab = float(resumen_portafolio.get("riesgo_abierto_usd", 0.0))
-            r_ab_pct = float(resumen_portafolio.get("riesgo_abierto_pct", 0.0))
-            n_ab = int(resumen_portafolio.get("n_abiertas", 0))
-            if n_ab > 0 and r_ab_pct > 2.0:
-                avisos_riesgo.append(
-                    f"💼 Riesgo abierto real elevado: tus **{n_ab}** posiciones activas comprometen "
-                    f"**\\${r_ab:,.2f}** (**{r_ab_pct:.2f}%** de la cuenta)."
-                )
-        if avisos_riesgo:
-            slot_aviso_riesgo.warning("  \n".join(avisos_riesgo))
-        else:
-            slot_aviso_riesgo.empty()
 
     @staticmethod
     def _formatear_barra_estado(estado: dict, ahora_epoch: float) -> str:
-        hora_descarga = str(estado.get("hora_descarga_ny", "-"))
-        ultima_vela = str(estado.get("ultima_vela", "-"))
-        auto_activo = bool(estado.get("auto_activo", True))
-        modo_replay = bool(estado.get("modo_replay", False))
-        etq_replay = str(estado.get("etq_replay", ""))
-        grabar_activo = bool(estado.get("grabar_activo", False))
-        grabar_retro_activo = bool(estado.get("grabar_retro_activo", False))
-        macro_txt = str(estado.get("macro_txt", "Normal / Neutral"))
-        intervalo_seg = int(estado.get("intervalo_seg", 300))
-        buffer_seg = int(estado.get("buffer_seg", 15))
-        prox_reint_ts = estado.get("proximo_reintento_ts")
-        intento_sync = int(estado.get("intento_sync", 0))
-        max_reintentos = int(estado.get("max_reintentos", 3))
-        frescura = estado.get("frescura") or {}
-
-        badge_sync = ""
-        if modo_replay:
-            estado_auto = "Pausado (Replay)"
-        elif auto_activo:
-            prox_ts = proximo_cierre_epoch(
-                ahora_epoch, intervalo_seg=intervalo_seg, buffer_seg=buffer_seg
-            )
-            prox_hora_ny = datetime.fromtimestamp(prox_ts, tz=TZ_NY).strftime(
-                "%H:%M:%S"
-            )
-            restante_txt = formatear_cuenta_regresiva(max(0.0, prox_ts - ahora_epoch))
-            estado_auto = f"Alineado ({prox_hora_ny} NY · en {restante_txt})"
-            if estado.get("descarga_fondo_pendiente"):
-                badge_sync = " | **⏳ Descargando vela nueva en segundo plano…**"
-            elif prox_reint_ts is not None:
-                espera_reint = max(0, int(round(float(prox_reint_ts) - ahora_epoch)))
-                intento_sig = min(max_reintentos, intento_sync + 1)
-                badge_sync = (
-                    f" | **⏳ Reintento {intento_sig}/{max_reintentos} en {espera_reint}s "
-                    "(esperando vela nueva)**"
-                )
-            elif frescura.get("datos_retrasados"):
-                desf = int(frescura.get("desfase_velas_5m", 0))
-                etq_velas = "vela" if desf == 1 else "velas"
-                badge_sync = f" | **⚠️ Desfase Yahoo ({desf} {etq_velas} 5m)**"
-            elif not frescura.get("mercado_abierto", True):
-                badge_sync = " | Mercado cerrado"
-        else:
-            estado_auto = "Pausado"
-
-        if grabar_retro_activo:
-            badge_grabacion = " | **📼 GRABANDO RETROSPECTIVA**"
-        elif grabar_activo:
-            badge_grabacion = " | **🔴 GRABANDO SEÑALES**"
-        else:
-            badge_grabacion = ""
-        replay_fict = bool(estado.get("replay_ficticias", False))
-        badge_fict = " · **🧪 BACKTESTING**" if (modo_replay and replay_fict) else ""
-        badge_replay = (
-            f" | **⏪ REPLAY: {etq_replay}**{badge_fict}"
-            if (modo_replay and etq_replay)
-            else ""
-        )
-        return (
-            f"🕒 Descarga: **{hora_descarga}** | Última vela: **{ultima_vela}** | "
-            f"Auto-refresco: **{estado_auto}**{badge_sync} | Macro: **{macro_txt}**"
-            f"{badge_grabacion}{badge_replay}"
-        )
+        return formatear_barra_estado(estado, ahora_epoch)
 
     @staticmethod
     def _obtener_datos_replay_cacheados(
@@ -794,34 +335,13 @@ class IntradayDashboardApp:
         base_key_replay: tuple,
         cache_snap,
     ) -> dict:
-        """Recorta incrementalmente solo tickers nuevos y descarta los removidos en Modo Replay."""
-        if (
-            isinstance(cache_snap, tuple)
-            and len(cache_snap) == 2
-            and cache_snap[0] == base_key_replay
-            and isinstance(cache_snap[1], dict)
-        ):
-            snap_prev = cache_snap[1]
-        else:
-            snap_prev = {}
-
-        faltantes = {
-            tk: info for tk, info in datos_mtf_raw.items() if tk not in snap_prev
-        }
-        if faltantes:
-            recortados_nuevos = recortar_datos_mtf_en_instante(
-                faltantes, replay_ts_iso, marco_activo=marco_activo
-            )
-            snap_actualizado = dict(snap_prev)
-            snap_actualizado.update(recortados_nuevos)
-        else:
-            snap_actualizado = snap_prev
-
-        return {
-            tk: snap_actualizado[tk]
-            for tk in datos_mtf_raw.keys()
-            if tk in snap_actualizado
-        }
+        return recortar_datos_replay_incremental(
+            datos_mtf_raw,
+            replay_ts_iso,
+            marco_activo,
+            base_key_replay,
+            cache_snap,
+        )
 
     @staticmethod
     def _programar_precalculo_replay(
@@ -835,54 +355,16 @@ class IntradayDashboardApp:
         params_eval: dict,
         firma_eval_en_instante,
     ) -> None:
-        """Lanza el precálculo (recorte + Cuadro) de las 3 velas siguientes y las 3 anteriores del Replay."""
-        try:
-            iso_lista = [ts.isoformat() for ts in instantes_raw]
-            if replay_ts_iso not in iso_lista:
-                return
-            i = iso_lista.index(replay_ts_iso)
-            # 3 velas adelante y 3 atrás, de la más cercana a la más lejana (adelante primero).
-            # Las que ya estén hechas se omiten, así que en cada paso solo se calcula la que falta.
-            vecinos = [
-                j for j in (i + 1, i + 2, i - 1, i + 3, i - 2, i - 3) if 0 <= j < len(iso_lista)
-            ]
-            if not vecinos:
-                return
-            estado_ui = {
-                k: st.session_state[k]
-                for k in retro_background.CLAVES_ESTADO_EVALUADOR
-                if k in st.session_state
-            }
-            ver = int(st.session_state.get("_replay_cache_ver", 0))
-            trabajos = []
-            for j in vecinos:
-                ts_j = iso_lista[j]
-                clave_replay_j = (sig_raw, str(marco_activo), ts_j, ver)
-                # La firma incluye el instante del Replay: se rehace para el vecino.
-                clave_eval_j = (
-                    cache_key_tableros[:2]
-                    + (ts_j,)
-                    + cache_key_tableros[3:5]
-                    + (firma_eval_en_instante(ts_j),)
-                    + cache_key_tableros[6:]
-                )
-                params_j = dict(params_eval)
-                if "replay_ts_iso" in params_j:
-                    params_j["replay_ts_iso"] = ts_j
-                trabajos.append(
-                    {
-                        "clave_datos": (clave_replay_j, tuple(datos_mtf_raw.keys())),
-                        "clave_eval": clave_eval_j,
-                        "datos_raw": datos_mtf_raw,
-                        "ts_iso": ts_j,
-                        "marco": str(marco_activo),
-                        "params": params_j,
-                        "estado_ui": dict(estado_ui),
-                    }
-                )
-            replay_prefetch.programar(trabajos)
-        except Exception:
-            pass
+        programar_precalculo_replay(
+            instantes_raw=instantes_raw,
+            replay_ts_iso=replay_ts_iso,
+            sig_raw=sig_raw,
+            marco_activo=marco_activo,
+            datos_mtf_raw=datos_mtf_raw,
+            cache_key_tableros=cache_key_tableros,
+            params_eval=params_eval,
+            firma_eval_en_instante=firma_eval_en_instante,
+        )
 
     def _render_contenido_datos(self, params: dict):
         # Mientras se dibuja, el precálculo del Replay en segundo plano se pausa (no compite).
@@ -1147,77 +629,7 @@ class IntradayDashboardApp:
         datos_mtf_visibles = {
             tk: datos_mtf[tk] for tk in tickers_visibles if tk in datos_mtf
         }
-        claves_ignorar_eval = {
-            "vistas",
-            # Solo cambian lo que se muestra (columna y avisos de divergencia), no la evaluación.
-            "deteccion_divergencia_activa",
-            "deteccion_divergencia_activa_guardado",
-            "ocultar_favoritos",
-            "favoritos_ejecucion",
-            "filtro_filas_modo",
-            "filtro_filas_especificos",
-            "hm_filtro_estados_activo",
-            "hm_chk_long_alcista",
-            "hm_chk_neutral",
-            "hm_chk_short_bajista",
-            "hm_subconjuntos_estados",
-            "hm_orden_metricas",
-            "tc_tab1_ejecucion",
-            "tc_premarket_scan",
-            "tc_tab2_vol_diag",
-            "tc_hist_senales",
-            "tc_pos_abiertas",
-            "auto_refresh",
-            "auto_guardar_config",
-            "sync_buffer_seg",
-            "grabar_senales",
-            "grabar_vivo_alcance",
-            "grabar_vivo_tickers",
-            "grabar_retrospectiva",
-            "grabar_retro_alcance",
-            "grabar_retro_tickers",
-            "grabar_direccion",
-            "retro_fin_ts_iso",
-            "replay_operaciones_ficticias",
-            "ntfy_activo",
-            "ntfy_movil_senales",
-            "ntfy_movil_alertas",
-            "browser_notif_senales",
-            "browser_sonido_senales",
-            "browser_notif_alertas",
-            "browser_sonido_alertas",
-            "ntfy_tema",
-            "ntfy_alcance",
-            "ntfy_tipo_senal",
-            "ntfy_tickers_especificos",
-            "ntfy_reglas_tickers",
-            "ntfy_alertar_desaceleracion",
-            "ntfy_alertar_posiciones",
-            "ntfy_aviso_divergencia",
-            "ntfy_alertar_senales",
-            *alcances_avisos.CLAVES_CFG,
-            "ntfy_mov_activo",
-            "ntfy_mov_direccion",
-            "ntfy_mov_marcos",
-            "ntfy_mov_pct",
-            # Ajustes guardados de cada marco y marcos vigilados: no cambian la evaluación del que se ve
-            # (sus propios valores ya están en params).
-            "config_por_marco",
-            "eval_por_marco",
-            "ntfy_por_marco",
-            "ntfy_marcos_vigilados",
-            "ntfy_mov_alcance",
-            "ntfy_mov_tickers",
-            "ntfy_alertas_precio",
-            "alertas_precio_activas",
-            "alertas_precio_disparadas",
-            "condiciones_cierre_default",
-            "limite_perdida_diaria_activo",
-            "limite_perdida_diaria_tipo",
-            "limite_perdida_diaria_valor",
-            "limite_perdidas_seguidas",
-            "limite_perdida_incluir_flotante",
-        }
+        claves_ignorar_eval = CLAVES_IGNORAR_EVAL
         if not bool(params.get("gestion_riesgo_activa", True)):
             _sig_rr_off = (False, 1.0)
             _mem_r_off = normalizar_multiplo_r(
@@ -1590,236 +1002,23 @@ class IntradayDashboardApp:
             favoritos=favoritos_grabacion,
         )
 
-        # 1) Si se salió de Modo Replay con la grabación retrospectiva activa,
-        #    completar el barrido desde la última vela adelantada (o la inicial)
-        #    hasta el instante de fin indicado (o hasta el presente si no se indicó fin).
-        #    El barrido se ejecuta en un hilo en segundo plano (ui/retro_background.py):
-        #    la interfaz no se bloquea y el avance se muestra en el sidebar (sección Replay).
-        retro_background.consumir_resultado_en_sesion(st.session_state)
-
-        barrido_pend = (
-            st.session_state.get("_retro_barrido_pendiente")
-            if not modo_replay and not retro_background.hay_trabajo_en_curso()
-            else None
+        ejecutar_grabacion_vivo_y_retro(
+            params=params,
+            marco_activo=marco_activo,
+            modo_replay=modo_replay,
+            motor_vivo=motor_vivo,
+            grabar_activo=grabar_activo,
+            grabar_retro_activo=grabar_retro_activo,
+            replay_ts_iso=replay_ts_iso,
+            instantes_raw=instantes_raw,
+            datos_mtf_raw=datos_mtf_raw,
+            datos_mtf=datos_mtf,
+            cuadro_ind=cuadro_ind,
+            cuadro_est=cuadro_est,
+            favoritos_grabacion=favoritos_grabacion,
+            tickers_perm_vivo=tickers_perm_vivo,
+            tickers_perm_retro=tickers_perm_retro,
         )
-        if isinstance(barrido_pend, dict) and barrido_pend.get("max_ts_iso"):
-            marco_bar = str(barrido_pend.get("marco") or marco_activo)
-            inst_bar = obtener_instantes_disponibles(
-                datos_mtf_raw, marco=marco_bar, tickers=params.get("tickers")
-            )
-            fin_bar_iso = str(barrido_pend.get("fin_ts_iso") or "").strip() or None
-            tickers_perm_bar = SignalHistoryManager.resolver_tickers_permitidos_grabacion(
-                barrido_pend.get("alcance_retro", params.get("grabar_retro_alcance", "Todos los activos")),
-                tickers_especificos=barrido_pend.get("tickers_retro", params.get("grabar_retro_tickers", [])),
-                favoritos=barrido_pend.get("favoritos_retro", favoritos_grabacion),
-            )
-            etq_dest = "el presente"
-            if fin_bar_iso:
-                ts_f_b = SignalHistoryManager._normalizar_ts_ny_seguro(fin_bar_iso)
-                if ts_f_b is not None:
-                    etq_dest = (
-                        ts_f_b.strftime("%Y-%m-%d")
-                        if marco_bar in ("1D", "1W")
-                        else ts_f_b.strftime("%Y-%m-%d %H:%M NY")
-                    )
-            estado_ui_bg = {
-                k: st.session_state[k]
-                for k in retro_background.CLAVES_ESTADO_EVALUADOR
-                if k in st.session_state
-            }
-            if retro_background.iniciar_trabajo(
-                instantes=inst_bar,
-                datos_mtf_raw=datos_mtf_raw,
-                marco=marco_bar,
-                params=params,
-                desde_ts_iso=str(barrido_pend["max_ts_iso"]),
-                hasta_ts_iso=fin_bar_iso,
-                incluir_desde=not bool(barrido_pend.get("inicial_evaluada", False)),
-                tickers_permitidos=tickers_perm_bar,
-                estado_ui=estado_ui_bg,
-                etiqueta_destino=etq_dest,
-            ):
-                st.session_state.pop("_retro_barrido_pendiente", None)
-                st.session_state.pop("_retro_msg_sidebar", None)
-                # Volver a dibujar para que el sidebar muestre la barra de avance (el hilo sigue corriendo)
-                try:
-                    st.rerun(scope="app")
-                except TypeError:
-                    st.rerun()
-
-        # 2) Grabación retrospectiva en vivo paso a paso dentro de Modo Replay
-        #    (solo hacia adelante en el tiempo; retroceder no graba nada ni baja max_ts).
-        if modo_replay and grabar_retro_activo and replay_ts_iso:
-            sesion_r = st.session_state.get("_retro_sesion")
-            if not isinstance(sesion_r, dict) or not sesion_r.get("activa"):
-                sesion_r = {
-                    "activa": True,
-                    "inicio_ts_iso": replay_ts_iso,
-                    "max_ts_iso": replay_ts_iso,
-                    "fin_ts_iso": str(params.get("retro_fin_ts_iso") or ""),
-                    "inicial_evaluada": False,
-                    "marco": str(marco_activo),
-                }
-                st.session_state["_retro_sesion"] = sesion_r
-            ts_act_r = SignalHistoryManager._normalizar_ts_ny_seguro(replay_ts_iso)
-            ts_max_r = SignalHistoryManager._normalizar_ts_ny_seguro(
-                sesion_r.get("max_ts_iso") or sesion_r.get("inicio_ts_iso") or replay_ts_iso
-            )
-            fin_iso_r = str(
-                params.get("retro_fin_ts_iso") or sesion_r.get("fin_ts_iso") or ""
-            ).strip()
-            ts_fin_r = (
-                SignalHistoryManager._normalizar_ts_ny_seguro(fin_iso_r)
-                if fin_iso_r
-                else None
-            )
-            ts_ini_r = SignalHistoryManager._normalizar_ts_ny_seguro(
-                sesion_r.get("inicio_ts_iso") or replay_ts_iso
-            )
-            nuevas_retro = 0
-            # Si hay una grabación retrospectiva procesándose en segundo plano, no se graba nada en este
-            # ciclo: al terminar, el siguiente paso cubre el hueco desde la última vela grabada.
-            retro_bg_ocupado = retro_background.hay_trabajo_en_curso()
-
-            def _barrido_retro_replay(desde_ts, hasta_ts, incluir: bool) -> tuple[int, str | None]:
-                """Saltos cortos se graban al momento; saltos largos se procesan en segundo plano."""
-                n_velas = len(
-                    SignalHistoryManager.seleccionar_instantes_retrospectivos(
-                        instantes_raw,
-                        desde_ts_iso=desde_ts.isoformat(),
-                        hasta_ts_iso=hasta_ts.isoformat(),
-                        incluir_desde=incluir,
-                    )
-                )
-                if n_velas > _MAX_VELAS_RETRO_EN_LINEA:
-                    estado_ui_bg = {
-                        k: st.session_state[k]
-                        for k in retro_background.CLAVES_ESTADO_EVALUADOR
-                        if k in st.session_state
-                    }
-                    if retro_background.iniciar_trabajo(
-                        instantes=instantes_raw,
-                        datos_mtf_raw=datos_mtf_raw,
-                        marco=marco_activo,
-                        params=params,
-                        desde_ts_iso=desde_ts.isoformat(),
-                        hasta_ts_iso=hasta_ts.isoformat(),
-                        incluir_desde=incluir,
-                        tickers_permitidos=tickers_perm_retro,
-                        estado_ui=estado_ui_bg,
-                        etiqueta_destino=hasta_ts.strftime("%Y-%m-%d %H:%M NY"),
-                    ):
-                        st.session_state["_retro_bg_recien_lanzada"] = True
-                        st.session_state.pop("_retro_msg_sidebar", None)
-                        return 0, hasta_ts.isoformat()
-                    return 0, None
-                res_l = SignalHistoryManager.ejecutar_barrido_retrospectivo(
-                    instantes=instantes_raw,
-                    datos_mtf_raw=datos_mtf_raw,
-                    marco=marco_activo,
-                    params=params,
-                    desde_ts_iso=desde_ts.isoformat(),
-                    hasta_ts_iso=hasta_ts.isoformat(),
-                    incluir_desde=incluir,
-                    recortador_fn=recortar_datos_mtf_en_instante,
-                    evaluador_fn=MarketDataService.construir_advisor_y_tableros,
-                    snapshot_actual=(replay_ts_iso, cuadro_est, cuadro_ind, datos_mtf),
-                    tickers_permitidos=tickers_perm_retro,
-                )
-                return int(res_l["senales_nuevas"]), res_l.get("ultimo_ts_iso") or hasta_ts.isoformat()
-
-            antes_del_inicio_r = (
-                ts_act_r is not None and ts_ini_r is not None and ts_act_r < ts_ini_r
-            )
-            if antes_del_inicio_r:
-                # Retroceder antes del instante en que se inició la grabación: no se graba nada.
-                # La sesión queda lista para volver a grabar desde el inicio cuando el Replay lo alcance.
-                sesion_r["max_ts_iso"] = ts_ini_r.isoformat()
-                sesion_r["inicial_evaluada"] = False
-                sesion_r["antes_del_inicio"] = True
-                # El aviso se muestra en el sidebar, sección Modo Replay.
-                ts_act_r = None  # omite la grabación en este ciclo
-            elif retro_bg_ocupado:
-                ts_act_r = None  # esperar a que termine la grabación en segundo plano
-            elif sesion_r.pop("antes_del_inicio", False) and ts_act_r is not None and ts_ini_r is not None:
-                # Volvió al rango de grabación: graba desde el inicio (inclusive) hasta la vela actual
-                ts_tope_ini = min(ts_act_r, ts_fin_r) if ts_fin_r is not None else ts_act_r
-                if ts_tope_ini >= ts_ini_r:
-                    nuevas_retro, ult_ini = _barrido_retro_replay(ts_ini_r, ts_tope_ini, True)
-                    sesion_r["max_ts_iso"] = ult_ini or ts_ini_r.isoformat()
-                    sesion_r["inicial_evaluada"] = True
-                    ts_act_r = None  # ya evaluado en este ciclo
-            if (
-                ts_act_r is not None
-                and ts_max_r is not None
-                and ts_act_r < ts_max_r
-                and bool(sesion_r.get("inicial_evaluada", False))
-            ):
-                # Retroceder en el Replay rebobina la sesión: se vuelve a grabar desde esta vela al avanzar
-                # (p. ej. tras borrar entradas). Los duplicados se evitan por ticker/día/marco/dirección.
-                sesion_r["max_ts_iso"] = ts_act_r.isoformat()
-                sesion_r["inicial_evaluada"] = False
-                ts_max_r = ts_act_r
-            if ts_act_r is not None and ts_max_r is not None:
-                if not bool(sesion_r.get("inicial_evaluada", False)):
-                    if ts_fin_r is None or ts_act_r <= ts_fin_r:
-                        nuevas_retro = SignalHistoryManager.registrar_senales_desde_cuadro(
-                            cuadro_est=cuadro_est,
-                            marco=marco_activo,
-                            datos_mtf=datos_mtf,
-                            cuadro_ind=cuadro_ind,
-                            grabar_activo=True,
-                            params=params,
-                            origen="Retrospectiva",
-                            tickers_permitidos=tickers_perm_retro,
-                        )
-                        sesion_r["max_ts_iso"] = ts_act_r.isoformat()
-                    sesion_r["inicial_evaluada"] = True
-                elif ts_act_r > ts_max_r:
-                    ts_tope_r = (
-                        min(ts_act_r, ts_fin_r) if ts_fin_r is not None else ts_act_r
-                    )
-                    if ts_tope_r > ts_max_r:
-                        nuevas_retro, ult_adv = _barrido_retro_replay(ts_max_r, ts_tope_r, False)
-                        if ult_adv:
-                            sesion_r["max_ts_iso"] = ult_adv
-            if st.session_state.pop("_retro_bg_recien_lanzada", False):
-                nuevas_retro = max(nuevas_retro, 1)  # redibujar para mostrar la barra de avance
-            if nuevas_retro > 0:
-                try:
-                    st.rerun(scope="app")
-                except TypeError:
-                    st.rerun()
-
-        if grabar_activo and not modo_replay and not motor_vivo:
-            nuevas_grabadas = SignalHistoryManager.registrar_senales_desde_cuadro(
-                cuadro_est=cuadro_est,
-                marco=marco_activo,
-                datos_mtf=datos_mtf,
-                cuadro_ind=cuadro_ind,
-                grabar_activo=True,
-                claves_suprimidas=st.session_state.get("_senales_suprimidas"),
-                params=params,
-                origen="En vivo",
-                tickers_permitidos=tickers_perm_vivo,
-            )
-            if nuevas_grabadas > 0:
-                try:
-                    st.rerun(scope="app")
-                except TypeError:
-                    st.rerun()
-
-        slot_fb_retro = st.empty()
-        fb_retro_top = st.session_state.pop("_retro_feedback", None)
-        if isinstance(fb_retro_top, (tuple, list)) and len(fb_retro_top) == 2:
-            if fb_retro_top[0] == "success":
-                slot_fb_retro.success(fb_retro_top[1])
-            elif fb_retro_top[0] == "error":
-                slot_fb_retro.error(fb_retro_top[1])
-            else:
-                slot_fb_retro.info(fb_retro_top[1])
-        else:
-            slot_fb_retro.empty()
 
         if not modo_replay:
             self._procesar_notificaciones(
@@ -2108,27 +1307,11 @@ class IntradayDashboardApp:
             contenedor=slot_browser_notif,
         )
 
+
     def run(self):
         params = self.sidebar.render()
         render_panel_notificaciones()
-        # Sidebar en violeta oscuro mientras el Modo Replay está activo (no es mercado en vivo).
-        # El elemento se dibuja SIEMPRE (vacío fuera de Replay): si solo existiera en Replay, al entrar o
-        # salir todo lo de debajo cambiaría de posición, Streamlit reconstruiría la página entera y el
-        # navegador volvería arriba del todo.
-        css_replay = (
-            """
-                [data-testid="stSidebar"] > div:first-child,
-                [data-testid="stSidebar"] {
-                    background-color: #1e1533 !important;
-                }
-                [data-testid="stSidebar"] {
-                    border-right: 3px solid #8b5cf6 !important;
-                }
-            """
-            if params.get("modo_replay", False)
-            else ""
-        )
-        st.markdown(f"<style>{css_replay}</style>", unsafe_allow_html=True)
+        inyectar_css_replay(bool(params.get("modo_replay", False)))
         st.title("🤖 Warren Strategy")
         inyectar_bloqueo_orden_cabeceras()
 
@@ -2226,180 +1409,10 @@ class IntradayDashboardApp:
         # Si una ejecución se interrumpe con st.rerun(), el aviso se conserva y se vuelve a mostrar.
         st.session_state.pop("_preset_feedback_ultimo_ciclo", None)
 
-    # La lógica se instala en la PÁGINA PRINCIPAL (no en el iframe): cuando Streamlit vuelve a
-    # montar las pestañas (p. ej. al entrar/salir de Modo Replay) el iframe se recrea y todo lo
-    # que viviera en él (listeners, temporizadores) deja de funcionar.
-    _JS_MEMORIA_TAB_PRINCIPAL = """<html><body><script>
-(function() {
-  try {
-    const hostWin = window.parent;
-    const doc = hostWin.document;
-    const VERSION = 3;
-    if (hostWin.__warrenTabMemV === VERSION) { return; }
-    hostWin.__warrenTabMemV = VERSION;
-
-    const logica = function() {
-      const hostWin = window;
-      const doc = document;
-      const LS_KEY = "warren_tab_principal_idx";
-      // La pestaña se recuerda por su nombre: así sobrevive a que se añadan o reordenen pestañas.
-      // LS_KEY guarda además su posición, para la URL cuando las pestañas aún no se han dibujado.
-      const LS_NOMBRE = "warren_tab_principal_nombre";
-      // Orden de las pestañas antes de existir 2️⃣ Portafolio: traduce una posición guardada por la versión anterior.
-      const NOMBRES_ANTIGUOS = ["Radar y Decisión", "Volumen e Indicadores", "Gráfico y Estructura",
-                                "Señales y Calibración", "Posiciones y Diario"];
-      const QP = "tab";
-      const MARCA = "Radar y Decisi";
-      const SEL_TAB = '[data-testid="stTab"], [data-baseweb="tab"], button[role="tab"]';
-      const SEL_CONT = '[data-testid="stTabs"], [data-baseweb="tab-list"]';
-
-      const tabsPrincipales = function() {
-        const contenedores = doc.querySelectorAll(SEL_CONT);
-        for (const cont of contenedores) {
-          const tabs = Array.from(cont.querySelectorAll(SEL_TAB)).filter(function(t) {
-            return t.closest(SEL_CONT) === cont;
-          });
-          for (const t of tabs) {
-            if ((t.innerText || "").indexOf(MARCA) !== -1) { return tabs; }
-          }
-        }
-        return null;
-      };
-      const nombreDe = function(tab) {
-        return (tab.innerText || "").replace(/^[^A-Za-zÁÉÍÓÚÑáéíóúñ]+/, "").trim();
-      };
-      const leerNombre = function() {
-        try { return hostWin.localStorage.getItem(LS_NOMBRE) || ""; } catch (err) { return ""; }
-      };
-      const leerGuardada = function() {
-        // Con las pestañas dibujadas, la posición sale del nombre (y se actualiza la guardada).
-        const nombre = leerNombre();
-        const tabs = nombre ? tabsPrincipales() : null;
-        if (tabs) {
-          const pos = tabs.findIndex(function(t) { return nombreDe(t) === nombre; });
-          if (pos !== -1) {
-            try { hostWin.localStorage.setItem(LS_KEY, String(pos + 1)); } catch (err) {}
-            return pos + 1;
-          }
-        }
-        try {
-          const v = parseInt(hostWin.localStorage.getItem(LS_KEY) || "", 10);
-          return (v >= 1 && v <= 9) ? v : null;
-        } catch (err) { return null; }
-      };
-      try {
-        if (!leerNombre()) {
-          const v = parseInt(hostWin.localStorage.getItem(LS_KEY) || "", 10);
-          if (v >= 1 && v <= NOMBRES_ANTIGUOS.length) {
-            // Memoria de la versión anterior (solo posición): se traduce a nombre y a su posición nueva.
-            hostWin.localStorage.setItem(LS_NOMBRE, NOMBRES_ANTIGUOS[v - 1]);
-            hostWin.localStorage.setItem(LS_KEY, String(v === 1 ? 1 : v + 1));
-          } else {
-            // Si aún no hay nada guardado, se toma la pestaña de la URL (?tab=N).
-            const u = parseInt(new hostWin.URL(hostWin.location.href).searchParams.get(QP) || "", 10);
-            if (u >= 1 && u <= 9) { hostWin.localStorage.setItem(LS_KEY, String(u)); }
-          }
-        }
-      } catch (err) {}
-
-      // Mantener ?tab=N en la URL: Streamlit reescribe la URL al cambiar sus query params.
-      const conTab = function(url) {
-        const idx = leerGuardada();
-        if (!idx) { return url; }
-        try {
-          const u = new hostWin.URL(url == null ? hostWin.location.href : String(url), hostWin.location.href);
-          u.searchParams.set(QP, String(idx));
-          return u.toString();
-        } catch (err) { return url; }
-      };
-      const origReplace = hostWin.history.replaceState.bind(hostWin.history);
-      const origPush = hostWin.history.pushState.bind(hostWin.history);
-      hostWin.history.replaceState = function(state, title, url) { return origReplace(state, title, conTab(url)); };
-      hostWin.history.pushState = function(state, title, url) { return origPush(state, title, conTab(url)); };
-      const fijarUrl = function() { try { origReplace(hostWin.history.state, "", conTab(null)); } catch (err) {} };
-
-      const guardar = function(pos) {
-        try {
-          hostWin.localStorage.setItem(LS_KEY, String(pos + 1));
-          const tabs = tabsPrincipales();
-          if (tabs && tabs[pos]) { hostWin.localStorage.setItem(LS_NOMBRE, nombreDe(tabs[pos])); }
-        } catch (err) {}
-        fijarUrl();
-      };
-
-      // Guardar la pestaña que elige el usuario (clic o teclado).
-      doc.addEventListener("click", function(e) {
-        if (!e.isTrusted) { return; }
-        const tab = e.target && e.target.closest ? e.target.closest(SEL_TAB) : null;
-        if (!tab) { return; }
-        const tabs = tabsPrincipales();
-        const pos = tabs ? tabs.indexOf(tab) : -1;
-        if (pos !== -1) { guardar(pos); }
-      }, true);
-      doc.addEventListener("keyup", function(e) {
-        if (!e.isTrusted) { return; }
-        if (!e.target || !e.target.closest || !e.target.closest(SEL_TAB)) { return; }
-        const tabs = tabsPrincipales();
-        if (!tabs) { return; }
-        const pos = tabs.findIndex(function(t) { return t.getAttribute("aria-selected") === "true"; });
-        if (pos !== -1) { guardar(pos); }
-      }, true);
-
-      // Vigilante: si las pestañas se vuelven a montar (Replay, re-ejecuciones, F5) y Streamlit
-      // abre otra pestaña sin que el usuario la haya elegido, se reabre la guardada.
-      let pendiente = false;
-      let pausaHasta = 0;
-      doc.addEventListener("keydown", function(e) {
-        if (e.isTrusted && e.target && e.target.closest && e.target.closest(SEL_TAB)) {
-          pausaHasta = Date.now() + 800;
-        }
-      }, true);
-      const restaurar = function() {
-        pendiente = false;
-        if (Date.now() < pausaHasta) { return; }
-        const guardada = leerGuardada();
-        if (!guardada) { return; }
-        const tabs = tabsPrincipales();
-        if (!tabs) { return; }
-        const objetivo = tabs[guardada - 1];
-        if (objetivo && objetivo.getAttribute("aria-selected") !== "true") {
-          objetivo.click();
-        }
-      };
-      const programar = function() {
-        if (pendiente) { return; }
-        pendiente = true;
-        hostWin.requestAnimationFrame(restaurar);
-      };
-      try {
-        new hostWin.MutationObserver(programar).observe(doc.body, {
-          childList: true, subtree: true, attributes: true, attributeFilter: ["aria-selected"],
-        });
-      } catch (err) {}
-      hostWin.setInterval(restaurar, 400);
-      fijarUrl();
-      restaurar();
-    };
-
-    const s = doc.createElement("script");
-    s.textContent = "(" + logica.toString() + ")();";
-    doc.head.appendChild(s);
-  } catch (err) {}
-})();
-</script></body></html>"""
 
     @classmethod
     def _inyectar_memoria_tab_principal(cls) -> None:
-        """Recuerda la pestaña principal activa (localStorage) y la reabre al recargar la página (F5)."""
-        try:
-            if hasattr(st, "iframe"):
-                st.iframe(cls._JS_MEMORIA_TAB_PRINCIPAL, width=1, height=1)
-            else:
-                import streamlit.components.v1 as components
-
-                components.html(cls._JS_MEMORIA_TAB_PRINCIPAL, height=0, width=0)
-        except Exception:
-            pass
+        inyectar_memoria_tab_principal()
 
 
 if __name__ == "__main__":
