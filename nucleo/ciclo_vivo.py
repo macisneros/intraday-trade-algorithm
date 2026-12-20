@@ -21,6 +21,7 @@ TZ_NY = ZoneInfo("America/New_York")
 _log = logging.getLogger("motor")
 
 _ENTORNO_LISTO = False
+_SESION_MOTOR: dict = {}
 
 
 class _SesionSinInterfaz(dict):
@@ -29,8 +30,8 @@ class _SesionSinInterfaz(dict):
 
 def preparar_entorno_sin_interfaz() -> None:
     """
-    El notificador usa st.session_state como memoria; fuera de Streamlit se le da un diccionario
-    propio del motor. Solo se llama desde motor.py (nunca dentro de la interfaz).
+    Prepara el proceso del motor fuera de Streamlit silenciando avisos de caché sin servidor.
+    Solo se llama desde motor.py (nunca dentro de la interfaz).
     """
     global _ENTORNO_LISTO
     if _ENTORNO_LISTO:
@@ -43,8 +44,6 @@ def preparar_entorno_sin_interfaz() -> None:
         "streamlit.runtime.state.session_state_proxy",
     ):
         logging.getLogger(nombre).setLevel(logging.ERROR)
-    import streamlit as _st_real
-
     try:
         from streamlit import logger as _st_logger
 
@@ -52,22 +51,12 @@ def preparar_entorno_sin_interfaz() -> None:
     except Exception:
         pass
     from ui import market_service as _ms  # noqa: F401  (registra sus cachés antes de silenciar)
-    from ui import notifications_ntfy as _ntfy_mod
 
     # Fuera de Streamlit, sus avisos de «modo sin servidor» son ruido: se silencian.
     for nombre in list(logging.root.manager.loggerDict):
         if nombre.startswith("streamlit"):
             logging.getLogger(nombre).setLevel(logging.ERROR)
 
-    sesion = _SesionSinInterfaz()
-
-    class _StSinInterfaz(types.ModuleType):
-        session_state = sesion
-
-        def __getattr__(self, nombre):
-            return getattr(_st_real, nombre)
-
-    _ntfy_mod.st = _StSinInterfaz("streamlit_sin_interfaz")
     _ENTORNO_LISTO = True
 
 
@@ -355,9 +344,7 @@ def motor_envia_alertas_precio(params: dict, tema: str) -> bool:
 def _avisar_alertas_precio(notificador, foto: dict, params: dict, marco: str, datos_mtf: dict, cuadro_ind) -> int:
     """Alertas de precio aunque la interfaz esté cerrada. Usa la lista que guardó la interfaz; las ya
     disparadas quedan en el historial compartido y la interfaz las pasa a «disparadas»."""
-    from ui import notifications_ntfy
-
-    ss = notifications_ntfy.st.session_state
+    ss = notificador._sesion()
     ss["alertas_precio_activas"] = list(params.get("alertas_precio_activas") or [])
     ss["alertas_precio_disparadas"] = []
     ss["alertas_pausadas_ids"] = list(foto.get("alertas_pausadas_ids") or [])
@@ -370,9 +357,9 @@ def _avisar_alertas_precio(notificador, foto: dict, params: dict, marco: str, da
 
 
 def _crear_notificador(foto: dict, params: dict):
-    from ui.notifications_ntfy import NtfyNotifier
+    from nucleo.notificador_ntfy import NtfyNotifierBase
 
-    return NtfyNotifier(
+    return NtfyNotifierBase(
         tema=str(foto.get("ntfy_tema") or "").strip(),
         alcance=str(params.get("ntfy_alcance", "General")),
         favoritos=list(foto.get("favoritos_ntfy") or []),
@@ -398,6 +385,7 @@ def _crear_notificador(foto: dict, params: dict):
         browser_alertas=False,
         ruta_historial=str(motor_estado.ruta_historial_ntfy_motor()),
         ruta_historial_posiciones=str(motor_estado.ruta_historial_posiciones_movil()),
+        sesion=_SESION_MOTOR,
     )
 
 
@@ -407,7 +395,6 @@ def _avisar_posiciones(notificador, params: dict, advisor, cuadro_est, marco: st
     if not notificador.alertar_posiciones or not notificador.puede_entregar_senales:
         return 0
     from positions_manager import PositionManager
-    from ui import notifications_ntfy
     from ui.market_service import MarketDataService
 
     abiertas = [
@@ -432,7 +419,7 @@ def _avisar_posiciones(notificador, params: dict, advisor, cuadro_est, marco: st
     )
     # Se relee del disco: la interfaz pudo enviar avisos mientras el motor no estaba disponible.
     clave = "ntfy_posiciones_movil"
-    notifications_ntfy.st.session_state.pop(clave, None)
+    notificador._sesion().pop(clave, None)
     return int(notificador.procesar_posiciones_abiertas(evaluaciones, marco=marco, estado_key=clave) or 0)
 
 
