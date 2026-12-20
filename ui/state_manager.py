@@ -48,20 +48,20 @@ class IntradayStateManager:
         return _schema._parsear_int(raw_val, default)
 
     @staticmethod
-    def _parsear_lista_tickers(raw_val, default: list[str]) -> list[str]:
-        return _schema._parsear_lista_tickers(raw_val, default)
+    def _parsear_lista_tickers(raw_val) -> list[str]:
+        return _schema._parsear_lista_tickers(raw_val)
 
     @classmethod
-    def _parsear_reglas_ntfy_tickers(cls, raw_val, tickers_fallback: list[str] | None = None) -> dict[str, str]:
-        return _schema._parsear_reglas_ntfy_tickers(raw_val, tickers_fallback=tickers_fallback)
+    def _parsear_reglas_ntfy_tickers(cls, raw_val) -> dict[str, str]:
+        return _schema._parsear_reglas_ntfy_tickers(raw_val)
 
     @classmethod
     def _parsear_lista_alertas(cls, raw_val) -> list[dict]:
         return _schema._parsear_lista_alertas(raw_val)
 
     @classmethod
-    def _parsear_marcos_consenso(cls, raw_val, default: list[str]) -> list[str]:
-        return _schema._parsear_marcos_consenso(raw_val, default)
+    def _parsear_marcos_consenso(cls, raw_val) -> list[str]:
+        return _schema._parsear_marcos_consenso(raw_val)
 
     @staticmethod
     def _a_porcentaje_riesgo_ui(raw_val, default_pct: float = 0.5) -> float:
@@ -103,24 +103,36 @@ class IntradayStateManager:
         )
 
     @staticmethod
-    def _parsear_condiciones_cierre_default(raw_val) -> dict:
-        return _schema._parsear_condiciones_cierre_default(raw_val)
+    def _parsear_condiciones_cierre_default(raw) -> dict:
+        return _schema._parsear_condiciones_cierre_default(raw)
 
     @staticmethod
     def _leer_condiciones_desde_prefijo(pref: str, base: dict) -> dict | None:
         return _tc._leer_condiciones_desde_prefijo(pref, base)
 
     @staticmethod
-    def registrar_edicion_viva_condiciones(pref: str, condiciones: dict) -> None:
-        _tc.registrar_edicion_viva_condiciones(pref, condiciones)
+    def registrar_edicion_viva_condiciones(
+        prefijo: str,
+        cond: dict,
+        tpl_ver: int,
+        *,
+        forzar_sync: bool = False,
+    ) -> bool:
+        return _tc.registrar_edicion_viva_condiciones(
+            prefijo, cond, tpl_ver, forzar_sync=forzar_sync
+        )
 
     @classmethod
-    def leer_condiciones_cierre_vivas(cls, fallback=None) -> dict:
+    def leer_condiciones_cierre_vivas(cls, fallback: dict | None = None) -> dict:
         return _tc.leer_condiciones_cierre_vivas(fallback=fallback)
 
     @classmethod
-    def guardar_plantilla_condiciones_cierre(cls, condiciones: dict) -> dict:
-        return _tc.guardar_plantilla_condiciones_cierre(condiciones)
+    def guardar_plantilla_condiciones_cierre(
+        cls,
+        condiciones: dict,
+        params_base: dict | None = None,
+    ) -> dict:
+        return _tc.guardar_plantilla_condiciones_cierre(condiciones, params_base=params_base)
 
     @classmethod
     def aplicar_config_a_session_state(cls, cfg: dict) -> None:
@@ -166,5 +178,5 @@ class IntradayStateManager:
         _tc.deshacer_ultimo_borrado_ticker()
 
     @staticmethod
-    def quitar_tickers_sin_datos(tickers_invalidos: list[str] | set[str]) -> list[str]:
-        return _tc.quitar_tickers_sin_datos(tickers_invalidos)
+    def quitar_tickers_sin_datos() -> None:
+        return _tc.quitar_tickers_sin_datos()

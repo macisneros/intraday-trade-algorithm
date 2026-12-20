@@ -86,7 +86,6 @@ def registrar_edicion_viva_condiciones(
 
 
 def leer_condiciones_cierre_vivas(
-    cls,
     fallback: dict | None = None,
 ) -> dict:
     """
@@ -137,7 +136,6 @@ def leer_condiciones_cierre_vivas(
 
 
 def guardar_plantilla_condiciones_cierre(
-    cls,
     condiciones: dict,
     params_base: dict | None = None,
 ) -> dict:
