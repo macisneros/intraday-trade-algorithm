@@ -33,20 +33,53 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
 - `advisor/niveles_htf.py`: detección informativa de niveles de día/semana/mes anteriores cerca del precio.
 - `advisor/perfil_volumen.py`: perfil de volumen de la sesión regular (VAH, VAL, POC).
 
-### `nucleo/` (lógica compartida sin interfaz Streamlit)
-- `nucleo/motor_estado.py`: latido del motor, foto de configuración compartida (`config_interfaz.pkl`), velas/tableros publicados (`datos_vivo.pkl`) y rutas compartidas de historial móvil.
-- `nucleo/ciclo_vivo.py`: ciclo en vivo sin interfaz (descargar velas → evaluar marcos vigilados → grabar señales → enviar notificaciones `ntfy`).
-- `nucleo/cola_trabajos.py`: cola persistente en SQLite (`.motor/cola_trabajos.db`) para encargos de la interfaz al motor (grabaciones retrospectivas).
+### `nucleo/` (lógica de negocio y motor sin dependencia de Streamlit)
+- **Configuración, esquemas y presets (sin Streamlit):**
+  - `nucleo/esquema_tablas.py`: catálogo `TABLAS_CON_MENU`, operadores y normalización del estado de filtros/orden de tablas.
+  - `nucleo/esquema_heatmaps_macro.py`: constantes de marcos, heatmaps, escenas macro y normalizadores puros (`estilo_activo`, `escena_desde_cfg`, `normalizar_subconjuntos_hm`).
+  - `nucleo/presets_manager.py`: gestión y composición de presets parciales («Chunckies») en `user_presets.json`.
+  - `nucleo/config_por_marco.py`: esquema y normalizadores puros de ajustes por marco temporal (`config_por_marco`, `eval_por_marco`, `ntfy_por_marco`).
+  - `nucleo/config_schema.py`: constantes de validación, parsers y valores por defecto del sistema.
+  - `nucleo/config_persistencia.py`: resolución de ruta CSV (`TRADING_CONFIG_CSV`), lectura, serialización `filas_configuracion` y escritura atómica (`guardar_configuracion`, `guardar_claves`).
+- **Notificaciones `ntfy`, movimientos e historial SQLite (sin Streamlit):**
+  - `nucleo/alcances_avisos.py`: alcances y tipos propios de desaceleración, divergencia y posiciones.
+  - `nucleo/movimientos_fuertes.py`: cálculo y deduplicación por episodio de subidas/caídas fuertes en 5m–1W.
+  - `nucleo/historial_notificaciones.py`: base SQLite `.notificaciones.db`, fusión de canales, clasificación, extracción de activos/marcos y filtros.
+  - `nucleo/ntfy_transporte.py`: transporte HTTP síncrono/asíncrono, circuit breaker, locks de red y RFC 2047.
+  - `nucleo/ntfy_estado.py`: persistencia atómica de los 5 JSON, caché en dict inyectable, fusión disco→memoria y regla de los 20 minutos.
+  - `nucleo/ntfy_formato.py`: formateo de velas/`desde…`, recorte móvil (3.500 bytes), orden por importancia y reglas de alcance/tipo.
+  - `nucleo/ntfy_senales.py`: procesamiento de señales del Cuadro, desaceleración, quiebre, agrupación cerca del límite y resúmenes de vigentes.
+  - `nucleo/ntfy_eventos.py`: alertas de precio, divergencia, movimientos fuertes, posiciones abiertas y cierres automáticos.
+  - `nucleo/notificador_ntfy.py`: orquestador `NtfyNotifierBase` sin Streamlit (usado directamente por el motor con sesión en dict y extendido por `ui/notifications_ntfy.py`).
+- **Posiciones y coordinación (sin Streamlit):**
+  - `nucleo/posiciones_logica.py`: formateadores, cálculo de tamaño de posición desde monto, estados de abiertas y estilos CSS de celdas.
+  - `nucleo/firmas_eval.py`: `CLAVES_IGNORAR_EVAL`, clasificación de marcos swing, formateo puro de barra de estado y recorte incremental de Replay.
+  - `nucleo/coordinacion_motor.py`: armado de foto de config para el motor y política de canales UI vs motor (`espejo_movil`, `posiciones_al_movil`, `solo_conciliar`).
+- **Motor en segundo plano:**
+  - `nucleo/motor_estado.py`: latido del motor, foto de configuración compartida (`config_interfaz.pkl`), velas/tableros publicados (`datos_vivo.pkl`) y rutas compartidas de historial móvil.
+  - `nucleo/cola_trabajos.py`: cola persistente en SQLite (`.motor/cola_trabajos.db`) para encargos de la interfaz al motor (grabaciones retrospectivas).
+  - `nucleo/ciclo_vivo.py`: ciclo en vivo sin interfaz (descargar velas → evaluar marcos vigilados → grabar señales → enviar notificaciones `ntfy`). *(Pendiente en fase siguiente: extraer `MarketDataService` de `ui/market_service.py` para eliminar el último import de `ui/` desde el motor.)*
 
-### `ui/` (interfaz Streamlit y módulos de apoyo)
-- `ui/app.py`: controlador principal Streamlit, recarga automática por `mtime` (`_ORDEN_RECARGA`), KPIs, pestañas y `@st.fragment` en vivo.
-- `ui/state_manager.py`: carga/guardado en `user_config.csv`, sincronización con `st.session_state`, editores vivos de condiciones de cierre y callbacks del radar.
-- `ui/config_por_marco.py` y `ui/cambios_pendientes.py`: ajustes independientes por marco temporal y aviso de cambios sin guardar / botón «Descartar cambios».
-- `ui/presets_manager.py` y `ui/sidebar_presets.py`: gestión y UI de presets parciales («Chunckies»).
-- `ui/notifications_ntfy.py`, `ui/historial_notificaciones.py`, `ui/movimientos_fuertes.py`, `ui/alcances_avisos.py`, `ui/panel_notificaciones.py`, `ui/browser_notifications.py`: subsistema completo de notificaciones móvil (`ntfy`), navegador (toasts + Web Audio) e historial SQLite.
-- `ui/market_service.py`, `ui/ticker_cache.py`, `ui/retro_background.py`, `ui/replay_prefetch.py`, `ui/tareas_fondo.py`: descarga/caché de velas, caché de tickers y tareas en segundo plano.
-- `ui/sidebar_view.py`, `ui/sidebar_general.py`, `ui/sidebar_riesgo_macro.py`, `ui/sidebar_alertas_ntfy.py`, `ui/sidebar_helpers.py`: barra lateral.
-- `ui/tab_decision_view.py`, `ui/tab_portafolio_view.py`, `ui/portafolio_sectores.py`, `ui/tab_escaner_velas_view.py`, `ui/tab_historial_view.py`, `ui/tab_posiciones_view.py`, `ui/charts_view.py`, `ui/table_controls.py`, `ui/autoajuste_tablas.py`: vistas de las 6 pestañas, gráficas Plotly y controles de tablas.
+### `ui/` (interfaz Streamlit y adaptadores delgados)
+- **Orquestador principal:**
+  - `ui/app.py`: controlador principal Streamlit, guarda `sys.path`, recarga automática (`_ORDEN_RECARGA`) y `@st.fragment` en vivo.
+  - `ui/app_styles_js.py`, `ui/app_kpis_banners.py`, `ui/app_notificaciones.py`, `ui/app_replay_retro.py`: estilos/JS de pestaña, KPIs superiores, coordinación de notificaciones/motor y grabación Replay/en vivo.
+- **Estado y configuración en sesión:**
+  - `ui/state_manager.py`: fachada compatible de `IntradayStateManager` sobre `nucleo/config_*` y `ui/state_*`.
+  - `ui/state_sync.py` y `ui/state_tickers_condiciones.py`: sincronización con `st.session_state`, editores vivos de condiciones y callbacks del radar.
+  - `ui/config_por_marco.py` y `ui/cambios_pendientes.py`: puente de sesión por marco temporal y aviso de cambios sin guardar / «Descartar cambios».
+  - `ui/presets_manager.py` (fachada de `nucleo/presets_manager.py`) y `ui/sidebar_presets.py`.
+- **Notificaciones en interfaz:**
+  - `ui/notifications_ntfy.py`: adaptador delgado `NtfyNotifier` sobre `nucleo/notificador_ntfy.py` conectado a `st.session_state` y `BrowserNotifier`.
+  - `ui/alcances_avisos.py`, `ui/movimientos_fuertes.py`, `ui/historial_notificaciones.py`: fachadas compatibles que re-exportan desde `nucleo/`.
+  - `ui/panel_notificaciones.py` y `ui/browser_notifications.py`: drawer lateral de historial y notificaciones nativas/toasts/Web Audio del navegador.
+- **Pestaña Posiciones (dividida por sub-vista):**
+  - `ui/tab_posiciones_view.py`: fachada compatible `TabPosicionesView` que orquesta las sub-vistas.
+  - `ui/posiciones_widgets.py`, `ui/posiciones_abiertas_view.py`, `ui/posiciones_gestion_view.py`, `ui/posiciones_alta_view.py`, `ui/posiciones_diario_view.py`.
+- **Otras pestañas, barra lateral y servicios UI:**
+  - `ui/market_service.py`, `ui/ticker_cache.py`, `ui/retro_background.py`, `ui/replay_prefetch.py`, `ui/tareas_fondo.py`.
+  - `ui/sidebar_view.py`, `ui/sidebar_general.py`, `ui/sidebar_riesgo_macro.py`, `ui/sidebar_alertas_ntfy.py`, `ui/sidebar_helpers.py`.
+  - `ui/tab_decision_view.py`, `ui/tab_portafolio_view.py`, `ui/portafolio_sectores.py`, `ui/tab_escaner_velas_view.py`, `ui/tab_historial_view.py`, `ui/charts_view.py`, `ui/table_controls.py`, `ui/autoajuste_tablas.py`.
 
 ### `tests/` (95 pruebas en 8 archivos `unittest.TestCase`)
 - `test_desaceleracion.py` (19), `test_grabar_direccion.py` (5), `test_multiplicador_estructura.py` (10), `test_nuevas_features.py` (11), `test_posiciones.py` (33), `test_presets_y_reset.py` (6), `test_retro_horario_cache.py` (4), `test_sync_scheduler.py` (7).
@@ -94,13 +127,13 @@ Los 8 archivos de `tests/` usan `unittest.TestCase` (sin necesidad de instalar `
   .venv/bin/python -m unittest discover -s tests
   rm -rf "$TMP"
   ```
-  > Nota: **no** exportar `TRADING_DB_PATH` globalmente al correr toda la suite, porque `SignalHistoryManager.ruta_db()` prioriza `TRADING_DB_PATH` sobre el `TRADING_SIGNALS_CSV` temporal que parchea cada test individual. Con `TRADING_SIGNALS_CSV` temporal, los tests sin parche escriben en `$TMP/senales.db` y los que parchean `TRADING_SIGNALS_CSV` usan su propio `.db` aislado.
+  > Nota: **no** exportar `TRADING_DB_PATH` globalmente al correr toda la suite, porque `SignalHistoryManager.ruta_db()` prioriza `TRADING_DB_PATH` sobre el `TRADING_SIGNALS_CSV` temporal que parchea cada test individual.
 
 - **Windows (PowerShell):**
   ```powershell
   .venv\Scripts\python -m unittest discover -s tests
   ```
-  (siempre definiendo variables `TRADING_*` hacia un directorio temporal).
+  (definiendo previamente las variables `TRADING_*` hacia un directorio temporal).
 
 ---
 
