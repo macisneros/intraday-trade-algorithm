@@ -14,6 +14,9 @@ _UNLOCKER_KEY = "_browser_audio_unlocker_rendered"
 # se redibujó antes de mostrarlos; el navegador ignora los que ya mostró (por su uid).
 _RECIENTES_KEY = "_browser_notif_recientes"
 SEGUNDOS_RECIENTES = 120
+# Tarjetas largas (p. ej. un resumen de señales): se muestran colapsadas, como en el historial.
+_LINEAS_SIN_COLAPSAR = 8
+_LINEAS_VISIBLES = 6
 # Con el motor activo, último id del historial ya repetido en el navegador (ver `espejar_movil`).
 ESPEJO_DESDE_KEY = "_browser_notif_espejo_desde_id"
 
@@ -357,6 +360,20 @@ class BrowserNotifier:
           white-space: pre-line;
           word-break: break-word;
         }}
+        /* Avisos largos: las primeras líneas y un desplegable con el resto. */
+        .warren-toast-mas summary {{
+          cursor: pointer; list-style: none; color: #8ab4f8; margin: 2px 0;
+        }}
+        .warren-toast-mas summary::-webkit-details-marker {{ display: none; }}
+        .warren-toast-mas summary:hover {{ text-decoration: underline; }}
+        .warren-toast-mas .ver-menos, .warren-toast-mas[open] .ver-mas {{ display: none; }}
+        .warren-toast-mas[open] .ver-menos {{ display: inline; }}
+        .warren-toast-bloque + .warren-toast-bloque {{ margin-top: 8px; }}
+        /* Encabezados que agrupan activos («Terminadas en esta vela (2):»…): resaltados. */
+        .warren-toast-grupo {{
+          display: block; font-weight: 700; color: #fcd34d;
+          border-left: 3px solid #fcd34d; padding-left: 6px; margin-bottom: 2px;
+        }}
         @keyframes warrenToastIn {{
           from {{ opacity: 0; transform: translateX(20px); }}
           to {{ opacity: 1; transform: translateX(0); }}
@@ -483,7 +500,50 @@ class BrowserNotifier:
     if (ev.body) {{
       const body = doc.createElement("div");
       body.className = "warren-toast-body";
-      body.textContent = String(ev.body);
+      // Por bloques (separados por una línea en blanco). Un bloque puede empezar con un encabezado que
+      // agrupa activos («Terminadas en esta vela (2):»), que se resalta; si tiene muchas líneas, se ven
+      // las primeras y el resto va en un desplegable.
+      const RE_ENCABEZADO = /^.{{3,80}}:$/;
+      const RE_GRUPO_LINEA = /^(Terminadas en esta vela:|Ya no vigentes con estos ajustes:|Siguen vigentes, pero ya no se avisan:) (.+)$/;
+      const bloques = [[]];
+      String(ev.body).split("\\n").forEach(function(l) {{
+        if (l.trim()) bloques[bloques.length - 1].push(l);
+        else if (bloques[bloques.length - 1].length) bloques.push([]);
+      }});
+      bloques.filter(function(b) {{ return b.length; }}).forEach(function(bloque) {{
+        const div = doc.createElement("div");
+        div.className = "warren-toast-bloque";
+        let lineas = bloque;
+        const enLinea = RE_GRUPO_LINEA.exec(bloque[0]);
+        if ((bloque.length > 1 && RE_ENCABEZADO.test(bloque[0])) || enLinea) {{
+          const g = doc.createElement("span");
+          g.className = "warren-toast-grupo";
+          g.textContent = enLinea ? enLinea[1] : bloque[0];
+          div.appendChild(g);
+          lineas = enLinea ? [enLinea[2]].concat(bloque.slice(1)) : bloque.slice(1);
+        }}
+        if (lineas.length > {_LINEAS_SIN_COLAPSAR}) {{
+          const ocultas = lineas.slice({_LINEAS_VISIBLES});
+          div.appendChild(doc.createTextNode(lineas.slice(0, {_LINEAS_VISIBLES}).join("\\n")));
+          const det = doc.createElement("details");
+          det.className = "warren-toast-mas";
+          const sum = doc.createElement("summary");
+          const mas = doc.createElement("span");
+          mas.className = "ver-mas";
+          mas.textContent = "▾ Ver " + ocultas.length + " más";
+          const menos = doc.createElement("span");
+          menos.className = "ver-menos";
+          menos.textContent = "▴ Ver menos";
+          sum.appendChild(mas);
+          sum.appendChild(menos);
+          det.appendChild(sum);
+          det.appendChild(doc.createTextNode(ocultas.join("\\n")));
+          div.appendChild(det);
+        }} else {{
+          div.appendChild(doc.createTextNode(lineas.join("\\n")));
+        }}
+        body.appendChild(div);
+      }});
       card.appendChild(body);
     }}
 

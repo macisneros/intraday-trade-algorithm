@@ -38,6 +38,18 @@ _CSS = """
 .notif-titulo { font-size: 0.88rem; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
 .notif-cuerpo { font-size: 0.8rem; line-height: 1.4; opacity: 0.85; white-space: pre-line; overflow-wrap: anywhere; }
 .notif-hora { font-size: 0.72rem; opacity: 0.6; }
+/* Avisos largos: las primeras líneas y un desplegable con el resto (no recarga la app). */
+.notif-mas summary { cursor: pointer; list-style: none; color: #8ab4f8; opacity: 1; margin: 0.1rem 0; }
+.notif-mas summary::-webkit-details-marker { display: none; }
+.notif-mas summary:hover { text-decoration: underline; }
+.notif-mas .ver-menos, .notif-mas[open] .ver-mas { display: none; }
+.notif-mas[open] .ver-menos { display: inline; }
+.notif-bloque + .notif-bloque { margin-top: 0.5rem; }
+/* Encabezados que agrupan activos («Terminadas en esta vela (2):»…): resaltados. */
+.notif-grupo {
+    display: block; font-weight: 700; color: #fcd34d; opacity: 1;
+    border-left: 3px solid #fcd34d; padding-left: 0.4rem; margin-bottom: 0.15rem;
+}
 .notif-nueva { color: #ff6b6b; }
 </style>
 """
@@ -64,13 +76,65 @@ def _iconos_canales(canales_txt: str) -> str:
     return " ".join(iconos)
 
 
+# Un aviso con más líneas que esto en su lista (p. ej. un resumen de señales) se muestra colapsado.
+_LINEAS_SIN_COLAPSAR = 8
+_LINEAS_VISIBLES = 6
+# Encabezado de un grupo de activos: una línea corta que acaba en «:» (p. ej. «Terminadas en esta vela (2):»).
+_RE_ENCABEZADO = re.compile(r"^[^\n]{3,80}:$")
+_RE_GRUPO_EN_LINEA = re.compile(
+    r"^(Terminadas en esta vela:|Ya no vigentes con estos ajustes:|Siguen vigentes, pero ya no se avisan:) (.+)$"
+)
+
+
 def _cuerpo(f: dict, activos_filtro) -> str:
-    """Texto de la notificación; si nombra varios activos, resalta los que se están filtrando."""
-    texto = html.escape(f["mensaje"])
-    if len(f.get("activos") or []) < 2 or not activos_filtro:
-        return texto
-    patron = "|".join(re.escape(html.escape(a)) for a in sorted(activos_filtro, key=len, reverse=True))
-    return re.sub(rf"(?<![\w.-])({patron})(?![\w.-])", r"<mark><b>\1</b></mark>", texto)
+    """Texto de la notificación, por bloques (separados por una línea en blanco). Un bloque puede
+    empezar con un encabezado que agrupa activos («Terminadas en esta vela (2):»), que se resalta. Si
+    un bloque tiene muchas líneas, se ven las primeras y el resto va en un desplegable, que se abre solo
+    si contiene un activo filtrado. Si el aviso nombra varios activos, resalta los filtrados."""
+    resaltar = len(f.get("activos") or []) >= 2 and bool(activos_filtro)
+    patron = (
+        "|".join(re.escape(html.escape(a)) for a in sorted(activos_filtro, key=len, reverse=True))
+        if resaltar
+        else ""
+    )
+    re_activo = re.compile(rf"(?<![\w.-])({patron})(?![\w.-])") if patron else None
+
+    def _html(texto: str) -> str:
+        t = html.escape(texto)
+        return re_activo.sub(r"<mark><b>\1</b></mark>", t) if re_activo else t
+
+    bloques: list[list[str]] = [[]]
+    for linea in str(f["mensaje"]).split("\n"):
+        if linea.strip():
+            bloques[-1].append(linea)
+        elif bloques[-1]:
+            bloques.append([])
+    partes = []
+    for bloque in (b for b in bloques if b):
+        html_bloque = ""
+        lineas = bloque
+        if len(bloque) > 1 and _RE_ENCABEZADO.match(bloque[0]):
+            html_bloque += f'<span class="notif-grupo">{_html(bloque[0])}</span>'
+            lineas = bloque[1:]
+        elif _RE_GRUPO_EN_LINEA.match(bloque[0]):
+            # Formato antiguo: «Grupo: A, B, C» en una sola línea.
+            m = _RE_GRUPO_EN_LINEA.match(bloque[0])
+            html_bloque += f'<span class="notif-grupo">{_html(m.group(1))}</span>'
+            lineas = [m.group(2), *bloque[1:]]
+        if len(lineas) <= _LINEAS_SIN_COLAPSAR:
+            html_bloque += _html("\n".join(lineas))
+        else:
+            visibles, ocultas = lineas[:_LINEAS_VISIBLES], lineas[_LINEAS_VISIBLES:]
+            # Filtrando por un activo que está entre las ocultas: se abre solo.
+            abierto = bool(re_activo and re_activo.search(html.escape("\n".join(ocultas))))
+            html_bloque += (
+                _html("\n".join(visibles))
+                + f'<details class="notif-mas"{" open" if abierto else ""}><summary>'
+                f'<span class="ver-mas">▾ Ver {len(ocultas)} más</span><span class="ver-menos">▴ Ver menos</span>'
+                f"</summary>{_html(chr(10).join(ocultas))}</details>"
+            )
+        partes.append(f'<div class="notif-bloque">{html_bloque}</div>')
+    return "".join(partes)
 
 
 def _hora(creada: float) -> str:

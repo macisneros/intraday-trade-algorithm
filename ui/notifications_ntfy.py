@@ -43,6 +43,8 @@ _CLAVE_RESUMEN_PENDIENTE = "__resumen_pendiente__"
 # Vela en que cada activo entró en su veredicto actual, por marco ({ticker: {veredicto, vela, conocido}}).
 # «conocido» es False si ya estaba así cuando se empezó a vigilar (no se vio el cambio).
 _CLAVE_DESDE = "__desde__"
+# A quién y qué se avisa de las señales (alcance, tipo, activos), por marco: si cambia, va el resumen.
+_CLAVE_ALCANCE_SENALES = "__alcance_senales__"
 # Desde cuántas señales nuevas en un mismo ciclo se juntan en un solo mensaje (solo cerca del límite).
 _MIN_AGRUPAR = 3
 # ntfy.sh gratis admite 250 mensajes al día por IP. Desde este número de envíos al móvil en el día se
@@ -92,6 +94,20 @@ def texto_vela(marco: str, vela) -> str:
     if str(marco) == "1D":
         return f"Vela 1D: {dia} {ts.strftime('%d/%m/%Y')}"
     return f"Vela {marco}: {dia} {ts.strftime('%d/%m/%Y %H:%M')} NY"
+
+
+def _recortar_resumen_movil(lineas_senales: list[str], resto: list[str]) -> str:
+    """Resumen para ntfy (máx. 4096 bytes): las señales que quepan, «… y N más» y el resto entero."""
+    def _bytes(ls: list[str]) -> int:
+        return len("\n".join(ls).encode("utf-8"))
+
+    if _bytes(lineas_senales + resto) <= _MAX_BYTES_MENSAJE:
+        return "\n".join(lineas_senales + resto)
+    n = len(lineas_senales)
+    while n > 0 and _bytes(lineas_senales[:n] + [f"… y {len(lineas_senales) - n} más (verlas en la web)"] + resto) > _MAX_BYTES_MENSAJE:
+        n -= 1
+    texto = "\n".join(lineas_senales[:n] + [f"… y {len(lineas_senales) - n} más (verlas en la web)"] + resto)
+    return texto.encode("utf-8")[:_MAX_BYTES_MENSAJE].decode("utf-8", "ignore")
 
 
 def texto_desde(marco: str, vela, conocido: bool = True) -> str:
@@ -579,6 +595,7 @@ class NtfyNotifier:
         apertura = bool(getattr(self, "resumen_apertura", False)) and not ajustes
         terminadas = list(getattr(self, "senales_terminadas", []) or [])
         ya_no = list(getattr(self, "ya_no_vigentes", []) or [])
+        fuera = [tuple(x) for x in getattr(self, "fuera_de_alcance", []) or []]
         if not (ajustes or apertura or terminadas or ya_no):
             return False
         ok = self.enviar_resumen_vigentes(
@@ -590,6 +607,7 @@ class NtfyNotifier:
             ya_no_vigentes=ya_no,
             por_ajustes=ajustes,
             desde=getattr(self, "desde_senales", None),
+            fuera_de_alcance=fuera,
         )
         historial = self._cargar_historial(estado_key)
         clave_pend = _clave_de_marco(_CLAVE_RESUMEN_PENDIENTE, marco)
@@ -606,6 +624,7 @@ class NtfyNotifier:
                 "apertura": apertura,
                 "terminadas": [list(x) for x in terminadas],
                 "ya_no": ya_no,
+                "fuera": [list(x) for x in fuera],
             }
             if ok is False
             else None
@@ -634,6 +653,7 @@ class NtfyNotifier:
         ya_no_vigentes=(),
         por_ajustes: bool = True,
         desde: dict | None = None,
+        fuera_de_alcance=(),
     ) -> bool | None:
         """Un solo mensaje con todas las señales vigentes (COMPRA/VENTA, también desacelerando) del alcance
         de las señales, y las que dejaron de estarlo. Las nuevas ya llegan aparte, marcadas con 🆕."""
@@ -654,7 +674,6 @@ class NtfyNotifier:
                 score = 0.0
             filas.append((-abs(score) if pd.notna(score) else 0.0, ticker, veredicto, score))
         filas.sort()
-        maximo = 30
         desde = desde if isinstance(desde, dict) else {}
 
         def _linea(t: str, v: str, s) -> str:
@@ -666,27 +685,32 @@ class NtfyNotifier:
                     linea += f" · {cuando}"
             return linea
 
-        lineas = [_linea(t, v, s) for _, t, v, s in filas[:maximo]]
-        if len(filas) > maximo:
-            lineas.append(f"… y {len(filas) - maximo} más")
-        if not lineas:
-            lineas = ["Ninguna señal vigente con estos ajustes." if por_ajustes else "Ninguna señal vigente."]
+        # En la web y en el historial van todas; al móvil, las que quepan en un mensaje de ntfy.
+        lineas_senales = [_linea(t, v, s) for _, t, v, s in filas]
+        if not lineas_senales:
+            lineas_senales = ["Ninguna señal vigente con estos ajustes." if por_ajustes else "Ninguna señal vigente."]
+        # Grupos de activos tras las señales: en la web, un encabezado («… (N):») y un activo por línea, sin
+        # recortar; al móvil, en una sola línea separada por comas (recortada si es muy larga).
         terminadas = [tuple(x) for x in terminadas or ()]
-        if terminadas:
-            lineas += [
-                "",
-                "Terminadas en esta vela: "
-                + self._lista_corta([f"{t} ({p} → {a})" for t, p, a in terminadas]),
-            ]
-        if ya_no_vigentes:
-            lineas += ["", "Ya no vigentes con estos ajustes: " + self._lista_corta(list(ya_no_vigentes))]
+        fuera_de_alcance = [tuple(x) for x in fuera_de_alcance or ()]
+        grupos = [
+            ("Terminadas en esta vela", [f"{t} ({p} → {a})" for t, p, a in terminadas]),
+            ("Ya no vigentes con estos ajustes", [str(t) for t in ya_no_vigentes or ()]),
+            ("Siguen vigentes, pero ya no se avisan", [f"{t} ({v})" for t, v in fuera_de_alcance]),
+        ]
+        lineas = []
+        lineas_movil = []
+        for encabezado, items in grupos:
+            if items:
+                lineas += ["", f"{encabezado} ({len(items)}):", *items]
+                lineas_movil += ["", f"{encabezado}: " + self._lista_corta(items)]
         # Sin « · X» al final: el historial lo tomaría por el nombre de un activo.
         titulo = (
             f"📋 Señales vigentes al abrir en {marco}: {len(filas)}"
             if apertura
             else f"📋 Señales vigentes en {marco}: {len(filas)}"
         )
-        mensaje = "\n".join(lineas)
+        mensaje = "\n".join(lineas_senales + lineas)
         self._notificar_navegador(
             titulo=titulo,
             mensaje=mensaje,
@@ -695,8 +719,15 @@ class NtfyNotifier:
             firma_dedup=mensaje,
         )
         if self.ntfy_senales_activo:
-            # El móvil manda: si ntfy falla, devuelve False y quien llama lo reintenta.
-            return bool(self.enviar(mensaje=mensaje, titulo=titulo, prioridad="low", tags="clipboard"))
+            mensaje_movil = _recortar_resumen_movil(lineas_senales, lineas_movil)
+            # El móvil manda: si ntfy falla, devuelve False y quien llama lo reintenta. En el historial
+            # queda el resumen completo (el mismo que en la web, así se juntan en una sola fila).
+            ok = bool(self.enviar(mensaje=mensaje_movil, titulo=titulo, prioridad="low", tags="clipboard", registrar=False))
+            if ok:
+                self._registrar_en_historial(titulo, mensaje, "movil")
+            else:
+                self._registrar_sin_movil(titulo, mensaje)
+            return ok
         return None
 
     def _despachar_evento_canal(
@@ -817,6 +848,28 @@ class NtfyNotifier:
         if self.alcance == "Activos específicos":
             return self.reglas_tickers.get(ticker, "Ambas")
         return self.tipo_senal
+
+    def _alcance_senales(self) -> dict:
+        """Lo que decide de qué señales se avisa: alcance, tipo y, según el alcance, sus activos."""
+        d = {"alcance": self.alcance, "tipo": self.tipo_senal}
+        if self.alcance == "Solo favoritos":
+            d["favoritos"] = sorted(self.favoritos)
+        elif self.alcance == "Activos específicos":
+            d["reglas"] = {t: self.reglas_tickers.get(t, "Ambas") for t in sorted(self.tickers_especificos)}
+        return d
+
+    @staticmethod
+    def _alcance_permite(alc: dict, ticker: str, direccion: str) -> bool:
+        """Como `_permitido_por_alcance` + `_senal_permitida`, pero con un alcance guardado."""
+        tipo = str(alc.get("tipo", "Ambas"))
+        if alc.get("alcance") == "Solo favoritos" and ticker not in (alc.get("favoritos") or []):
+            return False
+        if alc.get("alcance") == "Activos específicos":
+            reglas = alc.get("reglas") or {}
+            if ticker not in reglas:
+                return False
+            tipo = str(reglas.get(ticker, "Ambas"))
+        return tipo == "Ambas" or tipo == f"Solo {direccion}"
 
     def _senal_permitida(self, ticker: str, veredicto: str) -> bool:
         regla = self._tipo_senal_permitido_para_ticker(ticker)
@@ -1194,6 +1247,8 @@ class NtfyNotifier:
         # Señales que dejaron de estar vigentes en este ciclo: por el mercado o por un cambio de ajustes.
         self.senales_terminadas = []
         self.ya_no_vigentes = []
+        # Vigentes que dejaron de avisarse porque cambiaste a quién o qué se avisa: (ticker, veredicto).
+        self.fuera_de_alcance = []
         if not self.puede_entregar_senales or cuadro_est is None or cuadro_est.empty:
             return 0
 
@@ -1242,6 +1297,19 @@ class NtfyNotifier:
             self.resumen_apertura = bool(pendiente.get("apertura"))
             self.senales_terminadas = [tuple(x) for x in pendiente.get("terminadas") or []]
             self.ya_no_vigentes = list(pendiente.get("ya_no") or [])
+            self.fuera_de_alcance = [tuple(x) for x in pendiente.get("fuera") or []]
+        # ¿Cambiaste a quién o qué se avisa (tipo de señal, alcance, activos)? La primera vez no cuenta.
+        k_alcance = _clave_de_marco(_CLAVE_ALCANCE_SENALES, marco)
+        alcance_ahora = self._alcance_senales()
+        alcance_prev = historial.get(k_alcance)
+        alcance_cambiado = False
+        if alcance_prev != alcance_ahora:
+            alcance_cambiado = isinstance(alcance_prev, dict) and self.alertar_senales and not marco_retomado
+            historial[k_alcance] = alcance_ahora
+            hubo_cambios = True
+        if alcance_cambiado:
+            # Lo vigente con el nuevo alcance llega en el resumen.
+            self.ajustes_cambiados = True
         if mercado_abierto:
             hoy_ny = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
             if historial.get(k_apertura) != hoy_ny:
@@ -1339,6 +1407,22 @@ class NtfyNotifier:
                 }
                 hubo_cambios = True
                 continue
+            if alcance_cambiado and not _es_estado_neutro_senal(veredicto):
+                direccion_v = "COMPRA" if veredicto.startswith("COMPRA") else "VENTA"
+                antes_si = self._alcance_permite(alcance_prev, ticker, direccion_v)
+                ahora_si = self._permitido_por_alcance(ticker) and self._senal_permitida(ticker, direccion_v)
+                if antes_si and not ahora_si:
+                    if ticker not in [t for t, _ in self.fuera_de_alcance]:
+                        self.fuera_de_alcance.append((ticker, veredicto))
+                elif ahora_si and not antes_si:
+                    # Entra con el nuevo alcance ya vigente: va en el resumen, no como señal nueva luego.
+                    historial[clave_estado] = {
+                        "veredicto": veredicto,
+                        "ultima_vela": vela_actual,
+                        "habilitado_notificar": False,
+                    }
+                    hubo_cambios = True
+                    continue
             registro_previo = historial.get(clave_estado, {})
             if isinstance(registro_previo, str):
                 registro_previo = {"veredicto": registro_previo, "ultima_vela": ""}
@@ -1628,6 +1712,7 @@ class NtfyNotifier:
                 "apertura": bool(self.resumen_apertura) and not self.ajustes_cambiados,
                 "terminadas": [list(x) for x in self.senales_terminadas],
                 "ya_no": list(self.ya_no_vigentes),
+                "fuera": [list(x) for x in self.fuera_de_alcance],
             }
             if historial.get(k_pendiente) != pend_ahora:
                 historial[k_pendiente] = pend_ahora

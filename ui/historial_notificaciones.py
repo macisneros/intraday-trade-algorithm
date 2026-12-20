@@ -37,7 +37,11 @@ _RE_MARCO_PARENTESIS = re.compile(rf"\({_M}\)")
 _RE_MARCO_CORCHETES = re.compile(rf"\[{_M}\]")
 _RE_MARCO_MOVIMIENTO = re.compile(rf"(?:sube|cae) [\d.]+% en {_M}\b")
 _RE_RESUMEN_LINEA = re.compile(r"^(\S+) (?:COMPRA|VENTA)\b")
-_RE_RESUMEN_LISTA = re.compile(r"^(?:Terminadas en esta vela|Ya no vigentes con estos ajustes): (.+)$")
+_GRUPOS_RESUMEN = r"(?:Terminadas en esta vela|Ya no vigentes con estos ajustes|Siguen vigentes, pero ya no se avisan)"
+# «Grupo: A, B, C» (en una línea, como llega al móvil y como se guardaba antes)…
+_RE_RESUMEN_LISTA = re.compile(rf"^{_GRUPOS_RESUMEN}: (.+)$")
+# …o «Grupo (N):» y un activo por línea debajo, hasta la siguiente línea en blanco.
+_RE_RESUMEN_GRUPO = re.compile(rf"^{_GRUPOS_RESUMEN}(?: \(\d+\))?:$")
 # Texto del título (los pone ui/notifications_ntfy.py) → tipo. El orden importa: gana el primero.
 _TIPO_POR_TITULO = (
     ("SL tocado", "Posiciones"),
@@ -131,8 +135,20 @@ def es_agrupada(titulo: str) -> bool:
 def activos_resumen(mensaje: str) -> list[str]:
     """Activos que nombra un resumen: vigentes, terminados y ya no vigentes."""
     activos: list[str] = []
+    en_grupo = False
     for linea in str(mensaje or "").splitlines():
         linea = linea.strip()
+        if not linea:
+            en_grupo = False
+            continue
+        if _RE_RESUMEN_GRUPO.match(linea):
+            en_grupo = True
+            continue
+        if en_grupo:
+            tk = linea.split(" ")[0]
+            if tk and tk != "…":
+                activos.append(tk)
+            continue
         m = _RE_RESUMEN_LISTA.match(linea)
         if m:
             for parte in m.group(1).split(","):

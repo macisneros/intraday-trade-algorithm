@@ -226,6 +226,33 @@ def params_notif_de_marco(params: dict, marco: str) -> dict:
     return {**params, **(config_por_marco.normalizar_ntfy(params.get(config_por_marco.CLAVE_NTFY)).get(str(marco)) or {})}
 
 
+def firma_notificaciones(foto: dict) -> str:
+    """A quién y qué se avisa: casillas, alcances, tipos y activos de señales, desaceleración y quiebres,
+    divergencias, posiciones y movimientos fuertes (con su dirección y % mínimo), de cada marco vigilado.
+    Si cambian en la interfaz, el motor reevalúa sin esperar al siguiente cierre de vela."""
+    import json
+
+    from ui import alcances_avisos, config_por_marco
+
+    foto = foto or {}
+    params = foto.get("params") or {}
+    generales = (
+        "ntfy_alertar_desaceleracion",
+        "ntfy_alertar_posiciones",
+        "ntfy_aviso_divergencia",
+        *alcances_avisos.CLAVES_CFG,
+    )
+    partes: list = [{k: params.get(k) for k in generales}]
+    for m in marcos_vigilados(params):
+        p = params_notif_de_marco(params, m)
+        partes.append([m, {k: p.get(k) for k in (*config_por_marco.CLAVES_NTFY_MARCO, "ntfy_mov_pct")}])
+    texto = json.dumps(partes, sort_keys=True, default=str)
+    if "Solo favoritos" in texto:
+        # Con «Solo favoritos» en algún aviso, cambiar la lista de favoritos también cuenta.
+        texto += json.dumps(sorted(foto.get("favoritos_ntfy") or []))
+    return texto
+
+
 def avisar_movimientos(notificador, params: dict, datos_mtf: dict) -> int:
     """Movimientos fuertes de cada marco vigilado que tenga el aviso encendido. Los marcos con la misma
     dirección y activos se miden juntos, así si varios se cumplen a la vez llega un solo aviso."""

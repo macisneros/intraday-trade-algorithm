@@ -114,15 +114,32 @@ def _correr_ciclo(memoria: dict, estado: dict) -> None:
 
 
 # Revisión de cambios de ajustes entre cierres de vela.
-_SEG_REVISION_AJUSTES = 2.0
+_SEG_REVISION_AJUSTES = 0.5
 _SEG_CALMA_AJUSTES = 3.0
+
+
+def _firma_ajustes(foto: dict) -> str | None:
+    """Ajustes que, si cambian en la interfaz, hacen reevaluar ya: los de evaluación y los de a quién y
+    qué se avisa (señales, desaceleración, posiciones, movimientos…). None si la interfaz aún no ha
+    enviado ajustes."""
+    from nucleo.ciclo_vivo import firma_notificaciones
+
+    foto = foto or {}
+    if foto.get("firma_eval") is None:
+        return None
+    try:
+        notif = firma_notificaciones(foto)
+    except Exception:
+        notif = ""
+    return f"{foto.get('firma_eval')}\n{notif}"
 
 
 def _esperar_cierre_o_cambio(detener: threading.Event, hasta: float, firma_ciclo) -> None:
     """Espera al próximo cierre de vela, salvo que en la interfaz cambien los ajustes de evaluación
-    (umbral de confluencia, pesos, filtros…): entonces vuelve antes para reevaluar con las velas ya
-    cerradas y avisar de las señales nuevas sin esperar al siguiente cierre. Espera unos segundos sin
-    más cambios, para no reevaluar por cada paso de un deslizador."""
+    (umbral de confluencia, pesos, filtros…) o los de notificaciones (casillas, alcances, tipos,
+    activos, dirección y % mínimo de movimientos): entonces vuelve antes para reevaluar con las velas ya cerradas y avisar sin esperar al
+    siguiente cierre. Espera unos segundos sin más cambios, para no reevaluar por cada paso de un
+    deslizador."""
     firma_vista = firma_ciclo
     cambio_en = None
     while not detener.is_set():
@@ -131,7 +148,7 @@ def _esperar_cierre_o_cambio(detener: threading.Event, hasta: float, firma_ciclo
             return
         if firma_ciclo is not None:
             try:
-                firma_actual = (motor_estado.leer_foto_config() or {}).get("firma_eval")
+                firma_actual = _firma_ajustes(motor_estado.leer_foto_config() or {})
             except Exception:
                 firma_actual = firma_vista
             if firma_actual is not None and firma_actual != firma_vista:
@@ -143,7 +160,7 @@ def _esperar_cierre_o_cambio(detener: threading.Event, hasta: float, firma_ciclo
                 and ahora - cambio_en >= _SEG_CALMA_AJUSTES
                 and _mercado_en_ventana()
             ):
-                log.info("Ajustes de evaluación cambiados en la interfaz: se reevalúa ahora.")
+                log.info("Ajustes de evaluación o de notificaciones cambiados en la interfaz: se reevalúa ahora.")
                 return
         detener.wait(max(0.2, min(_SEG_REVISION_AJUSTES, hasta - ahora)))
 
@@ -219,7 +236,7 @@ def main() -> int:
         while not detener.is_set():
             foto = motor_estado.leer_foto_config() or {}
             params = foto.get("params") or {}
-            firma_ciclo = foto.get("firma_eval")
+            firma_ciclo = _firma_ajustes(foto)
             buffer_seg = int(params.get("sync_buffer_seg", getattr(config, "SYNC_BUFFER_CIERRE_SEG", 15)))
             buffer_seg = max(0, min(buffer_seg, intervalo - 1))
             if args.forzar or _mercado_en_ventana():
