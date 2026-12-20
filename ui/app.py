@@ -65,6 +65,7 @@ with _RELOAD_LOCK:
         "nucleo.ntfy_eventos",
         "nucleo.notificador_ntfy",
         "nucleo.posiciones_logica",
+        "nucleo.posiciones_vista",
         "nucleo.cuadro_ejecucion",
         "nucleo.ticker_cache_disco",
         "nucleo.portafolio_sectores",

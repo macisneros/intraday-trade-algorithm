@@ -4,9 +4,8 @@ import { BarraAjustes } from './ajustes/BarraAjustes';
 import { GraficoEstructura } from './grafico/GraficoEstructura';
 import { VolumenIndicadores } from './volumen/VolumenIndicadores';
 import { SenalesCalibracion } from './senales/SenalesCalibracion';
+import { PosicionesDiario } from './posiciones/PosicionesDiario';
 import { PanelNotificaciones } from './notificaciones/PanelNotificaciones';
-import { PESTANAS_PENDIENTES } from './pendientes/descripciones';
-import { PestanaPendiente } from './pendientes/PestanaPendiente';
 import { Portafolio } from './portafolio/Portafolio';
 import { RadarDecision } from './radar/RadarDecision';
 
@@ -96,11 +95,9 @@ export function App() {
           <Tabs.Panel value="senales" pt="md">
             <SenalesCalibracion />
           </Tabs.Panel>
-          {(['posiciones'] as const).map((id) => (
-            <Tabs.Panel key={id} value={id} pt="md">
-              <PestanaPendiente {...PESTANAS_PENDIENTES[id]} />
-            </Tabs.Panel>
-          ))}
+          <Tabs.Panel value="posiciones" pt="md">
+            <PosicionesDiario versionAjustes={versionAjustes} />
+          </Tabs.Panel>
           <Tabs.Panel value="notificaciones" pt="md">
             <PanelNotificaciones />
           </Tabs.Panel>

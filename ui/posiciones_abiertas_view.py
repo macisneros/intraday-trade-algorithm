@@ -18,6 +18,7 @@ from nucleo.posiciones_logica import (
     _fmt_signed_usd,
     _fmt_signed_usd_md,
 )
+from nucleo.posiciones_vista import alerta_salida, fila_abierta
 from positions_manager import (
     MOTIVOS_CIERRE_VALIDOS,
     TZ_NY,
@@ -70,60 +71,17 @@ def render_alertas_y_kpis(
             ult_ts = ev.get("ultima_vela_ts") or None
             nota_cierre_al = None
 
+            nivel_al, texto_al = alerta_salida(ev, marco_activo_cfg)
+            getattr(st, nivel_al)(texto_al)
             if crit == "SL_Y_TP_MISMA_VELA":
-                st.error(
-                    f"⚠️ {pref_fict_al}**{tk} ({dir_txt})** cruzó tanto tu **SL ({_fmt_precio_md(ev.get('sl'))})** como tu "
-                    f"**TP ({_fmt_precio_md(ev.get('tp'))})** en la misma vela **{ev.get('sl_tocado_etq')}** "
-                    f"(precio actual: {_fmt_precio_md(p_act)}). Verifica tu ejecución real en el bróker."
-                )
                 motivo_sug = "SL"
                 precio_sug = float(ev.get("sl") or p_act or ev["precio_entrada"])
                 nivel_ignorar = "AMBOS"
             elif crit == "SL_TOCADO":
-                extr_txt = "mínimo" if dir_txt == "LONG" else "máximo"
-                reb_txt = " — **el precio rebotó después**" if ev.get("reboto_tras_sl") else ""
-                ext_vela = ev.get("sl_extremo_vela")
-                ext_global = ev.get("sl_extremo")
-                if (
-                    ext_vela is not None
-                    and ext_global is not None
-                    and abs(float(ext_vela) - float(ext_global)) >= 0.005
-                ):
-                    detalle_ext = (
-                        f"{extr_txt} vela {_fmt_precio_md(ext_vela)} · "
-                        f"{extr_txt} posterior {_fmt_precio_md(ext_global)}"
-                    )
-                else:
-                    detalle_ext = f"{extr_txt} vela {_fmt_precio_md(ext_vela if ext_vela is not None else ext_global)}"
-                st.error(
-                    f"🚨 {pref_fict_al}**{tk} ({dir_txt})** cruzó tu **SL ({_fmt_precio_md(ev.get('sl'))})** en la vela "
-                    f"**{ev.get('sl_tocado_etq')}** ({detalle_ext} · "
-                    f"precio actual {_fmt_precio_md(p_act)}{reb_txt})."
-                )
                 motivo_sug = "Breakeven" if ev.get("en_breakeven") else "SL"
                 precio_sug = float(ev.get("sl") or p_act or ev["precio_entrada"])
                 nivel_ignorar = "SL"
             elif crit == "TP_TOCADO":
-                extr_txt = "máximo" if dir_txt == "LONG" else "mínimo"
-                ret_txt = " — **el precio retrocedió después**" if ev.get("retrocedio_tras_tp") else ""
-                ext_vela = ev.get("tp_extremo_vela")
-                ext_global = ev.get("tp_extremo")
-                if (
-                    ext_vela is not None
-                    and ext_global is not None
-                    and abs(float(ext_vela) - float(ext_global)) >= 0.005
-                ):
-                    detalle_ext = (
-                        f"{extr_txt} vela {_fmt_precio_md(ext_vela)} · "
-                        f"{extr_txt} posterior {_fmt_precio_md(ext_global)}"
-                    )
-                else:
-                    detalle_ext = f"{extr_txt} vela {_fmt_precio_md(ext_vela if ext_vela is not None else ext_global)}"
-                st.success(
-                    f"🎯 {pref_fict_al}**{tk} ({dir_txt})** alcanzó tu **TP ({_fmt_precio_md(ev.get('tp'))})** en la vela "
-                    f"**{ev.get('tp_tocado_etq')}** ({detalle_ext} · "
-                    f"precio actual {_fmt_precio_md(p_act)}{ret_txt})."
-                )
                 motivo_sug = "TP"
                 precio_sug = float(ev.get("tp") or p_act or ev["precio_entrada"])
                 nivel_ignorar = "TP"
@@ -131,11 +89,6 @@ def render_alertas_y_kpis(
                 motivos_c = list(ev.get("condicion_motivos") or [])
                 detalle_c = " · ".join(motivos_c) if motivos_c else str(ev.get("condicion_resumen", "Condición"))
                 marco_c = ev.get("condicion_marco") or ev.get("marco", marco_activo_cfg)
-                st.warning(
-                    f"⚡ {pref_fict_al}**{tk} ({dir_txt})** cumplió tu condición de salida en **{marco_c}** "
-                    f"(`{ev.get('condicion_logica', 'O')}`): **{detalle_c}** "
-                    f"(precio actual {_fmt_precio_md(p_act)})."
-                )
                 motivo_sug = "Condición"
                 precio_sug = float(p_act or ev["precio_entrada"])
                 nivel_ignorar = "CONDICION"
@@ -303,30 +256,7 @@ def render_tabla_abiertas_y_eod(
     st.markdown("#### 📌 Posiciones Abiertas")
     filas_ab_todas = []
     for ev in evaluaciones_abiertas:
-        mfe_txt = _fmt_signed_pct(ev.get("mfe_pct")) if ev.get("mfe_pct") is not None else "-"
-        mae_txt = f"-{float(ev['mae_pct']):.2f}%" if ev.get("mae_pct") is not None else "-"
-        filas_ab_todas.append(
-            {
-                "Ticker": ev["ticker"],
-                "Tipo": "🧪 Ficticia" if ev.get("ficticia") else "Real",
-                "Dir.": ev["direccion"],
-                "Entrada NY": _fmt_fecha_ny(ev.get("entrada_ts", "")),
-                "Setup": ev.get("setup", "-"),
-                "Cant.": _fmt_qty(ev.get("cantidad")),
-                "Entrada": _fmt_precio(ev.get("precio_entrada")),
-                "Actual": _fmt_precio(ev.get("precio_actual")),
-                "SL": _fmt_precio(ev.get("sl")),
-                "TP": _fmt_precio(ev.get("tp")),
-                "PnL $": _fmt_signed_usd(ev.get("pnl_usd")),
-                "PnL %": _fmt_signed_pct(ev.get("pnl_pct")),
-                "R": _fmt_r(ev.get("r_actual")),
-                "Riesgo $": _fmt_precio(ev.get("riesgo_abierto_usd")),
-                "MFE / MAE": f"{mfe_txt} / {mae_txt}" if ev.get("velas_barridas", 0) > 0 else "Reciente",
-                "Veredicto": ev.get("veredicto_motor", "-"),
-                "Salida Cond.": ev.get("condicion_resumen", "-"),
-                "Estado": _etiqueta_estado_abierta(ev),
-            }
-        )
+        filas_ab_todas.append(fila_abierta(ev))
     df_ab_todas = pd.DataFrame(filas_ab_todas)
     cols_ab_ctrl = list(df_ab_todas.columns)
     render_controles_tabla(

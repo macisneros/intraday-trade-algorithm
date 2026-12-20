@@ -10,6 +10,8 @@ import type {
   VolumenResponse,
   SenalesResponse,
   DetalleSenal,
+  FiltrosDiario,
+  VistaPosiciones,
   ResultadoCambios,
   ResultadoTicker,
   SaludMotorResponse,
@@ -192,4 +194,21 @@ export async function descargarCsvSenales(ids: string[]): Promise<Blob> {
   });
   if (!r.ok) throw new ErrorApi(`HTTP ${r.status}`, r.status);
   return r.blob();
+}
+
+/** Parámetros de filtro del Diario (mismos que Streamlit). Con ⭐ Favoritos filtra la API con tus Favoritos guardados. */
+export function consultaDiario(f: FiltrosDiario): string {
+  const q = new URLSearchParams({ periodo: f.periodo, tipo: f.tipo });
+  if (f.periodo === 'Rango personalizado') {
+    if (f.desde) q.set('desde', f.desde);
+    if (f.hasta) q.set('hasta', f.hasta);
+  }
+  if (f.usarFavoritos) q.set('usar_favoritos', 'true');
+  else for (const t of f.tickers) q.append('tickers', t);
+  for (const m of f.motivos) q.append('motivos', m);
+  return q.toString();
+}
+
+export async function obtenerVistaPosiciones(f: FiltrosDiario, signal?: AbortSignal): Promise<VistaPosiciones> {
+  return fetchJson<VistaPosiciones>(`/api/posiciones/vista?${consultaDiario(f)}`, signal);
 }

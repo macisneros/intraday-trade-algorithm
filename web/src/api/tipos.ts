@@ -338,3 +338,55 @@ export interface DetalleSenal {
   eventos: Record<string, string | number | boolean | null>[];
   texto_ajustes: string;
 }
+
+/** Pestaña 6️⃣: Posiciones y Diario. */
+export interface MetricaPos {
+  titulo: string;
+  valor: string;
+  delta: string | null;
+  delta_mala: boolean;
+}
+
+export interface FilaPos {
+  id: string;
+  fila: Record<string, string | number | null>;
+  estilos: Record<string, string>;
+}
+
+export interface FiltrosDiario {
+  periodo: string;
+  desde: string;
+  hasta: string;
+  tickers: string[];
+  motivos: string[];
+  tipo: string;
+  usarFavoritos: boolean;
+}
+
+export interface VistaPosiciones {
+  marco: string;
+  gestion_riesgo_activa: boolean;
+  titulo_alertas: string | null;
+  alertas: { id: string; nivel: 'error' | 'success' | 'warning'; texto: string }[];
+  kpis: MetricaPos[];
+  abiertas: FilaPos[];
+  aviso_eod: string | null;
+  diario: {
+    total: number;
+    n_filtradas: number;
+    rango_txt: string;
+    rango_invertido: boolean;
+    fecha_min: string;
+    fecha_max: string;
+    ganancia_bruta: string;
+    perdida_bruta: string;
+    ganancia_neta: string;
+    metricas: MetricaPos[];
+    curva: { etiqueta: string; acumulado: number; detalle: string }[];
+    filas: FilaPos[];
+    setups: { fila: Record<string, string | number | null>; estilos: Record<string, string> }[];
+    opciones_tickers: string[];
+    opciones_motivos: string[];
+    favoritos: string[];
+  };
+}

@@ -17,6 +17,7 @@ from nucleo.posiciones_logica import (
     _fmt_signed_usd,
     _fmt_signed_usd_md,
 )
+from nucleo.posiciones_vista import fila_cerrada
 from positions_manager import (
     MOTIVOS_CIERRE_VALIDOS,
     TZ_NY,
@@ -366,26 +367,7 @@ def render_diario_cerradas(
     )
     filas_cerr = []
     for p in cerradas_ord:
-        mot_val_d = str(p.get("motivo_cierre", "-") or "-")
-        mot_ui_d = f"✂️ {mot_val_d}" if p.get("es_parcial") else mot_val_d
-        filas_cerr.append(
-            {
-                "Salida NY": _fmt_fecha_ny(p.get("salida_ts", "")),
-                "Ticker": p["ticker"],
-                "Tipo": "🧪 Ficticia" if p.get("ficticia") else "Real",
-                "Dir.": p["direccion"],
-                "Setup": p.get("setup", "-"),
-                "Marco": p.get("marco", "-"),
-                "Entrada": _fmt_precio(p.get("precio_entrada")),
-                "Salida": _fmt_precio(p.get("precio_salida")),
-                "Cant.": _fmt_qty(p.get("cantidad")),
-                "Motivo": mot_ui_d,
-                "PnL $": _fmt_signed_usd(p.get("pnl_usd_realizado")),
-                "PnL %": _fmt_signed_pct(p.get("pnl_pct_realizado")),
-                "R": _fmt_r(p.get("r_realizado")),
-                "Nota": p.get("nota", ""),
-            }
-        )
+        filas_cerr.append(fila_cerrada(p))
     df_cerr = pd.DataFrame(filas_cerr)
     pag_cerr = preparar_paginacion(
         len(df_cerr),
