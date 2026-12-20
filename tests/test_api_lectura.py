@@ -301,13 +301,18 @@ class TestApiLectura(unittest.TestCase):
         r_all = self.client.get("/api/notificaciones?limite=2&offset=1")
         self.assertEqual(r_all.status_code, 200)
         d_all = r_all.json()
+        self.assertEqual(d_all["total_historial"], 4)
         self.assertEqual(d_all["total_filtradas"], 4)
         self.assertEqual(d_all["devueltas"], 2)
+        self.assertEqual(d_all["visto_id"], 0)
         self.assertEqual(d_all["ultimo_id"], 4)
+        self.assertEqual(d_all["activos_disponibles"], ["AAPL", "MSFT", "NVDA"])
 
         r_5m = self.client.get("/api/notificaciones?marco=5m&activo=NVDA")
         self.assertEqual(r_5m.status_code, 200)
+        self.assertEqual(r_5m.json()["total_historial"], 4)
         self.assertEqual(r_5m.json()["total_filtradas"], 3)
+        self.assertEqual(r_5m.json()["activos_disponibles"], ["AAPL", "MSFT", "NVDA"])
 
         r_precio = self.client.get("/api/notificaciones?tipo=Precio")
         self.assertEqual(r_precio.status_code, 200)

@@ -61,12 +61,15 @@ def listar_notificaciones(
     # Modo estrictamente solo lectura: si la BD aún no existe, no crearla.
     if not hist.ruta_db().exists():
         return NotificacionesResponse(
+            total_historial=0,
             total_filtradas=0,
             devueltas=0,
             offset=offset,
             limite=limite,
             no_vistas=0,
+            visto_id=0,
             ultimo_id=0,
+            activos_disponibles=[],
             items=[],
         )
 
@@ -85,8 +88,13 @@ def listar_notificaciones(
         hist.resumen,
         por_defecto={"total": 0, "nuevas": 0, "visto": 0},
     )
+    total_historial = int((res or {}).get("total", 0))
     no_vistas = int((res or {}).get("nuevas", 0))
+    visto_id = int((res or {}).get("visto", 0))
     ultimo_id = int(leer_con_reintento(hist.ultimo_id, por_defecto=0) or 0)
+    activos_disponibles = sorted(
+        {str(a) for f in filas for a in (f.get("activos") or []) if str(a).strip()}
+    )
 
     marcos_f = _partir_valores(marco)
     tipos_f = _partir_valores(tipo)
@@ -102,11 +110,14 @@ def listar_notificaciones(
     pagina = filtradas[offset : offset + limite]
 
     return NotificacionesResponse(
+        total_historial=total_historial,
         total_filtradas=len(filtradas),
         devueltas=len(pagina),
         offset=offset,
         limite=limite,
-        no_vistas=int(no_vistas),
-        ultimo_id=int(ultimo_id),
+        no_vistas=no_vistas,
+        visto_id=visto_id,
+        ultimo_id=ultimo_id,
+        activos_disponibles=activos_disponibles,
         items=[_fila_a_item(f) for f in pagina],
     )

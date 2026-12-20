@@ -26,3 +26,8 @@ user_positions.json.bak
 user_positions.json.danado_*
 senales_historial.db.respaldo_antes_de_borrar
 *.tmp
+web/node_modules/
+web/dist/
+web/.vite/
+web/coverage/
+web/*.tsbuildinfo

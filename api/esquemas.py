@@ -87,12 +87,15 @@ class NotificacionItem(BaseModel):
 
 
 class NotificacionesResponse(BaseModel):
+    total_historial: int = 0
     total_filtradas: int
     devueltas: int
     offset: int
     limite: int
     no_vistas: int
+    visto_id: int = 0
     ultimo_id: int
+    activos_disponibles: list[str] = Field(default_factory=list)
     items: list[NotificacionItem] = Field(default_factory=list)
 
 
