@@ -221,19 +221,40 @@ class TestPresetsParcialesYRestablecer(unittest.TestCase):
                 self.assertEqual(presets_guard["Cuenta 88k"]["secciones"], ["riesgo"])
                 self.assertEqual(presets_guard["Cuenta 88k"]["datos"]["capital"], 88000.0)
 
-                # Restablecer configuración por defecto -> vuelve capital a 25000 y conserva presets guardados
-                at.radio(key="radio_marco_global").set_value("1h").run()
-                at.button(key="btn_restablecer_config_defecto").click().run()
-                self.assertEqual(len(at.exception), 0)
-                self.assertEqual(at.session_state["num_capital_cuenta"], 25000.0)
-                self.assertEqual(at.session_state["radio_marco_global"], "5m")
-                self.assertIn("Cuenta 88k", PresetManager.cargar_presets())
+                # «Restablecer por Defecto» ya no existe; en su lugar está «Descartar cambios» respecto a lo guardado
+                self.assertEqual(
+                    [b.key for b in at.sidebar.button if b.key == "btn_restablecer_config_defecto"],
+                    [],
+                )
 
-                # Deshacer restablecimiento desde el footer -> vuelve a 88k y marco 1h
-                at.button(key="btn_deshacer_restablecimiento").click().run()
+                # Guardar configuración base (88k y marco 1h)
+                at.radio(key="radio_marco_global").set_value("1h").run()
+                btn_guardar = next(b for b in at.sidebar.button if "Guardar Configuración" in str(b.label))
+                btn_guardar.click().run()
                 self.assertEqual(len(at.exception), 0)
+                # Sin cambios pendientes, el botón «Descartar cambios» no aparece
+                self.assertEqual(
+                    [b.key for b in at.sidebar.button if b.key == "btn_descartar_cambios_config"],
+                    [],
+                )
+
+                # Hacer cambios sin guardar (capital 99k y marco 15m) -> aparece aviso + «Descartar cambios»
+                at.number_input(key="num_capital_cuenta").set_value(99000.0).run()
+                at.radio(key="radio_marco_global").set_value("15m").run()
+                self.assertTrue(
+                    any("Cambios sin guardar" in str(w.value) for w in at.sidebar.warning),
+                    "Debe mostrar el aviso «Cambios sin guardar» antes de descartar.",
+                )
+                at.button(key="btn_descartar_cambios_config").click().run()
+                self.assertEqual(len(at.exception), 0)
+                # Vuelve a la última configuración guardada (88k y 1h) y conserva los presets guardados
                 self.assertEqual(at.session_state["num_capital_cuenta"], 88000.0)
                 self.assertEqual(at.session_state["radio_marco_global"], "1h")
+                self.assertIn("Cuenta 88k", PresetManager.cargar_presets())
+                self.assertEqual(
+                    [b.key for b in at.sidebar.button if b.key == "btn_descartar_cambios_config"],
+                    [],
+                )
 
     def test_seccion_alertas_en_chunckies_guarda_aplica_y_deshace_sin_tocar_notificaciones(self):
         from streamlit.testing.v1 import AppTest

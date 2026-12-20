@@ -202,12 +202,20 @@ def _evaluar_contexto(
     if isinstance(meta, dict) and isinstance(paquete, dict):
         datos_mtf = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
     marco = str(params.get("marco", "5m") or "5m")
+    en_replay = False
+    replay_ts_iso: str | None = None
+    if datos_mtf:
+        from api.rutas.replay import aplicar_replay_a_datos
+
+        datos_mtf, en_replay, replay_ts_iso, _ = aplicar_replay_a_datos(datos_mtf, marco)
     tickers = [str(t).strip().upper() for t in (params.get("tickers") or []) if str(t).strip()]
     advisor = cuadro_est = None
     motor_por = None
     hay_abiertas = any(str(p.get("estado", "")).upper() == "ABIERTA" for p in todas)
     if datos_mtf:
-        sel = _params_de_marco({**params, "modo_replay": False}, foto, marco)
+        sel = _params_de_marco(
+            {**params, "modo_replay": en_replay, "replay_ts_iso": replay_ts_iso or ""}, foto, marco
+        )
         if sel is not None:
             try:
                 advisor, _, cuadro_est, _ = _tableros_de_marco(paquete, foto, sel[0], sel[1], datos_mtf, marco)

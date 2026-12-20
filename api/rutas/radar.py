@@ -17,7 +17,8 @@ import threading
 from collections import OrderedDict
 
 import pandas as pd
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
+from pydantic import BaseModel, Field
 
 from api.esquemas import AvisoRadar, ColumnaRadar, KpisRadar, RadarResponse
 from api.lectura_segura import (
@@ -25,11 +26,20 @@ from api.lectura_segura import (
     leer_paquete_datos_vivo_seguro,
     normalizar_marco_o_404,
 )
+from api.rutas.ajustes import _exigir_origen_local
 from api.seguridad import sanear_json
-from nucleo import config_por_marco, motor_estado
+from nucleo import config_por_marco, motor_estado, ticker_cache_disco
 from nucleo import cuadro_ejecucion as ce
 
 router = APIRouter(prefix="/api", tags=["radar"])
+
+_COLS_HM_EST = ("E1_ORB", "E2_VWAP", "E3_ST", "E4_SQZ", "E5_VOL", "E6_PB")
+_COLS_HM_IND = ("I1_EMA", "I2_ADX", "I3_RSI", "I4_BB")
+
+
+class CacheTickersPayload(BaseModel):
+    tickers: list[str] = Field(default_factory=list)
+    origen: str = ""
 
 _COLUMNAS_FIJAS: dict[str, tuple[str, str | None]] = {
     # id: (etiqueta, formato) — mismos títulos y formatos que la tabla de Streamlit.
@@ -147,9 +157,11 @@ def _firma(params_m: dict, estado_ui: dict) -> str:
 
 def _tableros_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dict, datos_mtf: dict, marco: str):
     """(advisor, cuadro_ind, cuadro_est, origen). Reutiliza los del motor si coinciden; si no, los evalúa con las velas publicadas."""
+    replay_ts = str(params_m.get("replay_ts_iso") or "").strip() if bool(params_m.get("modo_replay")) else ""
     cuadros = paquete.get("cuadros")
     if (
-        marco == str((foto.get("params") or {}).get("marco"))
+        not replay_ts
+        and marco == str((foto.get("params") or {}).get("marco"))
         and isinstance(cuadros, (tuple, list))
         and len(cuadros) >= 3
         and isinstance(cuadros[2], pd.DataFrame)
@@ -159,7 +171,7 @@ def _tableros_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dic
         ind = cuadros[1] if isinstance(cuadros[1], pd.DataFrame) else None
         return cuadros[0], ind, cuadros[2], "motor"
 
-    clave = (str(paquete.get("id")), marco, _firma(params_m, estado_ui))
+    clave = (str(paquete.get("id")), marco, replay_ts, _firma(params_m, estado_ui))
     hit, valor = _cache_get(_CACHE_EVAL, clave)
     if hit:
         return valor[0], valor[1], valor[2], "calculado"
@@ -349,8 +361,19 @@ def obtener_radar(marco: str) -> RadarResponse:
     if not datos_mtf:
         return _no_disponible(marco_norm, "El paquete publicado por el motor no tiene velas.", **base)
 
+    from api.rutas.replay import aplicar_replay_a_datos
+
+    datos_mtf, en_replay, replay_ts_iso, replay_fict = aplicar_replay_a_datos(datos_mtf, marco_norm)
+    if en_replay and replay_ts_iso:
+        params_m = {
+            **params_m,
+            "modo_replay": True,
+            "replay_ts_iso": replay_ts_iso,
+            "replay_operaciones_ficticias": replay_fict,
+        }
+
     try:
-        cuadro_est, origen = _cuadro_de_marco(paquete, foto, params_m, estado_ui, datos_mtf, marco_norm)
+        cuadro_ind, cuadro_est, origen = _cuadros_de_marco(paquete, foto, params_m, estado_ui, datos_mtf, marco_norm)
     except Exception as exc:  # una evaluación fallida no debe dar un error 500
         return _no_disponible(marco_norm, f"No se pudo evaluar el marco {marco_norm}: {exc}", **base)
     if not isinstance(cuadro_est, pd.DataFrame) or cuadro_est.empty:
@@ -427,13 +450,54 @@ def obtener_radar(marco: str) -> RadarResponse:
     ids = [c.id for c in columnas]
     filas = [sanear_json(f) for f in df_ej[ids].to_dict(orient="records")] if ids else []
     disponibles = [str(t) for t in df_ej["Ticker"].tolist()]
+    favs_fuente = params_m.get("favoritos_ejecucion")
+    if favs_fuente is None:
+        favs_fuente = foto.get("favoritos_ntfy") or []
     favoritos = list(
         dict.fromkeys(
             str(t).strip().upper()
-            for t in (foto.get("favoritos_ntfy") or [])
+            for t in favs_fuente
             if str(t).strip().upper() in disponibles
         )
     )
+
+    # Matrices de votos y salud (mapas de calor de estrategias e indicadores)
+    cols_hm_est = [c for c in _COLS_HM_EST if c in cuadro_est.columns]
+    if not cols_hm_est:
+        cols_hm_est = [c for c in cuadro_est.columns if c.startswith("E") and len(c) > 1 and c[1].isdigit()]
+    hm_est_rows = (
+        [sanear_json(f) for f in cuadro_est[["Ticker", *cols_hm_est]].to_dict(orient="records")]
+        if cols_hm_est and "Ticker" in cuadro_est.columns
+        else []
+    )
+    cols_hm_ind: list[str] = []
+    hm_ind_rows: list[dict] = []
+    if isinstance(cuadro_ind, pd.DataFrame) and not cuadro_ind.empty and "Ticker" in cuadro_ind.columns:
+        cols_hm_ind = [c for c in _COLS_HM_IND if c in cuadro_ind.columns]
+        if not cols_hm_ind:
+            cols_hm_ind = [c for c in cuadro_ind.columns if c.startswith("I") and len(c) > 1 and c[1].isdigit()]
+        if cols_hm_ind:
+            hm_ind_rows = [sanear_json(f) for f in cuadro_ind[["Ticker", *cols_hm_ind]].to_dict(orient="records")]
+
+    payload_cache = leer_con_reintento(ticker_cache_disco._leer_payload_cache_disco, por_defecto={}) or {}
+    tickers_cache = ticker_cache_disco.normalizar_lista_tickers(payload_cache.get("tickers") or [])
+
+    cap_info = tabla.get("cap_info")
+    sl_cfg_vivo = tabla.get("sl_cfg_vivo") or {}
+    try:
+        estado_mkt = PositionManager.evaluar_horario_mercado_ny(PositionManager.ahora_ny())
+    except Exception:
+        estado_mkt = {"en_horario_regular": True, "motivo": ""}
+    try:
+        cerradas = [p for p in posiciones if isinstance(p, dict) and str(p.get("estado", "")).upper() == "CERRADA"]
+        lim_d = PositionManager.evaluar_limite_perdida_diaria(
+            posiciones_abiertas=[ev for ev in abiertas if not bool(ev.get("ficticia", False))],
+            posiciones_cerradas=[p for p in cerradas if not bool(p.get("ficticia", False))],
+            params_riesgo=params_m,
+        )
+    except Exception:
+        lim_d = {"alcanzado": False, "motivos": []}
+
     return RadarResponse(
         disponible=True,
         marco=marco_norm,
@@ -446,7 +510,44 @@ def obtener_radar(marco: str) -> RadarResponse:
         mostrar_cuadro=not bool(vistas.get("ocultar_cuadro_ejecucion", False)),
         umbral_espacio_pct=float(params_m.get("espacio_min_tp_pct", 50.0)),
         umbral_espacio_atr=float(params_m.get("espacio_min_atr", 1.50)),
-        aviso_capital=_aviso_capital(tabla["cap_info"], tabla["sl_cfg_vivo"], gestion),
+        aviso_capital=_aviso_capital(cap_info, sl_cfg_vivo, gestion),
         posiciones_en_radar=_posiciones_en_radar(abiertas, disponibles),
+        heatmap_estrategias_cols=cols_hm_est,
+        heatmap_estrategias=hm_est_rows,
+        heatmap_indicadores_cols=cols_hm_ind,
+        heatmap_indicadores=hm_ind_rows,
+        tickers_cache=tickers_cache,
+        gestion_riesgo_activa=gestion,
+        permitir_fraccionadas=bool(params_m.get("permitir_fraccionadas", False)),
+        capital_cuenta=float(params_m.get("capital", 25000.0)),
+        exposicion_max_pct=float(sl_cfg_vivo.get("exposicion_max_pct", params_m.get("exposicion_max_pct", 50.0))),
+        capital_disponible=(float(cap_info["capital_disponible"]) if isinstance(cap_info, dict) else None),
+        en_horario_regular=bool(estado_mkt.get("en_horario_regular", True)),
+        motivo_horario=str(estado_mkt.get("motivo", "") or ""),
+        limite_diario_alcanzado=bool((lim_d or {}).get("alcanzado", False)),
+        limite_diario_motivos=[str(x) for x in ((lim_d or {}).get("motivos") or [])],
         **base,
     )
+
+
+@router.get("/cache-tickers")
+def leer_cache_tickers() -> dict:
+    """Lee la memoria caché de tickers en disco y si el modo precargado está activo (solo lectura)."""
+    from nucleo import config_persistencia
+
+    tks, origen = leer_con_reintento(ticker_cache_disco.cargar_cache_desde_disco, por_defecto=([], "")) or ([], "")
+    cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
+    return {
+        "tickers": list(tks),
+        "origen": str(origen or ""),
+        "cache_precargada": bool(cfg.get("cache_precargada", False)),
+    }
+
+
+@router.put("/cache-tickers")
+@router.put("/radar/cache-tickers")
+def guardar_cache_tickers(payload: CacheTickersPayload, request: Request) -> dict:
+    """Guarda la lista de tickers en `.ticker_cache.json` preservando `listas_ui` y otras preferencias."""
+    _exigir_origen_local(request)
+    limpios = ticker_cache_disco.guardar_cache_en_disco(payload.tickers, origen=str(payload.origen or "").strip())
+    return {"guardado": True, "tickers": limpios, "origen": str(payload.origen or "").strip(), "total": len(limpios)}

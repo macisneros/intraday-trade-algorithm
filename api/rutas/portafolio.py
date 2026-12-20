@@ -97,8 +97,15 @@ def obtener_portafolio(
     if not datos_mtf:
         return PortafolioResponse(disponible=False, motivo="El paquete publicado no tiene velas.", **base)
 
+    from api.rutas.replay import aplicar_replay_a_datos
+
+    datos_mtf, en_replay, replay_ts_iso, _ = aplicar_replay_a_datos(datos_mtf, marco_ef)
+
     # Como en Streamlit: otro marco se evalúa con tu misma configuración, solo cambiando el marco.
     params_m = {**params, "marco": marco_ef}
+    if en_replay and replay_ts_iso:
+        params_m["modo_replay"] = True
+        params_m["replay_ts_iso"] = replay_ts_iso
     try:
         cuadro, _ = _cuadro_de_marco(
             paquete, foto, params_m, dict(foto.get("estado_ui") or {}), datos_mtf, marco_ef

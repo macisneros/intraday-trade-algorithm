@@ -1,14 +1,29 @@
-"""Endpoint `GET /api/presets`: catálogo de Chunckies en solo lectura (sin secretos)."""
+"""Endpoints `/api/presets`: listar, guardar, aplicar y eliminar Chunckies (sin secretos)."""
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
 
 from api.esquemas import PresetItem, PresetsResponse
 from api.lectura_segura import leer_con_reintento
+from api.rutas.ajustes import _exigir_origen_local
 from api.seguridad import sanear_respuesta
+from nucleo import ajustes_presets
 from nucleo.presets_manager import PresetManager, SECCIONES_PRESET
 
 router = APIRouter(prefix="/api", tags=["presets"])
+
+
+class GuardarPresetBody(BaseModel):
+    nombre: str = Field(..., min_length=1, max_length=120)
+    secciones: list[str] = Field(..., min_length=1)
+    marco: str | None = None
+
+
+class AplicarPresetsBody(BaseModel):
+    nombres: list[str] = Field(..., min_length=1)
+    marco: str | None = None
+    activar_secciones: bool = True
 
 
 @router.get("/presets", response_model=PresetsResponse)
@@ -40,3 +55,55 @@ def listar_presets() -> PresetsResponse:
         secciones_disponibles=secciones,
         presets=items,
     )
+
+
+@router.post("/presets")
+def guardar_preset(cuerpo: GuardarPresetBody, request: Request) -> dict:
+    """Guarda o actualiza un Chunckie a partir de la configuración guardada actual."""
+    _exigir_origen_local(request)
+    try:
+        return ajustes_presets.guardar_preset_desde_config(
+            nombre=cuerpo.nombre,
+            secciones=cuerpo.secciones,
+            marco=cuerpo.marco,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/presets/aplicar")
+def aplicar_presets(cuerpo: AplicarPresetsBody, request: Request) -> dict:
+    """Compone y aplica uno o varios Chunckies a la configuración y avisa al motor."""
+    _exigir_origen_local(request)
+    try:
+        return ajustes_presets.aplicar_presets_a_config(
+            nombres=cuerpo.nombres,
+            marco=cuerpo.marco,
+            activar_secciones=cuerpo.activar_secciones,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc).strip("'")) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.delete("/presets/{nombre}")
+def eliminar_preset(nombre: str, request: Request) -> dict:
+    """Elimina un Chunckie guardado por nombre."""
+    _exigir_origen_local(request, requiere_json=False)
+    try:
+        return ajustes_presets.eliminar_preset_por_nombre(nombre)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc).strip("'")) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/presets/deshacer")
+def deshacer_preset(request: Request) -> dict:
+    """Revierte la configuración al estado previo al último Chunckie aplicado."""
+    _exigir_origen_local(request, requiere_json=False)
+    try:
+        return ajustes_presets.deshacer_ultimo_preset()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

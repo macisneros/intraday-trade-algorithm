@@ -166,6 +166,20 @@ class RadarResponse(BaseModel):
     umbral_espacio_atr: float = 1.5
     aviso_capital: AvisoRadar | None = None
     posiciones_en_radar: str | None = None
+    heatmap_estrategias_cols: list[str] = Field(default_factory=list)
+    heatmap_estrategias: list[dict[str, Any]] = Field(default_factory=list)
+    heatmap_indicadores_cols: list[str] = Field(default_factory=list)
+    heatmap_indicadores: list[dict[str, Any]] = Field(default_factory=list)
+    tickers_cache: list[str] = Field(default_factory=list)
+    gestion_riesgo_activa: bool = True
+    permitir_fraccionadas: bool = False
+    capital_cuenta: float = 25000.0
+    exposicion_max_pct: float = 50.0
+    capital_disponible: float | None = None
+    en_horario_regular: bool = True
+    motivo_horario: str = ""
+    limite_diario_alcanzado: bool = False
+    limite_diario_motivos: list[str] = Field(default_factory=list)
 
 
 class VolumenResponse(BaseModel):
@@ -226,3 +240,12 @@ class GraficoResponse(BaseModel):
     ultimo_cierre: float | None = None
     ultima_alcista: bool = True
     cierre_vela_ms: int | None = None
+    votos: list[dict[str, Any]] = Field(default_factory=list)
+    confluencia: dict[str, Any] | None = None
+    avisos: list[dict[str, Any]] = Field(default_factory=list)
+    sesiones_disponibles: list[str] = Field(default_factory=list)
+    horas_por_sesion: dict[str, list[str]] = Field(default_factory=dict)
+    rango_desde_ts: int | None = None
+    rango_hasta_ts: int | None = None
+    espacio_usd: float | None = None
+    r_espacio: float | None = None

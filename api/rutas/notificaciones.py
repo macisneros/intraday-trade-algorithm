@@ -1,13 +1,36 @@
-"""Endpoint `GET /api/notificaciones`: historial SQLite con filtros y paginación (solo lectura)."""
+"""Endpoints de `/api/notificaciones`: historial SQLite, marcar vistas y borrar (escrituras solo locales)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 
 from api.esquemas import NotificacionItem, NotificacionesResponse
 from api.lectura_segura import leer_con_reintento
+from api.rutas.ajustes import _exigir_origen_local
 from nucleo import historial_notificaciones as hist
 
 router = APIRouter(prefix="/api", tags=["notificaciones"])
+
+
+class FiltroBorradoNotif(BaseModel):
+    marcos: list[str] = Field(default_factory=list)
+    tipos: list[str] = Field(default_factory=list)
+    activos: list[str] = Field(default_factory=list)
+    fecha: str = "Todas"
+
+
+class PeticionBorrarNotif(BaseModel):
+    ids: list[int] | None = None
+    hasta_id: int | None = Field(default=None, ge=0)
+    filtro: FiltroBorradoNotif | None = None
+
+
+class EstadoNotificacionesResp(BaseModel):
+    total_historial: int
+    no_vistas: int
+    visto_id: int
+    ultimo_id: int
+    borradas: int = 0
 
 
 def _partir_valores(valores: list[str] | None, *, mayusculas: bool = False) -> list[str]:
@@ -121,3 +144,69 @@ def listar_notificaciones(
         activos_disponibles=activos_disponibles,
         items=[_fila_a_item(f) for f in pagina],
     )
+
+
+def _estado_actual(*, borradas: int = 0) -> EstadoNotificacionesResp:
+    if not hist.ruta_db().exists():
+        return EstadoNotificacionesResp(
+            total_historial=0, no_vistas=0, visto_id=0, ultimo_id=0, borradas=borradas
+        )
+    res = leer_con_reintento(
+        hist.resumen,
+        por_defecto={"total": 0, "nuevas": 0, "visto": 0},
+    )
+    return EstadoNotificacionesResp(
+        total_historial=int((res or {}).get("total", 0)),
+        no_vistas=int((res or {}).get("nuevas", 0)),
+        visto_id=int((res or {}).get("visto", 0)),
+        ultimo_id=int(leer_con_reintento(hist.ultimo_id, por_defecto=0) or 0),
+        borradas=borradas,
+    )
+
+
+@router.post("/notificaciones/vistas", response_model=EstadoNotificacionesResp)
+def marcar_notificaciones_vistas(request: Request) -> EstadoNotificacionesResp:
+    """Marca las notificaciones actuales como vistas (al abrir la barra lateral de notificaciones)."""
+    _exigir_origen_local(request)
+    if hist.ruta_db().exists():
+        hist.marcar_vistas()
+    return _estado_actual()
+
+
+@router.post("/notificaciones/borrar", response_model=EstadoNotificacionesResp)
+def borrar_notificaciones(peticion: PeticionBorrarNotif, request: Request) -> EstadoNotificacionesResp:
+    """Borra notificaciones por lista de ids, por `hasta_id` (borrar todas sin perder recién llegadas) o por filtro."""
+    _exigir_origen_local(request)
+    if peticion.ids is None and peticion.hasta_id is None and peticion.filtro is None:
+        raise HTTPException(status_code=422, detail="Indica 'ids', 'hasta_id' o 'filtro'.")
+    if not hist.ruta_db().exists():
+        return _estado_actual(borradas=0)
+
+    antes = int((leer_con_reintento(hist.resumen, por_defecto={"total": 0}) or {}).get("total", 0))
+
+    if peticion.filtro is not None:
+        f = peticion.filtro
+        if f.fecha not in hist.FECHAS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Parámetro 'fecha' inválido: '{f.fecha}'. Valores válidos: {', '.join(hist.FECHAS)}.",
+            )
+        filas = leer_con_reintento(lambda: hist.listar(limite=hist.MAX_ENTRADAS), por_defecto=[])
+        filtradas = hist.filtrar(
+            filas,
+            tipos=_partir_valores(f.tipos),
+            activos=_partir_valores(f.activos, mayusculas=True),
+            fecha=f.fecha,
+            marcos=_partir_valores(f.marcos),
+        )
+        ids_objetivo = [int(x["id"]) for x in filtradas]
+        if ids_objetivo:
+            hist.borrar(*ids_objetivo)
+    elif peticion.hasta_id is not None:
+        hist.borrar_hasta(int(peticion.hasta_id))
+    elif peticion.ids:
+        hist.borrar(*(int(i) for i in peticion.ids))
+
+    despues = _estado_actual()
+    despues.borradas = max(0, antes - despues.total_historial)
+    return despues

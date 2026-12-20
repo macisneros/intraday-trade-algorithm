@@ -7,14 +7,16 @@ publicadas por el motor; no descarga nada.
 from __future__ import annotations
 
 import pandas as pd
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
+from pydantic import BaseModel
 
 from api.esquemas import ColumnaRadar, VolumenResponse
 from api.lectura_segura import leer_con_reintento, leer_paquete_datos_vivo_seguro
+from api.rutas.ajustes import _exigir_origen_local
 from api.rutas.config import normalizar_marco_o_404
 from api.rutas.radar import _cuadros_de_marco, _params_de_marco, _silenciar_avisos_streamlit, _unir_marcos
 from api.seguridad import sanear_json
-from nucleo import motor_estado
+from nucleo import config_persistencia, motor_estado, premarket_datos
 from nucleo.cuadro_ejecucion import AYUDA_COLUMNAS_TABLA
 
 router = APIRouter(prefix="/api", tags=["volumen"])
@@ -141,6 +143,11 @@ def obtener_volumen(marco: str) -> VolumenResponse:
     datos_mtf = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
     if not datos_mtf:
         return _no_disponible(marco_norm, "El paquete publicado por el motor no tiene velas.", datos_id=datos_id)
+    from api.rutas.replay import aplicar_replay_a_datos
+
+    datos_mtf, en_replay, replay_ts_iso, _ = aplicar_replay_a_datos(datos_mtf, marco_norm)
+    if en_replay and replay_ts_iso:
+        params_m = {**params_m, "modo_replay": True, "replay_ts_iso": replay_ts_iso}
     try:
         cuadro_ind, _, _ = _cuadros_de_marco(paquete, foto, params_m, estado_ui, datos_mtf, marco_norm)
     except Exception as exc:  # una evaluación fallida no debe dar un error 500
@@ -189,3 +196,32 @@ def obtener_volumen(marco: str) -> VolumenResponse:
         umbral_espacio_pct=float(params_m.get("espacio_min_tp_pct", 50.0)),
         umbral_espacio_atr=float(params_m.get("espacio_min_atr", 1.50)),
     )
+
+
+class PreMarketRequest(BaseModel):
+    universo_modo: str = "Radar + Líderes líquidos (~35)"
+    tickers_extra: str = ""
+
+
+@router.post("/volumen/premarket")
+def escanear_premarket(cuerpo: PreMarketRequest, request: Request) -> dict:
+    """Ejecuta el Escáner Pre-Market de Gappers (04:00–09:29 NY) para el universo elegido."""
+    _exigir_origen_local(request)
+    _silenciar_avisos_streamlit()
+    cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
+    tickers_radar = list(cfg.get("tickers") or [])
+    favoritos = list(cfg.get("favoritos_ejecucion") or [])
+    horario_ext = bool(cfg.get("horario_extendido", False))
+
+    res = premarket_datos.ejecutar_escaner_premarket(
+        universo_modo=cuerpo.universo_modo,
+        tickers_radar=tickers_radar,
+        favoritos=favoritos,
+        tickers_extra=cuerpo.tickers_extra,
+        horario_extendido=horario_ext,
+    )
+    res["columnas"] = [
+        {"id": cid, "etiqueta": etq, "ayuda": "", "formato": fmt}
+        for cid, etq, fmt in premarket_datos.COLUMNAS_PREMARKET
+    ]
+    return sanear_json(res)

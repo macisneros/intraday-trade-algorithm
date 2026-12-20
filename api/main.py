@@ -31,6 +31,7 @@ from api.rutas import portafolio as rutas_portafolio  # noqa: E402
 from api.rutas import posiciones as rutas_posiciones  # noqa: E402
 from api.rutas import presets as rutas_presets  # noqa: E402
 from api.rutas import radar as rutas_radar  # noqa: E402
+from api.rutas import replay as rutas_replay  # noqa: E402
 from api.rutas import salud as rutas_salud  # noqa: E402
 from api.rutas import senales as rutas_senales  # noqa: E402
 from api.rutas import volumen as rutas_volumen  # noqa: E402
@@ -71,7 +72,7 @@ def crear_app() -> FastAPI:
         CORSMiddleware,
         allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
         allow_credentials=False,
-        allow_methods=["GET", "PUT", "POST", "PATCH", "OPTIONS"],
+        allow_methods=["GET", "PUT", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
 
@@ -85,15 +86,18 @@ def crear_app() -> FastAPI:
     aplicacion.include_router(rutas_posiciones.router)
     aplicacion.include_router(rutas_presets.router)
     aplicacion.include_router(rutas_radar.router)
+    aplicacion.include_router(rutas_replay.router)
     aplicacion.include_router(rutas_senales.router)
     aplicacion.include_router(rutas_ajustes.router)
     aplicacion.include_router(rutas_ws.router)
+
+    _SIN_CACHE = {"Cache-Control": "no-cache, no-store, must-revalidate"}
 
     @aplicacion.get("/", include_in_schema=False)
     def servir_spa_raiz():
         index_html = ruta_web_dist() / "index.html"
         if index_html.is_file():
-            return FileResponse(index_html)
+            return FileResponse(index_html, headers=_SIN_CACHE)
         return JSONResponse(
             {
                 "app": "Warren Strategy API",
@@ -111,10 +115,11 @@ def crear_app() -> FastAPI:
         dist_dir = ruta_web_dist()
         archivo = _archivo_seguro_en_dist(dist_dir, ruta)
         if archivo is not None:
-            return FileResponse(archivo)
+            headers = _SIN_CACHE if archivo.name == "index.html" else None
+            return FileResponse(archivo, headers=headers)
         index_html = dist_dir / "index.html"
         if index_html.is_file():
-            return FileResponse(index_html)
+            return FileResponse(index_html, headers=_SIN_CACHE)
         raise HTTPException(status_code=404, detail="Recurso no encontrado.")
 
     return aplicacion

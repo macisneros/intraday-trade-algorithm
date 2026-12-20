@@ -182,6 +182,65 @@ class TestApiRadar(unittest.TestCase):
         self.assertEqual(antes, despues)
         self.assertFalse((self.base / "senales.db").exists())
 
+    def test_devuelve_heatmaps_y_permite_guardar_cache_y_favoritos(self):
+        self._publicar()
+        cuadro_ind = pd.DataFrame(
+            [
+                {"Ticker": "NVDA", "I1_EMA": "ALCISTA", "I2_ADX": "ALCISTA", "I3_RSI": "NEUTRAL", "I4_BB": "ALCISTA"},
+                {"Ticker": "AAPL", "I1_EMA": "BAJISTA", "I2_ADX": "NEUTRAL", "I3_RSI": "BAJISTA", "I4_BB": "NEUTRAL"},
+            ]
+        )
+        cuadro_est = pd.DataFrame([_fila_cuadro("NVDA", "COMPRA", 7.5), _fila_cuadro("AAPL", "ESPERAR", 1.0)])
+        paquete = motor_estado.leer_datos_vivo("paq-1")
+        paquete["cuadros"] = (None, cuadro_ind, cuadro_est)
+        motor_estado.publicar_datos_vivo(paquete)
+        limpiar_cache_paquete()
+
+        d = self.client.get("/api/radar/5m").json()
+        self.assertEqual(d["heatmap_estrategias_cols"], ["E1_ORB", "E4_SQZ", "E6_PB"])
+        self.assertEqual(len(d["heatmap_estrategias"]), 2)
+        self.assertEqual(d["heatmap_indicadores_cols"], ["I1_EMA", "I2_ADX", "I3_RSI", "I4_BB"])
+        self.assertEqual(len(d["heatmap_indicadores"]), 2)
+
+        r_cache = self.client.put(
+            "/api/radar/cache-tickers",
+            json={"tickers": ["nvda", "aapl"], "origen": "Cuadro Detallado"},
+            headers={"Origin": "http://127.0.0.1:8600", "Content-Type": "application/json"},
+        )
+        self.assertEqual(r_cache.status_code, 200, r_cache.text)
+        self.assertEqual(r_cache.json()["tickers"], ["NVDA", "AAPL"])
+        d2 = self.client.get("/api/radar/5m").json()
+        self.assertEqual(d2["tickers_cache"], ["NVDA", "AAPL"])
+
+        r_fav = self.client.put(
+            "/api/ajustes",
+            json={"compartidos": {"favoritos_ejecucion": ["aapl"], "cache_precargada": True}},
+            headers={"Origin": "http://127.0.0.1:8600", "Content-Type": "application/json"},
+        )
+        self.assertEqual(r_fav.status_code, 200, r_fav.text)
+        self.assertEqual(motor_estado.leer_foto_config()["favoritos_ntfy"], ["AAPL"])
+
+        # Preserva otras claves de .ticker_cache.json (p. ej. listas_ui) al guardar nueva caché
+        ruta_cache = Path(os.environ["TRADING_TICKER_CACHE_JSON"])
+        payload = json.loads(ruta_cache.read_text(encoding="utf-8"))
+        payload["listas_ui"] = {"tab3_grafico": {"tickers": ["SPY"], "activo": "SPY"}}
+        ruta_cache.write_text(json.dumps(payload), encoding="utf-8")
+
+        r_put2 = self.client.put(
+            "/api/cache-tickers",
+            json={"tickers": ["msft", "nvda"], "origen": "Mapas de calor"},
+            headers={"Origin": "http://127.0.0.1:8600", "Content-Type": "application/json"},
+        )
+        self.assertEqual(r_put2.status_code, 200, r_put2.text)
+        guardado_disco = json.loads(ruta_cache.read_text(encoding="utf-8"))
+        self.assertEqual(guardado_disco["tickers"], ["MSFT", "NVDA"])
+        self.assertEqual(guardado_disco["listas_ui"]["tab3_grafico"]["activo"], "SPY")
+
+        r_get_cache = self.client.get("/api/cache-tickers")
+        self.assertEqual(r_get_cache.status_code, 200)
+        self.assertEqual(r_get_cache.json()["tickers"], ["MSFT", "NVDA"])
+        self.assertTrue(r_get_cache.json()["cache_precargada"])
+
 
 if __name__ == "__main__":
     unittest.main()

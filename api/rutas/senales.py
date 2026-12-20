@@ -15,15 +15,15 @@ import time
 from collections import OrderedDict
 
 import pandas as pd
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from api.lectura_segura import leer_con_reintento, leer_paquete_datos_vivo_seguro
 from api.rutas.ajustes import _exigir_origen_local
 from api.rutas.radar import _silenciar_avisos_streamlit, _unir_marcos
 from api.seguridad import sanear_json
-from nucleo import motor_estado
+from nucleo import config_escritura, config_persistencia, motor_estado
 from nucleo.senales_detalle import texto_ajustes_avanzados, texto_contexto_macro
 
 router = APIRouter(prefix="/api", tags=["senales"])
@@ -56,6 +56,7 @@ COLUMNAS = [
 ]
 
 _CACHE: "OrderedDict[tuple, pd.DataFrame]" = OrderedDict()
+_CACHE_VELAS_CAL: "OrderedDict[tuple, pd.DataFrame]" = OrderedDict()
 _LOCK = threading.Lock()
 
 
@@ -91,9 +92,18 @@ class CambioSenal(BaseModel):
     nota: str | None = None
 
 
+class EliminarSenalesBody(BaseModel):
+    ids: list[str] = Field(..., min_length=1)
+
+
+class VaciarSenalesBody(BaseModel):
+    confirmar: bool = False
+
+
 def limpiar_cache_senales() -> None:
     with _LOCK:
         _CACHE.clear()
+        _CACHE_VELAS_CAL.clear()
 
 
 def _firma(df: pd.DataFrame) -> tuple:
@@ -227,4 +237,286 @@ def descargar_csv(peticion: PeticionCsv, request: Request) -> Response:
         content=df_out.to_csv(index=False).encode("utf-8"),
         media_type="text/csv",
         headers={"Content-Disposition": 'attachment; filename="historial_senales.csv"'},
+    )
+
+
+@router.post("/senales/eliminar")
+def eliminar_senales(cuerpo: EliminarSenalesBody, request: Request) -> dict:
+    """Elimina las señales seleccionadas por ID del historial."""
+    from signal_history import SignalHistoryManager
+
+    _exigir_origen_local(request)
+    ids_limpios = {str(i).strip() for i in cuerpo.ids if str(i).strip()}
+    if not ids_limpios:
+        raise HTTPException(status_code=422, detail="Selecciona al menos una señal para eliminar.")
+    eliminadas = int(SignalHistoryManager.eliminar_senales_por_id(ids_limpios))
+    limpiar_cache_senales()
+    return {"ok": True, "eliminadas": eliminadas}
+
+
+@router.post("/senales/vaciar")
+def vaciar_senales(cuerpo: VaciarSenalesBody, request: Request) -> dict:
+    """Vacía todo el historial de señales (con confirmación) y pausa la grabación en vivo."""
+    from signal_history import SignalHistoryManager
+
+    _exigir_origen_local(request)
+    if not cuerpo.confirmar:
+        raise HTTPException(status_code=422, detail="Debes confirmar el borrado total del historial.")
+    SignalHistoryManager.limpiar_historial()
+    try:
+        config_escritura.aplicar_cambios(compartidos={"grabar_senales": False})
+    except Exception:
+        pass
+    limpiar_cache_senales()
+    return {
+        "ok": True,
+        "mensaje": "🗑️ Historial vaciado. Se pausó la grabación en vivo para no volver a registrar las señales actuales.",
+    }
+
+
+class Config1RCalBody(BaseModel):
+    objetivo_r_calibracion: float | None = None
+    sl_cfg_calibracion: dict | None = None
+
+
+@router.put("/senales/calibracion/config-1r")
+def guardar_config_1r_calibracion(cuerpo: Config1RCalBody, request: Request) -> dict:
+    """Persiste `objetivo_r_calibracion` y `sl_cfg_calibracion` cuando Gestión de Riesgo está desactivada."""
+    from advisor.calibracion_probabilidad import normalizar_multiplo_r, normalizar_sl_cfg_calibracion
+
+    _exigir_origen_local(request)
+    cfg = config_persistencia.cargar_configuracion()
+    if cuerpo.objetivo_r_calibracion is not None:
+        cfg["objetivo_r_calibracion"] = normalizar_multiplo_r(cuerpo.objetivo_r_calibracion, default=1.0)
+    if isinstance(cuerpo.sl_cfg_calibracion, dict):
+        cfg["sl_cfg_calibracion"] = normalizar_sl_cfg_calibracion(cuerpo.sl_cfg_calibracion)
+    config_persistencia.guardar_configuracion(cfg)
+    foto = motor_estado.leer_foto_config()
+    if isinstance(foto, dict) and isinstance(foto.get("params"), dict):
+        foto_n = dict(foto)
+        params_n = dict(foto["params"])
+        if "objetivo_r_calibracion" in cfg:
+            params_n["objetivo_r_calibracion"] = cfg["objetivo_r_calibracion"]
+        if "sl_cfg_calibracion" in cfg:
+            params_n["sl_cfg_calibracion"] = cfg["sl_cfg_calibracion"]
+        foto_n["params"] = params_n
+        motor_estado.guardar_foto_config(foto_n)
+    motor_estado.marcar_config_externa("api")
+    limpiar_cache_senales()
+    return {
+        "ok": True,
+        "objetivo_r_calibracion": cfg.get("objetivo_r_calibracion", 1.0),
+        "sl_cfg_calibracion": cfg.get("sl_cfg_calibracion"),
+    }
+
+
+@router.get("/senales/calibracion")
+def obtener_calibracion(
+    marco: str = Query("5m"),
+    fuente: str = Query("combinado", description="combinado | historial"),
+    objetivo_r: float | None = Query(None, ge=0.5, le=10.0),
+    solo_marco: bool = Query(True),
+    activo: str = Query("Todos"),
+    veredicto: str = Query("Ambos"),
+    ajustes_objetivo: str = Query("", description="Vacío = configuración actual; o cadena exacta de ajustes_avanzados."),
+    recalibrar_velas: bool = Query(False),
+) -> dict:
+    """Calcula el modelo de Probabilidad Calibrada (PAVA + Wilson 95%) desde historial y/o velas."""
+    from advisor.calibracion_probabilidad import (
+        CalibradorProbabilidad,
+        formatear_etiqueta_r,
+        formatear_metodo_sl_corto,
+        resolver_config_r_calibracion,
+    )
+    from intraday_advisor import MultiTimeframeIntradayAdvisor
+    from signal_history import SignalHistoryManager
+
+    _silenciar_avisos_streamlit()
+    marco_norm = str(marco or "5m").strip()
+    if marco_norm not in config_escritura.MARCOS:
+        marco_norm = "5m"
+
+    foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
+    params_cfg = (
+        dict((foto or {}).get("params") or {})
+        if isinstance(foto, dict) and isinstance(foto.get("params"), dict)
+        else leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
+    )
+    cfg_r = resolver_config_r_calibracion(params_cfg, objetivo_r_override=objetivo_r)
+    etq_r = cfg_r["etiqueta_r"]
+
+    meta, paquete = leer_paquete_datos_vivo_seguro()
+    datos_mtf = None
+    datos_id = None
+    if isinstance(meta, dict) and isinstance(paquete, dict):
+        datos_mtf = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
+        datos_id = str(meta.get("id") or "")
+
+    df_hist = leer_con_reintento(SignalHistoryManager.cargar_historial, por_defecto=None)
+    partes: list[pd.DataFrame] = []
+    excluidas_cfg: dict = {}
+    conteo_act: dict[str, int] = {}
+    conteo_ver = {"COMPRA": 0, "VENTA": 0}
+    conteo_av: dict[str, int] = {}
+    configs_1r_map: dict[str, dict] = {}
+    conteo_1r: dict[str, int] = {}
+    av_actual_txt = ""
+    try:
+        av_actual_txt = str(SignalHistoryManager.construir_snapshot_config(params_cfg, marco=marco_norm)[1] or "").strip()
+    except Exception:
+        av_actual_txt = ""
+    ajustes_obj_eff = ajustes_objetivo.strip() or None
+
+    if isinstance(df_hist, pd.DataFrame) and not df_hist.empty:
+        df_src = df_hist[df_hist["marco"].astype(str).str.strip() == marco_norm] if solo_marco and "marco" in df_hist.columns else df_hist
+        if "ticker" in df_src.columns:
+            for tk_a in df_src["ticker"].fillna("").astype(str).str.strip().str.upper():
+                if tk_a:
+                    conteo_act[tk_a] = conteo_act.get(tk_a, 0) + 1
+        if "veredicto" in df_src.columns:
+            for v_ver in df_src["veredicto"]:
+                d_ver = CalibradorProbabilidad.direccion_de_senal(v_ver)
+                if d_ver in conteo_ver:
+                    conteo_ver[d_ver] += 1
+        if "ajustes_avanzados" in df_src.columns:
+            for v_av in df_src["ajustes_avanzados"].fillna("").astype(str):
+                t_av = v_av.strip()
+                if t_av:
+                    conteo_av[t_av] = conteo_av.get(t_av, 0) + 1
+        if "metodo_r" in df_hist.columns:
+            for m_r in df_hist["metodo_r"].fillna("").astype(str):
+                t_m = m_r.strip()
+                if t_m:
+                    configs_1r_map[t_m] = {"metodo_sl": t_m}
+                    conteo_1r[t_m] = conteo_1r.get(t_m, 0) + 1
+
+        df_eval_hist, _ = _evaluado(df_hist)
+        df_hist_r = SignalHistoryManager.evaluar_historial_para_objetivo_r(
+            df_eval_hist,
+            datos_mtf,
+            objetivo_r=cfg_r["objetivo_r"],
+            sl_cfg=cfg_r["sl_cfg"],
+            params_ajustes=params_cfg,
+            ajustes_objetivo=ajustes_obj_eff,
+        )
+        excluidas_cfg = dict(getattr(df_hist_r, "attrs", {}).get("excluidas_config") or {})
+        partes.append(df_hist_r)
+
+    usar_velas = str(fuente).strip().lower() != "historial" and ajustes_obj_eff is None
+    n_velas_resueltas = 0
+    if usar_velas and isinstance(datos_mtf, dict) and datos_mtf:
+        clave_v = (marco_norm, cfg_r["firma"], datos_id)
+        with _LOCK:
+            df_velas = None if recalibrar_velas else _CACHE_VELAS_CAL.get(clave_v)
+        if df_velas is None:
+            adv_kwargs = {
+                "filtros_combustible_activos": bool(params_cfg.get("filtros_combustible_activos", False)),
+                "rvol_min_senal": float(params_cfg.get("rvol_min_senal", 1.10)),
+                "rvol_min_ruptura": float(params_cfg.get("rvol_min_ruptura", 1.25)),
+                "rango_orb_min_pct": float(params_cfg.get("rango_orb_min_pct", 0.25)),
+                "filtro_calidad_vela": bool(params_cfg.get("filtro_calidad_vela", True)),
+            }
+            if params_cfg.get("usar_umbral_personalizado") and params_cfg.get("umbral_veredicto") is not None:
+                adv_kwargs["umbral_veredicto"] = float(params_cfg["umbral_veredicto"])
+            advisor = MultiTimeframeIntradayAdvisor(**adv_kwargs)
+            df_velas = CalibradorProbabilidad.generar_muestra_historica_desde_mtf(
+                advisor=advisor,
+                datos_mtf=datos_mtf,
+                marco=marco_norm,
+                max_velas=180,
+                mult_atr_sl=float(cfg_r["sl_cfg"].get("mult_atr_sl", 1.50)),
+                objetivo_r=cfg_r["objetivo_r"],
+                sl_cfg=cfg_r["sl_cfg"],
+            )
+            with _LOCK:
+                _CACHE_VELAS_CAL[clave_v] = df_velas
+                while len(_CACHE_VELAS_CAL) > 6:
+                    _CACHE_VELAS_CAL.popitem(last=False)
+        if isinstance(df_velas, pd.DataFrame) and not df_velas.empty:
+            n_velas_resueltas = len(df_velas)
+            partes.append(df_velas)
+            if "ticker" in df_velas.columns:
+                for tk_v in df_velas["ticker"].astype(str).str.strip().str.upper().unique():
+                    if tk_v and tk_v not in conteo_act:
+                        conteo_act[tk_v] = 0
+
+    df_comb = pd.concat(partes, ignore_index=True) if partes else pd.DataFrame()
+    etq_fuente = "Historial + Velas" if (usar_velas and n_velas_resueltas > 0) else "Historial grabado"
+    modelo = CalibradorProbabilidad.entrenar_desde_df(
+        df_comb,
+        marco=marco_norm if solo_marco else None,
+        fuente=etq_fuente,
+        objetivo_r=cfg_r["objetivo_r"],
+        metodo_sl=cfg_r["metodo_sl"],
+        por_activo=True,
+        por_direccion=True,
+    )
+
+    ver_norm = str(veredicto or "Ambos").strip().upper()
+    if ver_norm in ("COMPRA", "VENTA"):
+        modelo = CalibradorProbabilidad.modelo_para_direccion(modelo, ver_norm)
+    act_norm = str(activo or "Todos").strip().upper()
+    if act_norm and act_norm != "TODOS":
+        modelo = CalibradorProbabilidad.modelo_para_activo(modelo, act_norm)
+
+    obj_r_val = float(cfg_r["objetivo_r"])
+    equilibrio_pct = round(100.0 / (1.0 + obj_r_val), 1)
+    ajustes_disp = [
+        {"valor": "", "etiqueta": f"⚙️ Configuración actual ({conteo_av.get(av_actual_txt, 0)} señal(es))", "es_actual": True}
+    ] + [
+        {
+            "valor": k,
+            "etiqueta": f"{k} — {conteo_av[k]} señal(es){' · ✅ = actual' if k == av_actual_txt else ''}",
+            "es_actual": k == av_actual_txt,
+        }
+        for k in sorted(conteo_av, key=lambda s: (-conteo_av[s], s))
+    ]
+    configs_1r = [
+        {"clave": k, "etiqueta": f"{k} — {conteo_1r[k]} señal(es)", "sl_cfg": configs_1r_map[k]}
+        for k in sorted(configs_1r_map, key=lambda s: (-conteo_1r[s], s))
+    ]
+    bins_norm = []
+    for b in list(modelo.get("bins") or []):
+        if not isinstance(b, dict):
+            continue
+        emp = b.get("tasa_empirica_pct")
+        if emp is None:
+            emp = b.get("prob_emp_pct", 0.0)
+        bins_norm.append(
+            {
+                **b,
+                "prob_emp_pct": float(emp or 0.0),
+                "tasa_empirica_pct": float(emp or 0.0),
+                "prob_calibrada_pct": float(b.get("prob_calibrada_pct") or 0.0),
+                "ic_inf_pct": float(b.get("ic_inf_pct") or 0.0),
+                "ic_sup_pct": float(b.get("ic_sup_pct") or 0.0),
+            }
+        )
+    return sanear_json(
+        {
+            "marco": marco_norm,
+            "solo_marco": solo_marco,
+            "fuente": etq_fuente,
+            "objetivo_r": obj_r_val,
+            "etiqueta_r": etq_r,
+            "metodo_sl": cfg_r["metodo_sl"],
+            "metodo_sl_corto": formatear_metodo_sl_corto(cfg_r["metodo_sl"]),
+            "sl_cfg": cfg_r["sl_cfg"],
+            "gestion_riesgo_activa": bool(cfg_r["gestion_riesgo_activa"]),
+            "equilibrio_pct": equilibrio_pct,
+            "suficiente": bool(modelo.get("suficiente")),
+            "min_muestras": int(modelo.get("min_muestras", CalibradorProbabilidad.MIN_MUESTRAS_DEFAULT)),
+            "n_total": int(modelo.get("n_total", 0)),
+            "exitos_total": int(modelo.get("exitos_total", 0)),
+            "tasa_base_pct": modelo.get("tasa_base_pct"),
+            "bins": bins_norm,
+            "activos_disponibles": sorted(conteo_act.keys(), key=lambda k: (-conteo_act[k], k)),
+            "conteo_activos": conteo_act,
+            "conteo_veredictos": conteo_ver,
+            "ajustes_disponibles": ajustes_disp,
+            "configs_1r_grabadas": configs_1r,
+            "velas_disponibles": bool(datos_mtf),
+            "n_velas_resueltas": n_velas_resueltas,
+            "excluidas_config": excluidas_cfg,
+        }
     )

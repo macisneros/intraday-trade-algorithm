@@ -434,13 +434,18 @@ class TestPosicionesYBarridoVelas(unittest.TestCase):
                 self.assertEqual(pos_actual[0]["pnl_usd_realizado"], -10.0)
                 self.assertEqual(pos_actual[0]["r_realizado"], -1.0)
 
-                # Abrir una nueva posición rápida desde Tab 1 y verificar que Restablecer por Defecto NO borra posiciones
+                # Abrir una nueva posición rápida desde Tab 1 y verificar que «Descartar cambios» NO borra posiciones
                 at.button(key="btn_tab1_tomar_posicion").click().run()
                 self.assertEqual(len(at.exception), 0)
                 self.assertEqual(len(PositionManager.cargar_posiciones()), 2)
 
-                at.button(key="btn_restablecer_config_defecto").click().run()
+                btn_guardar = next(b for b in at.sidebar.button if "Guardar Configuración" in str(b.label))
+                btn_guardar.click().run()
                 self.assertEqual(len(at.exception), 0)
+                at.number_input(key="num_capital_cuenta").set_value(50000.0).run()
+                at.button(key="btn_descartar_cambios_config").click().run()
+                self.assertEqual(len(at.exception), 0)
+                self.assertEqual(at.session_state["num_capital_cuenta"], 25000.0)
                 self.assertEqual(len(PositionManager.cargar_posiciones()), 2)
 
     def test_ganancia_neta_y_filtro_por_fechas_en_diario(self):
