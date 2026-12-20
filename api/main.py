@@ -23,6 +23,7 @@ from api.rutas import notificaciones as rutas_notificaciones  # noqa: E402
 from api.rutas import posiciones as rutas_posiciones  # noqa: E402
 from api.rutas import presets as rutas_presets  # noqa: E402
 from api.rutas import salud as rutas_salud  # noqa: E402
+from api.rutas import ws as rutas_ws  # noqa: E402
 
 
 def crear_app() -> FastAPI:
@@ -51,6 +52,7 @@ def crear_app() -> FastAPI:
     aplicacion.include_router(rutas_notificaciones.router)
     aplicacion.include_router(rutas_posiciones.router)
     aplicacion.include_router(rutas_presets.router)
+    aplicacion.include_router(rutas_ws.router)
     return aplicacion
 
 
