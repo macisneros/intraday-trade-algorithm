@@ -1,0 +1,257 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  CandlestickSeries,
+  ColorType,
+  CrosshairMode,
+  HistogramSeries,
+  LineSeries,
+  createChart,
+  type IChartApi,
+  type IPriceLine,
+  type ISeriesApi,
+  type LineWidth,
+  type UTCTimestamp,
+} from 'lightweight-charts';
+import type { GraficoResponse, VelaGrafico } from '../api/tipos';
+import { COLORES, barrasSqueeze, barrasVolumen, coloresPerfil, lineasDePrecio, puntosSqueeze } from './formato';
+
+export interface CapasGrafico {
+  vwap: boolean;
+  bandas: boolean;
+  ema9: boolean;
+  ema21: boolean;
+  supertrend: boolean;
+}
+
+export type GraficoInferior = 'volumen' | 'squeeze';
+
+interface Props {
+  datos: GraficoResponse;
+  capas: CapasGrafico;
+  inferior: GraficoInferior;
+  nivelesHtf: boolean;
+  perfil: boolean;
+  /** Velas visibles al abrir un activo o marco (como las 120 de Streamlit). */
+  velasVisibles?: number;
+}
+
+type Serie = ISeriesApi<'Line'> | ISeriesApi<'Histogram'> | ISeriesApi<'Candlestick'>;
+
+const t = (s: number) => s as UTCTimestamp;
+
+function fmtVol(v: number): string {
+  if (v >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
+  if (v >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
+  if (v >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
+  return String(Math.round(v));
+}
+
+/** Panel inferior: solo existe la serie que se ve (así el eje muestra su propio formato). */
+function montarInferior(chart: IChartApi, s: Record<string, Serie>, inferior: GraficoInferior, datos: GraficoResponse) {
+  for (const clave of ['volumen', 'squeeze', 'squeezeOn']) {
+    if (s[clave]) {
+      chart.removeSeries(s[clave]);
+      delete s[clave];
+    }
+  }
+  if (inferior === 'volumen') {
+    s.volumen = chart.addSeries(HistogramSeries, { priceFormat: { type: 'volume' }, priceLineVisible: false, lastValueVisible: false }, 1);
+    s.volumen.setData(barrasVolumen(datos.velas).map((b) => ({ ...b, time: t(b.time) })));
+  } else {
+    s.squeeze = chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, 1);
+    s.squeeze.setData(barrasSqueeze(datos.series.squeeze_mom ?? []).map((b) => ({ ...b, time: t(b.time) })));
+    s.squeezeOn = chart.addSeries(
+      LineSeries,
+      { lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false },
+      1,
+    );
+    s.squeezeOn.setData(puntosSqueeze(datos.squeeze_on).map((b) => ({ ...b, time: t(b.time) })));
+  }
+  chart.panes()[1]?.setHeight(170);
+}
+
+export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, velasVisibles = 120 }: Props) {
+  const contenedor = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const series = useRef<Record<string, Serie>>({});
+  const lineas = useRef<IPriceLine[]>([]);
+  const claveVista = useRef<string>('');
+  const inferiorRef = useRef<GraficoInferior>(inferior);
+  const datosRef = useRef<GraficoResponse>(datos);
+  datosRef.current = datos;
+  const [vela, setVela] = useState<VelaGrafico | null>(null);
+  const [, setRedibujo] = useState(0);
+
+  // Crear el gráfico una vez.
+  useEffect(() => {
+    if (!contenedor.current) return;
+    const chart = createChart(contenedor.current, {
+      autoSize: true,
+      layout: {
+        background: { type: ColorType.Solid, color: COLORES.fondo },
+        textColor: '#d1d4dc',
+        fontSize: 11,
+        panes: { separatorColor: '#2a2e39', enableResize: true },
+      },
+      grid: {
+        vertLines: { color: 'rgba(255,255,255,0.06)', style: 1 },
+        horzLines: { color: 'rgba(255,255,255,0.06)', style: 1 },
+      },
+      crosshair: { mode: CrosshairMode.Normal },
+      rightPriceScale: { borderColor: '#2a2e39' },
+      timeScale: { borderColor: '#2a2e39', timeVisible: true, secondsVisible: false, rightOffset: 4 },
+    });
+    chartRef.current = chart;
+    const s = series.current;
+    s.velas = chart.addSeries(CandlestickSeries, {
+      upColor: COLORES.alcista,
+      downColor: COLORES.bajista,
+      borderVisible: false,
+      wickUpColor: COLORES.alcista,
+      wickDownColor: COLORES.bajista,
+    });
+    const linea = (color: string, ancho: LineWidth, estilo = 0) =>
+      chart.addSeries(LineSeries, {
+        color,
+        lineWidth: ancho,
+        lineStyle: estilo,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+        visible: false,
+      });
+    s.vwap = linea(COLORES.vwap, 2);
+    s.vwapSup = linea(COLORES.vwapBanda, 1, 2);
+    s.vwapInf = linea(COLORES.vwapBanda, 1, 2);
+    s.ema9 = linea(COLORES.ema9, 1);
+    s.ema21 = linea(COLORES.ema21, 1);
+    s.stAlc = linea(COLORES.stAlcista, 2, 1);
+    s.stBaj = linea(COLORES.stBajista, 2, 1);
+
+    const redibujar = () => setRedibujo((n) => n + 1);
+    chart.timeScale().subscribeVisibleLogicalRangeChange(redibujar);
+    chart.subscribeCrosshairMove((param) => {
+      const d = param.seriesData.get(s.velas) as { open: number; high: number; low: number; close: number } | undefined;
+      if (!d || param.time === undefined) {
+        setVela(null);
+        return;
+      }
+      setVela({ time: Number(param.time), open: d.open, high: d.high, low: d.low, close: d.close, volume: 0 });
+    });
+    const obs = new ResizeObserver(redibujar);
+    obs.observe(contenedor.current);
+    return () => {
+      obs.disconnect();
+      chart.remove();
+      chartRef.current = null;
+      series.current = {};
+      lineas.current = [];
+    };
+  }, []);
+
+  // Datos, líneas de niveles y vista.
+  useEffect(() => {
+    const chart = chartRef.current;
+    const s = series.current;
+    if (!chart || !s.velas) return;
+    const serie = (clave: keyof GraficoResponse['series']) => (datos.series[clave] ?? []).map((p) => ({ time: t(p.time), value: p.value }));
+    s.velas.setData(datos.velas.map((v) => ({ time: t(v.time), open: v.open, high: v.high, low: v.low, close: v.close })));
+    s.vwap.setData(serie('vwap'));
+    s.vwapSup.setData(serie('vwap_sup'));
+    s.vwapInf.setData(serie('vwap_inf'));
+    s.ema9.setData(serie('ema9'));
+    s.ema21.setData(serie('ema21'));
+    s.stAlc.setData(serie('supertrend_alcista'));
+    s.stBaj.setData(serie('supertrend_bajista'));
+    montarInferior(chart, s, inferiorRef.current, datos);
+    chart.applyOptions({ timeScale: { timeVisible: !['1D', '1W'].includes(datos.marco) } });
+
+    const velas = s.velas as ISeriesApi<'Candlestick'>;
+    for (const l of lineas.current) velas.removePriceLine(l);
+    lineas.current = lineasDePrecio(datos, { nivelesHtf, perfil }).map((l) =>
+      velas.createPriceLine({
+        price: l.precio,
+        color: l.color,
+        lineStyle: l.estilo,
+        lineWidth: l.ancho as LineWidth,
+        lineVisible: l.lineaVisible,
+        axisLabelVisible: true,
+        title: l.titulo,
+      }),
+    );
+
+    // Al cambiar de activo o marco se vuelve a las últimas velas; al refrescar se conserva el zoom.
+    const clave = `${datos.ticker}|${datos.marco}`;
+    if (claveVista.current !== clave && datos.velas.length) {
+      claveVista.current = clave;
+      const n = datos.velas.length;
+      chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - velasVisibles), to: n + 3 });
+    }
+    setRedibujo((x) => x + 1);
+  }, [datos, nivelesHtf, perfil, velasVisibles]);
+
+  // Capas visibles y gráfico inferior.
+  useEffect(() => {
+    const s = series.current;
+    if (!s.velas) return;
+    s.vwap.applyOptions({ visible: capas.vwap });
+    s.vwapSup.applyOptions({ visible: capas.bandas && !datos.es_swing });
+    s.vwapInf.applyOptions({ visible: capas.bandas && !datos.es_swing });
+    s.ema9.applyOptions({ visible: capas.ema9 });
+    s.ema21.applyOptions({ visible: capas.ema21 });
+    s.stAlc.applyOptions({ visible: capas.supertrend });
+    s.stBaj.applyOptions({ visible: capas.supertrend });
+  }, [capas, datos.es_swing]);
+
+  // Cambio de gráfico inferior (sin tocar el zoom).
+  useEffect(() => {
+    if (inferiorRef.current === inferior) return;
+    inferiorRef.current = inferior;
+    if (chartRef.current && series.current.velas) montarInferior(chartRef.current, series.current, inferior, datosRef.current);
+  }, [inferior]);
+
+  // Perfil de volumen: barras horizontales pegadas al borde derecho de las velas (como en Streamlit).
+  let barrasPerfil: { top: number; alto: number; ancho: number; color: string }[] = [];
+  const velasSerie = series.current.velas as ISeriesApi<'Candlestick'> | undefined;
+  const chart = chartRef.current;
+  if (perfil && datos.perfil && velasSerie && chart && datos.perfil.centros.length > 1) {
+    const p = datos.perfil;
+    const maxVol = Math.max(...p.volumen);
+    const anchoArea = chart.timeScale().width();
+    const paso = Math.abs(p.centros[1] - p.centros[0]);
+    const colores = coloresPerfil(p);
+    barrasPerfil = p.centros
+      .map((c, i) => {
+        const y1 = velasSerie.priceToCoordinate(c + paso / 2);
+        const y2 = velasSerie.priceToCoordinate(c - paso / 2);
+        if (y1 === null || y2 === null || maxVol <= 0) return null;
+        return { top: Math.min(y1, y2), alto: Math.max(1, Math.abs(y2 - y1) * 0.9), ancho: (p.volumen[i] / maxVol) * anchoArea * 0.25, color: colores[i] };
+      })
+      .filter((b): b is { top: number; alto: number; ancho: number; color: string } => b !== null);
+  }
+  const anchoPrecios = chart ? chart.priceScale('right').width() : 0;
+  const ult = datos.velas[datos.velas.length - 1];
+  const mostrada = vela ?? (ult ? { ...ult } : null);
+  const volMostrado = mostrada ? datos.velas.find((v) => v.time === mostrada.time)?.volume ?? 0 : 0;
+
+  return (
+    <div className="grafico-velas" style={{ position: 'relative' }}>
+      <div ref={contenedor} style={{ height: 640, width: '100%' }} data-testid="grafico-velas" />
+      {mostrada ? (
+        <div className="grafico-leyenda">
+          <b>{datos.ticker}</b> · {datos.marco} &nbsp; A <span>{mostrada.open.toFixed(2)}</span> Máx <span>{mostrada.high.toFixed(2)}</span>{' '}
+          Mín <span>{mostrada.low.toFixed(2)}</span> C{' '}
+          <span style={{ color: mostrada.close >= mostrada.open ? COLORES.alcista : COLORES.bajista }}>{mostrada.close.toFixed(2)}</span> Vol{' '}
+          <span>{fmtVol(volMostrado)}</span>
+        </div>
+      ) : null}
+      {barrasPerfil.length ? (
+        <div className="grafico-perfil" style={{ right: anchoPrecios }} aria-hidden>
+          {barrasPerfil.map((b, i) => (
+            <div key={i} style={{ position: 'absolute', right: 0, top: b.top, height: b.alto, width: b.ancho, background: b.color }} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}

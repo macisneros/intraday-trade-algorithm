@@ -119,3 +119,96 @@ class PresetsResponse(BaseModel):
     total: int
     secciones_disponibles: dict[str, str] = Field(default_factory=dict)
     presets: list[PresetItem] = Field(default_factory=list)
+
+
+class ColumnaRadar(BaseModel):
+    id: str
+    etiqueta: str
+    ayuda: str = ""
+    formato: str | None = None
+
+
+class AvisoRadar(BaseModel):
+    nivel: str
+    texto: str
+
+
+class KpisRadar(BaseModel):
+    marco: str
+    compras: int = 0
+    ventas: int = 0
+    compras_desacelerando: int = 0
+    ventas_desacelerando: int = 0
+    lider_rvol: str = "-"
+    rvol_top: float = 0.0
+    gestion_riesgo_activa: bool = True
+    riesgo_por_op: float = 0.0
+    riesgo_delta: str | None = None
+    riesgo_alto: bool = False
+
+
+class RadarResponse(BaseModel):
+    disponible: bool
+    marco: str
+    motivo: str = ""
+    marco_interfaz: str | None = None
+    origen: str | None = None
+    motor_activo: bool = False
+    datos_id: str | None = None
+    descargado_en: float | None = None
+    kpis: KpisRadar | None = None
+    columnas: list[ColumnaRadar] = Field(default_factory=list)
+    filas: list[dict[str, Any]] = Field(default_factory=list)
+    favoritos: list[str] = Field(default_factory=list)
+    mostrar_favoritos: bool = True
+    mostrar_cuadro: bool = True
+    umbral_espacio_pct: float = 50.0
+    umbral_espacio_atr: float = 1.5
+    aviso_capital: AvisoRadar | None = None
+    posiciones_en_radar: str | None = None
+
+
+class PortafolioResponse(BaseModel):
+    """Pestaña «2️⃣ Portafolio»: portafolio diversificado por sectores (solo propone, no abre posiciones)."""
+
+    disponible: bool
+    motivo: str = ""
+    direccion: str = "Solo compras"
+    marco: str = "global"
+    marco_interfaz: str | None = None
+    max_por_sector: int = 1
+    incluir_indices: bool = False
+    gestion_riesgo_activa: bool = True
+    capital: float = 0.0
+    n_sectores_total: int = 11
+    resumen: dict[str, Any] = Field(default_factory=dict)
+    columnas: list[str] = Field(default_factory=list)
+    filas: list[dict[str, Any]] = Field(default_factory=list)
+    descartados: list[dict[str, Any]] = Field(default_factory=list)
+    radar_por_sector: list[dict[str, Any]] = Field(default_factory=list)
+    sectores_faltantes: list[str] = Field(default_factory=list)
+    sugerencias: list[dict[str, str]] = Field(default_factory=list)
+
+
+class GraficoResponse(BaseModel):
+    """Pestaña «4️⃣ Gráfico y Estructura»: velas, indicadores y niveles listos para dibujar."""
+
+    disponible: bool
+    motivo: str = ""
+    ticker: str
+    marco: str
+    es_swing: bool = False
+    datos_id: str | None = None
+    velas: list[dict[str, Any]] = Field(default_factory=list)
+    series: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
+    squeeze_on: list[dict[str, Any]] = Field(default_factory=list)
+    orb_high: float | None = None
+    orb_low: float | None = None
+    niveles_clave: list[dict[str, Any]] = Field(default_factory=list)
+    niveles_htf: list[dict[str, Any]] = Field(default_factory=list)
+    niveles_htf_disponible: bool = False
+    perfil: dict[str, Any] | None = None
+    posiciones: list[dict[str, Any]] = Field(default_factory=list)
+    ultimo_cierre: float | None = None
+    ultima_alcista: bool = True
+    cierre_vela_ms: int | None = None

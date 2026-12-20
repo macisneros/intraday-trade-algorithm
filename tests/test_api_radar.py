@@ -1,0 +1,187 @@
+"""Pruebas de `GET /api/radar/{marco}` (pestaña 1️⃣ Radar y Decisión) con datos temporales aislados."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+import numpy as np
+import pandas as pd
+
+from api.lectura_segura import limpiar_cache_paquete
+from api.main import app
+from api.rutas.radar import limpiar_cache_radar
+from nucleo import motor_estado
+from nucleo.cuadro_ejecucion import AYUDA_COLUMNAS_TABLA
+from positions_manager import PositionManager
+
+
+def _env_aislado(base: Path) -> dict[str, str]:
+    return {
+        "TRADING_CONFIG_CSV": str(base / "user_config.csv"),
+        "TRADING_DB_PATH": str(base / "senales.db"),
+        "TRADING_SIGNALS_CSV": str(base / "senales.csv"),
+        "TRADING_MOTOR_DIR": str(base / ".motor"),
+        "TRADING_NTFY_DIR": str(base / ".ntfy"),
+        "TRADING_POSITIONS_JSON": str(base / "user_positions.json"),
+        "TRADING_PRESETS_JSON": str(base / "user_presets.json"),
+        "TRADING_TICKER_CACHE_JSON": str(base / ".ticker_cache.json"),
+    }
+
+
+def _df_velas(n: int = 40, freq: str = "5min") -> pd.DataFrame:
+    idx = pd.date_range("2026-04-15 09:30", periods=n, freq=freq, tz="America/New_York")
+    close = np.linspace(100.0, 110.0, n)
+    return pd.DataFrame(
+        {
+            "Open": close - 0.2,
+            "High": close + 0.5,
+            "Low": close - 0.5,
+            "Close": close,
+            "Volume": np.full(n, 10_000.0),
+            "VWAP": close - 0.1,
+            "ATR": np.full(n, 1.0),
+        },
+        index=idx,
+    )
+
+
+def _fila_cuadro(ticker: str, veredicto: str, score: float) -> dict:
+    return {
+        "Ticker": ticker, "Marco": "5m", "MTF_Corto": "3/3 LONG", "MTF_Largo": "2/3 LONG",
+        "Mult_Macro": 1.0, "RVOL": 1.5, "Rango_ORB_%": 1.2, "ATR": 1.0, "Ext_ATR": 0.8,
+        "Regimen": "TENDENCIA", "Dir_Tendencia": 1, "Divergencia": "-", "Espacio": "Libre",
+        "E1_ORB": "LONG", "E4_SQZ": "NEUTRAL", "E6_PB": "NEUTRAL", "Setup": "RUPTURA",
+        "Est_Neto": 4, "Ind_Neto": 2, "Flujo_Inst": 1, "Pct_Est": 55.0, "Pct_Ind": 25.0, "Pct_Flujo": 20.0,
+        "Score_Total": score, "Confluencia_EMA": 1.1, "Sesgo": "0.0%", "Desaceleracion_%": 0.0,
+        "Impulso": "-", "Acciones": 0, "Inversion_$": np.nan, "SL": np.nan, "TP": np.nan,
+        "Riesgo_USD": np.nan, "Veredicto": veredicto,
+    }
+
+
+class TestApiRadar(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self._env_patch = patch.dict(os.environ, _env_aislado(self.base), clear=False)
+        self._env_patch.start()
+        limpiar_cache_paquete()
+        limpiar_cache_radar()
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        limpiar_cache_paquete()
+        limpiar_cache_radar()
+        self._env_patch.stop()
+        self._tmp.cleanup()
+
+    def _publicar(self, *, favoritos=("NVDA",), firma="f1") -> None:
+        params = {
+            "marco": "5m",
+            "tickers": ["NVDA", "AAPL"],
+            "capital": 25000.0,
+            "riesgo_pct": 0.01,
+            "gestion_riesgo_activa": True,
+            "vistas": {},
+            "ntfy_tema": "tema-secreto-no-debe-salir",
+        }
+        foto = {
+            "params": params,
+            "estado_ui": {},
+            "firma_eval": firma,
+            "favoritos_ntfy": list(favoritos),
+            "ntfy_tema": "tema-secreto-no-debe-salir",
+        }
+        self.assertTrue(motor_estado.guardar_foto_config(foto))
+        cuadro = pd.DataFrame([_fila_cuadro("NVDA", "COMPRA", 7.5), _fila_cuadro("AAPL", "ESPERAR", 1.0)])
+        intra = {tk: {"5m": _df_velas(), "15m": _df_velas(freq="15min")} for tk in ("NVDA", "AAPL")}
+        diario = {tk: {"1D": _df_velas(freq="1D")} for tk in ("NVDA", "AAPL")}
+        paquete = {
+            "id": "paq-1",
+            "slot": 1,
+            "config": [],
+            "tickers": ["NVDA", "AAPL"],
+            "intra": intra,
+            "diario": diario,
+            "bloque_diario": 1,
+            "descargado_en": 1_700_000_000.0,
+            "cuadros": (None, pd.DataFrame(), cuadro),
+            "firma_eval": firma,
+            "estado_ui": {},
+        }
+        self.assertTrue(motor_estado.publicar_datos_vivo(paquete))
+
+    def test_marco_invalido_da_404(self):
+        self.assertEqual(self.client.get("/api/radar/2h").status_code, 404)
+
+    def test_sin_foto_ni_datos_responde_no_disponible_sin_500(self):
+        r = self.client.get("/api/radar/5m")
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertFalse(d["disponible"])
+        self.assertTrue(d["motivo"])
+
+    def test_reutiliza_cuadro_publicado_con_columnas_ayuda_y_sin_secretos(self):
+        self._publicar()
+        r = self.client.get("/api/radar/5m")
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertTrue(d["disponible"], d["motivo"])
+        self.assertEqual(d["origen"], "motor")
+        self.assertEqual([f["Ticker"] for f in d["filas"]], ["NVDA", "AAPL"])
+        ids = [c["id"] for c in d["columnas"]]
+        self.assertEqual(ids[:2], ["Ticker", "Veredicto"])
+        col_ticker = next(c for c in d["columnas"] if c["id"] == "Ticker")
+        self.assertEqual(col_ticker["ayuda"], AYUDA_COLUMNAS_TABLA["Ticker"])
+        etiquetas = {c["id"]: c["etiqueta"] for c in d["columnas"]}
+        self.assertEqual(etiquetas.get("MTF_Corto"), "MTF Corto")
+        self.assertTrue(etiquetas.get("Prob_1R", "").startswith("Prob. Éxito ("))
+        self.assertEqual(d["favoritos"], ["NVDA"])
+        self.assertEqual(d["kpis"]["marco"], "5m")
+        self.assertEqual(d["kpis"]["compras"], 1)
+        self.assertEqual(d["kpis"]["ventas"], 0)
+        self.assertNotIn("tema-secreto-no-debe-salir", json.dumps(d))
+
+    def test_marco_sin_ajustes_guardados_explica_el_motivo(self):
+        self._publicar()
+        d = self.client.get("/api/radar/1h").json()
+        self.assertFalse(d["disponible"])
+        self.assertIn("1h", d["motivo"])
+
+    def test_con_posicion_abierta_muestra_aviso_de_capital(self):
+        self._publicar()
+        PositionManager.guardar_posiciones(
+            [
+                {
+                    "id": "pos-1",
+                    "ticker": "MSFT",
+                    "direccion": "LONG",
+                    "estado": "ABIERTA",
+                    "precio_entrada": 100.0,
+                    "cantidad": 50,
+                    "sl": 95.0,
+                    "tp": 110.0,
+                    "ficticia": False,
+                }
+            ]
+        )
+        d = self.client.get("/api/radar/5m").json()
+        self.assertTrue(d["disponible"], d["motivo"])
+        self.assertIsNotNone(d["aviso_capital"])
+        self.assertIn("capital", d["aviso_capital"]["texto"].lower())
+
+    def test_no_escribe_en_archivos_de_datos(self):
+        self._publicar()
+        antes = {p.name: p.stat().st_mtime_ns for p in (self.base / ".motor").iterdir()}
+        self.client.get("/api/radar/5m")
+        despues = {p.name: p.stat().st_mtime_ns for p in (self.base / ".motor").iterdir()}
+        self.assertEqual(antes, despues)
+        self.assertFalse((self.base / "senales.db").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

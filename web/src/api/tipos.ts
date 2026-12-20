@@ -106,3 +106,176 @@ export type EventoWs =
   | EventoWsPong;
 
 export type EstadoWs = 'conectando' | 'conectado' | 'reconectando' | 'sin_conexion';
+
+export interface ColumnaRadar {
+  id: string;
+  etiqueta: string;
+  ayuda: string;
+  formato: string | null;
+}
+
+export interface AvisoRadar {
+  nivel: 'info' | 'warning' | string;
+  texto: string;
+}
+
+export interface KpisRadar {
+  marco: string;
+  compras: number;
+  ventas: number;
+  compras_desacelerando: number;
+  ventas_desacelerando: number;
+  lider_rvol: string;
+  rvol_top: number;
+  gestion_riesgo_activa: boolean;
+  riesgo_por_op: number;
+  riesgo_delta: string | null;
+  riesgo_alto: boolean;
+}
+
+export type FilaRadar = Record<string, string | number | boolean | null>;
+
+export interface RadarResponse {
+  disponible: boolean;
+  marco: string;
+  motivo: string;
+  marco_interfaz: string | null;
+  origen: 'motor' | 'calculado' | null;
+  motor_activo: boolean;
+  datos_id: string | null;
+  descargado_en: number | null;
+  kpis: KpisRadar | null;
+  columnas: ColumnaRadar[];
+  filas: FilaRadar[];
+  favoritos: string[];
+  mostrar_favoritos: boolean;
+  mostrar_cuadro: boolean;
+  umbral_espacio_pct: number;
+  umbral_espacio_atr: number;
+  aviso_capital: AvisoRadar | null;
+  posiciones_en_radar: string | null;
+}
+
+export interface ConfigResponse {
+  marco_activo: string;
+  marcos_validos: string[];
+  ntfy_tema_configurado: boolean;
+  config: Record<string, unknown>;
+}
+
+export interface CambiosAjustes {
+  compartidos?: Record<string, unknown>;
+  stop?: Record<string, unknown>;
+  marco_stop?: string | null;
+}
+
+export interface ResultadoCambios {
+  guardado: boolean;
+  claves: string[];
+  motor_avisado: boolean;
+}
+
+export interface ResultadoTicker {
+  ticker: string;
+  valido: boolean;
+  motivo: string;
+}
+
+export interface ResumenPortafolio {
+  n_activos: number;
+  n_candidatos: number;
+  sectores_cubiertos: string[];
+  sectores_sin_veredicto: string[];
+  riesgo_total: number;
+  riesgo_pct_cuenta: number | null;
+  inversion_total: number;
+  supera_capital: boolean;
+  riesgo_por_sector: Record<string, number>;
+  pct_por_sector: Record<string, number>;
+  concentrados: string[];
+  riesgo_compras: number;
+  riesgo_ventas: number;
+  sectores_mixtos: string[];
+}
+
+export interface PortafolioResponse {
+  disponible: boolean;
+  motivo: string;
+  direccion: string;
+  marco: string;
+  marco_interfaz: string | null;
+  max_por_sector: number;
+  incluir_indices: boolean;
+  gestion_riesgo_activa: boolean;
+  capital: number;
+  n_sectores_total: number;
+  resumen: Partial<ResumenPortafolio>;
+  columnas: string[];
+  filas: FilaRadar[];
+  descartados: FilaRadar[];
+  radar_por_sector: FilaRadar[];
+  sectores_faltantes: string[];
+  sugerencias: { ticker: string; sector: string }[];
+}
+
+export interface ParametrosPortafolio {
+  direccion: string;
+  marco: string;
+  max_por_sector: number;
+  incluir_indices: boolean;
+}
+
+export interface PuntoSerie {
+  time: number;
+  value: number;
+}
+
+export interface VelaGrafico {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface PosicionGrafico {
+  direccion: string;
+  ficticia: boolean;
+  entrada: number | null;
+  sl: number | null;
+  tp: number | null;
+}
+
+export interface PerfilVolumen {
+  volumen: number[];
+  centros: number[];
+  i_poc: number;
+  i_val: number;
+  i_vah: number;
+  poc: number | null;
+  vah: number | null;
+  val: number | null;
+}
+
+export interface GraficoResponse {
+  disponible: boolean;
+  motivo: string;
+  ticker: string;
+  marco: string;
+  es_swing: boolean;
+  datos_id: string | null;
+  velas: VelaGrafico[];
+  series: Partial<Record<'vwap' | 'vwap_sup' | 'vwap_inf' | 'ema9' | 'ema21' | 'supertrend_alcista' | 'supertrend_bajista' | 'squeeze_mom', PuntoSerie[]>>;
+  squeeze_on: { time: number; on: boolean }[];
+  orb_high: number | null;
+  orb_low: number | null;
+  niveles_clave: { nombre: string; valor: number }[];
+  niveles_htf: { tipo: string; nivel: number; marcos: string[] }[];
+  niveles_htf_disponible: boolean;
+  perfil: PerfilVolumen | null;
+  posiciones: PosicionGrafico[];
+  ultimo_cierre: number | null;
+  ultima_alcista: boolean;
+  cierre_vela_ms: number | null;
+}

@@ -35,6 +35,11 @@ def sincronizar_motor_segundo_plano(
 ) -> bool:
     """Guarda la configuración para motor.py y devuelve si el motor está corriendo."""
     try:
+        from ui.sidebar_presets import cambio_externo_sin_aplicar
+
+        if guardar_foto and cambio_externo_sin_aplicar():
+            # La app React cambió ajustes y esta sesión aún no los recargó: no se pisa la foto del motor.
+            guardar_foto = False
         if guardar_foto:
             favoritos_ntfy = list(
                 dict.fromkeys(

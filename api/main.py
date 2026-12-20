@@ -22,11 +22,15 @@ _RAIZ = str(_RAIZ_PATH)
 if _RAIZ not in sys.path:
     sys.path.insert(0, _RAIZ)
 
+from api.rutas import ajustes as rutas_ajustes  # noqa: E402
 from api.rutas import config as rutas_config  # noqa: E402
+from api.rutas import grafico as rutas_grafico  # noqa: E402
 from api.rutas import mercado as rutas_mercado  # noqa: E402
 from api.rutas import notificaciones as rutas_notificaciones  # noqa: E402
+from api.rutas import portafolio as rutas_portafolio  # noqa: E402
 from api.rutas import posiciones as rutas_posiciones  # noqa: E402
 from api.rutas import presets as rutas_presets  # noqa: E402
+from api.rutas import radar as rutas_radar  # noqa: E402
 from api.rutas import salud as rutas_salud  # noqa: E402
 from api.rutas import ws as rutas_ws  # noqa: E402
 
@@ -54,7 +58,7 @@ def crear_app() -> FastAPI:
     aplicacion = FastAPI(
         title="Warren Strategy API",
         description=(
-            "API local de solo lectura sobre la lógica de `nucleo/` y los datos publicados por `motor.py`. "
+            "API local sobre la lógica de `nucleo/` y los datos publicados por `motor.py`. "
             "Escucha únicamente en 127.0.0.1:8600."
         ),
         version="0.1.0",
@@ -65,16 +69,20 @@ def crear_app() -> FastAPI:
         CORSMiddleware,
         allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
         allow_credentials=False,
-        allow_methods=["GET", "OPTIONS"],
+        allow_methods=["GET", "PUT", "POST", "OPTIONS"],
         allow_headers=["*"],
     )
 
     aplicacion.include_router(rutas_salud.router)
     aplicacion.include_router(rutas_config.router)
     aplicacion.include_router(rutas_mercado.router)
+    aplicacion.include_router(rutas_grafico.router)
     aplicacion.include_router(rutas_notificaciones.router)
+    aplicacion.include_router(rutas_portafolio.router)
     aplicacion.include_router(rutas_posiciones.router)
     aplicacion.include_router(rutas_presets.router)
+    aplicacion.include_router(rutas_radar.router)
+    aplicacion.include_router(rutas_ajustes.router)
     aplicacion.include_router(rutas_ws.router)
 
     @aplicacion.get("/", include_in_schema=False)

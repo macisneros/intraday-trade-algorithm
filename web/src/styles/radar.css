@@ -1,0 +1,46 @@
+.tabla-radar th,
+.tabla-radar td {
+  white-space: nowrap;
+}
+
+.tabla-radar .th-orden {
+  font-weight: 700;
+  font-size: var(--mantine-font-size-xs);
+  color: inherit;
+}
+
+.tabla-radar .col-fija {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background-color: var(--mantine-color-dark-7);
+  font-weight: 700;
+}
+
+/* 4️⃣ Gráfico y Estructura */
+.grafico-velas {
+  border: 1px solid #2a2e39;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.grafico-leyenda {
+  position: absolute;
+  top: 6px;
+  left: 10px;
+  z-index: 3;
+  font-size: 12px;
+  color: #b2b5be;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+.grafico-leyenda span {
+  color: #d1d4dc;
+}
+.grafico-perfil {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  width: 30%;
+  pointer-events: none;
+  z-index: 2;
+}

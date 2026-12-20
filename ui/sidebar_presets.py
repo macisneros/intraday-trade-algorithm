@@ -201,6 +201,39 @@ def construir_snapshot_actual(params: dict) -> dict:
     return snap
 
 
+_SS_ID_CONFIG_EXTERNA = "_cfg_externa_id"
+
+
+def _id_config_externa_actual() -> str:
+    from nucleo import motor_estado
+
+    return motor_estado.leer_id_config_externa()
+
+
+def cambio_externo_sin_aplicar() -> bool:
+    """True si la app React (API) guardó ajustes que esta sesión aún no recargó: mientras tanto no se
+    guarda la configuración ni la foto del motor desde aquí, para no pisar ese cambio."""
+    conocido = st.session_state.get(_SS_ID_CONFIG_EXTERNA)
+    if conocido is None:
+        return False
+    return _id_config_externa_actual() != conocido
+
+
+def detectar_cambio_externo() -> None:
+    """Al empezar la barra lateral: si los ajustes guardados cambiaron desde la app React, programa
+    recargarlos (igual que «Descartar cambios»). La primera vez solo recuerda el id vigente."""
+    actual = _id_config_externa_actual()
+    if _SS_ID_CONFIG_EXTERNA not in st.session_state:
+        st.session_state[_SS_ID_CONFIG_EXTERNA] = actual
+        return
+    if actual == st.session_state.get(_SS_ID_CONFIG_EXTERNA):
+        return
+    if isinstance(st.session_state.get("_pending_cfg_action"), dict):
+        return  # otra acción en curso: se recarga en la siguiente ejecución
+    st.session_state[_SS_ID_CONFIG_EXTERNA] = actual
+    st.session_state["_pending_cfg_action"] = {"tipo": "recargar_externa"}
+
+
 def procesar_accion_config_pendiente() -> None:
     """Ejecuta acciones diferidas (aplicar presets, cargar, restablecer, deshacer) antes de instanciar widgets."""
     accion = st.session_state.pop("_pending_cfg_action", None)
@@ -408,7 +441,7 @@ def procesar_accion_config_pendiente() -> None:
         )
         return
 
-    if tipo == "descartar_cambios":
+    if tipo in ("descartar_cambios", "recargar_externa"):
         # Vuelve a lo último guardado en el archivo, como si se recargara la página.
         cfg_guardada = IntradayStateManager.cargar_configuracion()
         IntradayStateManager.aplicar_config_a_session_state(cfg_guardada)
@@ -417,6 +450,15 @@ def procesar_accion_config_pendiente() -> None:
 
         config_por_marco.olvidar_sesion()
         st.session_state.pop("_replay_snapshot_cache", None)
+        if tipo == "recargar_externa":
+            # Lo cargado ya es lo guardado: la próxima comparación del guardado automático parte de aquí.
+            st.session_state.pop("_auto_guardar_firma", None)
+            st.session_state.pop("_auto_guardar_activo_prev", None)
+            st.session_state["_sidebar_footer_feedback"] = (
+                "info",
+                "🔄 Ajustes actualizados desde la app React: se cargó la configuración guardada.",
+            )
+            return
         st.session_state["_sidebar_footer_feedback"] = (
             "success",
             "✅ Cambios descartados: se restauró la última configuración guardada.",

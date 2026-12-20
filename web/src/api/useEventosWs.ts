@@ -3,6 +3,7 @@ import type {
   EstadoWs,
   EventoWs,
   EventoWsConectado,
+  EventoWsCuadroActualizado,
   NotificacionItem,
   SaludMotorResumen,
 } from './tipos';
@@ -14,6 +15,7 @@ export interface OpcionesEventosWs {
   onConectado?: (evento: EventoWsConectado) => void;
   onNotificacionesNuevas?: (items: NotificacionItem[], ultimoId: number) => void;
   onSaludMotor?: (salud: SaludMotorResumen) => void;
+  onCuadroActualizado?: (evento: EventoWsCuadroActualizado) => void;
 }
 
 export function construirUrlWsEventos(): string {
@@ -29,12 +31,13 @@ export function useEventosWs(opciones: OpcionesEventosWs): EstadoWs {
     onConectado,
     onNotificacionesNuevas,
     onSaludMotor,
+    onCuadroActualizado,
   } = opciones;
 
   const [estado, setEstado] = useState<EstadoWs>(habilitado ? 'conectando' : 'sin_conexion');
 
-  const callbacksRef = useRef({ onConectado, onNotificacionesNuevas, onSaludMotor });
-  callbacksRef.current = { onConectado, onNotificacionesNuevas, onSaludMotor };
+  const callbacksRef = useRef({ onConectado, onNotificacionesNuevas, onSaludMotor, onCuadroActualizado });
+  callbacksRef.current = { onConectado, onNotificacionesNuevas, onSaludMotor, onCuadroActualizado };
 
   useEffect(() => {
     if (!habilitado || typeof WebSocket === 'undefined') {
@@ -74,6 +77,8 @@ export function useEventosWs(opciones: OpcionesEventosWs): EstadoWs {
             callbacksRef.current.onConectado?.(data);
           } else if (data.tipo === 'notificaciones_nuevas') {
             callbacksRef.current.onNotificacionesNuevas?.(data.items ?? [], data.ultimo_id);
+          } else if (data.tipo === 'cuadro_actualizado') {
+            callbacksRef.current.onCuadroActualizado?.(data);
           } else if (data.tipo === 'salud_motor') {
             callbacksRef.current.onSaludMotor?.({
               activo: data.activo,

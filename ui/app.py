@@ -65,8 +65,12 @@ with _RELOAD_LOCK:
         "nucleo.ntfy_eventos",
         "nucleo.notificador_ntfy",
         "nucleo.posiciones_logica",
+        "nucleo.cuadro_ejecucion",
+        "nucleo.ticker_cache_disco",
+        "nucleo.portafolio_sectores",
         "nucleo.firmas_eval",
         "nucleo.motor_estado",
+        "nucleo.config_escritura",
         "nucleo.cola_trabajos",
         "nucleo.market_service",
         "nucleo.retro_background",
@@ -1343,6 +1347,16 @@ class IntradayDashboardApp:
 
         @st.fragment(run_every=intervalo_reloj)
         def barra_sincronizacion():
+            # Ajustes guardados desde la app React: recargar para que la barra lateral los muestre.
+            from ui.sidebar_presets import cambio_externo_sin_aplicar
+
+            if cambio_externo_sin_aplicar() and not st.session_state.get("_recarga_cfg_externa_pedida"):
+                st.session_state["_recarga_cfg_externa_pedida"] = True
+                try:
+                    st.rerun(scope="app")
+                except TypeError:
+                    st.rerun()
+            st.session_state.pop("_recarga_cfg_externa_pedida", None)
             # Con el motor enviando al móvil: si registró un aviso que este navegador aún no repitió,
             # refrescar para mostrarlo casi a la vez que llega al móvil.
             desde_espejo = st.session_state.get(ESPEJO_DESDE_KEY)

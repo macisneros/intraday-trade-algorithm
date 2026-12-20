@@ -753,6 +753,16 @@ def restablecer_configuracion_por_defecto(*, session_state=None) -> dict:
 def inicializar(*, session_state=None) -> None:
     ss = session_state if session_state is not None else st.session_state
     if "config_cargada" not in ss:
+        # Marca de ajustes guardados desde la app React, leída ANTES del archivo: si React guarda
+        # mientras esta primera ejecución sigue en curso, la barra lateral verá la marca distinta y
+        # recargará, en vez de dar por buena la configuración vieja y volver a guardarla encima.
+        # (Misma clave que ui/sidebar_presets._SS_ID_CONFIG_EXTERNA.)
+        try:
+            from nucleo import motor_estado as _motor_estado
+
+            ss["_cfg_externa_id"] = _motor_estado.leer_id_config_externa()
+        except Exception:
+            pass
         cfg = cargar_configuracion()
         aplicar_config_a_session_state(cfg, session_state=ss)
         ss["pills_version"] = 0

@@ -1,0 +1,120 @@
+import { useMemo, useState } from 'react';
+import { Group, Pagination, Select, Table, Text, Tooltip, UnstyledButton } from '@mantine/core';
+import type { ColumnaRadar, FilaRadar } from '../api/tipos';
+import { renderAyuda } from './AyudaMarkdown';
+import { estiloCelda, formatearCelda, ordenarFilas, type DireccionOrden } from './formato';
+
+interface Props {
+  columnas: ColumnaRadar[];
+  filas: FilaRadar[];
+  umbralEspacioPct: number;
+  umbralEspacioAtr: number;
+  paginar?: boolean;
+  etiqueta: string;
+}
+
+const TAMANOS_PAGINA = ['10', '25', '50', 'Todos'];
+
+export function TablaRadar({ columnas, filas, umbralEspacioPct, umbralEspacioAtr, paginar = false, etiqueta }: Props) {
+  const [orden, setOrden] = useState<{ col: string | null; dir: DireccionOrden }>({ col: null, dir: 'desc' });
+  const [pagina, setPagina] = useState(1);
+  const [tamano, setTamano] = useState<string>('25');
+
+  const ordenadas = useMemo(() => ordenarFilas(filas, orden.col, orden.dir), [filas, orden]);
+  const porPagina = tamano === 'Todos' ? Math.max(1, ordenadas.length) : Number(tamano);
+  const totalPaginas = paginar ? Math.max(1, Math.ceil(ordenadas.length / porPagina)) : 1;
+  const paginaSegura = Math.min(pagina, totalPaginas);
+  const visibles = paginar ? ordenadas.slice((paginaSegura - 1) * porPagina, paginaSegura * porPagina) : ordenadas;
+
+  const alternarOrden = (col: string) => {
+    setOrden((prev) =>
+      prev.col !== col
+        ? { col, dir: 'desc' }
+        : prev.dir === 'desc'
+          ? { col, dir: 'asc' }
+          : { col: null, dir: 'desc' },
+    );
+    setPagina(1);
+  };
+
+  return (
+    <div>
+      <Table.ScrollContainer minWidth={900} type="native">
+        <Table
+          striped
+          highlightOnHover
+          withTableBorder
+          withColumnBorders
+          stickyHeader
+          fz="xs"
+          className="tabla-radar"
+          aria-label={etiqueta}
+        >
+          <Table.Thead>
+            <Table.Tr>
+              {columnas.map((c) => {
+                const flecha = orden.col === c.id ? (orden.dir === 'desc' ? ' ↓' : ' ↑') : '';
+                return (
+                  <Table.Th key={c.id} className={c.id === 'Ticker' ? 'col-fija' : undefined}>
+                    <Tooltip
+                      label={renderAyuda(c.ayuda || c.etiqueta)}
+                      multiline
+                      w={320}
+                      withArrow
+                      openDelay={250}
+                      events={{ hover: true, focus: true, touch: true }}
+                    >
+                      <UnstyledButton onClick={() => alternarOrden(c.id)} className="th-orden">
+                        {c.etiqueta}
+                        {flecha}
+                      </UnstyledButton>
+                    </Tooltip>
+                  </Table.Th>
+                );
+              })}
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {visibles.map((fila, i) => (
+              <Table.Tr key={`${String(fila.Ticker)}-${i}`}>
+                {columnas.map((c) => (
+                  <Table.Td
+                    key={c.id}
+                    className={c.id === 'Ticker' ? 'col-fija' : undefined}
+                    style={estiloCelda(c.id, fila[c.id], umbralEspacioPct, umbralEspacioAtr)}
+                  >
+                    {formatearCelda(fila[c.id], c.formato)}
+                  </Table.Td>
+                ))}
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      </Table.ScrollContainer>
+      {paginar && ordenadas.length > 10 && (
+        <Group justify="space-between" mt="xs">
+          <Text size="xs" c="dimmed">
+            {ordenadas.length} activos
+          </Text>
+          <Group gap="xs">
+            {totalPaginas > 1 && (
+              <Pagination size="sm" total={totalPaginas} value={paginaSegura} onChange={setPagina} />
+            )}
+            <Select
+              size="xs"
+              w={100}
+              data={TAMANOS_PAGINA}
+              value={tamano}
+              onChange={(v) => {
+                setTamano(v ?? '25');
+                setPagina(1);
+              }}
+              aria-label="Activos por página"
+              allowDeselect={false}
+            />
+          </Group>
+        </Group>
+      )}
+    </div>
+  );
+}

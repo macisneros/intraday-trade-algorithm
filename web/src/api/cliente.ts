@@ -1,16 +1,27 @@
 import type {
+  CambiosAjustes,
+  ConfigResponse,
   FechaFiltro,
+  GraficoResponse,
   NotificacionesResponse,
+  ParametrosPortafolio,
+  PortafolioResponse,
+  RadarResponse,
+  ResultadoCambios,
+  ResultadoTicker,
   SaludMotorResponse,
 } from './tipos';
 
 export class ErrorApi extends Error {
   readonly status: number;
+  /** Mensajes por ajuste cuando la API rechaza valores (HTTP 422). */
+  readonly errores: Record<string, string>;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, errores: Record<string, string> = {}) {
     super(message);
     this.name = 'ErrorApi';
     this.status = status;
+    this.errores = errores;
   }
 }
 
@@ -81,4 +92,74 @@ export async function obtenerNotificaciones(
   signal?: AbortSignal,
 ): Promise<NotificacionesResponse> {
   return fetchJson<NotificacionesResponse>(construirUrlNotificaciones(params), signal);
+}
+
+export async function obtenerRadar(marco: string, signal?: AbortSignal): Promise<RadarResponse> {
+  return fetchJson<RadarResponse>(`/api/radar/${encodeURIComponent(marco)}`, signal);
+}
+
+export async function obtenerPortafolio(p: ParametrosPortafolio, signal?: AbortSignal): Promise<PortafolioResponse> {
+  const q = new URLSearchParams({
+    direccion: p.direccion,
+    marco: p.marco,
+    max_por_sector: String(p.max_por_sector),
+    incluir_indices: String(p.incluir_indices),
+  });
+  return fetchJson<PortafolioResponse>(`/api/portafolio?${q.toString()}`, signal);
+}
+
+export async function obtenerGrafico(
+  ticker: string,
+  marco: string,
+  opciones: { nivelesHtf: boolean; perfilVolumen: boolean; nVelas?: number },
+  signal?: AbortSignal,
+): Promise<GraficoResponse> {
+  const q = new URLSearchParams({
+    niveles_htf: String(opciones.nivelesHtf),
+    perfil_volumen: String(opciones.perfilVolumen),
+    n_velas: String(opciones.nVelas ?? 120),
+  });
+  return fetchJson<GraficoResponse>(
+    `/api/grafico/${encodeURIComponent(ticker)}/${encodeURIComponent(marco)}?${q.toString()}`,
+    signal,
+  );
+}
+
+export async function obtenerConfig(signal?: AbortSignal): Promise<ConfigResponse> {
+  return fetchJson<ConfigResponse>('/api/config', signal);
+}
+
+async function enviarJson<T>(url: string, metodo: 'PUT' | 'POST', cuerpo: unknown): Promise<T> {
+  const respuesta = await fetch(url, {
+    method: metodo,
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(cuerpo),
+  });
+  if (!respuesta.ok) {
+    let detalle = `HTTP ${respuesta.status}`;
+    let errores: Record<string, string> = {};
+    try {
+      const datos = (await respuesta.json()) as { detail?: unknown };
+      if (typeof datos?.detail === 'string') {
+        detalle = datos.detail;
+      } else if (datos?.detail && typeof datos.detail === 'object' && 'errores' in datos.detail) {
+        errores = (datos.detail as { errores: Record<string, string> }).errores ?? {};
+        detalle = Object.entries(errores)
+          .map(([k, v]) => `${k}: ${v}`)
+          .join(' · ');
+      }
+    } catch {
+      // Respuesta no JSON: se conserva el código HTTP.
+    }
+    throw new ErrorApi(detalle, respuesta.status, errores);
+  }
+  return (await respuesta.json()) as T;
+}
+
+export async function guardarAjustes(cambios: CambiosAjustes): Promise<ResultadoCambios> {
+  return enviarJson<ResultadoCambios>('/api/ajustes', 'PUT', cambios);
+}
+
+export async function validarTickers(tickers: string[]): Promise<ResultadoTicker[]> {
+  return enviarJson<ResultadoTicker[]>('/api/ajustes/validar-tickers', 'POST', { tickers });
 }

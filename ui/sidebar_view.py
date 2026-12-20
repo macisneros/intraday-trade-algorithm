@@ -12,6 +12,8 @@ from ui import cambios_pendientes, config_por_marco
 from ui.sidebar_general import render_config_y_radar, render_vistas
 from ui.sidebar_helpers import normalizar_subconjuntos_hm, recolectar_activos_disponibles
 from ui.sidebar_presets import (
+    cambio_externo_sin_aplicar,
+    detectar_cambio_externo,
     procesar_accion_config_pendiente,
     render_presets_parciales,
 )
@@ -319,6 +321,9 @@ class IntradaySidebarView:
     @staticmethod
     def _guardar_configuracion_completa(params_completos: dict) -> None:
         """Lo mismo que hace el botón '💾 Guardar Configuración' (sin el mensaje de éxito)."""
+        if cambio_externo_sin_aplicar():
+            # La app React acaba de guardar otros ajustes: se recargan en la próxima ejecución.
+            return
         IntradayStateManager.guardar_configuracion(params_completos)
         st.session_state["cfg_inicial"] = dict(params_completos)
         st.session_state["condiciones_cierre_default"] = dict(
@@ -367,6 +372,8 @@ class IntradaySidebarView:
     def render(self) -> dict:
         # Antes que los presets: si cambió el marco, sus propios ajustes (un preset aplicado después gana).
         config_por_marco.al_iniciar_render()
+        # Ajustes guardados desde la app React: se recargan antes de dibujar los controles.
+        detectar_cambio_externo()
         procesar_accion_config_pendiente()
         cfg = st.session_state["cfg_inicial"]
 

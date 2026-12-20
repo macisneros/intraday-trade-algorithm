@@ -213,3 +213,32 @@ def leer_datos_vivo(id_esperado: str) -> dict | None:
     if not isinstance(paquete, dict) or paquete.get("id") != id_esperado:
         return None
     return paquete
+
+
+# --- Ajustes cambiados desde fuera de Streamlit (API / app React) ---------------------------------
+# La API escribe aquí un id nuevo cada vez que guarda ajustes. Cada sesión de Streamlit recuerda el
+# último id que vio: si cambia, recarga sus ajustes del archivo en vez de volver a guardar los suyos
+# (que ya no están al día) y pisar el cambio.
+
+
+def ruta_config_externa() -> Path:
+    return carpeta_motor() / "config_externa.json"
+
+
+def marcar_config_externa(origen: str = "api") -> str:
+    """Anuncia que los ajustes guardados cambiaron fuera de Streamlit. Devuelve el id nuevo."""
+    import uuid
+
+    id_nuevo = uuid.uuid4().hex
+    datos = {"id": id_nuevo, "ts": time.time(), "origen": str(origen)}
+    _escribir_atomico(ruta_config_externa(), json.dumps(datos).encode("utf-8"))
+    return id_nuevo
+
+
+def leer_id_config_externa() -> str:
+    """Id del último cambio externo de ajustes ("" si nunca hubo uno)."""
+    try:
+        datos = json.loads(ruta_config_externa().read_text(encoding="utf-8"))
+        return str(datos.get("id") or "") if isinstance(datos, dict) else ""
+    except Exception:
+        return ""
