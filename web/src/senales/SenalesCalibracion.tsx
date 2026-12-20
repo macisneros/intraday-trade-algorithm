@@ -19,11 +19,23 @@ import {
   Tooltip,
   UnstyledButton,
 } from '@mantine/core';
-import { cambiarSenal, descargarCsvSenales, obtenerDetalleSenal, obtenerSenales } from '../api/cliente';
+import {
+  cambiarSenal,
+  descargarCsvSenales,
+  eliminarSenalesApi,
+  obtenerDetalleSenal,
+  obtenerSenales,
+  vaciarSenalesApi,
+} from '../api/cliente';
 import { MARCOS_TEMPORALES, type DetalleSenal, type FilaRadar, type SenalHistorial, type SenalesResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
+import { BarraGuardarCache } from '../cache/TickerCache';
 import { renderAyuda } from '../radar/AyudaMarkdown';
 import { estiloVeredicto, ordenarFilas, type DireccionOrden } from '../radar/formato';
+import { MenuTabla } from '../tablas/MenuTabla';
+import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
+import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
+import { PanelCalibracion } from './PanelCalibracion';
 import {
   AYUDA_NOTA,
   AYUDA_OPERADA,
@@ -40,6 +52,17 @@ import {
 
 const REFRESCO_MS = 60_000;
 const TAMANOS = ['10', '25', '50', '100'];
+const CLAVE_TAM_SENALES = 'warren.pag.hist_senales';
+
+function leerTamanoSenales(): string {
+  try {
+    const v = window.localStorage.getItem(CLAVE_TAM_SENALES);
+    if (v && TAMANOS.includes(v)) return v;
+  } catch {
+    // Ignorado.
+  }
+  return '25';
+}
 
 function Kpi({ titulo, valor }: { titulo: string; valor: string }) {
   return (
@@ -117,7 +140,17 @@ function DetalleConfiguracion({ filas }: { filas: SenalHistorial[] }) {
       });
     return () => ctrl.abort();
   }, [elegido]);
-  const opciones = filas.map((r) => ({ value: r.id, label: `${r.fecha_ny} ${r.hora_ny} · ${r.ticker} (${r.marco}) · ${r.veredicto} [${r.id}]` }));
+  const opciones = useMemo(() => {
+    const vistos = new Set<string>();
+    const out: { value: string; label: string }[] = [];
+    for (const r of filas) {
+      const val = String(r.id ?? '').trim();
+      if (!val || vistos.has(val)) continue;
+      vistos.add(val);
+      out.push({ value: val, label: `${r.fecha_ny} ${r.hora_ny} · ${r.ticker} (${r.marco}) · ${r.veredicto} [${val}]` });
+    }
+    return out;
+  }, [filas]);
   return (
     <Stack gap="sm">
       <Select label="Selecciona una señal:" data={opciones} value={elegido} onChange={setId} searchable allowDeselect={false} />
@@ -169,16 +202,21 @@ function DetalleConfiguracion({ filas }: { filas: SenalHistorial[] }) {
   );
 }
 
-export function SenalesCalibracion() {
+export function SenalesCalibracion({ versionAjustes = 0 }: { versionAjustes?: number } = {}) {
   const [datos, setDatos] = useState<SenalesResponse | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
   const [filtros, setFiltros] = useState<FiltrosSenales>(FILTROS_VACIOS);
   const [orden, setOrden] = useState<{ col: string | null; dir: DireccionOrden }>({ col: null, dir: 'desc' });
+  const [menuTabla, setMenuTabla] = useEstadoMenuTabla('hist_senales');
   const [pagina, setPagina] = useState(1);
-  const [tamano, setTamano] = useState('25');
+  const [tamano, setTamano] = useState(leerTamanoSenales);
   const [descargando, setDescargando] = useState(false);
+  const [idsBorrar, setIdsBorrar] = useState<string[]>([]);
+  const [confirmarVaciar, setConfirmarVaciar] = useState(false);
+  const [ocupadoBorrado, setOcupadoBorrado] = useState(false);
+  const [mensajeOk, setMensajeOk] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const cargar = useCallback(async (silencioso = false) => {
@@ -206,7 +244,7 @@ export function SenalesCalibracion() {
       window.clearInterval(id);
       abortRef.current?.abort();
     };
-  }, [cargar]);
+  }, [cargar, versionAjustes]);
   useEventosWs({ onCuadroActualizado: () => void cargar(true) });
 
   const cambiarFiltro = (parcial: Partial<FiltrosSenales>) => {
@@ -214,10 +252,23 @@ export function SenalesCalibracion() {
     setPagina(1);
   };
   const filas = useMemo(() => datos?.filas ?? [], [datos]);
+  const colsMenu = useMemo(
+    () => [
+      ...COLUMNAS_SENALES.map((c) => ({ id: c.id, etiqueta: c.etiqueta })),
+      { id: 'operada', etiqueta: 'Operada' },
+      { id: 'nota', etiqueta: 'Nota' },
+    ],
+    [],
+  );
+  const obtenerValorSenal = useCallback(
+    (s: SenalHistorial, col: string) => (s as unknown as Record<string, unknown>)[col],
+    [],
+  );
+  const filtradasBase = useMemo(() => filtrarSenales(filas, filtros), [filas, filtros]);
   const vista = useMemo(() => {
-    const filtradas = filtrarSenales(filas, filtros);
-    return orden.col ? (ordenarFilas(filtradas as unknown as FilaRadar[], orden.col, orden.dir) as unknown as SenalHistorial[]) : filtradas;
-  }, [filas, filtros, orden]);
+    const conMenu = aplicarFiltrosYOrden(filtradasBase, menuTabla, obtenerValorSenal);
+    return orden.col ? (ordenarFilas(conMenu as unknown as FilaRadar[], orden.col, orden.dir) as unknown as SenalHistorial[]) : conMenu;
+  }, [filtradasBase, menuTabla, obtenerValorSenal, orden]);
   const kpis = useMemo(() => kpisSenales(vista), [vista]);
   const resumen = useMemo(() => resumenPorSetup(vista), [vista]);
   const porPagina = Number(tamano);
@@ -258,7 +309,42 @@ export function SenalesCalibracion() {
     }
   };
 
-  const veredictos = useMemo(() => [...new Set(filas.map((s) => s.veredicto))].sort(), [filas]);
+  const eliminarSeleccionadas = async () => {
+    if (!idsBorrar.length) return;
+    setOcupadoBorrado(true);
+    setAviso(null);
+    setMensajeOk(null);
+    try {
+      const r = await eliminarSenalesApi(idsBorrar);
+      setIdsBorrar([]);
+      setMensajeOk(`🗑️ Se eliminaron ${r.eliminadas} señal(es).`);
+      await cargar(true);
+    } catch (e) {
+      setAviso(e instanceof Error ? e.message : 'No se pudieron eliminar las señales.');
+    } finally {
+      setOcupadoBorrado(false);
+    }
+  };
+
+  const vaciarTodo = async () => {
+    if (!confirmarVaciar) return;
+    setOcupadoBorrado(true);
+    setAviso(null);
+    setMensajeOk(null);
+    try {
+      const r = await vaciarSenalesApi(true);
+      setIdsBorrar([]);
+      setConfirmarVaciar(false);
+      setMensajeOk(r.mensaje);
+      await cargar(true);
+    } catch (e) {
+      setAviso(e instanceof Error ? e.message : 'No se pudo vaciar el historial.');
+    } finally {
+      setOcupadoBorrado(false);
+    }
+  };
+
+  const veredictos = useMemo(() => [...new Set(filas.map((s) => s.veredicto).filter(Boolean))].sort(), [filas]);
   const estados = useMemo(() => [...new Set(filas.map((s) => s.estado).filter(Boolean))].sort(), [filas]);
 
   return (
@@ -271,8 +357,8 @@ export function SenalesCalibracion() {
           </Alert>
         ) : (
           <Alert color="blue" variant="light">
-            ⏸️ <b>Grabación apagada:</b> activa <b>🔴 Grabar señales en vivo</b> o <b>📼 Grabar señales retrospectivas</b> (en Modo Replay) dentro de{' '}
-            <i>📓 Historial y Replay</i> en la barra lateral de Streamlit.
+            ⏸️ <b>Grabación apagada:</b> activa <b>🔴 Grabar señales en vivo</b> en <i>⚙️ Ajustes → 📹 Registro de Señales</i> o lanza una{' '}
+            <b>📼 Grabación retrospectiva</b> en <i>⚙️ Ajustes → ⏪ Modo Replay y Retrospectiva</i>.
           </Alert>
         )
       ) : null}
@@ -285,6 +371,11 @@ export function SenalesCalibracion() {
       {aviso ? (
         <Alert color="red" variant="light" withCloseButton onClose={() => setAviso(null)}>
           {aviso}
+        </Alert>
+      ) : null}
+      {mensajeOk ? (
+        <Alert color="teal" variant="light" withCloseButton onClose={() => setMensajeOk(null)}>
+          {mensajeOk}
         </Alert>
       ) : null}
       {cargando && !datos ? <Loader size="sm" /> : null}
@@ -314,6 +405,18 @@ export function SenalesCalibracion() {
             {cargando ? <Loader size="xs" mb={10} /> : null}
           </Group>
 
+          <MenuTabla
+            tablaKey="hist_senales"
+            columnas={colsMenu}
+            filas={filtradasBase}
+            obtenerValor={obtenerValorSenal}
+            estado={menuTabla}
+            onChange={(m) => {
+              setMenuTabla(m);
+              setPagina(1);
+            }}
+          />
+
           {!vista.length ? (
             <Alert variant="light">Ninguna señal cumple los filtros de columna actuales.</Alert>
           ) : (
@@ -341,6 +444,7 @@ export function SenalesCalibracion() {
                         <span>Nota</span>
                       </Tooltip>
                     </Table.Th>
+                    <Table.Th w={64}>Eliminar</Table.Th>
                   </Table.Tr>
                 </Table.Thead>
                 <Table.Tbody>
@@ -366,6 +470,17 @@ export function SenalesCalibracion() {
                       <Table.Td>
                         <CeldaNota senal={s} onGuardar={(nota) => guardar(s, { nota })} />
                       </Table.Td>
+                      <Table.Td>
+                        <Checkbox
+                          size="xs"
+                          checked={idsBorrar.includes(s.id)}
+                          aria-label={`Marcar para eliminar ${s.ticker} ${s.fecha_ny} ${s.hora_ny}`}
+                          onChange={(e) => {
+                            const on = e.currentTarget.checked;
+                            setIdsBorrar((prev) => (on ? [...new Set([...prev, s.id])] : prev.filter((x) => x !== s.id)));
+                          }}
+                        />
+                      </Table.Td>
                     </Table.Tr>
                   ))}
                 </Table.Tbody>
@@ -373,23 +488,69 @@ export function SenalesCalibracion() {
             </Table.ScrollContainer>
           )}
 
-          <Group justify="space-between">
-            <Group gap="xs">
+          <Group justify="space-between" wrap="wrap" gap="xs">
+            <Group gap="xs" wrap="wrap">
+              <Button
+                size="xs"
+                color="red"
+                variant="light"
+                loading={ocupadoBorrado}
+                disabled={idsBorrar.length === 0}
+                onClick={() => void eliminarSeleccionadas()}
+              >
+                🗑️ Eliminar seleccionadas{idsBorrar.length > 0 ? ` (${idsBorrar.length})` : ''}
+              </Button>
               <Button size="xs" variant="light" onClick={() => void descargar()} loading={descargando}>
                 ⬇️ Descargar CSV
               </Button>
-              <Text size="xs" c="dimmed">
-                🗑️ Eliminar señales y vaciar el historial siguen en Streamlit por ahora.
-              </Text>
+              <Checkbox
+                size="xs"
+                label="Confirmar borrado total"
+                checked={confirmarVaciar}
+                onChange={(e) => setConfirmarVaciar(e.currentTarget.checked)}
+              />
+              <Button
+                size="xs"
+                color="red"
+                variant="subtle"
+                loading={ocupadoBorrado}
+                disabled={!confirmarVaciar}
+                onClick={() => void vaciarTodo()}
+              >
+                🗑️ Vaciar historial
+              </Button>
             </Group>
             <Group gap="xs">
               <Text size="xs" c="dimmed">
                 {vista.length} señales
               </Text>
               {totalPaginas > 1 ? <Pagination size="sm" total={totalPaginas} value={paginaSegura} onChange={setPagina} /> : null}
-              <Select size="xs" w={90} data={TAMANOS} value={tamano} onChange={(v) => { setTamano(v ?? '25'); setPagina(1); }} aria-label="Señales por página" allowDeselect={false} />
+              <Select
+                size="xs"
+                w={90}
+                data={TAMANOS}
+                value={tamano}
+                onChange={(v) => {
+                  const nuevo = v ?? '25';
+                  setTamano(nuevo);
+                  setPagina(1);
+                  try {
+                    window.localStorage.setItem(CLAVE_TAM_SENALES, nuevo);
+                  } catch {
+                    // Ignorado.
+                  }
+                }}
+                aria-label="Señales por página"
+                allowDeselect={false}
+              />
             </Group>
           </Group>
+
+          <BarraGuardarCache
+            tickersVisibles={pag.map((s) => s.ticker)}
+            tickersCompletos={vista.map((s) => s.ticker)}
+            origen="Historial de señales"
+          />
 
           <Title order={5}>Resumen por Setup</Title>
           {resumen.length ? (
@@ -432,10 +593,7 @@ export function SenalesCalibracion() {
         </>
       ) : null}
 
-      <Alert color="gray" variant="light" title="🎯 Probabilidad Calibrada">
-        La calibración de la probabilidad (fuente, objetivo +R, método de 1R, curva y guía) sigue en Streamlit por ahora. Análisis estadístico de tus
-        propias señales; no es una recomendación de inversión.
-      </Alert>
+      <PanelCalibracion />
     </Stack>
   );
 }

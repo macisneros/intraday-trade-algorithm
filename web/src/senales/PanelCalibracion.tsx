@@ -1,0 +1,525 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Accordion,
+  Alert,
+  Button,
+  Checkbox,
+  Divider,
+  Group,
+  Loader,
+  NumberInput,
+  Paper,
+  SegmentedControl,
+  Select,
+  SimpleGrid,
+  Stack,
+  Table,
+  Text,
+  Title,
+} from '@mantine/core';
+import { guardarConfig1RCalibracionApi, obtenerCalibracionSenales } from '../api/cliente';
+import { MARCOS_TEMPORALES, type BinCalibracion, type CalibracionResponse } from '../api/tipos';
+import { METODOS_SL, camposDeMetodo } from '../ajustes/campos';
+
+const SENTINEL_ACTUAL = '__ACTUAL__';
+
+function numSeguro(v: unknown, def = 0): number {
+  const n = typeof v === 'number' ? v : Number(v);
+  return Number.isFinite(n) ? n : def;
+}
+
+function tasaEmpirica(b: BinCalibracion): number {
+  return numSeguro(b.tasa_empirica_pct ?? b.prob_emp_pct, 0);
+}
+
+function CurvaCalibracionSvg({
+  bins,
+  equilibrioPct,
+  etiquetaR,
+}: {
+  bins: BinCalibracion[];
+  equilibrioPct: number;
+  etiquetaR: string;
+}) {
+  if (bins.length === 0) return null;
+  const W = 760;
+  const H = 220;
+  const pad = { l: 48, r: 18, t: 18, b: 36 };
+  const x = (i: number) =>
+    bins.length === 1 ? (W + pad.l - pad.r) / 2 : pad.l + (i * (W - pad.l - pad.r)) / (bins.length - 1);
+  const y = (pct: number) => pad.t + ((100 - Math.max(0, Math.min(100, numSeguro(pct, 0)))) * (H - pad.t - pad.b)) / 100;
+
+  const lineaCal = bins.map((b, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(numSeguro(b.prob_calibrada_pct)).toFixed(1)}`).join(' ');
+  const bandaSup = bins.map((b, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(numSeguro(b.ic_sup_pct)).toFixed(1)}`).join(' ');
+  const bandaInf = [...bins]
+    .reverse()
+    .map((b, i) => `L${x(bins.length - 1 - i).toFixed(1)},${y(numSeguro(b.ic_inf_pct)).toFixed(1)}`)
+    .join(' ');
+  const areaIc = `${bandaSup} ${bandaInf} Z`;
+
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label={`Curva de calibración ${etiquetaR}`}>
+      {[0, 25, 50, 75, 100].map((v) => (
+        <g key={v}>
+          <line x1={pad.l} x2={W - pad.r} y1={y(v)} y2={y(v)} stroke="rgba(255,255,255,0.08)" />
+          <text x={pad.l - 6} y={y(v) + 4} textAnchor="end" fontSize="10" fill="#9aa0a6">
+            {v}%
+          </text>
+        </g>
+      ))}
+      <line
+        x1={pad.l}
+        x2={W - pad.r}
+        y1={y(equilibrioPct)}
+        y2={y(equilibrioPct)}
+        stroke="#facc15"
+        strokeDasharray="4 4"
+        strokeWidth={1.4}
+      />
+      <text x={W - pad.r} y={y(equilibrioPct) - 4} textAnchor="end" fontSize="10" fill="#facc15">
+        Equilibrio {equilibrioPct.toFixed(1)}%
+      </text>
+      {bins.length > 1 && <path d={areaIc} fill="rgba(77, 171, 247, 0.16)" />}
+      {bins.length > 1 && <path d={lineaCal} fill="none" stroke="#4dabf7" strokeWidth={2.5} />}
+      {bins.map((b, i) => {
+        const emp = tasaEmpirica(b);
+        const cal = numSeguro(b.prob_calibrada_pct);
+        const icInf = numSeguro(b.ic_inf_pct);
+        const icSup = numSeguro(b.ic_sup_pct);
+        return (
+          <g key={`${b.rango}-${i}`}>
+            <circle cx={x(i)} cy={y(emp)} r={3.5} fill="#94a3b8">
+              <title>{`${b.rango}: empírica ${emp.toFixed(1)}% (${b.exitos}/${b.n})`}</title>
+            </circle>
+            <circle cx={x(i)} cy={y(cal)} r={4.5} fill="#4dabf7">
+              <title>{`${b.rango}: calibrada ${cal.toFixed(1)}% (IC 95%: ${icInf.toFixed(1)}%–${icSup.toFixed(1)}%, N=${b.n})`}</title>
+            </circle>
+            <text x={x(i)} y={H - 12} textAnchor="middle" fontSize="10" fill="#d1d4dc">
+              {b.rango}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+export function PanelCalibracion() {
+  const [marco, setMarco] = useState<string>('5m');
+  const [fuente, setFuente] = useState<'combinado' | 'historial'>('combinado');
+  const [objetivoR, setObjetivoR] = useState<number | undefined>(undefined);
+  const [soloMarco, setSoloMarco] = useState(true);
+  const [activo, setActivo] = useState('Todos');
+  const [veredicto, setVeredicto] = useState('Ambos');
+  const [ajustesObj, setAjustesObj] = useState(SENTINEL_ACTUAL);
+  const [slCfgEdit, setSlCfgEdit] = useState<Record<string, unknown>>({});
+  const [guardando1R, setGuardando1R] = useState(false);
+  const [datos, setDatos] = useState<CalibracionResponse | null>(null);
+  const [cargando, setCargando] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const cargar = useCallback(
+    async (recalibrarVelas = false, signal?: AbortSignal) => {
+      setCargando(true);
+      try {
+        const r = await obtenerCalibracionSenales(
+          {
+            marco,
+            fuente,
+            objetivoR,
+            soloMarco,
+            activo,
+            veredicto,
+            ajustesObjetivo: ajustesObj && ajustesObj !== SENTINEL_ACTUAL ? ajustesObj : undefined,
+            recalibrarVelas,
+          },
+          signal,
+        );
+        setDatos(r);
+        if (r.sl_cfg && typeof r.sl_cfg === 'object') {
+          setSlCfgEdit((prev) => (Object.keys(prev).length ? prev : { ...r.sl_cfg }));
+        }
+        setError(null);
+      } catch (e) {
+        if ((e as Error).name !== 'AbortError') {
+          setError(e instanceof Error ? e.message : 'No se pudo calcular la calibración.');
+        }
+      } finally {
+        if (!signal?.aborted) setCargando(false);
+      }
+    },
+    [marco, fuente, objetivoR, soloMarco, activo, veredicto, ajustesObj],
+  );
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    void cargar(false, ctrl.signal);
+    return () => ctrl.abort();
+  }, [cargar]);
+
+  const etqR = datos?.etiqueta_r ?? '+1R';
+  const opcionesActivos = (() => {
+    const vistos = new Set<string>(['Todos']);
+    const out = [{ value: 'Todos', label: '🌐 Todos los activos' }];
+    for (const tk of datos?.activos_disponibles ?? []) {
+      if (!tk || vistos.has(tk)) continue;
+      vistos.add(tk);
+      out.push({ value: tk, label: `${tk} (${datos?.conteo_activos?.[tk] ?? 0})` });
+    }
+    return out;
+  })();
+  const opcionesAjustes = (() => {
+    const vistos = new Set<string>();
+    const out: { value: string; label: string }[] = [];
+    for (const a of datos?.ajustes_disponibles ?? []) {
+      const val = a.valor ? String(a.valor) : SENTINEL_ACTUAL;
+      if (vistos.has(val)) continue;
+      vistos.add(val);
+      out.push({ value: val, label: String(a.etiqueta || val) });
+    }
+    return out;
+  })();
+  const configs1R = (() => {
+    const vistos = new Set<string>();
+    return (datos?.configs_1r_grabadas ?? []).filter((c) => {
+      if (!c?.clave || vistos.has(c.clave)) return false;
+      vistos.add(c.clave);
+      return true;
+    });
+  })();
+  const binsCal = Array.isArray(datos?.bins) ? datos.bins : [];
+  const eqPct = typeof datos?.equilibrio_pct === 'number' ? datos.equilibrio_pct : 50;
+  const gestionActiva = datos?.gestion_riesgo_activa ?? true;
+  const metodoSl = String(slCfgEdit.metodo_sl ?? datos?.metodo_sl ?? METODOS_SL[0]);
+  const visSl = camposDeMetodo(metodoSl);
+
+  const aplicarConfig1R = async (parcial?: Record<string, unknown>, nuevoObjR?: number) => {
+    const merged = { ...(datos?.sl_cfg ?? {}), ...slCfgEdit, ...(parcial ?? {}) };
+    setSlCfgEdit(merged);
+    setGuardando1R(true);
+    try {
+      await guardarConfig1RCalibracionApi({
+        ...(nuevoObjR !== undefined ? { objetivo_r_calibracion: nuevoObjR } : {}),
+        sl_cfg_calibracion: merged,
+      });
+      await cargar(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'No se pudo guardar la configuración de 1R.');
+    } finally {
+      setGuardando1R(false);
+    }
+  };
+
+  return (
+    <Paper withBorder p="md" radius="md">
+      <Stack gap="sm">
+        <Group justify="space-between" align="center" wrap="wrap">
+          <Title order={5}>🎯 Probabilidad Calibrada (Confluencia → {etqR} antes de -1R)</Title>
+          <SegmentedControl
+            size="xs"
+            data={[...MARCOS_TEMPORALES]}
+            value={marco}
+            onChange={(m) => {
+              setMarco(m);
+              setActivo('Todos');
+            }}
+            aria-label="Marco de calibración"
+          />
+        </Group>
+
+        <Group align="flex-end" gap="sm" wrap="wrap">
+          <Select
+            size="xs"
+            label="Fuente de calibración"
+            w={240}
+            allowDeselect={false}
+            value={fuente}
+            onChange={(v) => v && setFuente(v as 'combinado' | 'historial')}
+            data={[
+              { value: 'combinado', label: 'Historial grabado + velas actuales' },
+              { value: 'historial', label: 'Solo historial grabado (CSV)' },
+            ]}
+          />
+          <NumberInput
+            size="xs"
+            label="Objetivo (+R)"
+            w={105}
+            min={0.5}
+            max={10}
+            step={0.5}
+            decimalScale={1}
+            fixedDecimalScale
+            value={objetivoR ?? datos?.objetivo_r ?? 1}
+            onChange={(v) => {
+              const n = Number(v);
+              if (Number.isFinite(n) && n >= 0.5 && n <= 10) {
+                const norm = Math.round(n * 2) / 2;
+                setObjetivoR(norm);
+                if (!gestionActiva) void aplicarConfig1R(undefined, norm);
+              }
+            }}
+          />
+          {opcionesAjustes.length > 0 && (
+            <Select
+              size="xs"
+              label="Ajustes Avanzados de la muestra"
+              w={260}
+              allowDeselect={false}
+              searchable
+              data={opcionesAjustes}
+              value={opcionesAjustes.some((o) => o.value === ajustesObj) ? ajustesObj : SENTINEL_ACTUAL}
+              onChange={(v) => setAjustesObj(v || SENTINEL_ACTUAL)}
+            />
+          )}
+          <Select
+            size="xs"
+            label="Activo"
+            w={165}
+            searchable
+            allowDeselect={false}
+            data={opcionesActivos}
+            value={opcionesActivos.some((o) => o.value === activo) ? activo : 'Todos'}
+            onChange={(v) => v && setActivo(v)}
+          />
+          <Select
+            size="xs"
+            label="Veredicto"
+            w={145}
+            allowDeselect={false}
+            value={veredicto}
+            onChange={(v) => v && setVeredicto(v)}
+            data={[
+              { value: 'Ambos', label: '↕️ Ambos' },
+              { value: 'COMPRA', label: `🟢 Compra (${datos?.conteo_veredictos?.COMPRA ?? 0})` },
+              { value: 'VENTA', label: `🔴 Venta (${datos?.conteo_veredictos?.VENTA ?? 0})` },
+            ]}
+          />
+          <Checkbox
+            size="xs"
+            label={`Solo marco ${marco}`}
+            checked={soloMarco}
+            onChange={(e) => setSoloMarco(e.currentTarget.checked)}
+            mb={6}
+          />
+          <Button
+            size="xs"
+            variant="light"
+            loading={cargando}
+            disabled={!datos?.velas_disponibles || (Boolean(ajustesObj) && ajustesObj !== SENTINEL_ACTUAL)}
+            onClick={() => void cargar(true)}
+          >
+            📊 Calibrar con velas actuales
+          </Button>
+        </Group>
+
+        <Accordion variant="contained">
+          <Accordion.Item value="cfg1r">
+            <Accordion.Control>📏 Configuración de 1R (Método de Stop Loss sin Gestión de Riesgo)</Accordion.Control>
+            <Accordion.Panel>
+              <Stack gap="xs">
+                {gestionActiva ? (
+                  <Text size="xs" c="dimmed">
+                    💼 Gestión de Riesgo está activa: <b>1R</b> toma el método de Stop Loss configurado en{' '}
+                    <b>⚙️ Ajustes → 💼 Gestión de Riesgo</b>. Desactívala para personalizar 1R desde aquí.
+                  </Text>
+                ) : (
+                  <>
+                    {configs1R.length > 0 && (
+                      <Select
+                        size="xs"
+                        label="Cargar método de 1R desde señales grabadas:"
+                        placeholder="Elegir configuración grabada…"
+                        data={configs1R.map((c) => ({ value: c.clave, label: c.etiqueta }))}
+                        onChange={(v) => {
+                          const found = configs1R.find((c) => c.clave === v);
+                          if (found) void aplicarConfig1R(found.sl_cfg);
+                        }}
+                      />
+                    )}
+                    <Group gap="xs" align="flex-end" wrap="wrap">
+                      <Select
+                        size="xs"
+                        label="Método de Stop Loss (1R)"
+                        data={[...METODOS_SL]}
+                        value={metodoSl}
+                        onChange={(v) => v && setSlCfgEdit((p) => ({ ...p, metodo_sl: v }))}
+                        allowDeselect={false}
+                        w={220}
+                      />
+                      {visSl.multAtr && (
+                        <NumberInput
+                          size="xs"
+                          label="Mult. ATR"
+                          min={0.25}
+                          max={6}
+                          step={0.05}
+                          decimalScale={2}
+                          w={105}
+                          value={numSeguro(slCfgEdit.mult_atr_sl, 1.5)}
+                          onChange={(v) => setSlCfgEdit((p) => ({ ...p, mult_atr_sl: numSeguro(v, 1.5) }))}
+                        />
+                      )}
+                      {visSl.pctFijo && (
+                        <NumberInput
+                          size="xs"
+                          label="SL fijo (%)"
+                          min={0.05}
+                          max={10}
+                          step={0.05}
+                          decimalScale={2}
+                          w={105}
+                          value={numSeguro(slCfgEdit.sl_pct_fijo, 0.5)}
+                          onChange={(v) => setSlCfgEdit((p) => ({ ...p, sl_pct_fijo: numSeguro(v, 0.5) }))}
+                        />
+                      )}
+                      {visSl.lookback && (
+                        <NumberInput
+                          size="xs"
+                          label="Lookback"
+                          min={5}
+                          max={100}
+                          step={1}
+                          w={100}
+                          value={numSeguro(slCfgEdit.lookback_estructura_sl, 20)}
+                          onChange={(v) => setSlCfgEdit((p) => ({ ...p, lookback_estructura_sl: numSeguro(v, 20) }))}
+                        />
+                      )}
+                      {visSl.piso && (
+                        <NumberInput
+                          size="xs"
+                          label={`Piso (${String(slCfgEdit.tipo_piso_sl ?? '%')})`}
+                          min={0}
+                          max={10000}
+                          step={0.05}
+                          decimalScale={2}
+                          w={105}
+                          value={numSeguro(slCfgEdit.piso_sl_pct, 0.2)}
+                          onChange={(v) => setSlCfgEdit((p) => ({ ...p, piso_sl_pct: numSeguro(v, 0) }))}
+                        />
+                      )}
+                      <Button size="xs" variant="light" loading={guardando1R} onClick={() => void aplicarConfig1R()}>
+                        💾 Aplicar 1R
+                      </Button>
+                    </Group>
+                  </>
+                )}
+              </Stack>
+            </Accordion.Panel>
+          </Accordion.Item>
+        </Accordion>
+
+        {error && (
+          <Alert color="red" variant="light">
+            {error}
+          </Alert>
+        )}
+        {cargando && !datos ? <Loader size="xs" /> : null}
+
+        {datos && typeof datos.n_total === 'number' && (
+          <>
+            <Text size="xs" c="dimmed">
+              📏 1R calculado con <b>{datos.metodo_sl ?? 'ATR + Piso mínimo'}</b> · Equilibrio matemático para {etqR}:{' '}
+              <b>{eqPct.toFixed(1)}%</b> · Fuente: <b>{datos.fuente ?? 'Historial'}</b>
+              {(datos.n_velas_resueltas ?? 0) > 0 ? ` (${datos.n_velas_resueltas} resueltas en velas)` : ''}.
+            </Text>
+
+            <SimpleGrid cols={{ base: 1, sm: 3 }}>
+              <Paper withBorder p="xs" radius="sm">
+                <Text size="xs" c="dimmed">
+                  Señales resueltas ({etqR}/-1R)
+                </Text>
+                <Text fw={700} size="lg">
+                  {datos.n_total}
+                </Text>
+              </Paper>
+              <Paper withBorder p="xs" radius="sm">
+                <Text size="xs" c="dimmed">
+                  Tasa base {etqR}
+                </Text>
+                <Text fw={700} size="lg">
+                  {typeof datos.tasa_base_pct === 'number' ? `${datos.tasa_base_pct.toFixed(1)}%` : '—'}
+                </Text>
+              </Paper>
+              <Paper withBorder p="xs" radius="sm">
+                <Text size="xs" c="dimmed">
+                  Estado de muestra
+                </Text>
+                <Text fw={700} size="lg" c={datos.suficiente ? 'teal' : 'yellow'}>
+                  {datos.suficiente ? 'Calibrada' : `Insuficiente (${datos.n_total}/${datos.min_muestras ?? 20})`}
+                </Text>
+              </Paper>
+            </SimpleGrid>
+
+            {binsCal.length > 0 ? (
+              <>
+                <CurvaCalibracionSvg
+                  bins={binsCal}
+                  equilibrioPct={eqPct}
+                  etiquetaR={etqR}
+                />
+                <Table withTableBorder withColumnBorders striped fz="xs" aria-label="Tabla de calibración">
+                  <Table.Thead>
+                    <Table.Tr>
+                      <Table.Th>Rango |Conf|</Table.Th>
+                      <Table.Th>N</Table.Th>
+                      <Table.Th>Éxitos ({etqR})</Table.Th>
+                      <Table.Th>Empírica %</Table.Th>
+                      <Table.Th>Calibrada %</Table.Th>
+                      <Table.Th>IC 95%</Table.Th>
+                    </Table.Tr>
+                  </Table.Thead>
+                  <Table.Tbody>
+                    {binsCal.map((b, i) => (
+                      <Table.Tr key={`${b.rango}-${i}`}>
+                        <Table.Td>{b.rango}</Table.Td>
+                        <Table.Td>{b.n}</Table.Td>
+                        <Table.Td>{b.exitos}</Table.Td>
+                        <Table.Td>{tasaEmpirica(b).toFixed(1)}%</Table.Td>
+                        <Table.Td fw={700}>{numSeguro(b.prob_calibrada_pct).toFixed(1)}%</Table.Td>
+                        <Table.Td>
+                          {numSeguro(b.ic_inf_pct).toFixed(1)}% – {numSeguro(b.ic_sup_pct).toFixed(1)}%
+                        </Table.Td>
+                      </Table.Tr>
+                    ))}
+                  </Table.Tbody>
+                </Table>
+              </>
+            ) : (
+              <Alert color="blue" variant="light">
+                No hay suficientes señales resueltas ({datos.n_total}/{datos.min_muestras ?? 20}) para construir la curva
+                con estos filtros.
+              </Alert>
+            )}
+
+            <Accordion variant="contained">
+              <Accordion.Item value="guia">
+                <Accordion.Control>📖 Guía rápida: cómo leer la Probabilidad Calibrada</Accordion.Control>
+                <Accordion.Panel>
+                  <Stack gap={4}>
+                    <Text size="xs">
+                      • <b>Línea amarilla punteada (Equilibrio {eqPct.toFixed(1)}%):</b> tasa mínima de acierto para salir
+                      tablas en {etqR} antes de -1R (<code>1 / (1 + R)</code>). Por encima hay esperanza matemática positiva.
+                    </Text>
+                    <Text size="xs">
+                      • <b>Curva azul (PAVA isotónica + suavizado Beta-Binomial):</b> convierte el puntaje de Confluencia en
+                      una probabilidad empírica suave que nunca decrece al subir la Confluencia.
+                    </Text>
+                    <Text size="xs">
+                      • <b>Banda sombreada (IC 95% de Wilson):</b> mientras más estrecha sea la banda (mayor N), más fiable
+                      es la estimación en ese rango de Confluencia.
+                    </Text>
+                  </Stack>
+                </Accordion.Panel>
+              </Accordion.Item>
+            </Accordion>
+
+            <Divider />
+            <Text size="xs" c="dimmed">
+              Análisis estadístico de tus propias señales; no es recomendación de inversión.
+            </Text>
+          </>
+        )}
+      </Stack>
+    </Paper>
+  );
+}

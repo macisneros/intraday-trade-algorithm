@@ -1,0 +1,352 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Alert,
+  Button,
+  Checkbox,
+  Group,
+  NumberInput,
+  SegmentedControl,
+  Select,
+  SimpleGrid,
+  Stack,
+  Text,
+} from '@mantine/core';
+import { calcularTamanoDesdeMonto, obtenerPlanRadar, registrarPosicion } from '../api/cliente';
+import type { FilaRadar } from '../api/tipos';
+
+interface Props {
+  filas: FilaRadar[];
+  gestionRiesgoActiva: boolean;
+  permitirFraccionadas: boolean;
+  capitalCuenta: number;
+  exposicionMaxPct: number;
+  capitalDisponible: number | null;
+  enHorarioRegular: boolean;
+  motivoHorario: string;
+  limiteDiarioAlcanzado: boolean;
+  limiteDiarioMotivos: string[];
+  onRegistrada?: () => void;
+}
+
+const ACCIONABLES = new Set(['COMPRA', 'VENTA', 'COMPRA DESACELERANDO', 'VENTA DESACELERANDO']);
+
+export function PosicionRapida({
+  filas,
+  gestionRiesgoActiva,
+  permitirFraccionadas,
+  capitalCuenta,
+  exposicionMaxPct,
+  capitalDisponible,
+  enHorarioRegular,
+  motivoHorario,
+  limiteDiarioAlcanzado,
+  limiteDiarioMotivos,
+  onRegistrada,
+}: Props) {
+  const opciones = useMemo(() => {
+    const lista = filas
+      .map((f) => ({
+        ticker: String(f.Ticker ?? '').toUpperCase(),
+        veredicto: String(f.Veredicto ?? 'NEUTRAL').trim(),
+      }))
+      .filter((x) => Boolean(x.ticker));
+    lista.sort((a, b) => {
+      const pa = ACCIONABLES.has(a.veredicto.toUpperCase()) ? 0 : 1;
+      const pb = ACCIONABLES.has(b.veredicto.toUpperCase()) ? 0 : 1;
+      return pa !== pb ? pa - pb : a.ticker.localeCompare(b.ticker);
+    });
+    return lista;
+  }, [filas]);
+
+  const [ticker, setTicker] = useState<string>(() => opciones[0]?.ticker ?? '');
+  const [direccion, setDireccion] = useState<'LONG' | 'SHORT'>('LONG');
+  const [modoTamano, setModoTamano] = useState<'Acciones' | 'Monto ($)'>('Acciones');
+  const [entrada, setEntrada] = useState<number>(100);
+  const [cantidad, setCantidad] = useState<number>(1);
+  const [montoUsd, setMontoUsd] = useState<number>(1000);
+  const [sl, setSl] = useState<number>(0);
+  const [tp, setTp] = useState<number>(0);
+  const [marcoPlan, setMarcoPlan] = useState<string>('5m');
+  const [setupPlan, setSetupPlan] = useState<string>('');
+  const [entradaTs, setEntradaTs] = useState<string | null>(null);
+  const [capDispPlan, setCapDispPlan] = useState<number | null>(capitalDisponible);
+  const [captionMonto, setCaptionMonto] = useState<string | null>(null);
+  const [errorMonto, setErrorMonto] = useState<string | null>(null);
+  const [forzarRiesgo, setForzarRiesgo] = useState(false);
+  const [fueraMercado, setFueraMercado] = useState(false);
+  const [forzarLimite, setForzarLimite] = useState(false);
+  const [guardando, setGuardando] = useState(false);
+  const [feedback, setFeedback] = useState<{ nivel: 'success' | 'error'; texto: string } | null>(null);
+
+  useEffect(() => {
+    if (!ticker && opciones.length > 0) setTicker(opciones[0].ticker);
+  }, [opciones, ticker]);
+
+  // Carga el plan sugerido al cambiar de ticker (y toma su dirección recomendada)
+  const cargarPlan = async (tk: string, dir?: 'LONG' | 'SHORT') => {
+    if (!tk) return;
+    try {
+      const res = await obtenerPlanRadar(tk, dir, false);
+      const p = res.plan;
+      setDireccion(p.direccion);
+      setEntrada(Number(p.precio_entrada) || 0.01);
+      setCantidad(Math.max(0.01, Number(p.cantidad) || 1));
+      setMontoUsd(Math.max(1, Math.round((Number(p.precio_entrada) || 1) * (Number(p.cantidad) || 1))));
+      setSl(Math.max(0, Number(p.sl) || 0));
+      setTp(Math.max(0, Number(p.tp) || 0));
+      setMarcoPlan(p.marco || '5m');
+      setSetupPlan(p.setup || '');
+      setEntradaTs(p.entrada_ts || null);
+      setCapDispPlan(res.capital_disponible);
+      setFeedback(null);
+    } catch {
+      // Si el motor no tiene plan para ese ticker, se mantienen los valores actuales.
+    }
+  };
+
+  useEffect(() => {
+    if (ticker) void cargarPlan(ticker);
+  }, [ticker]);
+
+  // Recalcula cantidad cuando se define por Monto ($)
+  useEffect(() => {
+    if (modoTamano !== 'Monto ($)' || entrada <= 0 || montoUsd <= 0) {
+      setCaptionMonto(null);
+      setErrorMonto(null);
+      return;
+    }
+    const ctrl = new AbortController();
+    calcularTamanoDesdeMonto(montoUsd, entrada, ctrl.signal)
+      .then((r) => {
+        if (ctrl.signal.aborted) return;
+        setCantidad(r.cantidad);
+        setCaptionMonto(r.caption);
+        setErrorMonto(r.error);
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [modoTamano, montoUsd, entrada]);
+
+  if (!opciones.length) {
+    return (
+      <Text size="xs" c="dimmed">
+        No hay activos en el tablero para registrar una posición rápida.
+      </Text>
+    );
+  }
+
+  const inversion = entrada * cantidad;
+  const topeOp = (capitalCuenta * exposicionMaxPct) / 100;
+  const bloqueadoHorario = !enHorarioRegular && !fueraMercado;
+  const bloqueadoLimite = limiteDiarioAlcanzado && !forzarLimite;
+
+  const enviar = async () => {
+    if (!ticker || guardando) return;
+    setGuardando(true);
+    setFeedback(null);
+    try {
+      const res = await registrarPosicion({
+        origen: 'radar',
+        ticker,
+        direccion,
+        precio_entrada: entrada,
+        cantidad: modoTamano === 'Acciones' ? cantidad : null,
+        monto_usd: modoTamano === 'Monto ($)' ? montoUsd : null,
+        sl: sl > 0 ? sl : null,
+        tp: tp > 0 ? tp : null,
+        marco: marcoPlan,
+        setup: setupPlan,
+        entrada_ts: entradaTs,
+        ficticia: false,
+        ignorar_limites_riesgo: forzarRiesgo,
+        permitir_fuera_mercado: fueraMercado,
+        permitir_duplicado: true,
+      });
+      setFeedback({
+        nivel: 'success',
+        texto: res.mensaje || `✅ Posición ${ticker} (${direccion}) registrada (@ $${entrada.toFixed(2)}).`,
+      });
+      onRegistrada?.();
+    } catch (e) {
+      setFeedback({
+        nivel: 'error',
+        texto: e instanceof Error ? e.message : 'No se pudo registrar la posición.',
+      });
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  return (
+    <Stack gap="xs">
+      <Group gap="sm" align="flex-end" wrap="wrap">
+        <Select
+          label="Activo a operar:"
+          size="xs"
+          w={260}
+          searchable
+          allowDeselect={false}
+          data={opciones.map((o) => ({ value: o.ticker, label: `${o.ticker} — ${o.veredicto}` }))}
+          value={ticker}
+          onChange={(v) => v && setTicker(v)}
+        />
+        <div>
+          <Text size="xs" fw={500} mb={4}>
+            Definir tamaño por:
+          </Text>
+          <SegmentedControl
+            size="xs"
+            value={modoTamano}
+            onChange={(v) => setModoTamano(v as 'Acciones' | 'Monto ($)')}
+            data={['Acciones', 'Monto ($)']}
+          />
+        </div>
+      </Group>
+
+      <SimpleGrid cols={{ base: 2, sm: 5 }} spacing="xs">
+        <Select
+          label="Dir."
+          size="xs"
+          data={['LONG', 'SHORT']}
+          value={direccion}
+          allowDeselect={false}
+          onChange={(v) => {
+            if (v === 'LONG' || v === 'SHORT') {
+              setDireccion(v);
+              void cargarPlan(ticker, v);
+            }
+          }}
+        />
+        <NumberInput
+          label="Entrada ($)"
+          size="xs"
+          min={0.01}
+          step={0.05}
+          decimalScale={2}
+          fixedDecimalScale
+          value={entrada}
+          onChange={(v) => setEntrada(Number(v) || 0.01)}
+        />
+        {modoTamano === 'Acciones' ? (
+          <NumberInput
+            label="Acciones"
+            size="xs"
+            min={permitirFraccionadas ? 0.0001 : 1}
+            step={permitirFraccionadas ? 0.5 : 1}
+            decimalScale={permitirFraccionadas ? 4 : 0}
+            value={cantidad}
+            onChange={(v) => setCantidad(Number(v) || 0)}
+          />
+        ) : (
+          <NumberInput
+            label="Monto ($)"
+            size="xs"
+            min={1}
+            step={100}
+            decimalScale={2}
+            value={montoUsd}
+            onChange={(v) => setMontoUsd(Number(v) || 0)}
+            error={errorMonto ?? undefined}
+          />
+        )}
+        <NumberInput
+          label="SL ($ · 0=sin SL)"
+          size="xs"
+          min={0}
+          step={0.05}
+          decimalScale={2}
+          fixedDecimalScale
+          value={sl}
+          onChange={(v) => setSl(Number(v) || 0)}
+        />
+        <NumberInput
+          label="TP ($ · 0=sin TP)"
+          size="xs"
+          min={0}
+          step={0.05}
+          decimalScale={2}
+          fixedDecimalScale
+          value={tp}
+          onChange={(v) => setTp(Number(v) || 0)}
+        />
+      </SimpleGrid>
+
+      {captionMonto && (
+        <Text size="xs" c="dimmed">
+          {captionMonto}
+        </Text>
+      )}
+
+      {gestionRiesgoActiva && (
+        <Text size="xs" c="dimmed">
+          💵 Inversión: <b>${inversion.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
+          {capDispPlan !== null && (
+            <>
+              {' · '}Disponible:{' '}
+              <b>${capDispPlan.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
+            </>
+          )}
+          {' · '}Tope/op ({exposicionMaxPct.toFixed(0)}%):{' '}
+          <b>${topeOp.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
+        </Text>
+      )}
+
+      {!enHorarioRegular && (
+        <Stack gap={4}>
+          <Alert color="yellow" variant="light" p="xs">
+            <Text size="xs">🕒 {motivoHorario || 'Fuera de horario regular de mercado (L–V 09:30–16:00 NY).'}</Text>
+          </Alert>
+          <Checkbox
+            size="xs"
+            label="🕒 Habilitar operación fuera de mercado"
+            checked={fueraMercado}
+            onChange={(e) => setFueraMercado(e.currentTarget.checked)}
+          />
+        </Stack>
+      )}
+
+      {limiteDiarioAlcanzado && (
+        <Stack gap={4}>
+          <Alert color="red" variant="light" p="xs">
+            <Text size="xs">🛑 Límite de pérdida diaria alcanzado: {limiteDiarioMotivos.join(' · ')}.</Text>
+          </Alert>
+          <Checkbox
+            size="xs"
+            label={`Confirmo tomar posición en ${ticker} pese al límite de pérdida diaria`}
+            checked={forzarLimite}
+            onChange={(e) => setForzarLimite(e.currentTarget.checked)}
+          />
+        </Stack>
+      )}
+
+      <Checkbox
+        size="xs"
+        label="Forzar registro superando límites de Gestión de Riesgo / Capital (orden ya ejecutada en bróker)"
+        checked={forzarRiesgo}
+        onChange={(e) => setForzarRiesgo(e.currentTarget.checked)}
+      />
+
+      {feedback && (
+        <Alert
+          color={feedback.nivel === 'success' ? 'green' : 'red'}
+          variant="light"
+          p="xs"
+          withCloseButton
+          onClose={() => setFeedback(null)}
+        >
+          <Text size="xs">{feedback.texto}</Text>
+        </Alert>
+      )}
+
+      <Button
+        size="xs"
+        fullWidth
+        loading={guardando}
+        disabled={Boolean(errorMonto) || bloqueadoHorario || bloqueadoLimite}
+        onClick={() => void enviar()}
+      >
+        📌 Tomar posición en {ticker} ({direccion})
+      </Button>
+    </Stack>
+  );
+}

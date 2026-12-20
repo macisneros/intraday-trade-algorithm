@@ -44,3 +44,55 @@
   pointer-events: none;
   z-index: 2;
 }
+
+/* 1️⃣ Mapas de calor (estrategias e indicadores) */
+.hm-tabla {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 3px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hm-tabla th {
+  text-align: center;
+  padding: 4px 6px;
+  font-weight: 600;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.hm-tabla th.hm-th-tk {
+  text-align: left;
+  width: 68px;
+}
+
+.hm-tabla td.hm-tk {
+  font-weight: 700;
+  color: #f8fafc;
+  padding: 6px 8px 6px 2px;
+  white-space: nowrap;
+}
+
+.hm-celda {
+  text-align: center;
+  padding: 7px 6px;
+  border-radius: 3px;
+  font-weight: 700;
+  white-space: nowrap;
+  color: #ffffff;
+}
+
+.hm-celda.verde {
+  background-color: #1b7a2a;
+}
+
+.hm-celda.gris {
+  background-color: #3a3f4b;
+  color: #e2e8f0;
+  font-weight: 500;
+}
+
+.hm-celda.rojo {
+  background-color: #b3312c;
+}

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,6 +23,149 @@ const CONFIG = {
   },
 };
 
+const AVANZADOS = (marco: string) => ({
+  marco,
+  marco_vigente: '4h',
+  gestion_riesgo_activa: true,
+  marcos_superiores: marco === '15m' ? ['1h', '4h'] : ['1D', '1W'],
+  valores: {
+    usar_umbral_personalizado: false,
+    umbral_veredicto: 7,
+    filtros_combustible_activos: false,
+    rvol_min_senal: 0.5,
+    rvol_min_ruptura: 0.8,
+    rango_orb_min_pct: 0.05,
+    chasing_chop_activo: true,
+    filtro_regimen_chop: true,
+    filtro_anti_chasing: true,
+    max_ext_vwap_atr: 2.5,
+    etiqueta_neutral_lateral: false,
+    moduladores_confluencia_activos: true,
+    mod_confluencia_regimen: true,
+    mod_confluencia_setup: true,
+    mod_confluencia_rvol: true,
+    mod_confluencia_ext_espacio: true,
+    espacio_niveles_activo: true,
+    filtro_espacio_niveles: true,
+    espacio_min_tp_pct: 50,
+    espacio_incluir_orb: true,
+    espacio_solo_con_veredicto: false,
+    filtro_calidad_vela: true,
+    exigir_alineacion_mtf: false,
+    mtf_modo_seleccion: 'Automático',
+    marcos_consenso_mtf: ['5m', '15m', '1h'],
+    consenso_mtf_estricto: true,
+    ponderacion_personalizada_activa: false,
+    peso_estrategias: 0.5,
+    peso_indicadores: 0.3,
+    peso_flujo: 0.2,
+    busqueda_direccional_1d: false,
+    modo_busqueda_1d: 'Solo compras',
+    deteccion_agotamiento_activa: true,
+    deteccion_desaceleracion_activa: true,
+    sensibilidad_desaceleracion: 'Balanceada',
+    absorcion_impulso_activa: true,
+    pausa_sana_impulso_activa: true,
+    desac_al_bajar_umbral: false,
+    desac_umbral_bajar: 7,
+    desac_salida_personalizada_activa: false,
+    desac_salida_por_confluencia: true,
+    desac_umbral_confluencia_salida: 2,
+    desac_salida_por_impulso: true,
+    desac_umbral_impulso_salida: 20,
+    deteccion_divergencia_activa: true,
+    confirmacion_senales_activa: false,
+    confirmacion_entrada_activa: false,
+    confirmacion_entrada_velas: 2,
+    confirmacion_quiebre_activa: false,
+    confirmacion_quiebre_velas: 2,
+    histeresis_activa: false,
+    histeresis_umbral_mantener: 4,
+  },
+});
+
+const MACRO = {
+  valores: {
+    contexto_macro_activo: true,
+    escena_macro: 'Día normal',
+    modo_macro: 'NORMAL',
+    sesgo_macro: 'NEUTRAL',
+    pausa_inmediata_noticia: false,
+    alcance_pausa_noticia: 'Todos los activos',
+    tickers_pausa_noticia: [],
+    bloquear_evento_macro: false,
+    ventana_macro_min: 15,
+    mult_evento_macro: 0.65,
+    eventos_macro: [{ activo: false, hora_ny: '08:30', evento: 'Dato Macro', impacto: 'ALTO', activos: 'TODOS', todo_el_dia: false }],
+  },
+  escenas: {
+    'Día normal': ['NORMAL', 'NEUTRAL', false],
+    'Mercado alcista': ['RIESGO_ON', 'ALCISTA', false],
+    'Mercado defensivo': ['RIESGO_OFF', 'BAJISTA', false],
+    'Pausa por noticia / dato': ['EVENTO_PROXIMO', 'NEUTRAL', true],
+    Personalizado: [null, null, null],
+  },
+  etiquetas_modo: { NORMAL: 'Normal', RIESGO_ON: 'Apetito de riesgo', RIESGO_OFF: 'Cautela / Defensivo', EVENTO_PROXIMO: 'Evento próximo' },
+  etiquetas_sesgo: { NEUTRAL: 'Neutral', ALCISTA: 'Alcista', BAJISTA: 'Bajista' },
+  hora_ny: '2026-12-20 10:00 NY',
+  activos_disponibles: ['AAPL', 'NVDA'],
+};
+
+const NOTIF = (marco: string) => ({
+  marco,
+  marco_vigente: '4h',
+  ntfy_tema_configurado: true,
+  deteccion_desaceleracion_activa: true,
+  deteccion_divergencia_activa: true,
+  marcos_sin_ajustes: [],
+  tickers_radar: ['AAPL', 'NVDA'],
+  tickers_disponibles: ['AAPL', 'NVDA'],
+  tickers_posiciones: [],
+  favoritos: ['NVDA'],
+  generales: {
+    ntfy_activo: true,
+    ntfy_movil_senales: true,
+    browser_notif_senales: false,
+    ntfy_marcos_vigilados: ['5m', '4h'],
+    ntfy_alertar_desaceleracion: true,
+    ntfy_aviso_divergencia: false,
+    ntfy_alertar_posiciones: true,
+    ntfy_pos_alcance: 'General',
+    ntfy_pos_tickers: [],
+    ntfy_mov_pct: { '5m': 1, '15m': 2, '1h': 3, '4h': 4, '1D': 5, '1W': 8 },
+  },
+  marco_valores: {
+    ntfy_alertar_senales: true,
+    ntfy_alcance: 'General',
+    ntfy_tipo_senal: 'Ambas',
+    ntfy_tickers_especificos: [],
+    ntfy_reglas_tickers: {},
+    ntfy_desac_alcance: 'General',
+    ntfy_desac_tipo: 'Ambas',
+    ntfy_desac_tickers: [],
+    ntfy_diverg_alcance: 'General',
+    ntfy_diverg_tipo: 'Ambas',
+    ntfy_diverg_tickers: [],
+    ntfy_mov_activo: false,
+    ntfy_mov_direccion: 'Ambas',
+    ntfy_mov_alcance: 'Todos',
+    ntfy_mov_tickers: [],
+  },
+});
+
+const ALERTAS = {
+  ntfy_alertas_precio: true,
+  ntfy_movil_alertas: true,
+  browser_notif_alertas: false,
+  activas: [{ id: 'alerta_1', ticker: 'NVDA', condicion: '>=', precio_objetivo: 150, nivel: 'EMA 9' }],
+  disparadas: [],
+  pausadas_ids: [],
+  opciones_ticker: ['AAPL', 'NVDA'],
+  ticker_seleccionado: 'NVDA',
+  precio_actual: 120,
+  niveles_rapidos: [{ nombre: 'EMA 9', precio: 125, condicion: '>=', etiqueta: 'EMA 9 (>= $125.00)' }],
+};
+
 function json(cuerpo: unknown, status = 200): Response {
   return new Response(JSON.stringify(cuerpo), { status, headers: { 'Content-Type': 'application/json' } });
 }
@@ -42,9 +185,16 @@ describe('BarraAjustes', () => {
   beforeEach(() => {
     fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/api/config') return json(CONFIG);
+      if (url === '/api/ajustes/macro') return json(MACRO);
+      if (url.startsWith('/api/ajustes/avanzados/')) return json(AVANZADOS(url.split('/').pop()!));
+      if (url.startsWith('/api/ajustes/notificaciones/')) return json(NOTIF(url.split('/').pop()!));
+      if (url.startsWith('/api/ajustes/alertas') && (!init?.method || init.method === 'GET')) return json(ALERTAS);
+      if (url === '/api/ajustes/alertas' && init?.method === 'POST') {
+        return json({ alerta: { id: 'alerta_nueva', ticker: 'NVDA', condicion: '>=', precio_objetivo: 125 } });
+      }
       if (url === '/api/ajustes' && init?.method === 'PUT') {
         const cuerpo = JSON.parse(String(init.body));
-        return json({ guardado: true, claves: Object.keys({ ...cuerpo.compartidos, ...cuerpo.stop }), motor_avisado: true });
+        return json({ guardado: true, claves: Object.keys({ ...cuerpo.compartidos, ...cuerpo.stop, ...cuerpo.notificaciones }), motor_avisado: true });
       }
       if (url === '/api/ajustes/validar-tickers') {
         const { tickers } = JSON.parse(String(init?.body));
@@ -78,7 +228,7 @@ describe('BarraAjustes', () => {
     const user = userEvent.setup();
     renderBarra();
     await screen.findByLabelText('Capital de Cuenta ($)');
-    await user.click(screen.getByText('1h'));
+    await user.click(within(screen.getByLabelText('Marco del stop')).getByText('1h'));
     const mult = screen.getByLabelText('Multiplicador ATR (SL)');
     await user.clear(mult);
     await user.type(mult, '2.5');
@@ -100,5 +250,122 @@ describe('BarraAjustes', () => {
     expect(screen.getByText('📡 Activos en Radar (3)')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Descartar cambios/ }));
     expect(screen.getByText('📡 Activos en Radar (2)')).toBeInTheDocument();
+  });
+
+  it('los ajustes avanzados se guardan en su marco y respetan los interruptores', async () => {
+    const user = userEvent.setup();
+    renderBarra();
+    await user.click(await screen.findByText('🔧 Ajustes Avanzados'));
+    const marcos = await screen.findByLabelText('Marco de los ajustes avanzados');
+    await waitFor(() => expect(screen.getByLabelText('Umbral confluencia para Señal (±)')).toBeDisabled());
+    expect(screen.getByText(/Marcos superiores para/)).toHaveTextContent('1D, 1W');
+    await user.click(within(marcos).getByText('15m'));
+    await waitFor(() => expect(screen.getByText(/Marcos superiores para/)).toHaveTextContent('1h, 4h'));
+    expect(screen.queryByLabelText('Detectar absorción por volumen (5m)')).not.toBeInTheDocument();
+    await user.click(screen.getByLabelText('Personalizar umbral de confluencia'));
+    const umbral = screen.getByLabelText('Umbral confluencia para Señal (±)');
+    expect(umbral).toBeEnabled();
+    await user.clear(umbral);
+    await user.type(umbral, '5.5');
+    expect(screen.getByText('Umbral activo: ±5.5 (personalizado).')).toBeInTheDocument();
+    expect(within(marcos).getByText('15m •')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Guardar Configuración/ }));
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
+      expect(put).toBeTruthy();
+      expect(JSON.parse(String(put![1].body))).toEqual({
+        compartidos: {},
+        avanzados: { usar_umbral_personalizado: true, umbral_veredicto: 5.5 },
+        marco_avanzados: '15m',
+      });
+    });
+  });
+
+  it('el contexto macro sigue la escena y guarda los eventos como compartidos', async () => {
+    const user = userEvent.setup();
+    renderBarra();
+    await user.click(await screen.findByText('🌐 Contexto Macro y Eventos'));
+    const ventana = await screen.findByLabelText('Minutos antes y después del evento');
+    expect(ventana).toBeDisabled();
+    await user.click(screen.getByRole('textbox', { name: 'Escena del mercado' }));
+    await user.click(await screen.findByRole('option', { name: 'Pausa por noticia / dato' }));
+    expect(screen.getByLabelText('Pausar señales cerca de eventos programados')).toBeChecked();
+    expect(ventana).toBeEnabled();
+    await user.click(screen.getByLabelText('Activa fila 1'));
+    expect(screen.getByText('Activas: 1 (todo el día: 0). Guarda con 💾 Guardar.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Guardar Configuración/ }));
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
+      expect(put).toBeTruthy();
+      expect(JSON.parse(String(put![1].body))).toEqual({
+        compartidos: {
+          escena_macro: 'Pausa por noticia / dato',
+          modo_macro: 'EVENTO_PROXIMO',
+          bloquear_evento_macro: true,
+          eventos_macro: [{ ...MACRO.valores.eventos_macro[0], activo: true }],
+        },
+      });
+    });
+  });
+
+  it('guarda vistas, notificaciones por marco y grabación de señales', async () => {
+    const user = userEvent.setup();
+    renderBarra();
+
+    // 👁️ Vistas
+    await user.click(await screen.findByText('👁️ Vistas'));
+    await user.click(await screen.findByLabelText('Métricas'));
+
+    // 🔔 Notificaciones (marco 4h vigilado)
+    await user.click(screen.getByText('🔔 Notificaciones'));
+    const movChk = await screen.findByLabelText('⚡ Alertar movimientos fuertes de precio en 4h');
+    await user.click(movChk);
+
+    // 📹 Registro de Señales
+    await user.click(screen.getByText('📹 Registro de Señales'));
+    await user.click(await screen.findByLabelText('🔴 Grabar señales en vivo'));
+
+    await user.click(screen.getByRole('button', { name: /Guardar Configuración/ }));
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
+      expect(put).toBeTruthy();
+      const body = JSON.parse(String(put![1].body));
+      expect(body.compartidos.vistas.metricas).toBe(false);
+      expect(body.compartidos.grabar_senales).toBe(true);
+      expect(body.notificaciones).toEqual({ ntfy_mov_activo: true });
+      expect(body.marco_notificaciones).toBe('4h');
+    });
+  });
+
+  it('permite ver alertas activas y crear alerta rápida en 🎯 Alertas', async () => {
+    const user = userEvent.setup();
+    renderBarra();
+    await user.click(await screen.findByText('🎯 Alertas'));
+    expect(await screen.findByText(/150\.00/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '⚡ Crear' }));
+    await waitFor(() => {
+      const post = fetchMock.mock.calls.find(([u, i]) => u === '/api/ajustes/alertas' && i?.method === 'POST');
+      expect(post).toBeTruthy();
+    });
+  });
+
+  it('guarda automáticamente y oculta el botón Guardar Configuración cuando el autoguardado está activado', async () => {
+    const user = userEvent.setup();
+    renderBarra();
+    const swAuto = await screen.findByLabelText('💾 Guardar configuración automáticamente');
+    expect(screen.getByRole('button', { name: /Guardar Configuración/ })).toBeInTheDocument();
+    await user.click(swAuto);
+    expect(screen.queryByRole('button', { name: /Guardar Configuración/ })).not.toBeInTheDocument();
+
+    await waitFor(
+      () => {
+        const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
+        expect(put).toBeTruthy();
+        expect(JSON.parse(String(put![1].body))).toEqual({
+          compartidos: { auto_guardar_config: true },
+        });
+      },
+      { timeout: 2500 },
+    );
   });
 });

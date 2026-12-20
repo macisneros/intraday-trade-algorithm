@@ -60,6 +60,14 @@ export interface NotificacionesResponse {
   items: NotificacionItem[];
 }
 
+export interface EstadoNotificacionesResp {
+  total_historial: number;
+  no_vistas: number;
+  visto_id: number;
+  ultimo_id: number;
+  borradas: number;
+}
+
 export interface FiltrosNotificacionesState {
   tipos: string[];
   marcos: string[];
@@ -154,6 +162,20 @@ export interface RadarResponse {
   umbral_espacio_atr: number;
   aviso_capital: AvisoRadar | null;
   posiciones_en_radar: string | null;
+  heatmap_estrategias_cols?: string[];
+  heatmap_estrategias?: FilaRadar[];
+  heatmap_indicadores_cols?: string[];
+  heatmap_indicadores?: FilaRadar[];
+  tickers_cache?: string[];
+  gestion_riesgo_activa?: boolean;
+  permitir_fraccionadas?: boolean;
+  capital_cuenta?: number;
+  exposicion_max_pct?: number;
+  capital_disponible?: number | null;
+  en_horario_regular?: boolean;
+  motivo_horario?: string;
+  limite_diario_alcanzado?: boolean;
+  limite_diario_motivos?: string[];
 }
 
 export interface ConfigResponse {
@@ -167,6 +189,86 @@ export interface CambiosAjustes {
   compartidos?: Record<string, unknown>;
   stop?: Record<string, unknown>;
   marco_stop?: string | null;
+  avanzados?: Record<string, unknown>;
+  marco_avanzados?: string | null;
+  notificaciones?: Record<string, unknown>;
+  marco_notificaciones?: string | null;
+}
+
+/** 🔔 Notificaciones guardadas: generales + propias del marco (sin secretos). */
+export interface NotificacionesAjustesResponse {
+  marco: string;
+  marco_vigente: string;
+  ntfy_tema_configurado: boolean;
+  deteccion_desaceleracion_activa: boolean;
+  deteccion_divergencia_activa: boolean;
+  marcos_sin_ajustes: string[];
+  tickers_radar: string[];
+  tickers_disponibles: string[];
+  tickers_posiciones: string[];
+  favoritos: string[];
+  generales: Record<string, unknown>;
+  marco_valores: Record<string, unknown>;
+}
+
+export interface AlertaPrecioItem {
+  id: string;
+  ticker: string;
+  condicion: '>=' | '<=' | string;
+  precio_objetivo: number;
+  nivel?: string;
+  creada_en?: string;
+  disparada_en?: string;
+  precio_disparo?: number | null;
+}
+
+export interface NivelRapidoAlerta {
+  nombre: string;
+  precio: number;
+  condicion: '>=' | '<=';
+  etiqueta: string;
+}
+
+export interface AlertasPrecioResponse {
+  ntfy_alertas_precio: boolean;
+  ntfy_movil_alertas: boolean;
+  browser_notif_alertas: boolean;
+  activas: AlertaPrecioItem[];
+  disparadas: AlertaPrecioItem[];
+  pausadas_ids: string[];
+  opciones_ticker: string[];
+  ticker_seleccionado: string;
+  precio_actual: number | null;
+  niveles_rapidos: NivelRapidoAlerta[];
+}
+
+/** Fila de la tabla de eventos programados (🌐 Contexto Macro). */
+export interface EventoMacro {
+  activo: boolean;
+  hora_ny: string;
+  evento: string;
+  impacto: string;
+  activos: string;
+  todo_el_dia: boolean;
+}
+
+/** 🌐 Contexto Macro y Eventos guardado. */
+export interface MacroResponse {
+  valores: Record<string, unknown>;
+  escenas: Record<string, [string | null, string | null, boolean | null]>;
+  etiquetas_modo: Record<string, string>;
+  etiquetas_sesgo: Record<string, string>;
+  hora_ny: string;
+  activos_disponibles: string[];
+}
+
+/** 🔧 Ajustes Avanzados guardados de un marco. */
+export interface AvanzadosMarco {
+  marco: string;
+  marco_vigente: string;
+  gestion_riesgo_activa: boolean;
+  marcos_superiores: string[];
+  valores: Record<string, unknown>;
 }
 
 export interface ResultadoCambios {
@@ -258,6 +360,37 @@ export interface PerfilVolumen {
   val: number | null;
 }
 
+export interface PuntoVotosVela {
+  time: number;
+  est_long: number;
+  est_short: number;
+  ind_alc: number;
+  ind_baj: number;
+  alcistas: number;
+  bajistas: number;
+  lst_est_long: string;
+  lst_est_short: string;
+  lst_ind_alc: string;
+  lst_ind_baj: string;
+}
+
+export interface ConfluenciaVelaResponse {
+  periodo_ema: number;
+  umbral: number;
+  puntos: { time: number; conf: number; ema: number }[];
+}
+
+export interface AvisoGrafico {
+  id: string;
+  tipo: 'quiebre' | 'divergencia' | 'desaceleracion' | 'nivel_htf';
+  clave: string;
+  valor: string;
+  ticker: string;
+  marco: string;
+  color: string;
+  texto: string;
+}
+
 export interface GraficoResponse {
   disponible: boolean;
   motivo: string;
@@ -278,6 +411,15 @@ export interface GraficoResponse {
   ultimo_cierre: number | null;
   ultima_alcista: boolean;
   cierre_vela_ms: number | null;
+  votos?: PuntoVotosVela[];
+  confluencia?: ConfluenciaVelaResponse | null;
+  avisos?: AvisoGrafico[];
+  sesiones_disponibles?: string[];
+  horas_por_sesion?: Record<string, string[]>;
+  rango_desde_ts?: number | null;
+  rango_hasta_ts?: number | null;
+  espacio_usd?: number | null;
+  r_espacio?: number | null;
 }
 
 /** Pestaña 3️⃣: escáner de volumen y diagnóstico numérico (mismas filas, unidas por Ticker). */
@@ -612,4 +754,155 @@ export interface EditarPosicionAbiertaPayload {
 export interface RespuestaAccionPos {
   mensaje: string;
   [k: string]: unknown;
+}
+
+export interface PresetItem {
+  nombre: string;
+  secciones: string[];
+  actualizado_en: string;
+  ntfy_tema_incluido_y_omitido: boolean;
+  datos: Record<string, unknown>;
+}
+
+export interface PresetsResponse {
+  total: number;
+  secciones_disponibles: Record<string, string>;
+  presets: PresetItem[];
+}
+
+export interface AplicarPresetsResponse {
+  ok: boolean;
+  aplicados: string[];
+  marco: string;
+  secciones: string[];
+  secciones_solapadas: string[];
+  claves: string[];
+  motor_avisado: boolean;
+  mensaje: string;
+}
+
+export interface BinCalibracion {
+  rango: string;
+  lo: number;
+  hi: number;
+  n: number;
+  exitos: number;
+  tasa_empirica_pct?: number;
+  prob_emp_pct?: number;
+  prob_calibrada_pct: number;
+  ic_inf_pct: number;
+  ic_sup_pct: number;
+  score_medio: number;
+}
+
+export interface CalibracionResponse {
+  marco: string;
+  solo_marco: boolean;
+  fuente: string;
+  objetivo_r: number;
+  etiqueta_r: string;
+  metodo_sl: string;
+  metodo_sl_corto: string;
+  gestion_riesgo_activa: boolean;
+  equilibrio_pct: number;
+  suficiente: boolean;
+  min_muestras: number;
+  n_total: number;
+  exitos_total: number;
+  tasa_base_pct: number | null;
+  bins: BinCalibracion[];
+  activos_disponibles: string[];
+  conteo_activos: Record<string, number>;
+  conteo_veredictos: Record<string, number>;
+  sl_cfg?: Record<string, unknown>;
+  ajustes_disponibles?: { valor: string; etiqueta: string; es_actual: boolean }[];
+  configs_1r_grabadas?: { clave: string; etiqueta: string; sl_cfg: Record<string, unknown> }[];
+  velas_disponibles: boolean;
+  n_velas_resueltas: number;
+  excluidas_config: Record<string, number>;
+}
+
+export interface PreMarketResponse {
+  ok: boolean;
+  universo_modo: string;
+  hora_ny: string;
+  horario_extendido: boolean;
+  n_universo: number;
+  tickers_radar?: string[];
+  columnas: ColumnaRadar[];
+  filas: FilaRadar[];
+  sin_velas_extra: string[];
+  motivo: string;
+}
+
+export interface EstadoGlobalResponse {
+  hora_ny: string;
+  marco: string;
+  auto_refresh: boolean;
+  sync_buffer_seg: number;
+  modo_replay: boolean;
+  replay_ts_iso: string;
+  replay_operaciones_ficticias?: boolean;
+  motor: { activo: boolean; sano: boolean; motivo: string };
+  descargado_en: number | null;
+  tickers_sin_datos: string[];
+  limite_diario: {
+    activo?: boolean;
+    alcanzado?: boolean;
+    alerta_preventiva?: boolean;
+    pct_consumido?: number;
+    perdida_hoy_usd?: number;
+    restante_usd?: number;
+    motivos?: string[];
+  };
+  alertas_posiciones: string[];
+  avisos_riesgo: string[];
+}
+
+export interface TrabajoRetro {
+  id?: string;
+  estado: 'pendiente' | 'preparando' | 'en_curso' | 'completado' | 'cancelado' | 'error' | string;
+  marco?: string;
+  desde_ts_iso?: string;
+  hasta_ts_iso?: string | null;
+  etiqueta_destino?: string;
+  ultimo_ts_iso?: string | null;
+  velas_total?: number | null;
+  velas_hechas?: number;
+  senales_nuevas?: number;
+  en_motor?: boolean;
+  error?: string;
+  inicio_epoch?: number;
+  fin_epoch?: number;
+}
+
+export interface EstadoReplayResponse {
+  marco: string;
+  es_intradia: boolean;
+  modo_replay: boolean;
+  replay_ts_iso: string;
+  replay_operaciones_ficticias: boolean;
+  fecha_actual: string;
+  hora_actual: string;
+  indice_actual: number;
+  total_instantes: number;
+  instantes_iso: string[];
+  fechas_disponibles: string[];
+  horas_por_fecha: Record<string, string[]>;
+  salto_velas: number;
+  etiqueta_salto: string;
+  grabar_retro_alcance: string;
+  grabar_retro_tickers: string[];
+  grabar_direccion: string;
+  n_senales_guardadas: number;
+  en_curso: boolean;
+  trabajo_retro: TrabajoRetro | null;
+}
+
+export interface IniciarRetroResponse {
+  ok: boolean;
+  iniciado: boolean;
+  velas_estimadas: number;
+  etiqueta_destino: string;
+  trabajo_retro: TrabajoRetro | null;
 }

@@ -3,8 +3,12 @@ import { Alert, Divider, Group, Loader, Pagination, SegmentedControl, Select, St
 import { obtenerVolumen } from '../api/cliente';
 import { MARCOS_TEMPORALES, type VolumenResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
+import { BarraGuardarCache } from '../cache/TickerCache';
 import { ordenarFilas, type DireccionOrden } from '../radar/formato';
 import { TablaRadar } from '../radar/TablaRadar';
+import { MenuTabla } from '../tablas/MenuTabla';
+import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
+import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
 import { filtrarVolumen } from './formato';
 
 const CLAVE_PREFS = 'warren.volumen';
@@ -36,6 +40,7 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
   const [busqueda, setBusqueda] = useState('');
   const [regimen, setRegimen] = useState<string | null>(null);
   const [orden, setOrden] = useState<{ col: string | null; dir: DireccionOrden }>({ col: null, dir: 'desc' });
+  const [menuVol, setMenuVol] = useEstadoMenuTabla('tab2_vol_diag');
   const [pagina, setPagina] = useState(1);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -93,11 +98,25 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
     () => [...new Set((datos?.filas ?? []).map((f) => String(f.Regimen ?? '')).filter((r) => r && r !== '-'))].sort(),
     [datos],
   );
+  const colsMenuVol = useMemo(() => {
+    if (!datos) return [];
+    const vistos = new Set<string>();
+    const salida: { id: string; etiqueta: string }[] = [];
+    for (const c of [...datos.columnas_escaner, ...datos.columnas_diagnostico]) {
+      if (!vistos.has(c.id)) {
+        vistos.add(c.id);
+        salida.push({ id: c.id, etiqueta: c.etiqueta });
+      }
+    }
+    return salida;
+  }, [datos]);
+
   // Un solo filtro, orden y paginación para las dos tablas (mismos activos y mismo orden, como en Streamlit).
-  const vista = useMemo(
-    () => ordenarFilas(filtrarVolumen(datos?.filas ?? [], busqueda, regimen), orden.col, orden.dir),
-    [datos, busqueda, regimen, orden],
-  );
+  const vista = useMemo(() => {
+    const base = filtrarVolumen(datos?.filas ?? [], busqueda, regimen);
+    const trasMenu = aplicarFiltrosYOrden(base, menuVol, (f, col) => f[col]);
+    return orden.col ? ordenarFilas(trasMenu, orden.col, orden.dir) : trasMenu;
+  }, [datos, busqueda, regimen, menuVol, orden]);
   const porPagina = prefs.tamano === 'Todos' ? Math.max(1, vista.length) : Number(prefs.tamano);
   const totalPaginas = Math.max(1, Math.ceil(vista.length / porPagina));
   const paginaSegura = Math.min(pagina, totalPaginas);
@@ -177,11 +196,30 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
 
       {datos?.disponible ? (
         <>
+          <MenuTabla
+            tablaKey="tab2_vol_diag"
+            columnas={colsMenuVol}
+            filas={datos.filas}
+            obtenerValor={(f, col) => f[col]}
+            estado={menuVol}
+            onChange={(nuevo) => {
+              setMenuVol(nuevo);
+              setPagina(1);
+            }}
+            autofiltroCache
+          />
           <Title order={4}>📊 Escáner de volumen y flujo institucional (apertura y RVOL)</Title>
           {vista.length ? tabla(datos.columnas_escaner, 'Escáner de volumen') : <Alert variant="light">Ningún activo cumple los filtros actuales.</Alert>}
           <Divider my="xs" />
           <Title order={4}>🔢 Diagnóstico numérico</Title>
           {vista.length ? tabla(datos.columnas_diagnostico, 'Diagnóstico numérico') : <Alert variant="light">Ningún activo cumple los filtros actuales.</Alert>}
+          {vista.length ? (
+            <BarraGuardarCache
+              tickersVisibles={pag.map((f) => String(f.Ticker ?? '').toUpperCase()).filter(Boolean)}
+              tickersCompletos={vista.map((f) => String(f.Ticker ?? '').toUpperCase()).filter(Boolean)}
+              origen="Volumen e Indicadores"
+            />
+          ) : null}
           {vista.length > 10 ? (
             <Group justify="space-between" mt="xs">
               <Text size="xs" c="dimmed">

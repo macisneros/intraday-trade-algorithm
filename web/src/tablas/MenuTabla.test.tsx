@@ -1,0 +1,127 @@
+import { MantineProvider } from '@mantine/core';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TickerCacheProvider } from '../cache/TickerCache';
+import { MenuTabla } from './MenuTabla';
+import { aplicarFiltrosYOrden, extraerValorNumerico, type EstadoMenuTabla } from './motorFiltros';
+
+interface FilaEjemplo {
+  Ticker: string;
+  Veredicto: string;
+  Confluencia: number;
+  Precio: string;
+}
+
+const FILAS: FilaEjemplo[] = [
+  { Ticker: 'AAPL', Veredicto: 'COMPRA', Confluencia: 4.5, Precio: '$210.50' },
+  { Ticker: 'NVDA', Veredicto: 'COMPRA', Confluencia: 8.2, Precio: '$140.00' },
+  { Ticker: 'TSLA', Veredicto: 'VENTA', Confluencia: -6.1, Precio: '$260.00' },
+  { Ticker: 'MSFT', Veredicto: 'ESPERAR', Confluencia: 0.4, Precio: '$415.20' },
+];
+
+const COLUMNAS = [
+  { id: 'Ticker', etiqueta: 'Ticker' },
+  { id: 'Veredicto', etiqueta: 'Veredicto' },
+  { id: 'Confluencia', etiqueta: 'Confluencia' },
+  { id: 'Precio', etiqueta: 'Precio' },
+];
+
+function Harness({ inicial = { ord: [], flt: [] } }: { inicial?: EstadoMenuTabla }) {
+  const [estado, setEstado] = useState<EstadoMenuTabla>(inicial);
+  const vis = aplicarFiltrosYOrden(FILAS, estado, (f, c) => f[c as keyof FilaEjemplo]);
+  return (
+    <MantineProvider>
+      <TickerCacheProvider>
+        <MenuTabla
+          tablaKey="prueba"
+          columnas={COLUMNAS}
+          filas={FILAS}
+          obtenerValor={(f, c) => f[c as keyof FilaEjemplo]}
+          estado={estado}
+          onChange={setEstado}
+        />
+        <div data-testid="resultado">{vis.map((f) => f.Ticker).join(',')}</div>
+      </TickerCacheProvider>
+    </MantineProvider>
+  );
+}
+
+describe('motorFiltros y MenuTabla', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/cache-tickers')) {
+        return Promise.resolve(new Response(JSON.stringify({ tickers: ['NVDA', 'TSLA'] }), { status: 200 }));
+      }
+      if (url.includes('/api/config')) {
+        return Promise.resolve(new Response(JSON.stringify({ config: { cache_precargada: false } }), { status: 200 }));
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+  });
+
+  it('extrae valores numéricos desde strings con formato de moneda o porcentaje', () => {
+    expect(extraerValorNumerico('$210.50')).toBeCloseTo(210.5);
+    expect(extraerValorNumerico('+3.25%')).toBeCloseTo(3.25);
+    expect(extraerValorNumerico('5 (51.4%)')).toBeCloseTo(5);
+    expect(extraerValorNumerico('COMPRA')).toBeNull();
+  });
+
+  it('aplica múltiples filtros numéricos y categóricos y ordenamiento multinivel', () => {
+    const res = aplicarFiltrosYOrden(
+      FILAS,
+      {
+        flt: [
+          { col: 'Veredicto', op: 'es', val: ['COMPRA', 'VENTA'] },
+          { col: 'Precio', op: '<=', val: 250 },
+        ],
+        ord: [{ col: 'Confluencia', asc: false }],
+      },
+      (f, c) => f[c as keyof FilaEjemplo],
+    );
+    expect(res.map((r) => r.Ticker)).toEqual(['NVDA', 'AAPL']);
+  });
+
+  it('permite agregar reglas de orden y filtro desde MenuTabla, alternar dirección y limpiar', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+
+    expect(screen.getByTestId('resultado').textContent).toBe('AAPL,NVDA,TSLA,MSFT');
+
+    // Abre el panel de filtros y ordenamiento
+    await user.click(screen.getByRole('button', { name: 'Filtros y ordenamiento (prueba)' }));
+
+    // Agrega orden por Confluencia (selecciona Confluencia y agrega orden)
+    const colOrd = screen.getByRole('textbox', { name: 'Columna de orden (prueba)' });
+    await user.click(colOrd);
+    await user.click(await screen.findByRole('option', { name: 'Confluencia' }));
+    await user.click(screen.getByRole('button', { name: 'Agregar orden (prueba)' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('resultado').textContent).toBe('NVDA,AAPL,MSFT,TSLA');
+    });
+
+    // Al hacer clic en el chip de orden alterna a ascendente
+    await user.click(screen.getByText('↓ Confluencia'));
+    await waitFor(() => {
+      expect(screen.getByTestId('resultado').textContent).toBe('TSLA,MSFT,AAPL,NVDA');
+    });
+
+    // Botón 📋 en columna Ticker carga caché y aplica filtro
+    await user.click(screen.getByRole('button', { name: 'Cargar tickers de caché en filtro (prueba)' }));
+    await user.click(screen.getByRole('button', { name: 'Agregar filtro (prueba)' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('resultado').textContent).toBe('TSLA,NVDA');
+    });
+
+    // Limpiar todo restaura todas las filas
+    await user.click(screen.getByRole('button', { name: 'Limpiar todo' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('resultado').textContent).toBe('AAPL,NVDA,TSLA,MSFT');
+    });
+  });
+});

@@ -19,6 +19,20 @@ export const METODOS_SL = [
 
 export type Valores = Record<string, unknown>;
 
+/** Valores por defecto de 👁️ Vistas. */
+export const DEFECTOS_VISTAS: Record<string, boolean> = {
+  ticker: true,
+  contexto: true,
+  mtf: true,
+  estructura: true,
+  gestion_riesgo: true,
+  volumen: true,
+  veredicto: true,
+  metricas: true,
+  ocultar_cuadro_ejecucion: false,
+  ocultar_favoritos: false,
+};
+
 /** Ajustes tuyos (no del marco), con su valor por defecto si el archivo no lo tiene. */
 export const DEFECTOS_COMPARTIDOS: Valores = {
   auto_refresh: true,
@@ -26,8 +40,10 @@ export const DEFECTOS_COMPARTIDOS: Valores = {
   solo_velas_cerradas: true,
   sync_buffer_seg: 15,
   horario_extendido: false,
+  cache_precargada: false,
   periodo: '10d',
   tickers: [],
+  vistas: { ...DEFECTOS_VISTAS },
   gestion_riesgo_activa: true,
   capital: 25000,
   riesgo_pct: 0.5,
@@ -38,6 +54,14 @@ export const DEFECTOS_COMPARTIDOS: Valores = {
   limite_perdida_diaria_valor: 2,
   limite_perdidas_seguidas: 0,
   limite_perdida_incluir_flotante: true,
+  ntfy_alertas_precio: true,
+  ntfy_movil_alertas: true,
+  browser_notif_alertas: false,
+  browser_sonido_alertas: true,
+  grabar_senales: false,
+  grabar_vivo_alcance: 'Todos los activos',
+  grabar_vivo_tickers: [],
+  grabar_direccion: 'Ambos',
 };
 
 /** Stop Loss y R:R: propios de cada marco. */
@@ -58,9 +82,19 @@ export function leerCompartidos(config: Valores): Valores {
   const salida: Valores = {};
   for (const [k, def] of Object.entries(DEFECTOS_COMPARTIDOS)) {
     const v = config[k];
-    salida[k] = v === undefined || v === null ? def : v;
+    if (k === 'vistas') {
+      const raw = v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
+      const merged: Record<string, boolean> = {};
+      for (const [vk, vdef] of Object.entries(DEFECTOS_VISTAS)) {
+        merged[vk] = typeof raw[vk] === 'boolean' ? (raw[vk] as boolean) : vdef;
+      }
+      salida.vistas = merged;
+    } else {
+      salida[k] = v === undefined || v === null ? def : v;
+    }
   }
   if (!Array.isArray(salida.tickers)) salida.tickers = [];
+  if (!Array.isArray(salida.grabar_vivo_tickers)) salida.grabar_vivo_tickers = [];
   return salida;
 }
 
@@ -129,4 +163,18 @@ export function separarTickers(texto: string): { validos: string[]; invalidos: s
 
 export function formatoUsd(valor: number, decimales = 2): string {
   return `$${valor.toLocaleString('en-US', { minimumFractionDigits: decimales, maximumFractionDigits: decimales })}`;
+}
+
+/** Lo que pasa en Streamlit al elegir una escena: fija entorno, dirección y bloqueo (y «Día normal» quita la pausa). */
+export function cambiosDeEscena(escena: string, escenas: Record<string, [string | null, string | null, boolean | null]>): Valores {
+  const def = escenas[escena];
+  if (!def || escena === 'Personalizado') return { escena_macro: escena };
+  const [modo, sesgo, bloqueo] = def;
+  return {
+    escena_macro: escena,
+    modo_macro: modo,
+    sesgo_macro: sesgo,
+    bloquear_evento_macro: Boolean(bloqueo),
+    ...(escena === 'Día normal' ? { pausa_inmediata_noticia: false } : {}),
+  };
 }

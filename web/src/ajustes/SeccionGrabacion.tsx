@@ -1,0 +1,112 @@
+import { Group, MultiSelect, Radio, Stack, Switch, Text } from '@mantine/core';
+import { BotonCargarCache } from '../cache/TickerCache';
+import { usePrecargarCache } from '../cache/useTickerCache';
+
+interface Props {
+  grabarSenales: boolean;
+  alcanceVivo: string;
+  tickersVivo: string[];
+  direccion: string;
+  tickersRadar: string[];
+  favoritos: string[];
+  onCambio: (parcial: Record<string, unknown>) => void;
+}
+
+const ALCANCES = ['Todos los activos', 'Favoritos', 'Activos específicos'] as const;
+const DIRECCIONES = ['Ambos', 'Compras', 'Ventas'] as const;
+
+export function SeccionGrabacion({
+  grabarSenales,
+  alcanceVivo,
+  tickersVivo,
+  direccion,
+  tickersRadar,
+  favoritos,
+  onCambio,
+}: Props) {
+  const opciones = Array.from(new Set([...tickersRadar, ...tickersVivo]));
+
+  usePrecargarCache('grabacion_vivo_tickers', {
+    opciones,
+    disabled: alcanceVivo !== 'Activos específicos',
+    onAplicar: (tks) => onCambio({ grabar_vivo_tickers: tks }),
+  });
+
+  return (
+    <Stack gap="xs">
+      <Switch
+        label="🔴 Grabar señales en vivo"
+        checked={grabarSenales}
+        onChange={(e) => onCambio({ grabar_senales: e.currentTarget.checked })}
+      />
+      <Radio.Group
+        label="Dirección a grabar:"
+        value={direccion}
+        onChange={(v) => onCambio({ grabar_direccion: v })}
+        size="xs"
+        name="grabar_direccion"
+      >
+        <Stack gap={4} mt={4}>
+          {DIRECCIONES.map((d) => (
+            <Radio key={d} value={d} label={d} size="xs" />
+          ))}
+        </Stack>
+      </Radio.Group>
+
+      <Radio.Group
+        label="Activos a grabar en vivo:"
+        value={alcanceVivo}
+        onChange={(v) => onCambio({ grabar_vivo_alcance: v })}
+        size="xs"
+        name="grabar_vivo_alcance"
+      >
+        <Stack gap={4} mt={4}>
+          {ALCANCES.map((op) => (
+            <Radio key={op} value={op} label={op} size="xs" />
+          ))}
+        </Stack>
+      </Radio.Group>
+
+      {alcanceVivo === 'Favoritos' && (
+        <Text size="xs" c={favoritos.length === 0 && grabarSenales ? 'yellow' : 'dimmed'}>
+          {favoritos.length > 0
+            ? `⭐ ${favoritos.length} favorito(s) en Radar: ${favoritos.slice(0, 6).join(', ')}${favoritos.length > 6 ? ` (+${favoritos.length - 6})` : ''}`
+            : grabarSenales
+              ? '⚠️ No tienes ⭐ Favoritos en el Radar; no se grabará ninguna señal.'
+              : '⭐ Sin favoritos seleccionados actualmente en el Radar.'}
+        </Text>
+      )}
+
+      {alcanceVivo === 'Activos específicos' && (
+        <>
+          <Group gap={6} align="flex-end" wrap="nowrap">
+            <MultiSelect
+              label="Activos específicos (en vivo):"
+              data={opciones}
+              value={tickersVivo}
+              onChange={(v) => onCambio({ grabar_vivo_tickers: v })}
+              searchable
+              size="xs"
+              placeholder="Elige activos o pulsa 📋…"
+              style={{ flex: 1 }}
+            />
+            <BotonCargarCache
+              opciones={opciones}
+              onCargar={(tks) => onCambio({ grabar_vivo_tickers: tks })}
+              ariaLabel="Cargar activos de grabación desde caché"
+            />
+          </Group>
+          {tickersVivo.length === 0 && grabarSenales && (
+            <Text size="xs" c="yellow">
+              ⚠️ Elige al menos un activo para grabar señales en vivo.
+            </Text>
+          )}
+        </>
+      )}
+
+      <Text size="xs" c="dimmed">
+        Para grabar señales históricas paso a paso o por rango, abre <b>⏪ Modo Replay y Retrospectiva</b> debajo.
+      </Text>
+    </Stack>
+  );
+}

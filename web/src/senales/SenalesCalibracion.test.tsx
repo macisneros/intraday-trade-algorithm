@@ -73,4 +73,55 @@ describe('SenalesCalibracion', () => {
     });
     expect(screen.getByLabelText('Operada AAPL 2026-12-18 10:00')).toBeChecked();
   });
+
+  it('renderiza curva y tabla de calibración aunque el backend envíe prob_emp_pct sin tasa_empirica_pct', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      const json = (c: unknown) => new Response(JSON.stringify(c), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (url === '/api/senales') return json({ disponible: true, motivo: '', grabacion_en_vivo: false, velas_disponibles: true, filas: FILAS });
+      if (url.startsWith('/api/senales/calibracion')) {
+        return json({
+          marco: '5m',
+          solo_marco: true,
+          fuente: 'Historial + Velas',
+          objetivo_r: 2,
+          etiqueta_r: '+2R',
+          metodo_sl: 'ATR + Piso mínimo',
+          metodo_sl_corto: 'ATR + Piso',
+          gestion_riesgo_activa: true,
+          equilibrio_pct: 33.3,
+          suficiente: true,
+          min_muestras: 20,
+          n_total: 25,
+          exitos_total: 12,
+          tasa_base_pct: 48.0,
+          bins: [
+            { rango: '0.0–3.0', lo: 0, hi: 3, n: 10, exitos: 4, prob_emp_pct: 40.0, prob_calibrada_pct: 42.5, ic_inf_pct: 16.8, ic_sup_pct: 68.7, score_medio: 1.8 },
+            { rango: '5.0–7.0', lo: 5, hi: 7, n: 15, exitos: 8, prob_emp_pct: 53.3, prob_calibrada_pct: 51.0, ic_inf_pct: 30.1, ic_sup_pct: 75.2, score_medio: 6.1 },
+          ],
+          activos_disponibles: ['AAPL', 'NVDA'],
+          conteo_activos: { AAPL: 10, NVDA: 15 },
+          conteo_veredictos: { COMPRA: 14, VENTA: 11 },
+          ajustes_disponibles: [
+            { valor: '', etiqueta: '⚙️ Configuración actual (25 señal(es))', es_actual: true },
+            { valor: 'Umbral 5.0', etiqueta: 'Umbral 5.0 — 25 señal(es) · ✅ = actual', es_actual: true },
+          ],
+          configs_1r_grabadas: [{ clave: 'ATR + Piso', etiqueta: 'ATR + Piso — 25 señal(es)', sl_cfg: { metodo_sl: 'ATR + Piso mínimo' } }],
+          velas_disponibles: true,
+          n_velas_resueltas: 20,
+          excluidas_config: {},
+        });
+      }
+      return json({});
+    });
+
+    render(
+      <MantineProvider forceColorScheme="dark">
+        <SenalesCalibracion />
+      </MantineProvider>,
+    );
+    const tablaCal = await screen.findByRole('table', { name: 'Tabla de calibración' });
+    expect(within(tablaCal).getByText('40.0%')).toBeInTheDocument();
+    expect(within(tablaCal).getByText('51.0%')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Curva de calibración +2R' })).toBeInTheDocument();
+  });
 });

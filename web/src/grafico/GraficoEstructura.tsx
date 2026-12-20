@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActionIcon,
   Alert,
   Badge,
+  Button,
   Checkbox,
   Chip,
   Group,
@@ -14,9 +16,17 @@ import {
   Title,
   Tooltip,
 } from '@mantine/core';
-import { obtenerGrafico, obtenerRadar } from '../api/cliente';
-import { MARCOS_TEMPORALES, type GraficoResponse, type RadarResponse } from '../api/tipos';
+import {
+  cerrarAvisoGraficoApi,
+  guardarListaGraficoApi,
+  obtenerGrafico,
+  obtenerListaGraficoApi,
+  obtenerRadar,
+} from '../api/cliente';
+import { MARCOS_TEMPORALES, type AvisoGrafico, type GraficoResponse, type RadarResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
+import { BotonCargarCache } from '../cache/TickerCache';
+import { usePrecargarCache } from '../cache/useTickerCache';
 import { TablaRadar } from '../radar/TablaRadar';
 import { cuentaAtras } from './formato';
 import { GraficoVelas, type CapasGrafico, type GraficoInferior } from './GraficoVelas';
@@ -44,6 +54,7 @@ interface Prefs {
   lista: string[];
   nivelesHtf: boolean;
   perfil: boolean;
+  soloActivoAvisos: boolean;
   capas: CapasGrafico;
   inferior: GraficoInferior;
 }
@@ -55,9 +66,12 @@ const DEFECTO: Prefs = {
   lista: [],
   nivelesHtf: true,
   perfil: false,
+  soloActivoAvisos: false,
   capas: { vwap: false, bandas: false, ema9: false, ema21: false, supertrend: false },
   inferior: 'volumen',
 };
+
+const INFERIORES_VALIDOS: readonly GraficoInferior[] = ['volumen', 'squeeze', 'votos', 'confluencia'];
 
 function prefsIniciales(): Prefs {
   try {
@@ -69,8 +83,9 @@ function prefsIniciales(): Prefs {
       lista: Array.isArray(p.lista) ? p.lista.map(String) : [],
       nivelesHtf: p.nivelesHtf ?? true,
       perfil: Boolean(p.perfil),
+      soloActivoAvisos: Boolean(p.soloActivoAvisos),
       capas: { ...DEFECTO.capas, ...(p.capas ?? {}) },
-      inferior: p.inferior === 'squeeze' ? 'squeeze' : 'volumen',
+      inferior: INFERIORES_VALIDOS.includes(p.inferior as GraficoInferior) ? (p.inferior as GraficoInferior) : 'volumen',
     };
   } catch {
     return DEFECTO;
@@ -84,7 +99,28 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [ahora, setAhora] = useState(() => Date.now());
+  const [desdeFecha, setDesdeFecha] = useState<string>('');
+  const [desdeHora, setDesdeHora] = useState<string>('');
+  const [hastaFecha, setHastaFecha] = useState<string>('');
+  const [hastaHora, setHastaHora] = useState<string>('');
   const abortRef = useRef<AbortController | null>(null);
+
+  // Carga inicial de Lista personalizada compartida con Streamlit en `.ticker_cache.json`.
+  useEffect(() => {
+    const ctrl = new AbortController();
+    obtenerListaGraficoApi(ctrl.signal)
+      .then((res) => {
+        if (Array.isArray(res.tickers) && res.tickers.length > 0) {
+          setPrefs((prev) => ({
+            ...prev,
+            lista: res.tickers,
+            ticker: prev.modo === 'Lista personalizada' && res.activo ? res.activo : prev.ticker,
+          }));
+        }
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, []);
 
   const cambiar = (parcial: Partial<Prefs>) =>
     setPrefs((prev) => {
@@ -107,12 +143,23 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   }, [prefs.marco]);
 
   const todos = useMemo(() => (radar?.filas ?? []).map((f) => String(f.Ticker ?? '')).filter(Boolean), [radar]);
+  usePrecargarCache('tab4_grafico_lista', {
+    opciones: todos,
+    disabled: prefs.modo !== 'Lista personalizada',
+    onAplicar: (tks) => cambiar({ lista: tks }),
+  });
   const opciones = useMemo(() => {
     if (prefs.modo === 'Favoritos') return (radar?.favoritos ?? []).filter((t) => todos.includes(t));
     if (prefs.modo === 'Lista personalizada') return prefs.lista.filter((t) => todos.includes(t));
     return todos;
   }, [prefs.modo, prefs.lista, radar, todos]);
   const ticker = opciones.includes(prefs.ticker) ? prefs.ticker : (opciones[0] ?? '');
+
+  const actualizarLista = (nuevaLista: string[]) => {
+    const activo = nuevaLista.includes(ticker) ? ticker : (nuevaLista[0] ?? '');
+    cambiar({ lista: nuevaLista, ...(prefs.modo === 'Lista personalizada' && activo ? { ticker: activo } : {}) });
+    void guardarListaGraficoApi(nuevaLista, activo).catch(() => {});
+  };
 
   const cargarGrafico = useCallback(
     async (silencioso = false) => {
@@ -126,7 +173,22 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       abortRef.current = ctrl;
       if (!silencioso) setCargando(true);
       try {
-        const r = await obtenerGrafico(ticker, prefs.marco, { nivelesHtf: prefs.nivelesHtf, perfilVolumen: prefs.perfil }, ctrl.signal);
+        const r = await obtenerGrafico(
+          ticker,
+          prefs.marco,
+          {
+            nivelesHtf: prefs.nivelesHtf,
+            perfilVolumen: prefs.perfil,
+            inferior: prefs.inferior,
+            soloActivoAvisos: prefs.soloActivoAvisos,
+            activosAvisos: prefs.soloActivoAvisos ? [ticker] : opciones,
+            desdeFecha: desdeFecha || undefined,
+            desdeHora: desdeHora || undefined,
+            hastaFecha: hastaFecha || undefined,
+            hastaHora: hastaHora || undefined,
+          },
+          ctrl.signal,
+        );
         setDatos(r);
         setError(null);
       } catch (e) {
@@ -135,8 +197,29 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
         if (!ctrl.signal.aborted) setCargando(false);
       }
     },
-    [ticker, prefs.marco, prefs.nivelesHtf, prefs.perfil],
+    [
+      ticker,
+      prefs.marco,
+      prefs.nivelesHtf,
+      prefs.perfil,
+      prefs.inferior,
+      prefs.soloActivoAvisos,
+      opciones,
+      desdeFecha,
+      desdeHora,
+      hastaFecha,
+      hastaHora,
+    ],
   );
+
+  const cerrarAviso = async (av: AvisoGrafico) => {
+    setDatos((prev) => (prev ? { ...prev, avisos: (prev.avisos ?? []).filter((x) => x.id !== av.id) } : prev));
+    try {
+      await cerrarAvisoGraficoApi({ tipo: av.tipo, clave: av.clave, valor: av.valor });
+    } catch {
+      // Si falla, la siguiente recarga restaurará el estado desde disco.
+    }
+  };
 
   useEffect(() => {
     void cargarRadar();
@@ -173,11 +256,40 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     },
   });
 
-  const filaResumen = useMemo(() => (radar?.filas ?? []).filter((f) => String(f.Ticker) === ticker), [radar, ticker]);
-  const colsResumen = useMemo(
-    () => (radar?.columnas ?? []).filter((c) => COLS_RESUMEN.includes(c.id)).sort((a, b) => COLS_RESUMEN.indexOf(a.id) - COLS_RESUMEN.indexOf(b.id)),
-    [radar],
-  );
+  const filaResumen = useMemo(() => {
+    const base = (radar?.filas ?? []).filter((f) => String(f.Ticker) === ticker);
+    if (!base.length) return base;
+    const f = { ...base[0] };
+    const espUsd = datos?.espacio_usd;
+    const rEsp = datos?.r_espacio;
+    if (typeof espUsd === 'number' && espUsd > 0 && typeof f.Espacio === 'string' && f.Espacio.trim() && f.Espacio !== '-') {
+      let txt = f.Espacio;
+      if (typeof rEsp === 'number' && rEsp > 0 && /\d+(?:\.\d+)?R \(/.test(txt)) {
+        txt = txt.replace(/\d+(?:\.\d+)?R \(/, `${(espUsd / rEsp).toFixed(3)}R (`);
+      }
+      f.Espacio = `${txt} - $${espUsd.toFixed(2)}`;
+    }
+    if (typeof rEsp === 'number' && rEsp > 0) {
+      f.R_Espacio = `$${rEsp.toFixed(2)}`;
+    }
+    return [f];
+  }, [radar, ticker, datos?.espacio_usd, datos?.r_espacio]);
+  const colsResumen = useMemo(() => {
+    const base = (radar?.columnas ?? [])
+      .filter((c) => COLS_RESUMEN.includes(c.id))
+      .sort((a, b) => COLS_RESUMEN.indexOf(a.id) - COLS_RESUMEN.indexOf(b.id));
+    if (typeof datos?.r_espacio === 'number' && datos.r_espacio > 0) {
+      const idxEsp = base.findIndex((c) => c.id === 'Espacio');
+      const colR = { id: 'R_Espacio', etiqueta: '1R ($)', ayuda: 'Distancia de 1R usada para calcular Espacio.', formato: null };
+      if (idxEsp >= 0) base.splice(idxEsp + 1, 0, colR);
+      else base.push(colR);
+    }
+    return base;
+  }, [radar, datos?.r_espacio]);
+  const sesionesDisp = datos?.sesiones_disponibles ?? [];
+  const horasDesde = desdeFecha ? (datos?.horas_por_sesion?.[desdeFecha] ?? []) : [];
+  const horasHasta = hastaFecha ? (datos?.horas_por_sesion?.[hastaFecha] ?? []) : [];
+  const usarRadioRapido = prefs.modo !== 'Todos los activos' && opciones.length > 0 && opciones.length <= 12;
   const restante = cuentaAtras(datos?.cierre_vela_ms ?? null, ahora);
   const esSwing = datos?.es_swing ?? ['4h', '1D', '1W'].includes(prefs.marco);
   const capa = (clave: keyof CapasGrafico) => ({
@@ -211,26 +323,56 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
           <SegmentedControl data={[...MODOS]} value={prefs.modo} onChange={(m) => cambiar({ modo: m as Modo })} aria-label="Modo de selección de activo" />
         </Stack>
         {prefs.modo === 'Lista personalizada' ? (
-          <MultiSelect
-            label="Lista de activos para graficar:"
-            placeholder="Elige activos…"
-            data={todos}
-            value={prefs.lista}
-            onChange={(v) => cambiar({ lista: v })}
-            searchable
-            style={{ flex: 1, minWidth: 260 }}
-          />
+          <Group gap={6} align="flex-end" wrap="nowrap" style={{ flex: 1, minWidth: 260 }}>
+            <MultiSelect
+              label="Lista de activos para graficar:"
+              placeholder="Elige activos…"
+              data={todos}
+              value={prefs.lista}
+              onChange={actualizarLista}
+              searchable
+              style={{ flex: 1 }}
+            />
+            <BotonCargarCache
+              opciones={todos}
+              tickersFallback={radar?.tickers_cache}
+              onCargar={actualizarLista}
+              ariaLabel="Cargar lista del gráfico desde caché"
+            />
+          </Group>
         ) : null}
-        <Select
-          label="Selecciona el Activo:"
-          data={opciones}
-          value={ticker || null}
-          onChange={(v) => v && cambiar({ ticker: v })}
-          searchable
-          allowDeselect={false}
-          w={160}
-          disabled={!opciones.length}
-        />
+        {usarRadioRapido ? (
+          <Stack gap={4}>
+            <Text size="sm" fw={500}>
+              Selecciona el Activo:
+            </Text>
+            <SegmentedControl
+              size="xs"
+              data={opciones}
+              value={ticker}
+              onChange={(v) => {
+                cambiar({ ticker: v });
+                if (prefs.modo === 'Lista personalizada') void guardarListaGraficoApi(prefs.lista, v).catch(() => {});
+              }}
+              aria-label="Selecciona el Activo:"
+            />
+          </Stack>
+        ) : (
+          <Select
+            label="Selecciona el Activo:"
+            data={opciones}
+            value={ticker || null}
+            onChange={(v) => {
+              if (!v) return;
+              cambiar({ ticker: v });
+              if (prefs.modo === 'Lista personalizada') void guardarListaGraficoApi(prefs.lista, v).catch(() => {});
+            }}
+            searchable
+            allowDeselect={false}
+            w={160}
+            disabled={!opciones.length}
+          />
+        )}
         {cargando ? <Loader size="xs" mb={10} /> : null}
       </Group>
 
@@ -255,7 +397,89 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
         />
       ) : null}
 
+      {sesionesDisp.length > 0 && (
+        <Group gap="xs" align="flex-end" wrap="wrap">
+          <Select
+            size="xs"
+            label="Desde sesión"
+            placeholder="Últimas velas"
+            data={sesionesDisp}
+            value={desdeFecha || null}
+            onChange={(v) => {
+              setDesdeFecha(v ?? '');
+              setDesdeHora('');
+            }}
+            clearable
+            w={135}
+          />
+          {!esSwing && desdeFecha && horasDesde.length > 0 && (
+            <Select
+              size="xs"
+              label={`Desde hora (${prefs.marco})`}
+              placeholder="09:30"
+              data={horasDesde}
+              value={desdeHora || null}
+              onChange={(v) => setDesdeHora(v ?? '')}
+              clearable
+              w={120}
+            />
+          )}
+          <Select
+            size="xs"
+            label="Hasta sesión"
+            placeholder="Hoy"
+            data={desdeFecha ? sesionesDisp.filter((f) => f >= desdeFecha) : sesionesDisp}
+            value={hastaFecha || null}
+            onChange={(v) => {
+              setHastaFecha(v ?? '');
+              setHastaHora('');
+            }}
+            clearable
+            w={135}
+          />
+          {!esSwing && hastaFecha && horasHasta.length > 0 && (
+            <Select
+              size="xs"
+              label={`Hasta hora (${prefs.marco})`}
+              placeholder="Última vela"
+              data={horasHasta}
+              value={hastaHora || null}
+              onChange={(v) => setHastaHora(v ?? '')}
+              clearable
+              w={120}
+            />
+          )}
+          {(desdeFecha || hastaFecha) && (
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              onClick={() => {
+                setDesdeFecha('');
+                setDesdeHora('');
+                setHastaFecha('');
+                setHastaHora('');
+              }}
+            >
+              ↺ Vista actual
+            </Button>
+          )}
+        </Group>
+      )}
+
       <Group gap="lg" wrap="wrap">
+        <Tooltip
+          label="Marcada: solo ves los avisos del activo en vista. Desmarcada: ves los avisos de todos los activos del grupo elegido."
+          multiline
+          w={320}
+          withArrow
+          openDelay={300}
+        >
+          <Checkbox
+            label="Permitir avisos solo del activo en vista"
+            checked={prefs.soloActivoAvisos}
+            onChange={(e) => cambiar({ soloActivoAvisos: e.currentTarget.checked })}
+          />
+        </Tooltip>
         {datos?.niveles_htf_disponible ? (
           <Tooltip label={AYUDA_HTF} multiline w={340} withArrow openDelay={300}>
             <Checkbox
@@ -310,11 +534,43 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
         </Alert>
       ) : null}
 
+      {(datos?.avisos ?? []).length > 0 ? (
+        <Stack gap={4} aria-label="Avisos de estructura">
+          {(datos?.avisos ?? []).map((av) => (
+            <div
+              key={av.id}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                fontSize: '0.82rem',
+                padding: '4px 10px',
+                borderRadius: 6,
+                borderLeft: `4px solid ${av.color}`,
+                background: 'rgba(255,255,255,0.05)',
+              }}
+            >
+              <span>{av.texto}</span>
+              <ActionIcon
+                size="xs"
+                variant="subtle"
+                color="gray"
+                aria-label={`Cerrar aviso ${av.ticker}`}
+                onClick={() => void cerrarAviso(av)}
+              >
+                ✕
+              </ActionIcon>
+            </div>
+          ))}
+        </Stack>
+      ) : null}
+
       {datos?.disponible ? (
         <GraficoVelas datos={datos} capas={prefs.capas} inferior={prefs.inferior} nivelesHtf={prefs.nivelesHtf} perfil={prefs.perfil} />
       ) : null}
 
-      <Group align="flex-end" gap="sm">
+      <Group align="flex-end" gap="sm" wrap="wrap">
         <Select
           label="Gráfico inferior:"
           w={260}
@@ -324,13 +580,19 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
           data={[
             { value: 'volumen', label: 'Volumen' },
             { value: 'squeeze', label: 'TTM Squeeze Momentum' },
-            { value: 'votos', label: 'Votos por vela (en Streamlit por ahora)', disabled: true },
-            { value: 'confluencia', label: 'Confluencia (EMA) (en Streamlit por ahora)', disabled: true },
+            { value: 'votos', label: 'Votos por vela' },
+            { value: 'confluencia', label: 'Confluencia (EMA)' },
           ]}
         />
-        <Text size="xs" c="dimmed" mb={8}>
-          Los avisos de quiebre, divergencia y desaceleración de esta pestaña siguen en Streamlit por ahora.
-        </Text>
+        {prefs.inferior === 'votos' ? (
+          <Text size="xs" c="dimmed" mb={8}>
+            Azul = estrategias (LONG arriba / SHORT abajo) · Verde = indicadores alcistas · Rojo = indicadores bajistas.
+          </Text>
+        ) : prefs.inferior === 'confluencia' ? (
+          <Text size="xs" c="dimmed" mb={8}>
+            Línea fina = Confluencia por vela · Línea gruesa = EMA {datos?.confluencia?.periodo_ema ?? 9} (verde ≥ 0, roja &lt; 0) · Punteadas = umbral del veredicto.
+          </Text>
+        ) : null}
       </Group>
     </Stack>
   );

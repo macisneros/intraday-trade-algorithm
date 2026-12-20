@@ -5,6 +5,7 @@ import {
   Alert,
   Badge,
   Button,
+  Checkbox,
   Divider,
   Group,
   Loader,
@@ -18,7 +19,27 @@ import {
   TextInput,
   Tooltip,
 } from '@mantine/core';
-import { ErrorApi, guardarAjustes, obtenerConfig, validarTickers } from '../api/cliente';
+import {
+  ErrorApi,
+  copiarMarcoApi,
+  guardarAjustes,
+  obtenerAvanzados,
+  obtenerConfig,
+  obtenerEstadoGlobal,
+  obtenerMacro,
+  obtenerNotificacionesAjustes,
+  restablecerAjustesApi,
+  validarTickers,
+} from '../api/cliente';
+import type { AvanzadosMarco, MacroResponse, NotificacionesAjustesResponse } from '../api/tipos';
+import { SeccionMacro } from './SeccionMacro';
+import { SeccionAvanzados } from './SeccionAvanzados';
+import { SeccionVistas } from './SeccionVistas';
+import { SeccionNotificaciones } from './SeccionNotificaciones';
+import { SeccionAlertas } from './SeccionAlertas';
+import { SeccionGrabacion } from './SeccionGrabacion';
+import { SeccionReplayRetro } from './SeccionReplayRetro';
+import { SeccionPresets } from './SeccionPresets';
 import {
   MARCOS,
   METODOS_SL,
@@ -67,18 +88,53 @@ export function BarraAjustes({ onGuardado }: Props) {
   const [textoTickers, setTextoTickers] = useState('');
   const [validandoTk, setValidandoTk] = useState(false);
   const [feedbackTk, setFeedbackTk] = useState<Feedback>(null);
+  const [borradosTk, setBorradosTk] = useState<string[]>([]);
+  const [tickersSinDatos, setTickersSinDatos] = useState<string[]>([]);
+  const [copiarOrigen, setCopiarOrigen] = useState<string>('5m');
+  const [copiarDestino, setCopiarDestino] = useState<string>('15m');
+  const [confirmarReset, setConfirmarReset] = useState(false);
+  const [conservarTkReset, setConservarTkReset] = useState(true);
+  const [ocupadoUtil, setOcupadoUtil] = useState(false);
+  const [marcoAvz, setMarcoAvz] = useState<string>('5m');
+  const [avzOriginal, setAvzOriginal] = useState<Record<string, AvanzadosMarco>>({});
+  const [avzEditado, setAvzEditado] = useState<Record<string, Valores>>({});
+  const [errorAvz, setErrorAvz] = useState<string | null>(null);
+  const [macro, setMacro] = useState<MacroResponse | null>(null);
+  const [macroEdit, setMacroEdit] = useState<Valores>({});
+  const [abiertos, setAbiertos] = useState<string[]>(['cfg', 'radar', 'riesgo']);
+  const [marcoNtfy, setMarcoNtfy] = useState<string>('5m');
+  const [ntfyOriginal, setNtfyOriginal] = useState<Record<string, NotificacionesAjustesResponse>>({});
+  const [ntfyGenOriginal, setNtfyGenOriginal] = useState<Valores | null>(null);
+  const [ntfyGenEdit, setNtfyGenEdit] = useState<Valores>({});
+  const [ntfyEditado, setNtfyEditado] = useState<Record<string, Valores>>({});
+  const [errorNtfy, setErrorNtfy] = useState<string | null>(null);
 
   const primeraCarga = useRef(true);
+  const autoGuardarFalloSigRef = useRef<string | null>(null);
 
   const cargar = useCallback(async () => {
     try {
-      const r = await obtenerConfig();
+      const [r, m] = await Promise.all([obtenerConfig(), obtenerMacro()]);
+      obtenerEstadoGlobal()
+        .then((eg) => setTickersSinDatos(eg.tickers_sin_datos ?? []))
+        .catch(() => {});
+      setMacro(m);
+      setMacroEdit(m.valores as Valores);
       setConfig(r.config);
       setCompartidos(leerCompartidos(r.config));
       setStopPorMarco({});
+      setAvzOriginal({});
+      setAvzEditado({});
+      setNtfyOriginal({});
+      setNtfyGenOriginal(null);
+      setNtfyGenEdit({});
+      setNtfyEditado({});
       if (primeraCarga.current) {
         // Al abrir, el stop que se ve es el del marco que tiene Streamlit; luego se respeta tu elección.
-        setMarcoStop(String(r.config.marco ?? r.marco_activo ?? '5m'));
+        const marcoIni = String(r.config.marco ?? r.marco_activo ?? '5m');
+        setMarcoStop(marcoIni);
+        setMarcoAvz(marcoIni);
+        setMarcoNtfy(marcoIni);
         primeraCarga.current = false;
       }
       setErroresCampo({});
@@ -92,6 +148,43 @@ export function BarraAjustes({ onGuardado }: Props) {
     void cargar();
   }, [cargar]);
 
+  // 🔧 Ajustes Avanzados: se leen del marco elegido al abrir la sección.
+  const avzAbierta = abiertos.includes('avanzados');
+  useEffect(() => {
+    if (!config || !avzAbierta || avzOriginal[marcoAvz]) return;
+    let vivo = true;
+    obtenerAvanzados(marcoAvz)
+      .then((r) => {
+        if (vivo) {
+          setAvzOriginal((prev) => ({ ...prev, [marcoAvz]: r }));
+          setErrorAvz(null);
+        }
+      })
+      .catch((e) => vivo && setErrorAvz(e instanceof Error ? e.message : 'No se pudieron leer los ajustes avanzados.'));
+    return () => {
+      vivo = false;
+    };
+  }, [config, avzAbierta, marcoAvz, avzOriginal]);
+
+  // 🔔 Notificaciones: se leen al abrir la sección o cambiar de marco.
+  const notifAbierta = abiertos.includes('notif');
+  useEffect(() => {
+    if (!config || !notifAbierta || ntfyOriginal[marcoNtfy]) return;
+    let vivo = true;
+    obtenerNotificacionesAjustes(marcoNtfy)
+      .then((r) => {
+        if (!vivo) return;
+        setNtfyOriginal((prev) => ({ ...prev, [marcoNtfy]: r }));
+        setNtfyGenOriginal((prev) => prev ?? (r.generales as Valores));
+        setNtfyGenEdit((prev) => (Object.keys(prev).length ? prev : (r.generales as Valores)));
+        setErrorNtfy(null);
+      })
+      .catch((e) => vivo && setErrorNtfy(e instanceof Error ? e.message : 'No se pudieron leer las notificaciones.'));
+    return () => {
+      vivo = false;
+    };
+  }, [config, notifAbierta, marcoNtfy, ntfyOriginal]);
+
   const originalCompartidos = useMemo(() => (config ? leerCompartidos(config) : {}), [config]);
   const stopActual = useMemo(
     () => stopPorMarco[marcoStop] ?? (config ? leerStop(config, marcoStop) : {}),
@@ -99,8 +192,12 @@ export function BarraAjustes({ onGuardado }: Props) {
   );
 
   const cambiosCompartidos = useMemo(
-    () => diferencias(originalCompartidos, compartidos),
-    [originalCompartidos, compartidos],
+    () => ({
+      ...diferencias(originalCompartidos, compartidos),
+      ...(macro ? diferencias(macro.valores as Valores, macroEdit) : {}),
+      ...(ntfyGenOriginal ? diferencias(ntfyGenOriginal, ntfyGenEdit) : {}),
+    }),
+    [originalCompartidos, compartidos, macro, macroEdit, ntfyGenOriginal, ntfyGenEdit],
   );
   const cambiosStop = useMemo(() => {
     const salida: Record<string, Valores> = {};
@@ -111,52 +208,125 @@ export function BarraAjustes({ onGuardado }: Props) {
     }
     return salida;
   }, [stopPorMarco, config]);
-  const hayCambios = Object.keys(cambiosCompartidos).length > 0 || Object.keys(cambiosStop).length > 0;
+  const cambiosAvz = useMemo(() => {
+    const salida: Record<string, Valores> = {};
+    for (const [m, valores] of Object.entries(avzEditado)) {
+      const orig = avzOriginal[m];
+      if (!orig) continue;
+      const d = diferencias(orig.valores as Valores, valores);
+      if (Object.keys(d).length) salida[m] = d;
+    }
+    return salida;
+  }, [avzEditado, avzOriginal]);
+  const cambiosNtfy = useMemo(() => {
+    const salida: Record<string, Valores> = {};
+    for (const [m, valores] of Object.entries(ntfyEditado)) {
+      const orig = ntfyOriginal[m];
+      if (!orig) continue;
+      const d = diferencias(orig.marco_valores as Valores, valores);
+      if (Object.keys(d).length) salida[m] = d;
+    }
+    return salida;
+  }, [ntfyEditado, ntfyOriginal]);
+  const hayCambios =
+    Object.keys(cambiosCompartidos).length > 0 ||
+    Object.keys(cambiosStop).length > 0 ||
+    Object.keys(cambiosAvz).length > 0 ||
+    Object.keys(cambiosNtfy).length > 0;
+  const valoresAvz: Valores = avzEditado[marcoAvz] ?? ((avzOriginal[marcoAvz]?.valores as Valores | undefined) ?? {});
+  const setA = (clave: string, valor: unknown) =>
+    setAvzEditado((prev) => ({ ...prev, [marcoAvz]: { ...valoresAvz, [clave]: valor } }));
+
+  const valoresNtfyMarco: Valores =
+    ntfyEditado[marcoNtfy] ?? ((ntfyOriginal[marcoNtfy]?.marco_valores as Valores | undefined) ?? {});
+  const setNtfyMarco = (parcial: Valores) =>
+    setNtfyEditado((prev) => ({ ...prev, [marcoNtfy]: { ...valoresNtfyMarco, ...parcial } }));
+  const setNtfyGen = (parcial: Valores) => setNtfyGenEdit((prev) => ({ ...prev, ...parcial }));
 
   const setC = (clave: string, valor: unknown) => setCompartidos((prev) => ({ ...prev, [clave]: valor }));
   const setS = (clave: string, valor: unknown) =>
     setStopPorMarco((prev) => ({ ...prev, [marcoStop]: { ...stopActual, [clave]: valor } }));
 
-  const guardar = async () => {
-    if (!hayCambios) return;
-    setGuardando(true);
-    setFeedback(null);
-    setErroresCampo({});
-    try {
-      const marcosStop = Object.keys(cambiosStop);
-      let motorAvisado = false;
-      if (marcosStop.length === 0) {
-        motorAvisado = (await guardarAjustes({ compartidos: cambiosCompartidos })).motor_avisado;
-      } else {
-        for (const [i, m] of marcosStop.entries()) {
-          const r = await guardarAjustes({
-            compartidos: i === 0 ? cambiosCompartidos : {},
-            stop: cambiosStop[m],
-            marco_stop: m,
-          });
-          motorAvisado = motorAvisado || r.motor_avisado;
+  const firmaCambios = useMemo(
+    () =>
+      hayCambios
+        ? JSON.stringify({
+            c: cambiosCompartidos,
+            s: cambiosStop,
+            a: cambiosAvz,
+            n: cambiosNtfy,
+          })
+        : '',
+    [hayCambios, cambiosCompartidos, cambiosStop, cambiosAvz, cambiosNtfy],
+  );
+
+  const guardar = useCallback(
+    async (silencioso = false) => {
+      if (!hayCambios) return;
+      setGuardando(true);
+      if (!silencioso) setFeedback(null);
+      setErroresCampo({});
+      try {
+        const marcos = MARCOS.filter((m) => cambiosStop[m] || cambiosAvz[m] || cambiosNtfy[m]);
+        let motorAvisado = false;
+        if (marcos.length === 0) {
+          motorAvisado = (await guardarAjustes({ compartidos: cambiosCompartidos })).motor_avisado;
+        } else {
+          for (const [i, m] of marcos.entries()) {
+            const r = await guardarAjustes({
+              compartidos: i === 0 ? cambiosCompartidos : {},
+              ...(cambiosStop[m] ? { stop: cambiosStop[m], marco_stop: m } : {}),
+              ...(cambiosAvz[m] ? { avanzados: cambiosAvz[m], marco_avanzados: m } : {}),
+              ...(cambiosNtfy[m] ? { notificaciones: cambiosNtfy[m], marco_notificaciones: m } : {}),
+            });
+            motorAvisado = motorAvisado || r.motor_avisado;
+          }
         }
+        autoGuardarFalloSigRef.current = null;
+        await cargar();
+        if (!silencioso) {
+          setFeedback({
+            nivel: 'success',
+            texto: motorAvisado
+              ? '✅ Configuración guardada. El motor reevaluará en unos segundos.'
+              : '✅ Configuración guardada.',
+          });
+        }
+        window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
+        onGuardado?.();
+      } catch (e) {
+        autoGuardarFalloSigRef.current = firmaCambios;
+        if (e instanceof ErrorApi && Object.keys(e.errores).length) setErroresCampo(e.errores);
+        setFeedback({ nivel: 'error', texto: e instanceof Error ? e.message : 'No se pudo guardar.' });
+      } finally {
+        setGuardando(false);
       }
-      await cargar();
-      setFeedback({
-        nivel: 'success',
-        texto: motorAvisado
-          ? '✅ Configuración guardada. El motor reevaluará en unos segundos.'
-          : '✅ Configuración guardada.',
-      });
-      onGuardado?.();
-    } catch (e) {
-      if (e instanceof ErrorApi && Object.keys(e.errores).length) setErroresCampo(e.errores);
-      setFeedback({ nivel: 'error', texto: e instanceof Error ? e.message : 'No se pudo guardar.' });
-    } finally {
-      setGuardando(false);
-    }
-  };
+    },
+    [hayCambios, cambiosCompartidos, cambiosStop, cambiosAvz, cambiosNtfy, cargar, onGuardado, firmaCambios],
+  );
+
+  // 💾 Guardado automático cuando el interruptor está activo (o al apagarlo para que el cambio persista).
+  const autoGuardarOn = Boolean(compartidos.auto_guardar_config);
+  const apagandoAutoGuardar = Boolean(originalCompartidos.auto_guardar_config) && !autoGuardarOn;
+  useEffect(() => {
+    if (!config || !hayCambios || guardando) return;
+    if (!autoGuardarOn && !apagandoAutoGuardar) return;
+    if (autoGuardarFalloSigRef.current === firmaCambios) return;
+    const esperaMs = apagandoAutoGuardar ? 150 : 500;
+    const id = window.setTimeout(() => {
+      void guardar(true);
+    }, esperaMs);
+    return () => window.clearTimeout(id);
+  }, [config, hayCambios, guardando, autoGuardarOn, apagandoAutoGuardar, firmaCambios, guardar]);
 
   const descartar = () => {
     if (!config) return;
     setCompartidos(leerCompartidos(config));
     setStopPorMarco({});
+    setAvzEditado({});
+    setNtfyEditado({});
+    if (ntfyGenOriginal) setNtfyGenEdit(ntfyGenOriginal);
+    if (macro) setMacroEdit(macro.valores as Valores);
     setErroresCampo({});
     setFeedback({ nivel: 'success', texto: '✅ Cambios descartados: se restauró la última configuración guardada.' });
   };
@@ -219,7 +389,7 @@ export function BarraAjustes({ onGuardado }: Props) {
 
   return (
     <Stack gap="sm">
-      <Accordion multiple defaultValue={['cfg', 'radar', 'riesgo']} variant="separated">
+      <Accordion multiple value={abiertos} onChange={setAbiertos} variant="separated">
         <Accordion.Item value="cfg">
           <Accordion.Control>⚙️ Configuración</Accordion.Control>
           <Accordion.Panel>
@@ -232,11 +402,13 @@ export function BarraAjustes({ onGuardado }: Props) {
                 checked={Boolean(compartidos.auto_refresh)}
                 onChange={(e) => setC('auto_refresh', e.currentTarget.checked)}
               />
-              <Switch
-                label="💾 Guardar configuración automáticamente (Streamlit)"
-                checked={Boolean(compartidos.auto_guardar_config)}
-                onChange={(e) => setC('auto_guardar_config', e.currentTarget.checked)}
-              />
+              <Campo ayuda="Guarda cualquier cambio automáticamente al instante sin necesidad de pulsar «💾 Guardar Configuración».">
+                <Switch
+                  label="💾 Guardar configuración automáticamente"
+                  checked={Boolean(compartidos.auto_guardar_config)}
+                  onChange={(e) => setC('auto_guardar_config', e.currentTarget.checked)}
+                />
+              </Campo>
               <Campo ayuda="Evalúa solo velas cerradas en 5m, 15m, 1h y 4h: descarta la vela aún en formación para evitar volumen parcial y repintado.">
                 <Switch
                   label="🕯️ Solo velas cerradas"
@@ -263,6 +435,13 @@ export function BarraAjustes({ onGuardado }: Props) {
                   onChange={(e) => setC('horario_extendido', e.currentTarget.checked)}
                 />
               </Campo>
+              <Campo ayuda="Los campos de tickers con botón 📋 vienen rellenos por defecto con los tickers de la memoria caché. Puedes editarlos después; se vuelven a rellenar cuando guardas una caché nueva.">
+                <Switch
+                  label="📋 Tickers precargados (caché)"
+                  checked={Boolean(compartidos.cache_precargada)}
+                  onChange={(e) => setC('cache_precargada', e.currentTarget.checked)}
+                />
+              </Campo>
               <Select
                 label="Historial Intradía (5m)"
                 data={[...PERIODOS]}
@@ -271,6 +450,87 @@ export function BarraAjustes({ onGuardado }: Props) {
                 allowDeselect={false}
                 error={err('periodo')}
               />
+              <Divider label="Copiar ajustes entre marcos" labelPosition="left" />
+              <Group gap="xs" align="flex-end" wrap="nowrap">
+                <Select
+                  size="xs"
+                  label="Origen"
+                  data={[...MARCOS]}
+                  value={copiarOrigen}
+                  onChange={(v) => v && setCopiarOrigen(v)}
+                  allowDeselect={false}
+                  style={{ flex: 1 }}
+                />
+                <Select
+                  size="xs"
+                  label="Destino"
+                  data={[...MARCOS]}
+                  value={copiarDestino}
+                  onChange={(v) => v && setCopiarDestino(v)}
+                  allowDeselect={false}
+                  style={{ flex: 1 }}
+                />
+                <Button
+                  size="xs"
+                  variant="light"
+                  disabled={copiarOrigen === copiarDestino || ocupadoUtil}
+                  loading={ocupadoUtil}
+                  onClick={async () => {
+                    setOcupadoUtil(true);
+                    try {
+                      const r = await copiarMarcoApi(copiarOrigen, copiarDestino);
+                      await cargar();
+                      setFeedback({ nivel: 'success', texto: r.mensaje });
+                      window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
+                      onGuardado?.();
+                    } catch (e) {
+                      setFeedback({ nivel: 'error', texto: e instanceof Error ? e.message : 'No se pudo copiar.' });
+                    } finally {
+                      setOcupadoUtil(false);
+                    }
+                  }}
+                >
+                  📋 Copiar
+                </Button>
+              </Group>
+
+              <Divider label="Restablecer valores por defecto" labelPosition="left" />
+              <Checkbox
+                size="xs"
+                label="Conservar mis activos en Radar"
+                checked={conservarTkReset}
+                onChange={(e) => setConservarTkReset(e.currentTarget.checked)}
+              />
+              <Checkbox
+                size="xs"
+                label="Confirmo restablecer la configuración a valores de fábrica"
+                checked={confirmarReset}
+                onChange={(e) => setConfirmarReset(e.currentTarget.checked)}
+              />
+              <Button
+                size="xs"
+                color="red"
+                variant="light"
+                disabled={!confirmarReset || ocupadoUtil}
+                loading={ocupadoUtil}
+                onClick={async () => {
+                  setOcupadoUtil(true);
+                  try {
+                    const r = await restablecerAjustesApi({ confirmar: true, conservar_tickers: conservarTkReset });
+                    setConfirmarReset(false);
+                    await cargar();
+                    setFeedback({ nivel: 'success', texto: r.mensaje });
+                    window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
+                    onGuardado?.();
+                  } catch (e) {
+                    setFeedback({ nivel: 'error', texto: e instanceof Error ? e.message : 'No se pudo restablecer.' });
+                  } finally {
+                    setOcupadoUtil(false);
+                  }
+                }}
+              >
+                ♻️ Restablecer valores por defecto
+              </Button>
             </Stack>
           </Accordion.Panel>
         </Accordion.Item>
@@ -299,6 +559,57 @@ export function BarraAjustes({ onGuardado }: Props) {
                   <Text size="xs">{feedbackTk.texto}</Text>
                 </Alert>
               )}
+              {tickersSinDatos.filter((t) => tickers.includes(t)).length > 0 && (
+                <Alert color="yellow" variant="light" p="xs">
+                  <Stack gap={4}>
+                    <Text size="xs">
+                      ⚠️ Sin datos recientes: <b>{tickersSinDatos.filter((t) => tickers.includes(t)).join(', ')}</b>
+                    </Text>
+                    <Button
+                      size="compact-xs"
+                      color="yellow"
+                      variant="light"
+                      onClick={() => {
+                        const quitar = tickersSinDatos.filter((t) => tickers.includes(t));
+                        const restantes = tickers.filter((t) => !quitar.includes(t));
+                        if (restantes.length >= 1) {
+                          setBorradosTk((prev) => [...prev, ...quitar]);
+                          setC('tickers', restantes);
+                        }
+                      }}
+                    >
+                      🧹 Quitar sin datos ({tickersSinDatos.filter((t) => tickers.includes(t)).length})
+                    </Button>
+                  </Stack>
+                </Alert>
+              )}
+              <Group grow gap="xs">
+                <Button
+                  size="compact-xs"
+                  variant="default"
+                  disabled={tickers.length <= 1}
+                  onClick={() => setC('tickers', [...tickers].sort())}
+                >
+                  🔤 A–Z
+                </Button>
+                <Button
+                  size="compact-xs"
+                  variant="default"
+                  disabled={borradosTk.filter((t) => !tickers.includes(t)).length === 0}
+                  onClick={() => {
+                    const pendientes = borradosTk.filter((t) => !tickers.includes(t));
+                    if (!pendientes.length) return;
+                    const ultimo = pendientes[pendientes.length - 1];
+                    setBorradosTk((prev) => prev.filter((x) => x !== ultimo));
+                    setC('tickers', [...tickers, ultimo]);
+                  }}
+                >
+                  {(() => {
+                    const pend = borradosTk.filter((t) => !tickers.includes(t));
+                    return pend.length ? `↩️ ${pend[pend.length - 1]}` : '↩️ Deshacer';
+                  })()}
+                </Button>
+              </Group>
               <Group gap={6}>
                 {tickers.map((t) => (
                   <Badge
@@ -312,7 +623,10 @@ export function BarraAjustes({ onGuardado }: Props) {
                         color="gray"
                         aria-label={`Quitar ${t}`}
                         disabled={tickers.length <= 1}
-                        onClick={() => setC('tickers', tickers.filter((x) => x !== t))}
+                        onClick={() => {
+                          setBorradosTk((prev) => [...prev.filter((x) => x !== t), t]);
+                          setC('tickers', tickers.filter((x) => x !== t));
+                        }}
                       >
                         ✕
                       </ActionIcon>
@@ -328,6 +642,20 @@ export function BarraAjustes({ onGuardado }: Props) {
                 </Text>
               )}
             </Stack>
+          </Accordion.Panel>
+        </Accordion.Item>
+
+        <Accordion.Item value="vistas">
+          <Accordion.Control>👁️ Vistas</Accordion.Control>
+          <Accordion.Panel>
+            {abiertos.includes('vistas') ? (
+              <SeccionVistas
+                vistas={(compartidos.vistas as Record<string, boolean>) ?? {}}
+                gestionRiesgoActiva={Boolean(compartidos.gestion_riesgo_activa)}
+                contextoMacroActivo={Boolean(macroEdit.contexto_macro_activo ?? true)}
+                onCambio={(v) => setC('vistas', v)}
+              />
+            ) : null}
           </Accordion.Panel>
         </Accordion.Item>
 
@@ -605,35 +933,164 @@ export function BarraAjustes({ onGuardado }: Props) {
             </Stack>
           </Accordion.Panel>
         </Accordion.Item>
+
+        <Accordion.Item value="macro">
+          <Accordion.Control>🌐 Contexto Macro y Eventos</Accordion.Control>
+          <Accordion.Panel>
+            {abiertos.includes('macro') && macro ? (
+              <SeccionMacro
+                valores={macroEdit}
+                meta={macro}
+                onCambio={(parcial) => setMacroEdit((prev) => ({ ...prev, ...parcial }))}
+                errores={erroresCampo}
+              />
+            ) : null}
+          </Accordion.Panel>
+        </Accordion.Item>
+
+        <Accordion.Item value="avanzados">
+          <Accordion.Control>🔧 Ajustes Avanzados</Accordion.Control>
+          <Accordion.Panel>
+            {errorAvz ? (
+              <Alert color="red" variant="light" p="xs">
+                <Text size="xs">{errorAvz}</Text>
+              </Alert>
+            ) : null}
+            {avzAbierta ? (
+              <SeccionAvanzados
+                marco={marcoAvz}
+                onMarco={setMarcoAvz}
+                marcosConCambios={Object.keys(cambiosAvz)}
+                valores={valoresAvz}
+                onCambio={setA}
+                marcosSuperiores={avzOriginal[marcoAvz]?.marcos_superiores ?? []}
+                gestionRiesgo={Boolean(compartidos.gestion_riesgo_activa)}
+                errores={erroresCampo}
+                cargando={!avzOriginal[marcoAvz] && !errorAvz}
+              />
+            ) : null}
+          </Accordion.Panel>
+        </Accordion.Item>
+
+        <Accordion.Item value="notif">
+          <Accordion.Control>🔔 Notificaciones</Accordion.Control>
+          <Accordion.Panel>
+            {errorNtfy ? (
+              <Alert color="red" variant="light" p="xs">
+                <Text size="xs">{errorNtfy}</Text>
+              </Alert>
+            ) : null}
+            {notifAbierta ? (
+              <SeccionNotificaciones
+                marco={marcoNtfy}
+                onMarco={setMarcoNtfy}
+                marcosConCambios={Object.keys(cambiosNtfy)}
+                generales={ntfyGenEdit}
+                onCambioGeneral={setNtfyGen}
+                valoresMarco={valoresNtfyMarco}
+                onCambioMarco={setNtfyMarco}
+                meta={ntfyOriginal[marcoNtfy] ?? null}
+                errores={erroresCampo}
+                cargando={!ntfyOriginal[marcoNtfy] && !errorNtfy}
+              />
+            ) : null}
+          </Accordion.Panel>
+        </Accordion.Item>
+
+        <Accordion.Item value="alertas">
+          <Accordion.Control>🎯 Alertas</Accordion.Control>
+          <Accordion.Panel>
+            {abiertos.includes('alertas') ? (
+              <SeccionAlertas
+                activasOn={Boolean(compartidos.ntfy_alertas_precio)}
+                movilOn={Boolean(compartidos.ntfy_movil_alertas)}
+                navegadorOn={Boolean(compartidos.browser_notif_alertas)}
+                sonidoAlertasOn={Boolean(compartidos.browser_sonido_alertas ?? true)}
+                marcoRef={marcoVigente}
+                onCambioInterruptor={(k, v) => setC(k, v)}
+                onListaCambiada={() => onGuardado?.()}
+              />
+            ) : null}
+          </Accordion.Panel>
+        </Accordion.Item>
+
+        <Accordion.Item value="grabacion">
+          <Accordion.Control>📹 Registro de Señales</Accordion.Control>
+          <Accordion.Panel>
+            {abiertos.includes('grabacion') ? (
+              <SeccionGrabacion
+                grabarSenales={Boolean(compartidos.grabar_senales)}
+                alcanceVivo={String(compartidos.grabar_vivo_alcance ?? 'Todos los activos')}
+                tickersVivo={(compartidos.grabar_vivo_tickers as string[]) ?? []}
+                direccion={String(compartidos.grabar_direccion ?? 'Ambos')}
+                tickersRadar={tickers}
+                favoritos={(config.favoritos_ejecucion as string[]) ?? []}
+                onCambio={(parcial) => setCompartidos((prev) => ({ ...prev, ...parcial }))}
+              />
+            ) : null}
+          </Accordion.Panel>
+        </Accordion.Item>
+
+        <Accordion.Item value="replay">
+          <Accordion.Control>⏪ Modo Replay y Retrospectiva</Accordion.Control>
+          <Accordion.Panel>
+            {abiertos.includes('replay') ? (
+              <SeccionReplayRetro
+                marcoInicial={marcoVigente}
+                tickersRadar={tickers}
+                favoritos={(config.favoritos_ejecucion as string[]) ?? []}
+                onCambioReplay={() => {
+                  void cargar();
+                  onGuardado?.();
+                }}
+              />
+            ) : null}
+          </Accordion.Panel>
+        </Accordion.Item>
+
+        <Accordion.Item value="presets">
+          <Accordion.Control>🧩 Presets (Chunckies)</Accordion.Control>
+          <Accordion.Panel>
+            {abiertos.includes('presets') ? (
+              <SeccionPresets
+                marcoInicial={marcoVigente}
+                onAplicado={() => {
+                  void cargar();
+                  window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
+                  onGuardado?.();
+                }}
+              />
+            ) : null}
+          </Accordion.Panel>
+        </Accordion.Item>
       </Accordion>
 
-      <Text size="xs" c="dimmed">
-        Las demás secciones (macro, ajustes avanzados, notificaciones, alertas, grabación y presets) se siguen
-        editando en Streamlit por ahora.
-      </Text>
-
-      <Paper withBorder p="xs" radius="md" className="pie-ajustes">
-        <Stack gap="xs">
-          {hayCambios && (
-            <Text size="xs" c="yellow">
-              ⚠️ Cambios sin guardar
-            </Text>
-          )}
-          {feedback && (
-            <Alert color={COLOR_FEEDBACK[feedback.nivel]} variant="light" p="xs" withCloseButton onClose={() => setFeedback(null)}>
-              <Text size="xs">{feedback.texto}</Text>
-            </Alert>
-          )}
-          <Group grow gap="xs">
-            <Button variant="default" disabled={!hayCambios || guardando} onClick={descartar}>
-              ↩️ Descartar cambios
-            </Button>
-            <Button disabled={!hayCambios} loading={guardando} onClick={() => void guardar()}>
-              💾 Guardar Configuración
-            </Button>
-          </Group>
-        </Stack>
-      </Paper>
+      {(!autoGuardarOn || hayCambios || feedback) && (
+        <Paper withBorder p="xs" radius="md" className="pie-ajustes">
+          <Stack gap="xs">
+            {hayCambios && (
+              <Text size="xs" c={autoGuardarOn ? 'teal' : 'yellow'}>
+                {autoGuardarOn ? '💾 Guardando cambios automáticamente…' : '⚠️ Cambios sin guardar'}
+              </Text>
+            )}
+            {feedback && (
+              <Alert color={COLOR_FEEDBACK[feedback.nivel]} variant="light" p="xs" withCloseButton onClose={() => setFeedback(null)}>
+                <Text size="xs">{feedback.texto}</Text>
+              </Alert>
+            )}
+            {!autoGuardarOn && (
+              <Stack gap="xs">
+                <Button fullWidth disabled={!hayCambios} loading={guardando} onClick={() => void guardar()}>
+                  💾 Guardar Configuración
+                </Button>
+                <Button fullWidth variant="default" disabled={!hayCambios || guardando} onClick={descartar}>
+                  ↩️ Descartar cambios
+                </Button>
+              </Stack>
+            )}
+          </Stack>
+        </Paper>
+      )}
     </Stack>
   );
 }

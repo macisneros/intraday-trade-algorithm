@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Badge, Button, Divider, Group, Loader, Paper, Stack, Text } from '@mantine/core';
-import { obtenerNotificaciones, obtenerSaludMotor } from '../api/cliente';
+import { borrarNotificaciones, obtenerNotificaciones, obtenerSaludMotor } from '../api/cliente';
 import {
   FECHAS_FILTRO,
   type EstadoWs,
@@ -67,6 +67,14 @@ export interface PanelNotificacionesProps {
   wsUrl?: string;
   persistirFiltros?: boolean;
   ahoraMs?: number;
+  /** Cuando el panel vive dentro del sidebar derecho, no añade Paper extra alrededor. */
+  enSidebar?: boolean;
+  /** Si el sidebar capturó el visto_id antes de marcar vistas, se conserva para marcar ● Nueva. */
+  vistoAlAbrir?: number | null;
+  /** Se llama tras borrar o cargar para mantener sincronizado el contador de la pestaña. */
+  onEstadoCambio?: (estado: { total: number; noVistas: number; vistoId: number }) => void;
+  /** Se llama cuando llegan notificaciones nuevas por WebSocket con el panel abierto. */
+  onNuevasRecibidas?: (items: NotificacionItem[]) => void;
 }
 
 export function PanelNotificaciones({
@@ -74,6 +82,10 @@ export function PanelNotificaciones({
   wsUrl,
   persistirFiltros = true,
   ahoraMs,
+  enSidebar = false,
+  vistoAlAbrir = null,
+  onEstadoCambio,
+  onNuevasRecibidas,
 }: PanelNotificacionesProps) {
   const [filtros, setFiltros] = useState<FiltrosNotificacionesState>(() =>
     persistirFiltros ? leerFiltrosGuardados() : FILTROS_INICIALES,
@@ -82,11 +94,14 @@ export function PanelNotificaciones({
   const [totalHistorial, setTotalHistorial] = useState(0);
   const [totalFiltradas, setTotalFiltradas] = useState(0);
   const [vistoId, setVistoId] = useState(0);
+  const [ultimoId, setUltimoId] = useState(0);
   const [activosDisponibles, setActivosDisponibles] = useState<string[]>([]);
   const [cargando, setCargando] = useState(true);
   const [cargandoMas, setCargandoMas] = useState(false);
+  const [borrando, setBorrando] = useState(false);
   const [errorCarga, setErrorCarga] = useState<string | null>(null);
   const [saludMotor, setSaludMotor] = useState<SaludMotorResumen | null>(null);
+  const [recargaSeq, setRecargaSeq] = useState(0);
 
   const filtrosRef = useRef(filtros);
   filtrosRef.current = filtros;
@@ -121,7 +136,7 @@ export function PanelNotificaciones({
     return () => ctrl.abort();
   }, []);
 
-  // Carga de notificaciones cada vez que cambian los filtros.
+  // Carga de notificaciones cada vez que cambian los filtros o se borra algo.
   useEffect(() => {
     const ctrl = new AbortController();
     setCargando(true);
@@ -143,10 +158,10 @@ export function PanelNotificaciones({
         setTotalHistorial(res.total_historial);
         setTotalFiltradas(res.total_filtradas);
         setVistoId(res.visto_id);
+        setUltimoId(res.ultimo_id);
         setActivosDisponibles(res.activos_disponibles);
-        for (const item of res.items) {
-          idsGlobalesVistosRef.current.add(item.id);
-        }
+        idsGlobalesVistosRef.current = new Set(res.items.map((item) => item.id));
+        onEstadoCambio?.({ total: res.total_historial, noVistas: res.no_vistas, vistoId: res.visto_id });
       })
       .catch((err: unknown) => {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -161,7 +176,7 @@ export function PanelNotificaciones({
       });
 
     return () => ctrl.abort();
-  }, [filtros]);
+  }, [filtros, recargaSeq, onEstadoCambio]);
 
   const cargarMas = useCallback(async () => {
     if (cargandoMas) return;
@@ -178,6 +193,7 @@ export function PanelNotificaciones({
       setItems((prev) => fusionarSinDuplicados(prev, res.items).lista);
       setTotalHistorial(res.total_historial);
       setTotalFiltradas(res.total_filtradas);
+      setUltimoId(res.ultimo_id);
       setActivosDisponibles(res.activos_disponibles);
       for (const item of res.items) {
         idsGlobalesVistosRef.current.add(item.id);
@@ -204,6 +220,8 @@ export function PanelNotificaciones({
       }
       if (realmenteNuevas.length === 0) return;
 
+      const maxNuevo = Math.max(...realmenteNuevas.map((i) => i.id));
+      setUltimoId((prev) => Math.max(prev, maxNuevo));
       setTotalHistorial((prev) => prev + realmenteNuevas.length);
       setActivosDisponibles((prev) => {
         const set = new Set(prev);
@@ -223,8 +241,9 @@ export function PanelNotificaciones({
         setItems((prev) => fusionarSinDuplicados(prev, coincidentes).lista);
         setTotalFiltradas((prev) => prev + coincidentes.length);
       }
+      onNuevasRecibidas?.(realmenteNuevas);
     },
-    [ahoraMs],
+    [ahoraMs, onNuevasRecibidas],
   );
 
   const estadoWs = useEventosWs({
@@ -239,100 +258,177 @@ export function PanelNotificaciones({
     },
   });
 
+  const ejecutarBorrado = useCallback(
+    async (payload: Parameters<typeof borrarNotificaciones>[0]) => {
+      if (borrando) return;
+      setBorrando(true);
+      setErrorCarga(null);
+      try {
+        const estado = await borrarNotificaciones(payload);
+        onEstadoCambio?.({
+          total: estado.total_historial,
+          noVistas: estado.no_vistas,
+          vistoId: estado.visto_id,
+        });
+        setRecargaSeq((s) => s + 1);
+      } catch (err: unknown) {
+        setErrorCarga(
+          err instanceof Error ? err.message : 'No se pudieron borrar las notificaciones.',
+        );
+      } finally {
+        setBorrando(false);
+      }
+    },
+    [borrando, onEstadoCambio],
+  );
+
+  const borrarUna = useCallback(
+    (id: number) => {
+      void ejecutarBorrado({ ids: [id] });
+    },
+    [ejecutarBorrado],
+  );
+
+  const borrarTodas = useCallback(() => {
+    const idMax = items[0]?.id ?? ultimoId;
+    if (idMax > 0) void ejecutarBorrado({ hasta_id: idMax });
+  }, [ejecutarBorrado, items, ultimoId]);
+
+  const borrarFiltradas = useCallback(() => {
+    void ejecutarBorrado({ filtro: filtros });
+  }, [ejecutarBorrado, filtros]);
+
   const filtrando = hayFiltrosActivos(filtros);
   const cuenta = filtrando ? `${totalFiltradas} de ${totalHistorial}` : String(totalHistorial);
   const hayMas = items.length < totalFiltradas;
   const badgeWs = etiquetaWs(estadoWs);
+  const vistoReferencia = vistoAlAbrir !== null ? vistoAlAbrir : vistoId;
 
-  return (
-    <Paper className="notif-panel-superficie" p="md" radius="md" shadow="md">
-      <Stack gap="md">
-        <Group justify="space-between" align="center" wrap="wrap" gap="xs">
-          <Text fw={700} size="md" data-testid="notif-encabezado">
-            🔔 Historial de notificaciones ({cuenta})
-          </Text>
-          <Group gap={6}>
-            <Badge size="xs" variant="dot" color={badgeWs.color}>
-              {badgeWs.texto}
+  const contenido = (
+    <Stack gap="sm">
+      <Group justify="space-between" align="center" wrap="wrap" gap="xs">
+        <Text fw={700} size="sm" data-testid="notif-encabezado">
+          🔔 Historial de notificaciones ({cuenta})
+        </Text>
+        <Group gap={6}>
+          <Badge size="xs" variant="dot" color={badgeWs.color}>
+            {badgeWs.texto}
+          </Badge>
+          {saludMotor && (
+            <Badge
+              size="xs"
+              variant="light"
+              color={saludMotor.activo ? (saludMotor.sano ? 'green' : 'orange') : 'gray'}
+            >
+              {saludMotor.activo
+                ? saludMotor.sano
+                  ? 'Motor activo'
+                  : 'Motor con aviso'
+                : 'Motor apagado'}
             </Badge>
-            {saludMotor && (
-              <Badge
-                size="xs"
-                variant="light"
-                color={saludMotor.activo ? (saludMotor.sano ? 'green' : 'orange') : 'gray'}
-              >
-                {saludMotor.activo
-                  ? saludMotor.sano
-                    ? 'Motor activo'
-                    : 'Motor con aviso'
-                  : 'Motor apagado'}
-              </Badge>
-            )}
-          </Group>
+          )}
         </Group>
+      </Group>
 
-        {errorCarga && (
-          <Alert color="red" variant="light" title="Error de conexión">
-            {errorCarga}
-          </Alert>
-        )}
+      {errorCarga && (
+        <Alert color="red" variant="light" title="Error de conexión">
+          {errorCarga}
+        </Alert>
+      )}
 
-        {!cargando && totalHistorial === 0 && !filtrando ? (
-          <Text size="sm" c="dimmed">
-            Todavía no hay notificaciones. Aquí aparecerán las que se envíen desde ahora.
-          </Text>
-        ) : (
-          <>
-            <FiltrosNotificaciones
-              filtros={filtros}
-              activosDisponibles={activosDisponibles}
-              onChange={actualizarFiltros}
-              onQuitarFiltros={quitarFiltros}
-            />
+      {!cargando && totalHistorial === 0 && !filtrando ? (
+        <Text size="sm" c="dimmed">
+          Todavía no hay notificaciones. Aquí aparecerán las que se envíen desde ahora.
+        </Text>
+      ) : (
+        <>
+          <FiltrosNotificaciones
+            filtros={filtros}
+            activosDisponibles={activosDisponibles}
+            onChange={actualizarFiltros}
+            onQuitarFiltros={quitarFiltros}
+            ocultarQuitarFiltros
+          />
 
-            <Divider color="rgba(250, 250, 250, 0.12)" />
-
-            {cargando ? (
-              <Group justify="center" py="lg">
-                <Loader size="sm" />
-                <Text size="sm" c="dimmed">
-                  Cargando notificaciones…
-                </Text>
-              </Group>
-            ) : items.length === 0 ? (
-              <Text size="sm" c="dimmed">
-                {filtrando
-                  ? 'Ninguna notificación coincide con estos filtros.'
-                  : 'Todavía no hay notificaciones. Aquí aparecerán las que se envíen desde ahora.'}
-              </Text>
-            ) : (
-              <Stack gap={0}>
-                {items.map((item) => (
-                  <TarjetaNotificacion
-                    key={item.id}
-                    notificacion={item}
-                    activosFiltro={filtros.activos}
-                    esNueva={item.id > vistoId}
-                    ahoraMs={ahoraMs}
-                  />
-                ))}
-              </Stack>
-            )}
-
-            {hayMas && !cargando && (
+          {!filtrando ? (
+            <Button
+              variant="default"
+              size="xs"
+              fullWidth
+              disabled={cargando || borrando || totalHistorial === 0}
+              loading={borrando}
+              onClick={borrarTodas}
+            >
+              🗑️ Borrar todas
+            </Button>
+          ) : (
+            <Group grow gap="xs">
               <Button
                 variant="default"
                 size="xs"
-                fullWidth
-                loading={cargandoMas}
-                onClick={cargarMas}
+                disabled={cargando || borrando || totalFiltradas === 0}
+                loading={borrando}
+                onClick={borrarFiltradas}
               >
-                Ver más
+                🗑️ Borrar {totalFiltradas === 1 ? 'esta' : 'estas'} {totalFiltradas}
               </Button>
-            )}
-          </>
-        )}
-      </Stack>
+              <Button variant="default" size="xs" onClick={quitarFiltros}>
+                Quitar filtros
+              </Button>
+            </Group>
+          )}
+
+          <Divider color="rgba(250, 250, 250, 0.12)" />
+
+          {cargando ? (
+            <Group justify="center" py="lg">
+              <Loader size="sm" />
+              <Text size="sm" c="dimmed">
+                Cargando notificaciones…
+              </Text>
+            </Group>
+          ) : items.length === 0 ? (
+            <Text size="sm" c="dimmed">
+              {filtrando
+                ? 'Ninguna notificación coincide con estos filtros.'
+                : 'Todavía no hay notificaciones. Aquí aparecerán las que se envíen desde ahora.'}
+            </Text>
+          ) : (
+            <Stack gap={0}>
+              {items.map((item) => (
+                <TarjetaNotificacion
+                  key={item.id}
+                  notificacion={item}
+                  activosFiltro={filtros.activos}
+                  esNueva={item.id > vistoReferencia}
+                  ahoraMs={ahoraMs}
+                  onBorrar={borrarUna}
+                  borrando={borrando}
+                />
+              ))}
+            </Stack>
+          )}
+
+          {hayMas && !cargando && (
+            <Button
+              variant="default"
+              size="xs"
+              fullWidth
+              loading={cargandoMas}
+              onClick={cargarMas}
+            >
+              Ver más
+            </Button>
+          )}
+        </>
+      )}
+    </Stack>
+  );
+
+  if (enSidebar) return contenido;
+  return (
+    <Paper className="notif-panel-superficie" p="md" radius="md" shadow="md">
+      {contenido}
     </Paper>
   );
 }

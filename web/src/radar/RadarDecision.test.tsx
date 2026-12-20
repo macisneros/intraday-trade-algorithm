@@ -55,6 +55,26 @@ function respuesta(overrides: Partial<RadarResponse> = {}): RadarResponse {
     umbral_espacio_atr: 1.5,
     aviso_capital: null,
     posiciones_en_radar: '📌 Posiciones abiertas en este radar: NVDA (LONG · +0.50R)',
+    heatmap_estrategias_cols: ['E1_ORB', 'E2_VWAP', 'E3_ST'],
+    heatmap_estrategias: [
+      { Ticker: 'NVDA', E1_ORB: 'LONG', E2_VWAP: 'LONG', E3_ST: 'NEUTRAL' },
+      { Ticker: 'AAPL', E1_ORB: 'SHORT', E2_VWAP: 'SHORT', E3_ST: 'SHORT' },
+    ],
+    heatmap_indicadores_cols: ['I1_EMA', 'I2_ADX'],
+    heatmap_indicadores: [
+      { Ticker: 'NVDA', I1_EMA: 'ALCISTA', I2_ADX: 'ALCISTA' },
+      { Ticker: 'AAPL', I1_EMA: 'BAJISTA', I2_ADX: 'BAJISTA' },
+    ],
+    tickers_cache: ['AAPL'],
+    gestion_riesgo_activa: true,
+    permitir_fraccionadas: false,
+    capital_cuenta: 25000,
+    exposicion_max_pct: 50,
+    capital_disponible: 20000,
+    en_horario_regular: true,
+    motivo_horario: '',
+    limite_diario_alcanzado: false,
+    limite_diario_motivos: [],
     ...overrides,
   };
 }
@@ -80,7 +100,36 @@ describe('RadarDecision', () => {
   beforeEach(() => {
     window.localStorage.clear();
     vi.stubGlobal('WebSocket', WsSilencioso);
-    fetchMock = vi.fn(async (url: string) => {
+    fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/ajustes' && init?.method === 'PUT') {
+        return jsonResponse({ guardado: true, claves: ['favoritos_ejecucion'], motor_avisado: true });
+      }
+      if ((url === '/api/cache-tickers' || url === '/api/radar/cache-tickers') && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as { tickers: string[] };
+        return jsonResponse({ guardado: true, tickers: body.tickers, total: body.tickers.length });
+      }
+      if (url.startsWith('/api/posiciones/plan-radar')) {
+        return jsonResponse({
+          plan: {
+            ticker: 'AAPL',
+            direccion: 'SHORT',
+            precio_entrada: 210,
+            cantidad: 10,
+            sl: 215,
+            tp: 200,
+            setup: 'RUPTURA',
+            marco: '5m',
+            veredicto: 'VENTA',
+            confluencia: -8,
+            entrada_ts: '2026-04-15T10:00:00-04:00',
+          },
+          capital_disponible: 20000,
+          tope_exposicion: 12500,
+        });
+      }
+      if (url === '/api/posiciones' && init?.method === 'POST') {
+        return jsonResponse({ mensaje: '✅ Posición AAPL (SHORT) registrada.' });
+      }
       const marco = decodeURIComponent(String(url).split('/').pop() ?? '5m');
       return jsonResponse(respuesta({ marco, kpis: { ...respuesta().kpis!, marco } }));
     });
@@ -141,5 +190,57 @@ describe('RadarDecision', () => {
     );
     renderRadar();
     expect(await screen.findByText('El motor aún no ha publicado velas.')).toBeInTheDocument();
+  });
+
+  it('muestra mapas de calor, permite editar favoritos, guardar caché y abrir registro rápido', async () => {
+    const user = userEvent.setup();
+    renderRadar();
+    expect(await screen.findByText('Matriz de Votos de Estrategias')).toBeInTheDocument();
+    expect(screen.getByText('Matriz de Salud de Indicadores')).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: 'Matriz de Votos de Estrategias' })).toHaveTextContent('▲ LONG');
+    expect(screen.getByRole('table', { name: 'Matriz de Salud de Indicadores' })).toHaveTextContent('▼ BAJISTA');
+
+    // Cargar favoritos desde caché
+    await user.click(screen.getByRole('button', { name: 'Cargar favoritos desde caché' }));
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
+      expect(put).toBeTruthy();
+      expect(JSON.parse(String(put![1].body))).toEqual({ compartidos: { favoritos_ejecucion: ['AAPL'] } });
+    });
+
+    // Abrir registro rápido desde el tablero y enviar posición
+    await user.click(screen.getByText('📌 Registrar posición rápida desde el tablero'));
+    const btnTomar = await screen.findByRole('button', { name: /Tomar posición en AAPL/ });
+    await user.click(btnTomar);
+    expect(await screen.findByText(/Posición AAPL \(SHORT\) registrada/)).toBeInTheDocument();
+  });
+
+  it('guarda en caché solo los tickers visibles de la página actual del Cuadro Detallado', async () => {
+    const filas15 = Array.from({ length: 15 }, (_, i) => ({
+      Ticker: `TK${String(i + 1).padStart(2, '0')}`,
+      Veredicto: 'COMPRA',
+      ATR: 1 + i,
+    }));
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/cache-tickers' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as { tickers: string[] };
+        return jsonResponse({ guardado: true, tickers: body.tickers, total: body.tickers.length });
+      }
+      return jsonResponse(respuesta({ filas: filas15, favoritos: [] }));
+    });
+    const user = userEvent.setup();
+    renderRadar();
+    await screen.findAllByText('TK01');
+    // Cambiar tamaño de página a 10
+    await user.click(screen.getByRole('textbox', { name: 'Activos por página' }));
+    await user.click(await screen.findByRole('option', { name: '10' }));
+    await user.click(screen.getByRole('button', { name: 'Guardar en caché (Cuadro Detallado)' }));
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/cache-tickers' && i?.method === 'PUT');
+      expect(put).toBeTruthy();
+      expect(JSON.parse(String(put![1].body)).tickers).toHaveLength(10);
+    });
+    // La cantidad de filas por página queda persistida en localStorage
+    expect(window.localStorage.getItem('warren.pag.cuadro detallado de ejecución y sizing')).toBe('10');
   });
 });

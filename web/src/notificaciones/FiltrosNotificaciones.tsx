@@ -13,6 +13,7 @@ export interface FiltrosNotificacionesProps {
   activosDisponibles: string[];
   onChange: (nuevos: FiltrosNotificacionesState) => void;
   onQuitarFiltros: () => void;
+  ocultarQuitarFiltros?: boolean;
 }
 
 export function FiltrosNotificaciones({
@@ -20,6 +21,7 @@ export function FiltrosNotificaciones({
   activosDisponibles,
   onChange,
   onQuitarFiltros,
+  ocultarQuitarFiltros = false,
 }: FiltrosNotificacionesProps) {
   // Un activo elegido sigue en la lista aunque ya no le queden notificaciones.
   const opcionesActivos = Array.from(
@@ -111,7 +113,7 @@ export function FiltrosNotificaciones({
         </Group>
       </Radio.Group>
 
-      {filtrando && (
+      {filtrando && !ocultarQuitarFiltros && (
         <Button
           variant="default"
           size="xs"

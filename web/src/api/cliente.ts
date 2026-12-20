@@ -1,17 +1,30 @@
 import type {
+  AlertaPrecioItem,
+  AlertasPrecioResponse,
+  AvanzadosMarco,
+  MacroResponse,
+  NotificacionesAjustesResponse,
   CalculoTamanoResponse,
   CambiosAjustes,
   ConfigResponse,
   DetalleSenal,
   EditarPosicionAbiertaPayload,
+  EstadoGlobalResponse,
+  EstadoNotificacionesResp,
+  EstadoReplayResponse,
   FechaFiltro,
   FiltrosDiario,
   GraficoResponse,
+  IniciarRetroResponse,
   NotificacionesResponse,
   NuevaPosicionPayload,
   ParametrosPortafolio,
   PlanRadarResponse,
   PortafolioResponse,
+  PreMarketResponse,
+  PresetsResponse,
+  AplicarPresetsResponse,
+  CalibracionResponse,
   RadarResponse,
   RespuestaAccionPos,
   ResultadoCambios,
@@ -97,6 +110,16 @@ export async function obtenerSaludMotor(signal?: AbortSignal): Promise<SaludMoto
   return fetchJson<SaludMotorResponse>('/api/salud', signal);
 }
 
+export async function obtenerEstadoGlobal(signal?: AbortSignal): Promise<EstadoGlobalResponse> {
+  return fetchJson<EstadoGlobalResponse>('/api/estado-global', signal);
+}
+
+export async function refrescarDatosAhoraApi(): Promise<{ ok: boolean; mensaje: string; n_tickers?: number }> {
+  const res = await fetch('/api/refrescar', { method: 'POST', headers: { Accept: 'application/json' } });
+  if (!res.ok) throw new ErrorApi(`HTTP ${res.status}`, res.status);
+  return (await res.json()) as { ok: boolean; mensaje: string; n_tickers?: number };
+}
+
 export async function obtenerNotificaciones(
   params: ParametrosNotificaciones = {},
   signal?: AbortSignal,
@@ -104,12 +127,44 @@ export async function obtenerNotificaciones(
   return fetchJson<NotificacionesResponse>(construirUrlNotificaciones(params), signal);
 }
 
+export async function marcarNotificacionesVistas(): Promise<EstadoNotificacionesResp> {
+  return enviarJson<EstadoNotificacionesResp>('/api/notificaciones/vistas', 'POST', {});
+}
+
+export async function borrarNotificaciones(payload: {
+  ids?: number[];
+  hasta_id?: number;
+  filtro?: { marcos: string[]; tipos: string[]; activos: string[]; fecha: FechaFiltro };
+}): Promise<EstadoNotificacionesResp> {
+  return enviarJson<EstadoNotificacionesResp>('/api/notificaciones/borrar', 'POST', payload);
+}
+
 export async function obtenerRadar(marco: string, signal?: AbortSignal): Promise<RadarResponse> {
   return fetchJson<RadarResponse>(`/api/radar/${encodeURIComponent(marco)}`, signal);
 }
 
+export async function obtenerCacheTickers(
+  signal?: AbortSignal,
+): Promise<{ tickers: string[]; origen: string; cache_precargada: boolean }> {
+  return fetchJson('/api/cache-tickers', signal);
+}
+
+export async function guardarCacheTickers(
+  tickers: string[],
+  origen = '',
+): Promise<{ guardado: boolean; tickers: string[]; origen?: string; total: number }> {
+  return enviarJson('/api/cache-tickers', 'PUT', { tickers, origen });
+}
+
 export async function obtenerVolumen(marco: string, signal?: AbortSignal): Promise<VolumenResponse> {
   return fetchJson<VolumenResponse>(`/api/volumen/${encodeURIComponent(marco)}`, signal);
+}
+
+export async function escanearPreMarketApi(payload: {
+  universo_modo: string;
+  tickers_extra: string;
+}): Promise<PreMarketResponse> {
+  return enviarJson<PreMarketResponse>('/api/volumen/premarket', 'POST', payload);
 }
 
 export async function obtenerPortafolio(p: ParametrosPortafolio, signal?: AbortSignal): Promise<PortafolioResponse> {
@@ -125,29 +180,68 @@ export async function obtenerPortafolio(p: ParametrosPortafolio, signal?: AbortS
 export async function obtenerGrafico(
   ticker: string,
   marco: string,
-  opciones: { nivelesHtf: boolean; perfilVolumen: boolean; nVelas?: number },
+  opciones: {
+    nivelesHtf: boolean;
+    perfilVolumen: boolean;
+    nVelas?: number;
+    inferior?: 'volumen' | 'squeeze' | 'votos' | 'confluencia';
+    soloActivoAvisos?: boolean;
+    activosAvisos?: string[];
+    desdeFecha?: string;
+    desdeHora?: string;
+    hastaFecha?: string;
+    hastaHora?: string;
+  },
   signal?: AbortSignal,
 ): Promise<GraficoResponse> {
   const q = new URLSearchParams({
     niveles_htf: String(opciones.nivelesHtf),
     perfil_volumen: String(opciones.perfilVolumen),
     n_velas: String(opciones.nVelas ?? 120),
+    inferior: opciones.inferior ?? 'volumen',
+    solo_activo_avisos: String(Boolean(opciones.soloActivoAvisos)),
   });
+  if (opciones.activosAvisos && opciones.activosAvisos.length > 0) {
+    q.set('activos_avisos', opciones.activosAvisos.join(','));
+  }
+  if (opciones.desdeFecha) q.set('desde_fecha', opciones.desdeFecha);
+  if (opciones.desdeHora) q.set('desde_hora', opciones.desdeHora);
+  if (opciones.hastaFecha) q.set('hasta_fecha', opciones.hastaFecha);
+  if (opciones.hastaHora) q.set('hasta_hora', opciones.hastaHora);
   return fetchJson<GraficoResponse>(
     `/api/grafico/${encodeURIComponent(ticker)}/${encodeURIComponent(marco)}?${q.toString()}`,
     signal,
   );
 }
 
+export async function obtenerListaGraficoApi(signal?: AbortSignal): Promise<{ tickers: string[]; activo: string }> {
+  return fetchJson<{ tickers: string[]; activo: string }>('/api/grafico/lista-personalizada', signal);
+}
+
+export async function guardarListaGraficoApi(tickers: string[], activo: string): Promise<{ ok: boolean; tickers: string[]; activo: string }> {
+  return enviarJson('/api/grafico/lista-personalizada', 'PUT', { tickers, activo });
+}
+
+export async function cerrarAvisoGraficoApi(payload: {
+  tipo: string;
+  clave: string;
+  valor?: string;
+}): Promise<{ ok: boolean; tipo: string; clave: string }> {
+  return enviarJson('/api/grafico/avisos/cerrar', 'POST', payload);
+}
+
 export async function obtenerConfig(signal?: AbortSignal): Promise<ConfigResponse> {
   return fetchJson<ConfigResponse>('/api/config', signal);
 }
 
-async function enviarJson<T>(url: string, metodo: 'PUT' | 'POST' | 'PATCH', cuerpo: unknown): Promise<T> {
+async function enviarJson<T>(url: string, metodo: 'PUT' | 'POST' | 'PATCH' | 'DELETE', cuerpo?: unknown): Promise<T> {
+  const tieneCuerpo = cuerpo !== undefined;
   const respuesta = await fetch(url, {
     method: metodo,
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify(cuerpo),
+    headers: tieneCuerpo
+      ? { Accept: 'application/json', 'Content-Type': 'application/json' }
+      : { Accept: 'application/json' },
+    ...(tieneCuerpo ? { body: JSON.stringify(cuerpo) } : {}),
   });
   if (!respuesta.ok) {
     let detalle = `HTTP ${respuesta.status}`;
@@ -172,6 +266,62 @@ async function enviarJson<T>(url: string, metodo: 'PUT' | 'POST' | 'PATCH', cuer
 
 export async function guardarAjustes(cambios: CambiosAjustes): Promise<ResultadoCambios> {
   return enviarJson<ResultadoCambios>('/api/ajustes', 'PUT', cambios);
+}
+
+export async function obtenerMacro(): Promise<MacroResponse> {
+  return fetchJson<MacroResponse>('/api/ajustes/macro');
+}
+
+export async function obtenerAvanzados(marco: string): Promise<AvanzadosMarco> {
+  return fetchJson<AvanzadosMarco>(`/api/ajustes/avanzados/${encodeURIComponent(marco)}`);
+}
+
+export async function obtenerNotificacionesAjustes(marco: string): Promise<NotificacionesAjustesResponse> {
+  return fetchJson<NotificacionesAjustesResponse>(`/api/ajustes/notificaciones/${encodeURIComponent(marco)}`);
+}
+
+export async function obtenerAlertasPrecio(
+  ticker?: string,
+  marco = '5m',
+): Promise<AlertasPrecioResponse> {
+  const q = new URLSearchParams({ marco });
+  if (ticker) q.set('ticker', ticker);
+  return fetchJson<AlertasPrecioResponse>(`/api/ajustes/alertas?${q.toString()}`);
+}
+
+export async function crearAlertaPrecio(payload: {
+  ticker: string;
+  condicion: '>=' | '<=';
+  precio_objetivo: number;
+  nivel?: string;
+}): Promise<{ alerta: AlertaPrecioItem }> {
+  return enviarJson<{ alerta: AlertaPrecioItem }>('/api/ajustes/alertas', 'POST', payload);
+}
+
+export async function editarAlertaPrecio(
+  alertaId: string,
+  payload: { condicion: '>=' | '<='; precio_objetivo: number; mantener_pausada?: boolean },
+): Promise<{ alerta: AlertaPrecioItem }> {
+  return enviarJson<{ alerta: AlertaPrecioItem }>(
+    `/api/ajustes/alertas/${encodeURIComponent(alertaId)}`,
+    'PATCH',
+    payload,
+  );
+}
+
+export async function reactivarAlertaPrecio(alertaId: string): Promise<{ alerta: AlertaPrecioItem }> {
+  return enviarJson<{ alerta: AlertaPrecioItem }>(
+    `/api/ajustes/alertas/${encodeURIComponent(alertaId)}/reactivar`,
+    'POST',
+    {},
+  );
+}
+
+export async function borrarAlertaPrecio(alertaId: string): Promise<{ borrada: boolean; id: string }> {
+  return enviarJson<{ borrada: boolean; id: string }>(
+    `/api/ajustes/alertas/${encodeURIComponent(alertaId)}`,
+    'DELETE',
+  );
 }
 
 export async function validarTickers(tickers: string[]): Promise<ResultadoTicker[]> {
@@ -307,4 +457,149 @@ export async function editarPosicionCerradaApi(
 
 export async function eliminarPosicionesCerradasApi(ids: string[], confirmar: boolean): Promise<RespuestaAccionPos> {
   return enviarJson<RespuestaAccionPos>('/api/posiciones/cerradas/eliminar', 'POST', { ids, confirmar });
+}
+
+export async function obtenerPresets(signal?: AbortSignal): Promise<PresetsResponse> {
+  return fetchJson<PresetsResponse>('/api/presets', signal);
+}
+
+export async function guardarPresetApi(payload: {
+  nombre: string;
+  secciones: string[];
+  marco?: string;
+}): Promise<{ nombre: string; secciones: string[]; total: number; actualizado_en: string }> {
+  return enviarJson('/api/presets', 'POST', payload);
+}
+
+export async function aplicarPresetsApi(payload: {
+  nombres: string[];
+  marco?: string;
+  activar_secciones?: boolean;
+}): Promise<AplicarPresetsResponse> {
+  return enviarJson<AplicarPresetsResponse>('/api/presets/aplicar', 'POST', payload);
+}
+
+export async function eliminarPresetApi(nombre: string): Promise<{ ok: boolean; nombre: string; total: number }> {
+  const res = await fetch(`/api/presets/${encodeURIComponent(nombre)}`, { method: 'DELETE' });
+  if (!res.ok) {
+    let detail = `Error HTTP ${res.status}`;
+    try {
+      const cuerpo = (await res.json()) as { detail?: string };
+      if (typeof cuerpo.detail === 'string') detail = cuerpo.detail;
+    } catch {
+      // Ignorado.
+    }
+    throw new ErrorApi(detail, res.status);
+  }
+  return (await res.json()) as { ok: boolean; nombre: string; total: number };
+}
+
+export async function deshacerPresetApi(): Promise<{ ok: boolean; motor_avisado: boolean; mensaje: string }> {
+  const res = await fetch('/api/presets/deshacer', { method: 'POST', headers: { Accept: 'application/json' } });
+  if (!res.ok) {
+    let detail = `Error HTTP ${res.status}`;
+    try {
+      const cuerpo = (await res.json()) as { detail?: string };
+      if (typeof cuerpo.detail === 'string') detail = cuerpo.detail;
+    } catch {
+      // Ignorado.
+    }
+    throw new ErrorApi(detail, res.status);
+  }
+  return (await res.json()) as { ok: boolean; motor_avisado: boolean; mensaje: string };
+}
+
+export async function copiarMarcoApi(origen: string, destino: string): Promise<{ ok: boolean; motor_avisado: boolean; mensaje: string }> {
+  return enviarJson('/api/ajustes/copiar-marco', 'POST', { origen, destino });
+}
+
+export async function restablecerAjustesApi(payload: {
+  confirmar: boolean;
+  conservar_tickers?: boolean;
+}): Promise<{ ok: boolean; motor_avisado: boolean; mensaje: string }> {
+  return enviarJson('/api/ajustes/restablecer', 'POST', payload);
+}
+
+export async function eliminarSenalesApi(ids: string[]): Promise<{ ok: boolean; eliminadas: number }> {
+  return enviarJson('/api/senales/eliminar', 'POST', { ids });
+}
+
+export async function vaciarSenalesApi(confirmar: boolean): Promise<{ ok: boolean; mensaje: string }> {
+  return enviarJson('/api/senales/vaciar', 'POST', { confirmar });
+}
+
+export async function obtenerCalibracionSenales(
+  params: {
+    marco: string;
+    fuente: 'combinado' | 'historial';
+    objetivoR?: number;
+    soloMarco: boolean;
+    activo: string;
+    veredicto: string;
+    ajustesObjetivo?: string;
+    recalibrarVelas?: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<CalibracionResponse> {
+  const q = new URLSearchParams({
+    marco: params.marco,
+    fuente: params.fuente,
+    solo_marco: String(params.soloMarco),
+    activo: params.activo,
+    veredicto: params.veredicto,
+    recalibrar_velas: String(Boolean(params.recalibrarVelas)),
+  });
+  if (params.objetivoR !== undefined) q.set('objetivo_r', String(params.objetivoR));
+  if (params.ajustesObjetivo) q.set('ajustes_objetivo', params.ajustesObjetivo);
+  return fetchJson<CalibracionResponse>(`/api/senales/calibracion?${q.toString()}`, signal);
+}
+
+export async function guardarConfig1RCalibracionApi(payload: {
+  objetivo_r_calibracion?: number;
+  sl_cfg_calibracion?: Record<string, unknown>;
+}): Promise<{ ok: boolean }> {
+  return enviarJson('/api/senales/calibracion/config-1r', 'PUT', payload);
+}
+
+export async function obtenerEstadoReplay(marco?: string, signal?: AbortSignal): Promise<EstadoReplayResponse> {
+  const qs = marco ? `?marco=${encodeURIComponent(marco)}` : '';
+  return fetchJson<EstadoReplayResponse>(`/api/replay/estado${qs}`, signal);
+}
+
+export async function actualizarEstadoReplay(payload: {
+  modo_replay?: boolean;
+  replay_ts_iso?: string;
+  replay_operaciones_ficticias?: boolean;
+  marco?: string;
+  grabar_retro_alcance?: string;
+  grabar_retro_tickers?: string[];
+}): Promise<EstadoReplayResponse> {
+  return enviarJson<EstadoReplayResponse>('/api/replay/estado', 'PUT', payload);
+}
+
+export async function iniciarGrabacionRetroApi(payload: {
+  marco: string;
+  desde_ts_iso: string;
+  hasta_ts_iso?: string | null;
+  incluir_desde?: boolean;
+  alcance: string;
+  tickers?: string[];
+  direccion?: string;
+}): Promise<IniciarRetroResponse> {
+  return enviarJson<IniciarRetroResponse>('/api/replay/retro/iniciar', 'POST', payload);
+}
+
+export async function cancelarGrabacionRetroApi(): Promise<{ ok: boolean; en_curso: boolean }> {
+  const res = await fetch('/api/replay/retro/cancelar', { method: 'POST', headers: { Accept: 'application/json' } });
+  if (!res.ok) throw new ErrorApi(`HTTP ${res.status}`, res.status);
+  return (await res.json()) as { ok: boolean; en_curso: boolean };
+}
+
+export async function descartarResultadoRetroApi(): Promise<{ ok: boolean; consumido: boolean }> {
+  const res = await fetch('/api/replay/retro/descartar-resultado', {
+    method: 'POST',
+    headers: { Accept: 'application/json' },
+  });
+  if (!res.ok) throw new ErrorApi(`HTTP ${res.status}`, res.status);
+  return (await res.json()) as { ok: boolean; consumido: boolean };
 }

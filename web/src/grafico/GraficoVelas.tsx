@@ -23,7 +23,7 @@ export interface CapasGrafico {
   supertrend: boolean;
 }
 
-export type GraficoInferior = 'volumen' | 'squeeze';
+export type GraficoInferior = 'volumen' | 'squeeze' | 'votos' | 'confluencia';
 
 interface Props {
   datos: GraficoResponse;
@@ -48,7 +48,18 @@ function fmtVol(v: number): string {
 
 /** Panel inferior: solo existe la serie que se ve (así el eje muestra su propio formato). */
 function montarInferior(chart: IChartApi, s: Record<string, Serie>, inferior: GraficoInferior, datos: GraficoResponse) {
-  for (const clave of ['volumen', 'squeeze', 'squeezeOn']) {
+  for (const clave of [
+    'volumen',
+    'squeeze',
+    'squeezeOn',
+    'votosAlcTotal',
+    'votosEstLong',
+    'votosBajTotal',
+    'votosEstShort',
+    'confRaw',
+    'confEmaPos',
+    'confEmaNeg',
+  ]) {
     if (s[clave]) {
       chart.removeSeries(s[clave]);
       delete s[clave];
@@ -57,7 +68,7 @@ function montarInferior(chart: IChartApi, s: Record<string, Serie>, inferior: Gr
   if (inferior === 'volumen') {
     s.volumen = chart.addSeries(HistogramSeries, { priceFormat: { type: 'volume' }, priceLineVisible: false, lastValueVisible: false }, 1);
     s.volumen.setData(barrasVolumen(datos.velas).map((b) => ({ ...b, time: t(b.time) })));
-  } else {
+  } else if (inferior === 'squeeze') {
     s.squeeze = chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, 1);
     s.squeeze.setData(barrasSqueeze(datos.series.squeeze_mom ?? []).map((b) => ({ ...b, time: t(b.time) })));
     s.squeezeOn = chart.addSeries(
@@ -66,8 +77,47 @@ function montarInferior(chart: IChartApi, s: Record<string, Serie>, inferior: Gr
       1,
     );
     s.squeezeOn.setData(puntosSqueeze(datos.squeeze_on).map((b) => ({ ...b, time: t(b.time) })));
+  } else if (inferior === 'votos') {
+    const votos = datos.votos ?? [];
+    // Total alcista (verde) debajo de estrategias LONG (azul) -> apilado visual idéntico a Streamlit
+    s.votosAlcTotal = chart.addSeries(HistogramSeries, { color: '#2ca02c', priceLineVisible: false, lastValueVisible: false }, 1);
+    s.votosAlcTotal.setData(votos.map((v) => ({ time: t(v.time), value: v.alcistas, color: '#2ca02c' })));
+    s.votosEstLong = chart.addSeries(HistogramSeries, { color: '#3b82f6', priceLineVisible: false, lastValueVisible: false }, 1);
+    s.votosEstLong.setData(votos.map((v) => ({ time: t(v.time), value: v.est_long, color: '#3b82f6' })));
+    // Total bajista (rojo) debajo de estrategias SHORT (azul)
+    s.votosBajTotal = chart.addSeries(HistogramSeries, { color: '#d9534f', priceLineVisible: false, lastValueVisible: false }, 1);
+    s.votosBajTotal.setData(votos.map((v) => ({ time: t(v.time), value: -v.bajistas, color: '#d9534f' })));
+    s.votosEstShort = chart.addSeries(HistogramSeries, { color: '#3b82f6', priceLineVisible: false, lastValueVisible: false }, 1);
+    s.votosEstShort.setData(votos.map((v) => ({ time: t(v.time), value: -v.est_short, color: '#3b82f6' })));
+    s.votosAlcTotal.createPriceLine({ price: 0, color: '#facc15', lineWidth: 2, lineStyle: 0, axisLabelVisible: false, title: '' });
+  } else if (inferior === 'confluencia') {
+    const conf = datos.confluencia;
+    const pts = conf?.puntos ?? [];
+    s.confRaw = chart.addSeries(
+      LineSeries,
+      { color: 'rgba(148,163,184,0.65)', lineWidth: 1, priceLineVisible: false, lastValueVisible: false },
+      1,
+    );
+    s.confRaw.setData(pts.map((p) => ({ time: t(p.time), value: p.conf })));
+    s.confEmaPos = chart.addSeries(
+      LineSeries,
+      { color: '#22c55e', lineWidth: 3, priceLineVisible: false, lastValueVisible: true },
+      1,
+    );
+    s.confEmaPos.setData(pts.map((p) => (p.ema >= 0 ? { time: t(p.time), value: p.ema } : { time: t(p.time) })));
+    s.confEmaNeg = chart.addSeries(
+      LineSeries,
+      { color: '#ef4444', lineWidth: 3, priceLineVisible: false, lastValueVisible: true },
+      1,
+    );
+    s.confEmaNeg.setData(pts.map((p) => (p.ema < 0 ? { time: t(p.time), value: p.ema } : { time: t(p.time) })));
+    s.confRaw.createPriceLine({ price: 0, color: '#facc15', lineWidth: 2, lineStyle: 0, axisLabelVisible: false, title: '' });
+    if (conf && conf.umbral > 0) {
+      s.confRaw.createPriceLine({ price: conf.umbral, color: '#94a3b8', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: `+${conf.umbral}` });
+      s.confRaw.createPriceLine({ price: -conf.umbral, color: '#94a3b8', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: `-${conf.umbral}` });
+    }
   }
-  chart.panes()[1]?.setHeight(170);
+  chart.panes()[1]?.setHeight(175);
 }
 
 export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, velasVisibles = 120 }: Props) {
@@ -180,12 +230,26 @@ export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, velas
       }),
     );
 
-    // Al cambiar de activo o marco se vuelve a las últimas velas; al refrescar se conserva el zoom.
-    const clave = `${datos.ticker}|${datos.marco}`;
+    // Al cambiar de activo, marco o ventana Desde/Hasta se ajusta el zoom; al refrescar se conserva.
+    const clave = `${datos.ticker}|${datos.marco}|${datos.rango_desde_ts ?? ''}|${datos.rango_hasta_ts ?? ''}`;
     if (claveVista.current !== clave && datos.velas.length) {
       claveVista.current = clave;
-      const n = datos.velas.length;
-      chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - velasVisibles), to: n + 3 });
+      if (datos.rango_desde_ts && datos.rango_hasta_ts) {
+        const iFrom = datos.velas.findIndex((v) => v.time >= datos.rango_desde_ts!);
+        let iTo = datos.velas.length - 1;
+        for (let k = datos.velas.length - 1; k >= 0; k -= 1) {
+          if (datos.velas[k].time <= datos.rango_hasta_ts!) {
+            iTo = k;
+            break;
+          }
+        }
+        if (iFrom >= 0 && iTo >= iFrom) {
+          chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, iFrom - 1), to: iTo + 2 });
+        }
+      } else {
+        const n = datos.velas.length;
+        chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - velasVisibles), to: n + 3 });
+      }
     }
     setRedibujo((x) => x + 1);
   }, [datos, nivelesHtf, perfil, velasVisibles]);
@@ -233,6 +297,12 @@ export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, velas
   const ult = datos.velas[datos.velas.length - 1];
   const mostrada = vela ?? (ult ? { ...ult } : null);
   const volMostrado = mostrada ? datos.velas.find((v) => v.time === mostrada.time)?.volume ?? 0 : 0;
+  const votoMostrado =
+    inferior === 'votos' && mostrada ? (datos.votos ?? []).find((v) => v.time === mostrada.time) ?? null : null;
+  const confMostrada =
+    inferior === 'confluencia' && mostrada
+      ? (datos.confluencia?.puntos ?? []).find((p) => p.time === mostrada.time) ?? null
+      : null;
 
   return (
     <div className="grafico-velas" style={{ position: 'relative' }}>
@@ -243,6 +313,28 @@ export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, velas
           Mín <span>{mostrada.low.toFixed(2)}</span> C{' '}
           <span style={{ color: mostrada.close >= mostrada.open ? COLORES.alcista : COLORES.bajista }}>{mostrada.close.toFixed(2)}</span> Vol{' '}
           <span>{fmtVol(volMostrado)}</span>
+          {votoMostrado ? (
+            <>
+              {' · '}
+              <span style={{ color: '#2ca02c' }}>
+                ▲ {votoMostrado.alcistas} (Est: {votoMostrado.lst_est_long} | Ind: {votoMostrado.lst_ind_alc})
+              </span>
+              {' · '}
+              <span style={{ color: '#d9534f' }}>
+                ▼ {votoMostrado.bajistas} (Est: {votoMostrado.lst_est_short} | Ind: {votoMostrado.lst_ind_baj})
+              </span>
+            </>
+          ) : null}
+          {confMostrada ? (
+            <>
+              {' · '}
+              <span>Conf {confMostrada.conf.toFixed(2)}</span>
+              {' · '}
+              <span style={{ color: confMostrada.ema >= 0 ? '#22c55e' : '#ef4444' }}>
+                EMA {datos.confluencia?.periodo_ema ?? 9}: {confMostrada.ema.toFixed(2)}
+              </span>
+            </>
+          ) : null}
         </div>
       ) : null}
       {barrasPerfil.length ? (

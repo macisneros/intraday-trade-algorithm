@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Accordion,
   Alert,
   Badge,
+  Button,
   Group,
   Loader,
+  MultiSelect,
   Paper,
   SegmentedControl,
   SimpleGrid,
@@ -12,11 +15,19 @@ import {
   TextInput,
   Title,
 } from '@mantine/core';
-import { obtenerRadar } from '../api/cliente';
+import { guardarAjustes, obtenerRadar } from '../api/cliente';
 import { MARCOS_TEMPORALES, type RadarResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
+import { BarraGuardarCache, BotonCargarCache } from '../cache/TickerCache';
+import { usePrecargarCache, useTickerCache } from '../cache/useTickerCache';
+import { MenuTabla } from '../tablas/MenuTabla';
+import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
+import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
 import { FILTROS_VEREDICTO, filtrarFilas, type FiltroVeredicto } from './formato';
+import { MapasCalor } from './MapasCalor';
+import { PosicionRapida } from './PosicionRapida';
 import { TablaRadar } from './TablaRadar';
+import { SeccionPreMarket } from '../volumen/SeccionPreMarket';
 
 const CLAVE_MARCO = 'warren.radar.marco';
 const REFRESCO_MS = 60_000;
@@ -63,6 +74,22 @@ function Kpi({ titulo, valor, delta, colorDelta }: { titulo: string; valor: stri
   );
 }
 
+function AvisoSinVistas({ onEncender, cargando }: { onEncender: () => void; cargando: boolean }) {
+  return (
+    <Stack gap="xs">
+      <Alert color="blue" variant="light">
+        Todavía no se han añadido vistas: no hay ninguna columna marcada en 👁️ Vistas (⚙️ Ajustes), así que la tabla no
+        tiene nada que mostrar.
+      </Alert>
+      <div>
+        <Button size="xs" variant="light" loading={cargando} onClick={onEncender}>
+          👁️ Mostrar todas las columnas
+        </Button>
+      </div>
+    </Stack>
+  );
+}
+
 export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number }) {
   const [marco, setMarco] = useState<string>(marcoInicial);
   const [datos, setDatos] = useState<RadarResponse | null>(null);
@@ -70,7 +97,14 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
   const [error, setError] = useState<string | null>(null);
   const [busqueda, setBusqueda] = useState('');
   const [filtroVer, setFiltroVer] = useState<FiltroVeredicto>('Todos');
+  const [menuCuadro, setMenuCuadro] = useEstadoMenuTabla('tab1_ejecucion');
+  const [favoritosLocal, setFavoritosLocal] = useState<string[] | null>(null);
+  const [tickersCacheFallback, setTickersCacheFallback] = useState<string[]>([]);
+  const [guardandoFav, setGuardandoFav] = useState(false);
+  const [encendiendoVistas, setEncendiendoVistas] = useState(false);
+  const [seccionesAbiertas, setSeccionesAbiertas] = useState<string[]>(['heatmaps']);
   const abortRef = useRef<AbortController | null>(null);
+  const { sincronizar: sincronizarCache } = useTickerCache();
 
   const cargar = useCallback(
     async (silencioso = false) => {
@@ -82,6 +116,10 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
         const r = await obtenerRadar(marco, ctrl.signal);
         if (!ctrl.signal.aborted) {
           setDatos(r);
+          setFavoritosLocal(r.favoritos);
+          const cacheResp = r.tickers_cache ?? [];
+          setTickersCacheFallback(cacheResp);
+          if (cacheResp.length > 0) sincronizarCache(cacheResp);
           setError(null);
         }
       } catch (e) {
@@ -90,7 +128,7 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
         if (!ctrl.signal.aborted) setCargando(false);
       }
     },
-    [marco],
+    [marco, sincronizarCache],
   );
 
   useEffect(() => {
@@ -122,13 +160,74 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
     }
   };
 
+  const tickersDisponibles = useMemo(
+    () => (datos ? datos.filas.map((f) => String(f.Ticker ?? '').toUpperCase()).filter(Boolean) : []),
+    [datos],
+  );
+
+  const favoritosActivos = favoritosLocal ?? datos?.favoritos ?? [];
+
+  const actualizarFavoritos = useCallback(async (nuevos: string[]) => {
+    const limpios = Array.from(new Set(nuevos.map((t) => t.trim().toUpperCase()).filter(Boolean)));
+    setFavoritosLocal(limpios);
+    setGuardandoFav(true);
+    try {
+      await guardarAjustes({ compartidos: { favoritos_ejecucion: limpios } });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'No se pudieron guardar los favoritos.');
+    } finally {
+      setGuardandoFav(false);
+    }
+  }, []);
+
+  usePrecargarCache('tab1_favoritos', {
+    opciones: tickersDisponibles,
+    disabled: !datos?.disponible || !datos.mostrar_favoritos,
+    onAplicar: (tks) => void actualizarFavoritos(tks),
+  });
+
+  const encenderTodasLasVistas = async () => {
+    setEncendiendoVistas(true);
+    try {
+      await guardarAjustes({
+        compartidos: {
+          vistas: {
+            ticker: true,
+            contexto: true,
+            mtf: true,
+            estructura: true,
+            gestion_riesgo: true,
+            volumen: true,
+            veredicto: true,
+            metricas: true,
+          },
+        },
+      });
+      await cargar(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'No se pudieron restaurar las columnas.');
+    } finally {
+      setEncendiendoVistas(false);
+    }
+  };
+
   const k = datos?.kpis;
-  const filasFiltradas = datos ? filtrarFilas(datos.filas, busqueda, filtroVer) : [];
+  const filasFiltradas = useMemo(() => {
+    if (!datos) return [];
+    const base = filtrarFilas(datos.filas, busqueda, filtroVer);
+    return aplicarFiltrosYOrden(base, menuCuadro, (f, col) => f[col]);
+  }, [datos, busqueda, filtroVer, menuCuadro]);
   const filasFav = datos
-    ? datos.favoritos
-        .map((tk) => datos.filas.find((f) => String(f.Ticker) === tk))
+    ? favoritosActivos
+        .map((tk) => datos.filas.find((f) => String(f.Ticker).toUpperCase() === tk))
         .filter((f): f is NonNullable<typeof f> => Boolean(f))
     : [];
+  const sinColumnas = Boolean(datos?.disponible && datos.columnas.length === 0);
+  const hayHeatmaps = Boolean(
+    datos?.disponible &&
+      (datos.heatmap_estrategias?.length ?? 0) > 0 &&
+      (datos.heatmap_indicadores?.length ?? 0) > 0,
+  );
 
   return (
     <Stack gap="md">
@@ -155,7 +254,7 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
       </Group>
 
       {error && (
-        <Alert color="red" variant="light" title="No se pudo cargar el radar">
+        <Alert color="red" variant="light" title="No se pudo cargar el radar" withCloseButton onClose={() => setError(null)}>
           {error}
         </Alert>
       )}
@@ -191,10 +290,36 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
         </Alert>
       )}
 
+      <SeccionPreMarket onRadarCambiado={() => void cargar(true)} />
+
       {datos?.disponible && datos.mostrar_favoritos && (
         <Stack gap="xs">
           <Title order={4}>⭐ Favoritos</Title>
-          {filasFav.length === 0 ? (
+          <Group gap="xs" align="flex-end" wrap="nowrap">
+            <MultiSelect
+              label="Selecciona activos para fijar en Favoritos:"
+              placeholder="Elige activos…"
+              data={tickersDisponibles}
+              value={favoritosActivos}
+              onChange={(v) => void actualizarFavoritos(v)}
+              searchable
+              clearable
+              disabled={guardandoFav}
+              size="xs"
+              style={{ flex: 1 }}
+            />
+            <BotonCargarCache
+              opciones={tickersDisponibles}
+              disabled={guardandoFav}
+              tickersFallback={tickersCacheFallback}
+              onCargar={(tks) => void actualizarFavoritos(tks)}
+              ariaLabel="Cargar favoritos desde caché"
+            />
+          </Group>
+
+          {sinColumnas ? (
+            <AvisoSinVistas onEncender={() => void encenderTodasLasVistas()} cargando={encendiendoVistas} />
+          ) : filasFav.length === 0 ? (
             <Alert color="blue" variant="light">
               Todavía no hay favoritos
             </Alert>
@@ -205,6 +330,13 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
               filas={filasFav}
               umbralEspacioPct={datos.umbral_espacio_pct}
               umbralEspacioAtr={datos.umbral_espacio_atr}
+              pieTabla={(vis) => (
+                <BarraGuardarCache
+                  tickersVisibles={vis.map((f) => String(f.Ticker ?? '').toUpperCase()).filter(Boolean)}
+                  origen="Favoritos"
+                  tickersCacheFallback={tickersCacheFallback}
+                />
+              )}
             />
           )}
         </Stack>
@@ -228,41 +360,108 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
               {datos.posiciones_en_radar}
             </Text>
           )}
-          <Group gap="xs" wrap="wrap">
-            <TextInput
-              size="xs"
-              placeholder="Buscar activo…"
-              value={busqueda}
-              onChange={(e) => setBusqueda(e.currentTarget.value)}
-              aria-label="Buscar activo"
-              w={180}
-            />
-            <SegmentedControl
-              size="xs"
-              value={filtroVer}
-              onChange={(v) => setFiltroVer(v as FiltroVeredicto)}
-              data={[...FILTROS_VEREDICTO]}
-              aria-label="Filtrar por veredicto"
-            />
-          </Group>
-          {filasFiltradas.length === 0 ? (
-            <Alert color="blue" variant="light">
-              Ningún activo cumple los filtros actuales en el cuadro de ejecución.
-            </Alert>
+          {sinColumnas ? (
+            <AvisoSinVistas onEncender={() => void encenderTodasLasVistas()} cargando={encendiendoVistas} />
           ) : (
-            <TablaRadar
-              etiqueta="Cuadro Detallado de Ejecución y Sizing"
-              columnas={datos.columnas}
-              filas={filasFiltradas}
-              umbralEspacioPct={datos.umbral_espacio_pct}
-              umbralEspacioAtr={datos.umbral_espacio_atr}
-              paginar
-            />
+            <>
+              <Group gap="xs" wrap="wrap">
+                <TextInput
+                  size="xs"
+                  placeholder="Buscar activo…"
+                  value={busqueda}
+                  onChange={(e) => setBusqueda(e.currentTarget.value)}
+                  aria-label="Buscar activo"
+                  w={180}
+                />
+                <SegmentedControl
+                  size="xs"
+                  value={filtroVer}
+                  onChange={(v) => setFiltroVer(v as FiltroVeredicto)}
+                  data={[...FILTROS_VEREDICTO]}
+                  aria-label="Filtrar por veredicto"
+                />
+              </Group>
+              <MenuTabla
+                tablaKey="tab1_ejecucion"
+                columnas={datos.columnas}
+                filas={datos.filas}
+                obtenerValor={(f, col) => f[col]}
+                estado={menuCuadro}
+                onChange={setMenuCuadro}
+                tickersCacheFallback={tickersCacheFallback}
+              />
+              {filasFiltradas.length === 0 ? (
+                <Alert color="blue" variant="light">
+                  Ningún activo cumple los filtros actuales en el cuadro de ejecución.
+                </Alert>
+              ) : (
+                <TablaRadar
+                  etiqueta="Cuadro Detallado de Ejecución y Sizing"
+                  columnas={datos.columnas}
+                  filas={filasFiltradas}
+                  umbralEspacioPct={datos.umbral_espacio_pct}
+                  umbralEspacioAtr={datos.umbral_espacio_atr}
+                  paginar
+                  pieTabla={(vis, ord) => (
+                    <BarraGuardarCache
+                      tickersVisibles={vis.map((f) => String(f.Ticker ?? '').toUpperCase()).filter(Boolean)}
+                      tickersCompletos={ord.map((f) => String(f.Ticker ?? '').toUpperCase()).filter(Boolean)}
+                      origen="Cuadro Detallado"
+                      tickersCacheFallback={tickersCacheFallback}
+                    />
+                  )}
+                />
+              )}
+            </>
           )}
         </Stack>
       )}
+
+      {datos?.disponible && (
+        <Accordion multiple value={seccionesAbiertas} onChange={setSeccionesAbiertas} variant="separated">
+          <Accordion.Item value="pos_rapida">
+            <Accordion.Control>📌 Registrar posición rápida desde el tablero</Accordion.Control>
+            <Accordion.Panel>
+              {seccionesAbiertas.includes('pos_rapida') && (
+                <PosicionRapida
+                  filas={datos.filas}
+                  gestionRiesgoActiva={datos.gestion_riesgo_activa ?? true}
+                  permitirFraccionadas={datos.permitir_fraccionadas ?? false}
+                  capitalCuenta={datos.capital_cuenta ?? 25000}
+                  exposicionMaxPct={datos.exposicion_max_pct ?? 50}
+                  capitalDisponible={datos.capital_disponible ?? null}
+                  enHorarioRegular={datos.en_horario_regular ?? true}
+                  motivoHorario={datos.motivo_horario ?? ''}
+                  limiteDiarioAlcanzado={datos.limite_diario_alcanzado ?? false}
+                  limiteDiarioMotivos={datos.limite_diario_motivos ?? []}
+                  onRegistrada={() => void cargar(true)}
+                />
+              )}
+            </Accordion.Panel>
+          </Accordion.Item>
+
+          {hayHeatmaps && (
+            <Accordion.Item value="heatmaps">
+              <Accordion.Control>🗺️ Matriz de votos y salud (mapas de calor)</Accordion.Control>
+              <Accordion.Panel>
+                {seccionesAbiertas.includes('heatmaps') && (
+                  <MapasCalor
+                    colsEst={datos.heatmap_estrategias_cols ?? []}
+                    filasEst={datos.heatmap_estrategias ?? []}
+                    colsInd={datos.heatmap_indicadores_cols ?? []}
+                    filasInd={datos.heatmap_indicadores ?? []}
+                    favoritos={favoritosActivos}
+                    tickersCacheFallback={tickersCacheFallback}
+                  />
+                )}
+              </Accordion.Panel>
+            </Accordion.Item>
+          )}
+        </Accordion>
+      )}
+
       <Text size="xs" c="dimmed">
-        Solo lectura. No es recomendación de inversión.
+        No es recomendación de inversión.
       </Text>
     </Stack>
   );

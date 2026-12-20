@@ -38,7 +38,12 @@ import type {
   VistaPosiciones,
 } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
+import { BarraGuardarCache, BotonCargarCache } from '../cache/TickerCache';
+import { usePrecargarCache, useTickerCache } from '../cache/useTickerCache';
 import { renderAyuda } from '../radar/AyudaMarkdown';
+import { MenuTabla } from '../tablas/MenuTabla';
+import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
+import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
 import { DiarioEdicion } from './DiarioEdicion';
 import { GestionPosicionAbierta } from './GestionPosicionAbierta';
 import { RegistrarPosicion } from './RegistrarPosicion';
@@ -56,7 +61,19 @@ import {
 } from './formato';
 
 const CLAVE_PREFS = 'warren.posiciones';
+const CLAVE_TAM_CERRADAS = 'warren.pag.diario_cerradas';
+const TAMANOS_CERRADAS = ['5', '10', '25', '50'];
 const REFRESCO_MS = 60_000;
+
+function leerTamanoCerradas(): string {
+  try {
+    const v = window.localStorage.getItem(CLAVE_TAM_CERRADAS);
+    if (v && TAMANOS_CERRADAS.includes(v)) return v;
+  } catch {
+    // Ignorado.
+  }
+  return '10';
+}
 const COLOR_ALERTA = { error: 'red', success: 'teal', warning: 'orange' } as const;
 const COLOR_FEEDBACK = { success: 'teal', info: 'blue', warning: 'orange', error: 'red' } as const;
 
@@ -312,6 +329,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   // Selección para borrar abiertas en lote
   const [idsAbSel, setIdsAbSel] = useState<string[]>([]);
   const [confirmarBorrarAb, setConfirmarBorrarAb] = useState(false);
+  const [menuAbiertas, setMenuAbiertas] = useEstadoMenuTabla('pos_abiertas');
 
   // Estado Flat EOD
   const [motivoEod, setMotivoEod] = useState('Cierre EOD');
@@ -319,7 +337,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   const [confirmarEod, setConfirmarEod] = useState(false);
 
   const [pagCerr, setPagCerr] = useState(1);
-  const [tamCerr, setTamCerr] = useState('10');
+  const [tamCerr, setTamCerr] = useState(leerTamanoCerradas);
   const abortRef = useRef<AbortController | null>(null);
 
   const cambiar = (parcial: Partial<FiltrosDiario>) => {
@@ -454,10 +472,28 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   const pagSegura = Math.min(pagCerr, totalPag);
   const filasPag: FilaPos[] = d ? d.filas.slice((pagSegura - 1) * porPag, pagSegura * porPag) : [];
   const opcionesTickers = useMemo(() => [...new Set([...(d?.opciones_tickers ?? []), ...filtros.tickers])].sort(), [d, filtros.tickers]);
+  const cacheCtx = useTickerCache();
+  const tickersCacheVivos =
+    cacheCtx.enProveedor && cacheCtx.tickers.length > 0 ? cacheCtx.tickers : (datos?.tickers_cache ?? []);
+
+  usePrecargarCache('tab6_diario_tickers', {
+    opciones: opcionesTickers,
+    disabled: filtros.usarFavoritos || opcionesTickers.length === 0,
+    onAplicar: (tks) => cambiar({ tickers: tks }),
+  });
 
   const detallesAbiertas: DetallePosAbierta[] = useMemo(
     () => (datos?.abiertas ?? []).map((a) => a.detalle).filter((det): det is DetallePosAbierta => Boolean(det)),
     [datos],
+  );
+  const colsMenuAbiertas = useMemo(
+    () => (datos?.abiertas.length ? Object.keys(datos.abiertas[0].fila).map((k) => ({ id: k, etiqueta: k })) : []),
+    [datos],
+  );
+  const obtenerValorPos = useCallback((f: FilaPos, col: string) => f.fila[col], []);
+  const abiertasVista = useMemo(
+    () => aplicarFiltrosYOrden(datos?.abiertas ?? [], menuAbiertas, obtenerValorPos),
+    [datos, menuAbiertas, obtenerValorPos],
   );
   const detallesCerradas: DetallePosCerrada[] = useMemo(
     () => (datos?.diario.filas ?? []).map((f) => f.detalle).filter((det): det is DetallePosCerrada => Boolean(det)),
@@ -518,15 +554,34 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
           <Title order={5}>📌 Posiciones Abiertas</Title>
           {datos.abiertas.length ? (
             <Stack gap="sm">
-              <TablaPos
+              <MenuTabla
+                tablaKey="pos_abiertas"
+                columnas={colsMenuAbiertas}
                 filas={datos.abiertas}
-                ayudas={AYUDAS_ABIERTAS}
-                etiqueta="Posiciones abiertas"
-                seleccionadas={idsAbSel}
-                onCambiarSeleccion={(ids) => {
-                  setIdsAbSel(ids);
-                  if (!ids.length) setConfirmarBorrarAb(false);
-                }}
+                obtenerValor={obtenerValorPos}
+                estado={menuAbiertas}
+                onChange={setMenuAbiertas}
+                tickersCacheFallback={datos.tickers_cache}
+              />
+              {abiertasVista.length ? (
+                <TablaPos
+                  filas={abiertasVista}
+                  ayudas={AYUDAS_ABIERTAS}
+                  etiqueta="Posiciones abiertas"
+                  seleccionadas={idsAbSel}
+                  onCambiarSeleccion={(ids) => {
+                    setIdsAbSel(ids);
+                    if (!ids.length) setConfirmarBorrarAb(false);
+                  }}
+                />
+              ) : (
+                <Alert variant="light">Ninguna posición abierta cumple los filtros de columna actuales.</Alert>
+              )}
+              <BarraGuardarCache
+                tickersVisibles={abiertasVista.map((a) => String(a.fila.Ticker ?? '').toUpperCase()).filter(Boolean)}
+                tickersCompletos={detallesAbiertas.map((p) => p.ticker)}
+                origen="Posiciones abiertas"
+                tickersCacheFallback={datos.tickers_cache}
               />
 
               {/* Borrar posiciones abiertas seleccionadas con confirmación */}
@@ -641,7 +696,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
           <RegistrarPosicion
             abiertas={detallesAbiertas}
             tickersRadar={datos.tickers_radar ?? []}
-            tickersCache={datos.tickers_cache ?? []}
+            tickersCache={tickersCacheVivos}
             paramsRiesgo={datos.params_riesgo}
             condDefault={datos.condiciones_cierre_default}
             horarioMercado={datos.horario_mercado}
@@ -695,15 +750,23 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                 {filtros.usarFavoritos ? (
                   <MultiSelect label="Favoritos cargados:" data={d.favoritos} value={d.favoritos} disabled placeholder="Sin favoritos cargados..." w={300} />
                 ) : (
-                  <MultiSelect
-                    label="Filtrar por Ticker (vacío = todos):"
-                    data={opcionesTickers}
-                    value={filtros.tickers}
-                    onChange={(v) => cambiar({ tickers: v })}
-                    searchable
-                    clearable
-                    w={300}
-                  />
+                  <Group gap={6} align="flex-end" wrap="nowrap">
+                    <MultiSelect
+                      label="Filtrar por Ticker (vacío = todos):"
+                      data={opcionesTickers}
+                      value={filtros.tickers}
+                      onChange={(v) => cambiar({ tickers: v })}
+                      searchable
+                      clearable
+                      w={300}
+                    />
+                    <BotonCargarCache
+                      opciones={opcionesTickers}
+                      tickersFallback={datos.tickers_cache}
+                      onCargar={(tks) => cambiar({ tickers: tks })}
+                      ariaLabel="Cargar tickers del diario desde caché"
+                    />
+                  </Group>
                 )}
                 <MultiSelect
                   label="Filtrar por Motivo de cierre (vacío = todos):"
@@ -736,6 +799,12 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                   </SimpleGrid>
                   <CurvaGanancia puntos={d.curva} />
                   <TablaPos filas={filasPag} ayudas={AYUDAS_CERRADAS} etiqueta="Operaciones cerradas" />
+                  <BarraGuardarCache
+                    tickersVisibles={filasPag.map((f) => String(f.fila.Ticker ?? '').toUpperCase()).filter(Boolean)}
+                    tickersCompletos={d.filas.map((f) => String(f.fila.Ticker ?? '').toUpperCase()).filter(Boolean)}
+                    origen="Diario de operaciones"
+                    tickersCacheFallback={datos.tickers_cache}
+                  />
                   <Group justify="space-between">
                     <Button size="xs" variant="light" component="a" href={`/api/posiciones/diario.csv?${consultaDiario(filtros)}`} download="diario_posiciones_cerradas.csv">
                       ⬇️ Exportar diario CSV
@@ -748,11 +817,17 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                       <Select
                         size="xs"
                         w={80}
-                        data={['5', '10']}
+                        data={TAMANOS_CERRADAS}
                         value={tamCerr}
                         onChange={(v) => {
-                          setTamCerr(v ?? '10');
+                          const nuevo = v ?? '10';
+                          setTamCerr(nuevo);
                           setPagCerr(1);
+                          try {
+                            window.localStorage.setItem(CLAVE_TAM_CERRADAS, nuevo);
+                          } catch {
+                            // Ignorado.
+                          }
                         }}
                         aria-label="Operaciones por página"
                         allowDeselect={false}

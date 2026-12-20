@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Group, Pagination, Select, Table, Text, Tooltip, UnstyledButton } from '@mantine/core';
 import type { ColumnaRadar, FilaRadar } from '../api/tipos';
 import { renderAyuda } from './AyudaMarkdown';
@@ -14,9 +14,25 @@ interface Props {
   /** Orden controlado desde fuera (p. ej. para ordenar dos tablas a la vez). */
   orden?: { col: string | null; dir: DireccionOrden };
   onOrden?: (orden: { col: string | null; dir: DireccionOrden }) => void;
+  /** Pie opcional que recibe las filas visibles en la página actual y todas las filas ordenadas. */
+  pieTabla?: (visibles: FilaRadar[], ordenadas: FilaRadar[]) => ReactNode;
 }
 
 const TAMANOS_PAGINA = ['10', '25', '50', 'Todos'];
+
+function clavePaginacion(etiqueta: string): string {
+  return `warren.pag.${etiqueta.trim().toLowerCase()}`;
+}
+
+function leerTamanoGuardado(etiqueta: string): string {
+  try {
+    const v = window.localStorage.getItem(clavePaginacion(etiqueta));
+    if (v && TAMANOS_PAGINA.includes(v)) return v;
+  } catch {
+    // Entornos sin almacenamiento local.
+  }
+  return '25';
+}
 
 export function TablaRadar({
   columnas,
@@ -27,11 +43,22 @@ export function TablaRadar({
   etiqueta,
   orden: ordenExterno,
   onOrden,
+  pieTabla,
 }: Props) {
   const [ordenInterno, setOrdenInterno] = useState<{ col: string | null; dir: DireccionOrden }>({ col: null, dir: 'desc' });
   const orden = ordenExterno ?? ordenInterno;
   const [pagina, setPagina] = useState(1);
-  const [tamano, setTamano] = useState<string>('25');
+  const [tamano, setTamano] = useState<string>(() => leerTamanoGuardado(etiqueta));
+
+  const cambiarTamano = (nuevo: string) => {
+    setTamano(nuevo);
+    setPagina(1);
+    try {
+      window.localStorage.setItem(clavePaginacion(etiqueta), nuevo);
+    } catch {
+      // Ignorado.
+    }
+  };
 
   // Con orden externo, las filas ya llegan ordenadas (y paginadas) desde fuera.
   const ordenadas = useMemo(
@@ -119,16 +146,14 @@ export function TablaRadar({
               w={100}
               data={TAMANOS_PAGINA}
               value={tamano}
-              onChange={(v) => {
-                setTamano(v ?? '25');
-                setPagina(1);
-              }}
+              onChange={(v) => cambiarTamano(v ?? '25')}
               aria-label="Activos por página"
               allowDeselect={false}
             />
           </Group>
         </Group>
       )}
+      {pieTabla ? pieTabla(visibles, ordenadas) : null}
     </div>
   );
 }

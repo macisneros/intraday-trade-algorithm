@@ -21,6 +21,9 @@ import { MARCOS_TEMPORALES, type ColumnaRadar, type ParametrosPortafolio, type P
 import { useEventosWs } from '../api/useEventosWs';
 import { renderAyuda } from '../radar/AyudaMarkdown';
 import { TablaRadar } from '../radar/TablaRadar';
+import { MenuTabla } from '../tablas/MenuTabla';
+import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
+import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
 import { avisosPortafolio, fmtDinero } from './formato';
 
 const CLAVE_PREFS = 'warren.portafolio';
@@ -111,6 +114,7 @@ export function Portafolio({ versionAjustes = 0, onRadarCambiado }: Props) {
   const [sugeridosSel, setSugeridosSel] = useState<string[]>([]);
   const [anadiendo, setAnadiendo] = useState(false);
   const [msgRadar, setMsgRadar] = useState<{ color: string; texto: string } | null>(null);
+  const [menuPortafolio, setMenuPortafolio] = useEstadoMenuTabla('portafolio');
   const abortRef = useRef<AbortController | null>(null);
 
   const cargar = useCallback(
@@ -198,6 +202,15 @@ export function Portafolio({ versionAjustes = 0, onRadarCambiado }: Props) {
   const r = datos?.resumen ?? {};
   const gestion = datos?.gestion_riesgo_activa ?? true;
   const avisos = useMemo(() => (datos?.disponible ? avisosPortafolio(datos) : []), [datos]);
+  const colsMenuPortafolio = useMemo(
+    () => (datos?.columnas ?? []).map((c) => ({ id: c, etiqueta: c })),
+    [datos],
+  );
+  const obtenerValorPortafolio = useCallback((f: Record<string, unknown>, col: string) => f[col], []);
+  const filasPortafolio = useMemo(
+    () => aplicarFiltrosYOrden(datos?.filas ?? [], menuPortafolio, obtenerValorPortafolio),
+    [datos, menuPortafolio, obtenerValorPortafolio],
+  );
 
   return (
     <Stack gap="md">
@@ -297,13 +310,25 @@ export function Portafolio({ versionAjustes = 0, onRadarCambiado }: Props) {
             </Alert>
           ) : (
             <>
-              <TablaRadar
-                columnas={columnas(datos.columnas, { 'Peso del riesgo': 'Parte del riesgo total que aporta cada activo.' })}
+              <MenuTabla
+                tablaKey="portafolio"
+                columnas={colsMenuPortafolio}
                 filas={datos.filas}
-                umbralEspacioPct={50}
-                umbralEspacioAtr={1.5}
-                etiqueta="Portafolio"
+                obtenerValor={obtenerValorPortafolio}
+                estado={menuPortafolio}
+                onChange={setMenuPortafolio}
               />
+              {filasPortafolio.length ? (
+                <TablaRadar
+                  columnas={columnas(datos.columnas, { 'Peso del riesgo': 'Parte del riesgo total que aporta cada activo.' })}
+                  filas={filasPortafolio}
+                  umbralEspacioPct={50}
+                  umbralEspacioAtr={1.5}
+                  etiqueta="Portafolio"
+                />
+              ) : (
+                <Alert variant="light">Ningún activo del portafolio cumple los filtros de columna actuales.</Alert>
+              )}
               {!gestion ? (
                 <Text size="xs" c="dimmed">
                   Activa 💼 Gestión de Riesgo para ver cantidad, SL, TP y riesgo de cada activo.
