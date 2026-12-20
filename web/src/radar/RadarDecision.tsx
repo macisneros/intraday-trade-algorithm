@@ -8,14 +8,13 @@ import {
   Loader,
   MultiSelect,
   Paper,
-  SegmentedControl,
   SimpleGrid,
   Stack,
   Text,
   Title,
 } from '@mantine/core';
 import { guardarAjustes, obtenerRadar } from '../api/cliente';
-import { MARCOS_TEMPORALES, type RadarResponse } from '../api/tipos';
+import { type RadarResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
 import { BarraGuardarCache, BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache, useTickerCache } from '../cache/useTickerCache';
@@ -26,20 +25,10 @@ import { MapasCalor } from './MapasCalor';
 import { PosicionRapida } from './PosicionRapida';
 import { TablaRadar } from './TablaRadar';
 import { SeccionPreMarket } from '../volumen/SeccionPreMarket';
+import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { esListaTextos, usePersistente } from '../util/usePersistente';
 
-const CLAVE_MARCO = 'warren.radar.marco';
 const REFRESCO_MS = 60_000;
-
-function marcoInicial(): string {
-  try {
-    const guardado = window.localStorage.getItem(CLAVE_MARCO);
-    if (guardado && (MARCOS_TEMPORALES as readonly string[]).includes(guardado)) return guardado;
-  } catch {
-    // Sin almacenamiento local: se usa el marco por defecto.
-  }
-  return '5m';
-}
 
 function horaNy(epochSeg: number | null): string {
   if (!epochSeg) return '';
@@ -90,7 +79,7 @@ function AvisoSinVistas({ onEncender, cargando }: { onEncender: () => void; carg
 }
 
 export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number }) {
-  const [marco, setMarco] = useState<string>(marcoInicial);
+  const { marco } = useMarcoGlobal();
   const [datos, setDatos] = useState<RadarResponse | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -147,15 +136,6 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
     return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [versionAjustes]);
-
-  const cambiarMarco = (m: string) => {
-    setMarco(m);
-    try {
-      window.localStorage.setItem(CLAVE_MARCO, m);
-    } catch {
-      // Ignorado.
-    }
-  };
 
   const tickersDisponibles = useMemo(
     () => (datos ? datos.filas.map((f) => String(f.Ticker ?? '').toUpperCase()).filter(Boolean) : []),
@@ -227,13 +207,7 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
 
   return (
     <Stack gap="md">
-      <Group justify="space-between" align="flex-end" wrap="wrap">
-        <SegmentedControl
-          value={marco}
-          onChange={cambiarMarco}
-          data={MARCOS_TEMPORALES.map((m) => ({ label: m, value: m }))}
-          aria-label="Marco temporal"
-        />
+      <Group justify="flex-end" align="flex-end" wrap="wrap">
         <Group gap="xs">
           {cargando && <Loader size="xs" />}
           {datos?.descargado_en ? (

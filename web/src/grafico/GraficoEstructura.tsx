@@ -23,7 +23,8 @@ import {
   obtenerListaGraficoApi,
   obtenerRadar,
 } from '../api/cliente';
-import { MARCOS_TEMPORALES, type AvisoGrafico, type GraficoResponse, type RadarResponse } from '../api/tipos';
+import { useMarcoGlobal } from '../marco/useMarcoGlobal';
+import { type AvisoGrafico, type GraficoResponse, type RadarResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
 import { BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache } from '../cache/useTickerCache';
@@ -48,7 +49,6 @@ const AYUDA_PERFIL =
   'es la zona donde se hizo el 70% del volumen.';
 
 interface Prefs {
-  marco: string;
   modo: Modo;
   ticker: string;
   lista: string[];
@@ -60,7 +60,6 @@ interface Prefs {
 }
 
 const DEFECTO: Prefs = {
-  marco: '5m',
   modo: 'Todos los activos',
   ticker: '',
   lista: [],
@@ -77,7 +76,6 @@ function prefsIniciales(): Prefs {
   try {
     const p = JSON.parse(window.localStorage.getItem(CLAVE_PREFS) ?? '{}') as Partial<Prefs>;
     return {
-      marco: (MARCOS_TEMPORALES as readonly string[]).includes(String(p.marco)) ? String(p.marco) : DEFECTO.marco,
       modo: (MODOS as readonly string[]).includes(String(p.modo)) ? (p.modo as Modo) : DEFECTO.modo,
       ticker: typeof p.ticker === 'string' ? p.ticker : '',
       lista: Array.isArray(p.lista) ? p.lista.map(String) : [],
@@ -94,6 +92,7 @@ function prefsIniciales(): Prefs {
 
 export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: number }) {
   const [prefs, setPrefs] = useState<Prefs>(prefsIniciales);
+  const { marco } = useMarcoGlobal();
   const [radar, setRadar] = useState<RadarResponse | null>(null);
   const [datos, setDatos] = useState<GraficoResponse | null>(null);
   const [cargando, setCargando] = useState(true);
@@ -136,11 +135,11 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   // Activos del radar en este marco (y el resumen de cada uno).
   const cargarRadar = useCallback(async () => {
     try {
-      setRadar(await obtenerRadar(prefs.marco));
+      setRadar(await obtenerRadar(marco));
     } catch {
       setRadar(null);
     }
-  }, [prefs.marco]);
+  }, [marco]);
 
   const todos = useMemo(() => (radar?.filas ?? []).map((f) => String(f.Ticker ?? '')).filter(Boolean), [radar]);
   usePrecargarCache('tab4_grafico_lista', {
@@ -175,7 +174,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       try {
         const r = await obtenerGrafico(
           ticker,
-          prefs.marco,
+          marco,
           {
             nivelesHtf: prefs.nivelesHtf,
             perfilVolumen: prefs.perfil,
@@ -199,7 +198,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     },
     [
       ticker,
-      prefs.marco,
+      marco,
       prefs.nivelesHtf,
       prefs.perfil,
       prefs.inferior,
@@ -291,7 +290,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   const horasHasta = hastaFecha ? (datos?.horas_por_sesion?.[hastaFecha] ?? []) : [];
   const usarRadioRapido = prefs.modo !== 'Todos los activos' && opciones.length > 0 && opciones.length <= 12;
   const restante = cuentaAtras(datos?.cierre_vela_ms ?? null, ahora);
-  const esSwing = datos?.es_swing ?? ['4h', '1D', '1W'].includes(prefs.marco);
+  const esSwing = datos?.es_swing ?? ['4h', '1D', '1W'].includes(marco);
   const capa = (clave: keyof CapasGrafico) => ({
     checked: prefs.capas[clave],
     onChange: (v: boolean) => cambiar({ capas: { ...prefs.capas, [clave]: v } }),
@@ -306,13 +305,6 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
             Rueda del ratón = zoom · arrastrar = desplazar, como en TradingView.
           </Text>
         </div>
-        <SegmentedControl
-          size="xs"
-          data={[...MARCOS_TEMPORALES]}
-          value={prefs.marco}
-          onChange={(m) => cambiar({ marco: m })}
-          aria-label="Marco temporal"
-        />
       </Group>
 
       <Group align="flex-end" gap="md" wrap="wrap">
@@ -415,7 +407,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
           {!esSwing && desdeFecha && horasDesde.length > 0 && (
             <Select
               size="xs"
-              label={`Desde hora (${prefs.marco})`}
+              label={`Desde hora (${marco})`}
               placeholder="09:30"
               data={horasDesde}
               value={desdeHora || null}
@@ -440,7 +432,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
           {!esSwing && hastaFecha && horasHasta.length > 0 && (
             <Select
               size="xs"
-              label={`Hasta hora (${prefs.marco})`}
+              label={`Hasta hora (${marco})`}
               placeholder="Última vela"
               data={horasHasta}
               value={hastaHora || null}

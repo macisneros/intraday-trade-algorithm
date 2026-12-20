@@ -111,3 +111,47 @@ class TestApiParidadStreamlit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestApiMarcoGlobal(unittest.TestCase):
+    """⏱️ Marco Temporal Global: al cambiarlo se cargan los ajustes propios del marco, como en Streamlit."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._env = patch.dict(os.environ, _env_aislado(Path(self._tmp.name)), clear=False)
+        self._env.start()
+        self.client = TestClient(app)
+        cfg = config_persistencia.cargar_configuracion()
+        cfg["marco"] = "5m"
+        cfg["ratio_rr"] = 2.0
+        cfg["ntfy_tema"] = "tema-viejo"
+        config_persistencia.guardar_configuracion(cfg)
+        motor_estado.guardar_foto_config({"params": dict(cfg), "estado_ui": {}, "ntfy_tema": "tema-viejo"})
+
+    def tearDown(self):
+        self._env.stop()
+        self._tmp.cleanup()
+
+    def test_cambiar_marco_carga_sus_ajustes_y_conserva_los_del_anterior(self):
+        r = self.client.put("/api/ajustes", json={"stop": {"ratio_rr": 3.5}, "marco_stop": "1h"}, headers=_H)
+        self.assertEqual(r.status_code, 200, r.text)
+        r = self.client.put("/api/ajustes/marco", json={"marco": "1h"}, headers=_H)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(r.json()["cambiado"])
+        cfg = config_persistencia.cargar_configuracion()
+        self.assertEqual(cfg["marco"], "1h")
+        self.assertEqual(float(cfg["ratio_rr"]), 3.5)
+        self.assertEqual(float(cfg["config_por_marco"]["5m"]["ratio_rr"]), 2.0)
+        self.assertEqual(cfg["ntfy_tema"], "tema-viejo")
+        foto = motor_estado.leer_foto_config()
+        self.assertEqual(foto["params"]["marco"], "1h")
+        self.assertEqual(float(foto["params"]["ratio_rr"]), 3.5)
+        self.assertEqual(self.client.get("/api/config").json()["marco_activo"], "1h")
+        r = self.client.put("/api/ajustes/marco", json={"marco": "5m"}, headers=_H)
+        self.assertEqual(float(config_persistencia.cargar_configuracion()["ratio_rr"]), 2.0)
+
+    def test_marco_invalido_y_origen_externo(self):
+        self.assertEqual(self.client.put("/api/ajustes/marco", json={"marco": "2h"}, headers=_H).status_code, 422)
+        r = self.client.put("/api/ajustes/marco", json={"marco": "1h"}, headers={"Origin": "http://evil.example"})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(config_persistencia.cargar_configuracion()["marco"], "5m")

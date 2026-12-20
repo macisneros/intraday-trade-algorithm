@@ -419,7 +419,8 @@ export function BarraAjustes({ onGuardado }: Props) {
           <Accordion.Panel>
             <Stack gap="xs">
               <Text size="xs" c="dimmed">
-                El marco temporal se elige en cada pantalla (en Streamlit sigue siendo {marcoVigente}).
+                ⏱️ Marco Temporal Global: <b>{marcoVigente}</b> (se cambia arriba, junto al título). Los ajustes por marco se
+                abren en ese marco.
               </Text>
               <Switch
                 label="🔁 Actualizar automáticamente"

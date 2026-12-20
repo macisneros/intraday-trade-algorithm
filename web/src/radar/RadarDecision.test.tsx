@@ -1,9 +1,10 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RadarResponse } from '../api/tipos';
 import { RadarDecision } from './RadarDecision';
+import { MarcoGlobalProvider, SelectorMarcoGlobal } from '../marco/MarcoGlobal';
 
 class WsSilencioso {
   static readonly CONNECTING = 0;
@@ -127,6 +128,13 @@ describe('RadarDecision', () => {
           tope_exposicion: 12500,
         });
       }
+      if (url === '/api/ajustes/marco' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as { marco: string };
+        return jsonResponse({ ok: true, marco: body.marco, cambiado: true, motor_avisado: true });
+      }
+      if (url === '/api/config') {
+        return jsonResponse({ marco_activo: '5m', marcos_validos: [], ntfy_tema_configurado: false, config: { marco: '5m' } });
+      }
       if (url === '/api/posiciones' && init?.method === 'POST') {
         return jsonResponse({ mensaje: '✅ Posición AAPL (SHORT) registrada.' });
       }
@@ -163,13 +171,23 @@ describe('RadarDecision', () => {
     expect(screen.queryByLabelText('Filtrar por veredicto')).not.toBeInTheDocument();
   });
 
-  it('cambia de marco y lo recuerda', async () => {
+  it('sigue el ⏱️ Marco Temporal Global de la cabecera, lo guarda y lo recuerda', async () => {
     const user = userEvent.setup();
-    renderRadar();
+    render(
+      <MantineProvider defaultColorScheme="dark" forceColorScheme="dark">
+        <MarcoGlobalProvider>
+          <SelectorMarcoGlobal />
+          <RadarDecision />
+        </MarcoGlobalProvider>
+      </MantineProvider>,
+    );
     await screen.findByText('Cuadro Detallado de Ejecución y Sizing');
-    await user.click(screen.getByText('1h'));
+    expect(screen.queryByLabelText('Marco temporal')).not.toBeInTheDocument();
+    await user.click(within(screen.getByLabelText('Marco Temporal Global')).getByText('1h'));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/radar/1h', expect.anything()));
-    expect(window.localStorage.getItem('warren.radar.marco')).toBe('1h');
+    const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/ajustes/marco' && i?.method === 'PUT');
+    expect(JSON.parse(String(put![1].body))).toEqual({ marco: '1h' });
+    expect(window.localStorage.getItem('warren.marco')).toBe('1h');
   });
 
   it('explica cuando el marco no está disponible', async () => {

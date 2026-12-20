@@ -278,6 +278,20 @@ def restablecer_ajustes(payload: RestablecerBody, request: Request) -> dict:
     return config_escritura.restablecer_valores_por_defecto(conservar_tickers=payload.conservar_tickers)
 
 
+class CambioMarcoBody(BaseModel):
+    marco: str
+
+
+@router.put("/ajustes/marco")
+def cambiar_marco(payload: CambioMarcoBody, request: Request) -> dict:
+    """⏱️ Marco Temporal Global: lo guarda y carga los ajustes propios de ese marco."""
+    _exigir_origen_local(request)
+    try:
+        return config_escritura.cambiar_marco_vigente(payload.marco)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 class CambioTemaNtfy(BaseModel):
     tema: str = ""
 

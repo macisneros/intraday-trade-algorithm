@@ -274,6 +274,11 @@ export async function cambiarTemaNtfy(tema: string): Promise<{ ntfy_tema_configu
   return enviarJson('/api/ajustes/ntfy-tema', 'PUT', { tema });
 }
 
+/** ⏱️ Marco Temporal Global: lo guarda y carga los ajustes propios de ese marco. */
+export async function cambiarMarcoGlobal(marco: string): Promise<{ ok: boolean; marco: string; cambiado: boolean; motor_avisado: boolean }> {
+  return enviarJson('/api/ajustes/marco', 'PUT', { marco });
+}
+
 export async function obtenerMacro(): Promise<MacroResponse> {
   return fetchJson<MacroResponse>('/api/ajustes/macro');
 }

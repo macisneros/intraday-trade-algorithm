@@ -9,7 +9,6 @@ import {
   Loader,
   NumberInput,
   Paper,
-  SegmentedControl,
   Select,
   SimpleGrid,
   Stack,
@@ -18,7 +17,8 @@ import {
   Title,
 } from '@mantine/core';
 import { guardarConfig1RCalibracionApi, obtenerCalibracionSenales } from '../api/cliente';
-import { MARCOS_TEMPORALES, type BinCalibracion, type CalibracionResponse } from '../api/tipos';
+import { useMarcoGlobal } from '../marco/useMarcoGlobal';
+import { type BinCalibracion, type CalibracionResponse } from '../api/tipos';
 import { METODOS_SL, camposDeMetodo } from '../ajustes/campos';
 
 const SENTINEL_ACTUAL = '__ACTUAL__';
@@ -105,11 +105,17 @@ function CurvaCalibracionSvg({
 }
 
 export function PanelCalibracion() {
-  const [marco, setMarco] = useState<string>('5m');
+  const { marco } = useMarcoGlobal();
   const [fuente, setFuente] = useState<'combinado' | 'historial'>('combinado');
   const [objetivoR, setObjetivoR] = useState<number | undefined>(undefined);
   const [soloMarco, setSoloMarco] = useState(true);
   const [activo, setActivo] = useState('Todos');
+  // Al cambiar el marco global, el activo elegido puede no existir en el nuevo marco.
+  const [marcoPrevio, setMarcoPrevio] = useState(marco);
+  if (marcoPrevio !== marco) {
+    setMarcoPrevio(marco);
+    setActivo('Todos');
+  }
   const [veredicto, setVeredicto] = useState('Ambos');
   const [ajustesObj, setAjustesObj] = useState(SENTINEL_ACTUAL);
   const [slCfgEdit, setSlCfgEdit] = useState<Record<string, unknown>>({});
@@ -217,16 +223,9 @@ export function PanelCalibracion() {
       <Stack gap="sm">
         <Group justify="space-between" align="center" wrap="wrap">
           <Title order={5}>🎯 Probabilidad Calibrada (Confluencia → {etqR} antes de -1R)</Title>
-          <SegmentedControl
-            size="xs"
-            data={[...MARCOS_TEMPORALES]}
-            value={marco}
-            onChange={(m) => {
-              setMarco(m);
-              setActivo('Todos');
-            }}
-            aria-label="Marco de calibración"
-          />
+          <Text size="sm" c="dimmed">
+            Marco {marco}
+          </Text>
         </Group>
 
         <Group align="flex-end" gap="sm" wrap="wrap">

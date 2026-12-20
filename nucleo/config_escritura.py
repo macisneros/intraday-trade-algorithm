@@ -498,6 +498,44 @@ def copiar_ajustes_entre_marcos(origen: str, destino: str) -> dict:
     }
 
 
+def cambiar_marco_vigente(nuevo: str) -> dict:
+    """⏱️ Marco Temporal Global: lo guarda y carga los ajustes propios de ese marco (como Streamlit al
+    cambiar el selector): stop y R:R, 🔧 Ajustes Avanzados y 🔔 Notificaciones del marco pasan al primer
+    nivel. Antes guarda los del marco anterior en su entrada si aún no la tenía, para no perderlos."""
+    nuevo = str(nuevo or "").strip()
+    if nuevo not in MARCOS:
+        raise ValueError(f"marco inválido; valores válidos: {', '.join(MARCOS)}")
+    with _LOCK:
+        cfg = config_persistencia.cargar_configuracion()
+        previo = str(cfg.get("marco", "") or "")
+        if previo == nuevo:
+            return {"ok": True, "marco": nuevo, "cambiado": False, "motor_avisado": False}
+
+        por_marco = config_por_marco.normalizar(cfg.get(config_por_marco.CLAVE_CFG))
+        por_ntfy = config_por_marco.normalizar_ntfy(cfg.get(config_por_marco.CLAVE_NTFY))
+        actuales = {k: copy.deepcopy(cfg[k]) for k in config_por_marco.CLAVES_POR_MARCO if k in cfg}
+        ntfy_actuales = {k: copy.deepcopy(cfg[k]) for k in config_por_marco.CLAVES_NTFY_MARCO if k in cfg}
+        if previo in MARCOS:
+            por_marco.setdefault(previo, copy.deepcopy(actuales))
+            por_ntfy.setdefault(previo, copy.deepcopy(ntfy_actuales))
+        # Un marco sin ajustes propios empieza con los actuales (igual que la primera vez en Streamlit).
+        por_marco.setdefault(nuevo, copy.deepcopy(actuales))
+        por_ntfy.setdefault(nuevo, copy.deepcopy(ntfy_actuales))
+        cfg.update(copy.deepcopy(por_marco[nuevo]))
+        cfg.update(copy.deepcopy(por_ntfy[nuevo]))
+        cfg[config_por_marco.CLAVE_CFG] = por_marco
+        cfg[config_por_marco.CLAVE_NTFY] = por_ntfy
+        cfg["marco"] = nuevo
+
+        config_persistencia.guardar_configuracion(cfg)
+        foto = motor_estado.leer_foto_config()
+        motor_avisado = isinstance(foto, dict) and isinstance(foto.get("params"), dict)
+        if motor_avisado:
+            motor_estado.guardar_foto_config(foto_desde_config(cfg, foto))
+        motor_estado.marcar_config_externa("api")
+    return {"ok": True, "marco": nuevo, "cambiado": True, "motor_avisado": bool(motor_avisado)}
+
+
 def foto_desde_config(cfg: dict, foto: dict) -> dict:
     """Foto del motor para una configuración completa del archivo (restablecer o deshacer un Chunckie).
 

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Divider, Group, Loader, Pagination, SegmentedControl, Select, Stack, Text, Title } from '@mantine/core';
+import { Alert, Divider, Group, Loader, Pagination, Select, Stack, Text, Title } from '@mantine/core';
 import { obtenerVolumen } from '../api/cliente';
-import { MARCOS_TEMPORALES, type VolumenResponse } from '../api/tipos';
+import { type VolumenResponse } from '../api/tipos';
+import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { useEventosWs } from '../api/useEventosWs';
 import { BarraGuardarCache } from '../cache/TickerCache';
 import { ordenarFilas, type DireccionOrden } from '../radar/formato';
@@ -15,7 +16,6 @@ const REFRESCO_MS = 60_000;
 const TAMANOS = ['10', '25', '50', 'Todos'];
 
 interface Prefs {
-  marco: string;
   tamano: string;
 }
 
@@ -23,16 +23,16 @@ function prefsIniciales(): Prefs {
   try {
     const p = JSON.parse(window.localStorage.getItem(CLAVE_PREFS) ?? '{}') as Partial<Prefs>;
     return {
-      marco: (MARCOS_TEMPORALES as readonly string[]).includes(String(p.marco)) ? String(p.marco) : '5m',
       tamano: TAMANOS.includes(String(p.tamano)) ? String(p.tamano) : '25',
     };
   } catch {
-    return { marco: '5m', tamano: '25' };
+    return { tamano: '25' };
   }
 }
 
 export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: number }) {
   const [prefs, setPrefs] = useState<Prefs>(prefsIniciales);
+  const { marco } = useMarcoGlobal();
   const [datos, setDatos] = useState<VolumenResponse | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -59,7 +59,7 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
       abortRef.current = ctrl;
       if (!silencioso) setCargando(true);
       try {
-        const r = await obtenerVolumen(prefs.marco, ctrl.signal);
+        const r = await obtenerVolumen(marco, ctrl.signal);
         if (!ctrl.signal.aborted) {
           setDatos(r);
           setError(null);
@@ -70,7 +70,7 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
         if (!ctrl.signal.aborted) setCargando(false);
       }
     },
-    [prefs.marco],
+    [marco],
   );
 
   useEffect(() => {
@@ -137,16 +137,6 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
         <Group align="flex-end" gap="sm">
           {cargando ? <Loader size="xs" mb={10} /> : null}
         </Group>
-        <SegmentedControl
-          size="xs"
-          data={[...MARCOS_TEMPORALES]}
-          value={prefs.marco}
-          onChange={(m) => {
-            cambiar({ marco: m });
-            setPagina(1);
-          }}
-          aria-label="Marco temporal"
-        />
       </Group>
       <Text size="xs" c="dimmed">
         El filtro, el orden (clic en una columna) y la página se aplican a las dos tablas a la vez. El escáner usa siempre las
