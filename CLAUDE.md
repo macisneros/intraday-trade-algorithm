@@ -1,0 +1,132 @@
+# CLAUDE.md — Warren Strategy
+
+Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**, plataforma de análisis de trading multi-timeframe (`5m`, `15m`, `1h`, `4h`, `1D`, `1W`) en **Python 3.12 + Streamlit 1.67**, compatible con **macOS y Windows** y en preparación para una futura migración a **FastAPI + React**.
+
+---
+
+## 1. Mapa del proyecto
+
+### Raíz (`/`)
+| Archivo | Responsabilidad |
+|---|---|
+| `iniciar.sh` / `iniciar.bat` / `iniciar.command` | Lanzadores recomendados (Linux/Mac/Windows): inician `motor.py` en segundo plano y la interfaz Streamlit; al cerrar la UI detienen ambos. |
+| `motor.py` | Proceso independiente en segundo plano: latido periódico, ciclo en vivo cada cierre de vela dentro de horario NY (regular o extendido), reevaluación ~3 s tras cambios de ajustes/notificaciones y procesamiento de la cola de trabajos retrospectivos. |
+| `main.py` | Entrada CLI (modo consola) y lanzador `--ui` (solo Streamlit, sin motor). |
+| `config.py` | Valores por defecto del sistema (watchlist, riesgo, 6 métodos SL, filtros, desaceleración, divergencia, macro, sincronización). |
+| `market_data.py` | Descarga `5m`/`1d`/`1wk` con `yfinance`, remuestreo alineado a `09:30 NY` (`15m`, `1h`, `4h`) y cálculo de indicadores técnicos. |
+| `scanner.py` | Escáner de actividad institucional (RVOL por franja horaria, apertura, ORB y Pre-Market). |
+| `intraday_advisor.py` | Motor central `MultiTimeframeIntradayAdvisor`: confluencia ponderada `[-10, +10]`, filtros de calidad, sizing y veredictos. |
+| `stop_loss_calculator.py` | Calculadora unificada de los 6 métodos de Stop Loss, cantidad de acciones, TP y riesgo USD. |
+| `sl_live_sync.py` | Lectura en vivo de parámetros de riesgo/SL desde `st.session_state`/params y recálculo de filas de ejecución. |
+| `signal_history.py` | Historial de señales en SQLite (`senales_historial.db` + copia CSV), grabación en vivo, barrido retrospectivo y seguimiento. |
+| `sync_scheduler.py` | Reloj de sincronización alineado al cierre de vela en `America/New_York` y ventana de mercado (regular `09:30–16:05` / extendido `04:00–20:05`, L–V). |
+| `replay_engine.py` | Motor de Modo Replay (viaje en el tiempo sin sesgo futuro en los 6 marcos). |
+| `positions_manager.py` | Gestión y persistencia de posiciones reales y ficticias (`user_positions.json`), evaluación de SL/TP/+1R/condiciones de cierre y resumen de diario. |
+| `escritura_atomica.py` | Escritura atómica mediante archivo temporal + `os.replace` (segura frente a cortes y concurrencia). |
+| `notifications.py` | Cliente `ntfy` legado (respaldo CLI). |
+
+### `advisor/` (lógica pura de señales, sin Streamlit)
+- `advisor/indicadores_estrategias.py`: 6 estrategias (`E1..E6`), 4 indicadores (`I1..I4`), régimen de mercado y calidad de vela.
+- `advisor/contexto_evaluador.py`: niveles clave, espacio libre al TP, alineación MTF, filtro `1D`, moduladores y contexto macro.
+- `advisor/desaceleracion.py`: máquina de estados de desaceleración (`COMPRA/VENTA DESACELERANDO`), absorción, pausa sana y quiebre brusco.
+- `advisor/calibracion_probabilidad.py`: calibración de probabilidad de éxito (isotónica + Wilson) por múltiplo `+R`, método, activo y dirección.
+- `advisor/niveles_htf.py`: detección informativa de niveles de día/semana/mes anteriores cerca del precio.
+- `advisor/perfil_volumen.py`: perfil de volumen de la sesión regular (VAH, VAL, POC).
+
+### `nucleo/` (lógica compartida sin interfaz Streamlit)
+- `nucleo/motor_estado.py`: latido del motor, foto de configuración compartida (`config_interfaz.pkl`), velas/tableros publicados (`datos_vivo.pkl`) y rutas compartidas de historial móvil.
+- `nucleo/ciclo_vivo.py`: ciclo en vivo sin interfaz (descargar velas → evaluar marcos vigilados → grabar señales → enviar notificaciones `ntfy`).
+- `nucleo/cola_trabajos.py`: cola persistente en SQLite (`.motor/cola_trabajos.db`) para encargos de la interfaz al motor (grabaciones retrospectivas).
+
+### `ui/` (interfaz Streamlit y módulos de apoyo)
+- `ui/app.py`: controlador principal Streamlit, recarga automática por `mtime` (`_ORDEN_RECARGA`), KPIs, pestañas y `@st.fragment` en vivo.
+- `ui/state_manager.py`: carga/guardado en `user_config.csv`, sincronización con `st.session_state`, editores vivos de condiciones de cierre y callbacks del radar.
+- `ui/config_por_marco.py` y `ui/cambios_pendientes.py`: ajustes independientes por marco temporal y aviso de cambios sin guardar / botón «Descartar cambios».
+- `ui/presets_manager.py` y `ui/sidebar_presets.py`: gestión y UI de presets parciales («Chunckies»).
+- `ui/notifications_ntfy.py`, `ui/historial_notificaciones.py`, `ui/movimientos_fuertes.py`, `ui/alcances_avisos.py`, `ui/panel_notificaciones.py`, `ui/browser_notifications.py`: subsistema completo de notificaciones móvil (`ntfy`), navegador (toasts + Web Audio) e historial SQLite.
+- `ui/market_service.py`, `ui/ticker_cache.py`, `ui/retro_background.py`, `ui/replay_prefetch.py`, `ui/tareas_fondo.py`: descarga/caché de velas, caché de tickers y tareas en segundo plano.
+- `ui/sidebar_view.py`, `ui/sidebar_general.py`, `ui/sidebar_riesgo_macro.py`, `ui/sidebar_alertas_ntfy.py`, `ui/sidebar_helpers.py`: barra lateral.
+- `ui/tab_decision_view.py`, `ui/tab_portafolio_view.py`, `ui/portafolio_sectores.py`, `ui/tab_escaner_velas_view.py`, `ui/tab_historial_view.py`, `ui/tab_posiciones_view.py`, `ui/charts_view.py`, `ui/table_controls.py`, `ui/autoajuste_tablas.py`: vistas de las 6 pestañas, gráficas Plotly y controles de tablas.
+
+### `tests/` (95 pruebas en 8 archivos `unittest.TestCase`)
+- `test_desaceleracion.py` (19), `test_grabar_direccion.py` (5), `test_multiplicador_estructura.py` (10), `test_nuevas_features.py` (11), `test_posiciones.py` (33), `test_presets_y_reset.py` (6), `test_retro_horario_cache.py` (4), `test_sync_scheduler.py` (7).
+
+---
+
+## 2. Cómo arrancar la aplicación
+
+### Modo normal (motor + interfaz)
+- **macOS / Linux:** `./iniciar.sh` (o doble clic en `iniciar.command` en macOS).
+- **Windows:** `iniciar.bat`.
+- Solo interfaz (sin motor): `./iniciar.sh --sin-motor` o `iniciar.bat --sin-motor`.
+
+### Arranque manual para pruebas / desarrollo
+- **Interfaz en puerto alternativo** (NUNCA usar el puerto `8510`, pertenece a otro proyecto):
+  ```bash
+  .venv/bin/python -m streamlit run ui/app.py --server.port 8534 --server.headless true
+  ```
+  En Windows:
+  ```bat
+  .venv\Scripts\python -m streamlit run ui\app.py --server.port 8534 --server.headless true
+  ```
+- **Motor en segundo plano:**
+  ```bash
+  .venv/bin/python motor.py            # bucle continuo
+  .venv/bin/python motor.py --una-vez  # un solo ciclo (usar TRADING_MOTOR_DIR temporal al probar)
+  ```
+
+---
+
+## 3. Cómo ejecutar las pruebas (siempre aisladas)
+
+Los 8 archivos de `tests/` usan `unittest.TestCase` (sin necesidad de instalar `pytest` en `.venv`):
+
+- **macOS / Linux:**
+  ```bash
+  TMP=$(mktemp -d)
+  TRADING_CONFIG_CSV="$TMP/user_config.csv" \
+  TRADING_SIGNALS_CSV="$TMP/senales.csv" \
+  TRADING_MOTOR_DIR="$TMP/motor" \
+  TRADING_NTFY_DIR="$TMP/ntfy" \
+  TRADING_POSITIONS_JSON="$TMP/positions.json" \
+  TRADING_PRESETS_JSON="$TMP/presets.json" \
+  TRADING_TICKER_CACHE_JSON="$TMP/ticker_cache.json" \
+  .venv/bin/python -m unittest discover -s tests
+  rm -rf "$TMP"
+  ```
+  > Nota: **no** exportar `TRADING_DB_PATH` globalmente al correr toda la suite, porque `SignalHistoryManager.ruta_db()` prioriza `TRADING_DB_PATH` sobre el `TRADING_SIGNALS_CSV` temporal que parchea cada test individual. Con `TRADING_SIGNALS_CSV` temporal, los tests sin parche escriben en `$TMP/senales.db` y los que parchean `TRADING_SIGNALS_CSV` usan su propio `.db` aislado.
+
+- **Windows (PowerShell):**
+  ```powershell
+  .venv\Scripts\python -m unittest discover -s tests
+  ```
+  (siempre definiendo variables `TRADING_*` hacia un directorio temporal).
+
+---
+
+## 4. Reglas obligatorias y archivos prohibidos
+
+### Datos personales y archivos prohibidos
+- **NUNCA** modificar, mover, borrar ni subir a git: `.streamlit/secrets.toml`, `*.db`, `*.csv` de datos, `user_config.csv`, `.ticker_cache.json`, `.ntfy_*`, `.notificaciones.db*`, `.motor/`, `user_positions.json`, `user_presets.json`.
+- Las pruebas y scripts deben redirigir siempre toda escritura mediante variables de entorno:
+  `TRADING_CONFIG_CSV`, `TRADING_DB_PATH`, `TRADING_SIGNALS_CSV`, `TRADING_MOTOR_DIR`, `TRADING_NTFY_DIR`, `TRADING_POSITIONS_JSON`, `TRADING_PRESETS_JSON`, `TRADING_TICKER_CACHE_JSON`.
+- **NUNCA** enviar notificaciones reales a `ntfy` (ni siquiera de prueba).
+- **NUNCA** detener procesos que no hayas iniciado tú (la app real y el motor pueden estar corriendo). No usar el puerto `8510`.
+
+### Reglas de ingeniería y git
+- Trabajar en rama dedicada (nunca commit directo en `main`, nunca `push` ni `merge` sin permiso).
+- Commits pequeños e incrementales, **sin** `Co-Authored-By` ni atribución a IA.
+- **Compatibilidad Windows:** usar `pathlib.Path`, evitar comandos exclusivos de macOS y rutas hardcodeadas con `/`.
+- **Sin dependencias nuevas** sin aprobación previa.
+- **Refactorización pura:** no cambiar comportamiento, textos visibles, claves de configuración, formatos de archivos guardados ni esquema SQLite; no borrar funciones, opciones ni pruebas.
+- **Recarga en caliente:** cualquier módulo nuevo añadido en `nucleo/` o `ui/` debe registrarse en orden de dependencias dentro de `_ORDEN_RECARGA` en `ui/app.py`.
+
+---
+
+## 5. Comportamientos críticos que deben permanecer intactos
+
+- **Ajustes por marco temporal (`5m`, `15m`, `1h`, `4h`, `1D`, `1W`):** cada marco conserva sus propios ajustes de evaluación, stop y notificaciones; guardar con datos incompletos no debe vaciar ni sobreescribir otros marcos; aviso de «Cambios sin guardar» y botón «Descartar cambios».
+- **Motor (`motor.py` + `nucleo/`):** evalúa y avisa únicamente dentro del horario elegido (regular `09:30–16:05 NY` o extendido `04:00–20:05 NY`, lunes a viernes) y reevalúa ~3 s después de cambiar cualquier ajuste de evaluación o notificaciones (`firma_eval` + `firma_notificaciones`).
+- **Notificaciones:** sin duplicados, regla de los 20 minutos al volver a un marco, resumen de señales vigentes (al abrir, al cambiar ajustes o alcance, con los grupos `"Terminadas en esta vela"`, `"Ya no vigentes con estos ajustes"` y `"Siguen vigentes, pero ya no se avisan"`), resumen pendiente que sobrevive a recargas, modo silencioso fuera de horario, vela y `"desde…"` en cada aviso, copia móvil recortada al límite de ntfy (`3500` bytes) y copia web/SQLite completa.
+- **Historial en SQLite (`.notificaciones.db`):** filtros por marco, tipo, activo y fecha NY; notificaciones largas colapsables (>8 líneas → 6 visibles + `"Ver N más"`).
+- **Movimientos fuertes, desaceleración, posible divergencia y posiciones:** mismas condiciones, encabezados y avisos.
