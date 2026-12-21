@@ -27,6 +27,7 @@ import type { EstadoReplayResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
 import { BotonCargarCache } from '../cache/TickerCache';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
+import { cancelarPasoReplay, iniciarPasoReplay, pasoReplayAplicado } from '../replay/cargaReplay';
 
 interface Props {
   tickersRadar: string[];
@@ -184,6 +185,7 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
       window.dispatchEvent(new CustomEvent('warren:replay-cambiado', { detail: { origen: 'seccion' } }));
       onCambioReplay();
     } catch (e) {
+      cancelarPasoReplay();
       setFeedback({ color: 'red', texto: e instanceof Error ? e.message : 'No se pudo actualizar Modo Replay.' });
     } finally {
       setOcupado(false);
@@ -199,6 +201,34 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
       if (exacto) return exacto;
     }
     return tomarUltimo ? delDia[delDia.length - 1] : delDia[0];
+  };
+
+  // Como en Streamlit, «Desde fecha / Hora NY» es la vela del Replay: cambiarlos aquí mueve también
+  // la barra morada (y las pestañas) a ese instante.
+  const moverReplayA = async (iso: string | null) => {
+    if (!iso || !datos?.modo_replay || iso === datos.replay_ts_iso) return;
+    ultimoTsReplayRef.current = iso;
+    if (datos.es_intradia) horaSincronizadaRef.current = iso.slice(11, 16);
+    iniciarPasoReplay();
+    await actualizarReplay({ replay_ts_iso: iso });
+    pasoReplayAplicado();
+  };
+
+  const cambiarDesdeFecha = (f: string) => {
+    setDesdeFecha(f);
+    if (!datos?.modo_replay) return;
+    // Misma hora si existe ese día; si no, la última vela del día (igual que la barra de Replay).
+    const delDia = datos.instantes_iso.filter((iso) => iso.startsWith(f));
+    if (!delDia.length) return;
+    const iso = (datos.es_intradia && desdeHora ? delDia.find((x) => x.slice(11, 16) === desdeHora) : undefined) ?? delDia[delDia.length - 1];
+    if (datos.es_intradia) setDesdeHora(iso.slice(11, 16));
+    void moverReplayA(iso);
+  };
+
+  const cambiarDesdeHora = (h: string) => {
+    setDesdeHora(h);
+    if (!datos?.modo_replay) return;
+    void moverReplayA(resolverIso(desdeFecha, h, false));
   };
 
   const iniciarRetro = async () => {
@@ -461,7 +491,7 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
           label="Desde fecha"
           data={datos?.fechas_disponibles ?? []}
           value={desdeFecha || null}
-          onChange={(v) => v && setDesdeFecha(v)}
+          onChange={(v) => v && cambiarDesdeFecha(v)}
           allowDeselect={false}
           style={{ flex: 1 }}
         />
@@ -471,7 +501,7 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
             label="Hora NY"
             data={horasDesde}
             value={desdeHora || null}
-            onChange={(v) => v && setDesdeHora(v)}
+            onChange={(v) => v && cambiarDesdeHora(v)}
             allowDeselect={false}
             w={92}
           />
