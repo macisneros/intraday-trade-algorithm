@@ -38,9 +38,9 @@ _ESTADO: dict[str, Any] = {
     "hilo": None,
 }
 # Tras la última petición, esperar esto antes de calcular (las pestañas piden justo después del paso).
-_REPOSO_SEG = 0.5
+_REPOSO_SEG = 0.3
 _ESPERA_MAX_SEG = 60.0
-_VECINAS = (1, -1, 2, 3)
+_VECINAS = (1, 2, -1, 3)
 
 
 # ---------------------------------------------------------------- peticiones en curso (middleware)
@@ -92,7 +92,20 @@ def _copiar(recorte: dict) -> dict:
     }
 
 
-def recorte(datos_raw: dict, ts_iso: str, marco: str) -> dict:
+def _ajustes_eval(marco: str, ts_iso: str, ficticias: bool | None):
+    """(params_m, estado_ui, firma) con que el Radar evaluará este instante, para adelantarlo."""
+    if ficticias is None:
+        return None
+    try:
+        from api.rutas.radar import ajustes_evaluacion_replay
+
+        aj = ajustes_evaluacion_replay(str(marco), str(ts_iso), bool(ficticias))
+        return None if aj is None else (aj[2], aj[3], aj[4])
+    except Exception:
+        return None
+
+
+def recorte(datos_raw: dict, ts_iso: str, marco: str, ficticias: bool | None = None) -> dict:
     """Datos de `datos_raw` recortados a `ts_iso` sin fuga futura (una copia propia para quien llama)."""
     from replay_engine import recortar_datos_mtf_en_instante
 
@@ -114,7 +127,18 @@ def recorte(datos_raw: dict, ts_iso: str, marco: str) -> dict:
             ev.wait(_ESPERA_MAX_SEG)
             continue
         try:
-            res = recortar_datos_mtf_en_instante(datos_raw, ts_iso, marco_activo=marco)
+            from api import replay_paralelo
+
+            # Repartido entre varios núcleos si se puede; si no, en este proceso como siempre.
+            res = replay_paralelo.recortar(
+                datos_raw,
+                replay_paralelo.clave_datos(clave[0]),
+                str(ts_iso),
+                str(marco),
+                eval_ajustes=_ajustes_eval(marco, ts_iso, ficticias),
+            )
+            if not res:
+                res = recortar_datos_mtf_en_instante(datos_raw, ts_iso, marco_activo=marco)
             with _COND:
                 _RECORTES[clave] = (datos_raw, res)
                 while len(_RECORTES) > _MAX_RECORTES:
@@ -126,6 +150,13 @@ def recorte(datos_raw: dict, ts_iso: str, marco: str) -> dict:
             ev.set()
 
 
+def tiene_recorte(datos_raw: dict, ts_iso: str, marco: str) -> bool:
+    """Indica si este instante ya se recortó por aquí (y por tanto también en los procesos auxiliares)."""
+    clave = (_firma_datos(datos_raw), str(ts_iso), str(marco))
+    with _COND:
+        return clave in _RECORTES
+
+
 # ---------------------------------------------------------------- precálculo de vecinas
 def reiniciar() -> None:
     """Vacía la cola y los recortes guardados (al salir de Replay y en pruebas)."""
@@ -135,6 +166,9 @@ def reiniciar() -> None:
         _ESTADO["trabajo"] = None
         _RECORTES.clear()
         _COND.notify_all()
+    from api import replay_paralelo
+
+    replay_paralelo.cerrar()
 
 
 def programar(datos_raw: dict, tickers, marco_tab: str, marco_paso: str, ts_actual: str, ficticias: bool) -> None:
@@ -198,8 +232,11 @@ def _trabajador() -> None:
         if not trabajo or not _esperar_reposo(generacion):
             continue
         try:
-            datos = recorte(trabajo["datos_raw"], ts_iso, trabajo["marco"])
-            if not datos or not _esperar_reposo(generacion):
+            datos = recorte(trabajo["datos_raw"], ts_iso, trabajo["marco"], ficticias=trabajo["ficticias"])
+            # La evaluación ya se lanzó en los procesos auxiliares junto al recorte: recogerla sin esperar más.
+            with _COND:
+                obsoleto = _ESTADO["generacion"] != generacion
+            if not datos or obsoleto:
                 continue
             from api.rutas.radar import precalentar_evaluacion_replay
 

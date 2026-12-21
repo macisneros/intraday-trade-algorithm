@@ -467,6 +467,20 @@ class MarketDataService:
         datos_mtf: dict,
         estado_ui: dict | None = None,
     ) -> tuple[MultiTimeframeIntradayAdvisor, pd.DataFrame, pd.DataFrame]:
+        advisor = cls.construir_advisor(params, estado_ui)
+        cuadro_ind, cuadro_est = advisor.generar_tableros(
+            datos_mtf, params["tickers"], marco=params["marco"]
+        )
+
+        return advisor, cuadro_ind, cuadro_est
+
+    @classmethod
+    def construir_advisor(
+        cls,
+        params: dict,
+        estado_ui: dict | None = None,
+    ) -> MultiTimeframeIntradayAdvisor:
+        """Evaluador configurado con `params` y `estado_ui` (sin evaluar todavía ningún activo)."""
         ss = {} if estado_ui is None else estado_ui
         ponderacion_activa = bool(
             ss.get(
@@ -654,11 +668,7 @@ class MarketDataService:
             ),
         )
 
-        cuadro_ind, cuadro_est = advisor.generar_tableros(
-            datos_mtf, params["tickers"], marco=params["marco"]
-        )
-
-        return advisor, cuadro_ind, cuadro_est
+        return advisor
 
     @classmethod
     def evaluar_motor_para_posiciones(

@@ -1572,8 +1572,21 @@ class MultiTimeframeIntradayAdvisor(
         tickers: list[str] | None = None,
         marco: str = "5m",
     ) -> tuple[pd.DataFrame, pd.DataFrame]:
-        filas_ind = []
-        filas_est = []
+        filas = self.filas_tableros(datos_mtf, tickers, marco=marco)
+        return self.tableros_desde_filas([f[1] for f in filas], [f[2] for f in filas])
+
+    def filas_tableros(
+        self,
+        datos_mtf: dict,
+        tickers: list[str] | None = None,
+        marco: str = "5m",
+    ) -> list[tuple[str, dict, dict]]:
+        """Filas `(ticker, fila_ind, fila_est)` de los activos evaluables, en el orden de `tickers`.
+
+        Cada activo se evalúa por separado (solo comparte la referencia de SPY), así que se puede
+        repartir por grupos de activos y unir después en el mismo orden con `tableros_desde_filas`.
+        """
+        filas: list[tuple[str, dict, dict]] = []
 
         es_swing = self.estilo_de_marco(marco) == "Swing Trading"
         min_velas_marco = 4 if marco == "4h" else (3 if marco == "1W" else 10)
@@ -1614,9 +1627,11 @@ class MultiTimeframeIntradayAdvisor(
                 df_spy=df_spy_marco,
             )
             if fila_ind is not None and fila_est is not None:
-                filas_ind.append(fila_ind)
-                filas_est.append(fila_est)
+                filas.append((ticker, fila_ind, fila_est))
+        return filas
 
+    def tableros_desde_filas(self, filas_ind: list[dict], filas_est: list[dict]) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Cuadro de indicadores y de estrategias a partir de las filas de `filas_tableros`."""
         df_ind = pd.DataFrame(filas_ind)
         df_est = pd.DataFrame(filas_est)
         if not df_est.empty and "Acciones" in df_est.columns:

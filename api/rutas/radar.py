@@ -357,11 +357,62 @@ def _tableros_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dic
             return valor[0], valor[1], valor[2], "calculado"
         from nucleo.market_service import MarketDataService
 
+        if replay_ts:
+            # ⏪ Replay: repartir la evaluación entre varios núcleos (mismo resultado, más rápido).
+            en_paralelo = _evaluar_replay_en_paralelo(paquete, params_m, estado_ui, marco, replay_ts)
+            if en_paralelo is not None:
+                _cache_put(_CACHE_EVAL, clave, en_paralelo)
+                return en_paralelo[0], en_paralelo[1], en_paralelo[2], "calculado"
         advisor, cuadro_ind, cuadro_est = MarketDataService.construir_advisor_y_tableros(
             params=params_m, datos_mtf=datos_mtf, estado_ui=copy.deepcopy(estado_ui)
         )
         _cache_put(_CACHE_EVAL, clave, (advisor, cuadro_ind, cuadro_est))
         return advisor, cuadro_ind, cuadro_est, "calculado"
+
+
+def _evaluar_replay_en_paralelo(paquete: dict, params_m: dict, estado_ui: dict, marco: str, replay_ts: str):
+    """(advisor, cuadro_ind, cuadro_est) evaluados en los procesos auxiliares del Replay, o None."""
+    try:
+        from api import replay_paralelo, replay_precalculo
+        from nucleo.market_service import MarketDataService
+
+        datos_raw = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
+        if not replay_precalculo.tiene_recorte(datos_raw, replay_ts, marco):
+            return None
+        clave = replay_paralelo.clave_datos(replay_precalculo._firma_datos(datos_raw))
+        filas = replay_paralelo.evaluar(
+            datos_raw, clave, replay_ts, marco, params_m, estado_ui, firma=_firma(params_m, estado_ui)
+        )
+        if filas is None:
+            return None
+        advisor = MarketDataService.construir_advisor(params_m, copy.deepcopy(estado_ui))
+        cuadro_ind, cuadro_est = advisor.tableros_desde_filas([f[1] for f in filas], [f[2] for f in filas])
+        return advisor, cuadro_ind, cuadro_est
+    except Exception:
+        return None
+
+
+def ajustes_evaluacion_replay(marco: str, ts_iso: str, ficticias: bool):
+    """(foto, paquete, params_m, estado_ui, firma) con que `GET /api/radar/{marco}` evalúa ese instante del Replay, o None."""
+    foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
+    if not isinstance(foto, dict) or not isinstance(foto.get("params"), dict):
+        return None
+    params = dict(foto["params"])
+    params["modo_replay"] = False
+    _, paquete = leer_paquete_datos_vivo_seguro()
+    if not isinstance(paquete, dict):
+        return None
+    sel = _params_de_marco(params, foto, marco)
+    if sel is None:
+        return None
+    params_m, estado_ui = sel
+    params_m = {
+        **params_m,
+        "modo_replay": True,
+        "replay_ts_iso": ts_iso,
+        "replay_operaciones_ficticias": ficticias,
+    }
+    return foto, paquete, params_m, estado_ui, _firma(params_m, estado_ui)
 
 
 def precalentar_evaluacion_replay(marco: str, ts_iso: str, datos_cut: dict, ficticias: bool) -> None:
@@ -371,24 +422,10 @@ def precalentar_evaluacion_replay(marco: str, ts_iso: str, datos_cut: dict, fict
     avanzar a esa vela el endpoint la encuentre ya hecha (lo usa `api/replay_precalculo.py`).
     """
     _silenciar_avisos_streamlit()
-    foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
-    if not isinstance(foto, dict) or not isinstance(foto.get("params"), dict):
+    aj = ajustes_evaluacion_replay(marco, ts_iso, ficticias)
+    if aj is None:
         return
-    params = dict(foto["params"])
-    params["modo_replay"] = False
-    _, paquete = leer_paquete_datos_vivo_seguro()
-    if not isinstance(paquete, dict):
-        return
-    sel = _params_de_marco(params, foto, marco)
-    if sel is None:
-        return
-    params_m, estado_ui = sel
-    params_m = {
-        **params_m,
-        "modo_replay": True,
-        "replay_ts_iso": ts_iso,
-        "replay_operaciones_ficticias": ficticias,
-    }
+    foto, paquete, params_m, estado_ui, _ = aj
     _tableros_de_marco(paquete, foto, params_m, estado_ui, datos_cut, marco)
 
 

@@ -136,7 +136,7 @@ def aplicar_replay_a_datos(
         return datos_mtf_raw, True, None, fict_eff
 
     # Recorte compartido: las pestañas que piden el mismo instante a la vez no lo recalculan cada una.
-    datos_cut = replay_precalculo.recorte(datos_mtf_raw, ts_eff, marco_str)
+    datos_cut = replay_precalculo.recorte(datos_mtf_raw, ts_eff, marco_str, ficticias=fict_eff)
     return (
         datos_cut if datos_cut else datos_mtf_raw,
         True,
@@ -542,6 +542,9 @@ def actualizar_estado_replay(payload: ActualizarReplayPayload, request: Request)
 
     # Como Streamlit: mientras miras esta vela se preparan las vecinas para que ⏭️/→ sea inmediato.
     if activo_ahora and ts_final:
+        from api import replay_paralelo
+
+        replay_paralelo.preparar()
         _, paquete = leer_paquete_datos_vivo_seguro()
         marco_tab_pre = str(cfg.get("marco", "5m") or "5m")
         replay_precalculo.programar(

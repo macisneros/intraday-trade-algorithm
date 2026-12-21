@@ -269,6 +269,37 @@ def _firma_info_ticker(info: dict) -> tuple:
     return tuple(partes)
 
 
+def _recortar_5m(df_5m_orig, es_intradia: bool, fin_5m_ny: pd.Timestamp, fecha_obj) -> pd.DataFrame:
+    """Velas de 5m hasta el instante (sin fuga futura), con índice en hora NY."""
+    df_5m_cut = pd.DataFrame()
+    if isinstance(df_5m_orig, pd.DataFrame) and not df_5m_orig.empty:
+        idx_5m = _normalizar_idx_ny(df_5m_orig, "5m")
+        if idx_5m is not None:
+            mask_5m = (
+                (idx_5m <= fin_5m_ny)
+                if es_intradia
+                else (pd.Series(idx_5m.date, index=df_5m_orig.index) <= fecha_obj).values
+            )
+            if mask_5m.any():
+                df_5m_cut = df_5m_orig.loc[mask_5m].copy()
+                df_5m_cut.index = idx_5m[mask_5m]
+                if "Fecha" not in df_5m_cut.columns:
+                    df_5m_cut["Fecha"] = df_5m_cut.index.date
+    return df_5m_cut
+
+
+def recortar_5m_en_instante(
+    df_5m_orig, instante_ny: pd.Timestamp | str, marco_activo: str = "5m"
+) -> pd.DataFrame | None:
+    """Solo la parte de 5m de `recortar_datos_mtf_en_instante` (idéntica), o None si el instante no es válido."""
+    ts_ny = _normalizar_ts_ny(instante_ny)
+    if ts_ny is None:
+        return None
+    marco_str = str(marco_activo or "5m")
+    es_intradia = marco_str in ("5m", "15m", "1h", "4h")
+    return _recortar_5m(df_5m_orig, es_intradia, _fin_vela_intradia(ts_ny, marco_str), ts_ny.date())
+
+
 def recortar_datos_mtf_en_instante(
     datos_mtf: dict | None,
     instante_ny: pd.Timestamp | str,
@@ -310,21 +341,7 @@ def recortar_datos_mtf_en_instante(
         nuevos: dict[str, pd.DataFrame] = {}
 
         # 1) Intradía (5m -> reconstruir 15m, 1h, 4h sin fuga de barras futuras)
-        df_5m_orig = info.get("5m")
-        df_5m_cut = pd.DataFrame()
-        if isinstance(df_5m_orig, pd.DataFrame) and not df_5m_orig.empty:
-            idx_5m = _normalizar_idx_ny(df_5m_orig, "5m")
-            if idx_5m is not None:
-                mask_5m = (
-                    (idx_5m <= fin_5m_ny)
-                    if es_intradia
-                    else (pd.Series(idx_5m.date, index=df_5m_orig.index) <= fecha_obj).values
-                )
-                if mask_5m.any():
-                    df_5m_cut = df_5m_orig.loc[mask_5m].copy()
-                    df_5m_cut.index = idx_5m[mask_5m]
-                    if "Fecha" not in df_5m_cut.columns:
-                        df_5m_cut["Fecha"] = df_5m_cut.index.date
+        df_5m_cut = _recortar_5m(info.get("5m"), es_intradia, fin_5m_ny, fecha_obj)
 
         nuevos["5m"] = df_5m_cut
 
