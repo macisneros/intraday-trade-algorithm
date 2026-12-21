@@ -153,6 +153,9 @@ function montarInferior(chart: IChartApi, s: Record<string, Serie>, inferior: Gr
 
 function aplicarRangoVisible(chart: IChartApi, datos: GraficoResponse, velasVisibles: number): void {
   if (!datos.velas.length) return;
+  // Si el usuario arrastró el eje de precios, lightweight-charts desactiva el autoajuste y el nuevo
+  // activo quedaría fuera de la vista (otro rango de precio); como en TradingView, se vuelve a ajustar.
+  chart.panes().forEach((_, i) => chart.priceScale('right', i).applyOptions({ autoScale: true }));
   if (datos.rango_desde_ts && datos.rango_hasta_ts) {
     const iFrom = datos.velas.findIndex((v) => v.time >= datos.rango_desde_ts!);
     let iTo = datos.velas.length - 1;
