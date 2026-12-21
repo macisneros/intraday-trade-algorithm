@@ -42,6 +42,7 @@ with _RELOAD_LOCK:
         "advisor.desaceleracion",
         "advisor.indicadores_estrategias",
         "signal_history",
+        "advisor.factores_probabilidad",
         "advisor.calibracion_probabilidad",
         "intraday_advisor",
         "scanner",
@@ -1111,6 +1112,7 @@ class IntradayDashboardApp:
                     str(df_hist_cal["id"].iloc[-1]) if (not df_hist_cal.empty and "id" in df_hist_cal.columns) else "",
                     n_vel_tab,
                     5,
+                    bool(params.get("prob_ajuste_factores", True)),
                 )
                 snap_cal_hist = st.session_state.get("_modelo_cal_hist_tablero_cache")
                 if (
@@ -1140,6 +1142,7 @@ class IntradayDashboardApp:
                         objetivo_r=cfg_r_tablero["objetivo_r"],
                         metodo_sl=cfg_r_tablero["metodo_sl"],
                         por_activo=True,
+                        ajuste_factores=bool(params.get("prob_ajuste_factores", True)),
                     )
                     st.session_state["_modelo_cal_hist_tablero_cache"] = (hist_cal_sig, m_hist)
                 if m_hist.get("suficiente") or int(m_hist.get("n_total", 0) or 0) > 0:

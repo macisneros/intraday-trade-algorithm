@@ -840,6 +840,50 @@ export interface CalibracionResponse {
   n_velas_resueltas: number;
   excluidas_config: Record<string, number>;
   config_mezcladas?: boolean;
+  prob_ajuste_factores?: boolean;
+  factores?: FactoresCalibracion;
+}
+
+/** Acierto por tramo de un factor de contexto frente a la probabilidad base. */
+export interface TramoFactor {
+  tramo: string;
+  n: number;
+  exitos: number;
+  tasa_pct: number;
+  pred_media_pct: number | null;
+  diferencia_pct: number | null;
+  ic_inf_pct: number;
+  ic_sup_pct: number;
+  muestra_suficiente: boolean;
+}
+
+export interface ModeloFactoresDireccion {
+  n: number;
+  valido: boolean;
+  motivo: string;
+  n_entrenamiento?: number | null;
+  n_validacion?: number | null;
+  brier_base?: number | null;
+  brier_ajustado?: number | null;
+  mejora_pct?: number | null;
+  efectos: { factor: string; tramo: string; puntos_aprox: number }[];
+}
+
+/** Ajuste de Prob. Éxito por factores: diagnóstico (fase 1) y modelo combinado validado (fases 2–3). */
+export interface FactoresCalibracion {
+  diagnostico: { factor: string; nombre: string; tramos: TramoFactor[] }[];
+  modelo: Record<string, ModeloFactoresDireccion>;
+  reglas: {
+    umbral_vwap_atr: number;
+    umbral_spy_atr: number;
+    rvol_bajo: number;
+    rvol_alto: number;
+    tope_pts: number;
+    min_muestras_tramo: number;
+    min_muestras_modelo: number;
+    fraccion_validacion: number;
+    referencias?: Record<string, string>;
+  };
 }
 
 export interface PreMarketResponse {

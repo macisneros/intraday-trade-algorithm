@@ -351,6 +351,10 @@ def cargar_configuracion() -> dict:
                 np.clip(float(mapa["objetivo_r_calibracion"]), 0.5, 10.0)
             )
             cfg["objetivo_r_calibracion"] = round(round(_obj_r_raw * 2.0) / 2.0, 1)
+        if "prob_ajuste_factores" in mapa:
+            cfg["prob_ajuste_factores"] = _parsear_bool(
+                mapa["prob_ajuste_factores"], cfg.get("prob_ajuste_factores", True)
+            )
         if "sl_cfg_calibracion" in mapa and mapa["sl_cfg_calibracion"]:
             try:
                 _parsed_sl_cal = json.loads(str(mapa["sl_cfg_calibracion"]))
@@ -1347,6 +1351,10 @@ def filas_configuracion(params: dict, efectos: bool = True, *, session_state=Non
                     )
                 )
             ),
+        },
+        {
+            "parametro": "prob_ajuste_factores",
+            "valor": str(bool(params.get("prob_ajuste_factores", True))),
         },
         {
             "parametro": "sl_cfg_calibracion",

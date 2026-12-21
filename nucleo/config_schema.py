@@ -364,6 +364,7 @@ def _valores_por_defecto() -> dict:
         "espacio_min_atr": float(getattr(config, "ESPACIO_MIN_ATR", 1.50)),
         "objetivo_r_calibracion": 1.0,
         "sl_cfg_calibracion": None,
+        "prob_ajuste_factores": True,
         "espacio_solo_con_veredicto": bool(
             getattr(config, "ESPACIO_SOLO_CON_VEREDICTO", False)
         ),

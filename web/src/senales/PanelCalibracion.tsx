@@ -12,16 +12,101 @@ import {
   Select,
   SimpleGrid,
   Stack,
+  Switch,
   Table,
   Text,
   Title,
 } from '@mantine/core';
 import { guardarConfig1RCalibracionApi, obtenerCalibracionSenales } from '../api/cliente';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
-import { type BinCalibracion, type CalibracionResponse } from '../api/tipos';
+import { type BinCalibracion, type CalibracionResponse, type TramoFactor } from '../api/tipos';
 import { METODOS_SL, camposDeMetodo } from '../ajustes/campos';
 
 const SENTINEL_ACTUAL = '__ACTUAL__';
+
+/** Nombre legible del tramo de un factor (según el filtro de dirección del panel cuando importa). */
+const NOMBRES_TRAMO: Record<string, string> = {
+  'hora:apertura': '🌅 Apertura (9:30–10:30)',
+  'hora:media': '☀️ Media sesión (10:30–14:00)',
+  'hora:cierre': '🌇 Última hora (14:00–16:00)',
+  'hora:fuera': '🌙 Fuera de horario',
+  'regimen:tendencia_favor': '🟢 Tendencia a favor',
+  'regimen:tendencia_contra': '🔴 Tendencia en contra',
+  'regimen:transicion': '🟡 Transición',
+  'regimen:lateral': '⚪ Lateral',
+  'rvol:bajo': '🔅 Bajo',
+  'rvol:normal': '⚖️ Normal',
+  'rvol:alto': '🔆 Alto',
+  'spy:a_favor': '🟢 A favor',
+  'spy:neutral': '⚖️ Neutral',
+  'spy:en_contra': '🔴 En contra',
+  'vwap:neutral': '⚖️ Neutral (cerca del VWAP)',
+};
+
+/** Fiabilidad según el número de señales (rangos fijos, iguales en todas las tablas). */
+const RANGOS_FIABILIDAD: { min: number; texto: string; color: string; detalle: string }[] = [
+  { min: 300, texto: '🟢 Muy alta', color: 'teal', detalle: '300 o más señales' },
+  { min: 100, texto: '🟢 Alta', color: 'teal', detalle: '100–299 señales' },
+  { min: 30, texto: '🟡 Media', color: 'yellow', detalle: '30–99 señales' },
+  { min: 15, texto: '🟠 Baja', color: 'orange', detalle: '15–29 señales' },
+  { min: 0, texto: '🔴 Muy baja', color: 'red', detalle: 'menos de 15 señales' },
+];
+
+function fiabilidad(n: number | null | undefined): { texto: string; color: string } {
+  const v = Number(n ?? 0);
+  const r = RANGOS_FIABILIDAD.find((x) => v >= x.min) ?? RANGOS_FIABILIDAD[RANGOS_FIABILIDAD.length - 1];
+  return { texto: r.texto, color: r.color };
+}
+
+/** Celda «Fiabilidad»: rango por N y, si hay IC, el margen (± puntos) que implica. */
+function CeldaFiabilidad({ n, icInf, icSup }: { n: number | null | undefined; icInf?: number; icSup?: number }) {
+  const f = fiabilidad(n);
+  const margen =
+    typeof icInf === 'number' && typeof icSup === 'number' && icSup >= icInf ? (icSup - icInf) / 2 : null;
+  return (
+    <Table.Td c={f.color} fw={600}>
+      {f.texto}
+      {margen != null ? <Text span size="xs" c="dimmed" fw={400}>{` · ±${margen.toFixed(1)} pts`}</Text> : null}
+    </Table.Td>
+  );
+}
+
+function LeyendaFiabilidad() {
+  return (
+    <Text size="xs" c="dimmed">
+      Fiabilidad por número de señales:{' '}
+      {RANGOS_FIABILIDAD.map((r, i) => (
+        <span key={r.texto}>
+          {i ? ' · ' : ''}
+          {r.texto} ({r.detalle})
+        </span>
+      ))}
+      . El ± es el margen del IC 95%: cuantas más señales, más estrecho.
+    </Text>
+  );
+}
+
+/** Lectura de un tramo: ¿la diferencia con lo previsto es clara o puede ser azar? */
+function lecturaTramo(t: TramoFactor): { texto: string; color: string } {
+  if (!t.muestra_suficiente) return { texto: '⚪ Pocas señales: no concluyente', color: 'dimmed' };
+  if (t.pred_media_pct == null || t.diferencia_pct == null) return { texto: '–', color: 'dimmed' };
+  const fuera = t.pred_media_pct < t.ic_inf_pct || t.pred_media_pct > t.ic_sup_pct;
+  if (!fuera) return { texto: '🟡 Dentro de lo esperable: puede ser azar', color: 'dimmed' };
+  return t.diferencia_pct > 0
+    ? { texto: '🟢 Acierta claramente más de lo previsto', color: 'teal' }
+    : { texto: '🔴 Acierta claramente menos de lo previsto', color: 'orange' };
+}
+
+function nombreTramo(factor: string, tramo: string, veredicto: string): string {
+  if (factor === 'vwap' && (tramo === 'a_favor' || tramo === 'en_contra')) {
+    const v = veredicto.toUpperCase();
+    const favor = tramo === 'a_favor';
+    if (v === 'COMPRA') return favor ? '🟢 Barato (a favor)' : '🔴 Caro (en contra)';
+    if (v === 'VENTA') return favor ? '🟢 Caro (a favor)' : '🔴 Barato (en contra)';
+    return favor ? '🟢 A favor (compra barata / venta cara)' : '🔴 En contra (compra cara / venta barata)';
+  }
+  return NOMBRES_TRAMO[`${factor}:${tramo}`] ?? tramo;
+}
 
 function numSeguro(v: unknown, def = 0): number {
   const n = typeof v === 'number' ? v : Number(v);
@@ -155,6 +240,8 @@ export function PanelCalibracion({
     setObjetivoR(undefined);
   }
   const [guardando1R, setGuardando1R] = useState(false);
+  const [guardandoFact, setGuardandoFact] = useState(false);
+  const [factorSel, setFactorSel] = useState('hora');
   const [datos, setDatos] = useState<CalibracionResponse | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -258,6 +345,33 @@ export function PanelCalibracion({
       setGuardando1R(false);
     }
   };
+
+  const cambiarAjusteFactores = async (activar: boolean) => {
+    setGuardandoFact(true);
+    try {
+      await guardarConfig1RCalibracionApi({ prob_ajuste_factores: activar });
+      window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
+      onConfigCambiada?.();
+      await cargar(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'No se pudo guardar el ajuste por factores.');
+    } finally {
+      setGuardandoFact(false);
+    }
+  };
+  const factoresCal = datos?.factores;
+  const diagFactores = factoresCal?.diagnostico ?? [];
+  const diagSel = diagFactores.find((d) => d.factor === factorSel) ?? diagFactores[0];
+  const reglasFact = factoresCal?.reglas;
+  const modelosFact = Object.entries(factoresCal?.modelo ?? {});
+  // Hallazgos claros (diferencia fuera del IC 95% con muestra suficiente), de mayor a menor.
+  const hallazgos = diagFactores
+    .flatMap((d) =>
+      d.tramos
+        .filter((t) => lecturaTramo(t).color !== 'dimmed')
+        .map((t) => ({ factor: d.factor, nombre: d.nombre, t })),
+    )
+    .sort((a, b) => Math.abs(b.t.diferencia_pct ?? 0) - Math.abs(a.t.diferencia_pct ?? 0));
 
   const siNumSl = (clave: string) => (v: string | number) => {
     if (typeof v === 'number' && Number.isFinite(v)) {
@@ -610,6 +724,7 @@ export function PanelCalibracion({
                       <Table.Th>Empírica %</Table.Th>
                       <Table.Th>Calibrada %</Table.Th>
                       <Table.Th>IC 95%</Table.Th>
+                      <Table.Th>Fiabilidad</Table.Th>
                     </Table.Tr>
                   </Table.Thead>
                   <Table.Tbody>
@@ -623,11 +738,258 @@ export function PanelCalibracion({
                         <Table.Td>
                           {numSeguro(b.ic_inf_pct).toFixed(1)}% – {numSeguro(b.ic_sup_pct).toFixed(1)}%
                         </Table.Td>
+                        <CeldaFiabilidad n={b.n} icInf={numSeguro(b.ic_inf_pct)} icSup={numSeguro(b.ic_sup_pct)} />
                       </Table.Tr>
                     ))}
                   </Table.Tbody>
                 </Table>
+                <LeyendaFiabilidad />
               </>
+            ) : null}
+
+            <Divider label="📊 Acierto por factor (ajuste de Prob. Éxito)" labelPosition="left" />
+            <Switch
+              checked={datos.prob_ajuste_factores ?? true}
+              disabled={guardandoFact}
+              onChange={(e) => void cambiarAjusteFactores(e.currentTarget.checked)}
+              label="Ajustar Prob. Éxito por factores (VWAP, hora, régimen, RVOL, SPY)"
+              description={
+                'Parte de la probabilidad de siempre (Confluencia) y le suma o resta puntos según el contexto de la ' +
+                'vela. Solo se aplica en cada dirección si mejora la predicción en las señales más recientes. ' +
+                'No cambia la Confluencia ni los veredictos.'
+              }
+            />
+            {modelosFact.length > 0 ? (
+              <Table withTableBorder withColumnBorders fz="xs" aria-label="Validación del ajuste por factores">
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>Dirección</Table.Th>
+                    <Table.Th>Señales</Table.Th>
+                    <Table.Th>Aprende con</Table.Th>
+                    <Table.Th>Se mide con (recientes)</Table.Th>
+                    <Table.Th>Error base (Brier)</Table.Th>
+                    <Table.Th>Error con factores</Table.Th>
+                    <Table.Th>Mejora</Table.Th>
+                    <Table.Th>Fiabilidad (medición)</Table.Th>
+                    <Table.Th>Estado</Table.Th>
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {modelosFact.map(([dir, m]) => (
+                    <Table.Tr key={dir}>
+                      <Table.Td>{dir === 'COMPRA' ? '🟢 Compras' : '🔴 Ventas'}</Table.Td>
+                      <Table.Td>{m.n}</Table.Td>
+                      <Table.Td>{m.n_entrenamiento ?? '–'}</Table.Td>
+                      <Table.Td>{m.n_validacion ?? '–'}</Table.Td>
+                      <Table.Td>{m.brier_base != null ? m.brier_base.toFixed(4) : '–'}</Table.Td>
+                      <Table.Td>{m.brier_ajustado != null ? m.brier_ajustado.toFixed(4) : '–'}</Table.Td>
+                      <Table.Td fw={700} c={m.mejora_pct == null ? 'dimmed' : m.mejora_pct > 0 ? 'teal' : 'orange'}>
+                        {m.mejora_pct == null
+                          ? '–'
+                          : m.mejora_pct > 0
+                            ? `${m.mejora_pct.toFixed(1)}% menos error`
+                            : `${Math.abs(m.mejora_pct).toFixed(1)}% más error`}
+                      </Table.Td>
+                      <CeldaFiabilidad n={m.n_validacion ?? 0} />
+                      <Table.Td c={m.valido ? 'teal' : 'dimmed'} fw={m.valido ? 700 : 400}>
+                        {m.valido ? '✅ Se aplica' : '⏸️ No se aplica'} · {m.motivo}
+                      </Table.Td>
+                    </Table.Tr>
+                  ))}
+                </Table.Tbody>
+              </Table>
+            ) : null}
+            {diagFactores.length > 0 ? (
+              <Alert variant="light" color={hallazgos.length ? 'blue' : 'gray'} p="xs" title="🔎 Hallazgos claros en esta muestra">
+                {hallazgos.length ? (
+                  <Stack gap={2}>
+                    {hallazgos.slice(0, 5).map((h) => (
+                      <Text size="xs" key={`${h.factor}-${h.t.tramo}`}>
+                        • <b>{h.nombre}</b> · {nombreTramo(h.factor, h.t.tramo, veredicto)}: acierta{' '}
+                        <b>{h.t.tasa_pct.toFixed(1)}%</b> frente al {h.t.pred_media_pct?.toFixed(1)}% previsto (
+                        {(h.t.diferencia_pct ?? 0) > 0 ? '+' : ''}
+                        {(h.t.diferencia_pct ?? 0).toFixed(1)} pts, N={h.t.n}, IC 95% {h.t.ic_inf_pct.toFixed(1)}%–
+                        {h.t.ic_sup_pct.toFixed(1)}%).
+                      </Text>
+                    ))}
+                  </Stack>
+                ) : (
+                  <Text size="xs">
+                    Ningún tramo se aleja claramente de lo previsto: con esta muestra, las diferencias pueden ser azar.
+                  </Text>
+                )}
+              </Alert>
+            ) : null}
+            {diagFactores.length > 0 ? (
+              <>
+                <Select
+                  label="Factor"
+                  data={diagFactores.map((d) => ({ value: d.factor, label: d.nombre }))}
+                  value={diagSel?.factor ?? null}
+                  onChange={(v) => v && setFactorSel(v)}
+                  allowDeselect={false}
+                  maw={320}
+                />
+                {diagSel ? (
+                  <Table withTableBorder withColumnBorders striped fz="xs" aria-label="Acierto por factor">
+                    <Table.Thead>
+                      <Table.Tr>
+                        <Table.Th>Tramo</Table.Th>
+                        <Table.Th>N</Table.Th>
+                        <Table.Th>Éxitos ({etqR})</Table.Th>
+                        <Table.Th>Real %</Table.Th>
+                        <Table.Th>Predicha %</Table.Th>
+                        <Table.Th>IC 95%</Table.Th>
+                        <Table.Th>Diferencia</Table.Th>
+                        <Table.Th>Fiabilidad</Table.Th>
+                        <Table.Th>Lectura</Table.Th>
+                      </Table.Tr>
+                    </Table.Thead>
+                    <Table.Tbody>
+                      {diagSel.tramos.map((t) => (
+                        <Table.Tr key={t.tramo}>
+                          <Table.Td>{nombreTramo(diagSel.factor, t.tramo, veredicto)}</Table.Td>
+                          <Table.Td>{t.n}</Table.Td>
+                          <Table.Td>{t.exitos}</Table.Td>
+                          <Table.Td>{numSeguro(t.tasa_pct).toFixed(1)}%</Table.Td>
+                          <Table.Td>{t.pred_media_pct != null ? `${t.pred_media_pct.toFixed(1)}%` : '–'}</Table.Td>
+                          <Table.Td>
+                            {numSeguro(t.ic_inf_pct).toFixed(1)}% – {numSeguro(t.ic_sup_pct).toFixed(1)}%
+                          </Table.Td>
+                          <Table.Td
+                            fw={700}
+                            c={
+                              !t.muestra_suficiente || t.diferencia_pct == null
+                                ? 'dimmed'
+                                : t.diferencia_pct > 0
+                                  ? 'teal'
+                                  : t.diferencia_pct < 0
+                                    ? 'orange'
+                                    : undefined
+                            }
+                          >
+                            {t.diferencia_pct == null
+                              ? '–'
+                              : `${t.diferencia_pct > 0 ? '+' : ''}${t.diferencia_pct.toFixed(1)} pts${
+                                  t.muestra_suficiente ? '' : ' (pocas señales)'
+                                }`}
+                          </Table.Td>
+                          <CeldaFiabilidad n={t.n} icInf={numSeguro(t.ic_inf_pct)} icSup={numSeguro(t.ic_sup_pct)} />
+                          <Table.Td c={lecturaTramo(t).color}>{lecturaTramo(t).texto}</Table.Td>
+                        </Table.Tr>
+                      ))}
+                    </Table.Tbody>
+                  </Table>
+                ) : null}
+                {diagSel ? <LeyendaFiabilidad /> : null}
+                {diagSel && modelosFact.length > 0 ? (
+                  <Table withTableBorder withColumnBorders fz="xs" aria-label="Efecto en el modelo combinado">
+                    <Table.Thead>
+                      <Table.Tr>
+                        <Table.Th>Efecto en el modelo combinado · {diagSel.nombre}</Table.Th>
+                        {modelosFact.map(([dir]) => (
+                          <Table.Th key={dir}>{dir === 'COMPRA' ? '🟢 Compras' : '🔴 Ventas'}</Table.Th>
+                        ))}
+                      </Table.Tr>
+                    </Table.Thead>
+                    <Table.Tbody>
+                      {diagSel.tramos.map((t) => {
+                        const esRef = reglasFact?.referencias?.[diagSel.factor] === t.tramo;
+                        return (
+                          <Table.Tr key={t.tramo}>
+                            <Table.Td>{nombreTramo(diagSel.factor, t.tramo, veredicto)}</Table.Td>
+                            {modelosFact.map(([dir, m]) => {
+                              const ef = m.efectos.find((e) => e.factor === diagSel.factor && e.tramo === t.tramo);
+                              const pts = ef ? ef.puntos_aprox : 0;
+                              return (
+                                <Table.Td key={dir} c={esRef || !ef ? 'dimmed' : pts > 0 ? 'teal' : 'orange'}>
+                                  {esRef ? 'referencia (0)' : ef ? `${pts > 0 ? '+' : ''}${pts.toFixed(1)} pts` : '≈ 0'}
+                                </Table.Td>
+                              );
+                            })}
+                          </Table.Tr>
+                        );
+                      })}
+                    </Table.Tbody>
+                  </Table>
+                ) : null}
+              </>
+            ) : (
+              <Text size="xs" c="dimmed">
+                Sin señales con datos de contexto en esta muestra todavía.
+              </Text>
+            )}
+            {reglasFact ? (
+              <Text size="xs" c="dimmed">
+                Diferencia = Real − Predicha por la probabilidad de siempre (con menos de {reglasFact.min_muestras_tramo}{' '}
+                señales en el tramo no es fiable). Barato / caro = a más de {reglasFact.umbral_vwap_atr} ATR del VWAP; SPY a
+                favor / en contra = a más de {reglasFact.umbral_spy_atr} ATR de su VWAP en la dirección de la señal; RVOL
+                bajo &lt; {reglasFact.rvol_bajo} y alto ≥ {reglasFact.rvol_alto}. El ajuste combina todos los factores a la
+                vez (por dirección y, con suficientes señales, por activo), se valida con el{' '}
+                {Math.round(reglasFact.fraccion_validacion * 100)}% de señales más recientes y como máximo mueve ±
+                {reglasFact.tope_pts} puntos.
+                {activo === 'Todos' ? ' Esta tabla junta todos los activos.' : ''}
+              </Text>
+            ) : null}
+
+            {factoresCal ? (
+              <Accordion variant="contained">
+                <Accordion.Item value="guia-factores">
+                  <Accordion.Control>📖 Cómo leer las estadísticas de los factores</Accordion.Control>
+                  <Accordion.Panel>
+                    <Stack gap={6}>
+                      <Text size="xs">
+                        • <b>N</b>: señales resueltas (llegaron a {etqR} o a −1R) en ese tramo. Con menos de{' '}
+                        {reglasFact?.min_muestras_tramo ?? 15} el resultado no es fiable.
+                      </Text>
+                      <Text size="xs">
+                        • <b>Fiabilidad</b>: rango según N —{' '}
+                        {RANGOS_FIABILIDAD.map((r) => `${r.texto} (${r.detalle})`).join(' · ')}. El «± pts» es la mitad
+                        del IC 95%: con N=50 suele ser ±13 pts, con N=300 unos ±5 pts. En la tabla de validación se usa N de
+                        las señales recientes con que se mide el error.
+                      </Text>
+                      <Text size="xs">
+                        • <b>Real %</b>: cuántas de esas señales llegaron de verdad a {etqR} antes de −1R.
+                      </Text>
+                      <Text size="xs">
+                        • <b>Predicha %</b>: la media de la Prob. Éxito de siempre (solo Confluencia) para esas mismas
+                        señales. Es lo que la app «esperaba» sin mirar el factor.
+                      </Text>
+                      <Text size="xs">
+                        • <b>Diferencia</b>: Real − Predicha. Positiva = en ese tramo se acierta más de lo que dice la
+                        Confluencia; negativa = menos. Es lo que el factor aporta de nuevo.
+                      </Text>
+                      <Text size="xs">
+                        • <b>IC 95%</b>: rango donde probablemente está el acierto real si hubiera muchas más señales (Wilson).
+                        Cuanto menos N, más ancho.
+                      </Text>
+                      <Text size="xs">
+                        • <b>Lectura</b>: si la Predicha queda <b>fuera</b> del IC 95%, la diferencia es clara (difícil que sea
+                        casualidad). Si queda dentro, puede ser azar aunque la diferencia parezca grande.
+                      </Text>
+                      <Text size="xs">
+                        • <b>Efecto en el modelo combinado</b>: cuánto sube o baja la probabilidad ese tramo frente al de
+                        referencia, con todos los factores a la vez (aprox., sobre una base del 50%). Puede diferir de la
+                        Diferencia porque el modelo separa factores que suelen ir juntos (p. ej. hora y RVOL).
+                      </Text>
+                      <Text size="xs">
+                        • <b>Error (Brier)</b>: media de (probabilidad − resultado)² en las señales más recientes, que el
+                        modelo no usó para aprender ({Math.round((reglasFact?.fraccion_validacion ?? 0.3) * 100)}% del
+                        total). 0 sería perfecto; cuanto más bajo, mejor. <b>Mejora</b> compara el error con y sin factores:
+                        si no baja, el ajuste no se aplica en esa dirección.
+                      </Text>
+                      <Text size="xs">
+                        • <b>En Prob. Éxito</b>: el ajuste se suma a la probabilidad de siempre, como máximo ±
+                        {reglasFact?.tope_pts ?? 10} puntos, y la etiqueta muestra los factores que más empujan, p. ej.{' '}
+                        <code>38% (N=7 · 🔴 muy baja · -4: tendencia a favor, RVOL bajo)</code>. N y su fiabilidad son los de la probabilidad de siempre.
+                      </Text>
+                      <Text size="xs" c="dimmed">
+                        Son estadísticas de tus propias señales pasadas; no garantizan resultados futuros.
+                      </Text>
+                    </Stack>
+                  </Accordion.Panel>
+                </Accordion.Item>
+              </Accordion>
             ) : null}
 
             <Accordion variant="contained">

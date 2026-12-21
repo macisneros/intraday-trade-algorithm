@@ -1776,6 +1776,12 @@ class SignalHistoryManager:
         exitos_out: list[str] = []
         mfes_out: list[float] = []
         maes_out: list[float] = []
+        # Factores de contexto en la vela de la señal (VWAP, hora, régimen, RVOL, SPY), para el ajuste
+        # de Prob. Éxito por factores. Solo se añaden a esta copia; no se graban en el historial.
+        from advisor import factores_probabilidad as _fp
+
+        buscador_f = _fp._BuscadorVelas()
+        valores_out: list[dict] = []
         excluidas = {"objetivo_r": 0, "metodo_r": 0, "ajustes_avanzados": 0}
         av_actual_por_marco: dict[str, str] = {}
 
@@ -1821,6 +1827,7 @@ class SignalHistoryManager:
                     exitos_out.append("")
                     mfes_out.append(np.nan)
                     maes_out.append(np.nan)
+                    valores_out.append({})
                     continue
 
             ticker = str(row.get("ticker", "")).strip().upper()
@@ -1946,11 +1953,21 @@ class SignalHistoryManager:
                 mae_val = mae_prev
 
             exitos_out.append(exito_val)
+            try:
+                valores_out.append(
+                    _fp.valores_factores(datos_mtf, ticker, marco, ts_senal, buscador=buscador_f)
+                    if ts_senal is not None
+                    else {}
+                )
+            except Exception:
+                valores_out.append({})
             mfes_out.append(round(mfe_val, 2) if np.isfinite(mfe_val) else np.nan)
             maes_out.append(round(mae_val, 2) if np.isfinite(mae_val) else np.nan)
 
         out["exito_1r"] = exitos_out
         out["mfe_r_final"] = mfes_out
         out["mae_r_final"] = maes_out
+        for col_f in _fp.COLUMNAS_VALORES:
+            out[col_f] = [v.get(col_f, np.nan) for v in valores_out]
         out.attrs["excluidas_config"] = dict(excluidas)
         return out

@@ -4,6 +4,7 @@ import math
 import numpy as np
 import pandas as pd
 from advisor.desaceleracion import _construir_series_historicas
+from advisor import factores_probabilidad as fp
 import config
 from signal_history import SignalHistoryManager
 from stop_loss_calculator import (
@@ -199,6 +200,14 @@ BINS_CONFLUENCIA_DEFAULT: tuple[tuple[float, float, str], ...] = (
 )
 
 
+# Probabilidad base interpolada por |Confluencia| (la usa el ajuste por factores de contexto).
+def _prob_desde_bins(bins: list[dict], abs_scores: np.ndarray) -> np.ndarray:
+    """Probabilidad calibrada (0–1) interpolada por |Confluencia|, igual que `predecir_probabilidad`."""
+    xs = np.array([float(b["score_medio"]) for b in bins], dtype=float)
+    ys = np.array([float(b["prob_calibrada_pct"]) for b in bins], dtype=float)
+    return np.clip(np.interp(abs_scores, xs, ys), 1.0, 99.0) / 100.0
+
+
 def intervalo_wilson(exitos: int, n: int, z: float = 1.96) -> tuple[float, float]:
     """Intervalo de confianza de Wilson (en %) para una proporción binomial."""
     if n <= 0:
@@ -270,6 +279,7 @@ class CalibradorProbabilidad:
         metodo_sl: str = "ATR + Piso mínimo",
         por_activo: bool = False,
         por_direccion: bool = True,
+        ajuste_factores: bool = True,
     ) -> dict:
         if por_activo and por_direccion:
             # Además del modelo combinado (Ambos), un modelo por dirección del veredicto (COMPRA / VENTA),
@@ -283,6 +293,7 @@ class CalibradorProbabilidad:
                 metodo_sl=metodo_sl,
                 por_activo=True,
                 por_direccion=False,
+                ajuste_factores=ajuste_factores,
             )
             por_dir: dict[str, dict] = {}
             if isinstance(df_senales, pd.DataFrame) and not df_senales.empty and "veredicto" in df_senales.columns:
@@ -297,10 +308,20 @@ class CalibradorProbabilidad:
                         metodo_sl=metodo_sl,
                         por_activo=True,
                         por_direccion=False,
+                        ajuste_factores=ajuste_factores,
                     )
                     m_d["direccion"] = d
                     por_dir[d] = m_d
             modelo_amb["por_direccion"] = por_dir
+            # Fases 2 y 3: ajuste combinado por factores sobre la probabilidad base de cada activo y dirección.
+            ajuste = cls._entrenar_ajuste_factores(df_senales, modelo_amb, marco=marco)
+            modelo_amb["ajuste_factores_info"] = ajuste
+            if ajuste_factores:
+                modelo_amb["ajuste_factores"] = ajuste
+                for m_d in por_dir.values():
+                    m_d["ajuste_factores"] = ajuste
+                    for m_tk in (m_d.get("por_ticker") or {}).values():
+                        m_tk["ajuste_factores"] = ajuste
             return modelo_amb
         if por_activo:
             # Modelo global + un sub-modelo por activo (4º criterio: +R, método de R, Ajustes Avanzados y Activo).
@@ -312,6 +333,7 @@ class CalibradorProbabilidad:
                 objetivo_r=objetivo_r,
                 metodo_sl=metodo_sl,
                 por_activo=False,
+                ajuste_factores=ajuste_factores,
             )
             por_ticker: dict[str, dict] = {}
             if isinstance(df_senales, pd.DataFrame) and not df_senales.empty and "ticker" in df_senales.columns:
@@ -325,6 +347,7 @@ class CalibradorProbabilidad:
                         objetivo_r=objetivo_r,
                         metodo_sl=metodo_sl,
                         por_activo=False,
+                        ajuste_factores=ajuste_factores,
                     )
                     m_tk["activo"] = tk
                     por_ticker[tk] = m_tk
@@ -447,6 +470,12 @@ class CalibradorProbabilidad:
             "config_mezcladas": bool(configs_distintas > 1),
             "min_muestras": int(min_muestras),
             "bins": bins_raw,
+            # Fase 1: acierto real frente a la base por factor y tramo (tabla de 5️⃣ Calibración).
+            "diagnostico_factores": (
+                fp.diagnostico_factores(df, _prob_desde_bins(bins_raw, df["_abs_s"].to_numpy(dtype=float)))
+                if bins_raw
+                else {}
+            ),
         }
 
     @staticmethod
@@ -616,6 +645,44 @@ class CalibradorProbabilidad:
         }
 
     @classmethod
+    def _entrenar_ajuste_factores(cls, df_senales, modelo: dict, *, marco: str | None) -> dict:
+        """Prepara las señales (probabilidad base de su activo y dirección) y entrena el ajuste."""
+        try:
+            if not isinstance(df_senales, pd.DataFrame) or df_senales.empty:
+                return {}
+            df = df_senales.copy()
+            if marco and "marco" in df.columns:
+                df = df[df["marco"].astype(str).str.strip() == str(marco).strip()]
+            if "exito_1r" not in df.columns or "confluencia" not in df.columns or "veredicto" not in df.columns:
+                return {}
+            df["_y"] = pd.to_numeric(df["exito_1r"], errors="coerce")
+            df["_s"] = pd.to_numeric(df["confluencia"], errors="coerce")
+            df = df[df["_y"].isin([0.0, 1.0]) & df["_s"].notna()].copy()
+            if df.empty:
+                return {}
+            if "_ts" not in df.columns and "vela_ts" in df.columns:
+                df["_ts"] = df["vela_ts"]
+            pred = np.full(len(df), np.nan)
+            for k, (tk, ver, sc) in enumerate(zip(df.get("ticker", pd.Series([""] * len(df))), df["veredicto"], df["_s"])):
+                d = normalizar_direccion_veredicto(ver)
+                if d not in ("COMPRA", "VENTA"):
+                    continue
+                sub = cls.modelo_para_activo(cls.modelo_para_direccion(modelo, d), tk)
+                bins = (sub or {}).get("bins") or []
+                if bins:
+                    pred[k] = float(_prob_desde_bins(bins, np.array([abs(float(sc))]))[0])
+            return fp.entrenar_ajuste_factores(df, pred)
+        except Exception:
+            return {}
+
+    @staticmethod
+    def ajuste_factores_para_senal(modelo: dict | None, ticker, score, prob_base_pct: float, valores: dict | None) -> dict | None:
+        """Ajuste de Prob. Éxito por factores para el sub-modelo (activo + dirección) de la señal."""
+        if not isinstance(modelo, dict) or not isinstance(valores, dict):
+            return None
+        return fp.ajuste_para_senal(modelo.get("ajuste_factores"), str(ticker or ""), score, prob_base_pct, valores)
+
+    @classmethod
     def generar_muestra_historica_desde_mtf(
         cls,
         advisor,
@@ -697,6 +764,7 @@ class CalibradorProbabilidad:
             df_win = df_m.iloc[-n_s:].copy()
             closes = pd.to_numeric(df_win["Close"], errors="coerce").to_numpy(dtype=float)
             atr_col = "ATR" if "ATR" in df_win.columns else ("ATR_14" if "ATR_14" in df_win.columns else None)
+            buscador_f = fp._BuscadorVelas()
             atrs = (
                 pd.to_numeric(df_win[atr_col], errors="coerce").to_numpy(dtype=float)
                 if atr_col
@@ -791,12 +859,20 @@ class CalibradorProbabilidad:
                                     "exito_1r": int(res_1r["exito_1r"]),
                                     "mfe_r_final": res_1r["mfe_r"],
                                     "mae_r_final": res_1r["mae_r"],
+                                    "_ts": str(df_win.index[i]),
+                                    **fp.valores_factores(
+                                        datos_mtf, str(tk), str(marco), df_m=df_win, idx_fila=i, buscador=buscador_f
+                                    ),
                                 }
                             )
                 dir_prev = dir_cur
 
         out = pd.DataFrame(
-            filas, columns=["ticker", "marco", "veredicto", "confluencia", "exito_1r", "mfe_r_final", "mae_r_final"]
+            filas,
+            columns=[
+                "ticker", "marco", "veredicto", "confluencia", "exito_1r", "mfe_r_final", "mae_r_final", "_ts",
+                *fp.COLUMNAS_VALORES,
+            ],
         )
         out.attrs["errores"] = errores
         return out

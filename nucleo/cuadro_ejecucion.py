@@ -306,15 +306,49 @@ def etiqueta_regimen(fila: pd.Series) -> str:
     return reg
 
 
-def formatear_prob_exito(modelo_calibracion: dict | None, score) -> str:
-    """Devuelve la probabilidad calibrada o un estado claro cuando aún no hay muestra suficiente."""
+# Fiabilidad según el número de señales (los mismos rangos que 5️⃣ Señales y Calibración).
+RANGOS_FIABILIDAD = ((300, "🟢 muy alta"), (100, "🟢 alta"), (30, "🟡 media"), (15, "🟠 baja"), (0, "🔴 muy baja"))
+
+
+def fiabilidad_por_n(n) -> str:
+    """Rango de fiabilidad de una probabilidad según N (300+ muy alta · 100–299 alta · 30–99 media ·
+    15–29 baja · <15 muy baja)."""
+    try:
+        n_val = int(n or 0)
+    except (TypeError, ValueError):
+        n_val = 0
+    for minimo, texto in RANGOS_FIABILIDAD:
+        if n_val >= minimo:
+            return texto
+    return RANGOS_FIABILIDAD[-1][1]
+
+
+def formatear_prob_exito(modelo_calibracion: dict | None, score, factores: dict | None = None, ticker=None) -> str:
+    """Devuelve la probabilidad calibrada o un estado claro cuando aún no hay muestra suficiente.
+
+    Con `factores` (valores de contexto de la vela: VWAP, hora, régimen, RVOL, SPY) suma el ajuste por
+    factores del activo y dirección, si el modelo lo trae y pasó la validación:
+    p. ej. «58% (N=22 · 🟠 baja · +6: apertura, tendencia a favor) · EV +0.16R». La fiabilidad sale de N."""
     if isinstance(modelo_calibracion, dict) and modelo_calibracion.get("suficiente"):
         pred = CalibradorProbabilidad.predecir_probabilidad(modelo_calibracion, score)
         if pred.get("prob_pct") is not None:
-            ev_r = calcular_expectativa_r(
-                float(pred["prob_pct"]), modelo_calibracion.get("objetivo_r", 1.0)
+            prob = float(pred["prob_pct"])
+            etiqueta = str(pred["etiqueta"])
+            ajuste = (
+                CalibradorProbabilidad.ajuste_factores_para_senal(modelo_calibracion, ticker, score, prob, factores)
+                if factores
+                else None
             )
-            return f"{pred['etiqueta']} · EV {ev_r:+.2f}R"
+            n_bucket = int(pred.get("n_bucket", 0) or 0)
+            partes = [f"N={n_bucket}", fiabilidad_por_n(n_bucket)]
+            if ajuste:
+                prob = round(max(1.0, min(99.0, prob + int(ajuste["puntos"]))), 0)
+                motivos = ", ".join(ajuste.get("factores") or [])
+                partes.append(f"{int(ajuste['puntos']):+d}{': ' + motivos if motivos else ''}")
+            if pred.get("n_bucket") is not None:
+                etiqueta = f"{float(prob):.0f}% ({' · '.join(partes)})"
+            ev_r = calcular_expectativa_r(prob, modelo_calibracion.get("objetivo_r", 1.0))
+            return f"{etiqueta} · EV {ev_r:+.2f}R"
         return "⚪ Sin datos"
     if isinstance(modelo_calibracion, dict):
         n_tot = int(modelo_calibracion.get("n_total", 0) or 0)
@@ -322,6 +356,23 @@ def formatear_prob_exito(modelo_calibracion: dict | None, score) -> str:
         if n_tot > 0 or modelo_calibracion.get("activo"):
             return f"⏳ Muestra baja ({n_tot}/{min_m})"
     return "⚪ Sin calibrar"
+
+def _factores_vivo(datos_mtf, df_ejecucion: pd.DataFrame, marco: str, modelo_calibracion) -> dict:
+    """Valores de los factores de contexto en la última vela de cada activo (mismo cálculo que el
+    histórico). Solo se calculan si el modelo trae un ajuste por factores."""
+    if not (isinstance(modelo_calibracion, dict) and modelo_calibracion.get("ajuste_factores")):
+        return {}
+    from advisor import factores_probabilidad as fp
+
+    out: dict = {}
+    buscador = fp._BuscadorVelas()
+    for tk in df_ejecucion["Ticker"].astype(str):
+        try:
+            out[tk] = fp.valores_factores(datos_mtf, tk, str(marco), None, buscador=buscador)
+        except Exception:
+            continue
+    return out
+
 
 def calcular_equilibrio_pct(objetivo_r) -> float:
     """% de acierto mínimo para no perder dinero con objetivo +R y pérdida -1R: 1 / (1 + R)."""
@@ -625,9 +676,14 @@ def construir_tabla_ejecucion(
         else pd.Series("-", index=cuadro_est.index)
     )
     # Prob. Éxito según el activo y el signo de la Confluencia de cada fila (+ compras / − ventas)
+    # (+ ajuste por factores de contexto de la última vela, si el modelo lo trae)
+    factores_prob = _factores_vivo(datos_mtf, df_ejecucion, marco_activo, modelo_calibracion)
     df_ejecucion["Prob_1R"] = [
         formatear_prob_exito(
-            CalibradorProbabilidad.modelo_para_senal(modelo_calibracion, tk_p, ver_p, sc), sc
+            CalibradorProbabilidad.modelo_para_senal(modelo_calibracion, tk_p, ver_p, sc),
+            sc,
+            factores_prob.get(str(tk_p)),
+            tk_p,
         )
         for tk_p, sc, ver_p in zip(
             df_ejecucion["Ticker"], df_ejecucion["Confluencia"], df_ejecucion["Veredicto"]
@@ -792,7 +848,9 @@ def etiquetas_prob_y_espacio(params: dict, modelo_calibracion: dict | None = Non
         "  - **EV < 0**: a largo plazo pierdes, aunque a veces aciertes mucho.\n"
         "- Color según EV: **≥ +0.50R** verde destacado · **+0.10 a +0.49R** verde · **±0.10R** neutro · "
         "**−0.10 a −0.49R** naranja · **≤ −0.50R** rojo destacado.\n"
-        "- **N** es el número de señales del rango de confluencia: con N pequeño el resultado es poco fiable."
+        "- **N** es el número de señales del rango de confluencia: con N pequeño el resultado es poco fiable. "
+        "Al lado se indica la **fiabilidad** según N: 🟢 muy alta (300 o más) · 🟢 alta (100–299) · "
+        "🟡 media (30–99) · 🟠 baja (15–29) · 🔴 muy baja (menos de 15)."
     )
     if cfg_r_col["gestion_riesgo_activa"]:
         help_espacio_col = (
@@ -804,7 +862,7 @@ def etiquetas_prob_y_espacio(params: dict, modelo_calibracion: dict | None = Non
         help_prob_col = (
             f"Probabilidad calibrada de alcanzar **{etq_r_col}** antes de tocar tu Stop Loss (**-1R**), "
             f"con 1R calculado según **{cfg_r_col['metodo_sl']}** (Ratio R:R de **💼 Gestión de Riesgo**).\n"
-            "- Muestra **XX% (N=...)** cuando el calibrador tiene suficientes señales resueltas.\n"
+            "- Muestra **XX% (N=... · fiabilidad)** cuando el calibrador tiene suficientes señales resueltas.\n"
             f"{leyenda_prob_5}\n"
             "- Si desactivas **💼 Gestión de Riesgo**, el objetivo **+R** se toma de **Objetivo (+R)** en **5️⃣ Señales y Calibración** (con 1R = **ATR + Piso mínimo**)."
         )
@@ -818,7 +876,7 @@ def etiquetas_prob_y_espacio(params: dict, modelo_calibracion: dict | None = Non
         help_prob_col = (
             f"Probabilidad calibrada de alcanzar **{etq_r_col}** antes de **-1R**, "
             f"tomando **+R** desde **Objetivo (+R)** y **1R** con **{cfg_r_col['metodo_sl']}** en **5️⃣ Señales y Calibración** (Gestión de Riesgo desactivada).\n"
-            "- Muestra **XX% (N=...)** cuando el calibrador tiene suficientes señales resueltas.\n"
+            "- Muestra **XX% (N=... · fiabilidad)** cuando el calibrador tiene suficientes señales resueltas.\n"
             f"{leyenda_prob_5}"
         )
     return {

@@ -494,6 +494,7 @@ def _modelo_calibracion(
             int(len(df_velas)) if df_velas is not None else 0,
             str(datos_id or ""),
             str(replay_ts_iso or ""),
+            bool(params_m.get("prob_ajuste_factores", True)),
         )
         hit, valor = _cache_get(_CACHE_CAL, clave)
         if hit:
@@ -519,6 +520,7 @@ def _modelo_calibracion(
             objetivo_r=cfg_r["objetivo_r"],
             metodo_sl=cfg_r["metodo_sl"],
             por_activo=True,
+            ajuste_factores=bool(params_m.get("prob_ajuste_factores", True)),
         )
         if not (modelo.get("suficiente") or int(modelo.get("n_total", 0) or 0) > 0):
             modelo = None

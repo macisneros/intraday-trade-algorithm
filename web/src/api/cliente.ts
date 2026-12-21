@@ -597,6 +597,7 @@ export async function obtenerCalibracionSenales(
 export async function guardarConfig1RCalibracionApi(payload: {
   objetivo_r_calibracion?: number;
   sl_cfg_calibracion?: Record<string, unknown>;
+  prob_ajuste_factores?: boolean;
 }): Promise<{ ok: boolean }> {
   return enviarJson('/api/senales/calibracion/config-1r', 'PUT', payload);
 }

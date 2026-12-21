@@ -394,6 +394,7 @@ def vaciar_senales(cuerpo: VaciarSenalesBody, request: Request) -> dict:
 class Config1RCalBody(BaseModel):
     objetivo_r_calibracion: float | None = None
     sl_cfg_calibracion: dict | None = None
+    prob_ajuste_factores: bool | None = None
 
 
 @router.put("/senales/calibracion/config-1r")
@@ -409,6 +410,8 @@ def guardar_config_1r_calibracion(cuerpo: Config1RCalBody, request: Request) -> 
             cfg["objetivo_r_calibracion"] = normalizar_multiplo_r(cuerpo.objetivo_r_calibracion, default=1.0)
         if isinstance(cuerpo.sl_cfg_calibracion, dict):
             cfg["sl_cfg_calibracion"] = normalizar_sl_cfg_calibracion(cuerpo.sl_cfg_calibracion)
+        if cuerpo.prob_ajuste_factores is not None:
+            cfg["prob_ajuste_factores"] = bool(cuerpo.prob_ajuste_factores)
         config_persistencia.guardar_configuracion(cfg)
         foto = motor_estado.leer_foto_config()
         if isinstance(foto, dict) and isinstance(foto.get("params"), dict):
@@ -419,6 +422,8 @@ def guardar_config_1r_calibracion(cuerpo: Config1RCalBody, request: Request) -> 
                 params_n["objetivo_r_calibracion"] = cfg["objetivo_r_calibracion"]
             if "sl_cfg_calibracion" in cfg:
                 params_n["sl_cfg_calibracion"] = cfg["sl_cfg_calibracion"]
+            if "prob_ajuste_factores" in cfg:
+                params_n["prob_ajuste_factores"] = bool(cfg["prob_ajuste_factores"])
             foto_n["params"] = params_n
             foto_n["firma_eval"] = config_escritura._firma_eval_nueva(antes_p, params_n, foto.get("firma_eval"))
             motor_estado.guardar_foto_config(foto_n)
@@ -437,6 +442,61 @@ def guardar_config_1r_calibracion(cuerpo: Config1RCalBody, request: Request) -> 
         "ok": True,
         "objetivo_r_calibracion": cfg.get("objetivo_r_calibracion", 1.0),
         "sl_cfg_calibracion": cfg.get("sl_cfg_calibracion"),
+        "prob_ajuste_factores": bool(cfg.get("prob_ajuste_factores", True)),
+    }
+
+
+def _respuesta_factores(diagnostico: dict, ajuste_info: dict) -> dict:
+    """Diagnóstico por factor y resumen del modelo combinado (por dirección) para 5️⃣ Calibración."""
+    import math
+
+    from advisor import factores_probabilidad as fp
+
+    lista = []
+    for f in fp.FACTORES:
+        filas = diagnostico.get(f) or []
+        if filas:
+            lista.append({"factor": f, "nombre": fp.NOMBRES_FACTOR[f], "tramos": filas})
+    modelo_dir = {}
+    for d, info in (ajuste_info.get("por_direccion") or {}).items():
+        if not isinstance(info, dict):
+            continue
+        coef = info.get("coef_general") or {}
+        modelo_dir[d] = {
+            "n": int(info.get("n", 0)),
+            "valido": bool(info.get("valido")),
+            "motivo": str(info.get("motivo", "")),
+            "n_entrenamiento": info.get("n_entrenamiento"),
+            "n_validacion": info.get("n_validacion"),
+            "brier_base": info.get("brier_base"),
+            "brier_ajustado": info.get("brier_ajustado"),
+            "mejora_pct": info.get("mejora_pct"),
+            # Efecto de cada tramo frente al de referencia (en puntos aproximados sobre una base del 50%).
+            "efectos": [
+                {
+                    "factor": v.split(":", 1)[0],
+                    "tramo": v.split(":", 1)[1],
+                    "puntos_aprox": round((1.0 / (1.0 + math.exp(-float(b))) - 0.5) * 100.0, 1),
+                }
+                for v, b in coef.items()
+                if abs(float(b)) >= 0.02
+            ],
+        }
+    return {
+        "diagnostico": lista,
+        "modelo": modelo_dir,
+        "reglas": {
+            "umbral_vwap_atr": fp.UMBRAL_VWAP_ATR,
+            "umbral_spy_atr": fp.UMBRAL_SPY_ATR,
+            "rvol_bajo": fp.RVOL_BAJO,
+            "rvol_alto": fp.RVOL_ALTO,
+            "tope_pts": fp.TOPE_AJUSTE_PTS,
+            "min_muestras_tramo": fp.MIN_MUESTRAS_TRAMO_DIAG,
+            "min_muestras_modelo": fp.MIN_MUESTRAS_MODELO,
+            "fraccion_validacion": fp.FRACCION_VALIDACION,
+            # Tramo de referencia de cada factor (efecto 0 en el modelo combinado).
+            "referencias": {f: fp.TRAMOS[f][0] for f in fp.FACTORES},
+        },
     }
 
 
@@ -622,6 +682,7 @@ def obtener_calibracion(
         por_direccion=True,
     )
 
+    ajuste_info = dict(modelo.get("ajuste_factores_info") or {})
     ver_norm = str(veredicto or "Ambos").strip().upper()
     if ver_norm in ("COMPRA", "VENTA"):
         modelo = CalibradorProbabilidad.modelo_para_direccion(modelo, ver_norm)
@@ -698,6 +759,11 @@ def obtener_calibracion(
             "velas_disponibles": bool(datos_mtf),
             "n_velas_resueltas": n_velas_resueltas,
             "excluidas_config": excluidas_cfg,
+            # Ajuste de Prob. Éxito por factores de contexto: diagnóstico por factor (de la muestra
+            # elegida) y modelo combinado con su validación (siempre se calculan; el interruptor solo
+            # decide si se aplica en Prob. Éxito).
+            "prob_ajuste_factores": bool(params_cfg.get("prob_ajuste_factores", True)),
+            "factores": _respuesta_factores(modelo.get("diagnostico_factores") or {}, ajuste_info),
             "config_mezcladas": bool(modelo.get("config_mezcladas")),
         }
     )
