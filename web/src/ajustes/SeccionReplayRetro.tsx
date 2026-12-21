@@ -50,6 +50,8 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
   const [direccion, setDireccion] = useState<string>('Ambos');
   const [desdeFecha, setDesdeFecha] = useState<string>('');
   const [desdeHora, setDesdeHora] = useState<string>('');
+  const ultimoTsReplayRef = useRef<string>('');
+  const horaSincronizadaRef = useRef<string>('');
   const [definirFin, setDefinirFin] = useState(false);
   const [hastaFecha, setHastaFecha] = useState<string>('');
   const [hastaHora, setHastaHora] = useState<string>('');
@@ -68,6 +70,17 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
         setTickersSel(r.grabar_retro_tickers ?? []);
         setDireccion(r.grabar_direccion || 'Ambos');
         setInicializado(true);
+      }
+      // Como en Streamlit, la grabación empieza en la vela actual del Replay: «Desde fecha / Hora NY»
+      // siguen a la barra de Replay cada vez que cambia su instante (y se pueden cambiar a mano después).
+      const tsReplay = r.modo_replay ? String(r.replay_ts_iso || '') : '';
+      if (tsReplay && tsReplay !== ultimoTsReplayRef.current && r.fecha_actual && r.fechas_disponibles.includes(r.fecha_actual)) {
+        ultimoTsReplayRef.current = tsReplay;
+        setDesdeFecha(r.fecha_actual);
+        if (r.es_intradia && r.hora_actual) {
+          horaSincronizadaRef.current = r.hora_actual;
+          setDesdeHora(r.hora_actual);
+        }
       }
       if (r.fechas_disponibles.length > 0) {
         setDesdeFecha((prev) => (prev && r.fechas_disponibles.includes(prev) ? prev : r.fecha_actual || r.fechas_disponibles[0]));
@@ -133,7 +146,11 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
   useEffect(() => {
     const primera = horasDesde[0] ?? '';
     if (!primera) return;
-    if (!horasDesde.includes(desdeHora) || (primeraHoraPrevRef.current && desdeHora === primeraHoraPrevRef.current && primera !== primeraHoraPrevRef.current)) {
+    const sigueReplay = desdeHora !== '' && desdeHora === horaSincronizadaRef.current && horasDesde.includes(desdeHora);
+    if (
+      !horasDesde.includes(desdeHora) ||
+      (!sigueReplay && primeraHoraPrevRef.current && desdeHora === primeraHoraPrevRef.current && primera !== primeraHoraPrevRef.current)
+    ) {
       setDesdeHora(primera);
     }
     primeraHoraPrevRef.current = primera;
