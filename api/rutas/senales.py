@@ -107,6 +107,93 @@ def limpiar_cache_senales() -> None:
         _CACHE_VELAS_CAL.clear()
 
 
+_LOCK_CALC_VELAS = threading.Lock()
+
+
+def velas_calibracion_en_cache(marco: str, firma_r: str, firma_av: str, datos_id: str | None):
+    """Muestra de velas ya calculada para esta descarga o, si no, la más reciente del mismo marco, 1R y ajustes
+    (sirve mientras se recalcula con la vela nueva). Devuelve (df | None, es_de_esta_descarga)."""
+    clave = (str(marco), firma_r, str(firma_av), str(datos_id))
+    with _LOCK:
+        df_v = _CACHE_VELAS_CAL.get(clave)
+        if isinstance(df_v, pd.DataFrame):
+            return (df_v if not df_v.empty else None), True
+        for k in reversed(list(_CACHE_VELAS_CAL.keys())):
+            if k[:3] == clave[:3]:
+                df_o = _CACHE_VELAS_CAL[k]
+                return (df_o if isinstance(df_o, pd.DataFrame) and not df_o.empty else None), False
+    return None, False
+
+
+def muestra_velas_calibracion(
+    marco_norm: str,
+    cfg_r: dict,
+    av_actual_txt: str,
+    datos_id,
+    datos_mtf: dict,
+    params_cfg: dict,
+    estado_ui_cal: dict,
+    foto,
+    paquete,
+    recalibrar: bool = False,
+    invalidar_radar: bool = True,
+):
+    """Muestra histórica de velas actuales para calibrar (cacheada por marco, 1R, ajustes y descarga).
+
+    La usan 5️⃣ Calibración y el Radar, para que la Prob. Éxito no dependa de haber abierto antes 5️⃣."""
+    from advisor.calibracion_probabilidad import CalibradorProbabilidad
+    from intraday_advisor import MultiTimeframeIntradayAdvisor
+
+    clave_v = (marco_norm, cfg_r["firma"], av_actual_txt, datos_id)
+    with _LOCK:
+        df_velas = None if recalibrar else _CACHE_VELAS_CAL.get(clave_v)
+    if df_velas is not None:
+        return df_velas
+    with _LOCK_CALC_VELAS:
+        # Otra petición pudo calcularla mientras esperábamos.
+        with _LOCK:
+            df_velas = None if recalibrar else _CACHE_VELAS_CAL.get(clave_v)
+        if df_velas is not None:
+            return df_velas
+        advisor = None
+        if isinstance(foto, dict) and isinstance(paquete, dict):
+            try:
+                from api.rutas.radar import _tableros_de_marco
+
+                advisor, _, _, _ = _tableros_de_marco(
+                    paquete, foto, params_cfg, estado_ui_cal, datos_mtf, marco_norm
+                )
+            except Exception:
+                advisor = None
+        if advisor is None:
+            adv_kwargs = {
+                "filtros_combustible_activos": bool(params_cfg.get("filtros_combustible_activos", False)),
+                "rvol_min_senal": float(params_cfg.get("rvol_min_senal", 1.10)),
+                "rvol_min_ruptura": float(params_cfg.get("rvol_min_ruptura", 1.25)),
+                "rango_orb_min_pct": float(params_cfg.get("rango_orb_min_pct", 0.25)),
+                "filtro_calidad_vela": bool(params_cfg.get("filtro_calidad_vela", True)),
+            }
+            if params_cfg.get("umbral_veredicto") is not None:
+                adv_kwargs["umbral_veredicto"] = float(params_cfg["umbral_veredicto"])
+            advisor = MultiTimeframeIntradayAdvisor(**adv_kwargs)
+        df_velas = CalibradorProbabilidad.generar_muestra_historica_desde_mtf(
+            advisor=advisor,
+            datos_mtf=datos_mtf,
+            marco=marco_norm,
+            max_velas=180,
+            mult_atr_sl=float(cfg_r["sl_cfg"].get("mult_atr_sl", 1.50)),
+            objetivo_r=cfg_r["objetivo_r"],
+            sl_cfg=cfg_r["sl_cfg"],
+        )
+        with _LOCK:
+            _CACHE_VELAS_CAL[clave_v] = df_velas
+            while len(_CACHE_VELAS_CAL) > 6:
+                _CACHE_VELAS_CAL.popitem(last=False)
+        if invalidar_radar:
+            _invalidar_cache_cal_radar()
+    return df_velas
+
+
 def _invalidar_cache_cal_radar() -> None:
     try:
         from api.rutas import radar as _radar
@@ -623,45 +710,18 @@ def obtener_calibracion(
     usar_velas = str(fuente).strip().lower() != "historial" and ajustes_obj_eff is None
     n_velas_resueltas = 0
     if usar_velas and isinstance(datos_mtf, dict) and datos_mtf:
-        clave_v = (marco_norm, cfg_r["firma"], av_actual_txt, datos_id)
-        with _LOCK:
-            df_velas = None if recalibrar_velas else _CACHE_VELAS_CAL.get(clave_v)
-        if df_velas is None:
-            advisor = None
-            if isinstance(foto, dict) and isinstance(paquete, dict):
-                try:
-                    from api.rutas.radar import _tableros_de_marco
-
-                    advisor, _, _, _ = _tableros_de_marco(
-                        paquete, foto, params_cfg, estado_ui_cal, datos_mtf, marco_norm
-                    )
-                except Exception:
-                    advisor = None
-            if advisor is None:
-                adv_kwargs = {
-                    "filtros_combustible_activos": bool(params_cfg.get("filtros_combustible_activos", False)),
-                    "rvol_min_senal": float(params_cfg.get("rvol_min_senal", 1.10)),
-                    "rvol_min_ruptura": float(params_cfg.get("rvol_min_ruptura", 1.25)),
-                    "rango_orb_min_pct": float(params_cfg.get("rango_orb_min_pct", 0.25)),
-                    "filtro_calidad_vela": bool(params_cfg.get("filtro_calidad_vela", True)),
-                }
-                if params_cfg.get("umbral_veredicto") is not None:
-                    adv_kwargs["umbral_veredicto"] = float(params_cfg["umbral_veredicto"])
-                advisor = MultiTimeframeIntradayAdvisor(**adv_kwargs)
-            df_velas = CalibradorProbabilidad.generar_muestra_historica_desde_mtf(
-                advisor=advisor,
-                datos_mtf=datos_mtf,
-                marco=marco_norm,
-                max_velas=180,
-                mult_atr_sl=float(cfg_r["sl_cfg"].get("mult_atr_sl", 1.50)),
-                objetivo_r=cfg_r["objetivo_r"],
-                sl_cfg=cfg_r["sl_cfg"],
-            )
-            with _LOCK:
-                _CACHE_VELAS_CAL[clave_v] = df_velas
-                while len(_CACHE_VELAS_CAL) > 6:
-                    _CACHE_VELAS_CAL.popitem(last=False)
-            _invalidar_cache_cal_radar()
+        df_velas = muestra_velas_calibracion(
+            marco_norm,
+            cfg_r,
+            av_actual_txt,
+            datos_id,
+            datos_mtf,
+            params_cfg,
+            estado_ui_cal,
+            foto,
+            paquete,
+            recalibrar=recalibrar_velas,
+        )
         if isinstance(df_velas, pd.DataFrame) and not df_velas.empty:
             n_velas_resueltas = len(df_velas)
             partes.append(df_velas)

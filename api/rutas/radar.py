@@ -441,21 +441,69 @@ def _cuadro_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dict,
     return cuadro_est, origen
 
 
-def _velas_calibradas(marco: str, firma_r: str, firma_av: str, datos_id: str | None):
-    """Muestra de velas actuales ya calculada en 5️⃣ Señales y Calibración para este marco y 1R (si existe).
+_VELAS_EN_CURSO: set = set()
+_VELAS_EN_CURSO_LOCK = threading.Lock()
 
-    Igual que la interfaz: el Tablero suma esa muestra al historial grabado cuando ya se calibró con velas.
+
+def _velas_calibradas(
+    marco: str,
+    firma_r: str,
+    firma_av: str,
+    datos_id: str | None,
+    contexto: dict | None = None,
+):
+    """Muestra de velas actuales para sumar al historial en la Prob. Éxito (la misma que 5️⃣ Calibración).
+
+    Ya no depende de haber abierto 5️⃣: si falta para esta descarga se calcula aquí. Con una muestra de la
+    descarga anterior se usa esa mientras se recalcula en segundo plano (sin frenar el Radar); la primera vez
+    se calcula al momento. En Replay solo se usa la que ya exista.
     """
     if not datos_id:
         return None
     try:
         from api.rutas import senales as _senales
 
-        with _senales._LOCK:
-            df_v = _senales._CACHE_VELAS_CAL.get((str(marco), firma_r, str(firma_av), str(datos_id)))
+        df_v, exacta = _senales.velas_calibracion_en_cache(marco, firma_r, firma_av, datos_id)
+        if exacta or not contexto:
+            return df_v
+
+        def _calcular(invalidar: bool):
+            return _senales.muestra_velas_calibracion(
+                str(marco),
+                contexto["cfg_r"],
+                str(firma_av),
+                str(datos_id),
+                contexto["datos_mtf"],
+                contexto["params"],
+                contexto.get("estado_ui") or {},
+                contexto.get("foto"),
+                contexto.get("paquete"),
+                invalidar_radar=invalidar,
+            )
+
+        if df_v is None:
+            df_n = _calcular(False)
+            return df_n if isinstance(df_n, pd.DataFrame) and not df_n.empty else None
+        clave = (str(marco), firma_r, str(firma_av), str(datos_id))
+        with _VELAS_EN_CURSO_LOCK:
+            lanzar = clave not in _VELAS_EN_CURSO
+            if lanzar:
+                _VELAS_EN_CURSO.add(clave)
+        if lanzar:
+
+            def _worker() -> None:
+                try:
+                    _calcular(True)
+                except Exception:
+                    pass
+                finally:
+                    with _VELAS_EN_CURSO_LOCK:
+                        _VELAS_EN_CURSO.discard(clave)
+
+            threading.Thread(target=_worker, daemon=True, name="api-velas-calibracion").start()
+        return df_v
     except Exception:
         return None
-    return df_v if isinstance(df_v, pd.DataFrame) and not df_v.empty else None
 
 
 def _modelo_calibracion(
@@ -464,6 +512,7 @@ def _modelo_calibracion(
     datos_mtf: dict,
     datos_id: str | None = None,
     replay_ts_iso: str = "",
+    contexto: dict | None = None,
 ) -> dict | None:
     """Modelo de Prob. Éxito desde el historial grabado (+ velas actuales si ya se calibró con ellas en 5️⃣).
 
@@ -477,7 +526,10 @@ def _modelo_calibracion(
         existe_db = os.path.exists(ruta_db)
         cfg_r = resolver_config_r_calibracion(params_m)
         firma_av = str(SignalHistoryManager.construir_snapshot_config(params_m, marco=marco)[1] or "").strip()
-        df_velas = _velas_calibradas(marco, cfg_r["firma"], firma_av, datos_id)
+        ctx_v = None
+        if contexto and not replay_ts_iso:
+            ctx_v = dict(contexto, cfg_r=cfg_r, params=params_m)
+        df_velas = _velas_calibradas(marco, cfg_r["firma"], firma_av, datos_id, ctx_v)
         if not existe_db and df_velas is None:
             return None
         df_hist = leer_con_reintento(SignalHistoryManager.cargar_historial, por_defecto=None) if existe_db else None
@@ -734,7 +786,14 @@ def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
             p for p in posiciones if isinstance(p, dict) and str(p.get("estado", "ABIERTA")).upper() == "ABIERTA"
         ]
     abiertas_pool = [ev for ev in abiertas if bool(ev.get("ficticia", False)) == replay_fict_activo]
-    modelo = _modelo_calibracion(params_m, marco_norm, datos_mtf, base.get("datos_id"), replay_ts_iso if en_replay else "")
+    modelo = _modelo_calibracion(
+        params_m,
+        marco_norm,
+        datos_mtf,
+        base.get("datos_id"),
+        replay_ts_iso if en_replay else "",
+        contexto={"datos_mtf": datos_mtf_raw, "estado_ui": estado_ui, "foto": foto, "paquete": paquete},
+    )
     tabla = ce.construir_tabla_ejecucion(
         params=params_m,
         datos_mtf=datos_mtf,

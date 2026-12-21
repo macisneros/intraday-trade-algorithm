@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import {
   Accordion,
   Alert,
@@ -16,9 +16,11 @@ import {
   Table,
   Text,
   Title,
+  Tooltip,
 } from '@mantine/core';
 import { guardarConfig1RCalibracionApi, obtenerCalibracionSenales } from '../api/cliente';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
+import { renderAyuda } from '../radar/AyudaMarkdown';
 import { type BinCalibracion, type CalibracionResponse, type TramoFactor } from '../api/tipos';
 import { METODOS_SL, camposDeMetodo } from '../ajustes/campos';
 
@@ -41,6 +43,53 @@ const NOMBRES_TRAMO: Record<string, string> = {
   'spy:neutral': '⚖️ Neutral',
   'spy:en_contra': '🔴 En contra',
   'vwap:neutral': '⚖️ Neutral (cerca del VWAP)',
+};
+
+/** Cabecera con texto informativo al pasar el ratón (regla: toda columna explica qué es su valor). */
+function ThAyuda({ ayuda, children }: { ayuda: string; children: ReactNode }) {
+  return (
+    <Table.Th>
+      <Tooltip label={renderAyuda(ayuda)} multiline w={320} withArrow openDelay={250}>
+        <Text span inherit style={{ cursor: 'help', borderBottom: '1px dotted currentColor' }}>
+          {children}
+        </Text>
+      </Tooltip>
+    </Table.Th>
+  );
+}
+
+const AYUDA_CAL: Record<string, string> = {
+  rango: 'Rango de **|Confluencia|** (valor absoluto, sin signo) de las señales agrupadas en esa fila.',
+  n_bin: 'Señales **resueltas** en ese rango: llegaron al objetivo o al Stop (-1R). Las que no tocaron ninguno no cuentan.',
+  exitos: 'Cuántas de esas señales llegaron al **objetivo** antes de tocar el Stop (-1R).',
+  empirica: 'Acierto **crudo** del rango: Éxitos ÷ N, sin suavizar.',
+  calibrada:
+    'Probabilidad que usa la app (**Prob. Éxito**): la Empírica suavizada hacia la tasa general (más cuanto menos N) y forzada a no bajar cuando sube la |Confluencia| (regresión isotónica).',
+  ic: 'Intervalo de confianza del 95% (Wilson): rango donde probablemente está el acierto real si hubiera muchas más señales. Más ancho con menos N.',
+  fiabilidad:
+    'Fiabilidad según N: 🟢 **muy alta** (300+) · 🟢 **alta** (100–299) · 🟡 **media** (30–99) · 🟠 **baja** (15–29) · 🔴 **muy baja** (<15). El **±** es la mitad del IC 95%.',
+  direccion: 'Dirección de las señales: el ajuste por factores se entrena y valida por separado para compras y ventas.',
+  senales: 'Señales resueltas de esa dirección con datos de contexto (VWAP, hora, régimen, RVOL, SPY).',
+  aprende: 'Señales **más antiguas** (≈70%) con las que el modelo aprende cuánto suma o resta cada factor.',
+  mide: 'Señales **más recientes** (≈30%) que el modelo no vio al aprender: con ellas se comprueba si de verdad mejora.',
+  brier_base:
+    'Error de la probabilidad de siempre (solo Confluencia) en las señales recientes: media de (probabilidad − resultado)². 0 = perfecto; más bajo es mejor.',
+  brier_adj: 'El mismo error, pero con el ajuste por factores aplicado (con su tope de ±10 puntos).',
+  mejora: 'Cuánto baja (o sube) el error al usar los factores. Si no baja, el ajuste **no se aplica** en esa dirección.',
+  fiab_medicion:
+    'Fiabilidad según las señales **recientes** con que se mide el error: con pocas, la mejora (o empeora) puede ser casualidad. Rangos: muy alta 300+ · alta 100–299 · media 30–99 · baja 15–29 · muy baja <15.',
+  estado: 'Si el ajuste se suma a la **Prob. Éxito** en esa dirección, y por qué.',
+  tramo: 'Grupo de señales según el valor del factor elegido en la vela de la señal (p. ej. la franja horaria).',
+  n_tramo: 'Señales resueltas en ese tramo. Con menos de 15 el resultado no es fiable.',
+  real: 'Acierto **real** en ese tramo: Éxitos ÷ N.',
+  predicha:
+    'Media de la Prob. Éxito de siempre (solo Confluencia) para esas mismas señales: lo que la app «esperaba» sin mirar el factor.',
+  diferencia: 'Real − Predicha. Positiva: en ese tramo se acierta **más** de lo que dice la Confluencia; negativa: **menos**.',
+  lectura:
+    'Si la Predicha queda **fuera** del IC 95% la diferencia es clara (difícil que sea casualidad); si queda dentro, puede ser azar. Con menos de 15 señales no es concluyente.',
+  efecto:
+    'Cuántos puntos suma o resta cada tramo en el **modelo combinado**, frente al tramo de referencia (0) y con todos los factores a la vez (aprox., sobre una base del 50%). Puede diferir de la Diferencia porque el modelo separa factores que suelen ir juntos.',
+  efecto_dir: 'Efecto de ese tramo en las señales de esta dirección. «≈ 0» = el modelo no le da peso.',
 };
 
 /** Fiabilidad según el número de señales (rangos fijos, iguales en todas las tablas). */
@@ -718,13 +767,13 @@ export function PanelCalibracion({
                 <Table withTableBorder withColumnBorders striped fz="xs" aria-label="Tabla de calibración">
                   <Table.Thead>
                     <Table.Tr>
-                      <Table.Th>Rango |Conf|</Table.Th>
-                      <Table.Th>N</Table.Th>
-                      <Table.Th>Éxitos ({etqR})</Table.Th>
-                      <Table.Th>Empírica %</Table.Th>
-                      <Table.Th>Calibrada %</Table.Th>
-                      <Table.Th>IC 95%</Table.Th>
-                      <Table.Th>Fiabilidad</Table.Th>
+                      <ThAyuda ayuda={AYUDA_CAL.rango}>Rango |Conf|</ThAyuda>
+                      <ThAyuda ayuda={AYUDA_CAL.n_bin}>N</ThAyuda>
+                      <ThAyuda ayuda={AYUDA_CAL.exitos}>Éxitos ({etqR})</ThAyuda>
+                      <ThAyuda ayuda={AYUDA_CAL.empirica}>Empírica %</ThAyuda>
+                      <ThAyuda ayuda={AYUDA_CAL.calibrada}>Calibrada %</ThAyuda>
+                      <ThAyuda ayuda={AYUDA_CAL.ic}>IC 95%</ThAyuda>
+                      <ThAyuda ayuda={AYUDA_CAL.fiabilidad}>Fiabilidad</ThAyuda>
                     </Table.Tr>
                   </Table.Thead>
                   <Table.Tbody>
@@ -763,15 +812,15 @@ export function PanelCalibracion({
               <Table withTableBorder withColumnBorders fz="xs" aria-label="Validación del ajuste por factores">
                 <Table.Thead>
                   <Table.Tr>
-                    <Table.Th>Dirección</Table.Th>
-                    <Table.Th>Señales</Table.Th>
-                    <Table.Th>Aprende con</Table.Th>
-                    <Table.Th>Se mide con (recientes)</Table.Th>
-                    <Table.Th>Error base (Brier)</Table.Th>
-                    <Table.Th>Error con factores</Table.Th>
-                    <Table.Th>Mejora</Table.Th>
-                    <Table.Th>Fiabilidad (medición)</Table.Th>
-                    <Table.Th>Estado</Table.Th>
+                    <ThAyuda ayuda={AYUDA_CAL.direccion}>Dirección</ThAyuda>
+                    <ThAyuda ayuda={AYUDA_CAL.senales}>Señales</ThAyuda>
+                    <ThAyuda ayuda={AYUDA_CAL.aprende}>Aprende con</ThAyuda>
+                    <ThAyuda ayuda={AYUDA_CAL.mide}>Se mide con (recientes)</ThAyuda>
+                    <ThAyuda ayuda={AYUDA_CAL.brier_base}>Error base (Brier)</ThAyuda>
+                    <ThAyuda ayuda={AYUDA_CAL.brier_adj}>Error con factores</ThAyuda>
+                    <ThAyuda ayuda={AYUDA_CAL.mejora}>Mejora</ThAyuda>
+                    <ThAyuda ayuda={AYUDA_CAL.fiab_medicion}>Fiabilidad (medición)</ThAyuda>
+                    <ThAyuda ayuda={AYUDA_CAL.estado}>Estado</ThAyuda>
                   </Table.Tr>
                 </Table.Thead>
                 <Table.Tbody>
@@ -834,15 +883,15 @@ export function PanelCalibracion({
                   <Table withTableBorder withColumnBorders striped fz="xs" aria-label="Acierto por factor">
                     <Table.Thead>
                       <Table.Tr>
-                        <Table.Th>Tramo</Table.Th>
-                        <Table.Th>N</Table.Th>
-                        <Table.Th>Éxitos ({etqR})</Table.Th>
-                        <Table.Th>Real %</Table.Th>
-                        <Table.Th>Predicha %</Table.Th>
-                        <Table.Th>IC 95%</Table.Th>
-                        <Table.Th>Diferencia</Table.Th>
-                        <Table.Th>Fiabilidad</Table.Th>
-                        <Table.Th>Lectura</Table.Th>
+                        <ThAyuda ayuda={AYUDA_CAL.tramo}>Tramo</ThAyuda>
+                        <ThAyuda ayuda={AYUDA_CAL.n_tramo}>N</ThAyuda>
+                        <ThAyuda ayuda={AYUDA_CAL.exitos}>Éxitos ({etqR})</ThAyuda>
+                        <ThAyuda ayuda={AYUDA_CAL.real}>Real %</ThAyuda>
+                        <ThAyuda ayuda={AYUDA_CAL.predicha}>Predicha %</ThAyuda>
+                        <ThAyuda ayuda={AYUDA_CAL.ic}>IC 95%</ThAyuda>
+                        <ThAyuda ayuda={AYUDA_CAL.diferencia}>Diferencia</ThAyuda>
+                        <ThAyuda ayuda={AYUDA_CAL.fiabilidad}>Fiabilidad</ThAyuda>
+                        <ThAyuda ayuda={AYUDA_CAL.lectura}>Lectura</ThAyuda>
                       </Table.Tr>
                     </Table.Thead>
                     <Table.Tbody>
@@ -886,9 +935,9 @@ export function PanelCalibracion({
                   <Table withTableBorder withColumnBorders fz="xs" aria-label="Efecto en el modelo combinado">
                     <Table.Thead>
                       <Table.Tr>
-                        <Table.Th>Efecto en el modelo combinado · {diagSel.nombre}</Table.Th>
+                        <ThAyuda ayuda={AYUDA_CAL.efecto}>Efecto en el modelo combinado · {diagSel.nombre}</ThAyuda>
                         {modelosFact.map(([dir]) => (
-                          <Table.Th key={dir}>{dir === 'COMPRA' ? '🟢 Compras' : '🔴 Ventas'}</Table.Th>
+                          <ThAyuda key={dir} ayuda={AYUDA_CAL.efecto_dir}>{dir === 'COMPRA' ? '🟢 Compras' : '🔴 Ventas'}</ThAyuda>
                         ))}
                       </Table.Tr>
                     </Table.Thead>
