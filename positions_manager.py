@@ -413,6 +413,10 @@ class PositionManager:
             "pnl_pct_realizado": _a_float_opt(raw.get("pnl_pct_realizado")),
             "r_realizado": _a_float_opt(raw.get("r_realizado")),
         }
+        # Lo que la app decía del activo al registrar (Prob. Éxito, veredicto…): solo si existe, para no
+        # añadir nada a las posiciones antiguas.
+        if isinstance(raw.get("contexto_entrada"), dict) and raw["contexto_entrada"]:
+            reg["contexto_entrada"] = dict(raw["contexto_entrada"])
         return reg
 
     @staticmethod
@@ -1209,6 +1213,7 @@ class PositionManager:
         horario_extendido: bool = True,
         permitir_fuera_mercado: bool = False,
         ficticia: bool = False,
+        contexto_entrada: dict | None = None,
     ) -> dict:
         tk = str(ticker or "").strip().upper()
         p_ent = _a_float_opt(precio_entrada)
@@ -1328,6 +1333,8 @@ class PositionManager:
             "pnl_pct_realizado": None,
             "r_realizado": None,
         }
+        if isinstance(contexto_entrada, dict) and contexto_entrada:
+            nueva["contexto_entrada"] = dict(contexto_entrada)
         posiciones.append(nueva)
         cls.guardar_posiciones(posiciones)
         return nueva

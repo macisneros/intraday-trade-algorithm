@@ -45,6 +45,7 @@ import { renderAyuda } from '../radar/AyudaMarkdown';
 import { MenuTabla } from '../tablas/MenuTabla';
 import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
+import { AnalisisDiario } from './AnalisisDiario';
 import { DiarioEdicion } from './DiarioEdicion';
 import { GestionPosicionAbierta } from './GestionPosicionAbierta';
 import { RegistrarPosicion } from './RegistrarPosicion';
@@ -278,7 +279,7 @@ function TablaPos({
 }
 
 /** Curva de ganancia neta acumulada (verde si termina en positivo, roja si no), como la de Streamlit. */
-function CurvaGanancia({ puntos }: { puntos: VistaPosiciones['diario']['curva'] }) {
+export function CurvaGanancia({ puntos }: { puntos: VistaPosiciones['diario']['curva'] }) {
   if (puntos.length < 2) return null;
   const W = 900;
   const H = 220;
@@ -859,6 +860,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                       <Metrica key={m.titulo} m={m} />
                     ))}
                   </SimpleGrid>
+                  <AnalisisDiario est={d.estadisticas} />
                   <CurvaGanancia puntos={d.curva} />
                   <TablaPos filas={filasPag} ayudas={AYUDAS_CERRADAS} etiqueta="Operaciones cerradas" />
                   <BarraGuardarCache

@@ -808,6 +808,7 @@ def vista_posiciones(
                 "curva": curva,
                 "filas": filas_cerr,
                 "setups": setups,
+                "estadisticas": _estadisticas_diario(filtradas, capital),
                 "opciones_tickers": sorted(
                     {str(p.get("ticker", "")).strip().upper() for p in cerradas if str(p.get("ticker", "")).strip()}
                 ),
@@ -941,6 +942,55 @@ def diario_csv(
 # ---------------------------------------------------------------------------
 
 
+def _contexto_radar(ticker: str, marco: str) -> dict:
+    """Prob. Éxito, veredicto y confluencia del Radar para `ticker` en `marco` (vacío si no hay)."""
+    try:
+        from api.rutas.radar import obtener_radar
+        from nucleo import diario_metricas
+
+        resp = obtener_radar(marco, sin_heatmaps=True)
+        fila = next(
+            (f for f in (getattr(resp, "basico_filas", None) or []) if str(f.get("Ticker", "")).upper() == ticker),
+            None,
+        )
+        ctx = diario_metricas.contexto_desde_fila_radar(fila)
+        if ctx:
+            ctx["marco"] = marco
+        return ctx
+    except Exception:
+        return {}
+
+
+def _estadisticas_diario(filtradas: list[dict], capital) -> dict | None:
+    """📊 Análisis del Diario (nucleo.diario_metricas); None si algo falla, para no romper la vista."""
+    try:
+        from nucleo import diario_metricas
+
+        cap = float(capital) if capital is not None else None
+        return sanear_respuesta(diario_metricas.estadisticas(filtradas, cap, _velas_5m_publicadas()))
+    except Exception:
+        return None
+
+
+def _velas_5m_publicadas():
+    """Función ticker → velas de 5m del paquete del motor (para MFE/MAE del Diario)."""
+    try:
+        from api.lectura_segura import leer_paquete_datos_vivo_seguro
+
+        _, paquete = leer_paquete_datos_vivo_seguro()
+    except Exception:
+        paquete = None
+    intra = (paquete or {}).get("intra") if isinstance(paquete, dict) else None
+    if not isinstance(intra, dict):
+        return None
+
+    def velas_de(tk: str):
+        bloque = intra.get(tk)
+        return bloque.get("5m") if isinstance(bloque, dict) else None
+
+    return velas_de
+
+
 @router.post("/posiciones", status_code=201, dependencies=[Depends(_exigir_origen_local)])
 def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
     """Registra una posición nueva (real o ficticia) o promedia (scale-in) una abierta existente."""
@@ -1030,6 +1080,11 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
     except Exception:
         pass
 
+    # 📊 Señal frente a resultado: lo que la app decía del activo en ese marco al registrar.
+    contexto_entrada: dict = {}
+    if not req.promediar_pos_id:
+        contexto_entrada = _contexto_radar(tk, str(req.marco or "5m").strip() or "5m")
+
     try:
         with PositionManager.bloqueo_posiciones():
             if req.promediar_pos_id:
@@ -1070,6 +1125,7 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                 horario_extendido=False,
                 permitir_fuera_mercado=bool(req.permitir_fuera_mercado),
                 ficticia=bool(req.ficticia),
+                contexto_entrada=contexto_entrada,
             )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
