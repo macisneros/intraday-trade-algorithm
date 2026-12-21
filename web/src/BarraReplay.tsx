@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Badge, Button, Group, Paper, SegmentedControl, Select, Stack, Text } from '@mantine/core';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Badge, Button, Group, Paper, SegmentedControl, Select, Stack, Text, Transition } from '@mantine/core';
 import { actualizarEstadoReplay, obtenerEstadoReplay } from './api/cliente';
 import { MARCOS_TEMPORALES, type EstadoReplayResponse } from './api/tipos';
 
@@ -17,6 +17,9 @@ export function BarraReplay({ marcoInicial, versionAjustes, onCambiado }: Props)
   const [marco, setMarco] = useState(marcoInicial || '5m');
   const [datos, setDatos] = useState<EstadoReplayResponse | null>(null);
   const [ocupado, setOcupado] = useState(false);
+  // Cuando la barra queda fuera de la vista (al bajar por la página) aparece una versión compacta flotante.
+  const barraRef = useRef<HTMLDivElement | null>(null);
+  const [fueraDeVista, setFueraDeVista] = useState(false);
 
   const cargar = useCallback(async (m: string, signal?: AbortSignal) => {
     try {
@@ -45,6 +48,29 @@ export function BarraReplay({ marcoInicial, versionAjustes, onCambiado }: Props)
     }
   };
 
+  useEffect(() => {
+    const el = barraRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const obs = new IntersectionObserver(([e]) => setFueraDeVista(!e.isIntersecting), { threshold: 0 });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [datos !== null]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Atajos de teclado: ← retrocede 1 vela, → avanza 1 vela, Mayús+→ avanza el salto (p. ej. +1h).
+  const moverRef = useRef<(delta: number) => void>(() => {});
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+      if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+      const t = ev.target as HTMLElement | null;
+      if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
+      ev.preventDefault();
+      moverRef.current(ev.key === 'ArrowLeft' ? -1 : ev.shiftKey ? 0 : 1);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   if (!datos) return null;
 
   const idx = datos.indice_actual;
@@ -56,9 +82,7 @@ export function BarraReplay({ marcoInicial, versionAjustes, onCambiado }: Props)
     if (!fSel) return;
     const candidatos = instantes.filter((iso) => iso.startsWith(fSel));
     if (!candidatos.length) return;
-    const mismaHora = datos.hora_actual
-      ? candidatos.find((iso) => iso.slice(11, 16) === datos.hora_actual)
-      : undefined;
+    const mismaHora = datos.hora_actual ? candidatos.find((iso) => iso.slice(11, 16) === datos.hora_actual) : undefined;
     void aplicar({ replay_ts_iso: mismaHora ?? candidatos[candidatos.length - 1] });
   };
 
@@ -74,112 +98,185 @@ export function BarraReplay({ marcoInicial, versionAjustes, onCambiado }: Props)
     void aplicar({ replay_ts_iso: instantes[clamped] });
   };
 
-  const etiquetaTs = datos.es_intradia
-    ? `${datos.fecha_actual} ${datos.hora_actual} NY`
-    : datos.fecha_actual || '—';
+  // delta 0 = salto largo (Mayús+→).
+  moverRef.current = (delta: number) => {
+    if (ocupado) return;
+    const paso = delta === 0 ? datos.salto_velas : delta;
+    if ((paso < 0 && idx <= 0) || (paso > 0 && idx >= total - 1)) return;
+    moverA(idx + paso);
+  };
+
+  const etiquetaTs = datos.es_intradia ? `${datos.fecha_actual} ${datos.hora_actual} NY` : datos.fecha_actual || '—';
 
   return (
-    <Paper
-      withBorder
-      p="xs"
-      radius="md"
-      style={{ borderColor: 'rgba(132, 94, 247, 0.55)', backgroundColor: 'rgba(132, 94, 247, 0.08)' }}
-    >
-      <Stack gap={6}>
-        <Group justify="space-between" align="center" wrap="wrap" gap="xs">
-          <Group gap="xs" wrap="wrap" align="center">
-            <Badge color="violet" variant="filled" size="sm">
-              ⏪ MODO REPLAY
-            </Badge>
-            {datos.replay_operaciones_ficticias && (
-              <Badge color="cyan" variant="light" size="sm">
-                🧪 Backtesting activo
+    <>
+      <Transition mounted={fueraDeVista} transition="slide-down" duration={150}>
+        {(estilos) => (
+          <Paper
+            withBorder
+            shadow="md"
+            p={6}
+            radius="md"
+            role="toolbar"
+            aria-label="Replay compacto"
+            style={{
+              ...estilos,
+              position: 'fixed',
+              top: 8,
+              left: '50%',
+              transform: `${estilos.transform ?? ''} translateX(-50%)`,
+              zIndex: 300,
+              borderColor: 'rgba(132, 94, 247, 0.7)',
+              backgroundColor: 'var(--mantine-color-body)',
+              backgroundImage: 'linear-gradient(rgba(132, 94, 247, 0.14), rgba(132, 94, 247, 0.14))',
+            }}
+          >
+            <Group gap="xs" wrap="nowrap" align="center">
+              <Badge color="violet" variant="filled" size="sm">
+                ⏪ REPLAY
               </Badge>
-            )}
-            <Text size="xs">
-              📍 Vela <b>{total > 0 ? `${idx + 1}/${total}` : '0/0'}</b> · <b>{etiquetaTs}</b>
-            </Text>
-          </Group>
-
-          <Group gap="xs" wrap="wrap" align="center">
-            <SegmentedControl
-              size="xs"
-              value={marco}
-              onChange={setMarco}
-              data={[...MARCOS_TEMPORALES]}
-              aria-label="Marco de pasos Replay"
-            />
-            {datos.fechas_disponibles.length > 0 && (
-              <Select
-                size="xs"
-                w={125}
-                data={datos.fechas_disponibles}
-                value={datos.fecha_actual || null}
-                onChange={cambiarFecha}
-                disabled={ocupado}
-                allowDeselect={false}
-                aria-label="Fecha Replay"
-              />
-            )}
-            {datos.es_intradia && horasDelDia.length > 0 && (
-              <Select
-                size="xs"
-                w={92}
-                data={horasDelDia}
-                value={datos.hora_actual || null}
-                onChange={cambiarHora}
-                disabled={ocupado}
-                allowDeselect={false}
-                aria-label="Hora NY Replay"
-              />
-            )}
-            <Button.Group>
-              <Button
-                size="xs"
-                variant="default"
-                disabled={ocupado || idx <= 0}
-                onClick={() => moverA(idx - 1)}
-                title="Retroceder 1 vela"
-              >
-                ⏮️
-              </Button>
-              <Button
-                size="xs"
-                variant="default"
-                disabled={ocupado || idx >= total - 1}
-                onClick={() => moverA(idx + 1)}
-                title="Avanzar 1 vela"
-              >
-                ⏭️
-              </Button>
-              <Button
-                size="xs"
-                variant="default"
-                disabled={ocupado || idx >= total - 1}
-                onClick={() => moverA(idx + datos.salto_velas)}
-                title={`Avanzar ${datos.salto_velas} velas`}
-              >
-                {datos.etiqueta_salto}
-              </Button>
-            </Button.Group>
-            <Button
-              size="xs"
-              color="red"
-              variant="light"
-              loading={ocupado}
-              onClick={() => void aplicar({ modo_replay: false })}
-            >
-              ⏹️ Salir a vivo
-            </Button>
-          </Group>
-        </Group>
-
-        {datos.replay_operaciones_ficticias && total > 0 && idx >= total - 1 && (
-          <Text size="xs" c="yellow">
-            ⚠️ Estás en la última vela disponible del Replay: retrocede en Fecha/Hora NY (o pulsa ⏮️) antes de abrir una operación ficticia para poder avanzar velas y ver su PnL.
-          </Text>
+              <Text size="xs" style={{ whiteSpace: 'nowrap' }}>
+                <b>{etiquetaTs}</b> · {total > 0 ? `${idx + 1}/${total}` : '0/0'}
+              </Text>
+              <Button.Group>
+                <Button
+                  size="xs"
+                  variant="default"
+                  disabled={ocupado || idx <= 0}
+                  onClick={() => moverA(idx - 1)}
+                  title="Retroceder 1 vela (←)"
+                >
+                  ⏮️
+                </Button>
+                <Button
+                  size="xs"
+                  variant="default"
+                  disabled={ocupado || idx >= total - 1}
+                  onClick={() => moverA(idx + 1)}
+                  title="Avanzar 1 vela (→)"
+                >
+                  ⏭️
+                </Button>
+                <Button
+                  size="xs"
+                  variant="default"
+                  disabled={ocupado || idx >= total - 1}
+                  onClick={() => moverA(idx + datos.salto_velas)}
+                  title={`Avanzar ${datos.salto_velas} velas (Mayús + →)`}
+                >
+                  {datos.etiqueta_salto}
+                </Button>
+              </Button.Group>
+              {ocupado ? (
+                <Text size="xs" c="dimmed">
+                  ⏳
+                </Text>
+              ) : null}
+            </Group>
+          </Paper>
         )}
-      </Stack>
-    </Paper>
+      </Transition>
+      <Paper
+        ref={barraRef}
+        withBorder
+        p="xs"
+        radius="md"
+        style={{ borderColor: 'rgba(132, 94, 247, 0.55)', backgroundColor: 'rgba(132, 94, 247, 0.08)' }}
+      >
+        <Stack gap={6}>
+          <Group justify="space-between" align="center" wrap="wrap" gap="xs">
+            <Group gap="xs" wrap="wrap" align="center">
+              <Badge color="violet" variant="filled" size="sm">
+                ⏪ MODO REPLAY
+              </Badge>
+              {datos.replay_operaciones_ficticias && (
+                <Badge color="cyan" variant="light" size="sm">
+                  🧪 Backtesting activo
+                </Badge>
+              )}
+              <Text size="xs">
+                📍 Vela <b>{total > 0 ? `${idx + 1}/${total}` : '0/0'}</b> · <b>{etiquetaTs}</b>
+              </Text>
+            </Group>
+
+            <Group gap="xs" wrap="wrap" align="center">
+              <SegmentedControl
+                size="xs"
+                value={marco}
+                onChange={setMarco}
+                data={[...MARCOS_TEMPORALES]}
+                aria-label="Marco de pasos Replay"
+              />
+              {datos.fechas_disponibles.length > 0 && (
+                <Select
+                  size="xs"
+                  w={125}
+                  data={datos.fechas_disponibles}
+                  value={datos.fecha_actual || null}
+                  onChange={cambiarFecha}
+                  disabled={ocupado}
+                  allowDeselect={false}
+                  aria-label="Fecha Replay"
+                />
+              )}
+              {datos.es_intradia && horasDelDia.length > 0 && (
+                <Select
+                  size="xs"
+                  w={92}
+                  data={horasDelDia}
+                  value={datos.hora_actual || null}
+                  onChange={cambiarHora}
+                  disabled={ocupado}
+                  allowDeselect={false}
+                  aria-label="Hora NY Replay"
+                />
+              )}
+              <Button.Group>
+                <Button
+                  size="xs"
+                  variant="default"
+                  disabled={ocupado || idx <= 0}
+                  onClick={() => moverA(idx - 1)}
+                  title="Retroceder 1 vela (←)"
+                >
+                  ⏮️
+                </Button>
+                <Button
+                  size="xs"
+                  variant="default"
+                  disabled={ocupado || idx >= total - 1}
+                  onClick={() => moverA(idx + 1)}
+                  title="Avanzar 1 vela (→)"
+                >
+                  ⏭️
+                </Button>
+                <Button
+                  size="xs"
+                  variant="default"
+                  disabled={ocupado || idx >= total - 1}
+                  onClick={() => moverA(idx + datos.salto_velas)}
+                  title={`Avanzar ${datos.salto_velas} velas (Mayús + →)`}
+                >
+                  {datos.etiqueta_salto}
+                </Button>
+              </Button.Group>
+              <Button size="xs" color="red" variant="light" loading={ocupado} onClick={() => void aplicar({ modo_replay: false })}>
+                ⏹️ Salir a vivo
+              </Button>
+            </Group>
+          </Group>
+
+          {datos.replay_operaciones_ficticias && total > 0 && idx >= total - 1 && (
+            <Text size="xs" c="yellow">
+              ⚠️ Estás en la última vela disponible del Replay: retrocede en Fecha/Hora NY (o pulsa ⏮️) antes de abrir una operación
+              ficticia para poder avanzar velas y ver su PnL.
+            </Text>
+          )}
+          <Text size="xs" c="dimmed">
+            ⌨️ Atajos: ← / → una vela · Mayús + → {datos.etiqueta_salto}. Al bajar por la página, la barra sigue arriba en versión compacta.
+          </Text>
+        </Stack>
+      </Paper>
+    </>
   );
 }
