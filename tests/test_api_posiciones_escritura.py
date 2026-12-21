@@ -386,6 +386,26 @@ class TestApiPosicionesEscritura(unittest.TestCase):
             abiertas_rest = [p for p in PositionManager.cargar_posiciones() if p["estado"] == "ABIERTA"]
             self.assertEqual([p["id"] for p in abiertas_rest], ["ab2"])
 
+    def test_ticker_manual_inexistente_no_se_registra(self):
+        # Como Streamlit: un ticker escrito a mano sin datos en el mercado se rechaza (sin red en la prueba).
+        cuerpo = {
+            "origen": "manual",
+            "ticker": "WOJREOIWJQR",
+            "precio_entrada": 10.0,
+            "cantidad": 1,
+            "ficticia": True,
+            "permitir_fuera_mercado": True,
+            "validar_ticker_mercado": True,
+        }
+        with patch("nucleo.market_service._verificar_ticker_en_yf_puro", return_value=False):
+            r = self.client.post("/api/posiciones", json=cuerpo, headers={"Origin": "http://127.0.0.1:8600"})
+        self.assertEqual(r.status_code, 422, r.text)
+        self.assertIn("WOJREOIWJQR no es válido", r.text)
+        self.assertNotIn("WOJREOIWJQR", [p["ticker"] for p in PositionManager.cargar_posiciones()])
+        with patch("nucleo.market_service._verificar_ticker_en_yf_puro", return_value=True):
+            r = self.client.post("/api/posiciones", json={**cuerpo, "ticker": "AAPL"}, headers={"Origin": "http://127.0.0.1:8600"})
+        self.assertEqual(r.status_code, 201, r.text)
+
     def test_borrar_abiertas_seleccionadas_con_confirmacion(self):
         self.assertEqual(
             self.client.post("/api/posiciones/abiertas/eliminar", json={"ids": ["ab1"], "confirmar": False}).status_code,

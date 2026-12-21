@@ -909,7 +909,7 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
         if not ok_tk:
             raise HTTPException(
                 status_code=422,
-                detail=f"El ticker {tk} no es válido o no tiene datos recientes en mercado ({motivo_tk}).",
+                detail=f"⚠️ El ticker {tk} no es válido o no tiene datos recientes en mercado ({motivo_tk}).",
             )
 
     dir_norm = str(req.direccion or "LONG").strip().upper()

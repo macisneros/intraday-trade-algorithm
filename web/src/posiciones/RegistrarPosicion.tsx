@@ -226,7 +226,8 @@ export function RegistrarPosicion({
         ignorar_limites_riesgo: forzarRiesgo,
         permitir_fuera_mercado: fueraMercado || origen === 'manual',
         permitir_duplicado: existentesMismoTicker.length > 0 && !esPromediar,
-        validar_ticker_mercado: false,
+        // Como Streamlit: un ticker escrito a mano se comprueba en el mercado antes de registrarlo.
+        validar_ticker_mercado: origen === 'manual',
       });
       if (origen === 'manual') {
         setTickerManual('');
