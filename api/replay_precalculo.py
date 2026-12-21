@@ -26,8 +26,8 @@ _COND = threading.Condition()
 # clave -> (datos_raw: se guarda para que los id() de la firma sigan siendo válidos, recorte)
 _RECORTES: "OrderedDict[tuple, tuple[dict, dict]]" = OrderedDict()
 _EN_CURSO: dict[tuple, threading.Event] = {}
-# Vela actual + 3 siguientes + 1 anterior y algo de margen (cada recorte ocupa unas decenas de MB).
-_MAX_RECORTES = 6
+# Vela actual + 6 siguientes + 1 anterior y algo de margen (cada recorte ocupa unas decenas de MB).
+_MAX_RECORTES = 10
 
 _ESTADO: dict[str, Any] = {
     "activas": 0,  # peticiones HTTP en curso
@@ -40,7 +40,9 @@ _ESTADO: dict[str, Any] = {
 # Tras la última petición, esperar esto antes de calcular (las pestañas piden justo después del paso).
 _REPOSO_SEG = 0.3
 _ESPERA_MAX_SEG = 60.0
-_VECINAS = (1, 2, -1, 3)
+# Primero las siguientes (lo habitual es avanzar), luego la anterior y después más adelante: así al
+# avanzar seguido la vela casi siempre está lista. Cada paso reemplaza la cola y las ya hechas se saltan.
+_VECINAS = (1, 2, 3, -1, 4, 5, 6)
 
 
 # ---------------------------------------------------------------- peticiones en curso (middleware)

@@ -56,7 +56,7 @@ def _ejecutores() -> list[ProcessPoolExecutor]:
     if _POOL["ejecutores"] is None:
         n = _num_procesos()
         # Un ejecutor de un solo proceso por grupo: cada grupo de activos va siempre al mismo proceso.
-        _POOL["ejecutores"] = [ProcessPoolExecutor(max_workers=1) for _ in range(n)]
+        _POOL["ejecutores"] = [ProcessPoolExecutor(max_workers=1, initializer=_w_inicio) for _ in range(n)]
         _POOL["enviado"] = [None] * n
     return _POOL["ejecutores"]
 
@@ -212,6 +212,15 @@ def evaluar(
 
 # ---------------------------------------------------------------- lado de cada proceso auxiliar
 _W: dict[str, Any] = {"clave": None, "datos": None, "recortes": OrderedDict()}
+
+
+def _w_inicio() -> None:
+    """Prioridad algo más baja: si el procesador está lleno, la interfaz (proceso principal) va primero."""
+    try:
+        if hasattr(os, "nice"):
+            os.nice(5)
+    except Exception:
+        pass
 
 
 def _w_listo() -> bool:
