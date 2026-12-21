@@ -172,7 +172,9 @@ def _instantes_para_estado(paquete, cfg: dict, marco_eff: str, es_intradia: bool
     tickers = cfg.get("tickers")
     # El paquete publicado se compara por identidad (lectura_segura devuelve el mismo objeto mientras
     # datos_vivo.pkl no cambie); se guarda la referencia para que su id no pueda reutilizarse.
-    clave = (marco_eff, tuple(str(t) for t in (tickers or [])))
+    # `_unir_velas_paquete` recorta o no a sesión regular según «Incluir Horario Extendido» de la config,
+    # así que ese ajuste también forma parte de la clave (el paquete no cambia hasta la re-descarga).
+    clave = (marco_eff, tuple(str(t) for t in (tickers or [])), bool(cfg.get("horario_extendido", False)))
     with _CACHE_INSTANTES_LOCK:
         if _CACHE_INSTANTES_ESTADO["paquete"] is paquete and _CACHE_INSTANTES_ESTADO["clave"] == clave:
             return _CACHE_INSTANTES_ESTADO["valor"]
@@ -409,9 +411,38 @@ def actualizar_estado_replay(payload: ActualizarReplayPayload, request: Request)
     accion_retro: dict[str, Any] | None = None
     activar_vivo_al_salir = False
 
+    # Validar todo lo que puede rechazar la petición ANTES de tocar el estado en memoria: un 409/422
+    # no debe dejar el Replay movido a medias (instante cambiado sin guardar ni precalcular).
+    if payload.grabar_retro_alcance is not None and payload.grabar_retro_alcance not in (
+        "Todos los activos",
+        "Favoritos",
+        "Activos específicos",
+    ):
+        raise HTTPException(status_code=422, detail="Alcance retrospectivo no válido.")
+    if payload.grabar_direccion is not None and payload.grabar_direccion not in ("Ambos", "Compras", "Ventas"):
+        raise HTTPException(status_code=422, detail="Dirección no válida.")
+    retro_tickers_norm = None
+    if payload.grabar_retro_tickers is not None:
+        try:
+            retro_tickers_norm = config_escritura._normalizar_tickers_opcionales(
+                "grabar_retro_tickers", payload.grabar_retro_tickers
+            )
+        except config_escritura.ErrorCambios as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     with config_escritura._LOCK:
         cfg = config_persistencia.cargar_configuracion()
         marco_tab = marco_eff or str(cfg.get("marco", "5m") or "5m")
+        with _REPLAY_LOCK:
+            activo_previsto = (
+                bool(payload.modo_replay) if payload.modo_replay is not None else bool(_ESTADO_REPLAY_MEM["activo"])
+            )
+            enciende_retro = bool(payload.grabar_retro_activo) and not bool(_ESTADO_REPLAY_MEM["grabar_retro"])
+        if activo_previsto and enciende_retro and retro_background.hay_trabajo_en_curso():
+            raise HTTPException(
+                status_code=409,
+                detail="Hay una grabación retrospectiva en segundo plano en curso.",
+            )
         with _REPLAY_LOCK:
             era_activo = bool(_ESTADO_REPLAY_MEM["activo"])
             era_grabar_retro = bool(_ESTADO_REPLAY_MEM["grabar_retro"])
@@ -433,19 +464,10 @@ def actualizar_estado_replay(payload: ActualizarReplayPayload, request: Request)
             ts_ahora = str(_ESTADO_REPLAY_MEM["ts_iso"] or cfg.get("replay_ts_iso") or "").strip()
 
         if payload.grabar_retro_alcance is not None:
-            if payload.grabar_retro_alcance not in ("Todos los activos", "Favoritos", "Activos específicos"):
-                raise HTTPException(status_code=422, detail="Alcance retrospectivo no válido.")
             cfg["grabar_retro_alcance"] = payload.grabar_retro_alcance
-        if payload.grabar_retro_tickers is not None:
-            try:
-                cfg["grabar_retro_tickers"] = config_escritura._normalizar_tickers_opcionales(
-                    "grabar_retro_tickers", payload.grabar_retro_tickers
-                )
-            except config_escritura.ErrorCambios as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if retro_tickers_norm is not None:
+            cfg["grabar_retro_tickers"] = retro_tickers_norm
         if payload.grabar_direccion is not None:
-            if payload.grabar_direccion not in ("Ambos", "Compras", "Ventas"):
-                raise HTTPException(status_code=422, detail="Dirección no válida.")
             cfg["grabar_direccion"] = payload.grabar_direccion
 
         # Si se acaba de encender Replay sin instante elegido, fijar en la última vela disponible del marco.

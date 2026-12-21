@@ -168,7 +168,12 @@ def _construir_estado_global() -> dict:
     datos_mtf, en_replay, replay_ts_eff, replay_fict = aplicar_replay_a_datos(datos_mtf_raw, marco, cfg=cfg)
     if en_replay and replay_ts_eff:
         replay_ts_iso = replay_ts_eff
-    replay_fict_out = bool(replay_fict) if en_replay else False
+    # Sin velas publicadas el recorte no se aplica, pero el Replay sigue activo con sus operaciones
+    # ficticias: tomarlas de la memoria del Replay en vez de darlas por reales.
+    if en_replay:
+        replay_fict_out = bool(replay_fict)
+    else:
+        replay_fict_out = bool(replay_fict_mem) if modo_replay else False
 
     # Banner transversal de Contexto Macro / Pausa por Noticias (igual que Streamlit)
     aviso_macro = ""
