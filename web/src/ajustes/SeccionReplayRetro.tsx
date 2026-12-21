@@ -47,6 +47,8 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
   const [cargando, setCargando] = useState(true);
   const [ocupado, setOcupado] = useState(false);
   const [feedback, setFeedback] = useState<{ color: string; texto: string } | null>(null);
+  // Error al LEER el estado (p. ej. la app se estaba reiniciando): se reintenta y se quita solo al volver.
+  const [errorCarga, setErrorCarga] = useState<{ color: string; texto: string } | null>(null);
 
   // Parámetros del barrido retrospectivo
   const [marcosSel, setMarcosSel] = useState<string[]>([marco]);
@@ -90,6 +92,10 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
       }
       activosPrevRef.current = activosAhora;
       setDatos(r);
+      setErrorCarga((prev) => {
+        if (prev) setFeedback((f) => (f === prev ? null : f));
+        return null;
+      });
       if (!inicializado) {
         setAlcance(r.grabar_retro_alcance || 'Todos los activos');
         setTickersSel(r.grabar_retro_tickers ?? []);
@@ -117,12 +123,21 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
       }
     } catch (e) {
       if ((e as Error).name !== 'AbortError') {
-        setFeedback({ color: 'red', texto: e instanceof Error ? e.message : 'No se pudo cargar Modo Replay.' });
+        const aviso = { color: 'red', texto: e instanceof Error ? e.message : 'No se pudo cargar Modo Replay.' };
+        setErrorCarga(aviso);
+        setFeedback(aviso);
       }
     } finally {
       setCargando(false);
     }
   }, [inicializado, onCambioReplay]);
+
+  // Mientras no se pueda leer el estado (API reiniciándose), reintentar cada 3 s.
+  useEffect(() => {
+    if (!errorCarga) return;
+    const id = window.setTimeout(() => void cargar(marco), 3000);
+    return () => window.clearTimeout(id);
+  }, [errorCarga, cargar, marco]);
 
   useEffect(() => {
     const ctrl = new AbortController();
