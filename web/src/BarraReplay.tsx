@@ -38,6 +38,7 @@ export function BarraReplay({ marcoInicial, versionAjustes, onCambiado }: Props)
     try {
       const r = await actualizarEstadoReplay({ ...parcial, marco });
       setDatos(r);
+      window.dispatchEvent(new CustomEvent('warren:replay-cambiado'));
       onCambiado();
     } finally {
       setOcupado(false);

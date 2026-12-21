@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { marcarNotificacionesVistas, obtenerConfig, obtenerNotificaciones } from '../api/cliente';
+import { marcarNotificacionesVistas, obtenerConfig, obtenerEstadoReplay, obtenerNotificaciones } from '../api/cliente';
 import type { NotificacionItem } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
 import { PanelNotificaciones } from './PanelNotificaciones';
@@ -25,12 +25,15 @@ export function SidebarNotificaciones({ wsHabilitado = true, wsUrl }: SidebarNot
   const [toasts, setToasts] = useState<NotificacionItem[]>([]);
   const idsContadosRef = useRef<Set<number>>(new Set());
   const idsToastRef = useRef<Set<number>>(new Set());
+  // Como en Streamlit: sin elección guardada, el navegador no avisa (se activa en 🔔 Notificaciones / 🎯 Alertas).
   const prefsBrowserRef = useRef({
-    senales: true,
-    alertas: true,
+    senales: false,
+    alertas: false,
     sonidoSenales: true,
     sonidoAlertas: true,
   });
+  // En Modo Replay no se muestran avisos en el navegador (Streamlit los pausa); siguen en el historial.
+  const replayRef = useRef(false);
 
   useEffect(() => {
     registrarDesbloqueoAudio();
@@ -42,8 +45,8 @@ export function SidebarNotificaciones({ wsHabilitado = true, wsUrl }: SidebarNot
       .then((res) => {
         const c = res.config ?? {};
         prefsBrowserRef.current = {
-          senales: c.browser_notif_senales !== false,
-          alertas: c.browser_notif_alertas !== false,
+          senales: c.ntfy_activo !== false && c.browser_notif_senales === true,
+          alertas: c.ntfy_alertas_precio !== false && c.browser_notif_alertas === true,
           sonidoSenales: c.browser_sonido_senales !== false,
           sonidoAlertas: c.browser_sonido_alertas !== false,
         };
@@ -75,25 +78,43 @@ export function SidebarNotificaciones({ wsHabilitado = true, wsUrl }: SidebarNot
     return () => window.removeEventListener('warren:toast-prueba', onPrueba);
   }, []);
 
+  const cargarReplay = useCallback((signal?: AbortSignal) => {
+    obtenerEstadoReplay(undefined, signal)
+      .then((r) => {
+        replayRef.current = Boolean(r.modo_replay);
+      })
+      .catch(() => {
+        // Sin API todavía: se asume en vivo.
+      });
+  }, []);
+
   useEffect(() => {
     const ctrl = new AbortController();
     cargarPrefsBrowser(ctrl.signal);
-    const onCfg = () => cargarPrefsBrowser();
+    cargarReplay(ctrl.signal);
+    const onCfg = () => {
+      cargarPrefsBrowser();
+      cargarReplay();
+    };
+    const onReplay = () => cargarReplay();
     window.addEventListener('warren:config-actualizada', onCfg);
+    window.addEventListener('warren:replay-cambiado', onReplay);
     return () => {
       ctrl.abort();
       window.removeEventListener('warren:config-actualizada', onCfg);
+      window.removeEventListener('warren:replay-cambiado', onReplay);
     };
-  }, [cargarPrefsBrowser]);
+  }, [cargarPrefsBrowser, cargarReplay]);
 
   const despacharToasts = useCallback((entrantes: NotificacionItem[]) => {
     const prefs = prefsBrowserRef.current;
+    if (replayRef.current) return;
     const paraMostrar: NotificacionItem[] = [];
     for (const item of entrantes) {
       if (idsToastRef.current.has(item.id)) continue;
       const esPrecio = (item.tipo || '').toLowerCase() === 'precio';
       const habilitado = esPrecio ? prefs.alertas : prefs.senales;
-      if (!habilitado && !item.canales.includes('navegador')) continue;
+      if (!habilitado) continue;
       idsToastRef.current.add(item.id);
       paraMostrar.push(item);
     }

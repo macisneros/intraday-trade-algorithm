@@ -34,6 +34,8 @@ interface Props {
   meta: NotificacionesAjustesResponse | null;
   errores: Record<string, string>;
   cargando: boolean;
+  /** ⏪ Modo Replay activo: como en Streamlit, las notificaciones quedan pausadas y no se editan. */
+  replayActivo?: boolean;
 }
 
 const ALCANCES_AVISO = ['General', 'Solo favoritos', 'Activos específicos'] as const;
@@ -44,6 +46,19 @@ const DIRECCIONES_MOV = [
   { value: 'Solo caídas', label: 'Solo caídas 📉' },
 ] as const;
 const ALCANCES_MOV = ['Todos', 'Solo favoritos', 'Activos específicos'] as const;
+// Textos de ayuda de la barra lateral de Streamlit (`ui/sidebar_alertas_ntfy.py`).
+const AYUDA_MARCOS_MOVIMIENTO =
+  'Cada marco mide el movimiento en su propio tiempo, con su porcentaje:\n\n' +
+  '- 5m · contra el precio de hace 5 min. Golpes repentinos, como una noticia. El más rápido y el que más ruido da.\n' +
+  '- 15m · contra hace 15 min. Movimientos bruscos que ya se sostienen. Buen punto de partida.\n' +
+  '- 1h · contra hace 1 hora. Movimientos fuertes y graduales dentro del día.\n' +
+  '- 4h · contra hace 4 horas. Tendencias de media sesión; avisa más tarde, con poco ruido.\n' +
+  '- 1D · contra el cierre anterior. Subida o caída total del día, incluido el hueco de apertura.\n' +
+  '- 1W · contra el último cierre de la semana pasada. Movimiento acumulado de la semana; el lunes es igual que 1D.\n\n' +
+  'Al abrir el mercado, 5m–4h se comparan con el cierre anterior hasta que pasa ese tiempo (en 4h, hasta las 13:30 NY).\n\n' +
+  'Se miden en los marcos vigilados que tengan este aviso encendido, estés viendo el marco que estés. ' +
+  'Todos usan el último precio de las velas de 5m y se revisan cada 5 minutos.';
+
 const PCT_DEFECTO: Record<string, number> = {
   '5m': 1,
   '15m': 2,
@@ -55,7 +70,7 @@ const PCT_DEFECTO: Record<string, number> = {
 
 function Ayuda({ texto, children }: { texto: string; children: ReactNode }) {
   return (
-    <Tooltip label={texto} multiline w={300} withArrow openDelay={400} position="right">
+    <Tooltip label={texto} multiline w={300} withArrow openDelay={400} position="right" style={{ whiteSpace: 'pre-line' }}>
       <div>{children}</div>
     </Tooltip>
   );
@@ -100,7 +115,8 @@ function AlcanceAviso({
   return (
     <Stack gap={6} pl="xs" style={{ borderLeft: '2px solid rgba(250, 250, 250, 0.12)' }}>
       <Radio.Group
-        label={`Enviar notificaciones a (${etiquetaAria}):`}
+        label="Enviar notificaciones a:"
+        aria-label={`Enviar notificaciones a (${etiquetaAria})`}
         value={alcance}
         onChange={onAlcance}
         size="xs"
@@ -116,7 +132,8 @@ function AlcanceAviso({
         <>
           <Group gap={6} align="flex-end" wrap="nowrap">
             <MultiSelect
-              label={`Activos (${etiquetaAria}):`}
+              label="Activos:"
+              aria-label={`Activos (${etiquetaAria})`}
               data={opciones}
               value={tickers}
               onChange={onTickers}
@@ -146,7 +163,8 @@ function AlcanceAviso({
       )}
       {conTipo && onTipo && (
         <Radio.Group
-          label={`Tipo de señal a notificar (${etiquetaAria}):`}
+          label="Tipo de señal a notificar:"
+          aria-label={`Tipo de señal a notificar (${etiquetaAria})`}
           value={tipo ?? 'Ambas'}
           onChange={onTipo}
           size="xs"
@@ -174,6 +192,7 @@ export function SeccionNotificaciones({
   meta,
   errores,
   cargando,
+  replayActivo = false,
 }: Props) {
   const [avisoDuplicado, setAvisoDuplicado] = useState<string>('');
 
@@ -183,7 +202,7 @@ export function SeccionNotificaciones({
   const sonidoNavOn = Boolean(g.browser_sonido_senales ?? true);
   const vigilados = (g.ntfy_marcos_vigilados as string[] | undefined) ?? [];
   const marcoVigilado = vigilados.includes(marco);
-  const deshabSenales = !ntfyActivo;
+  const deshabSenales = !ntfyActivo || replayActivo;
   const deshabMarco = deshabSenales || !marcoVigilado;
 
   const desacActiva = Boolean(g.ntfy_alertar_desaceleracion ?? true);
@@ -271,27 +290,49 @@ export function SeccionNotificaciones({
 
   return (
     <Stack gap="xs">
-      <Ayuda texto="Envía notificaciones cuando un activo pasa a COMPRA o VENTA, desaceleración, divergencia, movimientos fuertes o eventos de posición.">
+      <Ayuda
+        texto={
+          replayActivo
+            ? 'Pausado temporalmente mientras Modo Replay está activo.'
+            : 'Envía una notificación vía ntfy cuando un activo pasa a veredicto COMPRA o VENTA.'
+        }
+      >
         <Checkbox
           label="Activar notificaciones"
           checked={ntfyActivo}
+          disabled={replayActivo}
           onChange={(e) => onCambioGeneral({ ntfy_activo: e.currentTarget.checked })}
         />
       </Ayuda>
+      {replayActivo && (
+        <Text size="xs" c="dimmed">
+          ⏸️ Notificaciones pausadas mientras Modo Replay está activo.
+        </Text>
+      )}
 
-      <Checkbox
-        label="📱 Notificar en la app móvil"
-        checked={movilOn}
-        disabled={deshabSenales}
-        onChange={(e) => onCambioGeneral({ ntfy_movil_senales: e.currentTarget.checked })}
-      />
-      <Group justify="space-between" align="center" wrap="nowrap">
+      <Ayuda texto="Envía las notificaciones a tu app móvil mediante ntfy (requiere topic configurado).">
         <Checkbox
-          label="🌐 Notificar en el navegador"
-          checked={navOn}
+          label="📱 Notificar en la app móvil"
+          checked={movilOn}
           disabled={deshabSenales}
-          onChange={(e) => onCambioGeneral({ browser_notif_senales: e.currentTarget.checked })}
+          onChange={(e) => onCambioGeneral({ ntfy_movil_senales: e.currentTarget.checked })}
         />
+      </Ayuda>
+      <Group justify="space-between" align="center" wrap="nowrap">
+        <Ayuda
+          texto={
+            'Muestra tarjetas de notificación al lado derecho (una por cada activo, cerrables con ✕) y reproduce un tono ' +
+            'distinto por evento (Compra, Venta, Desaceleración, SL/TP) mientras esta pestaña esté abierta. Funciona ' +
+            'incluso sin topic de ntfy configurado.'
+          }
+        >
+          <Checkbox
+            label="🌐 Notificar en el navegador"
+            checked={navOn}
+            disabled={deshabSenales}
+            onChange={(e) => onCambioGeneral({ browser_notif_senales: e.currentTarget.checked })}
+          />
+        </Ayuda>
         <Button
           size="compact-xs"
           variant="subtle"
@@ -315,7 +356,7 @@ export function SeccionNotificaciones({
           onChange={(e) => onCambioGeneral({ browser_sonido_senales: e.currentTarget.checked })}
         />
       )}
-      {ntfyActivo && !movilOn && !navOn && (
+      {ntfyActivo && !replayActivo && !movilOn && !navOn && (
         <Text size="xs" c="dimmed">
           ℹ️ Activa al menos un canal (app móvil o navegador) para recibir notificaciones.
         </Text>
@@ -323,8 +364,22 @@ export function SeccionNotificaciones({
 
       <Divider />
       <MultiSelect
-        label="⏱️ Marcos vigilados:"
-        description="Se avisan las señales de estos marcos, cada uno con sus propios ajustes y activos."
+        label={
+          <Tooltip
+            label={
+              'Se avisan las señales de estos marcos, cada uno con sus propios ajustes y activos, aunque estés viendo ' +
+              'otro. Solo se calculan estos marcos (y el que estás viendo, para la tabla). Los activos de cada marco se ' +
+              'editan abajo eligiendo ese marco. Varios marcos a la vez requieren el motor en segundo plano.'
+            }
+            multiline
+            w={300}
+            withArrow
+            openDelay={400}
+          >
+            <span>⏱️ Marcos vigilados:</span>
+          </Tooltip>
+        }
+        aria-label="Marcos vigilados"
         data={[...MARCOS]}
         value={vigilados}
         onChange={(v) =>
@@ -341,7 +396,8 @@ export function SeccionNotificaciones({
       )}
       {!deshabSenales && sinAjustes.length > 0 && (
         <Text size="xs" c="yellow">
-          ⚠️ Guarda una vez los ajustes de {sinAjustes.join(', ')} para que el motor los vigile.
+          ⚠️ Visita una vez {sinAjustes.join(', ')} en ⏱️ Marco Temporal Global (arriba) para que el motor tenga sus
+          ajustes; hasta entonces no se vigila.
         </Text>
       )}
 
@@ -413,8 +469,8 @@ export function SeccionNotificaciones({
           <Ayuda
             texto={
               divergDet
-                ? 'Avisa cuando aparece una posible divergencia en nivel (solo 5m, una por episodio).'
-                : "Activa primero 'Detectar posible divergencia (giro, 5m)' en 🔧 Ajustes Avanzados."
+                ? 'Avisa cuando aparece una posible divergencia en nivel (el aviso 🔀 de la pestaña 4). Solo en el marco de 5m; una por episodio.'
+                : "Activa primero 'Detectar posible divergencia (giro, 5m)' en 🔧 Ajustes Avanzados para habilitar esta alerta."
             }
           >
             <Checkbox
@@ -443,12 +499,14 @@ export function SeccionNotificaciones({
         </>
       )}
 
-      <Checkbox
-        label="Alertar SL, TP, +1R y desaceleración en posiciones"
-        checked={posActiva}
-        disabled={deshabSenales}
-        onChange={(e) => onCambioGeneral({ ntfy_alertar_posiciones: e.currentTarget.checked })}
-      />
+      <Ayuda texto="Envía alertas prioritarias cuando una de tus posiciones abiertas toca SL/TP, alcanza +1R (listo para breakeven) o entra en desaceleración.">
+        <Checkbox
+          label="Alertar SL, TP, +1R y desaceleración en posiciones"
+          checked={posActiva}
+          disabled={deshabSenales}
+          onChange={(e) => onCambioGeneral({ ntfy_alertar_posiciones: e.currentTarget.checked })}
+        />
+      </Ayuda>
       {posActiva && (
         <>
           <AlcanceAviso
@@ -471,14 +529,19 @@ export function SeccionNotificaciones({
       )}
 
       <Divider />
-      <Checkbox
-        label={`Alertar señales de COMPRA y VENTA en ${marco}`}
-        checked={alertarSenales}
-        disabled={deshabMarco}
-        onChange={(e) => onCambioMarco({ ntfy_alertar_senales: e.currentTarget.checked })}
-      />
+      <Ayuda
+        texto={`Avisa cuando un activo pasa a COMPRA o VENTA en ${marco}. Cada marco vigilado decide si avisa sus señales; los activos y el tipo de abajo son solo para este aviso.`}
+      >
+        <Checkbox
+          label={`Alertar señales de COMPRA y VENTA en ${marco}`}
+          checked={alertarSenales}
+          disabled={deshabMarco}
+          onChange={(e) => onCambioMarco({ ntfy_alertar_senales: e.currentTarget.checked })}
+        />
+      </Ayuda>
       <Radio.Group
-        label={`Enviar notificaciones a (${marco}):`}
+        label="Enviar notificaciones a:"
+        aria-label={`Enviar notificaciones a (${marco})`}
         value={alcanceSenal}
         onChange={(v) => onCambioMarco({ ntfy_alcance: v })}
         size="xs"
@@ -555,7 +618,8 @@ export function SeccionNotificaciones({
         </Stack>
       ) : (
         <Radio.Group
-          label={`Tipo de señal a notificar (${marco}):`}
+          label="Tipo de señal a notificar:"
+          aria-label={`Tipo de señal a notificar (${marco})`}
           value={tipoSenal}
           onChange={(v) => onCambioMarco({ ntfy_tipo_senal: v })}
           size="xs"
@@ -570,12 +634,21 @@ export function SeccionNotificaciones({
       )}
 
       <Divider />
-      <Checkbox
-        label={`⚡ Alertar movimientos fuertes de precio en ${marco}`}
-        checked={movActivo}
-        disabled={deshabMarco}
-        onChange={(e) => onCambioMarco({ ntfy_mov_activo: e.currentTarget.checked })}
-      />
+      <Ayuda
+        texto={
+          `Avisa cuando una acción sube o cae al menos el porcentaje que elijas, medido en ${marco}. Se mide en cada marco ` +
+          'vigilado que tenga este aviso encendido, con su propio porcentaje, dirección y activos. Solo repite si el precio ' +
+          'avanza otro tanto igual. Es informativo, no cambia veredictos ni cierra posiciones, y puede llegar con unos 5 ' +
+          'minutos de retraso: no sustituye a un stop loss en tu bróker.'
+        }
+      >
+        <Checkbox
+          label={`⚡ Alertar movimientos fuertes de precio en ${marco}`}
+          checked={movActivo}
+          disabled={deshabMarco}
+          onChange={(e) => onCambioMarco({ ntfy_mov_activo: e.currentTarget.checked })}
+        />
+      </Ayuda>
       {movActivo && (
         <Stack gap={6} pl="xs" style={{ borderLeft: '2px solid rgba(250, 250, 250, 0.12)' }}>
           <Radio.Group
@@ -592,7 +665,12 @@ export function SeccionNotificaciones({
             </Stack>
           </Radio.Group>
           <NumberInput
-            label={`Movimiento mínimo en ${marco} (%):`}
+            label={
+              <Tooltip label={AYUDA_MARCOS_MOVIMIENTO} multiline w={340} withArrow openDelay={400} style={{ whiteSpace: 'pre-line' }}>
+                <span>Movimiento mínimo en {marco} (%):</span>
+              </Tooltip>
+            }
+            aria-label={`Movimiento mínimo en ${marco} (%)`}
             min={1}
             step={0.5}
             decimalScale={1}
@@ -610,7 +688,12 @@ export function SeccionNotificaciones({
             size="xs"
           />
           <Radio.Group
-            label="Activos a monitorear:"
+            label={
+              <Tooltip label={`Solo para este aviso en ${marco}: es independiente de los activos elegidos para las señales.`} withArrow openDelay={400}>
+                <span>Activos a monitorear:</span>
+              </Tooltip>
+            }
+            aria-label="Activos a monitorear"
             value={movAlc}
             onChange={(v) => onCambioMarco({ ntfy_mov_alcance: v })}
             size="xs"
@@ -626,7 +709,8 @@ export function SeccionNotificaciones({
             <>
               <Group gap={6} align="flex-end" wrap="nowrap">
                 <MultiSelect
-                  label="Activos (movimientos fuertes):"
+                  label="Activos:"
+                  aria-label="Activos (movimientos fuertes)"
                   data={opcionesMov}
                   value={movTickers}
                   onChange={(v) => onCambioMarco({ ntfy_mov_tickers: v })}
@@ -648,7 +732,7 @@ export function SeccionNotificaciones({
                 </Text>
               ) : movFuera.length > 0 ? (
                 <Text size="xs" c="yellow">
-                  ⚠️ Sin datos en vivo: {movFuera.join(', ')}. Agrégalos a 📡 Activos en Radar.
+                  ⚠️ Sin datos en vivo: {movFuera.join(', ')}. Agrégalos a 📡 Activos en Radar para recibir avisos.
                 </Text>
               ) : null}
             </>
@@ -657,7 +741,7 @@ export function SeccionNotificaciones({
       )}
 
       <Divider />
-      <EditorTemaNtfy configurado={temaConfigurado} avisarFalta={movilOn} />
+      <EditorTemaNtfy configurado={temaConfigurado} avisarFalta={movilOn} navegadorOn={navOn} />
     </Stack>
   );
 }
@@ -668,7 +752,15 @@ const AYUDA_TEMA =
   '`.streamlit/secrets.toml`. Reinicia el motor para que también lo use en segundo plano.';
 
 /** 📡 Topic de ntfy con ✏️ para cambiarlo. Por seguridad nunca se muestra el valor guardado. */
-function EditorTemaNtfy({ configurado, avisarFalta }: { configurado: boolean; avisarFalta: boolean }) {
+function EditorTemaNtfy({
+  configurado,
+  avisarFalta,
+  navegadorOn,
+}: {
+  configurado: boolean;
+  avisarFalta: boolean;
+  navegadorOn: boolean;
+}) {
   const [editando, setEditando] = useState(false);
   const [texto, setTexto] = useState('');
   const [ok, setOk] = useState(configurado);
@@ -734,8 +826,14 @@ function EditorTemaNtfy({ configurado, avisarFalta }: { configurado: boolean; av
       ) : null}
       {!ok && avisarFalta ? (
         <Alert color="yellow" variant="light" p="xs">
-          <Text size="xs">⚠️ Sin topic configurado para app móvil. Pulsa ✏️ para definirlo.</Text>
+          <Text size="xs">
+            ⚠️ Sin topic configurado para app móvil. Escríbelo arriba (✏️) o define `NTFY_TOPIC` en `.streamlit/secrets.toml`.
+          </Text>
         </Alert>
+      ) : !ok && navegadorOn ? (
+        <Text size="xs" c="dimmed">
+          🌐 Modo navegador activo (app móvil desactivada).
+        </Text>
       ) : null}
     </Stack>
   );

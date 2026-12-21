@@ -498,6 +498,21 @@ def copiar_ajustes_entre_marcos(origen: str, destino: str) -> dict:
     }
 
 
+def _guardar_eval_de_marco(cfg: dict, marco: str) -> None:
+    """`eval_por_marco[marco]` con los ajustes de evaluación del primer nivel (el marco vigente), en el
+    formato que entrega la barra lateral (como `ui/config_por_marco` al guardar el marco que se ve)."""
+    from nucleo import ajustes_avanzados
+
+    tmp = copy.deepcopy(cfg)
+    elegidos = ajustes_avanzados.aplicar_a_config(tmp, marco, {}, marco_vigente=marco, foto=True)
+    ev = config_por_marco.normalizar_eval(cfg.get(config_por_marco.CLAVE_EVAL))
+    ev[marco] = {
+        "params": {k: copy.deepcopy(v) for k, v in tmp.items() if config_por_marco.es_clave_eval(k)},
+        "estado_ui": ajustes_avanzados.estado_ui(elegidos),
+    }
+    cfg[config_por_marco.CLAVE_EVAL] = ev
+
+
 def cambiar_marco_vigente(nuevo: str) -> dict:
     """⏱️ Marco Temporal Global: lo guarda y carga los ajustes propios de ese marco (como Streamlit al
     cambiar el selector): stop y R:R, 🔧 Ajustes Avanzados y 🔔 Notificaciones del marco pasan al primer
@@ -518,6 +533,9 @@ def cambiar_marco_vigente(nuevo: str) -> dict:
         if previo in MARCOS:
             por_marco.setdefault(previo, copy.deepcopy(actuales))
             por_ntfy.setdefault(previo, copy.deepcopy(ntfy_actuales))
+            # Como Streamlit al dejar un marco: el motor guarda con qué ajustes evaluarlo, para seguir
+            # vigilándolo en 🔔 Notificaciones aunque ya no sea el que se ve.
+            _guardar_eval_de_marco(cfg, previo)
         # Un marco sin ajustes propios empieza con los actuales (igual que la primera vez en Streamlit).
         por_marco.setdefault(nuevo, copy.deepcopy(actuales))
         por_ntfy.setdefault(nuevo, copy.deepcopy(ntfy_actuales))

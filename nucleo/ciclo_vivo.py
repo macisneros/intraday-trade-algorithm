@@ -347,9 +347,30 @@ def _avisar_alertas_precio(notificador, foto: dict, params: dict, marco: str, da
     )
 
 
+def navegador_sin_movil(params: dict, tema: str) -> tuple[bool, bool]:
+    """(señales, alertas de precio) que el motor deja para el navegador porque no van al móvil.
+
+    En Streamlit la propia interfaz avisaba en el navegador; la app web no evalúa nada, así que con el móvil
+    apagado (o sin topic) el motor los anota en el historial con el canal 🌐 y la web los muestra. Con el móvil
+    encendido no hace falta: la web repite lo que llega al móvil, como el espejo de Streamlit."""
+    con_tema = bool(str(tema or "").strip())
+    senales = bool(
+        params.get("ntfy_activo", True)
+        and params.get("browser_notif_senales", False)
+        and not (params.get("ntfy_movil_senales", True) and con_tema)
+    )
+    alertas = bool(
+        params.get("ntfy_alertas_precio", True)
+        and params.get("browser_notif_alertas", False)
+        and not (params.get("ntfy_movil_alertas", True) and con_tema)
+    )
+    return senales, alertas
+
+
 def _crear_notificador(foto: dict, params: dict):
     from nucleo.notificador_ntfy import NtfyNotifierBase
 
+    nav_senales, nav_alertas = navegador_sin_movil(params, str(foto.get("ntfy_tema") or ""))
     return NtfyNotifierBase(
         tema=str(foto.get("ntfy_tema") or "").strip(),
         alcance=str(params.get("ntfy_alcance", "General")),
@@ -372,8 +393,9 @@ def _crear_notificador(foto: dict, params: dict):
         modo_async=False,  # el motor es su propio proceso: puede enviar de forma directa
         ntfy_movil_senales=bool(params.get("ntfy_movil_senales", True)),
         ntfy_movil_alertas=bool(params.get("ntfy_movil_alertas", True)),
-        browser_senales=False,
-        browser_alertas=False,
+        browser_senales=nav_senales,
+        browser_alertas=nav_alertas,
+        navegador_en_historial=True,
         ruta_historial=str(motor_estado.ruta_historial_ntfy_motor()),
         ruta_historial_posiciones=str(motor_estado.ruta_historial_posiciones_movil()),
         sesion=_SESION_MOTOR,
@@ -493,11 +515,12 @@ def ejecutar_ciclo(memoria: dict) -> dict:
         # datos que Yahoo corrige o no devuelve, así que no se avisa (se sigue evaluando y publicando).
         resumen["ntfy_pausado"] = "mercado_cerrado"
         return resumen
-    if not tema:
+    nav_senales, nav_alertas = navegador_sin_movil(params, tema)
+    if not tema and not (nav_senales or nav_alertas):
         return resumen
     notificador = _crear_notificador(foto, params)
     # Cada aviso por separado: si uno falla, los demás se envían igual en este ciclo.
-    if motor_envia_alertas_precio(params, tema):
+    if motor_envia_alertas_precio(params, tema) or nav_alertas:
         try:
             resumen["ntfy_alertas_precio"] = _avisar_alertas_precio(
                 notificador, foto, params, marco, datos_mtf, cuadro_ind

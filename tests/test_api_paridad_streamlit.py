@@ -181,3 +181,64 @@ class TestPreMarketDescarga(unittest.TestCase):
         with patch("market_data.YFinanceMultiTimeframeHandler", _ProveedorFalso):
             premarket_datos.descargar_datos_premarket(["AAPL"])
         self.assertEqual(_ProveedorFalso.llamadas, ["5m", "1d"])
+
+
+class TestNotificacionesParidad(unittest.TestCase):
+    """🔔 Notificaciones: lo que Streamlit hacía desde la propia interfaz y en la app web hace el motor."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._env = patch.dict(os.environ, _env_aislado(Path(self._tmp.name)), clear=False)
+        self._env.start()
+
+    def tearDown(self):
+        self._env.stop()
+        self._tmp.cleanup()
+
+    def test_motor_deja_para_el_navegador_lo_que_no_va_al_movil(self):
+        from nucleo import ciclo_vivo as cv
+
+        base = {"ntfy_activo": True, "browser_notif_senales": True, "ntfy_movil_senales": False,
+                "ntfy_alertas_precio": True, "browser_notif_alertas": True, "ntfy_movil_alertas": True}
+        self.assertEqual(cv.navegador_sin_movil(base, "tema"), (True, False))
+        self.assertEqual(cv.navegador_sin_movil(base, ""), (True, True))
+        # Con el móvil encendido la web repite lo que llega al móvil (espejo de Streamlit): nada aparte.
+        self.assertEqual(cv.navegador_sin_movil({**base, "ntfy_movil_senales": True}, "tema"), (False, False))
+        self.assertEqual(cv.navegador_sin_movil({**base, "ntfy_activo": False}, ""), (False, True))
+        self.assertEqual(cv.navegador_sin_movil({**base, "browser_notif_senales": False}, ""), (False, True))
+
+    def test_el_motor_registra_en_historial_con_canal_navegador(self):
+        from nucleo import historial_notificaciones
+        from nucleo.notificador_ntfy import NtfyNotifierBase
+
+        motor = NtfyNotifierBase(tema="", browser_senales=True, navegador_en_historial=True, registrar_historial=True)
+        self.assertTrue(motor.puede_entregar_senales)
+        self.assertTrue(motor._notificar_navegador(titulo="🟢 COMPRA · AAPL", mensaje="prueba"))
+        filas = historial_notificaciones.listar(5)
+        self.assertEqual([(f["titulo"], f["canales"]) for f in filas], [("🟢 COMPRA · AAPL", "navegador")])
+        # Una alerta de precio sin el canal del navegador encendido no se registra.
+        self.assertFalse(motor._notificar_navegador(titulo="⚡ Alerta Precio · AAPL", mensaje="x", es_alerta_precio=True))
+        # Sin la marca del motor (base de la interfaz) sigue sin hacer nada, como antes.
+        ui = NtfyNotifierBase(tema="", browser_senales=True, registrar_historial=True)
+        self.assertFalse(ui._notificar_navegador(titulo="otro", mensaje="y"))
+        self.assertEqual(len(historial_notificaciones.listar(5)), 1)
+
+    def test_al_dejar_un_marco_el_motor_guarda_como_evaluarlo(self):
+        from nucleo import ajustes_notificaciones, config_escritura
+
+        cfg = config_persistencia.cargar_configuracion()
+        cfg["marco"] = "5m"
+        cfg["eval_por_marco"] = {}
+        cfg["ntfy_marcos_vigilados"] = ["5m", "15m"]
+        config_persistencia.guardar_configuracion(cfg)
+        motor_estado.guardar_foto_config({"params": dict(cfg), "estado_ui": {}})
+        self.assertEqual(ajustes_notificaciones.marcos_sin_ajustes_motor(cfg), ["15m"])
+        config_escritura.cambiar_marco_vigente("15m")
+        config_escritura.cambiar_marco_vigente("5m")
+        cfg = config_persistencia.cargar_configuracion()
+        self.assertEqual(ajustes_notificaciones.marcos_sin_ajustes_motor(cfg), [])
+        ev = cfg["eval_por_marco"]["15m"]
+        self.assertIn("ratio_rr", ev["params"])
+        self.assertIn("estado_ui", ev)
+        foto = motor_estado.leer_foto_config()
+        self.assertIn("15m", foto["params"]["eval_por_marco"])

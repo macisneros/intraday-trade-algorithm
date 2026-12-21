@@ -51,6 +51,7 @@ class NtfyNotifierBase(
         browser_sonido_senales: bool = True,
         browser_alertas: bool = False,
         browser_sonido_alertas: bool = True,
+        navegador_en_historial: bool = False,
         ruta_historial: str = ".ntfy_historial.json",
         ruta_historial_alertas: str = ".ntfy_alertas_precio_historial.json",
         ruta_historial_posiciones: str = ".ntfy_posiciones_historial.json",
@@ -115,6 +116,9 @@ class NtfyNotifierBase(
         self.browser_sonido_senales = bool(browser_sonido_senales)
         self.browser_alertas = bool(browser_alertas)
         self.browser_sonido_alertas = bool(browser_sonido_alertas)
+        # Solo el motor: «enviar al navegador» es dejar el aviso en el historial con el canal 🌐, de donde la
+        # app web lo toma (aviso flotante y sonido). La interfaz Streamlit lo muestra ella misma.
+        self.navegador_en_historial = bool(navegador_en_historial)
         # TRADING_NTFY_DIR permite aislar los historiales de ntfy (p. ej. en las pruebas).
         dir_ntfy = os.environ.get("TRADING_NTFY_DIR", "").strip()
 
@@ -150,7 +154,14 @@ class NtfyNotifierBase(
         tag_id: str = "",
         firma_dedup: str = "",
     ) -> bool:
-        return True if self.silencioso else False
+        if self.silencioso:
+            return True
+        if not self.navegador_en_historial:
+            return False
+        if not (self.browser_alertas if es_alerta_precio else self.browser_senales):
+            return False
+        self._registrar_en_historial(titulo, mensaje, "navegador")
+        return True
 
     @classmethod
     def reiniciar_estado_red(cls) -> None:

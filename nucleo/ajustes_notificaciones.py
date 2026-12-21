@@ -336,6 +336,31 @@ def aplicar_a_config(cfg: dict, marco: str, cambios_marco: dict, *, marco_vigent
     recomputar_mov_marcos(cfg)
 
 
+def tema_configurado(cfg: dict) -> bool:
+    """Si hay topic de ntfy, como lo resuelve Streamlit: el guardado, el que usa el motor o `NTFY_TOPIC` de
+    `.streamlit/secrets.toml`. Nunca devuelve su valor."""
+    if str(cfg.get("ntfy_tema") or "").strip():
+        return True
+    try:
+        from nucleo import motor_estado
+
+        foto = motor_estado.leer_foto_config()
+        if isinstance(foto, dict) and str(foto.get("ntfy_tema") or "").strip():
+            return True
+    except Exception:
+        pass
+    try:
+        import tomllib
+        from pathlib import Path
+
+        ruta = Path(__file__).resolve().parents[1] / ".streamlit" / "secrets.toml"
+        if ruta.is_file():
+            return bool(str(tomllib.loads(ruta.read_text(encoding="utf-8")).get("NTFY_TOPIC", "") or "").strip())
+    except Exception:
+        pass
+    return False
+
+
 def leer_vista_marco(cfg: dict, marco: str) -> dict:
     """Payload completo para `GET /api/ajustes/notificaciones/{marco}` (sin secretos)."""
     from nucleo import ajustes_avanzados
@@ -363,7 +388,7 @@ def leer_vista_marco(cfg: dict, marco: str) -> dict:
     return {
         "marco": marco,
         "marco_vigente": marco_vig,
-        "ntfy_tema_configurado": bool(str(cfg.get("ntfy_tema") or "").strip()),
+        "ntfy_tema_configurado": tema_configurado(cfg),
         "deteccion_desaceleracion_activa": desac_on,
         "deteccion_divergencia_activa": diverg_on,
         "marcos_sin_ajustes": marcos_sin_ajustes_motor(cfg, gen["ntfy_marcos_vigilados"]),

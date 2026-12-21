@@ -121,6 +121,7 @@ export function SeccionReplayRetro({ marcoInicial, tickersRadar, favoritos, onCa
     try {
       const r = await actualizarEstadoReplay({ ...parcial, marco });
       setDatos(r);
+      window.dispatchEvent(new CustomEvent('warren:replay-cambiado'));
       onCambioReplay();
     } catch (e) {
       setFeedback({ color: 'red', texto: e instanceof Error ? e.message : 'No se pudo actualizar Modo Replay.' });

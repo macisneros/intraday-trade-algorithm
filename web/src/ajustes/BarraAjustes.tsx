@@ -28,6 +28,7 @@ import {
   obtenerAvanzados,
   obtenerConfig,
   obtenerEstadoGlobal,
+  obtenerEstadoReplay,
   obtenerMacro,
   obtenerNotificacionesAjustes,
   restablecerAjustesApi,
@@ -56,6 +57,7 @@ import {
   type Valores,
 } from './campos';
 import { esListaTextos, usePersistente } from '../util/usePersistente';
+import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 
 interface Props {
   /** Se llama tras guardar, para que las pantallas vuelvan a pedir sus datos. */
@@ -113,6 +115,9 @@ export function BarraAjustes({ onGuardado }: Props) {
   const [ntfyGenEdit, setNtfyGenEdit] = useState<Valores>({});
   const [ntfyEditado, setNtfyEditado] = useState<Record<string, Valores>>({});
   const [errorNtfy, setErrorNtfy] = useState<string | null>(null);
+  const [replayActivo, setReplayActivo] = useState(false);
+  const { marco: marcoGlobal } = useMarcoGlobal();
+  const marcoGlobalPrevio = useRef<string | null>(null);
 
   const primeraCarga = useRef(true);
   const autoGuardarFalloSigRef = useRef<string | null>(null);
@@ -153,6 +158,33 @@ export function BarraAjustes({ onGuardado }: Props) {
   useEffect(() => {
     void cargar();
   }, [cargar]);
+
+  // ⏪ Modo Replay: como en Streamlit, mientras está activo las notificaciones quedan en pausa.
+  useEffect(() => {
+    const ctrl = new AbortController();
+    const leer = (signal?: AbortSignal) =>
+      obtenerEstadoReplay(undefined, signal)
+        .then((r) => setReplayActivo(Boolean(r.modo_replay)))
+        .catch(() => {});
+    void leer(ctrl.signal);
+    const onReplay = () => void leer();
+    window.addEventListener('warren:replay-cambiado', onReplay);
+    return () => {
+      ctrl.abort();
+      window.removeEventListener('warren:replay-cambiado', onReplay);
+    };
+  }, []);
+
+  // Al cambiar el ⏱️ Marco Temporal Global, las secciones por marco pasan a mostrar ese marco (como Streamlit).
+  // Sin recargar: así no se pierden cambios aún sin guardar de otros marcos.
+  useEffect(() => {
+    if (marcoGlobalPrevio.current !== null && marcoGlobalPrevio.current !== marcoGlobal) {
+      setMarcoStop(marcoGlobal);
+      setMarcoAvz(marcoGlobal);
+      setMarcoNtfy(marcoGlobal);
+    }
+    marcoGlobalPrevio.current = marcoGlobal;
+  }, [marcoGlobal]);
 
   // 🔧 Ajustes Avanzados: se leen del marco elegido al abrir la sección.
   const avzAbierta = abiertos.includes('avanzados');
@@ -1026,6 +1058,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 meta={ntfyOriginal[marcoNtfy] ?? null}
                 errores={erroresCampo}
                 cargando={!ntfyOriginal[marcoNtfy] && !errorNtfy}
+                replayActivo={replayActivo}
               />
             ) : null}
           </Accordion.Panel>
