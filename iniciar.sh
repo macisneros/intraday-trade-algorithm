@@ -5,6 +5,7 @@
 #   ./iniciar.sh                  → motor + API/React en http://127.0.0.1:8600 (abre el navegador)
 #   ./iniciar.sh --sin-motor      → solo API/React (sin motor en segundo plano)
 #   ./iniciar.sh --sin-navegador  → no abre el navegador automáticamente
+#   ./iniciar.sh --permitir-reposo → no usa caffeinate (macOS): el Mac puede dormirse con la app abierta
 #   ./iniciar.sh --port 8601      → los demás argumentos se pasan a uvicorn
 set -uo pipefail
 cd "$(dirname "$0")"
@@ -14,6 +15,7 @@ PY=".venv/bin/python"
 
 CON_MOTOR=1
 ABRIR_NAV=1
+EVITAR_REPOSO=1
 PUERTO="8600"
 ARGS_API=()
 SIGUIENTE_ES_PUERTO=0
@@ -26,6 +28,8 @@ for arg in "$@"; do
     CON_MOTOR=0
   elif [ "$arg" = "--sin-navegador" ]; then
     ABRIR_NAV=0
+  elif [ "$arg" = "--permitir-reposo" ]; then
+    EVITAR_REPOSO=0
   elif [ "$arg" = "--port" ]; then
     SIGUIENTE_ES_PUERTO=1
     ARGS_API+=("$arg")
@@ -73,6 +77,7 @@ fi
 DIR_MOTOR="${TRADING_MOTOR_DIR:-.motor}"
 MOTOR_PID=""
 API_PID=""
+CAFE_PID=""
 
 detener_todo() {
   trap - EXIT INT TERM HUP
@@ -84,9 +89,21 @@ detener_todo() {
     echo "Deteniendo motor (pid $MOTOR_PID)…"
     kill "$MOTOR_PID" 2>/dev/null || true
   fi
+  if [ -n "$CAFE_PID" ] && kill -0 "$CAFE_PID" 2>/dev/null; then
+    kill "$CAFE_PID" 2>/dev/null || true
+  fi
   wait 2>/dev/null || true
 }
 trap detener_todo EXIT INT TERM HUP  # HUP: cerrar la ventana de Terminal
+
+# macOS: evita que el Mac se duerma mientras la app está abierta (el motor sigue avisando).
+# -i: sin reposo por inactividad · -s: sin reposo del sistema con corriente · -w: termina solo al cerrar este script.
+# La pantalla sí puede apagarse. Al cerrar la tapa de un portátil macOS duerme igualmente (salvo con pantalla externa).
+if [ "$EVITAR_REPOSO" = "1" ] && command -v caffeinate >/dev/null 2>&1; then
+  caffeinate -i -s -w $$ &
+  CAFE_PID=$!
+  echo "Reposo del Mac desactivado mientras la app esté abierta (caffeinate, pid $CAFE_PID)."
+fi
 
 if [ "$CON_MOTOR" = "1" ]; then
   mkdir -p "$DIR_MOTOR"
