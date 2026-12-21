@@ -307,7 +307,20 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
         label="⏪ Activar Modo Replay"
         checked={Boolean(datos?.modo_replay)}
         disabled={ocupado}
-        onChange={(e) => void actualizarReplay({ modo_replay: e.currentTarget.checked })}
+        onChange={(e) => {
+          const activar = e.currentTarget.checked;
+          if (!activar) {
+            void actualizarReplay({ modo_replay: false });
+            return;
+          }
+          // Al activar, la barra de Replay arranca en la vela elegida en «Desde fecha / Hora NY».
+          const iso = resolverIso(desdeFecha, desdeHora, false);
+          if (iso) {
+            ultimoTsReplayRef.current = iso;
+            if (datos?.es_intradia) horaSincronizadaRef.current = iso.slice(11, 16);
+          }
+          void actualizarReplay(iso ? { modo_replay: true, replay_ts_iso: iso } : { modo_replay: true });
+        }}
       />
 
       {datos?.modo_replay && (
