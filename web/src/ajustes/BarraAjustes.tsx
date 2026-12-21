@@ -555,6 +555,13 @@ export function BarraAjustes({ onGuardado }: Props) {
     return () => window.clearTimeout(id);
   }, [config, hayCambios, guardando, autoGuardarOn, apagandoAutoGuardar, firmaCambios, guardar]);
 
+  // «Cambios descartados» solo tiene sentido sin guardado automático (es cuando existe el botón):
+  // al activarlo, el aviso anterior ya no aplica y se quita.
+  const TEXTO_DESCARTADOS = '✅ Cambios descartados: se restauró la última configuración guardada.';
+  useEffect(() => {
+    if (autoGuardarOn) setFeedback((f) => (f?.texto === TEXTO_DESCARTADOS ? null : f));
+  }, [autoGuardarOn]);
+
   const descartar = () => {
     if (!config) return;
     setCompartidos(leerCompartidos(config));
@@ -564,7 +571,7 @@ export function BarraAjustes({ onGuardado }: Props) {
     if (ntfyGenOriginal) setNtfyGenEdit(ntfyGenOriginal);
     if (macro) setMacroEdit(macro.valores as Valores);
     setErroresCampo({});
-    setFeedback({ nivel: 'success', texto: '✅ Cambios descartados: se restauró la última configuración guardada.' });
+    setFeedback({ nivel: 'success', texto: TEXTO_DESCARTADOS });
   };
 
   const tickers = (compartidos.tickers as string[]) ?? [];
