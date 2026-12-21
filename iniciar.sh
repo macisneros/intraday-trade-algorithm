@@ -79,15 +79,33 @@ MOTOR_PID=""
 API_PID=""
 CAFE_PID=""
 
+VIGIA_PID=""
+
+# Detiene un proceso con TERM y, si sigue vivo tras unos segundos, lo fuerza (KILL).
+detener_pid() {
+  local pid="$1" espera="${2:-8}"
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 0
+  kill "$pid" 2>/dev/null || true
+  for _ in $(seq 1 $((espera * 5))); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.2
+  done
+  echo "El proceso $pid no se detuvo a tiempo: se fuerza el cierre."
+  kill -9 "$pid" 2>/dev/null || true
+}
+
 detener_todo() {
   trap - EXIT INT TERM HUP
+  if [ -n "$VIGIA_PID" ] && kill -0 "$VIGIA_PID" 2>/dev/null; then
+    kill "$VIGIA_PID" 2>/dev/null || true
+  fi
   if [ -n "$API_PID" ] && kill -0 "$API_PID" 2>/dev/null; then
     echo "Deteniendo API FastAPI/React (pid $API_PID)…"
-    kill "$API_PID" 2>/dev/null || true
+    detener_pid "$API_PID" 8
   fi
   if [ -n "$MOTOR_PID" ] && kill -0 "$MOTOR_PID" 2>/dev/null; then
     echo "Deteniendo motor (pid $MOTOR_PID)…"
-    kill "$MOTOR_PID" 2>/dev/null || true
+    detener_pid "$MOTOR_PID" 15
   fi
   if [ -n "$CAFE_PID" ] && kill -0 "$CAFE_PID" 2>/dev/null; then
     kill "$CAFE_PID" 2>/dev/null || true
@@ -130,6 +148,21 @@ else
   "$PY" -m uvicorn api.main:app --host 127.0.0.1 --port "$PUERTO" "${ARGS_API[@]+"${ARGS_API[@]}"}" &
 fi
 API_PID=$!
+
+# Vigía: si este script desaparece sin poder limpiar (p. ej. se cierra Terminal de golpe o se mata con
+# KILL), detiene la API y el motor para que no queden encendidos sin ventana.
+(
+  trap '' INT HUP
+  while kill -0 $$ 2>/dev/null; do sleep 2; done
+  for pid in $API_PID $MOTOR_PID; do
+    kill "$pid" 2>/dev/null || true
+  done
+  sleep 10
+  for pid in $API_PID $MOTOR_PID; do
+    kill -9 "$pid" 2>/dev/null || true
+  done
+) >/dev/null 2>&1 &
+VIGIA_PID=$!
 
 if [ "$ABRIR_NAV" = "1" ]; then
   (
