@@ -49,8 +49,30 @@ function valido(v: number | null | undefined): v is number {
 }
 
 /** Líneas horizontales sobre las velas: ORB, niveles clave, 🧱 niveles 1D·1W·1M, perfil y posiciones. */
-export function lineasDePrecio(d: GraficoResponse, opciones: { nivelesHtf: boolean; perfil: boolean }): LineaPrecio[] {
+/** Stop y objetivo de la señal actual (modo básico). */
+export interface SenalGrafico {
+  direccion: 'COMPRA' | 'VENTA';
+  sl: number | null;
+  tp: number | null;
+}
+
+export function lineasDePrecio(
+  d: GraficoResponse,
+  opciones: { nivelesHtf: boolean; perfil: boolean; basico?: boolean; senal?: SenalGrafico | null },
+): LineaPrecio[] {
   const lineas: LineaPrecio[] = [];
+  // Modo básico: solo tus operaciones y el plan de la señal actual (sin ORB ni niveles técnicos).
+  if (opciones.basico) {
+    const sn = opciones.senal;
+    if (sn && valido(sn.sl)) {
+      const quien = sn.direccion === 'COMPRA' ? 'compras' : 'vendes';
+      lineas.push({ precio: sn.sl, color: '#ff8a80', estilo: ESTILO.punteada, ancho: 1, titulo: `Stop si ${quien} ${usd(sn.sl)}`, lineaVisible: true });
+    }
+    if (sn && valido(sn.tp)) {
+      lineas.push({ precio: sn.tp, color: '#b9f6ca', estilo: ESTILO.punteada, ancho: 1, titulo: `Objetivo ${usd(sn.tp)}`, lineaVisible: true });
+    }
+    return lineas.concat(lineasPosiciones(d));
+  }
   if (!d.es_swing && valido(d.orb_high) && valido(d.orb_low)) {
     lineas.push({ precio: d.orb_high, color: '#4caf50', estilo: ESTILO.guiones, ancho: 1, titulo: 'ORB High', lineaVisible: true });
     lineas.push({ precio: d.orb_low, color: '#f44336', estilo: ESTILO.guiones, ancho: 1, titulo: 'ORB Low', lineaVisible: true });
@@ -87,6 +109,12 @@ export function lineasDePrecio(d: GraficoResponse, opciones: { nivelesHtf: boole
       if (valido(v)) lineas.push({ precio: v, color, estilo, ancho: 1, titulo: `${nombre} ${v.toFixed(2)}`, lineaVisible: true });
     }
   }
+  return lineas.concat(lineasPosiciones(d));
+}
+
+/** Entrada, SL y TP de tus posiciones abiertas en este activo. */
+function lineasPosiciones(d: GraficoResponse): LineaPrecio[] {
+  const lineas: LineaPrecio[] = [];
   for (const pos of d.posiciones) {
     const f = pos.ficticia;
     if (valido(pos.entrada)) {

@@ -77,6 +77,8 @@ with _RELOAD_LOCK:
         "nucleo.ajustes_avanzados",
         "nucleo.ajustes_notificaciones",
         "nucleo.ajustes_alertas",
+        "nucleo.perfiles_modo",
+        "nucleo.diario_metricas",
         "nucleo.config_escritura",
         "nucleo.ajustes_presets",
         "nucleo.grafico_calculos",

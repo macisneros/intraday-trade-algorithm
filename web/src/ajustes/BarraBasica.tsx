@@ -1,0 +1,373 @@
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import {
+  Alert,
+  Button,
+  Divider,
+  Group,
+  Loader,
+  NumberInput,
+  SegmentedControl,
+  Stack,
+  Switch,
+  TagsInput,
+  Text,
+  Title,
+} from '@mantine/core';
+import {
+  guardarAjustes,
+  obtenerAvanzados,
+  obtenerConfig,
+  obtenerNotificacionesAjustes,
+} from '../api/cliente';
+import type { CambiosAjustes, NotificacionesAjustesResponse } from '../api/tipos';
+import { useMarcoGlobal } from '../marco/useMarcoGlobal';
+import { useModoInterfaz } from '../modo/useModoInterfaz';
+import { leerCompartidos } from './campos';
+import { DESCRIPCION_ESTILO, ESTILOS, detectarEstilo, type Estilo } from './estilos';
+
+/**
+ * ⚙️ Ajustes del modo básico: 4 preguntas (activos, dinero, cómo operas y avisos).
+ * Guarda en los mismos sitios que el modo avanzado; lo que no aparece aquí sigue con sus valores guardados.
+ */
+
+type TipoTrading = 'day' | 'swing';
+
+// Day trading: entrar y salir el mismo día · Swing: mantener días o semanas.
+const MARCOS_TIPO: Record<TipoTrading, { value: string; label: string }[]> = {
+  day: [
+    { value: '5m', label: '⚡ Rápido (5m)' },
+    { value: '15m', label: '🕒 Intradía (15m)' },
+    { value: '1h', label: '📅 Varias horas (1h)' },
+  ],
+  swing: [
+    { value: '4h', label: '🌙 Días (4h)' },
+    { value: '1D', label: '📆 Semanas (1D)' },
+    { value: '1W', label: '🗓️ Meses (1W)' },
+  ],
+};
+// Marco al pasar de un tipo a otro.
+const MARCO_INICIAL: Record<TipoTrading, string> = { day: '15m', swing: '1D' };
+const AYUDA_TIPO: Record<TipoTrading, string> = {
+  day: 'Abres y cierras la operación el mismo día. Más señales; hay que mirar el mercado a menudo.',
+  swing: 'Mantienes la operación días o semanas (pasa noches abierta). Pocas señales; basta mirar una vez al día.',
+};
+
+const TIPOS: { value: string; label: string }[] = [
+  { value: 'Solo COMPRA', label: 'Compras' },
+  { value: 'Solo VENTA', label: 'Ventas' },
+  { value: 'Ambas', label: 'Ambas' },
+];
+
+function Bloque({ titulo, ayuda, children }: { titulo: string; ayuda: string; children: ReactNode }) {
+  return (
+    <Stack gap={6}>
+      <Title order={5}>{titulo}</Title>
+      <Text size="xs" c="dimmed">
+        {ayuda}
+      </Text>
+      {children}
+    </Stack>
+  );
+}
+
+export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
+  const { marco, cambiar: cambiarMarco } = useMarcoGlobal();
+  const { cambiar: cambiarModo } = useModoInterfaz();
+  const [cargando, setCargando] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [aviso, setAviso] = useState<string | null>(null);
+  const [guardando, setGuardando] = useState(false);
+
+  const [tickers, setTickers] = useState<string[]>([]);
+  const [tickersOrig, setTickersOrig] = useState<string[]>([]);
+  const [capital, setCapital] = useState<number>(25000);
+  const [riesgo, setRiesgo] = useState<number>(0.5);
+  const [dineroOrig, setDineroOrig] = useState<[number, number]>([25000, 0.5]);
+  const [gestionActiva, setGestionActiva] = useState(true);
+  const [estiloActual, setEstiloActual] = useState<Estilo | 'Personalizado'>('Personalizado');
+  const [notif, setNotif] = useState<NotificacionesAjustesResponse | null>(null);
+
+  const cargar = useCallback(async () => {
+    try {
+      const [cfg, av, nt] = await Promise.all([obtenerConfig(), obtenerAvanzados(marco), obtenerNotificacionesAjustes(marco)]);
+      const comp = leerCompartidos(cfg.config ?? {});
+      const tks = (comp.tickers as string[]) ?? [];
+      setTickers(tks);
+      setTickersOrig(tks);
+      const cap = Number(comp.capital) || 25000;
+      const rp = Number(comp.riesgo_pct) || 0.5;
+      setCapital(cap);
+      setRiesgo(rp);
+      setDineroOrig([cap, rp]);
+      setGestionActiva(comp.gestion_riesgo_activa !== false);
+      setEstiloActual(detectarEstilo(av.valores));
+      setNotif(nt);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'No se pudieron leer los ajustes.');
+    } finally {
+      setCargando(false);
+    }
+  }, [marco]);
+
+  useEffect(() => {
+    void cargar();
+    const onCfg = () => void cargar();
+    window.addEventListener('warren:config-actualizada', onCfg);
+    return () => window.removeEventListener('warren:config-actualizada', onCfg);
+  }, [cargar]);
+
+  const guardar = async (cambios: CambiosAjustes, ok: string) => {
+    setGuardando(true);
+    setAviso(null);
+    try {
+      await guardarAjustes(cambios);
+      setError(null);
+      setAviso(ok);
+      onGuardado?.();
+      window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'No se pudo guardar.');
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  if (cargando) return <Loader size="sm" my="md" />;
+
+  const gen = notif?.generales ?? {};
+  const mv = notif?.marco_valores ?? {};
+  const vigilados = Array.isArray(gen.ntfy_marcos_vigilados) ? (gen.ntfy_marcos_vigilados as string[]) : [];
+  const avisosOn = gen.ntfy_activo !== false && vigilados.includes(marco) && mv.ntfy_alertar_senales === true;
+  const tipo = String(mv.ntfy_tipo_senal ?? 'Ambas');
+  const movil = gen.ntfy_movil_senales === true;
+  const alcance = String(mv.ntfy_alcance ?? 'General');
+  const tickersCambiados = JSON.stringify(tickers) !== JSON.stringify(tickersOrig);
+  const dineroCambiado = capital !== dineroOrig[0] || riesgo !== dineroOrig[1];
+  const tipoTrading: TipoTrading = MARCOS_TIPO.swing.some((m) => m.value === marco) ? 'swing' : 'day';
+
+  return (
+    <Stack gap="lg">
+      <Text size="sm" c="dimmed">
+        Modo básico: lo esencial. Tu dinero, tu estilo y los avisos que cambies aquí no tocan los del modo
+        avanzado: cada modo guarda los suyos. Tus activos, el marco temporal y lo que no aparece aquí (métodos de
+        Stop, otros filtros…) son comunes a los dos.
+      </Text>
+      {error ? (
+        <Alert color="red" variant="light">
+          {error}
+        </Alert>
+      ) : null}
+      {aviso ? (
+        <Alert color="teal" variant="light" withCloseButton onClose={() => setAviso(null)}>
+          {aviso}
+        </Alert>
+      ) : null}
+
+      <Bloque titulo="1. Tus activos" ayuda="Las acciones que la app vigila. Escribe un ticker (p. ej. AAPL) y pulsa Enter. Es la misma lista que «📡 Activos en Radar» del modo avanzado: cambiarla aquí la cambia allí.">
+        <TagsInput
+          value={tickers}
+          onChange={(v) => setTickers(Array.from(new Set(v.map((t) => t.trim().toUpperCase()).filter(Boolean))))}
+          splitChars={[',', ' ']}
+          placeholder="AAPL"
+          clearable
+          aria-label="Tus activos"
+        />
+        {tickersCambiados ? (
+          <Group gap="xs">
+            <Button
+              size="xs"
+              loading={guardando}
+              disabled={tickers.length === 0}
+              onClick={() => void guardar({ compartidos: { tickers } }, 'Activos guardados.')}
+            >
+              Guardar activos
+            </Button>
+            <Button size="xs" variant="subtle" onClick={() => setTickers(tickersOrig)}>
+              Deshacer
+            </Button>
+          </Group>
+        ) : null}
+      </Bloque>
+
+      <Divider />
+
+      <Bloque
+        titulo="2. Tu dinero"
+        ayuda="Con esto la app calcula cuántas acciones comprar para que, si sale mal, solo pierdas el % que elijas."
+      >
+        {!gestionActiva ? (
+          <Alert color="yellow" variant="light" p="xs">
+            <Text size="xs">El cálculo de acciones y Stop está apagado en modo avanzado.</Text>
+            <Button
+              size="compact-xs"
+              mt={6}
+              onClick={() => void guardar({ compartidos: { gestion_riesgo_activa: true } }, 'Cálculo de acciones activado.')}
+            >
+              Activarlo
+            </Button>
+          </Alert>
+        ) : null}
+        <Group grow>
+          <NumberInput
+            label="Capital de tu cuenta ($)"
+            value={capital}
+            min={500}
+            max={5_000_000}
+            step={500}
+            thousandSeparator=","
+            onChange={(v) => setCapital(Number(v) || 0)}
+          />
+          <NumberInput
+            label="Arriesgo por operación (%)"
+            description="Recomendado: 0,5 % – 1 %"
+            value={riesgo}
+            min={0.1}
+            max={15}
+            step={0.1}
+            decimalScale={2}
+            onChange={(v) => setRiesgo(Number(v) || 0)}
+          />
+        </Group>
+        {dineroCambiado ? (
+          <Group gap="xs">
+            <Button
+              size="xs"
+              loading={guardando}
+              onClick={() => void guardar({ compartidos: { capital, riesgo_pct: riesgo } }, 'Capital y riesgo guardados.')}
+            >
+              Guardar
+            </Button>
+            <Button
+              size="xs"
+              variant="subtle"
+              onClick={() => {
+                setCapital(dineroOrig[0]);
+                setRiesgo(dineroOrig[1]);
+              }}
+            >
+              Deshacer
+            </Button>
+          </Group>
+        ) : null}
+      </Bloque>
+
+      <Divider />
+
+      <Bloque titulo="3. Cómo operas" ayuda="Cuánto tiempo mantienes una operación, cada cuánto miras el mercado y cuántas señales quieres.">
+        <SegmentedControl
+          fullWidth
+          size="xs"
+          value={tipoTrading}
+          onChange={(v) => {
+            const t = v as TipoTrading;
+            if (t !== tipoTrading) cambiarMarco(MARCO_INICIAL[t]);
+          }}
+          data={[
+            { value: 'day', label: '☀️ Day trading' },
+            { value: 'swing', label: '🌙 Swing trading' },
+          ]}
+          aria-label="Tipo de trading"
+        />
+        <Text size="xs" c="dimmed">
+          {AYUDA_TIPO[tipoTrading]}
+        </Text>
+        <SegmentedControl
+          fullWidth
+          size="xs"
+          value={marco}
+          onChange={(m) => cambiarMarco(m)}
+          data={MARCOS_TIPO[tipoTrading]}
+          aria-label="Marco temporal"
+        />
+        <SegmentedControl
+          fullWidth
+          size="xs"
+          value={estiloActual === 'Personalizado' ? '' : estiloActual}
+          onChange={(v) => {
+            const e = v as Estilo;
+            setEstiloActual(e);
+            void guardar(
+              { avanzados: ESTILOS[e], marco_avanzados: marco },
+              `Estilo «${e}» aplicado en ${marco}.`,
+            );
+          }}
+          data={['Prudente', 'Equilibrado', 'Agresivo']}
+          aria-label="Estilo"
+        />
+        <Text size="xs" c="dimmed">
+          {estiloActual === 'Personalizado'
+            ? `Personalizado: los ajustes técnicos de ${marco} se cambiaron en modo avanzado. Elige un estilo para volver a valores conocidos.`
+            : DESCRIPCION_ESTILO[estiloActual]}
+        </Text>
+      </Bloque>
+
+      <Divider />
+
+      <Bloque titulo="4. Avisos" ayuda={`Te avisamos cuando aparezca una señal nueva en ${marco}.`}>
+        <Switch
+          checked={avisosOn}
+          disabled={guardando}
+          label={`Avisarme de señales en ${marco}`}
+          onChange={(e) => {
+            const on = e.currentTarget.checked;
+            void guardar(
+              on
+                ? {
+                    compartidos: {
+                      ntfy_activo: true,
+                      browser_notif_senales: true,
+                      ntfy_marcos_vigilados: Array.from(new Set([...vigilados, marco])),
+                    },
+                    notificaciones: { ntfy_alertar_senales: true },
+                    marco_notificaciones: marco,
+                  }
+                : { notificaciones: { ntfy_alertar_senales: false }, marco_notificaciones: marco },
+              on ? `Avisos de ${marco} activados.` : `Avisos de ${marco} apagados.`,
+            );
+          }}
+        />
+        {avisosOn ? (
+          <>
+            <SegmentedControl
+              fullWidth
+              size="xs"
+              value={TIPOS.some((t) => t.value === tipo) ? tipo : 'Ambas'}
+              disabled={guardando}
+              onChange={(v) =>
+                void guardar(
+                  { notificaciones: { ntfy_tipo_senal: v }, marco_notificaciones: marco },
+                  'Tipo de aviso guardado.',
+                )
+              }
+              data={TIPOS}
+              aria-label="Tipo de señales"
+            />
+            {alcance !== 'General' ? (
+              <Text size="xs" c="orange">
+                Solo se avisa de {alcance === 'Solo favoritos' ? 'tus favoritos' : 'algunos activos'} (elegido en modo avanzado).
+              </Text>
+            ) : null}
+            <Switch
+              checked={movil}
+              disabled={guardando || !notif?.ntfy_tema_configurado}
+              label="También en el móvil (ntfy)"
+              description={notif?.ntfy_tema_configurado ? undefined : 'Primero configura tu topic de ntfy en modo avanzado.'}
+              onChange={(e) =>
+                void guardar(
+                  { compartidos: { ntfy_movil_senales: e.currentTarget.checked } },
+                  e.currentTarget.checked ? 'Avisos al móvil activados.' : 'Avisos al móvil apagados.',
+                )
+              }
+            />
+          </>
+        ) : null}
+      </Bloque>
+
+      <Divider />
+      <Button variant="subtle" onClick={() => cambiarModo('Avanzado')}>
+        🧠 Pasar a modo avanzado
+      </Button>
+    </Stack>
+  );
+}

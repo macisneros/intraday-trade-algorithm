@@ -1,0 +1,111 @@
+import type { FilaRadar } from '../api/tipos';
+
+/** Lectura en lenguaje sencillo de una fila del Radar para el modo básico. */
+
+export type Luz = 'verde' | 'amarillo' | 'rojo';
+
+export interface LecturaProb {
+  pct: number | null;
+  ev: number | null;
+  fiabilidad: string | null;
+  sinDatos: string | null;
+}
+
+const FIABILIDADES = ['muy alta', 'muy baja', 'alta', 'media', 'baja'] as const;
+const FIABLES = new Set(['media', 'alta', 'muy alta']);
+
+/** Desarma «42% (N=9 · 🔴 muy baja · -2: …) · EV +0.26R». */
+export function leerProbExito(valor: unknown): LecturaProb {
+  const txt = String(valor ?? '').trim();
+  if (!txt || txt.startsWith('⚪') || txt.startsWith('⏳')) {
+    return {
+      pct: null,
+      ev: null,
+      fiabilidad: null,
+      sinDatos: txt.startsWith('⏳')
+        ? 'Aún no hay suficiente historia para este activo'
+        : 'Todavía no hay probabilidad calculada',
+    };
+  }
+  const pct = Number.parseFloat(txt.split('%')[0]);
+  let ev: number | null = null;
+  if (txt.includes('EV ')) {
+    const partes = txt.split('EV ');
+    const n = Number.parseFloat(partes[partes.length - 1].replace('R', '').trim());
+    ev = Number.isFinite(n) ? n : null;
+  }
+  const bajo = txt.toLowerCase();
+  const fiabilidad = FIABILIDADES.find((f) => bajo.includes(f)) ?? null;
+  return { pct: Number.isFinite(pct) ? pct : null, ev, fiabilidad, sinDatos: null };
+}
+
+/**
+ * 🟢 EV ≥ +0.10R con fiabilidad media o mejor · 🔴 EV ≤ −0.10R · 🟡 el resto
+ * (EV cerca de 0, poca historia o sin probabilidad).
+ */
+export function luzDeSenal(p: LecturaProb): Luz {
+  if (p.ev == null) return 'amarillo';
+  if (p.ev <= -0.1) return 'rojo';
+  if (p.ev >= 0.1 && p.fiabilidad != null && FIABLES.has(p.fiabilidad)) return 'verde';
+  return 'amarillo';
+}
+
+export const TEXTO_LUZ: Record<Luz, string> = {
+  verde: '🟢 Buena oportunidad',
+  amarillo: '🟡 Dudosa',
+  rojo: '🔴 Mejor no',
+};
+
+export function explicarLuz(p: LecturaProb, luz: Luz): string {
+  if (p.sinDatos) return `${p.sinDatos}: decide con cuidado.`;
+  if (luz === 'verde') return 'Históricamente, señales así ganan dinero a la larga.';
+  if (luz === 'rojo') return 'Históricamente, señales así pierden dinero a la larga.';
+  if (p.ev != null && p.ev > -0.1 && p.ev < 0.1) return 'A la larga, señales así casi ni ganan ni pierden.';
+  return 'Gana a la larga, pero con pocas señales parecidas: puede ser casualidad.';
+}
+
+/** «Por cada $100 arriesgados…» a partir del EV en R. */
+export function textoEv(ev: number | null): string | null {
+  if (ev == null) return null;
+  const usd = Math.round(Math.abs(ev) * 100);
+  if (usd === 0) return 'Por cada $100 que arriesgas, a la larga ni ganas ni pierdes.';
+  return ev > 0
+    ? `Por cada $100 que arriesgas, a la larga ganas unos $${usd} de media.`
+    : `Por cada $100 que arriesgas, a la larga pierdes unos $${usd} de media.`;
+}
+
+/** Fuerza de la señal según |Confluencia| (escala −10 a +10). */
+export function fuerzaSenal(confluencia: unknown): string {
+  const c = Math.abs(Number(confluencia));
+  if (!Number.isFinite(c)) return '—';
+  if (c >= 8.5) return 'muy alta';
+  if (c >= 7) return 'alta';
+  if (c >= 5) return 'media';
+  return 'baja';
+}
+
+export function direccionDe(fila: FilaRadar): 'COMPRA' | 'VENTA' | null {
+  const v = String(fila.Veredicto ?? '').toUpperCase();
+  if (v.startsWith('COMPRA')) return 'COMPRA';
+  if (v.startsWith('VENTA')) return 'VENTA';
+  return null;
+}
+
+export function esDesacelerando(fila: FilaRadar): boolean {
+  return String(fila.Veredicto ?? '').toUpperCase().includes('DESACELERANDO');
+}
+
+/** Valor tal como lo da el Radar («-» = sin dato). */
+export function texto(valor: unknown): string {
+  const t = String(valor ?? '').trim();
+  return !t || t === '-' || t === 'nan' ? '—' : t;
+}
+
+/** Dinero: el Radar ya lo da como «$1,234.56»; si llega un número se formatea. */
+export function dinero(valor: unknown): string {
+  if (typeof valor === 'number' && Number.isFinite(valor)) {
+    return `$${valor.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+  const t = texto(valor);
+  return t === '—' || t.startsWith('$') ? t : `$${t}`;
+}

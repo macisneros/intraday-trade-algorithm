@@ -44,6 +44,7 @@ CAMPOS_COMPARTIDOS: dict[str, tuple] = {
     "sync_buffer_seg": ("int", 5, 60, 5),
     "horario_extendido": ("bool",),
     "cache_precargada": ("bool",),
+    "modo_interfaz": ("opcion", ("Avanzado", "Básico")),
     "periodo": ("opcion", ("5d", "10d", "1mo", "60d")),
     # 💼 Gestión de Riesgo (lo que es tuyo, no del marco)
     "gestion_riesgo_activa": ("bool",),
@@ -438,6 +439,20 @@ def aplicar_cambios(
         return {"guardado": False, "claves": [], "motor_avisado": False}
     with _LOCK:
         cfg = config_persistencia.cargar_configuracion()
+        # Básico ⇄ Avanzado: cada modo tiene sus propios activos, dinero, marco, estilo y avisos.
+        if "modo_interfaz" in comp:
+            from nucleo import perfiles_modo
+
+            if perfiles_modo.cambiar_modo(cfg, str(comp.pop("modo_interfaz")), _cargar_marco_en_cfg):
+                for k, v in comp.items():
+                    cfg[k] = copy.deepcopy(v)
+                config_persistencia.guardar_configuracion(cfg)
+                foto = motor_estado.leer_foto_config()
+                motor_avisado = isinstance(foto, dict) and isinstance(foto.get("params"), dict)
+                if motor_avisado:
+                    motor_estado.guardar_foto_config(foto_desde_config(cfg, foto))
+                motor_estado.marcar_config_externa("api")
+                return {"guardado": True, "claves": sorted(["modo_interfaz", *comp]), "motor_avisado": bool(motor_avisado)}
         for k, v in comp.items():
             if k == "vistas":
                 base_vistas = cfg.get("vistas") if isinstance(cfg.get("vistas"), dict) else {}
@@ -543,25 +558,7 @@ def cambiar_marco_vigente(nuevo: str) -> dict:
         previo = str(cfg.get("marco", "") or "")
         if previo == nuevo:
             return {"ok": True, "marco": nuevo, "cambiado": False, "motor_avisado": False}
-
-        por_marco = config_por_marco.normalizar(cfg.get(config_por_marco.CLAVE_CFG))
-        por_ntfy = config_por_marco.normalizar_ntfy(cfg.get(config_por_marco.CLAVE_NTFY))
-        actuales = {k: copy.deepcopy(cfg[k]) for k in config_por_marco.CLAVES_POR_MARCO if k in cfg}
-        ntfy_actuales = {k: copy.deepcopy(cfg[k]) for k in config_por_marco.CLAVES_NTFY_MARCO if k in cfg}
-        if previo in MARCOS:
-            por_marco.setdefault(previo, copy.deepcopy(actuales))
-            por_ntfy.setdefault(previo, copy.deepcopy(ntfy_actuales))
-            # Como Streamlit al dejar un marco: el motor guarda con qué ajustes evaluarlo, para seguir
-            # vigilándolo en 🔔 Notificaciones aunque ya no sea el que se ve.
-            _guardar_eval_de_marco(cfg, previo)
-        # Un marco sin ajustes propios empieza con los actuales (igual que la primera vez en Streamlit).
-        por_marco.setdefault(nuevo, copy.deepcopy(actuales))
-        por_ntfy.setdefault(nuevo, copy.deepcopy(ntfy_actuales))
-        cfg.update(copy.deepcopy(por_marco[nuevo]))
-        cfg.update(copy.deepcopy(por_ntfy[nuevo]))
-        cfg[config_por_marco.CLAVE_CFG] = por_marco
-        cfg[config_por_marco.CLAVE_NTFY] = por_ntfy
-        cfg["marco"] = nuevo
+        _cargar_marco_en_cfg(cfg, nuevo)
 
         config_persistencia.guardar_configuracion(cfg)
         foto = motor_estado.leer_foto_config()
@@ -570,6 +567,29 @@ def cambiar_marco_vigente(nuevo: str) -> dict:
             motor_estado.guardar_foto_config(foto_desde_config(cfg, foto))
         motor_estado.marcar_config_externa("api")
     return {"ok": True, "marco": nuevo, "cambiado": True, "motor_avisado": bool(motor_avisado)}
+
+
+def _cargar_marco_en_cfg(cfg: dict, nuevo: str) -> None:
+    """Pone `nuevo` como marco vigente en `cfg` y carga al primer nivel sus ajustes propios."""
+    previo = str(cfg.get("marco", "") or "")
+    por_marco = config_por_marco.normalizar(cfg.get(config_por_marco.CLAVE_CFG))
+    por_ntfy = config_por_marco.normalizar_ntfy(cfg.get(config_por_marco.CLAVE_NTFY))
+    actuales = {k: copy.deepcopy(cfg[k]) for k in config_por_marco.CLAVES_POR_MARCO if k in cfg}
+    ntfy_actuales = {k: copy.deepcopy(cfg[k]) for k in config_por_marco.CLAVES_NTFY_MARCO if k in cfg}
+    if previo in MARCOS:
+        por_marco.setdefault(previo, copy.deepcopy(actuales))
+        por_ntfy.setdefault(previo, copy.deepcopy(ntfy_actuales))
+        # Como Streamlit al dejar un marco: el motor guarda con qué ajustes evaluarlo, para seguir
+        # vigilándolo en 🔔 Notificaciones aunque ya no sea el que se ve.
+        _guardar_eval_de_marco(cfg, previo)
+    # Un marco sin ajustes propios empieza con los actuales (igual que la primera vez en Streamlit).
+    por_marco.setdefault(nuevo, copy.deepcopy(actuales))
+    por_ntfy.setdefault(nuevo, copy.deepcopy(ntfy_actuales))
+    cfg.update(copy.deepcopy(por_marco[nuevo]))
+    cfg.update(copy.deepcopy(por_ntfy[nuevo]))
+    cfg[config_por_marco.CLAVE_CFG] = por_marco
+    cfg[config_por_marco.CLAVE_NTFY] = por_ntfy
+    cfg["marco"] = nuevo
 
 
 def foto_desde_config(cfg: dict, foto: dict) -> dict:

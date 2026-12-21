@@ -213,6 +213,8 @@ def _valores_por_defecto() -> dict:
         "auto_refresh": True,
         "auto_guardar_config": False,
         "cache_precargada": False,
+        # Interfaz de la app React: «Avanzado» (todo) o «Básico» (vista simplificada; mismos cálculos).
+        "modo_interfaz": "Avanzado",
         "solo_velas_cerradas": bool(
             getattr(config, "EVALUAR_SOLO_VELAS_CERRADAS", True)
         ),

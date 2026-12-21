@@ -13,7 +13,7 @@ import {
   type UTCTimestamp,
 } from 'lightweight-charts';
 import type { GraficoResponse, VelaGrafico } from '../api/tipos';
-import { COLORES, barrasSqueeze, barrasVolumen, coloresPerfil, lineasDePrecio, puntosSqueeze } from './formato';
+import { COLORES, barrasSqueeze, barrasVolumen, coloresPerfil, lineasDePrecio, puntosSqueeze, type SenalGrafico } from './formato';
 
 export interface CapasGrafico {
   vwap: boolean;
@@ -31,6 +31,9 @@ interface Props {
   inferior: GraficoInferior;
   nivelesHtf: boolean;
   perfil: boolean;
+  /** Modo básico: solo líneas de tus operaciones y de la señal actual. */
+  basico?: boolean;
+  senal?: SenalGrafico | null;
   /** Velas visibles al abrir un activo o marco (como las 120 de Streamlit). */
   velasVisibles?: number;
 }
@@ -174,7 +177,10 @@ function aplicarRangoVisible(chart: IChartApi, datos: GraficoResponse, velasVisi
   }
 }
 
-export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, velasVisibles = 120 }: Props) {
+export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, basico = false, senal = null, velasVisibles = 120 }: Props) {
+  const senalSl = senal?.sl ?? null;
+  const senalTp = senal?.tp ?? null;
+  const senalDir = senal?.direccion ?? null;
   const contenedor = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const series = useRef<Record<string, Serie>>({});
@@ -299,7 +305,12 @@ export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, velas
 
     const velas = s.velas as ISeriesApi<'Candlestick'>;
     for (const l of lineas.current) velas.removePriceLine(l);
-    lineas.current = lineasDePrecio(datos, { nivelesHtf, perfil }).map((l) =>
+    lineas.current = lineasDePrecio(datos, {
+      nivelesHtf,
+      perfil,
+      basico,
+      senal: senalDir ? { direccion: senalDir, sl: senalSl, tp: senalTp } : null,
+    }).map((l) =>
       velas.createPriceLine({
         price: l.precio,
         color: l.color,
@@ -324,7 +335,7 @@ export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, velas
       }
     }
     setRedibujo((x) => x + 1);
-  }, [datos, nivelesHtf, perfil, velasVisibles]);
+  }, [datos, nivelesHtf, perfil, basico, senalDir, senalSl, senalTp, velasVisibles]);
 
   // Capas visibles y gráfico inferior.
   useEffect(() => {

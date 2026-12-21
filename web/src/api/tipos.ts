@@ -158,6 +158,10 @@ export interface RadarResponse {
   /** Resumen del activo de 4️⃣ Gráfico: columnas fijas, sin depender de 👁️ Vistas. */
   resumen_columnas?: ColumnaRadar[];
   resumen_filas?: FilaRadar[];
+  /** Modo básico: columnas fijas para «¿Qué hago ahora?». */
+  basico_filas?: FilaRadar[];
+  /** Activos con alguna operación abierta (real o de prueba). */
+  tickers_con_posicion?: string[];
   favoritos: string[];
   mostrar_favoritos: boolean;
   mostrar_cuadro: boolean;
@@ -358,6 +362,11 @@ export interface PosicionGrafico {
   entrada: number | null;
   sl: number | null;
   tp: number | null;
+  id?: string;
+  cantidad?: number | null;
+  entrada_ts?: string;
+  /** Marco en el que se abrió la operación. */
+  marco?: string;
 }
 
 export interface PerfilVolumen {
@@ -700,6 +709,8 @@ export interface VistaPosiciones {
     curva: { etiqueta: string; acumulado: number; detalle: string }[];
     filas: FilaPosCerrada[];
     setups: { fila: Record<string, string | number | null>; estilos: Record<string, string> }[];
+    /** 📊 Análisis del diario (nucleo/diario_metricas.py); null si no se pudo calcular. */
+    estadisticas?: EstadisticasDiario | null;
     opciones_tickers: string[];
     opciones_motivos: string[];
     favoritos: string[];
@@ -995,4 +1006,70 @@ export interface IniciarRetroResponse {
   omitidos_en_curso?: string[];
   trabajo_retro: TrabajoRetro | null;
   trabajos_retro?: TrabajoRetro[];
+}
+
+/** Fila de un grupo del 📊 Análisis del diario (hora, día, dirección…). */
+export interface GrupoDiario {
+  grupo: string;
+  n: number;
+  ganadoras: number;
+  perdedoras: number;
+  win_rate: number | null;
+  pnl_total: number;
+  expectativa_usd: number | null;
+  expectativa_r: number | null;
+  n_con_r: number;
+  fiabilidad: string;
+  prob_media?: number;
+  pct_llego_1r?: number | null;
+  ev_medio?: number | null;
+}
+
+export interface ExcursionDiario {
+  id: string;
+  ticker: string;
+  salida: string;
+  mfe_usd_accion: number;
+  mae_usd_accion: number;
+  mfe_pct: number;
+  mae_pct: number;
+  mfe_r: number | null;
+  mae_r: number | null;
+  resultado_r: number | null;
+  dejado_usd: number | null;
+  pnl_usd: number | null;
+}
+
+export interface EstadisticasDiario {
+  min_fiables: number;
+  totales: {
+    n: number;
+    pocas_operaciones: boolean;
+    expectativa_usd: number | null;
+    expectativa_r: number | null;
+    n_con_r: number;
+    ganancia_media: number | null;
+    perdida_media: number | null;
+    payoff: number | null;
+    drawdown: { usd: number; pct: number | null; fecha: string };
+    rachas: { ganadoras: number; perdedoras: number };
+    duracion_ganadoras_min: number | null;
+    duracion_perdedoras_min: number | null;
+    pct_con_sl: number | null;
+    n_con_sl: number;
+  };
+  grupos: Record<'hora' | 'dia' | 'direccion' | 'marco' | 'activo' | 'cierre' | 'stop', GrupoDiario[]>;
+  senal: { n_con_dato: number; n_sin_dato: number; por_prob: GrupoDiario[]; por_ev: GrupoDiario[] };
+  mfe_mae: {
+    n_con_velas: number;
+    n_sin_velas: number;
+    mfe_pct_medio?: number | null;
+    mae_pct_medio?: number | null;
+    mfe_r_medio?: number | null;
+    mae_r_medio?: number | null;
+    dejado_usd_total?: number;
+    pct_devueltas?: number | null;
+    n_devueltas?: number;
+    filas: ExcursionDiario[];
+  };
 }

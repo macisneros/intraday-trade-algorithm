@@ -155,6 +155,11 @@ def _posiciones(ticker: str) -> list[dict]:
                 "entrada": _num(p.get("precio_entrada")),
                 "sl": _num(p.get("sl")),
                 "tp": _num(p.get("tp")),
+                # Para el bloque «Tu operación» del modo básico.
+                "id": str(p.get("id", "") or ""),
+                "cantidad": _num(p.get("cantidad")),
+                "entrada_ts": str(p.get("entrada_ts", "") or ""),
+                "marco": str(p.get("marco", "") or ""),
             }
         )
     return salida

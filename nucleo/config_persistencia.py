@@ -120,6 +120,16 @@ def cargar_configuracion() -> dict:
             cfg["auto_guardar_config"] = _parsear_bool(
                 mapa["auto_guardar_config"], cfg["auto_guardar_config"]
             )
+        for clave_perfil in ("perfil_avanzado", "perfil_basico"):
+            if mapa.get(clave_perfil):
+                try:
+                    perfil = json.loads(mapa[clave_perfil])
+                    if isinstance(perfil, dict):
+                        cfg[clave_perfil] = perfil
+                except (ValueError, TypeError):
+                    pass
+        if "modo_interfaz" in mapa and str(mapa["modo_interfaz"]).strip() in ("Avanzado", "Básico"):
+            cfg["modo_interfaz"] = str(mapa["modo_interfaz"]).strip()
         if "cache_precargada" in mapa:
             cfg["cache_precargada"] = _parsear_bool(
                 mapa["cache_precargada"], cfg["cache_precargada"]
@@ -1351,6 +1361,19 @@ def filas_configuracion(params: dict, efectos: bool = True, *, session_state=Non
                     )
                 )
             ),
+        },
+        {
+            "parametro": "modo_interfaz",
+            "valor": str(params.get("modo_interfaz", "Avanzado") or "Avanzado"),
+        },
+        # Ajustes de cada modo guardados aparte al cambiar de modo (nucleo/perfiles_modo.py).
+        {
+            "parametro": "perfil_avanzado",
+            "valor": json.dumps(params.get("perfil_avanzado") or {}, ensure_ascii=False, default=str),
+        },
+        {
+            "parametro": "perfil_basico",
+            "valor": json.dumps(params.get("perfil_basico") or {}, ensure_ascii=False, default=str),
         },
         {
             "parametro": "prob_ajuste_factores",

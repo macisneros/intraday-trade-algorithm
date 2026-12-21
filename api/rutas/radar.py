@@ -88,6 +88,20 @@ COLUMNAS_RESUMEN_GRAFICO = (
     "Prob_1R",
     "Veredicto",
 )
+# Columnas de la pantalla «¿Qué hago ahora?» del modo básico.
+COLUMNAS_BASICO = (
+    "Ticker",
+    "Veredicto",
+    "Prob_1R",
+    "Confluencia",
+    "Espacio",
+    "Acciones",
+    "Inversion_$",
+    "Riesgo_$",
+    "R",
+    "SL",
+    "TP",
+)
 _AYUDA_ESPACIO_USD = (
     "\nTras el guion va el mismo espacio en **dólares por acción** (Espacio en R × R). "
     "Si es **Libre** sin ningún obstáculo delante, no se muestra monto. El ORB High/Low solo "
@@ -883,6 +897,15 @@ def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
             if "Veredicto" in f and tk_r in veredictos_puros:
                 f["Veredicto"] = veredictos_puros[tk_r]
             resumen_filas.append(sanear_json(f))
+    # Modo básico: columnas fijas para la pantalla «¿Qué hago ahora?» (veredicto puro, sin ocultar por Vistas).
+    ids_bas = [c for c in COLUMNAS_BASICO if c in df_ej.columns]
+    basico_filas = []
+    if "Ticker" in ids_bas:
+        for f in df_ej[ids_bas].to_dict(orient="records"):
+            tk_b = str(f.get("Ticker", ""))
+            if "Veredicto" in f and tk_b in veredictos_puros:
+                f["Veredicto"] = veredictos_puros[tk_b]
+            basico_filas.append(sanear_json(f))
     disponibles = [str(t) for t in df_ej["Ticker"].tolist()]
     favs_fuente = params_m.get("favoritos_ejecucion")
     if favs_fuente is None:
@@ -956,6 +979,10 @@ def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
         filas=filas,
         resumen_columnas=resumen_columnas,
         resumen_filas=resumen_filas,
+        basico_filas=basico_filas,
+        tickers_con_posicion=sorted(
+            {str(ev.get("ticker", "")).strip().upper() for ev in abiertas if str(ev.get("ticker", "")).strip()}
+        ),
         favoritos=favoritos,
         mostrar_favoritos=not bool(vistas.get("ocultar_favoritos", False)),
         mostrar_cuadro=not bool(vistas.get("ocultar_cuadro_ejecucion", False)),

@@ -29,6 +29,8 @@ interface Props {
   replayOperacionesFicticias?: boolean;
   replayTsIso?: string;
   onRegistrada?: () => void;
+  /** Activo elegido al abrir (modo básico: el de la tarjeta pulsada). */
+  tickerInicial?: string;
 }
 
 const ACCIONABLES = new Set(['COMPRA', 'VENTA', 'COMPRA DESACELERANDO', 'VENTA DESACELERANDO']);
@@ -48,6 +50,7 @@ export function PosicionRapida({
   replayOperacionesFicticias = false,
   replayTsIso = '',
   onRegistrada,
+  tickerInicial,
 }: Props) {
   const esFicticiaReplay = Boolean(modoReplay && replayOperacionesFicticias);
   const opciones = useMemo(() => {
@@ -65,7 +68,9 @@ export function PosicionRapida({
     return lista;
   }, [filas]);
 
-  const [ticker, setTicker] = useState<string>(() => opciones[0]?.ticker ?? '');
+  const [ticker, setTicker] = useState<string>(
+    () => opciones.find((o) => o.ticker === tickerInicial)?.ticker ?? opciones[0]?.ticker ?? '',
+  );
   const [direccion, setDireccion] = useState<'LONG' | 'SHORT'>('LONG');
   const [modoTamano, setModoTamano] = useState<'Acciones' | 'Monto ($)'>('Acciones');
   const [entrada, setEntrada] = useState<number>(100);

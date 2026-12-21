@@ -98,7 +98,17 @@ class TestApiGrafico(unittest.TestCase):
         self.assertAlmostEqual(d["orb_low"], 108.0 - 0.5)
         self.assertIsNotNone(d["perfil"])
         self.assertIsNotNone(d["cierre_vela_ms"])
-        self.assertEqual(d["posiciones"], [{"direccion": "LONG", "ficticia": False, "entrada": 110.0, "sl": 108.0, "tp": 114.0}])
+        self.assertEqual(len(d["posiciones"]), 1)
+        pos = d["posiciones"][0]
+        self.assertEqual(
+            {k: pos[k] for k in ("direccion", "ficticia", "entrada", "sl", "tp")},
+            {"direccion": "LONG", "ficticia": False, "entrada": 110.0, "sl": 108.0, "tp": 114.0},
+        )
+        # Campos para el bloque «Tu operación» del gráfico básico.
+        self.assertEqual(pos["id"], "a")
+        self.assertEqual(pos["cantidad"], 1.0)
+        self.assertTrue(pos["entrada_ts"])
+        self.assertIn("marco", pos)
 
     def test_desde_hasta_solo_dibuja_las_velas_de_la_ventana(self):
         # Como Streamlit (`recortar_velas_visibles`): sin velas de sesiones anteriores a la izquierda.

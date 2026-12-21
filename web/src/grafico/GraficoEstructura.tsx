@@ -24,12 +24,17 @@ import {
   obtenerRadar,
 } from '../api/cliente';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
+import { useModoInterfaz } from '../modo/useModoInterfaz';
+import { direccionDe } from '../basico/semaforo';
+import { EVENTO_VER_GRAFICO, guardarActivoGrafico, leerActivoGrafico } from '../basico/seleccionGrafico';
+import { PanelSenalGrafico } from '../basico/PanelSenalGrafico';
+import { actualizarSeguimiento, leerSeguimiento, type Seguimiento } from '../basico/seguimientoSenal';
 import { type AvisoGrafico, type GraficoResponse, type RadarResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
 import { BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache } from '../cache/useTickerCache';
 import { TablaRadar } from '../radar/TablaRadar';
-import { cuentaAtras } from './formato';
+import { cuentaAtras, type SenalGrafico } from './formato';
 import { GraficoVelas, type CapasGrafico, type GraficoInferior } from './GraficoVelas';
 
 const CLAVE_PREFS = 'warren.grafico';
@@ -50,6 +55,8 @@ const AYUDA_PERFIL =
   'Muestra a la derecha de las velas cuánto volumen se negoció en cada precio en las últimas 120 velas (en 5m–4h, ' +
   'solo horario normal 9:30–16:00, con velas de 5m). POC (amarillo) es el precio con más volumen; VAH–VAL (azul) ' +
   'es la zona donde se hizo el 70% del volumen.';
+
+const CAPAS_BASICO: CapasGrafico = { vwap: false, bandas: false, ema9: false, ema21: false, supertrend: false };
 
 interface Prefs {
   modo: Modo;
@@ -107,7 +114,10 @@ function prefsIniciales(): Prefs {
 
 export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: number }) {
   const [prefs, setPrefs] = useState<Prefs>(prefsIniciales);
-  const { marco, autoRefresh } = useMarcoGlobal();
+  const { marco, autoRefresh, cambiar: cambiarMarcoGlobal } = useMarcoGlobal();
+  // Modo básico: velas + volumen, tus operaciones y el plan de la señal; sin capas ni controles técnicos.
+  // No toca las preferencias guardadas: al volver a avanzado el gráfico queda como estaba.
+  const { basico } = useModoInterfaz();
   const [radar, setRadar] = useState<RadarResponse | null>(null);
   const [datos, setDatos] = useState<GraficoResponse | null>(null);
   const [cargando, setCargando] = useState(true);
@@ -178,7 +188,45 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     if (prefs.modo === 'Lista personalizada') return prefs.lista.filter((t) => todos.includes(t));
     return todos;
   }, [prefs.modo, prefs.lista, radar, todos]);
-  const ticker = opciones.includes(prefs.ticker) ? prefs.ticker : (opciones[0] ?? '');
+  const tickerAvanzado = opciones.includes(prefs.ticker) ? prefs.ticker : (opciones[0] ?? '');
+
+  // Modo básico: solo los activos con tarjeta en «🎯 ¿Qué hago ahora?». El que eligió el usuario se
+  // mantiene aunque pierda la señal en la vela siguiente (marcado «sin señal») hasta que elija otro,
+  // mientras siga en su lista de activos.
+  const [elegidoBasico, setElegidoBasico] = useState<string>(leerActivoGrafico);
+  useEffect(() => {
+    const alPedir = (e: Event) => {
+      const tk = String((e as CustomEvent<string>).detail ?? '');
+      if (tk) setElegidoBasico(tk);
+    };
+    window.addEventListener(EVENTO_VER_GRAFICO, alPedir);
+    return () => window.removeEventListener(EVENTO_VER_GRAFICO, alPedir);
+  }, []);
+  const conSenal = useMemo(
+    () =>
+      (radar?.basico_filas ?? [])
+        .map((f) => ({ ticker: String(f.Ticker ?? ''), direccion: direccionDe(f) }))
+        .filter((x): x is { ticker: string; direccion: 'COMPRA' | 'VENTA' } => Boolean(x.ticker && x.direccion)),
+    [radar],
+  );
+  const retenido =
+    elegidoBasico && !conSenal.some((x) => x.ticker === elegidoBasico) && todos.includes(elegidoBasico) ? elegidoBasico : '';
+  // 🔵 Activos con alguna operación abierta (real o de prueba).
+  const conPosicion = useMemo(() => new Set(radar?.tickers_con_posicion ?? []), [radar]);
+  const opcionesBasico = useMemo(
+    () => [
+      ...conSenal.map((x) => ({ value: x.ticker, label: `${x.ticker} · ${x.direccion === 'COMPRA' ? 'Comprar' : 'Vender'}` })),
+      ...(retenido ? [{ value: retenido, label: `${retenido} · sin señal` }] : []),
+    ].map((o) => ({ ...o, abierta: conPosicion.has(o.value) })),
+    [conSenal, retenido, conPosicion],
+  );
+  const hayAbiertasEnSelector = opcionesBasico.some((o) => o.abierta);
+  const tickerBasico = opcionesBasico.some((o) => o.value === elegidoBasico) ? elegidoBasico : (opcionesBasico[0]?.value ?? '');
+  const elegirBasico = (tk: string) => {
+    setElegidoBasico(tk);
+    guardarActivoGrafico(tk);
+  };
+  const ticker = basico ? tickerBasico : tickerAvanzado;
 
   const actualizarLista = (nuevaLista: string[], forzarModoLista = false) => {
     const activo = nuevaLista.includes(ticker) ? ticker : (nuevaLista[0] ?? '');
@@ -422,6 +470,22 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   });
 
   const datosCoincide = datos?.ticker === ticker;
+
+  // Modo básico: recuerda la última vela con señal del activo para explicar cuándo/por qué la pierde y si vuelve.
+  const filaBasico = useMemo(
+    () => (radar?.basico_filas ?? []).find((f) => String(f.Ticker ?? '') === ticker) ?? null,
+    [radar, ticker],
+  );
+  const ultimaVela = datosCoincide ? (datos?.velas?.[datos.velas.length - 1] ?? null) : null;
+  const [seguimiento, setSeguimiento] = useState<Seguimiento | null>(null);
+  useEffect(() => {
+    if (!basico || !ticker) return;
+    if (!ultimaVela || !radar || datos?.marco !== marco) {
+      setSeguimiento(leerSeguimiento(marco, ticker));
+      return;
+    }
+    setSeguimiento(actualizarSeguimiento(marco, ticker, filaBasico, ultimaVela.time, ultimaVela.close));
+  }, [basico, ticker, marco, radar, filaBasico, ultimaVela, datos?.marco]);
   const filaResumen = useMemo(() => {
     const base = (radar?.resumen_filas ?? radar?.filas ?? []).filter((f) => String(f.Ticker) === ticker);
     if (!base.length) return base;
@@ -484,6 +548,18 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   const hayGrafico = Boolean(ticker && datos?.disponible);
   const restante = cuentaAtras(datos?.cierre_vela_ms ?? null, ahora);
   const esSwing = datos?.es_swing ?? ['4h', '1D', '1W'].includes(marco);
+  const senalBasico = useMemo<SenalGrafico | null>(() => {
+    if (!basico || !ticker) return null;
+    const f = (radar?.basico_filas ?? []).find((x) => String(x.Ticker ?? '') === ticker);
+    const v = String(f?.Veredicto ?? '').toUpperCase();
+    const direccion = v.startsWith('COMPRA') ? 'COMPRA' : v.startsWith('VENTA') ? 'VENTA' : null;
+    if (!f || !direccion) return null;
+    const precio = (x: unknown) => {
+      const n = Number.parseFloat(String(x ?? '').replace(/[$,]/g, ''));
+      return Number.isFinite(n) ? n : null;
+    };
+    return { direccion, sl: precio(f.SL), tp: precio(f.TP) };
+  }, [basico, radar, ticker]);
   const capa = (clave: keyof CapasGrafico) => ({
     checked: prefs.capas[clave],
     onChange: (v: boolean) => cambiar({ capas: { ...prefs.capas, [clave]: v } }),
@@ -500,6 +576,106 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
         </div>
       </Group>
 
+      {basico ? (
+        <Stack gap="xs">
+          {opcionesBasico.length ? (
+            <Group align="flex-end" gap="md" wrap="wrap">
+              {opcionesBasico.length <= 8 ? (
+                <Stack gap={4}>
+                  <Text size="sm" fw={500}>
+                    Activo (de tus tarjetas de 🎯):
+                  </Text>
+                  <SegmentedControl
+                    size="xs"
+                    data={opcionesBasico.map((o) => ({
+                      value: o.value,
+                      label: o.abierta ? (
+                        <Group gap={5} wrap="nowrap" justify="center">
+                          <span
+                            aria-label="tienes una operación abierta"
+                            style={{
+                              width: 8,
+                              height: 8,
+                              borderRadius: '50%',
+                              background: 'var(--mantine-color-blue-5)',
+                              display: 'inline-block',
+                              flexShrink: 0,
+                            }}
+                          />
+                          {o.label}
+                        </Group>
+                      ) : (
+                        o.label
+                      ),
+                    }))}
+                    value={tickerBasico}
+                    onChange={elegirBasico}
+                    aria-label="Activo del gráfico"
+                  />
+                </Stack>
+              ) : (
+                <Select
+                  label="Activo (de tus tarjetas de 🎯):"
+                  data={opcionesBasico.map((o) => ({ value: o.value, label: o.abierta ? `🔵 ${o.label}` : o.label }))}
+                  value={tickerBasico || null}
+                  onChange={(v) => v && elegirBasico(v)}
+                  searchable
+                  allowDeselect={false}
+                  w={240}
+                />
+              )}
+              {hayAbiertasEnSelector ? (
+                <Group gap={5} mb={6} wrap="nowrap">
+                  <span
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: '50%',
+                      background: 'var(--mantine-color-blue-5)',
+                      display: 'inline-block',
+                    }}
+                  />
+                  <Text size="xs" c="dimmed">
+                    = tienes una operación abierta
+                  </Text>
+                </Group>
+              ) : null}
+              {cargando ? <Loader size="xs" mb={10} /> : null}
+            </Group>
+          ) : radar ? (
+            <Alert color="blue" variant="light">
+              Ahora no hay activos con señal en «🎯 ¿Qué hago ahora?». Cuando aparezca una tarjeta podrás verla aquí.
+            </Alert>
+          ) : (
+            <Group gap="xs">
+              <Loader size="xs" />
+              <Text size="sm" c="dimmed">
+                Cargando señales del marco {marco}…
+              </Text>
+            </Group>
+          )}
+          {tickerBasico && datosCoincide ? (
+            <PanelSenalGrafico
+              ticker={tickerBasico}
+              marco={marco}
+              fila={filaBasico}
+              seg={seguimiento}
+              precio={datos?.ultimo_cierre ?? null}
+              swing={esSwing}
+              posiciones={datos?.posiciones ?? []}
+              onCambio={() => {
+                // Tras cerrar una operación: sin caché del cliente para no volver a pintar la posición ya cerrada.
+                cacheGraficoRef.current.clear();
+                abortRef.current?.abort();
+                enCursoRef.current = false;
+                void cargarGrafico(true);
+                void cargarRadar();
+              }}
+              onCambiarMarco={cambiarMarcoGlobal}
+            />
+          ) : null}
+        </Stack>
+      ) : (
       <Group align="flex-end" gap="md" wrap="wrap">
         <Stack gap={4}>
           <Text size="sm" fw={500}>
@@ -568,19 +744,20 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
         ) : null}
         {cargando ? <Loader size="xs" mb={10} /> : null}
       </Group>
+      )}
 
-      {prefs.modo === 'Favoritos' && radar && !opciones.length ? (
+      {!basico && prefs.modo === 'Favoritos' && radar && !opciones.length ? (
         <Alert color="blue" variant="light">
           No tienes activos en ⭐ Favoritos disponibles en este marco temporal. Puedes agregarlos en 1️⃣ Radar y Decisión.
         </Alert>
       ) : null}
-      {prefs.modo === 'Lista personalizada' && !opciones.length ? (
+      {!basico && prefs.modo === 'Lista personalizada' && !opciones.length ? (
         <Alert color="blue" variant="light">
           Selecciona uno o más activos en la lista.
         </Alert>
       ) : null}
 
-      {filaResumen.length && colsResumen.length && radar ? (
+      {!basico && filaResumen.length && colsResumen.length && radar ? (
         <TablaRadar
           columnas={colsResumen}
           filas={filaResumen}
@@ -590,7 +767,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
         />
       ) : null}
 
-      {hayGrafico && !esSwing && sesionesDisp.length > 0 && (
+      {!basico && hayGrafico && !esSwing && sesionesDisp.length > 0 && (
         <Group gap="xs" align="flex-end" wrap="wrap">
           <Select
             size="xs"
@@ -663,7 +840,29 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
         </Group>
       )}
 
-      {hayGrafico && (
+      {basico && hayGrafico ? (
+        <Group gap="sm" wrap="wrap">
+          {senalBasico ? (
+            <Badge variant="light" color={senalBasico.direccion === 'COMPRA' ? 'teal' : 'red'}>
+              Señal: {senalBasico.direccion === 'COMPRA' ? 'comprar' : 'vender'}
+            </Badge>
+          ) : (
+            <Badge variant="light" color="gray">
+              Sin señal ahora (esperar)
+            </Badge>
+          )}
+          <Text size="xs" c="dimmed">
+            Líneas: Stop y objetivo de la señal (punteadas) y tus operaciones abiertas (entrada, SL y TP).
+          </Text>
+          {restante ? (
+            <Badge variant="light" color={datos?.ultima_alcista ? 'teal' : 'red'}>
+              Cierra en {restante}
+            </Badge>
+          ) : null}
+        </Group>
+      ) : null}
+
+      {!basico && hayGrafico && (
         <Group gap="lg" wrap="wrap">
           <Tooltip
             label="Marcada: solo ves los avisos del activo en vista. Desmarcada: ves los avisos de todos los activos del grupo elegido."
@@ -733,7 +932,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
         </Alert>
       ) : null}
 
-      {(datos?.avisos ?? []).length > 0 ? (
+      {!basico && (datos?.avisos ?? []).length > 0 ? (
         <Stack gap={4} aria-label="Avisos de estructura">
           {(datos?.avisos ?? []).map((av) => (
             <div
@@ -767,8 +966,13 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
 
       {hayGrafico && datos ? (
         <>
-          <GraficoVelas datos={datos} capas={prefs.capas} inferior={prefs.inferior} nivelesHtf={prefs.nivelesHtf} perfil={prefs.perfil} />
+          {basico ? (
+            <GraficoVelas datos={datos} capas={CAPAS_BASICO} inferior="volumen" nivelesHtf={false} perfil={false} basico senal={senalBasico} />
+          ) : (
+            <GraficoVelas datos={datos} capas={prefs.capas} inferior={prefs.inferior} nivelesHtf={prefs.nivelesHtf} perfil={prefs.perfil} />
+          )}
 
+          {basico ? null : (
           <Group align="flex-end" gap="sm" wrap="wrap">
             <Select
               label="Gráfico inferior:"
@@ -793,6 +997,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
               </Text>
             ) : null}
           </Group>
+          )}
         </>
       ) : null}
     </Stack>
