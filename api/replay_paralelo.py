@@ -215,7 +215,17 @@ _W: dict[str, Any] = {"clave": None, "datos": None, "recortes": OrderedDict()}
 
 
 def _w_inicio() -> None:
-    """Prioridad algo más baja: si el procesador está lleno, la interfaz (proceso principal) va primero."""
+    """Prioridad algo más baja: si el procesador está lleno, la interfaz (proceso principal) va primero.
+
+    Además ignora Ctrl+C: al detener la app lo recibe todo el grupo de procesos, y el proceso
+    principal ya se encarga de cerrar los auxiliares (así no se llena la terminal de trazas).
+    """
+    try:
+        import signal
+
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    except Exception:
+        pass
     try:
         if hasattr(os, "nice"):
             os.nice(5)
