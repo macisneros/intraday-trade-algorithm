@@ -1,11 +1,12 @@
-import { SegmentedControl, Tooltip } from '@mantine/core';
+import { Group, SegmentedControl, Text, Tooltip } from '@mantine/core';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ErrorApi, guardarAjustes, obtenerConfig } from '../api/cliente';
 import { ModoContext, useModoInterfaz, type ModoInterfaz } from './useModoInterfaz';
 
 /**
  * Modo de la interfaz: «Básico» (3 pestañas y ajustes reducidos) o «Avanzado» (todo).
- * Solo cambia lo que se ve: el motor y los cálculos usan siempre la configuración completa.
+ * Además de lo que se ve, cada modo tiene su propio «Estilo» (los filtros técnicos de cada marco, ver
+ * nucleo/perfiles_modo.py); activos, marco, dinero y avisos son comunes a los dos.
  * Se guarda en la configuración (`modo_interfaz`) y se recuerda localmente para no parpadear al abrir.
  */
 
@@ -67,8 +68,11 @@ export function ModoInterfazProvider({
     };
   }, [versionAjustes]);
 
+  const modoRef = useRef(modo);
+  modoRef.current = modo;
   const cambiar = useCallback((m: ModoInterfaz) => {
     if (!esModo(m)) return;
+    const anterior = modoRef.current;
     setModo(m);
     recordar(m);
     setError(null);
@@ -79,15 +83,16 @@ export function ModoInterfazProvider({
         window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
         onCambiado?.();
       })
-      .catch((e) =>
+      .catch((e) => {
+        // Sin guardar, el servidor sigue en el modo anterior (con su estilo): la interfaz vuelve a él.
+        setModo(anterior);
+        recordar(anterior);
         setError(
           e instanceof ErrorApi && e.status === 422
-            ? 'La API en marcha es de una versión anterior: reinicia la app para recordar el modo.'
-            : e instanceof Error
-              ? e.message
-              : 'No se pudo guardar el modo.',
-        ),
-      )
+            ? 'La API en marcha es de una versión anterior: reinicia la app para cambiar de modo.'
+            : `No se pudo cambiar de modo: ${e instanceof Error ? e.message : 'error desconocido'}.`,
+        );
+      })
       .finally(() => {
         pendiente.current -= 1;
       });
@@ -100,7 +105,7 @@ export function ModoInterfazProvider({
 /** Selector de la cabecera. */
 export function SelectorModoInterfaz() {
   const { modo, cambiar, error } = useModoInterfaz();
-  return (
+  const selector = (
     <Tooltip
       label={
         error ??
@@ -124,5 +129,14 @@ export function SelectorModoInterfaz() {
         aria-label="Modo de la interfaz"
       />
     </Tooltip>
+  );
+  if (!error) return selector;
+  return (
+    <Group gap={6} wrap="nowrap">
+      {selector}
+      <Text size="xs" c="red" maw={260} lineClamp={2} title={error}>
+        ⚠️ {error}
+      </Text>
+    </Group>
   );
 }

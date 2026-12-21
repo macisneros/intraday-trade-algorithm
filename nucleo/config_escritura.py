@@ -439,7 +439,8 @@ def aplicar_cambios(
         return {"guardado": False, "claves": [], "motor_avisado": False}
     with _LOCK:
         cfg = config_persistencia.cargar_configuracion()
-        # Básico ⇄ Avanzado: cada modo tiene sus propios activos, dinero, marco, estilo y avisos.
+        # Básico ⇄ Avanzado: cada modo guarda su propio «Estilo» (nucleo/perfiles_modo.py); activos, marco,
+        # dinero y avisos son comunes a los dos.
         if "modo_interfaz" in comp:
             from nucleo import perfiles_modo
 

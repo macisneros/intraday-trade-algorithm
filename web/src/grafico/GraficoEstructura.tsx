@@ -194,6 +194,15 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   // mantiene aunque pierda la señal en la vela siguiente (marcado «sin señal») hasta que elija otro,
   // mientras siga en su lista de activos.
   const [elegidoBasico, setElegidoBasico] = useState<string>(leerActivoGrafico);
+  // Al cambiar de marco, el Radar anterior sigue en memoria hasta que llega el nuevo (el gráfico suele llegar
+  // antes, a veces desde la caché): el modo básico no lo usa para no mezclar señales de otro marco.
+  const radarMarco = radar && radar.marco === marco ? radar : null;
+  // En Replay las señales son del pasado: no se guardan en el seguimiento ni se buscan en otros marcos.
+  const enReplay = Boolean(radarMarco?.modo_replay);
+  const todosMarco = useMemo(
+    () => (radarMarco?.filas ?? []).map((f) => String(f.Ticker ?? '')).filter(Boolean),
+    [radarMarco],
+  );
   useEffect(() => {
     const alPedir = (e: Event) => {
       const tk = String((e as CustomEvent<string>).detail ?? '');
@@ -204,15 +213,15 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   }, []);
   const conSenal = useMemo(
     () =>
-      (radar?.basico_filas ?? [])
+      (radarMarco?.basico_filas ?? [])
         .map((f) => ({ ticker: String(f.Ticker ?? ''), direccion: direccionDe(f) }))
         .filter((x): x is { ticker: string; direccion: 'COMPRA' | 'VENTA' } => Boolean(x.ticker && x.direccion)),
-    [radar],
+    [radarMarco],
   );
   const retenido =
-    elegidoBasico && !conSenal.some((x) => x.ticker === elegidoBasico) && todos.includes(elegidoBasico) ? elegidoBasico : '';
+    elegidoBasico && !conSenal.some((x) => x.ticker === elegidoBasico) && todosMarco.includes(elegidoBasico) ? elegidoBasico : '';
   // 🔵 Activos con alguna operación abierta (real o de prueba).
-  const conPosicion = useMemo(() => new Set(radar?.tickers_con_posicion ?? []), [radar]);
+  const conPosicion = useMemo(() => new Set(radarMarco?.tickers_con_posicion ?? []), [radarMarco]);
   const opcionesBasico = useMemo(
     () => [
       ...conSenal.map((x) => ({ value: x.ticker, label: `${x.ticker} · ${x.direccion === 'COMPRA' ? 'Comprar' : 'Vender'}` })),
@@ -473,19 +482,23 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
 
   // Modo básico: recuerda la última vela con señal del activo para explicar cuándo/por qué la pierde y si vuelve.
   const filaBasico = useMemo(
-    () => (radar?.basico_filas ?? []).find((f) => String(f.Ticker ?? '') === ticker) ?? null,
-    [radar, ticker],
+    () => (radarMarco?.basico_filas ?? []).find((f) => String(f.Ticker ?? '') === ticker) ?? null,
+    [radarMarco, ticker],
   );
   const ultimaVela = datosCoincide ? (datos?.velas?.[datos.velas.length - 1] ?? null) : null;
   const [seguimiento, setSeguimiento] = useState<Seguimiento | null>(null);
   useEffect(() => {
     if (!basico || !ticker) return;
-    if (!ultimaVela || !radar || datos?.marco !== marco) {
+    if (enReplay) {
+      setSeguimiento(null);
+      return;
+    }
+    if (!ultimaVela || !radarMarco || datos?.marco !== marco) {
       setSeguimiento(leerSeguimiento(marco, ticker));
       return;
     }
     setSeguimiento(actualizarSeguimiento(marco, ticker, filaBasico, ultimaVela.time, ultimaVela.close));
-  }, [basico, ticker, marco, radar, filaBasico, ultimaVela, datos?.marco]);
+  }, [basico, ticker, marco, radarMarco, enReplay, filaBasico, ultimaVela, datos?.marco]);
   const filaResumen = useMemo(() => {
     const base = (radar?.resumen_filas ?? radar?.filas ?? []).filter((f) => String(f.Ticker) === ticker);
     if (!base.length) return base;
@@ -550,7 +563,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   const esSwing = datos?.es_swing ?? ['4h', '1D', '1W'].includes(marco);
   const senalBasico = useMemo<SenalGrafico | null>(() => {
     if (!basico || !ticker) return null;
-    const f = (radar?.basico_filas ?? []).find((x) => String(x.Ticker ?? '') === ticker);
+    const f = (radarMarco?.basico_filas ?? []).find((x) => String(x.Ticker ?? '') === ticker);
     const v = String(f?.Veredicto ?? '').toUpperCase();
     const direccion = v.startsWith('COMPRA') ? 'COMPRA' : v.startsWith('VENTA') ? 'VENTA' : null;
     if (!f || !direccion) return null;
@@ -559,7 +572,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       return Number.isFinite(n) ? n : null;
     };
     return { direccion, sl: precio(f.SL), tp: precio(f.TP) };
-  }, [basico, radar, ticker]);
+  }, [basico, radarMarco, ticker]);
   const capa = (clave: keyof CapasGrafico) => ({
     checked: prefs.capas[clave],
     onChange: (v: boolean) => cambiar({ capas: { ...prefs.capas, [clave]: v } }),
@@ -641,7 +654,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
                 })}
               </Group>
             </Stack>
-          ) : radar ? (
+          ) : radarMarco ? (
             <Alert color="blue" variant="light">
               Ahora no hay activos con señal en «🎯 ¿Qué hago ahora?». Cuando aparezca una tarjeta podrás verla aquí.
             </Alert>
@@ -653,8 +666,9 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
               </Text>
             </Group>
           )}
-          {tickerBasico && datosCoincide ? (
+          {tickerBasico && datosCoincide && radarMarco && datos?.marco === marco ? (
             <PanelSenalGrafico
+              replay={enReplay}
               ticker={tickerBasico}
               marco={marco}
               fila={filaBasico}

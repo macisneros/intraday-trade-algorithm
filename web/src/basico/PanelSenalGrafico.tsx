@@ -74,18 +74,20 @@ function AvisosSenal({
   seg,
   precio,
   swing,
+  replay,
   onCambiarMarco,
 }: {
   ticker: string;
   marco: string;
   fila: FilaRadar | null;
   seg: Seguimiento | null;
+  replay: boolean;
   precio: number | null;
   swing: boolean;
   onCambiarMarco: (m: string) => void;
 }) {
   const dir = fila ? direccionDe(fila) : null;
-  const otro = useSenalEnOtroMarco(ticker, marco, !dir);
+  const otro = useSenalEnOtroMarco(ticker, marco, !dir && !replay);
   const lineaOtro = otro ? (
     <Group gap="xs" wrap="wrap">
       <Text size="sm">
@@ -116,6 +118,15 @@ function AvisosSenal({
   }
 
   const motivo = motivoSinSenal(fila, seg);
+
+  // Replay: señales del pasado, sin historial de pérdidas ni otros marcos.
+  if (replay) {
+    return (
+      <Alert color="violet" variant="light" title={`${ticker} no tiene señal en ${marco} en este momento del Replay`}>
+        <Text size="sm">{motivo.texto}</Text>
+      </Alert>
+    );
+  }
 
   // Nunca tuvo señal en este marco mientras lo mirabas: no la «perdió», estás viendo otro marco.
   if (!seg) {
@@ -286,6 +297,7 @@ export function PanelSenalGrafico({
   seg,
   precio,
   swing,
+  replay = false,
   posiciones,
   onCambio,
   onCambiarMarco,
@@ -296,6 +308,8 @@ export function PanelSenalGrafico({
   seg: Seguimiento | null;
   precio: number | null;
   swing: boolean;
+  /** Modo Replay: no se usa ni se guarda el seguimiento de la señal. */
+  replay?: boolean;
   posiciones: PosicionGrafico[];
   onCambio: () => void;
   onCambiarMarco: (m: string) => void;
@@ -332,6 +346,7 @@ export function PanelSenalGrafico({
         seg={seg}
         precio={precio}
         swing={swing}
+        replay={replay}
         onCambiarMarco={onCambiarMarco}
       />
       {posiciones.length ? (

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Alert,
   Button,
@@ -89,17 +89,30 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
   const [estiloAnterior, setEstiloAnterior] = useState(false);
   const [notif, setNotif] = useState<NotificacionesAjustesResponse | null>(null);
 
+  // Lo que se está editando sin guardar: al recargar (tras guardar otra sección o cambiar de marco) no se pisa.
+  const edicion = useRef({ tickers, tickersOrig, capital, riesgo, dineroOrig });
+  edicion.current = { tickers, tickersOrig, capital, riesgo, dineroOrig };
+  // Solo vale la respuesta de la última lectura (si cambias de marco rápido, la anterior se descarta).
+  const lectura = useRef(0);
+
   const cargar = useCallback(async () => {
+    const id = ++lectura.current;
     try {
       const [cfg, av, nt] = await Promise.all([obtenerConfig(), obtenerAvanzados(marco), obtenerNotificacionesAjustes(marco)]);
+      if (id !== lectura.current) return;
       const comp = leerCompartidos(cfg.config ?? {});
       const tks = (comp.tickers as string[]) ?? [];
-      setTickers(tks);
+      const ed = edicion.current;
+      const tickersSinGuardar = JSON.stringify(ed.tickers) !== JSON.stringify(ed.tickersOrig);
+      if (!tickersSinGuardar) setTickers(tks);
       setTickersOrig(tks);
       const cap = Number(comp.capital) || 25000;
       const rp = Number(comp.riesgo_pct) || 0.5;
-      setCapital(cap);
-      setRiesgo(rp);
+      const dineroSinGuardar = ed.capital !== ed.dineroOrig[0] || ed.riesgo !== ed.dineroOrig[1];
+      if (!dineroSinGuardar) {
+        setCapital(cap);
+        setRiesgo(rp);
+      }
       setDineroOrig([cap, rp]);
       setGestionActiva(comp.gestion_riesgo_activa !== false);
       const det = detectarEstilo(av.valores, marco);
@@ -108,9 +121,9 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
       setNotif(nt);
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'No se pudieron leer los ajustes.');
+      if (id === lectura.current) setError(e instanceof Error ? e.message : 'No se pudieron leer los ajustes.');
     } finally {
-      setCargando(false);
+      if (id === lectura.current) setCargando(false);
     }
   }, [marco]);
 
@@ -121,11 +134,13 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
     return () => window.removeEventListener('warren:config-actualizada', onCfg);
   }, [cargar]);
 
-  const guardar = async (cambios: CambiosAjustes, ok: string) => {
+  const guardar = async (cambios: CambiosAjustes, ok: string, alGuardar?: () => void) => {
     setGuardando(true);
     setAviso(null);
     try {
       await guardarAjustes(cambios);
+      // Lo guardado pasa a ser el valor «original» antes de recargar, para no tomarlo por un cambio pendiente.
+      alGuardar?.();
       setError(null);
       setAviso(ok);
       onGuardado?.();
@@ -183,7 +198,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
               size="xs"
               loading={guardando}
               disabled={tickers.length === 0}
-              onClick={() => void guardar({ compartidos: { tickers } }, 'Activos guardados.')}
+              onClick={() => void guardar({ compartidos: { tickers } }, 'Activos guardados.', () => setTickersOrig(tickers))}
             >
               Guardar activos
             </Button>
@@ -238,7 +253,11 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
             <Button
               size="xs"
               loading={guardando}
-              onClick={() => void guardar({ compartidos: { capital, riesgo_pct: riesgo } }, 'Capital y riesgo guardados.')}
+              onClick={() =>
+                void guardar({ compartidos: { capital, riesgo_pct: riesgo } }, 'Capital y riesgo guardados.', () =>
+                  setDineroOrig([capital, riesgo]),
+                )
+              }
             >
               Guardar
             </Button>
