@@ -88,10 +88,30 @@ def _firma_datos(datos_raw: dict) -> tuple:
 
 
 def _copiar(recorte: dict) -> dict:
+    # Con copy-on-write (siempre activo desde pandas 3) una copia superficial ya se comporta como una
+    # copia propia: si quien llama modifica su tabla, pandas la duplica entonces y el recorte guardado
+    # queda intacto. Así no se duplican ~300 tablas en cada petición del paso de Replay.
+    profunda = not _COPY_ON_WRITE
     return {
-        tk: ({m: (df.copy() if isinstance(df, pd.DataFrame) else df) for m, df in info.items()} if isinstance(info, dict) else info)
+        tk: (
+            {m: (df.copy(deep=profunda) if isinstance(df, pd.DataFrame) else df) for m, df in info.items()}
+            if isinstance(info, dict)
+            else info
+        )
         for tk, info in recorte.items()
     }
+
+
+def _copy_on_write_activo() -> bool:
+    try:
+        if int(str(pd.__version__).split(".")[0]) >= 3:
+            return True
+        return bool(pd.options.mode.copy_on_write is True)
+    except Exception:
+        return False
+
+
+_COPY_ON_WRITE = _copy_on_write_activo()
 
 
 def _ajustes_eval(marco: str, ts_iso: str, ficticias: bool | None):

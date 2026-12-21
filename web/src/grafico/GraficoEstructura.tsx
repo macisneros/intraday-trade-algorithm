@@ -202,9 +202,10 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   const claveOpcionesAvisos = prefs.soloActivoAvisos ? '' : opciones.join(',');
   const claveCacheGrafico = useCallback(
     (tk: string) =>
+      // Sin el instante de Replay del radar: cada paso de Replay ya cambia `versionAjustes`, y si la clave
+      // dependiera de la respuesta del radar el gráfico se volvería a descargar al llegar esta.
       [
         radar?.datos_id ?? '',
-        radar?.replay_ts_iso ?? '',
         versionAjustes,
         tk,
         marco,
@@ -221,7 +222,6 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       ].join('|'),
     [
       radar?.datos_id,
-      radar?.replay_ts_iso,
       versionAjustes,
       marco,
       prefs.modo,
@@ -406,10 +406,10 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   }, [tieneCuentaAtras]);
 
   // Tras guardar ajustes o avanzar velas en Replay: recargar radar y gráfico una sola vez (WS cubre el ciclo del motor).
+  // El gráfico ya se recarga solo: `versionAjustes` forma parte de su clave, así que cambia `cargarGrafico`.
   useEffect(() => {
     if (!versionAjustes) return;
     void cargarRadar();
-    void cargarGrafico(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [versionAjustes]);
 

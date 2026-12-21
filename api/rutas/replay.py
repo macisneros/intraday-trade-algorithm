@@ -160,26 +160,25 @@ def _unir_velas_paquete(paquete: dict | None) -> dict:
     return _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
 
 
-def _construir_estado_replay(marco: str | None = None) -> dict[str, Any]:
-    from replay_engine import buscar_indice_instante, obtener_instantes_disponibles
-    from signal_history import SignalHistoryManager
+# Instantes y listas de fechas/horas por (paquete, marco, activos): no cambian entre pasos del Replay y
+# la interfaz pide este estado varias veces por paso, así que se calculan una sola vez.
+_CACHE_INSTANTES_ESTADO: dict[str, Any] = {"paquete": None, "clave": None, "valor": None}
+_CACHE_INSTANTES_LOCK = threading.Lock()
 
-    cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
-    marco_eff = normalizar_marco_o_404(marco) if marco else str(cfg.get("marco", "5m") or "5m")
-    if marco_eff not in config_escritura.MARCOS:
-        marco_eff = "5m"
 
-    _, paquete = leer_paquete_datos_vivo_seguro()
+def _instantes_para_estado(paquete, cfg: dict, marco_eff: str, es_intradia: bool):
+    from replay_engine import obtener_instantes_disponibles
+
+    tickers = cfg.get("tickers")
+    # El paquete publicado se compara por identidad (lectura_segura devuelve el mismo objeto mientras
+    # datos_vivo.pkl no cambie); se guarda la referencia para que su id no pueda reutilizarse.
+    clave = (marco_eff, tuple(str(t) for t in (tickers or [])))
+    with _CACHE_INSTANTES_LOCK:
+        if _CACHE_INSTANTES_ESTADO["paquete"] is paquete and _CACHE_INSTANTES_ESTADO["clave"] == clave:
+            return _CACHE_INSTANTES_ESTADO["valor"]
     datos_raw = _unir_velas_paquete(paquete)
-    instantes = obtener_instantes_disponibles(datos_raw, marco=marco_eff, tickers=cfg.get("tickers"))
-    es_intradia = marco_eff in ("5m", "15m", "1h", "4h")
-
+    instantes = obtener_instantes_disponibles(datos_raw, marco=marco_eff, tickers=tickers)
     instantes_iso = [ts.isoformat() for ts in instantes]
-    modo_replay_act, ts_guardado, fict_act = leer_estado_replay_memoria(cfg)
-    idx_actual = buscar_indice_instante(instantes, ts_guardado or None) if instantes else 0
-    ts_actual = instantes[idx_actual] if instantes else None
-    replay_ts_iso = ts_actual.isoformat() if ts_actual is not None else ts_guardado
-
     fechas_desc = list(dict.fromkeys(ts.strftime("%Y-%m-%d") for ts in reversed(instantes)))
     horas_por_fecha: dict[str, list[str]] = {}
     if es_intradia:
@@ -189,6 +188,31 @@ def _construir_estado_replay(marco: str | None = None) -> dict[str, Any]:
             lista = horas_por_fecha.setdefault(f, [])
             if h not in lista:
                 lista.append(h)
+    valor = (instantes, instantes_iso, fechas_desc, horas_por_fecha)
+    with _CACHE_INSTANTES_LOCK:
+        _CACHE_INSTANTES_ESTADO["paquete"] = paquete
+        _CACHE_INSTANTES_ESTADO["clave"] = clave
+        _CACHE_INSTANTES_ESTADO["valor"] = valor
+    return valor
+
+
+def _construir_estado_replay(marco: str | None = None) -> dict[str, Any]:
+    from replay_engine import buscar_indice_instante
+    from signal_history import SignalHistoryManager
+
+    cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
+    marco_eff = normalizar_marco_o_404(marco) if marco else str(cfg.get("marco", "5m") or "5m")
+    if marco_eff not in config_escritura.MARCOS:
+        marco_eff = "5m"
+
+    _, paquete = leer_paquete_datos_vivo_seguro()
+    es_intradia = marco_eff in ("5m", "15m", "1h", "4h")
+    instantes, instantes_iso, fechas_desc, horas_por_fecha = _instantes_para_estado(paquete, cfg, marco_eff, es_intradia)
+
+    modo_replay_act, ts_guardado, fict_act = leer_estado_replay_memoria(cfg)
+    idx_actual = buscar_indice_instante(instantes, ts_guardado or None) if instantes else 0
+    ts_actual = instantes[idx_actual] if instantes else None
+    replay_ts_iso = ts_actual.isoformat() if ts_actual is not None else ts_guardado
 
     salto_n, etq_salto = PASOS_SALTO.get(marco_eff, (6, "+6"))
     trabajo = retro_background.estado_trabajo()
@@ -203,7 +227,7 @@ def _construir_estado_replay(marco: str | None = None) -> dict[str, Any]:
         retro_fin_ts = str(_ESTADO_REPLAY_MEM["retro_fin_ts"] or "")
         retro_volver_vivo = bool(_ESTADO_REPLAY_MEM["retro_volver_vivo"])
 
-    return sanear_json(
+    salida = sanear_json(
         {
             "marco": marco_eff,
             "es_intradia": es_intradia,
@@ -219,9 +243,6 @@ def _construir_estado_replay(marco: str | None = None) -> dict[str, Any]:
             "hora_actual": ts_actual.strftime("%H:%M") if (ts_actual is not None and es_intradia) else "",
             "indice_actual": idx_actual,
             "total_instantes": len(instantes),
-            "instantes_iso": instantes_iso,
-            "fechas_disponibles": fechas_desc,
-            "horas_por_fecha": horas_por_fecha,
             "salto_velas": salto_n,
             "etiqueta_salto": etq_salto,
             "grabar_retro_alcance": str(cfg.get("grabar_retro_alcance", "Todos los activos") or "Todos los activos"),
@@ -232,6 +253,11 @@ def _construir_estado_replay(marco: str | None = None) -> dict[str, Any]:
             "trabajo_retro": _sanear_trabajo(trabajo),
         }
     )
+    # Listas ya limpias (solo textos) y compartidas entre llamadas: copias superficiales para no tocarlas.
+    salida["instantes_iso"] = list(instantes_iso)
+    salida["fechas_disponibles"] = list(fechas_desc)
+    salida["horas_por_fecha"] = {f: list(h) for f, h in horas_por_fecha.items()}
+    return salida
 
 
 class ActualizarReplayPayload(BaseModel):

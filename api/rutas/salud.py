@@ -95,9 +95,19 @@ def obtener_salud_motor() -> SaludMotorResponse:
     )
 
 
+# Una sola construcción a la vez: la interfaz pide este estado desde varios sitios al mismo tiempo
+# (cabecera y Ajustes); la segunda petición espera y sale de la caché en vez de recalcularlo todo.
+_ESTADO_GLOBAL_CALCULO = threading.Lock()
+
+
 @router.get("/estado-global")
 def obtener_estado_global() -> dict:
     """Banners transversales (límite diario, alertas de posiciones, riesgo simultáneo), tickers sin datos y estado."""
+    with _ESTADO_GLOBAL_CALCULO:
+        return _construir_estado_global()
+
+
+def _construir_estado_global() -> dict:
     from nucleo.cuadro_ejecucion import calcular_kpis
     from positions_manager import PositionManager
     from scanner import IntradayScanner

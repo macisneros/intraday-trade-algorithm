@@ -8,7 +8,7 @@ import { useSyncExternalStore } from 'react';
  *   terminen las lecturas que lanzan las pestañas (contadas por `peticionInicio`/`peticionFin` en el
  *   cliente) y, tras un breve margen sin peticiones, se da por cargada la vela.
  */
-const MARGEN_SIN_PETICIONES_MS = 300;
+const MARGEN_SIN_PETICIONES_MS = 120;
 const MAX_ESPERA_MS = 30_000;
 
 let cargando = false;
