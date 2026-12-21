@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { memo, useMemo, useState, type ReactNode } from 'react';
 import { Group, Pagination, Select, Table, Text, Tooltip, UnstyledButton } from '@mantine/core';
 import type { ColumnaRadar, FilaRadar } from '../api/tipos';
 import { renderAyuda } from './AyudaMarkdown';
@@ -14,6 +14,8 @@ interface Props {
   /** Orden controlado desde fuera (p. ej. para ordenar dos tablas a la vez). */
   orden?: { col: string | null; dir: DireccionOrden };
   onOrden?: (orden: { col: string | null; dir: DireccionOrden }) => void;
+  /** Cuando MenuTabla controla el orden multinivel, bloquea el clic en cabecera (igual que Streamlit). */
+  deshabilitarOrdenCabecera?: boolean;
   /** Pie opcional que recibe las filas visibles en la página actual y todas las filas ordenadas. */
   pieTabla?: (visibles: FilaRadar[], ordenadas: FilaRadar[]) => ReactNode;
 }
@@ -34,7 +36,7 @@ function leerTamanoGuardado(etiqueta: string): string {
   return '25';
 }
 
-export function TablaRadar({
+export const TablaRadar = memo(function TablaRadar({
   columnas,
   filas,
   umbralEspacioPct,
@@ -43,6 +45,7 @@ export function TablaRadar({
   etiqueta,
   orden: ordenExterno,
   onOrden,
+  deshabilitarOrdenCabecera = false,
   pieTabla,
 }: Props) {
   const [ordenInterno, setOrdenInterno] = useState<{ col: string | null; dir: DireccionOrden }>({ col: null, dir: 'desc' });
@@ -60,10 +63,10 @@ export function TablaRadar({
     }
   };
 
-  // Con orden externo, las filas ya llegan ordenadas (y paginadas) desde fuera.
+  // Con orden externo o MenuTabla, las filas ya llegan ordenadas desde fuera.
   const ordenadas = useMemo(
-    () => (ordenExterno ? filas : ordenarFilas(filas, orden.col, orden.dir)),
-    [filas, orden, ordenExterno],
+    () => (ordenExterno || deshabilitarOrdenCabecera ? filas : ordenarFilas(filas, orden.col, orden.dir)),
+    [filas, orden, ordenExterno, deshabilitarOrdenCabecera],
   );
   const porPagina = tamano === 'Todos' ? Math.max(1, ordenadas.length) : Number(tamano);
   const totalPaginas = paginar ? Math.max(1, Math.ceil(ordenadas.length / porPagina)) : 1;
@@ -71,6 +74,7 @@ export function TablaRadar({
   const visibles = paginar ? ordenadas.slice((paginaSegura - 1) * porPagina, paginaSegura * porPagina) : ordenadas;
 
   const alternarOrden = (col: string) => {
+    if (deshabilitarOrdenCabecera) return;
     const nuevo: { col: string | null; dir: DireccionOrden } =
       orden.col !== col ? { col, dir: 'desc' } : orden.dir === 'desc' ? { col, dir: 'asc' } : { col: null, dir: 'desc' };
     if (onOrden) onOrden(nuevo);
@@ -94,7 +98,7 @@ export function TablaRadar({
           <Table.Thead>
             <Table.Tr>
               {columnas.map((c) => {
-                const flecha = orden.col === c.id ? (orden.dir === 'desc' ? ' ↓' : ' ↑') : '';
+                const flecha = !deshabilitarOrdenCabecera && orden.col === c.id ? (orden.dir === 'desc' ? ' ↓' : ' ↑') : '';
                 return (
                   <Table.Th key={c.id} className={c.id === 'Ticker' ? 'col-fija' : undefined}>
                     <Tooltip
@@ -105,10 +109,16 @@ export function TablaRadar({
                       openDelay={250}
                       events={{ hover: true, focus: true, touch: true }}
                     >
-                      <UnstyledButton onClick={() => alternarOrden(c.id)} className="th-orden">
-                        {c.etiqueta}
-                        {flecha}
-                      </UnstyledButton>
+                      {deshabilitarOrdenCabecera ? (
+                        <span className="th-orden" style={{ cursor: 'default' }}>
+                          {c.etiqueta}
+                        </span>
+                      ) : (
+                        <UnstyledButton onClick={() => alternarOrden(c.id)} className="th-orden">
+                          {c.etiqueta}
+                          {flecha}
+                        </UnstyledButton>
+                      )}
                     </Tooltip>
                   </Table.Th>
                 );
@@ -156,4 +166,4 @@ export function TablaRadar({
       {pieTabla ? pieTabla(visibles, ordenadas) : null}
     </div>
   );
-}
+});

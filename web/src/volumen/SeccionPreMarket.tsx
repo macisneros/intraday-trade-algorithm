@@ -100,7 +100,7 @@ export function SeccionPreMarket({ onRadarCambiado }: { onRadarCambiado?: () => 
       const gap = typeof f['Gap_%'] === 'number' ? f['Gap_%'] : Number(f['Gap_%'] ?? 0);
       const vol = typeof f.Vol_Pre === 'number' ? f.Vol_Pre : Number(f.Vol_Pre ?? 0);
       const lectura = String(f.Lectura_Pre ?? '');
-      if (dirGap === 'Gap Up (+)' && gap <= 0) return false;
+      if (dirGap === 'Gap Up (+)' && gap < 0) return false;
       if (dirGap === 'Gap Down (-)' && gap >= 0) return false;
       if (gapMin > 0 && Math.abs(gap) < gapMin) return false;
       if (volMin > 0 && vol < volMin) return false;
@@ -133,16 +133,23 @@ export function SeccionPreMarket({ onRadarCambiado }: { onRadarCambiado?: () => 
     );
   }, [datos, filtradasBase]);
 
+  usePrecargarCache('premarket_enviar', {
+    opciones: candidatosEnviar,
+    disabled: !candidatosEnviar.length,
+    onAplicar: (tks) => setSelEnviar(tks),
+  });
+
   const enviarAlRadar = async () => {
-    if (!selEnviar.length) return;
+    const visiblesSel = selEnviar.filter((t) => candidatosEnviar.includes(t));
+    if (!visiblesSel.length) return;
     setEnviandoRadar(true);
     setMsgEnviar(null);
     try {
       const cfg = await obtenerConfig();
       const actuales = Array.isArray(cfg.config.tickers) ? (cfg.config.tickers as string[]) : [];
-      const combinados = Array.from(new Set([...actuales, ...selEnviar]));
+      const combinados = Array.from(new Set([...actuales, ...visiblesSel]));
       await guardarAjustes({ compartidos: { tickers: combinados } });
-      const agregados = [...selEnviar];
+      const agregados = [...visiblesSel];
       setSelEnviar([]);
       setDatos((prev) =>
         prev

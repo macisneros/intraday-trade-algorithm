@@ -213,12 +213,23 @@ def escanear_premarket(cuerpo: PreMarketRequest, request: Request) -> dict:
     favoritos = list(cfg.get("favoritos_ejecucion") or [])
     horario_ext = bool(cfg.get("horario_extendido", False))
 
+    from api.rutas.replay import leer_estado_replay_memoria
+
+    en_replay, replay_ts_iso, _ = leer_estado_replay_memoria(cfg)
+    corte_ts = None
+    if en_replay and replay_ts_iso:
+        try:
+            corte_ts = pd.Timestamp(replay_ts_iso)
+        except Exception:
+            corte_ts = None
+
     res = premarket_datos.ejecutar_escaner_premarket(
         universo_modo=cuerpo.universo_modo,
         tickers_radar=tickers_radar,
         favoritos=favoritos,
         tickers_extra=cuerpo.tickers_extra,
         horario_extendido=horario_ext,
+        corte_ts=corte_ts,
     )
     res["columnas"] = [
         {"id": cid, "etiqueta": etq, "ayuda": premarket_datos.AYUDAS_PREMARKET.get(cid, ""), "formato": fmt}

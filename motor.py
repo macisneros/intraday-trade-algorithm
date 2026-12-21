@@ -41,9 +41,17 @@ logging.basicConfig(
 log = logging.getLogger("motor")
 
 
+_ESTADO_LOCK = threading.Lock()
+
+
 def _hilo_latido(detener: threading.Event, estado: dict) -> None:
     while not detener.is_set():
-        motor_estado.escribir_latido(**estado)
+        try:
+            with _ESTADO_LOCK:
+                snap = dict(estado)
+            motor_estado.escribir_latido(**snap)
+        except Exception as exc:
+            log.error("Error escribiendo latido: %s", exc)
         detener.wait(INTERVALO_LATIDO_SEG)
 
 
@@ -71,7 +79,8 @@ def _hilo_cola_trabajos(detener: threading.Event, estado: dict) -> None:
         info, datos = siguiente
         fn = ejecutores.get(info.get("tipo"))
         log.info("Trabajo %s (%s) iniciado", info["id"][:8], info.get("tipo"))
-        estado["trabajo_actual"] = info.get("tipo")
+        with _ESTADO_LOCK:
+            estado["trabajo_actual"] = info.get("tipo")
         t0 = time.time()
         try:
             if fn is None:
@@ -85,8 +94,65 @@ def _hilo_cola_trabajos(detener: threading.Event, estado: dict) -> None:
                 cola_trabajos.actualizar(info["id"], estado="error", error=str(exc), fin_epoch=time.time())
             except Exception:
                 pass
-        estado.pop("trabajo_actual", None)
+        with _ESTADO_LOCK:
+            estado.pop("trabajo_actual", None)
         log.info("Trabajo %s terminado en %.1f s", info["id"][:8], time.time() - t0)
+
+
+def _ultimo_cierre_mercado_ny(extendido: bool) -> float:
+    """Epoch del último cierre de mercado NY (L–V 16:05 o 20:05 con extendido) ya transcurrido."""
+    from datetime import timedelta
+
+    ahora = datetime.now(TZ_NY)
+    hora_c = 20 if extendido else 16
+    cand = ahora.replace(hour=hora_c, minute=5, second=0, microsecond=0)
+    if ahora.weekday() < 5 and ahora >= cand:
+        return cand.timestamp()
+    dia = ahora.date() - timedelta(days=1)
+    while dia.weekday() >= 5:
+        dia -= timedelta(days=1)
+    return datetime(dia.year, dia.month, dia.day, hora_c, 5, 0, tzinfo=TZ_NY).timestamp()
+
+
+def _datos_vivo_config_desactualizada(foto: dict) -> bool:
+    """True si `datos_vivo.pkl` falta, cambió la config de descarga (periodo, horario_extendido, solo_velas_cerradas)
+    o faltan tickers requeridos. Aplica incluso con mercado cerrado o `auto_refresh=False` (como Streamlit)."""
+    from nucleo import ciclo_vivo
+
+    params = foto.get("params") if isinstance(foto.get("params"), dict) else {}
+    if not params:
+        return False
+    meta = motor_estado.leer_meta_datos_vivo()
+    if not isinstance(meta, dict) or meta.get("descargado_en") is None:
+        return True
+    if list(meta.get("config") or []) != ciclo_vivo._config_descarga(params):
+        return True
+    requeridos = set(ciclo_vivo.tickers_requeridos(params, foto))
+    if not requeridos <= set(meta.get("tickers") or ()):
+        return True
+    return False
+
+
+def _datos_vivo_incompletos(foto: dict) -> bool:
+    """True si `datos_vivo.pkl` requiere descarga: cambió config/tickers o (con auto_refresh activo) es anterior al último cierre NY."""
+    params = foto.get("params") if isinstance(foto.get("params"), dict) else {}
+    if not params:
+        return False
+    if _datos_vivo_config_desactualizada(foto):
+        return True
+    if not bool(params.get("auto_refresh", True)):
+        return False
+    meta = motor_estado.leer_meta_datos_vivo()
+    if not isinstance(meta, dict) or meta.get("descargado_en") is None:
+        return True
+    try:
+        desc_en = float(meta["descargado_en"])
+    except (TypeError, ValueError):
+        return True
+    cierre_ts = _ultimo_cierre_mercado_ny(bool(params.get("horario_extendido", False)))
+    if desc_en < cierre_ts:
+        return True
+    return False
 
 
 def _mercado_en_ventana(foto: dict | None = None) -> bool:
@@ -108,11 +174,13 @@ def _correr_ciclo(memoria: dict, estado: dict) -> None:
         res = ejecutar_ciclo(memoria)
     except Exception as exc:  # el motor nunca se cae por un ciclo fallido
         log.error("Ciclo con error: %s\n%s", exc, traceback.format_exc())
-        estado["ultimo_ciclo"] = {"estado": "error", "detalle": str(exc), "ts": time.time()}
+        with _ESTADO_LOCK:
+            estado["ultimo_ciclo"] = {"estado": "error", "detalle": str(exc), "ts": time.time()}
         return
     res["duracion_seg"] = round(time.time() - t0, 1)
     res["ts"] = time.time()
-    estado["ultimo_ciclo"] = res
+    with _ESTADO_LOCK:
+        estado["ultimo_ciclo"] = res
     log.info("Ciclo: %s", res)
 
 
@@ -145,14 +213,26 @@ def _esperar_cierre_o_cambio(detener: threading.Event, hasta: float, firma_ciclo
     deslizador."""
     firma_vista = firma_ciclo
     cambio_en = None
+    desact_en = None
     while not detener.is_set():
         ahora = time.time()
         if ahora >= hasta:
             return
-        if firma_ciclo is not None:
+        foto_actual = None
+        try:
+            foto_actual = motor_estado.leer_foto_config() or {}
+        except Exception:
             foto_actual = None
+        if isinstance(foto_actual, dict) and _datos_vivo_config_desactualizada(foto_actual):
+            if desact_en is None:
+                desact_en = ahora
+            elif ahora - desact_en >= 1.0:
+                log.info("Configuración de descarga o tickers cambiada (horario extendido / historial / velas cerradas): se actualizan velas ahora.")
+                return
+        else:
+            desact_en = None
+        if firma_ciclo is not None and isinstance(foto_actual, dict):
             try:
-                foto_actual = motor_estado.leer_foto_config() or {}
                 firma_actual = _firma_ajustes(foto_actual)
             except Exception:
                 firma_actual = firma_vista
@@ -247,7 +327,19 @@ def main() -> int:
             if args.forzar or _mercado_en_ventana(foto):
                 _correr_ciclo(memoria, estado)
             else:
-                estado["ultimo_ciclo"] = {"estado": "mercado_cerrado", "ts": time.time()}
+                if _datos_vivo_incompletos(foto):
+                    try:
+                        from nucleo.ciclo_vivo import publicar_velas_silencioso
+
+                        res_sil = publicar_velas_silencioso(params, foto, memoria)
+                        log.info(
+                            "Mercado cerrado pero datos previos al último cierre: velas actualizadas en silencio (%s activos).",
+                            res_sil.get("n_tickers", 0),
+                        )
+                    except Exception as exc:
+                        log.error("Error al completar velas fuera de horario: %s", exc)
+                with _ESTADO_LOCK:
+                    estado["ultimo_ciclo"] = {"estado": "mercado_cerrado", "ts": time.time()}
             hasta = proximo_cierre_epoch(time.time(), intervalo, buffer_seg)
             _esperar_cierre_o_cambio(detener, hasta, firma_ciclo)
     finally:

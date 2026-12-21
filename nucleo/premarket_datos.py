@@ -112,9 +112,10 @@ def ejecutar_escaner_premarket(
     favoritos: list[str] | None = None,
     tickers_extra: str = "",
     horario_extendido: bool = False,
+    corte_ts: pd.Timestamp | None = None,
     descargar_fn=None,
 ) -> dict:
-    """Construye el universo y ejecuta el ranking de gappers Pre-Market."""
+    """Construye el universo y ejecuta el ranking de gappers Pre-Market (con soporte Replay sin fuga futura)."""
     modo = universo_modo if universo_modo in UNIVERSOS_PREMARKET else UNIVERSOS_PREMARKET[0]
     rad_norm = list(dict.fromkeys(str(t).strip().upper() for t in (tickers_radar or []) if str(t).strip()))
     fav_norm = list(dict.fromkeys(str(t).strip().upper() for t in (favoritos or []) if str(t).strip()))
@@ -128,7 +129,19 @@ def ejecutar_escaner_premarket(
         base = list(dict.fromkeys(rad_norm + list(UNIVERSO_PREMARKET_DEFAULT)))
 
     universo = list(dict.fromkeys(base + extras))
-    hora_ny = dt.datetime.now(ZoneInfo("America/New_York")).strftime("%H:%M:%S NY")
+    ahora_ny_dt = dt.datetime.now(ZoneInfo("America/New_York"))
+    corte_eff: pd.Timestamp | None = None
+    if corte_ts is not None:
+        try:
+            ts_c = pd.Timestamp(corte_ts)
+            corte_eff = ts_c.tz_localize("America/New_York") if ts_c.tzinfo is None else ts_c.tz_convert("America/New_York")
+        except Exception:
+            corte_eff = None
+    hora_ny = (
+        corte_eff.strftime("%Y-%m-%d %H:%M NY")
+        if corte_eff is not None
+        else ahora_ny_dt.strftime("%H:%M:%S NY")
+    )
 
     if not universo:
         return {
@@ -136,6 +149,7 @@ def ejecutar_escaner_premarket(
             "universo_modo": modo,
             "hora_ny": hora_ny,
             "horario_extendido": bool(horario_extendido),
+            "modo_replay": corte_eff is not None,
             "n_universo": 0,
             "filas": [],
             "sin_velas_extra": extras,
@@ -146,9 +160,22 @@ def ejecutar_escaner_premarket(
             ),
         }
 
-    fn = descargar_fn or descargar_datos_premarket
-    datos_pre = fn(universo)
-    df_pre = IntradayScanner.generar_escaner_premarket(datos_pre)
+    # Si estamos en Replay con fecha pasada, ampliar ventana de descarga igual que Streamlit.
+    periodo_5m, periodo_1d = "5d", "1mo"
+    if corte_eff is not None:
+        dias_atras = max(0, (ahora_ny_dt.date() - corte_eff.date()).days)
+        if dias_atras >= 25:
+            periodo_5m, periodo_1d = "60d", "6mo"
+        elif dias_atras >= 7:
+            periodo_5m, periodo_1d = "1mo", "3mo"
+        elif dias_atras >= 3:
+            periodo_5m, periodo_1d = "10d", "1mo"
+
+    if descargar_fn is not None:
+        datos_pre = descargar_fn(universo)
+    else:
+        datos_pre = descargar_datos_premarket(universo, periodo_5m=periodo_5m, periodo_1d=periodo_1d)
+    df_pre = IntradayScanner.generar_escaner_premarket(datos_pre, corte_ts=corte_eff)
     presentes = (
         set(df_pre["Ticker"].astype(str).str.upper().tolist())
         if isinstance(df_pre, pd.DataFrame) and not df_pre.empty
@@ -168,6 +195,7 @@ def ejecutar_escaner_premarket(
         "universo_modo": modo,
         "hora_ny": hora_ny,
         "horario_extendido": bool(horario_extendido),
+        "modo_replay": corte_eff is not None,
         "n_universo": len(universo),
         "tickers_radar": rad_norm,
         "filas": filas,

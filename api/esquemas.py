@@ -122,6 +122,9 @@ class PresetsResponse(BaseModel):
     total: int
     secciones_disponibles: dict[str, str] = Field(default_factory=dict)
     presets: list[PresetItem] = Field(default_factory=list)
+    puede_deshacer: bool = False
+    deshacer_etiqueta: str = ""
+    condiciones_cierre_actual: dict[str, Any] = Field(default_factory=dict)
 
 
 class ColumnaRadar(BaseModel):
@@ -186,6 +189,9 @@ class RadarResponse(BaseModel):
     motivo_horario: str = ""
     limite_diario_alcanzado: bool = False
     limite_diario_motivos: list[str] = Field(default_factory=list)
+    modo_replay: bool = False
+    replay_ts_iso: str = ""
+    replay_operaciones_ficticias: bool = False
 
 
 class VolumenResponse(BaseModel):
@@ -222,6 +228,8 @@ class PortafolioResponse(BaseModel):
     radar_por_sector: list[dict[str, Any]] = Field(default_factory=list)
     sectores_faltantes: list[str] = Field(default_factory=list)
     sugerencias: list[dict[str, str]] = Field(default_factory=list)
+    modo_replay: bool = False
+    replay_ts_iso: str = ""
 
 
 class GraficoResponse(BaseModel):

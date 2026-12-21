@@ -41,7 +41,7 @@ export function resumirCondicionesCierre(c: CondicionesCierre | null | undefined
 
 /** Compara dos juegos de condiciones campo a campo (para «📥 Cargar plantilla»). */
 export function mismasCondiciones(a: CondicionesCierre, b: CondicionesCierre): boolean {
-  const claves = Object.keys(CONDICIONES_CIERRE_DEFECTO) as (keyof CondicionesCierre)[];
+  const claves = (Object.keys(CONDICIONES_CIERRE_DEFECTO) as (keyof CondicionesCierre)[]).filter((k) => k !== 'marco_eval');
   return claves.every((k) => (typeof a[k] === 'number' ? Math.abs(Number(a[k]) - Number(b[k])) < 1e-9 : a[k] === b[k]));
 }
 

@@ -15,7 +15,25 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+
+try:
+    import orjson as _orjson
+
+    class _DefaultJsonResponse(JSONResponse):
+        """JSONResponse acelerado con `orjson` (soporta claves no-string y escalares numpy)."""
+
+        def render(self, content) -> bytes:
+            try:
+                return _orjson.dumps(
+                    content,
+                    option=_orjson.OPT_NON_STR_KEYS | _orjson.OPT_SERIALIZE_NUMPY,
+                )
+            except TypeError:
+                return super().render(content)
+except Exception:  # pragma: no cover - respaldo si orjson no está instalado
+    _DefaultJsonResponse = JSONResponse
 
 _RAIZ_PATH = Path(__file__).resolve().parent.parent
 _RAIZ = str(_RAIZ_PATH)
@@ -66,6 +84,7 @@ def crear_app() -> FastAPI:
             "Escucha únicamente en 127.0.0.1:8600."
         ),
         version="0.1.0",
+        default_response_class=_DefaultJsonResponse,
     )
 
     # CORS acotado exclusivamente a orígenes locales de desarrollo (Vite en 5173).
@@ -76,6 +95,8 @@ def crear_app() -> FastAPI:
         allow_methods=["GET", "PUT", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
+    # Comprime respuestas JSON y estáticos >= 1 KB para reducir latencia en tablas/velas grandes.
+    aplicacion.add_middleware(GZipMiddleware, minimum_size=1024)
     # Cuenta las peticiones en curso: el precálculo del Modo Replay solo trabaja cuando la interfaz no espera nada.
     aplicacion.add_middleware(replay_precalculo.ContadorPeticiones)
 
@@ -95,6 +116,7 @@ def crear_app() -> FastAPI:
     aplicacion.include_router(rutas_ws.router)
 
     _SIN_CACHE = {"Cache-Control": "no-cache, no-store, must-revalidate"}
+    _CACHE_INMUTABLE = {"Cache-Control": "public, max-age=31536000, immutable"}
 
     @aplicacion.get("/", include_in_schema=False)
     def servir_spa_raiz():
@@ -118,7 +140,12 @@ def crear_app() -> FastAPI:
         dist_dir = ruta_web_dist()
         archivo = _archivo_seguro_en_dist(dist_dir, ruta)
         if archivo is not None:
-            headers = _SIN_CACHE if archivo.name == "index.html" else None
+            if archivo.name == "index.html":
+                headers = _SIN_CACHE
+            elif "assets" in archivo.parts:
+                headers = _CACHE_INMUTABLE
+            else:
+                headers = None
             return FileResponse(archivo, headers=headers)
         index_html = dist_dir / "index.html"
         if index_html.is_file():

@@ -130,6 +130,7 @@ export const ETIQUETAS_AJUSTES: Record<string, string> = {
   "ntfy_diverg_tickers": "Divergencia: activos específicos",
   "ntfy_mov_activo": "Alertar movimientos fuertes",
   "ntfy_mov_direccion": "Movimientos fuertes: dirección",
+  "ntfy_mov_pct": "Movimientos fuertes: mínimo (%)",
   "ntfy_mov_alcance": "Movimientos fuertes: activos",
   "ntfy_mov_tickers": "Movimientos fuertes: activos específicos",
   "premarket_universo_modo": "Premarket: universo",

@@ -32,7 +32,7 @@ function prefsIniciales(): Prefs {
 
 export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: number }) {
   const [prefs, setPrefs] = useState<Prefs>(prefsIniciales);
-  const { marco } = useMarcoGlobal();
+  const { marco, autoRefresh } = useMarcoGlobal();
   const [datos, setDatos] = useState<VolumenResponse | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -80,20 +80,24 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
 
   useEffect(() => {
     void cargar();
-    const id = window.setInterval(() => void cargar(true), REFRESCO_MS);
     return () => {
-      window.clearInterval(id);
       abortRef.current?.abort();
     };
   }, [cargar]);
-  useEventosWs({ onCuadroActualizado: () => void cargar(true) });
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const id = window.setInterval(() => void cargar(true), REFRESCO_MS);
+    return () => window.clearInterval(id);
+  }, [cargar, autoRefresh]);
+  useEventosWs({
+    onCuadroActualizado: () => {
+      if (autoRefresh) void cargar(true);
+    },
+  });
   // Tras guardar ajustes: ahora y otra vez cuando el motor ya reevaluó (~3 s).
   useEffect(() => {
     if (!versionAjustes) return;
-    // Con indicador de carga: tras avanzar en Replay se ve que está recalculando.
     void cargar(false);
-    const id = window.setTimeout(() => void cargar(true), 5000);
-    return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [versionAjustes]);
 
@@ -134,6 +138,7 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
         etiqueta={etiqueta}
         orden={orden}
         onOrden={cambiarOrden}
+        deshabilitarOrdenCabecera
       />
     ) : null;
 

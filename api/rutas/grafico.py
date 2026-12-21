@@ -12,6 +12,8 @@ Este módulo NO importa ui/ ni streamlit.
 from __future__ import annotations
 
 import math
+import threading
+from collections import OrderedDict
 
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -20,11 +22,32 @@ from pydantic import BaseModel
 from api.esquemas import GraficoResponse
 from api.lectura_segura import leer_con_reintento, leer_paquete_datos_vivo_seguro, normalizar_marco_o_404
 from api.rutas.ajustes import _exigir_origen_local
-from api.rutas.radar import _cuadro_de_marco, _params_de_marco, _silenciar_avisos_streamlit, _unir_marcos
+from api.rutas.radar import _params_de_marco, _silenciar_avisos_streamlit, _tableros_de_marco, _unir_marcos
 from api.seguridad import sanear_json
 from nucleo import grafico_calculos, motor_estado, ticker_cache_disco
 
 router = APIRouter(prefix="/api", tags=["grafico"])
+
+_GRAF_CACHE_MAX = 32
+_GRAF_CACHE_LOCK = threading.Lock()
+_CACHE_VOTOS: "OrderedDict[tuple, list[dict]]" = OrderedDict()
+_CACHE_CONF: "OrderedDict[tuple, dict]" = OrderedDict()
+
+
+def _graf_cache_get(cache: OrderedDict, clave):
+    with _GRAF_CACHE_LOCK:
+        if clave in cache:
+            cache.move_to_end(clave)
+            return True, cache[clave]
+    return False, None
+
+
+def _graf_cache_put(cache: OrderedDict, clave, valor) -> None:
+    with _GRAF_CACHE_LOCK:
+        cache[clave] = valor
+        cache.move_to_end(clave)
+        while len(cache) > _GRAF_CACHE_MAX:
+            cache.popitem(last=False)
 
 MAX_VELAS = 1500
 _DURACION = {
@@ -235,11 +258,12 @@ def obtener_grafico(
                 hrs = sorted({ts.strftime("%H:%M") for ts in idx_ny if ts.strftime("%Y-%m-%d") == f_s})
                 horas_por_sesion[f_s] = hrs
 
-    # Ventana visible solicitada (si el usuario eligió Desde/Hasta).
+    # Ventana visible solicitada (solo marcos intradía, igual que `recortar_velas_visibles` en Streamlit).
     rango_desde_ts: int | None = None
     rango_hasta_ts: int | None = None
+    hasta_seleccionado = (not es_swing) and bool(hasta_fecha.strip())
     df_rango = df
-    if (desde_fecha.strip() or hasta_fecha.strip()) and isinstance(df.index, pd.DatetimeIndex) and not df.empty:
+    if (not es_swing) and (desde_fecha.strip() or hasta_seleccionado) and isinstance(df.index, pd.DatetimeIndex) and not df.empty:
         idx_ny = df.index.tz_convert("America/New_York").tz_localize(None) if df.index.tz is not None else df.index
         mask = pd.Series(True, index=df.index)
         if desde_fecha.strip():
@@ -248,7 +272,7 @@ def obtener_grafico(
                 mask = mask & (idx_ny >= t_d)
             except Exception:
                 pass
-        if hasta_fecha.strip():
+        if hasta_seleccionado:
             try:
                 t_h = pd.Timestamp(f"{hasta_fecha.strip()} {hasta_hora.strip() or '23:59'}")
                 mask = mask & (idx_ny <= t_h)
@@ -319,17 +343,25 @@ def obtener_grafico(
     # Paneles opcionales (votos por vela / confluencia EMA) y avisos cerrables.
     foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
     params_cfg = (foto.get("params") if isinstance(foto, dict) else None) or {}
+    params_eff = dict(params_cfg) if isinstance(params_cfg, dict) else {}
+    estado_ui_eff: dict = {}
     cuadro_est: pd.DataFrame | None = None
+    advisor_activo = None
     if isinstance(foto, dict) and isinstance(params_cfg, dict):
         try:
             sel = _params_de_marco(dict(params_cfg), foto, marco_norm)
             if sel is not None:
                 params_m, estado_ui = sel
+                estado_ui_eff = dict(estado_ui or {})
                 if en_replay and replay_ts_iso:
                     params_m = {**params_m, "modo_replay": True, "replay_ts_iso": replay_ts_iso}
-                cuadro_est, _ = _cuadro_de_marco(paquete, foto, params_m, estado_ui, datos_mtf, marco_norm)
+                params_eff = params_m
+                advisor_activo, _, cuadro_est, _ = _tableros_de_marco(
+                    paquete, foto, params_m, estado_ui, datos_mtf, marco_norm
+                )
         except Exception:
             cuadro_est = None
+            advisor_activo = None
     if not isinstance(cuadro_est, pd.DataFrame):
         cuadro_est = None
 
@@ -338,40 +370,82 @@ def obtener_grafico(
     inf_norm = str(inferior or "volumen").strip().lower()
     if inf_norm in ("votos", "confluencia"):
         try:
-            adv_kwargs = {
-                "filtros_combustible_activos": bool(params_cfg.get("filtros_combustible_activos", False)),
-                "rvol_min_senal": float(params_cfg.get("rvol_min_senal", 1.10)),
-                "rvol_min_ruptura": float(params_cfg.get("rvol_min_ruptura", 1.25)),
-                "rango_orb_min_pct": float(params_cfg.get("rango_orb_min_pct", 0.25)),
-                "filtro_calidad_vela": bool(params_cfg.get("filtro_calidad_vela", True)),
-            }
-            if params_cfg.get("usar_umbral_personalizado") and params_cfg.get("umbral_veredicto") is not None:
-                adv_kwargs["umbral_veredicto"] = float(params_cfg["umbral_veredicto"])
-            advisor = MultiTimeframeIntradayAdvisor(**adv_kwargs)
+            from api.rutas.radar import _firma as _firma_radar
+
+            datos_id_g = str(meta.get("id") or "")
+            firma_g = _firma_radar(params_eff, estado_ui_eff)
+            vis_sig = (len(df_vis), t_vis[0] if t_vis else 0, t_vis[-1] if t_vis else 0)
+            rep_sig = str(replay_ts_iso or "") if en_replay else ""
+            advisor = advisor_activo
+            if advisor is None:
+                adv_kwargs = {
+                    "filtros_combustible_activos": bool(params_eff.get("filtros_combustible_activos", False)),
+                    "rvol_min_senal": float(params_eff.get("rvol_min_senal", 1.10)),
+                    "rvol_min_ruptura": float(params_eff.get("rvol_min_ruptura", 1.25)),
+                    "rango_orb_min_pct": float(params_eff.get("rango_orb_min_pct", 0.25)),
+                    "filtro_calidad_vela": bool(params_eff.get("filtro_calidad_vela", True)),
+                }
+                if params_eff.get("umbral_veredicto") is not None:
+                    adv_kwargs["umbral_veredicto"] = float(params_eff["umbral_veredicto"])
+                advisor = MultiTimeframeIntradayAdvisor(**adv_kwargs)
+            # Igual que Streamlit: siempre pasamos el historial completo para calentamiento real de
+            # indicadores/EMA y recortamos la salida a `df_vis` (sin desalinear SPY ni la última vela).
             if inf_norm == "votos":
-                votos_out = grafico_calculos.calcular_votos_por_vela(
-                    advisor, df_rango if rango_hasta_ts is not None else df, datos_tk.get("5m"), es_swing, n_velas=n_velas_eff
-                )
+                clave_v = (datos_id_g, tk, marco_norm, rep_sig, firma_g, vis_sig)
+                hit_v, val_v = _graf_cache_get(_CACHE_VOTOS, clave_v)
+                if hit_v:
+                    votos_out = val_v
+                else:
+                    votos_out = grafico_calculos.calcular_votos_por_vela(
+                        advisor,
+                        df,
+                        datos_tk.get("5m"),
+                        es_swing,
+                        n_velas=n_velas_eff,
+                        df_vis=df_vis,
+                    )
+                    _graf_cache_put(_CACHE_VOTOS, clave_v, votos_out)
             else:
-                periodo_ema = int(params_cfg.get("ema_confluencia_periodo", 9) or 9)
+                import config as _cfg_mod
+
+                periodo_ema = int(
+                    params_eff.get("ema_confluencia_periodo")
+                    or getattr(_cfg_mod, "CONFLUENCIA_EMA_PERIODO", 9)
+                    or 9
+                )
                 conf_actual = None
                 if cuadro_est is not None and {"Ticker", "Confluencia"}.issubset(cuadro_est.columns):
                     m_fila = cuadro_est[cuadro_est["Ticker"].astype(str).str.upper() == tk]
                     if not m_fila.empty:
                         conf_actual = _num(m_fila.iloc[0]["Confluencia"])
-                df_spy = (datos_mtf.get("SPY") or {}).get(marco_norm)
-                datos_tk_eff = {**datos_tk, marco_norm: df_rango} if rango_hasta_ts is not None else datos_tk
-                confluencia_out = grafico_calculos.calcular_confluencia_por_vela(
-                    advisor,
+                clave_c = (
+                    datos_id_g,
                     tk,
                     marco_norm,
-                    datos_tk_eff,
-                    df_spy,
-                    es_swing,
-                    n_velas=n_velas_eff,
-                    periodo_ema=periodo_ema,
-                    confluencia_actual=conf_actual if rango_hasta_ts is None else None,
+                    rep_sig,
+                    firma_g,
+                    vis_sig,
+                    periodo_ema,
+                    round(conf_actual, 4) if conf_actual is not None else None,
                 )
+                hit_c, val_c = _graf_cache_get(_CACHE_CONF, clave_c)
+                if hit_c:
+                    confluencia_out = val_c
+                else:
+                    df_spy = (datos_mtf.get("SPY") or {}).get(marco_norm)
+                    confluencia_out = grafico_calculos.calcular_confluencia_por_vela(
+                        advisor,
+                        tk,
+                        marco_norm,
+                        datos_tk,
+                        df_spy,
+                        es_swing,
+                        n_velas=n_velas_eff,
+                        periodo_ema=periodo_ema,
+                        confluencia_actual=conf_actual,
+                        df_vis=df_vis,
+                    )
+                    _graf_cache_put(_CACHE_CONF, clave_c, confluencia_out)
         except Exception:
             votos_out = []
             confluencia_out = None
@@ -388,7 +462,7 @@ def obtener_grafico(
         marco=marco_norm,
         datos_mtf=datos_mtf,
         activos_visibles=lista_av,
-        params=params_cfg,
+        params=params_eff,
         es_swing=es_swing,
         niveles_htf_activo=niveles_htf,
     )
@@ -419,7 +493,19 @@ def obtener_grafico(
         ultimo_cierre=_num(ult["Close"]),
         ultima_alcista=bool(_num(ult["Close"]) is not None and _num(ult["Close"]) >= (_num(ult["Open"]) or 0.0)),
         cierre_vela_ms=(
-            int((pd.Timestamp(df.index[-1]).timestamp() + periodo) * 1000) if periodo else None
+            int(
+                (
+                    (
+                        pd.Timestamp(df.index[-1]).tz_localize("America/New_York")
+                        if pd.Timestamp(df.index[-1]).tzinfo is None
+                        else pd.Timestamp(df.index[-1])
+                    ).timestamp()
+                    + periodo
+                )
+                * 1000
+            )
+            if periodo
+            else None
         ),
         votos=sanear_json(votos_out),
         confluencia=sanear_json(confluencia_out) if confluencia_out is not None else None,

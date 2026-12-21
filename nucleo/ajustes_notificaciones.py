@@ -119,8 +119,9 @@ def valores_de_marco(cfg: dict, marco: str) -> dict:
     por_marco = config_por_marco.normalizar_ntfy(cfg.get(config_por_marco.CLAVE_NTFY))
     propio = por_marco.get(marco) or {}
 
-    # Si es el marco vigente o si el marco aún no tiene entrada propia, completa desde el primer nivel.
-    fuente = {**cfg, **propio} if (marco == marco_vig or not propio) else {**cfg, **propio}
+    # Si es el marco vigente o si el marco aún no tiene entrada propia, completa desde el primer nivel;
+    # si otro marco ya tiene su propia entrada, no hereda claves del primer nivel del marco vigente.
+    fuente = {**cfg, **propio} if (marco == marco_vig or not propio) else dict(propio)
 
     alcance = str(fuente.get("ntfy_alcance") or "").strip()
     if alcance not in ALCANCES_SENAL:

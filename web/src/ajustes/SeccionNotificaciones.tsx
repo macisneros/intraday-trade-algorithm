@@ -13,6 +13,7 @@ import {
   Radio,
   SegmentedControl,
   Stack,
+  Switch,
   Text,
   Tooltip,
 } from '@mantine/core';
@@ -20,7 +21,6 @@ import { ErrorApi, cambiarTemaNtfy } from '../api/cliente';
 import type { NotificacionesAjustesResponse } from '../api/tipos';
 import { BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache } from '../cache/useTickerCache';
-import { reproducirTono } from '../notificaciones/sonidos';
 import { MARCOS, type Valores } from './campos';
 
 interface Props {
@@ -199,7 +199,6 @@ export function SeccionNotificaciones({
   const ntfyActivo = Boolean(g.ntfy_activo ?? true);
   const movilOn = Boolean(g.ntfy_movil_senales ?? true);
   const navOn = Boolean(g.browser_notif_senales ?? false);
-  const sonidoNavOn = Boolean(g.browser_sonido_senales ?? true);
   const vigilados = (g.ntfy_marcos_vigilados as string[] | undefined) ?? [];
   const marcoVigilado = vigilados.includes(marco);
   const deshabSenales = !ntfyActivo || replayActivo;
@@ -259,7 +258,11 @@ export function SeccionNotificaciones({
     });
   };
 
-  const movPctMap = (g.ntfy_mov_pct as Record<string, number> | undefined) ?? {};
+  const movPctMap: Record<string, number> = {
+    ...PCT_DEFECTO,
+    ...((meta?.generales?.ntfy_mov_pct as Record<string, number> | undefined) ?? {}),
+    ...((g.ntfy_mov_pct as Record<string, number> | undefined) ?? {}),
+  };
   const movPctActual = Number(movPctMap[marco] ?? PCT_DEFECTO[marco] ?? 2);
   const movActivo = Boolean(m.ntfy_mov_activo ?? false);
   const movDir = String(m.ntfy_mov_direccion ?? 'Ambas');
@@ -297,7 +300,7 @@ export function SeccionNotificaciones({
             : 'Envía una notificación vía ntfy cuando un activo pasa a veredicto COMPRA o VENTA.'
         }
       >
-        <Checkbox
+        <Switch
           label="Activar notificaciones"
           checked={ntfyActivo}
           disabled={replayActivo}
@@ -318,44 +321,20 @@ export function SeccionNotificaciones({
           onChange={(e) => onCambioGeneral({ ntfy_movil_senales: e.currentTarget.checked })}
         />
       </Ayuda>
-      <Group justify="space-between" align="center" wrap="nowrap">
-        <Ayuda
-          texto={
-            'Muestra tarjetas de notificación al lado derecho (una por cada activo, cerrables con ✕) y reproduce un tono ' +
-            'distinto por evento (Compra, Venta, Desaceleración, SL/TP) mientras esta pestaña esté abierta. Funciona ' +
-            'incluso sin topic de ntfy configurado.'
-          }
-        >
-          <Checkbox
-            label="🌐 Notificar en el navegador"
-            checked={navOn}
-            disabled={deshabSenales}
-            onChange={(e) => onCambioGeneral({ browser_notif_senales: e.currentTarget.checked })}
-          />
-        </Ayuda>
-        <Button
-          size="compact-xs"
-          variant="subtle"
-          disabled={deshabSenales || !navOn}
-          onClick={() => {
-            reproducirTono('test');
-            window.dispatchEvent(new CustomEvent('warren:toast-prueba'));
-          }}
-          aria-label="Probar aviso en navegador"
-        >
-          🔔 Probar
-        </Button>
-      </Group>
-      {navOn && (
+      <Ayuda
+        texto={
+          'Muestra tarjetas de notificación al lado derecho (una por cada activo, cerrables con ✕) y reproduce un tono ' +
+          'distinto por evento (Compra, Venta, Desaceleración, SL/TP) mientras esta pestaña esté abierta. Funciona ' +
+          'incluso sin topic de ntfy configurado.'
+        }
+      >
         <Checkbox
-          label="🔊 Reproducir sonido en señales"
-          checked={sonidoNavOn}
+          label="🌐 Notificar en el navegador"
+          checked={navOn}
           disabled={deshabSenales}
-          ml="md"
-          size="xs"
-          onChange={(e) => onCambioGeneral({ browser_sonido_senales: e.currentTarget.checked })}
+          onChange={(e) => onCambioGeneral({ browser_notif_senales: e.currentTarget.checked })}
         />
-      )}
+      </Ayuda>
       {ntfyActivo && !replayActivo && !movilOn && !navOn && (
         <Text size="xs" c="dimmed">
           ℹ️ Activa al menos un canal (app móvil o navegador) para recibir notificaciones.
@@ -387,6 +366,7 @@ export function SeccionNotificaciones({
         }
         disabled={deshabSenales}
         placeholder="Ningún marco"
+        withScrollArea={false}
         error={errores.ntfy_marcos_vigilados}
       />
       {!deshabSenales && vigilados.length === 0 && (
@@ -665,6 +645,7 @@ export function SeccionNotificaciones({
             </Stack>
           </Radio.Group>
           <NumberInput
+            key={`ntfy_mov_pct_${marco}`}
             label={
               <Tooltip label={AYUDA_MARCOS_MOVIMIENTO} multiline w={340} withArrow openDelay={400} style={{ whiteSpace: 'pre-line' }}>
                 <span>Movimiento mínimo en {marco} (%):</span>
@@ -678,8 +659,9 @@ export function SeccionNotificaciones({
             disabled={deshabMarco}
             value={movPctActual}
             onChange={(v) => {
+              if (v === '' || v === null || v === undefined) return;
               const n = Number(v);
-              if (Number.isFinite(n)) {
+              if (Number.isFinite(n) && n >= 1) {
                 const ajustado = Math.max(1, Math.round(n * 2) / 2);
                 onCambioGeneral({ ntfy_mov_pct: { ...movPctMap, [marco]: ajustado } });
               }

@@ -888,16 +888,16 @@ def render_contexto_macro(
         )
         if "slider_mult_evento_macro" not in st.session_state:
             st.session_state["slider_mult_evento_macro"] = float(
-                np.clip(float(cfg.get("mult_evento_macro", 0.65)), 0.20, 1.00)
+                np.clip(float(cfg.get("mult_evento_macro", 0.65)), 0.20, 1.20)
             )
         mult_evento_macro = st.slider(
             "Fuerza de señal durante evento",
             min_value=0.20,
-            max_value=1.00,
+            max_value=1.20,
             step=0.05,
             key="slider_mult_evento_macro",
             disabled=deshab_macro or not hay_reduccion_activa,
-            help="0.20 = muy cauteloso, 1.00 = normal (sin reducción de confluencia).",
+            help="0.20 = muy cauteloso, 1.00 = normal, 1.20 = refuerza la confluencia.",
         )
 
         st.button(

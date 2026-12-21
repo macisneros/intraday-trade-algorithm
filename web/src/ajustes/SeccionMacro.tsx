@@ -138,7 +138,14 @@ export function SeccionMacro({ valores: v, meta, onCambio, errores }: Props) {
       ) : null}
 
       <Divider label={<b>Horario de datos y noticias programadas</b>} labelPosition="left" />
-      <Switch label="Pausar señales cerca de eventos programados" checked={Boolean(v.bloquear_evento_macro)} disabled={deshab} onChange={(e) => onCambio({ bloquear_evento_macro: e.currentTarget.checked })} />
+      <Ayuda texto="Si está activo, bloquea las señales (ESPERAR (EVENTO MACRO)) durante la ventana de cualquier evento marcado como Activa abajo o en modo Evento próximo.">
+        <Switch label="Pausar señales cerca de eventos programados" checked={Boolean(v.bloquear_evento_macro)} disabled={deshab} onChange={(e) => onCambio({ bloquear_evento_macro: e.currentTarget.checked })} />
+      </Ayuda>
+      {!deshab && Boolean(v.bloquear_evento_macro) && !hayEventosOModo ? (
+        <Text size="xs" c="dimmed">
+          ℹ️ Marca al menos un evento como <b>Activa</b> abajo para que esta pausa actúe.
+        </Text>
+      ) : null}
       <Text size="xs" c="dimmed">
         Hora de referencia (NY): {meta.hora_ny}
       </Text>
@@ -184,19 +191,23 @@ export function SeccionMacro({ valores: v, meta, onCambio, errores }: Props) {
         allowDecimal={false}
         disabled={deshab || !hayEventosOModo}
         value={Number(v.ventana_macro_min ?? 15)}
-        onChange={(x) => onCambio({ ventana_macro_min: Number(x) || 15 })}
+        onChange={(x) => {
+          if (typeof x === 'number' && Number.isFinite(x)) onCambio({ ventana_macro_min: x });
+        }}
         error={errores.ventana_macro_min}
       />
       <NumberInput
         label="Fuerza de señal durante evento"
-        description="0.20 = muy cauteloso, 1.00 = normal (sin reducción de confluencia)."
+        description="0.20 = muy cauteloso, 1.00 = normal, 1.20 = refuerza la confluencia."
         min={0.2}
-        max={1}
+        max={1.2}
         step={0.05}
         decimalScale={2}
         disabled={deshab || !hayReduccion}
         value={Number(v.mult_evento_macro ?? 0.65)}
-        onChange={(x) => onCambio({ mult_evento_macro: Number(x) || 0.65 })}
+        onChange={(x) => {
+          if (typeof x === 'number' && Number.isFinite(x)) onCambio({ mult_evento_macro: x });
+        }}
         error={errores.mult_evento_macro}
       />
       <Tooltip label="Vuelve a 'Día normal' y desactiva la pausa inmediata y el bloqueo de eventos." withArrow>
@@ -204,7 +215,15 @@ export function SeccionMacro({ valores: v, meta, onCambio, errores }: Props) {
           variant="default"
           fullWidth
           disabled={deshab}
-          onClick={() => onCambio({ ...cambiosDeEscena('Día normal', meta.escenas), modo_macro: 'NORMAL', sesgo_macro: 'NEUTRAL' })}
+          onClick={() =>
+            onCambio({
+              ...cambiosDeEscena('Día normal', meta.escenas),
+              modo_macro: 'NORMAL',
+              sesgo_macro: 'NEUTRAL',
+              pausa_inmediata_noticia: false,
+              bloquear_evento_macro: false,
+            })
+          }
         >
           🔄 Restablecer Normal
         </Button>

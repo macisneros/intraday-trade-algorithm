@@ -22,8 +22,9 @@ _DIAS_ES = ("Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom")
 _QUIEBRES_VENTANA_VELAS = 30
 _DIV_VELAS_CONTINUIDAD = 3
 
-# Niveles HTF cerrados en memoria de la sesión API (expiran al cambiar de fecha).
+# Niveles HTF cerrados y divergencias acumuladas en memoria de la sesión API (paridad con Streamlit).
 _NIVELES_HTF_CERRADOS: set[str] = set()
+_AVISOS_DIVERGENCIA_MEM: dict[str, dict] = {}
 _LOCK_AVISOS = threading.Lock()
 
 
@@ -57,22 +58,47 @@ def _velas_desde(df: pd.DataFrame | None, ts: pd.Timestamp) -> int | None:
     return len(idx) - 1 - pos
 
 
+def _posterior_a_ultima_vela(df: pd.DataFrame | None, ts: pd.Timestamp) -> bool:
+    if not isinstance(df, pd.DataFrame) or df.empty or not isinstance(df.index, pd.DatetimeIndex):
+        return False
+    ult = df.index[-1]
+    t = ts
+    if df.index.tz is not None and t.tzinfo is None:
+        t = t.tz_localize(df.index.tz)
+    elif df.index.tz is None and t.tzinfo is not None:
+        t = t.tz_localize(None)
+    elif df.index.tz is not None and t.tzinfo is not None:
+        t = t.tz_convert(df.index.tz)
+    return bool(t > ult)
+
+
+def _fuera_horario_regular(ts: pd.Timestamp) -> bool:
+    t_ny = ts.tz_convert("America/New_York") if ts.tzinfo is not None else ts
+    mins = t_ny.hour * 60 + t_ny.minute
+    return t_ny.weekday() >= 5 or mins < (9 * 60 + 30) or mins >= (16 * 60)
+
+
 def calcular_votos_por_vela(
     advisor,
     df_marco: pd.DataFrame,
     df_5m: pd.DataFrame | None,
     es_swing: bool,
     n_velas: int = 120,
+    df_vis: pd.DataFrame | None = None,
 ) -> list[dict]:
-    """Recalcula, vela a vela, los votos de 6 estrategias + 4 indicadores para las últimas `n_velas`."""
+    """Recalcula, vela a vela, los votos de 6 estrategias + 4 indicadores para las velas visibles."""
     if not isinstance(df_marco, pd.DataFrame) or df_marco.empty or not isinstance(df_marco.index, pd.DatetimeIndex):
         return []
-    df_vis = df_marco.tail(max(5, min(int(n_velas), 250)))
+    df_v = (
+        df_vis
+        if isinstance(df_vis, pd.DataFrame) and not df_vis.empty
+        else df_marco.tail(max(5, min(int(n_velas), 1500)))
+    )
     df_m = advisor._asegurar_indicadores(df_marco)
     df_5 = advisor._asegurar_indicadores(df_5m) if isinstance(df_5m, pd.DataFrame) and not df_5m.empty else None
     idx = df_m.index
     salida: list[dict] = []
-    for ts in df_vis.index:
+    for ts in df_v.index:
         pos = int(idx.searchsorted(ts, side="right"))
         if pos <= 0:
             continue
@@ -121,8 +147,9 @@ def calcular_confluencia_por_vela(
     n_velas: int = 120,
     periodo_ema: int = 9,
     confluencia_actual: float | None = None,
+    df_vis: pd.DataFrame | None = None,
 ) -> dict:
-    """Calcula la Confluencia (Score_Total) por vela y su EMA para las últimas `n_velas`."""
+    """Calcula la Confluencia (Score_Total) por vela y su EMA para las velas visibles con calentamiento real."""
     from advisor.desaceleracion import _construir_series_historicas
 
     df_raw = datos_ticker.get(marco) if isinstance(datos_ticker, dict) else None
@@ -131,7 +158,11 @@ def calcular_confluencia_por_vela(
     if advisor is None or not isinstance(df_raw, pd.DataFrame) or df_raw.empty:
         return {"periodo_ema": periodo, "umbral": umbral, "puntos": []}
 
-    df_vis = df_raw.tail(max(5, min(int(n_velas), 300)))
+    df_v = (
+        df_vis
+        if isinstance(df_vis, pd.DataFrame) and not df_vis.empty
+        else df_raw.tail(max(5, min(int(n_velas), 1500)))
+    )
     asegurar = getattr(advisor, "_asegurar_indicadores", None)
     df_m = asegurar(df_raw) if callable(asegurar) else df_raw
     dfs_prep: dict = {}
@@ -143,7 +174,10 @@ def calcular_confluencia_por_vela(
     dfs_prep[marco] = df_m
 
     calentamiento = max(30, 3 * periodo)
-    max_velas = min(len(df_m), len(df_vis) + calentamiento)
+    # Asegurar que el tramo calculado cubra desde `df_v.index[0] - calentamiento` hasta el final de `df_m`.
+    pos_ini = int(df_m.index.searchsorted(df_v.index[0], side="left"))
+    necesarias = (len(df_m) - pos_ini) + calentamiento
+    max_velas = min(len(df_m), max(len(df_v) + calentamiento, necesarias))
     series = _construir_series_historicas(
         advisor=advisor,
         ticker=str(ticker),
@@ -162,7 +196,7 @@ def calcular_confluencia_por_vela(
     if confluencia_actual is not None and math.isfinite(float(confluencia_actual)):
         conf.iloc[-1] = float(confluencia_actual)
     ema = conf.ewm(span=periodo, adjust=False).mean()
-    vis_set = set(df_vis.index)
+    vis_set = set(df_v.index)
     puntos = []
     for ts, c_v, e_v in zip(conf.index, conf.to_numpy(), ema.to_numpy()):
         if ts not in vis_set:
@@ -194,12 +228,14 @@ def construir_avisos_grafico(
 
     desac_on = bool(p.get("deteccion_desaceleracion_activa", False))
     diverg_on = bool(p.get("deteccion_divergencia_activa", True))
+    solo_horario_reg = (not es_swing) and (not bool(p.get("horario_extendido", False)))
 
     with _LOCK_AVISOS:
         quiebres_cerr = ticker_cache_disco.cargar_quiebres_cerrados_disco()
         diverg_cerr = ticker_cache_disco.cargar_divergencias_cerradas_disco()
         desac_cerr = ticker_cache_disco.cargar_desaceleraciones_cerradas_disco()
         htf_cerr = set(_NIVELES_HTF_CERRADOS)
+    diverg_cerr_mutado = False
 
     # 1) Quiebres de impulso
     if (
@@ -227,11 +263,17 @@ def construir_avisos_grafico(
                     ts = pd.Timestamp(hora_txt)
                 except (TypeError, ValueError):
                     continue
+                if _posterior_a_ultima_vela(df_av, ts):
+                    continue
+                if solo_horario_reg and _fuera_horario_regular(ts):
+                    continue
                 va = _velas_desde(df_av, ts)
                 if va is not None and va >= _QUIEBRES_VENTANA_VELAS:
                     continue
                 dia = _DIAS_ES[ts.weekday()]
                 cuando = f"{dia} {ts.strftime('%d/%m/%Y')}" if es_swing else f"{dia} {ts.strftime('%d/%m/%Y')} · {ts.strftime('%H:%M')}"
+                desde_limpio = desde.strip()
+                flecha = "▲" if desde_limpio == "COMPRA" else "▼"
                 hace = f" · hace {va} vela{'s' if va != 1 else ''}" if va is not None else ""
                 avisos.append(
                     {
@@ -241,96 +283,220 @@ def construir_avisos_grafico(
                         "valor": "",
                         "ticker": tk,
                         "marco": marco,
-                        "color": "#ff5252",
-                        "texto": f"⚡ {tk} ({marco}) · Quiebre brusco de impulso desde {desde.strip()} → NEUTRAL · {cuando}{hace}",
+                        "color": "#f59e0b",
+                        "texto": f"⚡ {tk} ({marco}) · Quiebre brusco de Impulso · {flecha} {desde_limpio} → NEUTRAL · {cuando}{hace}",
                     }
                 )
 
-    # 2) Posible divergencia (solo 5m)
-    if (
-        diverg_on
-        and str(marco) in tuple(getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",)))
-        and isinstance(cuadro_est, pd.DataFrame)
-        and not cuadro_est.empty
-        and {"Ticker", "Divergencia"}.issubset(cuadro_est.columns)
-    ):
-        for tk_raw, texto_raw in zip(cuadro_est["Ticker"], cuadro_est["Divergencia"]):
-            tk = str(tk_raw or "").strip().upper()
-            if tk not in vis_set:
-                continue
-            texto = str(texto_raw or "")
-            m = _RE_DIVERGENCIA.search(texto)
-            if not m:
-                continue
-            df_tk = ((datos_mtf or {}).get(tk) or {}).get(marco)
-            if not isinstance(df_tk, pd.DataFrame) or df_tk.empty:
-                continue
-            ts_ahora = pd.Timestamp(df_tk.index[-1])
-            ts_txt = ts_ahora.strftime("%Y-%m-%d %H:%M")
-            direccion = m.group(1)
-            nivel = float(m.group(2).replace(",", "")) if m.group(2) else None
-            base = f"{tk}|{marco}|{direccion}"
-            ult_cerr = diverg_cerr.get(base)
-            if ult_cerr:
-                try:
-                    va = _velas_desde(df_tk, pd.Timestamp(ult_cerr))
-                except Exception:
-                    va = None
-                if va is not None and va <= _DIV_VELAS_CONTINUIDAD:
+    # 2) Posible divergencia (solo 5m; acumulativa durante la sesión hasta 30 velas, igual que Streamlit)
+    if not diverg_on:
+        with _LOCK_AVISOS:
+            _AVISOS_DIVERGENCIA_MEM.clear()
+    elif str(marco) in tuple(getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",))):
+        with _LOCK_AVISOS:
+            if (
+                isinstance(cuadro_est, pd.DataFrame)
+                and not cuadro_est.empty
+                and {"Ticker", "Divergencia"}.issubset(cuadro_est.columns)
+            ):
+                for tk_raw, texto_raw in zip(cuadro_est["Ticker"], cuadro_est["Divergencia"]):
+                    tk = str(tk_raw or "").strip().upper()
+                    texto = str(texto_raw or "").strip()
+                    m = _RE_DIVERGENCIA.search(texto)
+                    if not m:
+                        continue
+                    df_tk = ((datos_mtf or {}).get(tk) or {}).get(marco)
+                    if not isinstance(df_tk, pd.DataFrame) or df_tk.empty:
+                        continue
+                    ts_ahora = pd.Timestamp(df_tk.index[-1])
+                    ts_txt = ts_ahora.strftime("%Y-%m-%d %H:%M")
+                    direccion = m.group(1)
+                    nivel = float(m.group(2).replace(",", "")) if m.group(2) else None
+                    base = f"{tk}|{marco}|{direccion}"
+                    ult_cerr = diverg_cerr.get(base)
+                    if ult_cerr:
+                        try:
+                            va = _velas_desde(df_tk, pd.Timestamp(ult_cerr))
+                        except Exception:
+                            va = None
+                        if va is not None and va <= _DIV_VELAS_CONTINUIDAD:
+                            if diverg_cerr.get(base) != ts_txt:
+                                diverg_cerr[base] = ts_txt
+                                diverg_cerr_mutado = True
+                            continue
+                    abierto = next(
+                        (
+                            k for k, av in _AVISOS_DIVERGENCIA_MEM.items()
+                            if k.startswith(base + "|")
+                            and not _posterior_a_ultima_vela(df_tk, av["ts"])
+                            and (_velas_desde(df_tk, av["ultimo"]) or 0) <= _DIV_VELAS_CONTINUIDAD
+                        ),
+                        None,
+                    )
+                    if abierto is not None:
+                        _AVISOS_DIVERGENCIA_MEM[abierto]["ultimo"] = ts_ahora
+                        if nivel is not None:
+                            _AVISOS_DIVERGENCIA_MEM[abierto]["nivel"] = nivel
+                        _AVISOS_DIVERGENCIA_MEM[abierto]["texto"] = texto
+                        continue
+                    _AVISOS_DIVERGENCIA_MEM[f"{base}|{ts_txt}"] = {
+                        "ticker": tk,
+                        "marco": marco,
+                        "dir": direccion,
+                        "ts": ts_ahora,
+                        "ultimo": ts_ahora,
+                        "nivel": nivel,
+                        "texto": texto,
+                        "swing": bool(es_swing),
+                    }
+
+            filas_div: list[tuple[dict, int | None, bool, str]] = []
+            for clave, av in list(_AVISOS_DIVERGENCIA_MEM.items()):
+                if solo_horario_reg and _fuera_horario_regular(av["ts"]):
                     continue
-            dia = _DIAS_ES[ts_ahora.weekday()]
-            cuando = f"{dia} {ts_ahora.strftime('%d/%m/%Y')} · {ts_ahora.strftime('%H:%M')}"
-            sentido = "a la baja" if direccion == "↓" else "al alza"
-            nivel_txt = f" en ${nivel:,.2f}" if nivel is not None else ""
+                df_av = ((datos_mtf or {}).get(av["ticker"]) or {}).get(av["marco"])
+                va = _velas_desde(df_av, av["ts"])
+                if va is not None and va >= _QUIEBRES_VENTANA_VELAS:
+                    _AVISOS_DIVERGENCIA_MEM.pop(clave, None)
+                    continue
+                if _posterior_a_ultima_vela(df_av, av["ts"]):
+                    _AVISOS_DIVERGENCIA_MEM.pop(clave, None)
+                    continue
+                if av["marco"] != marco or av["ticker"] not in vis_set:
+                    continue
+                activa_div = (_velas_desde(df_av, av["ultimo"]) or 0) == 0
+                filas_div.append((av, va, activa_div, clave))
+
+        filas_div.sort(key=lambda f: f[0]["ts"], reverse=True)
+        for av, va, activa_div, clave in filas_div:
+            ts = av["ts"]
+            dia = _DIAS_ES[ts.weekday()]
+            cuando = f"{dia} {ts.strftime('%d/%m/%Y')}" if av["swing"] else f"{dia} {ts.strftime('%d/%m/%Y')} · {ts.strftime('%H:%M')}"
+            sentido = "a la baja" if av["dir"] == "↓" else "al alza"
+            nivel_txt = f" en ${av['nivel']:,.2f}" if av.get("nivel") is not None else ""
+            m_niv = re.search(r"\(nivel ([^)]*)\)", str(av.get("texto", "")))
+            if m_niv:
+                nivel_txt += f" (nivel {m_niv.group(1)})"
+            hace = f" · hace {va} vela{'s' if va != 1 else ''}" if va is not None else ""
+            estado_div = " · sigue activa" if activa_div else " · ya no se marca"
+            base = clave.rsplit("|", 1)[0]
+            ult_txt = pd.Timestamp(av["ultimo"]).strftime("%Y-%m-%d %H:%M")
             avisos.append(
                 {
-                    "id": f"divergencia|{base}|{ts_txt}",
+                    "id": f"divergencia|{clave}",
                     "tipo": "divergencia",
                     "clave": base,
-                    "valor": ts_txt,
-                    "ticker": tk,
-                    "marco": marco,
+                    "valor": ult_txt,
+                    "ticker": av["ticker"],
+                    "marco": av["marco"],
                     "color": "#c084fc",
-                    "texto": f"🔀 {tk} ({marco}) · Posible divergencia: giro {direccion} {sentido}{nivel_txt} · {cuando}",
+                    "texto": f"🔀 {av['ticker']} ({av['marco']}) · Posible divergencia: giro {av['dir']} {sentido}{nivel_txt} · {cuando}{hace}{estado_div}",
                 }
             )
 
-    # 3) Desaceleración activa
-    if (
-        desac_on
-        and isinstance(cuadro_est, pd.DataFrame)
-        and not cuadro_est.empty
-        and {"Ticker", "Veredicto"}.issubset(cuadro_est.columns)
-    ):
-        for tk_raw, ver_raw in zip(cuadro_est["Ticker"], cuadro_est["Veredicto"]):
-            tk = str(tk_raw or "").strip().upper()
-            if tk not in vis_set:
-                continue
-            ver = str(ver_raw or "").strip().upper()
-            if "DESACELERANDO" not in ver:
-                continue
-            df_tk = ((datos_mtf or {}).get(tk) or {}).get(marco)
-            if not isinstance(df_tk, pd.DataFrame) or df_tk.empty:
-                continue
-            ts_ahora = pd.Timestamp(df_tk.index[-1])
-            ts_txt = ts_ahora.strftime("%Y-%m-%d %H:%M")
-            clave = f"{tk}|{marco}|{ver}|{ts_txt}"
-            if clave in desac_cerr:
-                continue
-            dia = _DIAS_ES[ts_ahora.weekday()]
-            cuando = f"{dia} {ts_ahora.strftime('%d/%m/%Y')}" if es_swing else f"{dia} {ts_ahora.strftime('%d/%m/%Y')} · {ts_ahora.strftime('%H:%M')}"
-            avisos.append(
-                {
-                    "id": f"desaceleracion|{clave}",
-                    "tipo": "desaceleracion",
-                    "clave": clave,
-                    "valor": "",
-                    "ticker": tk,
-                    "marco": marco,
-                    "color": "#ffb300",
-                    "texto": f"⚠️ {tk} ({marco}) · {ver} · {cuando}",
-                }
-            )
+    if diverg_cerr_mutado:
+        with _LOCK_AVISOS:
+            ticker_cache_disco.guardar_divergencias_cerradas_disco(diverg_cerr)
+
+    # 3) Desaceleración (usa Desac_Impulso igual que Streamlit para mantener clave por inicio del episodio)
+    if desac_on and isinstance(cuadro_est, pd.DataFrame) and not cuadro_est.empty and "Ticker" in cuadro_est.columns:
+        if "Desac_Impulso" in cuadro_est.columns:
+            for tk_raw, texto_raw in zip(cuadro_est["Ticker"], cuadro_est["Desac_Impulso"]):
+                tk = str(tk_raw or "").strip().upper()
+                if tk not in vis_set:
+                    continue
+                texto = str(texto_raw or "").strip()
+                if not texto or texto.lower() == "nan":
+                    continue
+                df_tk = ((datos_mtf or {}).get(tk) or {}).get(marco)
+                for parte in texto.split(";"):
+                    campos = parte.split("|")
+                    if len(campos) < 5:
+                        continue
+                    ini_txt, fin_txt, estado_d, precio_txt, activa_txt = campos[:5]
+                    est_limpio = estado_d.strip()
+                    clave = f"{tk}|{marco}|{est_limpio}|{ini_txt}"
+                    if clave in desac_cerr:
+                        continue
+                    try:
+                        ts_ini = pd.Timestamp(ini_txt)
+                        precio_d = float(precio_txt)
+                    except (TypeError, ValueError):
+                        continue
+                    if _posterior_a_ultima_vela(df_tk, ts_ini):
+                        continue
+                    if solo_horario_reg and _fuera_horario_regular(ts_ini):
+                        continue
+                    va = _velas_desde(df_tk, ts_ini)
+                    if va is not None and va >= _QUIEBRES_VENTANA_VELAS:
+                        continue
+                    activa_d = activa_txt.strip() == "1"
+                    if isinstance(df_tk, pd.DataFrame) and len(df_tk) and fin_txt.strip():
+                        try:
+                            if pd.Timestamp(df_tk.index[-1]).strftime("%Y-%m-%d %H:%M") != pd.Timestamp(fin_txt).strftime("%Y-%m-%d %H:%M"):
+                                activa_d = False
+                        except Exception:
+                            pass
+                    estr_rota = len(campos) >= 6 and campos[5].strip() == "1"
+                    dia = _DIAS_ES[ts_ini.weekday()]
+                    cuando = (
+                        f"{dia} {ts_ini.strftime('%d/%m/%Y')}"
+                        if es_swing
+                        else f"{dia} {ts_ini.strftime('%d/%m/%Y')} · {ts_ini.strftime('%H:%M')}"
+                    )
+                    es_compra = est_limpio.upper().startswith("COMPRA")
+                    flecha_d = "▲" if es_compra else "▼"
+                    texto_est = "Compra desacelerando" if es_compra else "Venta desacelerando"
+                    hace = f" · hace {va} vela{'s' if va != 1 else ''}" if va is not None else ""
+                    etq_act = " · sigue activa" if activa_d else " · ya no se marca"
+                    etq_est = " · 🧱 Estructura rota" if estr_rota else ""
+                    avisos.append(
+                        {
+                            "id": f"desaceleracion|{clave}",
+                            "tipo": "desaceleracion",
+                            "clave": clave,
+                            "valor": "",
+                            "ticker": tk,
+                            "marco": marco,
+                            "color": "#f97316",
+                            "texto": (
+                                f"🐢 {tk} ({marco}) · Impulso frenando: {flecha_d} {texto_est} en ${precio_d:,.2f} · "
+                                f"{cuando}{hace}{etq_est}{etq_act}"
+                            ),
+                        }
+                    )
+        elif "Veredicto" in cuadro_est.columns:
+            for tk_raw, ver_raw in zip(cuadro_est["Ticker"], cuadro_est["Veredicto"]):
+                tk = str(tk_raw or "").strip().upper()
+                if tk not in vis_set:
+                    continue
+                ver = str(ver_raw or "").strip().upper()
+                if "DESACELERANDO" not in ver:
+                    continue
+                df_tk = ((datos_mtf or {}).get(tk) or {}).get(marco)
+                if not isinstance(df_tk, pd.DataFrame) or df_tk.empty:
+                    continue
+                ts_ahora = pd.Timestamp(df_tk.index[-1])
+                if solo_horario_reg and _fuera_horario_regular(ts_ahora):
+                    continue
+                ts_txt = ts_ahora.strftime("%Y-%m-%d %H:%M")
+                clave = f"{tk}|{marco}|{ver}|{ts_txt}"
+                if clave in desac_cerr:
+                    continue
+                dia = _DIAS_ES[ts_ahora.weekday()]
+                cuando = f"{dia} {ts_ahora.strftime('%d/%m/%Y')}" if es_swing else f"{dia} {ts_ahora.strftime('%d/%m/%Y')} · {ts_ahora.strftime('%H:%M')}"
+                avisos.append(
+                    {
+                        "id": f"desaceleracion|{clave}",
+                        "tipo": "desaceleracion",
+                        "clave": clave,
+                        "valor": "",
+                        "ticker": tk,
+                        "marco": marco,
+                        "color": "#ffb300",
+                        "texto": f"⚠️ {tk} ({marco}) · {ver} · {cuando}",
+                    }
+                )
 
     # 4) Niveles HTF cercanos (1D·1W·1M a <= 3 ATR)
     if niveles_htf_activo and not es_swing and str(marco) in NIVELES_HTF_MARCOS and isinstance(datos_mtf, dict):
@@ -383,6 +549,9 @@ def cerrar_aviso_grafico(tipo: str, clave: str, valor: str = "") -> dict:
             d = ticker_cache_disco.cargar_divergencias_cerradas_disco()
             d[cl] = str(valor or "").strip() or pd.Timestamp.now("America/New_York").strftime("%Y-%m-%d %H:%M")
             ticker_cache_disco.guardar_divergencias_cerradas_disco(d)
+            for k in list(_AVISOS_DIVERGENCIA_MEM.keys()):
+                if k == cl or k.startswith(cl + "|"):
+                    _AVISOS_DIVERGENCIA_MEM.pop(k, None)
         elif t == "desaceleracion":
             s = ticker_cache_disco.cargar_desaceleraciones_cerradas_disco()
             s.add(cl)

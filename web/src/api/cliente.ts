@@ -132,6 +132,10 @@ export async function marcarNotificacionesVistas(): Promise<EstadoNotificaciones
   return enviarJson<EstadoNotificacionesResp>('/api/notificaciones/vistas', 'POST', {});
 }
 
+export async function registrarCanalNavegador(ids: number[]): Promise<{ ok: boolean }> {
+  return enviarJson<{ ok: boolean }>('/api/notificaciones/canal-navegador', 'POST', { ids });
+}
+
 export async function borrarNotificaciones(payload: {
   ids?: number[];
   hasta_id?: number;
@@ -140,8 +144,13 @@ export async function borrarNotificaciones(payload: {
   return enviarJson<EstadoNotificacionesResp>('/api/notificaciones/borrar', 'POST', payload);
 }
 
-export async function obtenerRadar(marco: string, signal?: AbortSignal): Promise<RadarResponse> {
-  return fetchJson<RadarResponse>(`/api/radar/${encodeURIComponent(marco)}`, signal);
+export async function obtenerRadar(
+  marco: string,
+  signal?: AbortSignal,
+  opciones?: { sinHeatmaps?: boolean },
+): Promise<RadarResponse> {
+  const qs = opciones?.sinHeatmaps ? '?sin_heatmaps=true' : '';
+  return fetchJson<RadarResponse>(`/api/radar/${encodeURIComponent(marco)}${qs}`, signal);
 }
 
 export async function obtenerCacheTickers(
@@ -485,6 +494,8 @@ export async function guardarPresetApi(payload: {
   nombre: string;
   secciones: string[];
   marco?: string;
+  valores_vivos?: Record<string, unknown>;
+  actualizar?: boolean;
 }): Promise<{ nombre: string; secciones: string[]; total: number; actualizado_en: string }> {
   return enviarJson('/api/presets', 'POST', payload);
 }
@@ -589,8 +600,12 @@ export async function actualizarEstadoReplay(payload: {
   replay_ts_iso?: string;
   replay_operaciones_ficticias?: boolean;
   marco?: string;
+  grabar_retro_activo?: boolean;
+  retro_fin_ts_iso?: string;
+  retro_volver_vivo?: boolean;
   grabar_retro_alcance?: string;
   grabar_retro_tickers?: string[];
+  grabar_direccion?: string;
 }): Promise<EstadoReplayResponse> {
   return enviarJson<EstadoReplayResponse>('/api/replay/estado', 'PUT', payload);
 }

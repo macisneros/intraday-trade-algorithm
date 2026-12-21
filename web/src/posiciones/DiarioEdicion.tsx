@@ -48,12 +48,14 @@ export function DiarioEdicion({
     setBulkSel((prev) => prev.filter((id) => idsValidos.has(id)));
   }, [detalles, selId]);
 
+  const sigSel = sel ? `${sel.id}|${sel.motivo_cierre ?? ''}|${sel.nota ?? ''}` : '';
   useEffect(() => {
     if (!sel) return;
     setMotivo(sel.motivo_cierre || 'Manual');
     setNota(sel.nota || '');
     setConfirmarUna(false);
-  }, [sel]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sigSel]);
 
   if (!detalles.length || !sel) return null;
 

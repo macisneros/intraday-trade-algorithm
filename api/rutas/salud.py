@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import copy
+import os
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -19,13 +21,30 @@ from api.lectura_segura import (
     leer_paquete_datos_vivo_seguro,
 )
 from api.rutas.ajustes import _exigir_origen_local
-from api.rutas.radar import _cuadros_de_marco, _params_de_marco, _silenciar_avisos_streamlit, _unir_marcos
+from api.rutas.radar import (
+    _cuadros_de_marco,
+    _params_de_marco,
+    _silenciar_avisos_streamlit,
+    _unir_marcos,
+    obtener_ranking_actividad_cacheado,
+)
 from api.seguridad import sanear_json, sanear_respuesta
 from nucleo import config_persistencia, motor_estado
 
 TZ_NY = ZoneInfo("America/New_York")
 
 router = APIRouter(prefix="/api", tags=["salud"])
+
+_ESTADO_GLOBAL_LOCK = threading.Lock()
+_ESTADO_GLOBAL_CACHE: dict[str, object] = {"clave": None, "resp": None}
+
+
+def _stat_sig(ruta) -> tuple[int, int, int] | None:
+    try:
+        st = os.stat(ruta)
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
 
 @router.get("/salud", response_model=SaludMotorResponse)
@@ -91,36 +110,158 @@ def obtener_estado_global() -> dict:
     foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
     params = dict((foto or {}).get("params") or cfg)
     marco = str(params.get("marco", cfg.get("marco", "5m")) or "5m")
-    from api.rutas.replay import aplicar_replay_a_datos, leer_estado_replay_memoria
+    from api.rutas.replay import (
+        aplicar_replay_a_datos,
+        leer_estado_replay_memoria,
+        leer_grabar_retro_memoria,
+    )
 
     modo_replay, replay_ts_iso, replay_fict_mem = leer_estado_replay_memoria(cfg)
+    grabar_retro_activo_mem = bool(leer_grabar_retro_memoria()) if modo_replay else False
+    trabajo_retro_en_curso = False
+    try:
+        from nucleo import retro_background
+
+        trabajo_retro_en_curso = bool(retro_background.hay_trabajo_en_curso())
+    except Exception:
+        trabajo_retro_en_curso = False
+
+    ahora_dt_ny = datetime.now(TZ_NY)
+    clave_global = (
+        str((meta_vivo or {}).get("id") or ""),
+        bool(salud.get("activo", False)),
+        bool(salud.get("sano", False)),
+        str(salud.get("motivo", "") or ""),
+        _stat_sig(motor_estado.ruta_foto_config()),
+        _stat_sig(config_persistencia.ruta_csv()),
+        _stat_sig(PositionManager.ruta_archivo()),
+        bool(modo_replay),
+        str(replay_ts_iso or ""),
+        bool(replay_fict_mem),
+        grabar_retro_activo_mem,
+        trabajo_retro_en_curso,
+        ahora_dt_ny.strftime("%Y-%m-%d %H:%M"),
+    )
+    with _ESTADO_GLOBAL_LOCK:
+        if _ESTADO_GLOBAL_CACHE["clave"] == clave_global and isinstance(_ESTADO_GLOBAL_CACHE["resp"], dict):
+            resp_c = dict(_ESTADO_GLOBAL_CACHE["resp"])
+            resp_c["hora_ny"] = ahora_dt_ny.strftime("%Y-%m-%d %H:%M:%S NY")
+            return resp_c
 
     datos_mtf_raw: dict = {}
     if isinstance(paquete, dict):
         datos_mtf_raw = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
 
     tickers_cfg = [str(t).strip().upper() for t in (cfg.get("tickers") or []) if str(t).strip()]
-    tickers_sin_datos = [t for t in tickers_cfg if t not in datos_mtf_raw] if datos_mtf_raw else []
+    tickers_sin_datos = [t for t in tickers_cfg if not datos_mtf_raw.get(t)] if datos_mtf_raw else []
 
     datos_mtf, en_replay, replay_ts_eff, replay_fict = aplicar_replay_a_datos(datos_mtf_raw, marco, cfg=cfg)
     if en_replay and replay_ts_eff:
         replay_ts_iso = replay_ts_eff
-    replay_fict_out = bool(replay_fict if en_replay else replay_fict_mem)
+    replay_fict_out = bool(replay_fict) if en_replay else False
 
-    # Posiciones abiertas / límite diario / alertas críticas
+    # Banner transversal de Contexto Macro / Pausa por Noticias (igual que Streamlit)
+    aviso_macro = ""
+    try:
+        from intraday_advisor import MultiTimeframeIntradayAdvisor
+
+        hora_ref_banner = datetime.now(TZ_NY).strftime("%H:%M")
+        if en_replay and replay_ts_iso:
+            try:
+                hora_ref_banner = pd.Timestamp(replay_ts_iso).tz_convert("America/New_York").strftime("%H:%M")
+            except Exception:
+                pass
+        aviso_macro = str(
+            MultiTimeframeIntradayAdvisor.evaluar_aviso_macro_banner(
+                contexto_macro_activo=bool(params.get("contexto_macro_activo", False)),
+                pausa_inmediata_noticia=bool(params.get("pausa_inmediata_noticia", False)),
+                alcance_pausa_noticia=str(params.get("alcance_pausa_noticia", "Todos los activos")),
+                tickers_pausa_noticia=str(params.get("tickers_pausa_noticia", "")),
+                eventos_macro=params.get("eventos_macro"),
+                ventana_macro_min=int(params.get("ventana_macro_min", 15)),
+                hora_ref_hhmm=hora_ref_banner,
+                modo_macro=str(params.get("modo_macro", "NORMAL")),
+                bloquear_evento_macro=bool(params.get("bloquear_evento_macro", False)),
+            )
+            or ""
+        )
+    except Exception:
+        aviso_macro = ""
+
+    # Posiciones abiertas / límite diario / alertas críticas (aislando Reales vs Ficticias en Replay)
     posiciones_todas = leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or []
-    evaluaciones_pos: list[dict] = []
-    if posiciones_todas and datos_mtf:
+    pos_abiertas_todas = [
+        p for p in posiciones_todas if isinstance(p, dict) and str(p.get("estado", "")).upper() == "ABIERTA"
+    ]
+    pos_reales_abiertas = [p for p in pos_abiertas_todas if not bool(p.get("ficticia", False))]
+    pos_ficticias_abiertas = [p for p in pos_abiertas_todas if bool(p.get("ficticia", False))]
+
+    cuadro_est_global = None
+    advisor_global = None
+    params_m_global = None
+    if isinstance(paquete, dict) and isinstance(foto, dict) and datos_mtf:
         try:
+            from api.rutas.radar import _tableros_de_marco
+
+            sel = _params_de_marco(dict(params), foto, marco)
+            if sel is not None:
+                params_m_global, estado_ui = sel
+                if en_replay and replay_ts_iso:
+                    params_m_global = {**params_m_global, "modo_replay": True, "replay_ts_iso": replay_ts_iso}
+                advisor_global, _, cuadro_est_global, _ = _tableros_de_marco(
+                    paquete, foto, params_m_global, estado_ui, datos_mtf, marco
+                )
+        except Exception:
+            cuadro_est_global = None
+            advisor_global = None
+
+    evaluaciones_pos: list[dict] = []
+    if pos_abiertas_todas and datos_mtf_raw:
+        try:
+            from nucleo.market_service import MarketDataService
+
+            motor_por = None
+            motor_por_fict = None
+            if advisor_global is not None and isinstance(cuadro_est_global, pd.DataFrame):
+                if en_replay:
+                    if pos_ficticias_abiertas:
+                        motor_por_fict = MarketDataService.evaluar_motor_para_posiciones(
+                            advisor=advisor_global,
+                            posiciones=pos_ficticias_abiertas,
+                            datos_mtf_raw=datos_mtf,
+                            cuadro_est_activo=cuadro_est_global,
+                            marco_activo=marco,
+                        )
+                else:
+                    motor_por = MarketDataService.evaluar_motor_para_posiciones(
+                        advisor=advisor_global,
+                        posiciones=posiciones_todas,
+                        datos_mtf_raw=datos_mtf_raw,
+                        cuadro_est_activo=cuadro_est_global,
+                        marco_activo=marco,
+                    )
+            kwargs_eval: dict = {
+                "cuadro_est": (None if en_replay else cuadro_est_global),
+                "motor_por_tk_marco": motor_por,
+                "tickers_radar": tickers_cfg,
+            }
+            if en_replay:
+                kwargs_eval["datos_mtf_ficticias"] = datos_mtf
+                kwargs_eval["cuadro_est_ficticias"] = cuadro_est_global
+                kwargs_eval["motor_por_tk_marco_ficticias"] = motor_por_fict
             evaluaciones_pos = PositionManager.evaluar_posiciones_abiertas(
-                posiciones_todas, datos_mtf, tickers_radar=tickers_cfg
+                posiciones_todas, datos_mtf_raw, **kwargs_eval
             )
         except Exception:
             evaluaciones_pos = []
-    cerradas = [p for p in posiciones_todas if str(p.get("estado", "")).upper() == "CERRADA"]
+    cerradas = [p for p in posiciones_todas if isinstance(p, dict) and str(p.get("estado", "")).upper() == "CERRADA"]
     capital = float(params.get("capital", 25000.0) or 25000.0)
     gestion_activa = bool(params.get("gestion_riesgo_activa", True))
-    resumen_port = PositionManager.resumir_portafolio(evaluaciones_pos, cerradas, capital_cuenta=capital)
+    resumen_port = PositionManager.resumir_portafolio(
+        [ev for ev in evaluaciones_pos if bool(ev.get("ficticia", False)) == replay_fict_out],
+        [p for p in cerradas if bool(p.get("ficticia", False)) == replay_fict_out],
+        capital_cuenta=capital,
+    )
 
     limite_diario = PositionManager.evaluar_limite_perdida_diaria(
         evaluaciones_pos,
@@ -133,8 +274,16 @@ def obtener_estado_global() -> dict:
         incluir_flotante=bool(params.get("limite_perdida_incluir_flotante", True)),
     )
 
+    # En Modo Replay sin Backtesting se ocultan alertas; con Backtesting solo se muestran ficticias.
+    if en_replay and not replay_fict_out:
+        evs_para_alertas: list[dict] = []
+    elif en_replay and replay_fict_out:
+        evs_para_alertas = [ev for ev in evaluaciones_pos if bool(ev.get("ficticia", False))]
+    else:
+        evs_para_alertas = evaluaciones_pos
+
     alertas_pos: list[str] = []
-    for ev in evaluaciones_pos:
+    for ev in evs_para_alertas:
         crit = ev.get("evento_critico")
         pref = "🧪 [Ficticia] " if ev.get("ficticia") else ""
         if crit == "SL_TOCADO":
@@ -158,37 +307,35 @@ def obtener_estado_global() -> dict:
             )
 
     avisos_riesgo: list[str] = []
-    if gestion_activa and isinstance(paquete, dict) and isinstance(foto, dict) and datos_mtf:
+    if gestion_activa and params_m_global is not None and isinstance(cuadro_est_global, pd.DataFrame) and datos_mtf:
         try:
-            sel = _params_de_marco(dict(params), foto, marco)
-            if sel is not None:
-                params_m, estado_ui = sel
-                if en_replay and replay_ts_iso:
-                    params_m = {**params_m, "modo_replay": True, "replay_ts_iso": replay_ts_iso}
-                _, cuadro_est, _ = _cuadros_de_marco(paquete, foto, params_m, estado_ui, datos_mtf, marco)
-                scanner_df = IntradayScanner.generar_ranking_actividad(
-                    {tk: datos_mtf[tk] for tk in tickers_cfg if tk in datos_mtf}
-                )
-                kpis = calcular_kpis(
-                    params=params_m,
-                    marco_activo=marco,
-                    cuadro_est=cuadro_est if isinstance(cuadro_est, pd.DataFrame) else pd.DataFrame(),
-                    scanner_df=scanner_df if isinstance(scanner_df, pd.DataFrame) else pd.DataFrame(),
-                    resumen_portafolio=resumen_port,
-                    datos_mtf=datos_mtf,
-                )
-                n_act = int(kpis.get("n_activas", 0))
-                r_tot = float(kpis.get("riesgo_total", 0.0))
-                pct_cta = float(kpis.get("pct_cta", 0.0))
-                if n_act >= 3 or pct_cta > 2.0:
-                    if n_act == 1:
-                        avisos_riesgo.append(
-                            f"⚠️ Riesgo elevado: hay 1 señal activa por ${r_tot:,.2f} ({pct_cta:.2f}% de la cuenta)."
-                        )
-                    else:
-                        avisos_riesgo.append(
-                            f"⚠️ Riesgo simultáneo: hay {n_act} señales activas que suman ${r_tot:,.2f} ({pct_cta:.2f}% de la cuenta)."
-                        )
+            scanner_df = obtener_ranking_actividad_cacheado(
+                datos_mtf,
+                tickers_cfg,
+                str((meta_vivo or {}).get("id") or "") or None,
+                replay_ts_iso if en_replay else "",
+                marco if en_replay else "",
+            )
+            kpis = calcular_kpis(
+                params=params_m_global,
+                marco_activo=marco,
+                cuadro_est=cuadro_est_global,
+                scanner_df=scanner_df if isinstance(scanner_df, pd.DataFrame) else pd.DataFrame(),
+                resumen_portafolio=resumen_port,
+                datos_mtf=datos_mtf,
+            )
+            n_act = int(kpis.get("n_activas", 0))
+            r_tot = float(kpis.get("riesgo_total", 0.0))
+            pct_cta = float(kpis.get("pct_cta", 0.0))
+            if n_act >= 3 or pct_cta > 2.0:
+                if n_act == 1:
+                    avisos_riesgo.append(
+                        f"⚠️ Riesgo elevado: hay 1 señal activa por ${r_tot:,.2f} ({pct_cta:.2f}% de la cuenta)."
+                    )
+                else:
+                    avisos_riesgo.append(
+                        f"⚠️ Riesgo simultáneo: hay {n_act} señales activas que suman ${r_tot:,.2f} ({pct_cta:.2f}% de la cuenta)."
+                    )
         except Exception:
             pass
 
@@ -197,19 +344,81 @@ def obtener_estado_global() -> dict:
         r_ab_pct = float(resumen_port.get("riesgo_abierto_pct", 0.0))
         n_ab = int(resumen_port.get("n_abiertas", 0))
         if n_ab > 0 and r_ab_pct > 2.0:
+            etq_r = "ficticio" if replay_fict_out else "real"
             avisos_riesgo.append(
-                f"💼 Riesgo abierto real elevado: tus {n_ab} posiciones activas comprometen ${r_ab:,.2f} ({r_ab_pct:.2f}% de la cuenta)."
+                f"💼 Riesgo abierto {etq_r} elevado: tus {n_ab} posiciones activas comprometen ${r_ab:,.2f} ({r_ab_pct:.2f}% de la cuenta)."
             )
 
-    return sanear_json(
+    grabar_activo = bool(params.get("grabar_senales", False)) and not modo_replay
+    grabar_retro_activo = grabar_retro_activo_mem
+    grabar_resumen = ""
+    if grabar_activo:
+        alc_v = str(params.get("grabar_vivo_alcance", "Todos los activos") or "Todos los activos")
+        dir_v = str(params.get("grabar_direccion", "Ambos") or "Ambos")
+        if alc_v == "Favoritos":
+            favs = list(params.get("favoritos_ejecucion") or cfg.get("favoritos_ejecucion") or [])
+            base_r = f"⭐ Favoritos ({len(favs)})"
+        elif alc_v == "Activos específicos":
+            tks_v = list(params.get("grabar_vivo_tickers") or cfg.get("grabar_vivo_tickers") or [])
+            base_r = f"{len(tks_v)} activo(s)"
+        else:
+            base_r = "Todos"
+        dir_r = f" · {dir_v}" if dir_v in ("Compras", "Ventas") else ""
+        grabar_resumen = f"{base_r}{dir_r}"
+
+    # Metadatos ricos de la barra de estado (idénticos a Streamlit: última vela, frescura, macro, intervalo)
+    import config as _cfg_mod
+    from nucleo.esquema_heatmaps_macro import ETIQUETAS_MODO_MACRO, ETIQUETAS_SESGO_MACRO
+    from sync_scheduler import evaluar_frescura_datos
+
+    sync_intervalo_seg = int(getattr(_cfg_mod, "SYNC_INTERVALO_SEG", 300) or 300)
+    sync_buffer_seg = int(cfg.get("sync_buffer_seg", 15) or 15)
+    frescura_info = evaluar_frescura_datos(
+        datos_mtf=datos_mtf,
+        marco_activo=marco,
+        ahora_ny=ahora_dt_ny,
+        incluir_extendido=bool(params.get("horario_extendido", False)),
+        buffer_seg=sync_buffer_seg,
+    )
+    ultima_vela_etq = str(frescura_info.get("etiqueta_ultima_vela") or "-")
+    if en_replay and replay_ts_iso:
+        try:
+            ultima_vela_etq = pd.Timestamp(replay_ts_iso).tz_convert("America/New_York").strftime("%Y-%m-%d %H:%M NY")
+        except Exception:
+            ultima_vela_etq = str(replay_ts_iso).replace("T", " ")[:16] + " NY"
+
+    if bool(params.get("contexto_macro_activo", True)):
+        modo_m = str(params.get("modo_macro", "NORMAL") or "NORMAL").upper()
+        sesgo_m = str(params.get("sesgo_macro", "NEUTRAL") or "NEUTRAL").upper()
+        macro_txt = f"{ETIQUETAS_MODO_MACRO.get(modo_m, modo_m)} / {ETIQUETAS_SESGO_MACRO.get(sesgo_m, sesgo_m)}"
+    else:
+        macro_txt = "Desactivado"
+
+    salida_global = sanear_json(
         {
-            "hora_ny": datetime.now(TZ_NY).strftime("%Y-%m-%d %H:%M:%S NY"),
+            "hora_ny": ahora_dt_ny.strftime("%Y-%m-%d %H:%M:%S NY"),
             "marco": marco,
             "auto_refresh": bool(cfg.get("auto_refresh", True)),
-            "sync_buffer_seg": int(cfg.get("sync_buffer_seg", 15) or 15),
+            "sync_buffer_seg": sync_buffer_seg,
+            "sync_intervalo_seg": sync_intervalo_seg,
+            "ultima_vela": ultima_vela_etq,
+            "mercado_abierto": bool(frescura_info.get("mercado_abierto", True)),
+            "datos_retrasados": bool(frescura_info.get("datos_retrasados", False)),
+            "desfase_velas_5m": int(frescura_info.get("desfase_velas_5m", 0) or 0),
+            "macro_txt": macro_txt,
             "modo_replay": modo_replay,
             "replay_ts_iso": replay_ts_iso,
             "replay_operaciones_ficticias": replay_fict_out,
+            "grabar_activo": grabar_activo,
+            "grabar_retro_activo": grabar_retro_activo,
+            "grabar_resumen": grabar_resumen,
+            "trabajo_retro_en_curso": trabajo_retro_en_curso,
+            "pos_reales_abiertas_n": len(pos_reales_abiertas),
+            "pos_reales_abiertas_tickers": list(
+                dict.fromkeys(str(p.get("ticker", "")).upper() for p in pos_reales_abiertas if p.get("ticker"))
+            ),
+            "pos_ficticias_abiertas_n": len(pos_ficticias_abiertas),
+            "aviso_macro": aviso_macro,
             "motor": {
                 "activo": bool(salud.get("activo", False)),
                 "sano": bool(salud.get("sano", False)),
@@ -226,42 +435,30 @@ def obtener_estado_global() -> dict:
             "avisos_riesgo": avisos_riesgo,
         }
     )
+    with _ESTADO_GLOBAL_LOCK:
+        _ESTADO_GLOBAL_CACHE["clave"] = clave_global
+        _ESTADO_GLOBAL_CACHE["resp"] = salida_global
+    return salida_global
 
 
 @router.post("/refrescar")
 def refrescar_datos_manual(request: Request) -> dict:
     """Fuerza una descarga de velas y publicación inmediata en `datos_vivo.pkl` (sin enviar ntfy)."""
     from nucleo import ciclo_vivo
-    from nucleo.market_service import MarketDataService
 
     _exigir_origen_local(request, requiere_json=False)
     _silenciar_avisos_streamlit()
     cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
     foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
-    params = copy.deepcopy((foto or {}).get("params") if isinstance(foto, dict) and isinstance(foto.get("params"), dict) else cfg)
-    requeridos = ciclo_vivo.tickers_requeridos(params, foto if isinstance(foto, dict) else None)
-    desc = ciclo_vivo.descargar_datos(params, {}, requeridos=requeridos, slot=None)
-    datos_mtf = _unir_marcos(requeridos, desc.get("intra") or {}, desc.get("diario") or {})
-    if not datos_mtf:
+    params = copy.deepcopy(
+        (foto or {}).get("params") if isinstance(foto, dict) and isinstance(foto.get("params"), dict) else cfg
+    )
+    res = ciclo_vivo.publicar_velas_silencioso(params, foto if isinstance(foto, dict) else None)
+    if not res.get("ok"):
         return {"ok": False, "mensaje": "No se pudieron descargar velas en este momento."}
-    estado_ui = copy.deepcopy((foto or {}).get("estado_ui") or {}) if isinstance(foto, dict) else {}
-    cuadros = MarketDataService.construir_advisor_y_tableros(params=params, datos_mtf=datos_mtf, estado_ui=estado_ui)
-    nuevo_id = uuid.uuid4().hex
-    paquete = {
-        "id": nuevo_id,
-        "descargado_en": time.time(),
-        "tickers": requeridos,
-        "intra": desc.get("intra") or {},
-        "diario": desc.get("diario") or {},
-        "cuadros": cuadros,
-        "firma_eval": (foto or {}).get("firma_eval") if isinstance(foto, dict) else None,
-        "estado_ui": estado_ui,
-        "config_desc": ciclo_vivo._config_descarga(params),
-    }
-    motor_estado.guardar_datos_vivo(paquete)
     return {
         "ok": True,
-        "datos_id": nuevo_id,
-        "n_tickers": len(datos_mtf),
-        "mensaje": f"✅ Datos actualizados ({len(datos_mtf)} activos).",
+        "datos_id": res["datos_id"],
+        "n_tickers": int(res["n_tickers"]),
+        "mensaje": f"✅ Datos actualizados ({int(res['n_tickers'])} activos).",
     }

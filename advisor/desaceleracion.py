@@ -788,7 +788,9 @@ def _construir_series_historicas(
             if advisor.exigir_alineacion_mtf
             else 1.0
         )
-        if marco == "4h" and isinstance(df_win.index, pd.DatetimeIndex):
+        if i == n - 1 and getattr(advisor, "hora_ref_macro", None):
+            hora_ref = str(advisor.hora_ref_macro)
+        elif marco == "4h" and isinstance(df_win.index, pd.DatetimeIndex):
             hora_ref = df_win.index[i].strftime("%H:%M")
         elif es_swing or not isinstance(df_win.index, pd.DatetimeIndex):
             hora_ref = "09:30"

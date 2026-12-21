@@ -179,6 +179,63 @@ def descargar_datos(
     return _unir_marcos(requeridos, intra, diario)
 
 
+def publicar_velas_silencioso(
+    params: dict,
+    foto: dict | None = None,
+    memoria: dict | None = None,
+) -> dict:
+    """Descarga velas actuales y las publica en `datos_vivo.pkl` SIN grabar señales ni enviar ntfy.
+
+    Usado por `POST /api/refrescar` y por `motor.py` cuando arranca fuera de horario con datos
+    incompletos del último día hábil (misma experiencia que Streamlit al abrir en fin de semana).
+    """
+    import uuid
+    import config
+    from nucleo import motor_estado
+    from nucleo.market_service import MarketDataService
+    from sync_scheduler import calcular_slot_sincronizacion
+
+    mem = memoria if isinstance(memoria, dict) else {}
+    foto_eff = foto if isinstance(foto, dict) else {}
+    requeridos = tickers_requeridos(params, foto_eff)
+    intervalo = int(getattr(config, "SYNC_INTERVALO_SEG", 300))
+    buffer_seg = int(params.get("sync_buffer_seg", getattr(config, "SYNC_BUFFER_CIERRE_SEG", 15)))
+    buffer_seg = max(0, min(buffer_seg, max(0, intervalo - 1)))
+    slot = calcular_slot_sincronizacion(time.time(), intervalo_seg=intervalo, buffer_seg=buffer_seg)
+
+    datos_mtf = descargar_datos(params, mem, requeridos=requeridos, slot=None)
+    if not datos_mtf:
+        return {"ok": False, "n_tickers": 0, "datos_id": None}
+
+    estado_ui = dict(foto_eff.get("estado_ui") or {})
+    try:
+        cuadros = MarketDataService.construir_advisor_y_tableros(
+            params=params, datos_mtf=datos_mtf, estado_ui=estado_ui
+        )
+    except Exception:
+        cuadros = None
+
+    desc = mem.get("ultima_descarga") or {}
+    nuevo_id = uuid.uuid4().hex
+    paquete = {
+        "id": nuevo_id,
+        "slot": int(slot),
+        "config": _config_descarga(params),
+        "tickers": list(requeridos),
+        "intra": desc.get("intra") or {},
+        "diario": desc.get("diario") or {},
+        "bloque_diario": desc.get("bloque_diario"),
+        "descargado_en": desc.get("descargado_en", time.time()),
+        "firma_eval": foto_eff.get("firma_eval"),
+        "estado_ui": estado_ui,
+        "cuadros": cuadros,
+    }
+    if not motor_estado.publicar_datos_vivo(paquete):
+        paquete["cuadros"] = None
+        motor_estado.publicar_datos_vivo(paquete)
+    return {"ok": True, "n_tickers": len(datos_mtf), "datos_id": nuevo_id}
+
+
 def _mercado_abierto_para_avisos(params: dict, ahora_ny: datetime | None = None) -> bool:
     """Sesión regular (o extendida si está activada), con 5 min de gracia para la última vela."""
     from sync_scheduler import es_mercado_abierto_ny

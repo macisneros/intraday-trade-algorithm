@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Badge, Button, Divider, Group, Loader, Paper, Stack, Text } from '@mantine/core';
-import { borrarNotificaciones, obtenerNotificaciones, obtenerSaludMotor } from '../api/cliente';
+import { borrarNotificaciones, marcarNotificacionesVistas, obtenerNotificaciones, obtenerSaludMotor } from '../api/cliente';
 import {
   FECHAS_FILTRO,
   type EstadoWs,
@@ -80,7 +80,7 @@ export interface PanelNotificacionesProps {
 export function PanelNotificaciones({
   wsHabilitado = true,
   wsUrl,
-  persistirFiltros = true,
+  persistirFiltros = false,
   ahoraMs,
   enSidebar = false,
   vistoAlAbrir = null,
@@ -241,6 +241,8 @@ export function PanelNotificaciones({
         setItems((prev) => fusionarSinDuplicados(prev, coincidentes).lista);
         setTotalFiltradas((prev) => prev + coincidentes.length);
       }
+      // Igual que Streamlit: si llegan notificaciones mientras el panel está abierto, marcarlas como vistas.
+      void marcarNotificacionesVistas().catch(() => {});
       onNuevasRecibidas?.(realmenteNuevas);
     },
     [ahoraMs, onNuevasRecibidas],

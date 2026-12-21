@@ -24,9 +24,9 @@ import {
 import type { CondicionesCierre, DetallePosAbierta, ParamsRiesgoPos } from '../api/tipos';
 import { EditorCondicionesCierre } from './EditorCondicionesCierre';
 import { PlantillaCierre } from './PlantillaCierre';
+import { publicarCondicionesVivas } from './condicionesVivas';
 import {
   CONDICIONES_CIERRE_DEFECTO,
-  MARCOS_CONDICION,
   MOTIVOS_CIERRE_DEFECTO,
   fmtPrecio,
   fmtQty,
@@ -38,8 +38,10 @@ export function GestionPosicionAbierta({
   detalles,
   paramsRiesgo,
   motivosValidos = MOTIVOS_CIERRE_DEFECTO,
-  marcosCondicion = MARCOS_CONDICION,
   plantillaCondiciones,
+  modoReplay = false,
+  replayTsIso = '',
+  syncCondToken = 0,
   onExito,
   onError,
 }: {
@@ -47,7 +49,9 @@ export function GestionPosicionAbierta({
   plantillaCondiciones?: CondicionesCierre;
   paramsRiesgo?: ParamsRiesgoPos;
   motivosValidos?: string[];
-  marcosCondicion?: string[];
+  modoReplay?: boolean;
+  replayTsIso?: string;
+  syncCondToken?: number;
   onExito: (mensaje: string) => void;
   onError: (mensaje: string) => void;
 }) {
@@ -70,6 +74,7 @@ export function GestionPosicionAbierta({
   const [condEdit, setCondEdit] = useState<CondicionesCierre>(CONDICIONES_CIERRE_DEFECTO);
   const [forzarRiesgo, setForzarRiesgo] = useState<boolean>(false);
   const [confirmarEliminar, setConfirmarEliminar] = useState<boolean>(false);
+  const [tplPendienteAviso, setTplPendienteAviso] = useState<boolean>(false);
   const [ocupado, setOcupado] = useState<boolean>(false);
 
   useEffect(() => {
@@ -78,6 +83,19 @@ export function GestionPosicionAbierta({
     }
   }, [detalles, selId]);
 
+  // Solo reinicia los campos editables si cambió de posición o cambiaron valores persistidos (evita borrar ediciones cada 60s).
+  const sigPos = pos
+    ? JSON.stringify([
+        pos.id,
+        pos.precio_entrada,
+        pos.sl ?? null,
+        pos.tp ?? null,
+        pos.cantidad,
+        pos.nota ?? '',
+        pos.condiciones_cierre ?? null,
+        pos.en_breakeven,
+      ])
+    : '';
   useEffect(() => {
     if (!pos) return;
     const pDef = Math.max(0.01, Number((pos.precio_actual ?? pos.precio_entrada).toFixed(2)));
@@ -92,10 +110,28 @@ export function GestionPosicionAbierta({
     setTpEdit(pos.tp && pos.tp > 0 ? Number(pos.tp.toFixed(2)) : 0);
     setQtyEdit(Number(pos.cantidad.toFixed(4)));
     setNotaEdit(pos.nota ?? '');
-    setCondEdit(pos.condiciones_cierre ?? CONDICIONES_CIERRE_DEFECTO);
+    setCondEdit({ ...(pos.condiciones_cierre ?? CONDICIONES_CIERRE_DEFECTO), marco_eval: '' });
     setForzarRiesgo(false);
     setConfirmarEliminar(false);
-  }, [pos]);
+    setTplPendienteAviso(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sigPos]);
+
+  // En Replay (ficticia), actualizar el precio de salida sugerido al avanzar o retroceder velas.
+  useEffect(() => {
+    if (!pos || !modoReplay || !pos.ficticia) return;
+    if (typeof pos.precio_actual === 'number' && pos.precio_actual > 0) {
+      setPrecioSalida(Math.max(0.01, Number(pos.precio_actual.toFixed(2))));
+    }
+  }, [pos, modoReplay, replayTsIso]);
+
+  // Al aplicar un Chunckie con condiciones desde el sidebar, reflejarlo en el editor de la posición seleccionada.
+  useEffect(() => {
+    if (!syncCondToken || !pos || !plantillaCondiciones) return;
+    setCondEdit({ ...plantillaCondiciones, marco_eval: '' });
+    setTplPendienteAviso(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncCondToken]);
 
   const opciones = useMemo(
     () => [
@@ -195,8 +231,10 @@ export function GestionPosicionAbierta({
                     decimalScale={2}
                     value={precioSalida}
                     onChange={(v) => {
-                      setPrecioSalida(typeof v === 'number' ? v : 0.01);
-                      setConfirmAtipico(false);
+                      if (typeof v === 'number' && Number.isFinite(v)) {
+                        setPrecioSalida(v);
+                        setConfirmAtipico(false);
+                      }
                     }}
                     size="xs"
                   />
@@ -207,7 +245,9 @@ export function GestionPosicionAbierta({
                     step={qtyTotal >= 2 ? 1 : 0.1}
                     decimalScale={2}
                     value={qtyCerrar}
-                    onChange={(v) => setQtyCerrar(typeof v === 'number' ? Math.min(qtyTotal, v) : qtyTotal)}
+                    onChange={(v) => {
+                      if (typeof v === 'number' && Number.isFinite(v)) setQtyCerrar(Math.min(qtyTotal, v));
+                    }}
                     size="xs"
                   />
                   <Select
@@ -277,7 +317,9 @@ export function GestionPosicionAbierta({
                             ? pos.tp_tocado_ts
                             : motivoCerrar === 'SL' && pos.sl_tocado_ts
                               ? pos.sl_tocado_ts
-                              : null,
+                              : modoReplay && pos.ficticia && replayTsIso
+                                ? replayTsIso
+                                : null,
                         nota: notaCerrar,
                         cantidad_cerrar: qtyCerrar,
                       }),
@@ -302,7 +344,9 @@ export function GestionPosicionAbierta({
                     step={0.05}
                     decimalScale={2}
                     value={pxEdit}
-                    onChange={(v) => setPxEdit(typeof v === 'number' ? v : 0.01)}
+                    onChange={(v) => {
+                      if (typeof v === 'number' && Number.isFinite(v)) setPxEdit(v);
+                    }}
                     size="xs"
                   />
                   <NumberInput
@@ -311,7 +355,9 @@ export function GestionPosicionAbierta({
                     step={0.05}
                     decimalScale={2}
                     value={slEdit}
-                    onChange={(v) => setSlEdit(typeof v === 'number' ? v : 0)}
+                    onChange={(v) => {
+                      if (typeof v === 'number' && Number.isFinite(v)) setSlEdit(v);
+                    }}
                     size="xs"
                   />
                   <NumberInput
@@ -320,7 +366,9 @@ export function GestionPosicionAbierta({
                     step={0.05}
                     decimalScale={2}
                     value={tpEdit}
-                    onChange={(v) => setTpEdit(typeof v === 'number' ? v : 0)}
+                    onChange={(v) => {
+                      if (typeof v === 'number' && Number.isFinite(v)) setTpEdit(v);
+                    }}
                     size="xs"
                   />
                   <NumberInput
@@ -329,7 +377,9 @@ export function GestionPosicionAbierta({
                     step={1}
                     decimalScale={2}
                     value={qtyEdit}
-                    onChange={(v) => setQtyEdit(typeof v === 'number' ? v : 1)}
+                    onChange={(v) => {
+                      if (typeof v === 'number' && Number.isFinite(v)) setQtyEdit(v);
+                    }}
                     size="xs"
                   />
                 </SimpleGrid>
@@ -343,18 +393,28 @@ export function GestionPosicionAbierta({
 
                 <EditorCondicionesCierre
                   valor={condEdit}
-                  onChange={setCondEdit}
+                  onChange={(nuevo) => {
+                    setCondEdit(nuevo);
+                    publicarCondicionesVivas(nuevo);
+                  }}
                   direccion={pos.direccion}
-                  marcoDefault={pos.marco}
-                  marcos={marcosCondicion}
                   desaceleracionActiva={paramsRiesgo?.desaceleracion_activa ?? true}
                 />
+                {tplPendienteAviso ? (
+                  <Text size="xs" c="yellow">
+                    ⚡ Plantilla cargada en este editor — pulsa <b>💾 Actualizar</b> para guardarla en <b>{pos.ticker}</b>.
+                  </Text>
+                ) : null}
                 <PlantillaCierre
                   modo="edicion"
                   condiciones={condEdit}
                   plantilla={plantillaCondiciones}
                   hayErrores={erroresCond.length > 0}
-                  onCargar={setCondEdit}
+                  onCargar={(nuevo) => {
+                    setCondEdit(nuevo);
+                    setTplPendienteAviso(true);
+                    publicarCondicionesVivas(nuevo);
+                  }}
                   onGuardada={(m) => onExito(m)}
                 />
 
@@ -389,7 +449,7 @@ export function GestionPosicionAbierta({
                           cantidad: qtyEdit,
                           nota: notaEdit,
                           en_breakeven: slEdit > 0 && Math.abs(slEdit - pxEdit) < 1e-4,
-                          condiciones_cierre: condEdit,
+                          condiciones_cierre: { ...condEdit, marco_eval: '' },
                           ignorar_limites_riesgo: forzarRiesgo,
                           ts_referencia: pos.ultima_vela_ts || null,
                         }),

@@ -93,9 +93,16 @@ export function useEstadoMenuTabla(tablaKey: string): [EstadoMenuTabla, (nuevo: 
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
         timerRef.current = null;
+        if (pendienteRef.current) {
+          const ultimo = pendienteRef.current;
+          pendienteRef.current = null;
+          void guardarAjustes({ compartidos: { [claveCfg]: ultimo } }).catch(() => {});
+        }
       }
     };
   }, [claveCfg, cargarDesdeServidor]);
+
+  const pendienteRef = useRef<EstadoMenuTabla | null>(null);
 
   const actualizar = useCallback(
     (nuevo: EstadoMenuTabla) => {
@@ -103,9 +110,11 @@ export function useEstadoMenuTabla(tablaKey: string): [EstadoMenuTabla, (nuevo: 
       setEstado(nuevo);
       guardarLocal(claveLocal, nuevo);
       if (!claveCfg) return;
+      pendienteRef.current = nuevo;
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
       timerRef.current = window.setTimeout(() => {
         timerRef.current = null;
+        pendienteRef.current = null;
         void guardarAjustes({ compartidos: { [claveCfg]: nuevo } }).catch(() => {});
       }, 450);
     },

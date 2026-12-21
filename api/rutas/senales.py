@@ -64,6 +64,7 @@ class SenalesResponse(BaseModel):
     disponible: bool
     motivo: str = ""
     grabacion_en_vivo: bool = False
+    grabacion_retrospectiva: bool = False
     velas_disponibles: bool = False
     filas: list[dict] = []
 
@@ -106,6 +107,74 @@ def limpiar_cache_senales() -> None:
         _CACHE_VELAS_CAL.clear()
 
 
+def _invalidar_cache_cal_radar() -> None:
+    try:
+        from api.rutas import radar as _radar
+
+        with _radar._CACHE_LOCK:
+            _radar._CACHE_CAL.clear()
+            _radar._CACHE_RESP_RADAR.clear()
+    except Exception:
+        pass
+
+
+def _suprimir_claves_en_foto(df_borradas: pd.DataFrame | None) -> None:
+    """Registra en `foto['claves_suprimidas']` las señales borradas para que el motor/radar no las vuelva a grabar."""
+    if not isinstance(df_borradas, pd.DataFrame) or df_borradas.empty:
+        return
+    nuevas: set[tuple[str, str, str, str]] = set()
+    for _, fila in df_borradas.iterrows():
+        nuevas.add(
+            (
+                str(fila.get("fecha_ny", "")).strip(),
+                str(fila.get("marco", "")).strip(),
+                str(fila.get("ticker", "")).strip().upper(),
+                str(fila.get("veredicto", "")).strip().upper(),
+            )
+        )
+    if not nuevas:
+        return
+    try:
+        foto = motor_estado.leer_foto_config()
+        if isinstance(foto, dict):
+            foto_n = dict(foto)
+            prev = set(foto_n.get("claves_suprimidas") or ())
+            foto_n["claves_suprimidas"] = prev | nuevas
+            motor_estado.guardar_foto_config(foto_n)
+    except Exception:
+        pass
+
+
+def _formatear_cfg_r_grabada(cfg: dict) -> str:
+    """Etiqueta legible de una configuración de 1R grabada (paridad con `ui/tab_historial_view.py`)."""
+    metodo = str(cfg.get("metodo_sl", "-"))
+    if cfg.get("_solo_metodo"):
+        return f"{metodo} (parámetros no grabados)"
+
+    def _piso() -> str:
+        return f"Piso {float(cfg.get('piso_sl_pct', 0)):g}{cfg.get('tipo_piso_sl', '%')}"
+
+    partes = [metodo]
+    if metodo == "ATR + Piso mínimo":
+        partes += [f"ATR×{float(cfg.get('mult_atr_sl', 0)):g}", _piso()]
+    elif metodo == "Porcentaje fijo del precio":
+        partes += [f"SL {float(cfg.get('sl_pct_fijo', 0)):g}%"]
+    elif metodo == "Estructura reciente":
+        partes += [f"Lookback {int(cfg.get('lookback_estructura_sl', 0))}", _piso()]
+    elif metodo == "Rango de velas / canal":
+        partes += [
+            f"Lookback {int(cfg.get('lookback_estructura_sl', 0))}",
+            f"Rango×{float(cfg.get('mult_rango_sl', 0)):g}",
+            _piso(),
+        ]
+    elif metodo == "Rango ORB":
+        partes += [f"ORB×{float(cfg.get('mult_rango_sl', 0)):g}", _piso()]
+    elif metodo == "Bandas de volatilidad":
+        partes += [_piso()]
+    partes.append(f"Delta {float(cfg.get('delta_sl_valor', 0)):g}{cfg.get('tipo_delta_sl', '%')}")
+    return " · ".join(partes)
+
+
 def _firma(df: pd.DataFrame) -> tuple:
     return (len(df), int(pd.util.hash_pandas_object(df.astype(str), index=True).sum()))
 
@@ -124,7 +193,12 @@ def _evaluado(df_hist: pd.DataFrame) -> tuple[pd.DataFrame, bool]:
     with _LOCK:
         if clave in _CACHE:
             return _CACHE[clave].copy(), bool(datos_mtf)
-    df_eval = SignalHistoryManager.evaluar_historial_con_datos(df_hist, datos_mtf, persistir_resueltas=False)
+    from api.rutas.replay import leer_estado_replay_memoria
+
+    en_rep, _, _ = leer_estado_replay_memoria()
+    df_eval = SignalHistoryManager.evaluar_historial_con_datos(
+        df_hist, datos_mtf, persistir_resueltas=(not en_rep)
+    )
     with _LOCK:
         _CACHE[clave] = df_eval
         while len(_CACHE) > 4:
@@ -138,13 +212,25 @@ def obtener_senales() -> SenalesResponse:
     from signal_history import SignalHistoryManager
 
     _silenciar_avisos_streamlit()
+    from api.rutas.replay import leer_estado_replay_memoria, leer_grabar_retro_memoria
+    from nucleo import config_persistencia
+
     foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
-    grabando = bool(((foto or {}).get("params") or {}).get("grabar_senales", False)) if isinstance(foto, dict) else False
+    cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
+    modo_replay_act, _, _ = leer_estado_replay_memoria(cfg)
+    params_g = (foto or {}).get("params") if isinstance(foto, dict) and isinstance(foto.get("params"), dict) else cfg
+    grabando = bool(params_g.get("grabar_senales", False)) and not modo_replay_act
+    grabando_retro = bool(leer_grabar_retro_memoria()) if modo_replay_act else False
     df_hist = leer_con_reintento(SignalHistoryManager.cargar_historial, por_defecto=None)
     if not isinstance(df_hist, pd.DataFrame):
-        return SenalesResponse(disponible=False, motivo="No se pudo leer el historial de señales.", grabacion_en_vivo=grabando)
+        return SenalesResponse(
+            disponible=False,
+            motivo="No se pudo leer el historial de señales.",
+            grabacion_en_vivo=grabando,
+            grabacion_retrospectiva=grabando_retro,
+        )
     if df_hist.empty:
-        return SenalesResponse(disponible=True, grabacion_en_vivo=grabando)
+        return SenalesResponse(disponible=True, grabacion_en_vivo=grabando, grabacion_retrospectiva=grabando_retro)
     df_eval, con_velas = _evaluado(df_hist)
     df_eval = df_eval.sort_values(by=["fecha_ny", "hora_ny"], ascending=[False, False]).reset_index(drop=True)
     for col, defecto in (("origen", "En vivo"), ("objetivo_r", ""), ("metodo_r", "")):
@@ -154,7 +240,13 @@ def obtener_senales() -> SenalesResponse:
     df_eval["operada"] = df_eval["operada"].fillna(False).astype(bool)
     df_eval["nota"] = df_eval["nota"].fillna("").astype(str)
     filas = [sanear_json(f) for f in df_eval.reindex(columns=COLUMNAS).to_dict(orient="records")]
-    return SenalesResponse(disponible=True, grabacion_en_vivo=grabando, velas_disponibles=con_velas, filas=filas)
+    return SenalesResponse(
+        disponible=True,
+        grabacion_en_vivo=grabando,
+        grabacion_retrospectiva=grabando_retro,
+        velas_disponibles=con_velas,
+        filas=filas,
+    )
 
 
 @router.get("/senales/{senal_id}/detalle", response_model=DetalleSenal)
@@ -249,28 +341,53 @@ def eliminar_senales(cuerpo: EliminarSenalesBody, request: Request) -> dict:
     ids_limpios = {str(i).strip() for i in cuerpo.ids if str(i).strip()}
     if not ids_limpios:
         raise HTTPException(status_code=422, detail="Selecciona al menos una señal para eliminar.")
+    try:
+        df_prev = SignalHistoryManager.cargar_historial()
+        if isinstance(df_prev, pd.DataFrame) and not df_prev.empty and "id" in df_prev.columns:
+            _suprimir_claves_en_foto(df_prev[df_prev["id"].astype(str).isin(ids_limpios)])
+    except Exception:
+        pass
     eliminadas = int(SignalHistoryManager.eliminar_senales_por_id(ids_limpios))
     limpiar_cache_senales()
+    _invalidar_cache_cal_radar()
     return {"ok": True, "eliminadas": eliminadas}
 
 
 @router.post("/senales/vaciar")
 def vaciar_senales(cuerpo: VaciarSenalesBody, request: Request) -> dict:
-    """Vacía todo el historial de señales (con confirmación) y pausa la grabación en vivo."""
+    """Vacía todo el historial de señales (con confirmación) y pausa la grabación en vivo y Replay."""
     from signal_history import SignalHistoryManager
 
     _exigir_origen_local(request)
     if not cuerpo.confirmar:
         raise HTTPException(status_code=422, detail="Debes confirmar el borrado total del historial.")
+    try:
+        df_prev = SignalHistoryManager.cargar_historial()
+        _suprimir_claves_en_foto(df_prev)
+    except Exception:
+        pass
     SignalHistoryManager.limpiar_historial()
     try:
         config_escritura.aplicar_cambios(compartidos={"grabar_senales": False})
     except Exception:
         pass
+    try:
+        from api.rutas.replay import detener_grabar_retro_memoria
+
+        detener_grabar_retro_memoria()
+    except Exception:
+        pass
+    try:
+        from nucleo import retro_background
+
+        retro_background.cancelar_trabajo()
+    except Exception:
+        pass
     limpiar_cache_senales()
+    _invalidar_cache_cal_radar()
     return {
         "ok": True,
-        "mensaje": "🗑️ Historial vaciado. Se pausó la grabación en vivo para no volver a registrar las señales actuales.",
+        "mensaje": "🗑️ Historial vaciado. Se pausó la grabación para no volver a registrar las señales actuales.",
     }
 
 
@@ -293,16 +410,29 @@ def guardar_config_1r_calibracion(cuerpo: Config1RCalBody, request: Request) -> 
     config_persistencia.guardar_configuracion(cfg)
     foto = motor_estado.leer_foto_config()
     if isinstance(foto, dict) and isinstance(foto.get("params"), dict):
+        from nucleo import config_escritura
+
         foto_n = dict(foto)
+        antes_p = dict(foto["params"])
         params_n = dict(foto["params"])
         if "objetivo_r_calibracion" in cfg:
             params_n["objetivo_r_calibracion"] = cfg["objetivo_r_calibracion"]
         if "sl_cfg_calibracion" in cfg:
             params_n["sl_cfg_calibracion"] = cfg["sl_cfg_calibracion"]
         foto_n["params"] = params_n
+        foto_n["firma_eval"] = config_escritura._firma_eval_nueva(antes_p, params_n, foto.get("firma_eval"))
         motor_estado.guardar_foto_config(foto_n)
     motor_estado.marcar_config_externa("api")
     limpiar_cache_senales()
+    try:
+        from api.rutas import radar as _radar
+
+        with _radar._CACHE_LOCK:
+            _radar._CACHE_EVAL.clear()
+            _radar._CACHE_CAL.clear()
+            _radar._CACHE_RESP_RADAR.clear()
+    except Exception:
+        _invalidar_cache_cal_radar()
     return {
         "ok": True,
         "objetivo_r_calibracion": cfg.get("objetivo_r_calibracion", 1.0),
@@ -326,10 +456,12 @@ def obtener_calibracion(
         CalibradorProbabilidad,
         formatear_etiqueta_r,
         formatear_metodo_sl_corto,
+        normalizar_sl_cfg_calibracion,
         resolver_config_r_calibracion,
     )
     from intraday_advisor import MultiTimeframeIntradayAdvisor
     from signal_history import SignalHistoryManager
+    from stop_loss_calculator import normalizar_metodo_sl
 
     _silenciar_avisos_streamlit()
     marco_norm = str(marco or "5m").strip()
@@ -342,6 +474,7 @@ def obtener_calibracion(
         if isinstance(foto, dict) and isinstance(foto.get("params"), dict)
         else leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
     )
+    estado_ui_cal: dict = {}
     if isinstance(foto, dict) and params_cfg:
         # Los ajustes (stop/1R y avanzados) propios del marco pedido, igual que el Tablero de ese marco.
         from api.rutas.radar import _params_de_marco
@@ -351,7 +484,7 @@ def obtener_calibracion(
         except Exception:
             pm = None
         if pm:
-            params_cfg = pm[0]
+            params_cfg, estado_ui_cal = pm
     cfg_r = resolver_config_r_calibracion(params_cfg, objetivo_r_override=objetivo_r)
     etq_r = cfg_r["etiqueta_r"]
 
@@ -393,12 +526,27 @@ def obtener_calibracion(
                 t_av = v_av.strip()
                 if t_av:
                     conteo_av[t_av] = conteo_av.get(t_av, 0) + 1
-        if "metodo_r" in df_hist.columns:
-            for m_r in df_hist["metodo_r"].fillna("").astype(str):
-                t_m = m_r.strip()
-                if t_m:
-                    configs_1r_map[t_m] = {"metodo_sl": t_m}
-                    conteo_1r[t_m] = conteo_1r.get(t_m, 0) + 1
+        # Configuraciones de 1R distintas (agrupadas por JSON normalizado de config_r, igual que Streamlit).
+        for _, fila_h in df_hist.iterrows():
+            cfg_1r_item: dict | None = None
+            snap_raw = str(fila_h.get("config_snapshot", "") or "").strip()
+            if snap_raw:
+                try:
+                    snap_obj = json.loads(snap_raw)
+                    cfg_r_raw = snap_obj.get("config_r") if isinstance(snap_obj, dict) else None
+                    if isinstance(cfg_r_raw, dict) and cfg_r_raw.get("metodo_sl"):
+                        cfg_1r_item = normalizar_sl_cfg_calibracion(cfg_r_raw)
+                        cfg_1r_item.pop("delta_sl_pct", None)
+                except Exception:
+                    cfg_1r_item = None
+            if cfg_1r_item is None:
+                metodo_txt = str(fila_h.get("metodo_r", "") or "").strip()
+                if not metodo_txt:
+                    continue
+                cfg_1r_item = {"metodo_sl": normalizar_metodo_sl(metodo_txt), "_solo_metodo": True}
+            clave_1r = json.dumps(cfg_1r_item, sort_keys=True, ensure_ascii=False)
+            configs_1r_map[clave_1r] = cfg_1r_item
+            conteo_1r[clave_1r] = conteo_1r.get(clave_1r, 0) + 1
 
         df_eval_hist, _ = _evaluado(df_hist)
         df_hist_r = SignalHistoryManager.evaluar_historial_para_objetivo_r(
@@ -415,20 +563,31 @@ def obtener_calibracion(
     usar_velas = str(fuente).strip().lower() != "historial" and ajustes_obj_eff is None
     n_velas_resueltas = 0
     if usar_velas and isinstance(datos_mtf, dict) and datos_mtf:
-        clave_v = (marco_norm, cfg_r["firma"], datos_id)
+        clave_v = (marco_norm, cfg_r["firma"], av_actual_txt, datos_id)
         with _LOCK:
             df_velas = None if recalibrar_velas else _CACHE_VELAS_CAL.get(clave_v)
         if df_velas is None:
-            adv_kwargs = {
-                "filtros_combustible_activos": bool(params_cfg.get("filtros_combustible_activos", False)),
-                "rvol_min_senal": float(params_cfg.get("rvol_min_senal", 1.10)),
-                "rvol_min_ruptura": float(params_cfg.get("rvol_min_ruptura", 1.25)),
-                "rango_orb_min_pct": float(params_cfg.get("rango_orb_min_pct", 0.25)),
-                "filtro_calidad_vela": bool(params_cfg.get("filtro_calidad_vela", True)),
-            }
-            if params_cfg.get("usar_umbral_personalizado") and params_cfg.get("umbral_veredicto") is not None:
-                adv_kwargs["umbral_veredicto"] = float(params_cfg["umbral_veredicto"])
-            advisor = MultiTimeframeIntradayAdvisor(**adv_kwargs)
+            advisor = None
+            if isinstance(foto, dict) and isinstance(paquete, dict):
+                try:
+                    from api.rutas.radar import _tableros_de_marco
+
+                    advisor, _, _, _ = _tableros_de_marco(
+                        paquete, foto, params_cfg, estado_ui_cal, datos_mtf, marco_norm
+                    )
+                except Exception:
+                    advisor = None
+            if advisor is None:
+                adv_kwargs = {
+                    "filtros_combustible_activos": bool(params_cfg.get("filtros_combustible_activos", False)),
+                    "rvol_min_senal": float(params_cfg.get("rvol_min_senal", 1.10)),
+                    "rvol_min_ruptura": float(params_cfg.get("rvol_min_ruptura", 1.25)),
+                    "rango_orb_min_pct": float(params_cfg.get("rango_orb_min_pct", 0.25)),
+                    "filtro_calidad_vela": bool(params_cfg.get("filtro_calidad_vela", True)),
+                }
+                if params_cfg.get("umbral_veredicto") is not None:
+                    adv_kwargs["umbral_veredicto"] = float(params_cfg["umbral_veredicto"])
+                advisor = MultiTimeframeIntradayAdvisor(**adv_kwargs)
             df_velas = CalibradorProbabilidad.generar_muestra_historica_desde_mtf(
                 advisor=advisor,
                 datos_mtf=datos_mtf,
@@ -442,6 +601,7 @@ def obtener_calibracion(
                 _CACHE_VELAS_CAL[clave_v] = df_velas
                 while len(_CACHE_VELAS_CAL) > 6:
                     _CACHE_VELAS_CAL.popitem(last=False)
+            _invalidar_cache_cal_radar()
         if isinstance(df_velas, pd.DataFrame) and not df_velas.empty:
             n_velas_resueltas = len(df_velas)
             partes.append(df_velas)
@@ -481,8 +641,18 @@ def obtener_calibracion(
         }
         for k in sorted(conteo_av, key=lambda s: (-conteo_av[s], s))
     ]
+    cfg_r_actual_norm = normalizar_sl_cfg_calibracion(cfg_r["sl_cfg"])
+    cfg_r_actual_norm.pop("delta_sl_pct", None)
+    clave_1r_actual = json.dumps(cfg_r_actual_norm, sort_keys=True, ensure_ascii=False)
     configs_1r = [
-        {"clave": k, "etiqueta": f"{k} — {conteo_1r[k]} señal(es)", "sl_cfg": configs_1r_map[k]}
+        {
+            "clave": k,
+            "etiqueta": (
+                f"{_formatear_cfg_r_grabada(configs_1r_map[k])} — {conteo_1r[k]} señal(es)"
+                f"{' · ✅ = actual' if k == clave_1r_actual else ''}"
+            ),
+            "sl_cfg": configs_1r_map[k],
+        }
         for k in sorted(configs_1r_map, key=lambda s: (-conteo_1r[s], s))
     ]
     bins_norm = []

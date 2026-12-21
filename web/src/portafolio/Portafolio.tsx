@@ -19,6 +19,7 @@ import {
 import { guardarAjustes, obtenerConfig, obtenerPortafolio, validarTickers } from '../api/cliente';
 import { MARCOS_TEMPORALES, type ColumnaRadar, type ParametrosPortafolio, type PortafolioResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
+import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { renderAyuda } from '../radar/AyudaMarkdown';
 import { TablaRadar } from '../radar/TablaRadar';
 import { MenuTabla } from '../tablas/MenuTabla';
@@ -107,6 +108,7 @@ interface Props {
 }
 
 export function Portafolio({ versionAjustes = 0, onRadarCambiado }: Props) {
+  const { autoRefresh } = useMarcoGlobal();
   const [prefs, setPrefs] = useState<ParametrosPortafolio>(prefsIniciales);
   const [datos, setDatos] = useState<PortafolioResponse | null>(null);
   const [cargando, setCargando] = useState(true);
@@ -143,23 +145,28 @@ export function Portafolio({ versionAjustes = 0, onRadarCambiado }: Props) {
 
   useEffect(() => {
     void cargar();
-    const id = window.setInterval(() => void cargar(true), REFRESCO_MS);
     return () => {
-      window.clearInterval(id);
       abortRef.current?.abort();
     };
   }, [cargar]);
 
   useEffect(() => {
+    if (!autoRefresh) return;
+    const id = window.setInterval(() => void cargar(true), REFRESCO_MS);
+    return () => window.clearInterval(id);
+  }, [cargar, autoRefresh]);
+
+  useEffect(() => {
     if (!versionAjustes) return;
-    // Con indicador de carga: tras avanzar en Replay se ve que está recalculando.
     void cargar(false);
-    const id = window.setTimeout(() => void cargar(true), 5000);
-    return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [versionAjustes]);
 
-  useEventosWs({ onCuadroActualizado: () => void cargar(true) });
+  useEventosWs({
+    onCuadroActualizado: () => {
+      if (autoRefresh) void cargar(true);
+    },
+  });
 
   const cambiar = (parcial: Partial<ParametrosPortafolio>) => {
     setPrefs((prev) => {
@@ -209,13 +216,20 @@ export function Portafolio({ versionAjustes = 0, onRadarCambiado }: Props) {
   const gestion = datos?.gestion_riesgo_activa ?? true;
   const avisos = useMemo(() => (datos?.disponible ? avisosPortafolio(datos) : []), [datos]);
   const colsMenuPortafolio = useMemo(
-    () => (datos?.columnas ?? []).map((c) => ({ id: c, etiqueta: c })),
+    () => (datos?.columnas ?? []).filter((c) => c !== 'Veredicto').map((c) => ({ id: c, etiqueta: c })),
     [datos],
+  );
+  const menuPortafolioLimpio = useMemo(
+    () => ({
+      ord: menuPortafolio.ord.filter((r) => r.col !== 'Veredicto'),
+      flt: menuPortafolio.flt.filter((r) => r.col !== 'Veredicto'),
+    }),
+    [menuPortafolio],
   );
   const obtenerValorPortafolio = useCallback((f: Record<string, unknown>, col: string) => f[col], []);
   const filasPortafolio = useMemo(
-    () => aplicarFiltrosYOrden(datos?.filas ?? [], menuPortafolio, obtenerValorPortafolio),
-    [datos, menuPortafolio, obtenerValorPortafolio],
+    () => aplicarFiltrosYOrden(datos?.filas ?? [], menuPortafolioLimpio, obtenerValorPortafolio),
+    [datos, menuPortafolioLimpio, obtenerValorPortafolio],
   );
 
   return (
@@ -286,6 +300,14 @@ export function Portafolio({ versionAjustes = 0, onRadarCambiado }: Props) {
 
       {datos?.disponible ? (
         <>
+          {datos.modo_replay ? (
+            <Alert color="violet" variant="light" py={6}>
+              <Text size="xs">
+                ⏪ <b>Modo Replay:</b> el portafolio usa los veredictos del instante{' '}
+                <b>{datos.replay_ts_iso ? datos.replay_ts_iso.replace('T', ' ').slice(0, 16) + ' NY' : 'actual'}</b>.
+              </Text>
+            </Alert>
+          ) : null}
           <SimpleGrid cols={{ base: 2, md: 4 }}>
             <Kpi
               titulo="Activos"
@@ -321,17 +343,26 @@ export function Portafolio({ versionAjustes = 0, onRadarCambiado }: Props) {
                 columnas={colsMenuPortafolio}
                 filas={datos.filas}
                 obtenerValor={obtenerValorPortafolio}
-                estado={menuPortafolio}
+                estado={menuPortafolioLimpio}
                 onChange={setMenuPortafolio}
               />
               {filasPortafolio.length ? (
-                <TablaRadar
-                  columnas={columnas(datos.columnas, { 'Peso del riesgo': 'Parte del riesgo total que aporta cada activo.' })}
-                  filas={filasPortafolio}
-                  umbralEspacioPct={50}
-                  umbralEspacioAtr={1.5}
-                  etiqueta="Portafolio"
-                />
+                <>
+                  {filasPortafolio.length < datos.filas.length ? (
+                    <Text size="xs" c="dimmed">
+                      Mostrando <b>{filasPortafolio.length}</b> de <b>{datos.filas.length}</b> activos por los filtros de
+                      columna. Las cifras de arriba son del portafolio completo.
+                    </Text>
+                  ) : null}
+                  <TablaRadar
+                    columnas={columnas(datos.columnas, { 'Peso del riesgo': 'Parte del riesgo total que aporta cada activo.' })}
+                    filas={filasPortafolio}
+                    umbralEspacioPct={50}
+                    umbralEspacioAtr={1.5}
+                    etiqueta="Portafolio"
+                    deshabilitarOrdenCabecera
+                  />
+                </>
               ) : (
                 <Alert variant="light">Ningún activo del portafolio cumple los filtros de columna actuales.</Alert>
               )}

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Button, Group, Text } from '@mantine/core';
 import { guardarPlantillaCondicionesApi } from '../api/cliente';
 import type { CondicionesCierre } from '../api/tipos';
+import { limpiarCondicionesVivas } from './condicionesVivas';
 import { mismasCondiciones, resumirCondicionesCierre } from './formato';
 
 /**
@@ -27,13 +28,15 @@ export function PlantillaCierre({
   const [ocupado, setOcupado] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const tplActiva = Boolean(plantilla?.activa);
-  const resumenTpl = resumirCondicionesCierre(plantilla);
+  const resumenTpl = resumirCondicionesCierre(plantilla ? { ...plantilla, marco_eval: '' } : plantilla);
 
   const guardar = async () => {
     setOcupado(true);
     setError(null);
     try {
-      const r = await guardarPlantillaCondicionesApi(condiciones);
+      const r = await guardarPlantillaCondicionesApi({ ...condiciones, marco_eval: '' });
+      limpiarCondicionesVivas();
+      window.dispatchEvent(new CustomEvent('warren:plantilla-condiciones-actualizada'));
       onGuardada(r.mensaje, r.condiciones);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'No se pudo guardar la plantilla.');
@@ -106,7 +109,12 @@ export function PlantillaCierre({
           </Button>
         ) : null}
         {mostrarCargar && plantilla ? (
-          <Button size="xs" variant="default" title={`Carga la plantilla activa (${resumenTpl}) en este editor.`} onClick={() => onCargar?.({ ...plantilla })}>
+          <Button
+            size="xs"
+            variant="default"
+            title={`Carga la plantilla activa (${resumenTpl}) en este editor.`}
+            onClick={() => onCargar?.({ ...plantilla, marco_eval: '' })}
+          >
             📥 Cargar plantilla
           </Button>
         ) : null}

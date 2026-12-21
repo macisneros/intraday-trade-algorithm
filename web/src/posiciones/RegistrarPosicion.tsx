@@ -24,6 +24,7 @@ import type {
 } from '../api/tipos';
 import { EditorCondicionesCierre } from './EditorCondicionesCierre';
 import { PlantillaCierre } from './PlantillaCierre';
+import { publicarCondicionesVivas } from './condicionesVivas';
 import {
   CONDICIONES_CIERRE_DEFECTO,
   MARCOS_CONDICION,
@@ -43,6 +44,10 @@ export function RegistrarPosicion({
   limiteDiario,
   marcosCondicion = MARCOS_CONDICION,
   defaultAbierto = false,
+  modoReplay = false,
+  replayOperacionesFicticias = false,
+  replayTsIso = '',
+  syncCondToken = 0,
   onExito,
   onError,
 }: {
@@ -55,11 +60,19 @@ export function RegistrarPosicion({
   limiteDiario?: LimiteDiarioPos;
   marcosCondicion?: string[];
   defaultAbierto?: boolean;
+  modoReplay?: boolean;
+  replayOperacionesFicticias?: boolean;
+  replayTsIso?: string;
+  syncCondToken?: number;
   onExito: (mensaje: string) => void;
   onError: (mensaje: string) => void;
 }) {
-  const [ficticia, setFicticia] = useState(false);
-  const [origen, setOrigen] = useState<'radar' | 'manual'>(tickersRadar.length ? 'radar' : 'manual');
+  const esReplayFicticio = Boolean(modoReplay && replayOperacionesFicticias);
+  const bloquearRadarReplay = Boolean(modoReplay && !replayOperacionesFicticias);
+  const [ficticia, setFicticia] = useState(esReplayFicticio);
+  const [origen, setOrigen] = useState<'radar' | 'manual'>(
+    !bloquearRadarReplay && tickersRadar.length ? 'radar' : 'manual',
+  );
   const [modoTamano, setModoTamano] = useState<'Acciones' | 'Monto ($)'>('Acciones');
   const [modoTickerManual, setModoTickerManual] = useState<'manual' | 'cache'>('manual');
 
@@ -78,7 +91,10 @@ export function RegistrarPosicion({
   const [entradaTsRadar, setEntradaTsRadar] = useState<string | null>(null);
   const [nota, setNota] = useState<string>('');
 
-  const [condiciones, setCondiciones] = useState<CondicionesCierre>(condDefault ?? CONDICIONES_CIERRE_DEFECTO);
+  const [condiciones, setCondiciones] = useState<CondicionesCierre>(() => ({
+    ...(condDefault ?? CONDICIONES_CIERRE_DEFECTO),
+    marco_eval: '',
+  }));
   const [modoExistente, setModoExistente] = useState<'separada' | 'promediar'>('separada');
   const [promediarId, setPromediarId] = useState<string>('');
 
@@ -96,11 +112,40 @@ export function RegistrarPosicion({
   }, [tickerRadar, tickersRadar]);
 
   useEffect(() => {
+    setFicticia(esReplayFicticio);
+  }, [esReplayFicticio]);
+
+  useEffect(() => {
+    if (bloquearRadarReplay && origen === 'radar') setOrigen('manual');
+  }, [bloquearRadarReplay, origen]);
+
+  // Sincronizar plantilla por defecto de condiciones cuando se guarda/desactiva o se aplica un Chunckie.
+  const sigCondDef = JSON.stringify(condDefault ?? null);
+  useEffect(() => {
+    if (condDefault) setCondiciones({ ...condDefault, marco_eval: '' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sigCondDef, syncCondToken]);
+
+  // Fix: al elegir "Cargar desde caché", rellenar tickerManual con el primero si está vacío.
+  useEffect(() => {
+    if (modoTickerManual === 'cache' && !tickerManual && tickersCache.length > 0) {
+      setTickerManual(tickersCache[0]);
+    }
+  }, [modoTickerManual, tickerManual, tickersCache]);
+
+  useEffect(() => {
     if (!fechaNy && horarioMercado?.fecha_default) setFechaNy(horarioMercado.fecha_default);
     if (!horaNy && horarioMercado?.hora_default) setHoraNy(horarioMercado.hora_default);
   }, [fechaNy, horaNy, horarioMercado]);
 
-  // Cargar plan sugerido al elegir ticker del radar o cambiar dirección/ficticia en modo radar
+  // En Replay Backtesting, sincronizar fecha/hora manual al avanzar o retroceder velas.
+  useEffect(() => {
+    if (!esReplayFicticio) return;
+    if (horarioMercado?.fecha_default) setFechaNy(horarioMercado.fecha_default);
+    if (horarioMercado?.hora_default) setHoraNy(horarioMercado.hora_default);
+  }, [esReplayFicticio, replayTsIso, horarioMercado?.fecha_default, horarioMercado?.hora_default]);
+
+  // Cargar plan sugerido al elegir ticker del radar, cambiar ficticia o avanzar velas en Replay.
   useEffect(() => {
     if (origen !== 'radar' || !tickerRadar) return;
     const ctrl = new AbortController();
@@ -122,7 +167,7 @@ export function RegistrarPosicion({
         // Silencioso si se aborta o no hay plan disponible.
       });
     return () => ctrl.abort();
-  }, [origen, tickerRadar, ficticia]);
+  }, [origen, tickerRadar, ficticia, replayTsIso]);
 
   // Recalcular cantidad desde monto mediante el backend (`nucleo/posiciones_logica.py`)
   useEffect(() => {
@@ -177,7 +222,18 @@ export function RegistrarPosicion({
 
   const erroresCond = esPromediar ? [] : validarCondicionesCierre(condiciones);
   const fueraHorarioActual = Boolean(horarioMercado && !horarioMercado.en_horario_regular);
-  const limiteDiarioAlcanzado = Boolean(!ficticia && limiteDiario?.alcanzado);
+  const manualFueraHorario = useMemo(() => {
+    if (origen !== 'manual' || !fechaNy || !horaNy) return false;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fechaNy);
+    const h = /^(\d{2}):(\d{2})/.exec(horaNy);
+    if (!m || !h) return false;
+    const dia = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))).getUTCDay();
+    if (dia === 0 || dia === 6) return true;
+    const mins = Number(h[1]) * 60 + Number(h[2]);
+    return mins < 9 * 60 + 30 || mins > 16 * 60;
+  }, [origen, fechaNy, horaNy]);
+  const requiereFueraMercado = origen === 'radar' ? fueraHorarioActual : manualFueraHorario;
+  const limiteDiarioAlcanzado = Boolean(!(esReplayFicticio ? true : ficticia) && limiteDiario?.alcanzado);
   const capDisp = ficticia
     ? (paramsRiesgo?.capital_disponible_ficticia ?? paramsRiesgo?.capital ?? 25000)
     : (paramsRiesgo?.capital_disponible_real ?? paramsRiesgo?.capital ?? 25000);
@@ -203,7 +259,7 @@ export function RegistrarPosicion({
     try {
       const entradaTs =
         origen === 'radar'
-          ? entradaTsRadar
+          ? (esReplayFicticio && replayTsIso) || entradaTsRadar
           : fechaNy && horaNy
             ? `${fechaNy}T${horaNy}:00`
             : null;
@@ -220,11 +276,11 @@ export function RegistrarPosicion({
         setup,
         entrada_ts: entradaTs,
         nota,
-        ficticia,
-        condiciones_cierre: esPromediar ? null : condiciones,
+        ficticia: esReplayFicticio ? true : ficticia,
+        condiciones_cierre: esPromediar ? null : { ...condiciones, marco_eval: '' },
         promediar_pos_id: esPromediar && posProm ? posProm.id : null,
         ignorar_limites_riesgo: forzarRiesgo,
-        permitir_fuera_mercado: fueraMercado || origen === 'manual',
+        permitir_fuera_mercado: fueraMercado,
         permitir_duplicado: existentesMismoTicker.length > 0 && !esPromediar,
         // Como Streamlit: un ticker escrito a mano se comprueba en el mercado antes de registrarlo.
         validar_ticker_mercado: origen === 'manual',
@@ -236,6 +292,8 @@ export function RegistrarPosicion({
         setTp(0);
       }
       setForzarRiesgo(false);
+      setForzarLimiteDiario(false);
+      setFueraMercado(false);
       onExito(r.mensaje);
     } catch (e) {
       onError(e instanceof Error ? e.message : 'No se pudo registrar la posición.');
@@ -249,7 +307,7 @@ export function RegistrarPosicion({
     precioEntrada <= 0 ||
     (modoTamano === 'Monto ($)' ? Boolean(calcMonto?.error) || montoUsd <= 0 : cantidad <= 0) ||
     erroresCond.length > 0 ||
-    (origen === 'radar' && fueraHorarioActual && !fueraMercado) ||
+    (requiereFueraMercado && !fueraMercado) ||
     (limiteDiarioAlcanzado && !forzarLimiteDiario);
 
   const labelBoton = esPromediar
@@ -277,18 +335,27 @@ export function RegistrarPosicion({
                 onChange={(v) => setOrigen(v === 'radar' ? 'radar' : 'manual')}
               >
                 <Group mt={4} gap="md">
-                  <Radio value="radar" label="Desde señal / radar" disabled={!tickersRadar.length} />
+                  <Radio value="radar" label="Desde señal / radar" disabled={bloquearRadarReplay || !tickersRadar.length} />
                   <Radio value="manual" label="Entrada manual (ticker y fecha/hora)" />
                 </Group>
               </Radio.Group>
 
               <Checkbox
                 label="🧪 Marcar como posición Ficticia (simulación / backtesting)"
-                checked={ficticia}
+                checked={esReplayFicticio ? true : ficticia}
+                disabled={esReplayFicticio}
                 onChange={(e) => setFicticia(e.currentTarget.checked)}
                 mt="md"
               />
             </Group>
+
+            {bloquearRadarReplay ? (
+              <Alert color="violet" variant="light" py={6}>
+                ⏪ Modo Replay sin backtesting: el alta <b>Desde señal / radar</b> está bloqueada para evitar abrir
+                posiciones reales con precios históricos. Activa <b>🧪 Operaciones ficticias</b> en Ajustes → Modo Replay si
+                quieres practicar.
+              </Alert>
+            ) : null}
 
             {ficticia ? (
               <Alert color="violet" variant="light" py={6}>
@@ -381,7 +448,9 @@ export function RegistrarPosicion({
                 step={0.05}
                 decimalScale={2}
                 value={precioEntrada}
-                onChange={(v) => setPrecioEntrada(typeof v === 'number' ? v : 0.01)}
+                onChange={(v) => {
+                  if (typeof v === 'number' && Number.isFinite(v)) setPrecioEntrada(v);
+                }}
                 size="xs"
               />
 
@@ -392,7 +461,9 @@ export function RegistrarPosicion({
                   step={50}
                   decimalScale={2}
                   value={montoUsd}
-                  onChange={(v) => setMontoUsd(typeof v === 'number' ? v : 1)}
+                  onChange={(v) => {
+                    if (typeof v === 'number' && Number.isFinite(v)) setMontoUsd(v);
+                  }}
                   size="xs"
                 />
               ) : (
@@ -402,7 +473,9 @@ export function RegistrarPosicion({
                   step={1}
                   decimalScale={2}
                   value={cantidad}
-                  onChange={(v) => setCantidad(typeof v === 'number' ? v : 1)}
+                  onChange={(v) => {
+                    if (typeof v === 'number' && Number.isFinite(v)) setCantidad(v);
+                  }}
                   size="xs"
                 />
               )}
@@ -413,7 +486,9 @@ export function RegistrarPosicion({
                 step={0.05}
                 decimalScale={2}
                 value={sl}
-                onChange={(v) => setSl(typeof v === 'number' ? v : 0)}
+                onChange={(v) => {
+                  if (typeof v === 'number' && Number.isFinite(v)) setSl(v);
+                }}
                 size="xs"
               />
               <NumberInput
@@ -422,7 +497,9 @@ export function RegistrarPosicion({
                 step={0.05}
                 decimalScale={2}
                 value={tp}
-                onChange={(v) => setTp(typeof v === 'number' ? v : 0)}
+                onChange={(v) => {
+                  if (typeof v === 'number' && Number.isFinite(v)) setTp(v);
+                }}
                 size="xs"
               />
             </SimpleGrid>
@@ -535,10 +612,13 @@ export function RegistrarPosicion({
               onChange={(e) => setForzarRiesgo(e.currentTarget.checked)}
             />
 
-            {fueraHorarioActual ? (
+            {requiereFueraMercado ? (
               <Stack gap={6}>
                 <Alert color="orange" variant="light" py={6}>
-                  🕒 {horarioMercado?.motivo}
+                  🕒{' '}
+                  {origen === 'manual'
+                    ? `La fecha/hora elegida (${fechaNy} ${horaNy} NY) está fuera del horario regular (L–V 09:30–16:00 NY).`
+                    : horarioMercado?.motivo}
                 </Alert>
                 <Checkbox
                   size="xs"
@@ -566,10 +646,11 @@ export function RegistrarPosicion({
             {!esPromediar ? (
               <EditorCondicionesCierre
                 valor={condiciones}
-                onChange={setCondiciones}
+                onChange={(nuevo) => {
+                  setCondiciones(nuevo);
+                  publicarCondicionesVivas(nuevo);
+                }}
                 direccion={direccion}
-                marcoDefault={marco}
-                marcos={marcosCondicion}
                 desaceleracionActiva={paramsRiesgo?.desaceleracion_activa ?? true}
               />
             ) : null}

@@ -1,6 +1,6 @@
 import { Alert, Checkbox, NumberInput, Select, SimpleGrid, Stack, Text } from '@mantine/core';
 import type { CondicionesCierre } from '../api/tipos';
-import { MARCOS_CONDICION, advertenciasCondicionesCierre, validarCondicionesCierre } from './formato';
+import { advertenciasCondicionesCierre, validarCondicionesCierre } from './formato';
 
 const OPC_LOGICA = [
   { value: 'O', label: 'O (la primera que se cumpla)' },
@@ -11,26 +11,21 @@ export function EditorCondicionesCierre({
   valor,
   onChange,
   direccion,
-  marcoDefault,
-  marcos = MARCOS_CONDICION,
   desaceleracionActiva = true,
 }: {
   valor: CondicionesCierre;
   onChange: (nuevo: CondicionesCierre) => void;
   direccion: 'LONG' | 'SHORT';
-  marcoDefault: string;
-  marcos?: string[];
   desaceleracionActiva?: boolean;
 }) {
   const dir = direccion === 'SHORT' ? 'SHORT' : 'LONG';
   const etqDesac = dir === 'LONG' ? 'COMPRA DESACELERANDO' : 'VENTA DESACELERANDO';
   const etqContra = dir === 'LONG' ? 'Señal contraria (VENTA)' : 'Señal contraria (COMPRA)';
-  const marcoActual = valor.marco_eval && marcos.includes(valor.marco_eval) ? valor.marco_eval : marcos.includes(marcoDefault) ? marcoDefault : '5m';
   const errores = validarCondicionesCierre(valor);
   const avisos = advertenciasCondicionesCierre(valor);
 
   const actualizar = (parcial: Partial<CondicionesCierre>) => {
-    onChange({ ...valor, marco_eval: marcoActual, ...parcial });
+    onChange({ ...valor, marco_eval: '', ...parcial });
   };
 
   return (
@@ -38,28 +33,18 @@ export function EditorCondicionesCierre({
       <Checkbox
         label="⚡ Activar cierre por condiciones del motor Warren"
         checked={valor.activa}
-        onChange={(e) => actualizar({ activa: e.currentTarget.checked, marco_eval: marcoActual })}
+        onChange={(e) => actualizar({ activa: e.currentTarget.checked })}
       />
       {valor.activa ? (
         <Stack gap="xs" pl="sm" style={{ borderLeft: '2px solid rgba(255,255,255,0.12)' }}>
-          <SimpleGrid cols={{ base: 1, sm: 2 }}>
-            <Select
-              label="Marco temporal a evaluar"
-              data={marcos}
-              value={marcoActual}
-              onChange={(v) => v && actualizar({ marco_eval: v })}
-              allowDeselect={false}
-              size="xs"
-            />
-            <Select
-              label="Combinación de reglas"
-              data={OPC_LOGICA}
-              value={valor.logica}
-              onChange={(v) => (v === 'Y' || v === 'O') && actualizar({ logica: v })}
-              allowDeselect={false}
-              size="xs"
-            />
-          </SimpleGrid>
+          <Select
+            label="Combinación de reglas"
+            data={OPC_LOGICA}
+            value={valor.logica}
+            onChange={(v) => (v === 'Y' || v === 'O') && actualizar({ logica: v })}
+            allowDeselect={false}
+            size="xs"
+          />
 
           <SimpleGrid cols={{ base: 1, sm: 2 }}>
             <Checkbox

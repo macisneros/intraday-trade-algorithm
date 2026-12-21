@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Accordion,
   Alert,
-  Badge,
   Button,
   Group,
   Loader,
@@ -29,16 +28,6 @@ import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { esListaTextos, usePersistente } from '../util/usePersistente';
 
 const REFRESCO_MS = 60_000;
-
-function horaNy(epochSeg: number | null): string {
-  if (!epochSeg) return '';
-  return new Date(epochSeg * 1000).toLocaleString('es', {
-    timeZone: 'America/New_York',
-    weekday: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
 
 function formatearUsd(valor: number): string {
   return valor.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -79,7 +68,7 @@ function AvisoSinVistas({ onEncender, cargando }: { onEncender: () => void; carg
 }
 
 export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number }) {
-  const { marco } = useMarcoGlobal();
+  const { marco, autoRefresh } = useMarcoGlobal();
   const [datos, setDatos] = useState<RadarResponse | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -109,7 +98,7 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
           setFavoritosLocal(r.favoritos);
           const cacheResp = r.tickers_cache ?? [];
           setTickersCacheFallback(cacheResp);
-          if (cacheResp.length > 0) sincronizarCache(cacheResp);
+          sincronizarCache(cacheResp);
           setError(null);
         }
       } catch (e) {
@@ -124,22 +113,27 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
 
   useEffect(() => {
     void cargar();
-    const id = window.setInterval(() => void cargar(true), REFRESCO_MS);
     return () => {
-      window.clearInterval(id);
       abortRef.current?.abort();
     };
   }, [cargar]);
 
-  useEventosWs({ onCuadroActualizado: () => void cargar(true) });
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const id = window.setInterval(() => void cargar(true), REFRESCO_MS);
+    return () => window.clearInterval(id);
+  }, [cargar, autoRefresh]);
+
+  useEventosWs({
+    onCuadroActualizado: () => {
+      if (autoRefresh) void cargar(true);
+    },
+  });
 
   // Tras guardar ajustes: ahora y otra vez cuando el motor ya reevaluó (~3 s).
   useEffect(() => {
     if (!versionAjustes) return;
-    // Con indicador de carga: tras avanzar en Replay se ve que está recalculando.
     void cargar(false);
-    const id = window.setTimeout(() => void cargar(true), 5000);
-    return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [versionAjustes]);
 
@@ -213,21 +207,11 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
 
   return (
     <Stack gap="md">
-      <Group justify="flex-end" align="flex-end" wrap="wrap">
-        <Group gap="xs">
-          {cargando && <Loader size="xs" />}
-          {datos?.descargado_en ? (
-            <Text size="xs" c="dimmed">
-              Velas: {horaNy(datos.descargado_en)} NY
-            </Text>
-          ) : null}
-          {datos && (
-            <Badge variant="dot" color={datos.motor_activo ? 'green' : 'red'} size="sm">
-              {datos.motor_activo ? 'Motor activo' : 'Motor detenido'}
-            </Badge>
-          )}
+      {cargando && !datos && (
+        <Group justify="flex-end">
+          <Loader size="xs" />
         </Group>
-      </Group>
+      )}
 
       {error && (
         <Alert color="red" variant="light" title="No se pudo cargar el radar" withCloseButton onClose={() => setError(null)}>
@@ -361,6 +345,7 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
                   umbralEspacioPct={datos.umbral_espacio_pct}
                   umbralEspacioAtr={datos.umbral_espacio_atr}
                   paginar
+                  deshabilitarOrdenCabecera
                   pieTabla={(vis, ord) => (
                     <BarraGuardarCache
                       tickersVisibles={vis.map((f) => String(f.Ticker ?? '').toUpperCase()).filter(Boolean)}
@@ -393,6 +378,9 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
                   motivoHorario={datos.motivo_horario ?? ''}
                   limiteDiarioAlcanzado={datos.limite_diario_alcanzado ?? false}
                   limiteDiarioMotivos={datos.limite_diario_motivos ?? []}
+                  modoReplay={datos.modo_replay ?? false}
+                  replayOperacionesFicticias={datos.replay_operaciones_ficticias ?? false}
+                  replayTsIso={datos.replay_ts_iso ?? ''}
                   onRegistrada={() => void cargar(true)}
                 />
               )}

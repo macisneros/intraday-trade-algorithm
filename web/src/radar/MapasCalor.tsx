@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActionIcon,
   Alert,
@@ -63,12 +63,13 @@ function leerTamanoHm(): string {
 
 type CatEstado = 'LONG_ALCISTA' | 'NEUTRAL' | 'SHORT_BAJISTA';
 
-function categorizar(val: unknown): CatEstado | null {
+function categorizar(val: unknown): CatEstado {
   const txt = String(val ?? '').trim().toUpperCase();
-  if (txt === 'LONG' || txt === 'ALCISTA') return 'LONG_ALCISTA';
-  if (txt === 'SHORT' || txt === 'BAJISTA') return 'SHORT_BAJISTA';
-  if (txt === 'NEUTRAL') return 'NEUTRAL';
-  return null;
+  if (!txt || txt === '-' || txt === '—') return 'NEUTRAL';
+  const partes = txt.split(/[,/|]/).map((p) => p.trim());
+  if (partes.some((p) => p === 'LONG' || p === 'ALCISTA')) return 'LONG_ALCISTA';
+  if (partes.some((p) => p === 'SHORT' || p === 'BAJISTA')) return 'SHORT_BAJISTA';
+  return 'NEUTRAL';
 }
 
 function textoCelda(val: unknown): { texto: string; clase: 'verde' | 'gris' | 'rojo' } {
@@ -115,7 +116,7 @@ function TablaHeatmap({ titulo, cols, filas }: { titulo: string; cols: string[];
   );
 }
 
-export function MapasCalor({ colsEst, filasEst, colsInd, filasInd, favoritos, tickersCacheFallback }: Props) {
+export const MapasCalor = memo(function MapasCalor({ colsEst, filasEst, colsInd, filasInd, favoritos, tickersCacheFallback }: Props) {
   const [modo, setModo] = useState<string>('Todos los activos');
   const [especificos, setEspecificos] = useState<string[]>([]);
   const [orden, setOrden] = useState<string>('Sin ordenamiento');
@@ -200,6 +201,7 @@ export function MapasCalor({ colsEst, filasEst, colsInd, filasInd, favoritos, ti
     onAplicar: (tks) => {
       setEspecificos(tks);
       setPagina(1);
+      persistirFiltros({ especificos: tks });
     },
   });
 
@@ -229,9 +231,13 @@ export function MapasCalor({ colsEst, filasEst, colsInd, filasInd, favoritos, ti
       .filter((x): x is { tk: string; est: FilaRadar; ind: FilaRadar } => Boolean(x));
 
     if (modo === 'Solo favoritos') {
-      pares = pares.filter((p) => favSet.has(p.tk));
+      const ordenFav = favoritos.map((t) => t.toUpperCase());
+      const porTk = new Map(pares.filter((p) => favSet.has(p.tk)).map((p) => [p.tk, p]));
+      pares = ordenFav.map((t) => porTk.get(t)).filter((x): x is { tk: string; est: FilaRadar; ind: FilaRadar } => Boolean(x));
     } else if (modo === 'Activos en específico') {
-      pares = pares.filter((p) => espSet.has(p.tk));
+      const ordenEsp = especificos.map((t) => t.toUpperCase());
+      const porTk = new Map(pares.filter((p) => espSet.has(p.tk)).map((p) => [p.tk, p]));
+      pares = ordenEsp.map((t) => porTk.get(t)).filter((x): x is { tk: string; est: FilaRadar; ind: FilaRadar } => Boolean(x));
     }
 
     if (subconjuntos.length > 0) {
@@ -471,4 +477,4 @@ export function MapasCalor({ colsEst, filasEst, colsInd, filasInd, favoritos, ti
       )}
     </Stack>
   );
-}
+});

@@ -10,7 +10,6 @@ import {
   Loader,
   MultiSelect,
   Paper,
-  SegmentedControl,
   Stack,
   Switch,
   Text,
@@ -24,21 +23,28 @@ import {
   obtenerPresets,
 } from '../api/cliente';
 import type { PresetsResponse } from '../api/tipos';
-import { MARCOS } from './campos';
+import { useMarcoGlobal } from '../marco/useMarcoGlobal';
+import { limpiarCondicionesVivas, useCondicionesVivas } from '../posiciones/condicionesVivas';
+import {
+  CONDICIONES_CIERRE_DEFECTO,
+  resumirCondicionesCierre,
+  validarCondicionesCierre,
+} from '../posiciones/formato';
 
 interface Props {
-  marcoInicial: string;
+  valoresVivos?: Record<string, unknown>;
   onAplicado: () => void;
 }
 
-export function SeccionPresets({ marcoInicial, onAplicado }: Props) {
+export function SeccionPresets({ valoresVivos, onAplicado }: Props) {
+  const { marco: marcoDestino } = useMarcoGlobal();
+  const condViva = useCondicionesVivas();
   const [datos, setDatos] = useState<PresetsResponse | null>(null);
   const [cargando, setCargando] = useState(true);
   const [ocupado, setOcupado] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ color: string; texto: string } | null>(null);
   const [seleccionados, setSeleccionados] = useState<string[]>([]);
-  const [marcoDestino, setMarcoDestino] = useState<string>(marcoInicial || '5m');
   const [activarSecciones, setActivarSecciones] = useState(true);
   const [puedeDeshacer, setPuedeDeshacer] = useState(false);
   const [editandoNombre, setEditandoNombre] = useState<string | null>(null);
@@ -50,6 +56,7 @@ export function SeccionPresets({ marcoInicial, onAplicado }: Props) {
     try {
       const r = await obtenerPresets(signal);
       setDatos(r);
+      setPuedeDeshacer(Boolean(r.puede_deshacer));
       setSeleccionados((prev) => prev.filter((n) => r.presets.some((p) => p.nombre === n)));
       setError(null);
     } catch (e) {
@@ -64,8 +71,27 @@ export function SeccionPresets({ marcoInicial, onAplicado }: Props) {
   useEffect(() => {
     const ctrl = new AbortController();
     void cargar(ctrl.signal);
-    return () => ctrl.abort();
+    const onRefrescar = () => void cargar();
+    window.addEventListener('warren:plantilla-condiciones-actualizada', onRefrescar);
+    window.addEventListener('warren:config-actualizada', onRefrescar);
+    return () => {
+      ctrl.abort();
+      window.removeEventListener('warren:plantilla-condiciones-actualizada', onRefrescar);
+      window.removeEventListener('warren:config-actualizada', onRefrescar);
+    };
   }, [cargar]);
+
+  const condEfectiva = useMemo(
+    () => ({
+      ...(condViva ?? datos?.condiciones_cierre_actual ?? CONDICIONES_CIERRE_DEFECTO),
+      marco_eval: '',
+    }),
+    [condViva, datos?.condiciones_cierre_actual],
+  );
+  const erroresCondPos = useMemo(
+    () => (nuevasSecciones.includes('condiciones_pos') ? validarCondicionesCierre(condEfectiva) : []),
+    [nuevasSecciones, condEfectiva],
+  );
 
   const opcionesSecciones = useMemo(() => {
     const mapa = datos?.secciones_disponibles ?? {};
@@ -113,7 +139,9 @@ export function SeccionPresets({ marcoInicial, onAplicado }: Props) {
         marco: marcoDestino,
         activar_secciones: activarSecciones,
       });
+      limpiarCondicionesVivas();
       setPuedeDeshacer(true);
+      await cargar();
       setFeedback({
         color: 'green',
         texto: `✅ ${r.mensaje}${r.motor_avisado ? ' El motor reevaluará en unos segundos.' : ''}`,
@@ -131,7 +159,9 @@ export function SeccionPresets({ marcoInicial, onAplicado }: Props) {
     setFeedback(null);
     try {
       const r = await deshacerPresetApi();
+      limpiarCondicionesVivas();
       setPuedeDeshacer(false);
+      await cargar();
       setFeedback({ color: 'blue', texto: r.mensaje });
       onAplicado();
     } catch (e) {
@@ -141,20 +171,36 @@ export function SeccionPresets({ marcoInicial, onAplicado }: Props) {
     }
   };
 
+  const nombreDuplicado = useMemo(() => {
+    const nom = nuevoNombre.trim().toLowerCase();
+    if (!nom || editandoNombre) return null;
+    return datos?.presets.find((p) => p.nombre.toLowerCase() === nom)?.nombre ?? null;
+  }, [nuevoNombre, editandoNombre, datos]);
+
   const guardar = async () => {
     const nom = (editandoNombre ?? nuevoNombre).trim();
-    if (!nom || !nuevasSecciones.length) return;
+    if (!nom || !nuevasSecciones.length || nombreDuplicado || erroresCondPos.length > 0) return;
     setOcupado(true);
     setFeedback(null);
+    const eraEdicion = Boolean(editandoNombre);
     try {
-      await guardarPresetApi({ nombre: nom, secciones: nuevasSecciones, marco: marcoDestino });
+      await guardarPresetApi({
+        nombre: nom,
+        secciones: nuevasSecciones,
+        marco: marcoDestino,
+        valores_vivos: {
+          ...(valoresVivos ?? {}),
+          condiciones_cierre_default: condEfectiva,
+        },
+        actualizar: eraEdicion,
+      });
       setNuevoNombre('');
       setNuevasSecciones([]);
       setEditandoNombre(null);
       await cargar();
       setFeedback({
         color: 'green',
-        texto: `✅ Chunckie «${nom}» ${editandoNombre ? 'actualizado' : 'guardado'} desde la configuración actual (${marcoDestino}).`,
+        texto: `✅ Chunckie «${nom}» ${eraEdicion ? 'actualizado' : 'guardado'} con tu configuración actual (${marcoDestino}).`,
       });
     } catch (e) {
       setFeedback({ color: 'red', texto: e instanceof Error ? e.message : 'No se pudo guardar.' });
@@ -187,16 +233,9 @@ export function SeccionPresets({ marcoInicial, onAplicado }: Props) {
   return (
     <Stack gap="xs">
       <Text size="xs" c="dimmed">
-        Guarda o compone capas parciales de tu configuración («Chunckies»). Al aplicar varios en orden, prevalece el último cuando comparten sección.
+        Guarda o compone capas parciales de tu configuración («Chunckies») en el marco activo (<b>{marcoDestino}</b>). Al
+        aplicar varios en orden, prevalece el último cuando comparten sección.
       </Text>
-
-      <SegmentedControl
-        size="xs"
-        value={marcoDestino}
-        onChange={setMarcoDestino}
-        data={MARCOS.map((m) => ({ value: m, label: m }))}
-        aria-label="Marco de los presets"
-      />
 
       {error && (
         <Alert color="red" variant="light" p="xs">
@@ -296,7 +335,7 @@ export function SeccionPresets({ marcoInicial, onAplicado }: Props) {
             size="xs"
             variant="light"
             loading={ocupado}
-            disabled={!seleccionados.length || Boolean(editandoNombre)}
+            disabled={!seleccionados.length || (editandoNombre !== null && seleccionados.includes(editandoNombre))}
             onClick={() => void aplicar()}
           >
             ⚡ Aplicar {seleccionados.length || ''} Chunckie{seleccionados.length === 1 ? '' : 's'} en {marcoDestino}
@@ -321,10 +360,27 @@ export function SeccionPresets({ marcoInicial, onAplicado }: Props) {
         disabled={Boolean(editandoNombre)}
         value={nuevoNombre}
         onChange={(e) => setNuevoNombre(e.currentTarget.value)}
+        error={
+          nombreDuplicado
+            ? `El nombre «${nombreDuplicado}» ya existe. Elige otro o pulsa ✏️ para actualizarlo.`
+            : undefined
+        }
       />
+      <Group grow gap="xs">
+        <Button
+          size="compact-xs"
+          variant="default"
+          onClick={() => setNuevasSecciones(opcionesSecciones.map((o) => o.value))}
+        >
+          Todas
+        </Button>
+        <Button size="compact-xs" variant="default" onClick={() => setNuevasSecciones([])}>
+          Limpiar
+        </Button>
+      </Group>
       <MultiSelect
         size="xs"
-        label="Secciones a incluir (desde tu config guardada)"
+        label="Secciones a incluir (captura tu configuración actual)"
         placeholder="Elige una o más secciones…"
         data={opcionesSecciones}
         value={nuevasSecciones}
@@ -332,6 +388,26 @@ export function SeccionPresets({ marcoInicial, onAplicado }: Props) {
         searchable
         clearable
       />
+      {nuevasSecciones.includes('condiciones_pos') ? (
+        erroresCondPos.length > 0 ? (
+          <Alert color="red" variant="light" p="xs">
+            <Text size="xs">
+              ⚠️ Las reglas activas de cierre en <b>6️⃣ Posiciones</b> tienen un error: {erroresCondPos[0]}
+            </Text>
+          </Alert>
+        ) : condEfectiva.activa ? (
+          <Text size="xs" c="dimmed">
+            ⚡ Capturará: <b>{resumirCondicionesCierre(condEfectiva)}</b>
+          </Text>
+        ) : (
+          <Alert color="yellow" variant="light" p="xs">
+            <Text size="xs">
+              ⚠️ Capturará: <b>Desactivada</b>. Marca primero las reglas en <b>6️⃣ Posiciones</b> (Registrar posición o
+              Gestionar posición abierta).
+            </Text>
+          </Alert>
+        )
+      ) : null}
       <Group grow gap="xs">
         {editandoNombre && (
           <Button
@@ -349,7 +425,7 @@ export function SeccionPresets({ marcoInicial, onAplicado }: Props) {
         <Button
           size="xs"
           loading={ocupado}
-          disabled={!nuevoNombre.trim() || !nuevasSecciones.length}
+          disabled={!nuevoNombre.trim() || !nuevasSecciones.length || Boolean(nombreDuplicado) || erroresCondPos.length > 0}
           onClick={() => void guardar()}
         >
           💾 {editandoNombre ? 'Actualizar Chunckie' : 'Guardar Chunckie'}

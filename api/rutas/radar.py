@@ -15,6 +15,7 @@ import logging
 import os
 import threading
 from collections import OrderedDict
+from datetime import datetime
 
 import pandas as pd
 from fastapi import APIRouter, Request
@@ -30,6 +31,8 @@ from api.rutas.ajustes import _exigir_origen_local
 from api.seguridad import sanear_json
 from nucleo import config_por_marco, motor_estado, ticker_cache_disco
 from nucleo import cuadro_ejecucion as ce
+from nucleo.firmas_eval import CLAVES_IGNORAR_EVAL
+from sync_scheduler import TZ_NY
 
 router = APIRouter(prefix="/api", tags=["radar"])
 
@@ -91,18 +94,114 @@ _AYUDA_ESPACIO_USD = (
     "cuenta como obstáculo si está activada **Incluir ORB High/Low como obstáculos** en el sidebar."
 )
 
-_CACHE_MAX = 12
+_CACHE_MAX = 24
 _CACHE_LOCK = threading.Lock()
 _CACHE_EVAL: "OrderedDict[tuple, tuple]" = OrderedDict()
 _CACHE_CAL: "OrderedDict[tuple, dict | None]" = OrderedDict()
+_CACHE_SCANNER: "OrderedDict[tuple, pd.DataFrame]" = OrderedDict()
+_CACHE_RESP_RADAR: "OrderedDict[tuple, RadarResponse]" = OrderedDict()
 _CALCULO_LOCK = threading.Lock()
+_STREAMLIT_SILENCIADO = False
+_PRECALENTAR_LOCK = threading.Lock()
+_PRECALENTAR_ULTIMA_CLAVE: tuple | None = None
+_MARCOS_PRECALENTAR = ("5m", "15m", "1h", "4h", "1D", "1W")
+
+
+def _stat_sig(ruta) -> tuple[int, int, int] | None:
+    try:
+        st = os.stat(ruta)
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
 
 def limpiar_cache_radar() -> None:
     """Vacía las cachés en memoria (útil en pruebas)."""
+    global _PRECALENTAR_ULTIMA_CLAVE
     with _CACHE_LOCK:
         _CACHE_EVAL.clear()
         _CACHE_CAL.clear()
+        _CACHE_SCANNER.clear()
+        _CACHE_RESP_RADAR.clear()
+        _CACHE_RECORTADO.clear()
+    with _PRECALENTAR_LOCK:
+        _PRECALENTAR_ULTIMA_CLAVE = None
+
+
+def _precalentar_marcos_en_fondo(datos_id: str | None, paquete: dict, foto: dict, marco_actual: str) -> None:
+    """Pre-calcula `_CACHE_EVAL` para los otros 5 marcos en un hilo de fondo sin competir con peticiones activas."""
+    global _PRECALENTAR_ULTIMA_CLAVE
+    if not datos_id:
+        return
+    foto_sig = _stat_sig(motor_estado.ruta_foto_config())
+    clave_pre = (str(datos_id), foto_sig)
+    with _PRECALENTAR_LOCK:
+        if _PRECALENTAR_ULTIMA_CLAVE == clave_pre:
+            return
+        _PRECALENTAR_ULTIMA_CLAVE = clave_pre
+
+    def _worker() -> None:
+        import time as _time
+        from api import replay_precalculo
+
+        try:
+            params_base = dict(foto.get("params") or {})
+            params_base["modo_replay"] = False
+            datos_mtf_raw = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
+            if not datos_mtf_raw:
+                return
+            for m in _MARCOS_PRECALENTAR:
+                if m == marco_actual:
+                    continue
+                # Aborta si llegó un nuevo paquete o cambió la config.
+                with _PRECALENTAR_LOCK:
+                    if _PRECALENTAR_ULTIMA_CLAVE != clave_pre:
+                        return
+                # Espera brevemente si hay peticiones HTTP activas para no quitar CPU a la UI.
+                espera_fin = _time.monotonic() + 15.0
+                while _time.monotonic() < espera_fin:
+                    with replay_precalculo._COND:
+                        if replay_precalculo._ESTADO.get("activas", 0) == 0:
+                            break
+                    _time.sleep(0.2)
+                sel = _params_de_marco(params_base, foto, m)
+                if sel is None:
+                    continue
+                params_m, estado_ui = sel
+                try:
+                    _cuadros_de_marco(paquete, foto, params_m, estado_ui, datos_mtf_raw, m)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, daemon=True, name="api-precalentar-marcos").start()
+
+
+def obtener_ranking_actividad_cacheado(
+    datos_mtf: dict,
+    tickers: list[str],
+    datos_id: str | None = None,
+    replay_ts_iso: str = "",
+    marco_replay: str = "",
+) -> pd.DataFrame:
+    """Ranking de actividad (`IntradayScanner`) cacheado por `(datos_id, replay_ts_iso, marco_replay, tickers)`."""
+    from scanner import IntradayScanner
+
+    clave_tks = tuple(sorted({str(t).strip().upper() for t in tickers if str(t).strip() and str(t).strip().upper() in datos_mtf}))
+    if not clave_tks:
+        return pd.DataFrame()
+    clave = (str(datos_id or ""), str(replay_ts_iso or ""), str(marco_replay or "") if replay_ts_iso else "", clave_tks)
+    if datos_id:
+        hit, val = _cache_get(_CACHE_SCANNER, clave)
+        if hit and isinstance(val, pd.DataFrame):
+            return val
+    df_sc = IntradayScanner.generar_ranking_actividad({tk: datos_mtf[tk] for tk in clave_tks})
+    if not isinstance(df_sc, pd.DataFrame):
+        df_sc = pd.DataFrame()
+    if datos_id:
+        _cache_put(_CACHE_SCANNER, clave, df_sc)
+    return df_sc
 
 
 def _cache_get(cache: OrderedDict, clave):
@@ -124,20 +223,38 @@ def _cache_put(cache: OrderedDict, clave, valor) -> None:
 def _silenciar_avisos_streamlit() -> None:
     """Algunos módulos compartidos importan streamlit; fuera de la interfaz solo dan avisos sin efecto
     («missing ScriptRunContext»). Se silencian como en el motor (`nucleo.ciclo_vivo`)."""
+    global _STREAMLIT_SILENCIADO
+    if _STREAMLIT_SILENCIADO:
+        return
     for nombre in [n for n in list(logging.root.manager.loggerDict) if n.startswith("streamlit")] + [
         "streamlit",
         "streamlit.runtime.scriptrunner_utils.script_run_context",
         "streamlit.runtime.state.session_state_proxy",
     ]:
         logging.getLogger(nombre).setLevel(logging.ERROR)
+    _STREAMLIT_SILENCIADO = True
 
 
 def _no_disponible(marco: str, motivo: str, **extra) -> RadarResponse:
     return RadarResponse(disponible=False, marco=marco, motivo=motivo, **extra)
 
 
-def _unir_marcos(tickers, intra: dict, diario: dict) -> dict:
-    """Velas por activo y marco a partir del paquete publicado (igual que `nucleo.ciclo_vivo`)."""
+_CACHE_RECORTADO: "OrderedDict[tuple, dict]" = OrderedDict()
+
+
+def _unir_marcos(tickers, intra: dict, diario: dict, incluir_extendido: bool | None = None) -> dict:
+    """Velas por activo y marco a partir del paquete publicado (igual que `nucleo.ciclo_vivo`).
+
+    Si `horario_extendido` está desactivado en la configuración actual pero el paquete aún contiene
+    velas de pre/post-mercado (mientras el motor termina de re-descargar), recorta al instante a
+    sesión regular (09:30–15:59 NY) con caché en memoria por paquete para responder en 0 ms.
+    """
+    from nucleo import config_persistencia
+
+    if incluir_extendido is None:
+        cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
+        incluir_extendido = bool(cfg.get("horario_extendido", False))
+
     datos_mtf: dict[str, dict[str, pd.DataFrame]] = {}
     for tk in tickers or []:
         combinado: dict[str, pd.DataFrame] = {}
@@ -147,7 +264,32 @@ def _unir_marcos(tickers, intra: dict, diario: dict) -> dict:
             combinado.update(diario[tk])
         if combinado:
             datos_mtf[tk] = combinado
-    return datos_mtf
+    if incluir_extendido or not datos_mtf:
+        return datos_mtf
+
+    # Comprobar rápido si hay alguna vela intradía fuera de 09:30–15:59 NY.
+    tiene_ext = False
+    for info in datos_mtf.values():
+        df5 = info.get("5m")
+        if isinstance(df5, pd.DataFrame) and not df5.empty and isinstance(df5.index, pd.DatetimeIndex):
+            idx = df5.index.tz_convert("America/New_York") if df5.index.tz is not None else df5.index
+            h_min = int(idx.hour.min())
+            h_max = int(idx.hour.max())
+            if h_min < 9 or h_max >= 16 or (h_min == 9 and int(idx[idx.hour == 9].minute.min()) < 30):
+                tiene_ext = True
+                break
+    if not tiene_ext:
+        return datos_mtf
+
+    clave_rec = (id(intra), id(diario), tuple(sorted(datos_mtf.keys())))
+    hit, rec = _cache_get(_CACHE_RECORTADO, clave_rec)
+    if hit and isinstance(rec, dict):
+        return rec
+    from market_data import YFinanceMultiTimeframeHandler
+
+    recortado = YFinanceMultiTimeframeHandler.recortar_sesion_regular(datos_mtf, incluir_extendido=False)
+    _cache_put(_CACHE_RECORTADO, clave_rec, recortado)
+    return recortado
 
 
 def _params_de_marco(params: dict, foto: dict, marco: str) -> tuple[dict, dict] | None:
@@ -164,10 +306,19 @@ def _params_de_marco(params: dict, foto: dict, marco: str) -> tuple[dict, dict] 
     return params_m, {**estado_ui, **ent["estado_ui"]}
 
 
+def _tiene_evento_macro_horario(params_m: dict) -> bool:
+    if not bool(params_m.get("contexto_macro_activo", True)):
+        return False
+    evs = params_m.get("eventos_macro")
+    if not isinstance(evs, list):
+        return False
+    return any(isinstance(e, dict) and bool(e.get("activo")) and not bool(e.get("todo_el_dia")) for e in evs)
+
+
 def _firma(params_m: dict, estado_ui: dict) -> str:
     return json.dumps(
         {
-            "p": {k: v for k, v in params_m.items() if config_por_marco.es_clave_eval(k) or k == "tickers"},
+            "p": {k: v for k, v in params_m.items() if k not in CLAVES_IGNORAR_EVAL},
             "e": {k: v for k, v in estado_ui.items() if not str(k).startswith("_")},
         },
         sort_keys=True,
@@ -179,20 +330,24 @@ def _firma(params_m: dict, estado_ui: dict) -> str:
 def _tableros_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dict, datos_mtf: dict, marco: str):
     """(advisor, cuadro_ind, cuadro_est, origen). Reutiliza los del motor si coinciden; si no, los evalúa con las velas publicadas."""
     replay_ts = str(params_m.get("replay_ts_iso") or "").strip() if bool(params_m.get("modo_replay")) else ""
+    tiene_evento_horario = _tiene_evento_macro_horario(params_m)
     cuadros = paquete.get("cuadros")
     if (
         not replay_ts
+        and not tiene_evento_horario
         and marco == str((foto.get("params") or {}).get("marco"))
         and isinstance(cuadros, (tuple, list))
         and len(cuadros) >= 3
         and isinstance(cuadros[2], pd.DataFrame)
+        and foto.get("firma_eval") is not None
         and paquete.get("firma_eval") == foto.get("firma_eval")
         and dict(paquete.get("estado_ui") or {}) == dict(foto.get("estado_ui") or {})
     ):
         ind = cuadros[1] if isinstance(cuadros[1], pd.DataFrame) else None
         return cuadros[0], ind, cuadros[2], "motor"
 
-    clave = (str(paquete.get("id")), marco, replay_ts, _firma(params_m, estado_ui))
+    minuto_ev = datetime.now(TZ_NY).strftime("%Y-%m-%d %H:%M") if (tiene_evento_horario and not replay_ts) else ""
+    clave = (str(paquete.get("id")), marco, replay_ts, minuto_ev, _firma(params_m, estado_ui))
     hit, valor = _cache_get(_CACHE_EVAL, clave)
     if hit:
         return valor[0], valor[1], valor[2], "calculado"
@@ -249,7 +404,7 @@ def _cuadro_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dict,
     return cuadro_est, origen
 
 
-def _velas_calibradas(marco: str, firma_r: str, datos_id: str | None):
+def _velas_calibradas(marco: str, firma_r: str, firma_av: str, datos_id: str | None):
     """Muestra de velas actuales ya calculada en 5️⃣ Señales y Calibración para este marco y 1R (si existe).
 
     Igual que la interfaz: el Tablero suma esa muestra al historial grabado cuando ya se calibró con velas.
@@ -260,38 +415,48 @@ def _velas_calibradas(marco: str, firma_r: str, datos_id: str | None):
         from api.rutas import senales as _senales
 
         with _senales._LOCK:
-            df_v = _senales._CACHE_VELAS_CAL.get((str(marco), firma_r, str(datos_id)))
+            df_v = _senales._CACHE_VELAS_CAL.get((str(marco), firma_r, str(firma_av), str(datos_id)))
     except Exception:
         return None
     return df_v if isinstance(df_v, pd.DataFrame) and not df_v.empty else None
 
 
-def _modelo_calibracion(params_m: dict, marco: str, datos_mtf: dict, datos_id: str | None = None) -> dict | None:
+def _modelo_calibracion(
+    params_m: dict,
+    marco: str,
+    datos_mtf: dict,
+    datos_id: str | None = None,
+    replay_ts_iso: str = "",
+) -> dict | None:
     """Modelo de Prob. Éxito desde el historial grabado (+ velas actuales si ya se calibró con ellas en 5️⃣).
 
-    Solo si la base de señales ya existe: así nunca se crea ni se migra nada desde la API.
+    Funciona también si todavía no existe la BD de señales pero ya se calibró con velas en 5️⃣ (paridad Streamlit).
     """
     from advisor.calibracion_probabilidad import CalibradorProbabilidad, resolver_config_r_calibracion
     from signal_history import SignalHistoryManager
 
     try:
-        if not os.path.exists(SignalHistoryManager.ruta_db()):
-            return None
+        ruta_db = SignalHistoryManager.ruta_db()
+        existe_db = os.path.exists(ruta_db)
         cfg_r = resolver_config_r_calibracion(params_m)
         firma_av = str(SignalHistoryManager.construir_snapshot_config(params_m, marco=marco)[1] or "").strip()
-        df_hist = leer_con_reintento(SignalHistoryManager.cargar_historial, por_defecto=None)
+        df_velas = _velas_calibradas(marco, cfg_r["firma"], firma_av, datos_id)
+        if not existe_db and df_velas is None:
+            return None
+        df_hist = leer_con_reintento(SignalHistoryManager.cargar_historial, por_defecto=None) if existe_db else None
         hay_hist = isinstance(df_hist, pd.DataFrame) and not df_hist.empty
-        df_velas = _velas_calibradas(marco, cfg_r["firma"], datos_id)
         if not hay_hist and df_velas is None:
             return None
         clave = (
             str(marco),
             cfg_r["firma"],
             firma_av,
+            _stat_sig(ruta_db) if existe_db else None,
             int(len(df_hist)) if hay_hist else 0,
             str(df_hist["id"].iloc[-1]) if hay_hist and "id" in df_hist.columns else "",
             int(len(df_velas)) if df_velas is not None else 0,
-            str(datos_id or "") if df_velas is not None else "",
+            str(datos_id or ""),
+            str(replay_ts_iso or ""),
         )
         hit, valor = _cache_get(_CACHE_CAL, clave)
         if hit:
@@ -391,9 +556,10 @@ def _posiciones_en_radar(abiertas: list[dict], tickers_tabla: list[str]) -> str 
 
 
 @router.get("/radar/{marco}", response_model=RadarResponse)
-def obtener_radar(marco: str) -> RadarResponse:
+def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
     """KPIs, Favoritos y Cuadro Detallado de Ejecución y Sizing del marco pedido (solo lectura)."""
     import config
+    from nucleo import config_persistencia
     from positions_manager import PositionManager
     from scanner import IntradayScanner
 
@@ -426,6 +592,32 @@ def obtener_radar(marco: str) -> RadarResponse:
         "descargado_en": float(meta["descargado_en"]) if meta.get("descargado_en") is not None else None,
     }
 
+    from api.rutas.replay import aplicar_replay_a_datos, leer_estado_replay_memoria
+    from signal_history import SignalHistoryManager
+
+    en_replay_mem, replay_ts_mem, replay_fict_mem = leer_estado_replay_memoria(params)
+    clave_resp = (
+        str(base["datos_id"] or ""),
+        marco_norm,
+        motor_activo,
+        _stat_sig(motor_estado.ruta_foto_config()),
+        _stat_sig(config_persistencia.ruta_csv()),
+        _stat_sig(PositionManager.ruta_archivo()),
+        _stat_sig(ticker_cache_disco._ruta_archivo_cache()),
+        _stat_sig(SignalHistoryManager.ruta_db()),
+        bool(en_replay_mem),
+        str(replay_ts_mem or ""),
+        bool(replay_fict_mem),
+        bool(sin_heatmaps),
+        datetime.now(TZ_NY).strftime("%Y-%m-%d %H:%M"),
+    )
+    if base["datos_id"]:
+        hit_r, resp_cached = _cache_get(_CACHE_RESP_RADAR, clave_resp)
+        if hit_r and isinstance(resp_cached, RadarResponse):
+            if not en_replay_mem:
+                _precalentar_marcos_en_fondo(base["datos_id"], paquete, foto, marco_norm)
+            return resp_cached
+
     sel = _params_de_marco(params, foto, marco_norm)
     if sel is None:
         return _no_disponible(
@@ -434,19 +626,18 @@ def obtener_radar(marco: str) -> RadarResponse:
             **base,
         )
     params_m, estado_ui = sel
-    datos_mtf = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
-    if not datos_mtf:
+    datos_mtf_raw = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
+    if not datos_mtf_raw:
         return _no_disponible(marco_norm, "El paquete publicado por el motor no tiene velas.", **base)
 
-    from api.rutas.replay import aplicar_replay_a_datos
-
-    datos_mtf, en_replay, replay_ts_iso, replay_fict = aplicar_replay_a_datos(datos_mtf, marco_norm)
+    datos_mtf, en_replay, replay_ts_iso, replay_fict = aplicar_replay_a_datos(datos_mtf_raw, marco_norm)
+    replay_fict_activo = bool(en_replay and replay_fict)
     if en_replay and replay_ts_iso:
         params_m = {
             **params_m,
             "modo_replay": True,
             "replay_ts_iso": replay_ts_iso,
-            "replay_operaciones_ficticias": replay_fict,
+            "replay_operaciones_ficticias": replay_fict_activo,
         }
 
     try:
@@ -456,32 +647,71 @@ def obtener_radar(marco: str) -> RadarResponse:
     if not isinstance(cuadro_est, pd.DataFrame) or cuadro_est.empty:
         return _no_disponible(marco_norm, "No hay activos evaluados en este marco.", **base)
 
+    # Grabación en vivo: igual que Streamlit (`ui/app_replay_retro.py`), si el toggle está activo
+    # fuera de Replay, registra al instante las señales accionables del marco vigente (deduplicadas).
+    if (
+        not en_replay
+        and bool(params_m.get("grabar_senales", False))
+        and marco_norm == str(params.get("marco", marco_norm) or marco_norm)
+    ):
+        try:
+            from signal_history import SignalHistoryManager
+
+            tickers_perm_vivo = SignalHistoryManager.resolver_tickers_permitidos_grabacion(
+                str(params_m.get("grabar_vivo_alcance", "Todos los activos") or "Todos los activos"),
+                tickers_especificos=params_m.get("grabar_vivo_tickers") or [],
+                favoritos=params_m.get("favoritos_ejecucion") or [],
+            )
+            SignalHistoryManager.registrar_senales_desde_cuadro(
+                cuadro_est=cuadro_est,
+                marco=marco_norm,
+                datos_mtf=datos_mtf,
+                cuadro_ind=cuadro_ind,
+                grabar_activo=True,
+                claves_suprimidas=foto.get("claves_suprimidas"),
+                params=params_m,
+                origen="En vivo",
+                tickers_permitidos=tickers_perm_vivo,
+            )
+        except Exception:
+            pass
+
     posiciones = leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or []
     tickers_vis = [str(t).strip().upper() for t in (params_m.get("tickers") or [])]
     try:
-        # Igual que la interfaz: posiciones abiertas evaluadas con las velas y el Cuadro (R actual, SL/TP tocado).
+        # Igual que Streamlit: en Replay las reales se evalúan con datos_mtf_raw y solo las ficticias con Replay.
+        kwargs_eval_pos: dict = {
+            "cuadro_est": (None if en_replay else cuadro_est),
+            "tickers_radar": tickers_vis,
+        }
+        if en_replay:
+            kwargs_eval_pos["datos_mtf_ficticias"] = datos_mtf
+            kwargs_eval_pos["cuadro_est_ficticias"] = cuadro_est
         abiertas = PositionManager.evaluar_posiciones_abiertas(
-            posiciones, datos_mtf, cuadro_est=cuadro_est, tickers_radar=tickers_vis
+            posiciones, datos_mtf_raw, **kwargs_eval_pos
         )
     except Exception:
         abiertas = [
             p for p in posiciones if isinstance(p, dict) and str(p.get("estado", "ABIERTA")).upper() == "ABIERTA"
         ]
-    modelo = _modelo_calibracion(params_m, marco_norm, datos_mtf, base.get("datos_id"))
+    abiertas_pool = [ev for ev in abiertas if bool(ev.get("ficticia", False)) == replay_fict_activo]
+    modelo = _modelo_calibracion(params_m, marco_norm, datos_mtf, base.get("datos_id"), replay_ts_iso if en_replay else "")
     tabla = ce.construir_tabla_ejecucion(
         params=params_m,
         datos_mtf=datos_mtf,
         cuadro_est=cuadro_est,
-        posiciones_abiertas=abiertas,
+        posiciones_abiertas=abiertas_pool,
         modelo_calibracion=modelo,
     )
     df_ej = tabla["df_ejecucion"]
     gestion = bool(tabla["gestion_riesgo_activa"])
 
     # KPIs (mismo cálculo que la fila superior de la app)
-    scanner_df = IntradayScanner.generar_ranking_actividad({tk: datos_mtf[tk] for tk in tickers_vis if tk in datos_mtf})
+    scanner_df = obtener_ranking_actividad_cacheado(
+        datos_mtf, tickers_vis, base.get("datos_id"), replay_ts_iso if en_replay else "", marco_norm if en_replay else ""
+    )
     resumen = PositionManager.resumir_portafolio(
-        [ev for ev in abiertas if not bool(ev.get("ficticia", False))],
+        abiertas_pool,
         [],
         capital_cuenta=float(params_m.get("capital", 25000.0)),
     )
@@ -543,7 +773,18 @@ def obtener_radar(marco: str) -> RadarResponse:
             etiqueta, ayuda = etq["lbl_espacio_col"], etq["help_espacio_col"] + _AYUDA_ESPACIO_USD
         resumen_columnas.append(ColumnaRadar(id=c, etiqueta=etiqueta, ayuda=ayuda, formato=formato))
     ids_res = ["Ticker", *[c.id for c in resumen_columnas]] if "Ticker" in df_ej.columns else []
-    resumen_filas = [sanear_json(f) for f in df_ej[ids_res].to_dict(orient="records")] if resumen_columnas else []
+    veredictos_puros = (
+        dict(zip(cuadro_est["Ticker"].astype(str), cuadro_est["Veredicto"]))
+        if "Ticker" in cuadro_est.columns and "Veredicto" in cuadro_est.columns
+        else {}
+    )
+    resumen_filas = []
+    if resumen_columnas:
+        for f in df_ej[ids_res].to_dict(orient="records"):
+            tk_r = str(f.get("Ticker", ""))
+            if "Veredicto" in f and tk_r in veredictos_puros:
+                f["Veredicto"] = veredictos_puros[tk_r]
+            resumen_filas.append(sanear_json(f))
     disponibles = [str(t) for t in df_ej["Ticker"].tolist()]
     favs_fuente = params_m.get("favoritos_ejecucion")
     if favs_fuente is None:
@@ -557,22 +798,25 @@ def obtener_radar(marco: str) -> RadarResponse:
     )
 
     # Matrices de votos y salud (mapas de calor de estrategias e indicadores)
-    cols_hm_est = [c for c in _COLS_HM_EST if c in cuadro_est.columns]
-    if not cols_hm_est:
-        cols_hm_est = [c for c in cuadro_est.columns if c.startswith("E") and len(c) > 1 and c[1].isdigit()]
-    hm_est_rows = (
-        [sanear_json(f) for f in cuadro_est[["Ticker", *cols_hm_est]].to_dict(orient="records")]
-        if cols_hm_est and "Ticker" in cuadro_est.columns
-        else []
-    )
+    cols_hm_est: list[str] = []
+    hm_est_rows: list[dict] = []
     cols_hm_ind: list[str] = []
     hm_ind_rows: list[dict] = []
-    if isinstance(cuadro_ind, pd.DataFrame) and not cuadro_ind.empty and "Ticker" in cuadro_ind.columns:
-        cols_hm_ind = [c for c in _COLS_HM_IND if c in cuadro_ind.columns]
-        if not cols_hm_ind:
-            cols_hm_ind = [c for c in cuadro_ind.columns if c.startswith("I") and len(c) > 1 and c[1].isdigit()]
-        if cols_hm_ind:
-            hm_ind_rows = [sanear_json(f) for f in cuadro_ind[["Ticker", *cols_hm_ind]].to_dict(orient="records")]
+    if not sin_heatmaps:
+        cols_hm_est = [c for c in _COLS_HM_EST if c in cuadro_est.columns]
+        if not cols_hm_est:
+            cols_hm_est = [c for c in cuadro_est.columns if c.startswith("E") and len(c) > 1 and c[1].isdigit()]
+        hm_est_rows = (
+            [sanear_json(f) for f in cuadro_est[["Ticker", *cols_hm_est]].to_dict(orient="records")]
+            if cols_hm_est and "Ticker" in cuadro_est.columns
+            else []
+        )
+        if isinstance(cuadro_ind, pd.DataFrame) and not cuadro_ind.empty and "Ticker" in cuadro_ind.columns:
+            cols_hm_ind = [c for c in _COLS_HM_IND if c in cuadro_ind.columns]
+            if not cols_hm_ind:
+                cols_hm_ind = [c for c in cuadro_ind.columns if c.startswith("I") and len(c) > 1 and c[1].isdigit()]
+            if cols_hm_ind:
+                hm_ind_rows = [sanear_json(f) for f in cuadro_ind[["Ticker", *cols_hm_ind]].to_dict(orient="records")]
 
     payload_cache = leer_con_reintento(ticker_cache_disco._leer_payload_cache_disco, por_defecto={}) or {}
     tickers_cache = ticker_cache_disco.normalizar_lista_tickers(payload_cache.get("tickers") or [])
@@ -580,20 +824,32 @@ def obtener_radar(marco: str) -> RadarResponse:
     cap_info = tabla.get("cap_info")
     sl_cfg_vivo = tabla.get("sl_cfg_vivo") or {}
     try:
-        estado_mkt = PositionManager.evaluar_horario_mercado_ny(PositionManager.ahora_ny())
+        reloj_mkt = PositionManager.ahora_ny()
+        if replay_fict_activo and replay_ts_iso:
+            reloj_mkt = pd.Timestamp(replay_ts_iso).tz_convert("America/New_York").to_pydatetime()
+        estado_mkt = PositionManager.evaluar_horario_mercado_ny(reloj_mkt)
     except Exception:
         estado_mkt = {"en_horario_regular": True, "motivo": ""}
     try:
         cerradas = [p for p in posiciones if isinstance(p, dict) and str(p.get("estado", "")).upper() == "CERRADA"]
-        lim_d = PositionManager.evaluar_limite_perdida_diaria(
-            posiciones_abiertas=[ev for ev in abiertas if not bool(ev.get("ficticia", False))],
-            posiciones_cerradas=[p for p in cerradas if not bool(p.get("ficticia", False))],
-            params_riesgo=params_m,
+        lim_d = (
+            {"alcanzado": False, "motivos": []}
+            if replay_fict_activo
+            else PositionManager.evaluar_limite_perdida_diaria(
+                abiertas,
+                cerradas,
+                capital_cuenta=float(params_m.get("capital", 25000.0)),
+                activo=bool(gestion and params_m.get("limite_perdida_diaria_activo", False)),
+                tipo_limite=str(params_m.get("limite_perdida_diaria_tipo", "%")),
+                valor_limite=float(params_m.get("limite_perdida_diaria_valor", 2.0)),
+                max_perdidas_seguidas=int(params_m.get("limite_perdidas_seguidas", 0)),
+                incluir_flotante=bool(params_m.get("limite_perdida_incluir_flotante", True)),
+            )
         )
     except Exception:
         lim_d = {"alcanzado": False, "motivos": []}
 
-    return RadarResponse(
+    respuesta = RadarResponse(
         disponible=True,
         marco=marco_norm,
         origen=origen,
@@ -608,7 +864,7 @@ def obtener_radar(marco: str) -> RadarResponse:
         umbral_espacio_pct=float(params_m.get("espacio_min_tp_pct", 50.0)),
         umbral_espacio_atr=float(params_m.get("espacio_min_atr", 1.50)),
         aviso_capital=_aviso_capital(cap_info, sl_cfg_vivo, gestion),
-        posiciones_en_radar=_posiciones_en_radar(abiertas, disponibles),
+        posiciones_en_radar=_posiciones_en_radar(abiertas_pool, disponibles),
         heatmap_estrategias_cols=cols_hm_est,
         heatmap_estrategias=hm_est_rows,
         heatmap_indicadores_cols=cols_hm_ind,
@@ -623,8 +879,16 @@ def obtener_radar(marco: str) -> RadarResponse:
         motivo_horario=str(estado_mkt.get("motivo", "") or ""),
         limite_diario_alcanzado=bool((lim_d or {}).get("alcanzado", False)),
         limite_diario_motivos=[str(x) for x in ((lim_d or {}).get("motivos") or [])],
+        modo_replay=bool(en_replay),
+        replay_ts_iso=str(replay_ts_iso or ""),
+        replay_operaciones_ficticias=replay_fict_activo,
         **base,
     )
+    if base["datos_id"]:
+        _cache_put(_CACHE_RESP_RADAR, clave_resp, respuesta)
+    if not en_replay:
+        _precalentar_marcos_en_fondo(base["datos_id"], paquete, foto, marco_norm)
+    return respuesta
 
 
 @router.get("/cache-tickers")

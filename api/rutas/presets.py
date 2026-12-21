@@ -8,8 +8,9 @@ from api.esquemas import PresetItem, PresetsResponse
 from api.lectura_segura import leer_con_reintento
 from api.rutas.ajustes import _exigir_origen_local
 from api.seguridad import sanear_respuesta
-from nucleo import ajustes_presets
+from nucleo import ajustes_presets, config_persistencia
 from nucleo.presets_manager import PresetManager, SECCIONES_PRESET
+from positions_manager import normalizar_condiciones_cierre
 
 router = APIRouter(prefix="/api", tags=["presets"])
 
@@ -18,6 +19,8 @@ class GuardarPresetBody(BaseModel):
     nombre: str = Field(..., min_length=1, max_length=120)
     secciones: list[str] = Field(..., min_length=1)
     marco: str | None = None
+    valores_vivos: dict | None = None
+    actualizar: bool = False
 
 
 class AplicarPresetsBody(BaseModel):
@@ -50,10 +53,19 @@ def listar_presets() -> PresetsResponse:
         )
 
     secciones = {sec_id: str(meta.get("etiqueta", sec_id)) for sec_id, meta in SECCIONES_PRESET.items()}
+    info_deshacer = ajustes_presets.hay_deshacer_disponible()
+    cfg_act = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={})
+    cond_act = normalizar_condiciones_cierre(
+        cfg_act.get("condiciones_cierre_default") if isinstance(cfg_act, dict) else None
+    )
+    cond_act["marco_eval"] = ""
     return PresetsResponse(
         total=len(items),
         secciones_disponibles=secciones,
         presets=items,
+        puede_deshacer=bool(info_deshacer.get("disponible", False)),
+        deshacer_etiqueta=str(info_deshacer.get("etiqueta", "") or ""),
+        condiciones_cierre_actual=sanear_respuesta(cond_act),
     )
 
 
@@ -66,6 +78,8 @@ def guardar_preset(cuerpo: GuardarPresetBody, request: Request) -> dict:
             nombre=cuerpo.nombre,
             secciones=cuerpo.secciones,
             marco=cuerpo.marco,
+            valores_vivos=cuerpo.valores_vivos,
+            actualizar=cuerpo.actualizar,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

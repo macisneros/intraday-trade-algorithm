@@ -274,7 +274,7 @@ def sincronizar_secciones_a_session_state(
             np.clip(int(cfg.get("ventana_macro_min", 15)), 5, 60)
         )
         ss["slider_mult_evento_macro"] = float(
-            np.clip(float(cfg.get("mult_evento_macro", 0.65)), 0.20, 1.00)
+            np.clip(float(cfg.get("mult_evento_macro", 0.65)), 0.20, 1.20)
         )
         ss["_macro_eventos_editor_ver"] = (
             int(ss.get("_macro_eventos_editor_ver", 0)) + 1

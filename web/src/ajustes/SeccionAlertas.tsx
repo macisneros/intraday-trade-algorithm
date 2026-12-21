@@ -11,6 +11,7 @@ import {
   Paper,
   Select,
   Stack,
+  Switch,
   Text,
 } from '@mantine/core';
 import {
@@ -26,10 +27,10 @@ interface Props {
   activasOn: boolean;
   movilOn: boolean;
   navegadorOn: boolean;
-  sonidoAlertasOn: boolean;
   marcoRef: string;
+  replayActivo?: boolean;
   onCambioInterruptor: (
-    clave: 'ntfy_alertas_precio' | 'ntfy_movil_alertas' | 'browser_notif_alertas' | 'browser_sonido_alertas',
+    clave: 'ntfy_alertas_precio' | 'ntfy_movil_alertas' | 'browser_notif_alertas',
     valor: boolean,
   ) => void;
   onListaCambiada?: () => void;
@@ -39,8 +40,8 @@ export function SeccionAlertas({
   activasOn,
   movilOn,
   navegadorOn,
-  sonidoAlertasOn,
   marcoRef,
+  replayActivo = false,
   onCambioInterruptor,
   onListaCambiada,
 }: Props) {
@@ -88,7 +89,13 @@ export function SeccionAlertas({
     void cargar(ticker || undefined);
   }, [cargar, ticker]);
 
-  const deshab = !activasOn;
+  useEffect(() => {
+    const onCfg = () => void cargar(ticker || undefined);
+    window.addEventListener('warren:config-actualizada', onCfg);
+    return () => window.removeEventListener('warren:config-actualizada', onCfg);
+  }, [cargar, ticker]);
+
+  const deshab = !activasOn || replayActivo;
 
   const crear = async () => {
     if (!ticker || ocupado) return;
@@ -197,9 +204,15 @@ export function SeccionAlertas({
 
   return (
     <Stack gap="xs">
-      <Checkbox
+      {replayActivo && (
+        <Alert color="violet" variant="light" p="xs">
+          <Text size="xs">⏪ Alertas de precio en pausa mientras Modo Replay está activo.</Text>
+        </Alert>
+      )}
+      <Switch
         label="Activar alertas"
         checked={activasOn}
+        disabled={replayActivo}
         onChange={(e) => onCambioInterruptor('ntfy_alertas_precio', e.currentTarget.checked)}
       />
       <Checkbox
@@ -214,16 +227,6 @@ export function SeccionAlertas({
         disabled={deshab}
         onChange={(e) => onCambioInterruptor('browser_notif_alertas', e.currentTarget.checked)}
       />
-      {navegadorOn && (
-        <Checkbox
-          label="🔊 Reproducir sonido en alertas"
-          checked={sonidoAlertasOn}
-          disabled={deshab}
-          ml="md"
-          size="xs"
-          onChange={(e) => onCambioInterruptor('browser_sonido_alertas', e.currentTarget.checked)}
-        />
-      )}
       {activasOn && !movilOn && !navegadorOn && (
         <Text size="xs" c="dimmed">
           ℹ️ Activa al menos un canal (app móvil o navegador) para recibir alertas.

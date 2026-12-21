@@ -179,6 +179,9 @@ export interface RadarResponse {
   motivo_horario?: string;
   limite_diario_alcanzado?: boolean;
   limite_diario_motivos?: string[];
+  modo_replay?: boolean;
+  replay_ts_iso?: string;
+  replay_operaciones_ficticias?: boolean;
 }
 
 export interface ConfigResponse {
@@ -280,6 +283,7 @@ export interface ResultadoCambios {
   guardado: boolean;
   claves: string[];
   motor_avisado: boolean;
+  recargando_velas?: boolean;
 }
 
 export interface ResultadoTicker {
@@ -323,6 +327,8 @@ export interface PortafolioResponse {
   radar_por_sector: FilaRadar[];
   sectores_faltantes: string[];
   sugerencias: { ticker: string; sector: string }[];
+  modo_replay?: boolean;
+  replay_ts_iso?: string;
 }
 
 export interface ParametrosPortafolio {
@@ -472,6 +478,7 @@ export interface SenalesResponse {
   disponible: boolean;
   motivo: string;
   grabacion_en_vivo: boolean;
+  grabacion_retrospectiva?: boolean;
   velas_disponibles: boolean;
   filas: SenalHistorial[];
 }
@@ -636,6 +643,7 @@ export interface InfoEodPos {
   n_cerrables: number;
   n_total: number;
   n_ficticias: number;
+  solo_ficticias_replay?: boolean;
   pnl_estimado: number;
   pnl_estimado_txt: string;
   sin_precio: string[];
@@ -660,6 +668,9 @@ export interface LimiteDiarioPos {
 
 export interface VistaPosiciones {
   marco: string;
+  modo_replay?: boolean;
+  replay_operaciones_ficticias?: boolean;
+  replay_ts_iso?: string;
   gestion_riesgo_activa: boolean;
   params_riesgo?: ParamsRiesgoPos;
   condiciones_cierre_default?: CondicionesCierre;
@@ -773,6 +784,9 @@ export interface PresetsResponse {
   total: number;
   secciones_disponibles: Record<string, string>;
   presets: PresetItem[];
+  puede_deshacer?: boolean;
+  deshacer_etiqueta?: string;
+  condiciones_cierre_actual?: CondicionesCierre;
 }
 
 export interface AplicarPresetsResponse {
@@ -833,6 +847,7 @@ export interface PreMarketResponse {
   universo_modo: string;
   hora_ny: string;
   horario_extendido: boolean;
+  modo_replay?: boolean;
   n_universo: number;
   tickers_radar?: string[];
   columnas: ColumnaRadar[];
@@ -846,9 +861,23 @@ export interface EstadoGlobalResponse {
   marco: string;
   auto_refresh: boolean;
   sync_buffer_seg: number;
+  sync_intervalo_seg?: number;
+  ultima_vela?: string;
+  mercado_abierto?: boolean;
+  datos_retrasados?: boolean;
+  desfase_velas_5m?: number;
+  macro_txt?: string;
   modo_replay: boolean;
   replay_ts_iso: string;
   replay_operaciones_ficticias?: boolean;
+  grabar_activo?: boolean;
+  grabar_retro_activo?: boolean;
+  grabar_resumen?: string;
+  trabajo_retro_en_curso?: boolean;
+  pos_reales_abiertas_n?: number;
+  pos_reales_abiertas_tickers?: string[];
+  pos_ficticias_abiertas_n?: number;
+  aviso_macro?: string;
   motor: { activo: boolean; sano: boolean; motivo: string };
   descargado_en: number | null;
   tickers_sin_datos: string[];
@@ -888,6 +917,11 @@ export interface EstadoReplayResponse {
   modo_replay: boolean;
   replay_ts_iso: string;
   replay_operaciones_ficticias: boolean;
+  grabar_retro_activo?: boolean;
+  retro_inicio_ts_iso?: string;
+  retro_max_ts_iso?: string;
+  retro_fin_ts_iso?: string;
+  retro_volver_vivo?: boolean;
   fecha_actual: string;
   hora_actual: string;
   indice_actual: number;

@@ -88,9 +88,9 @@ DEFECTOS: dict = {
     "usar_umbral_personalizado": False,
     "umbral_veredicto": UMBRAL_CONFLUENCIA_DEFAULT,
     "filtros_combustible_activos": False,
-    "rvol_min_senal": 0.5,
-    "rvol_min_ruptura": 0.8,
-    "rango_orb_min_pct": 0.05,
+    "rvol_min_senal": 1.10,
+    "rvol_min_ruptura": 1.25,
+    "rango_orb_min_pct": 0.25,
     "filtro_regimen_chop": True,
     "filtro_anti_chasing": True,
     "max_ext_vwap_atr": 2.5,
@@ -105,7 +105,7 @@ DEFECTOS: dict = {
     "espacio_incluir_orb": True,
     "espacio_solo_con_veredicto": False,
     "filtro_calidad_vela": True,
-    "exigir_alineacion_mtf": False,
+    "exigir_alineacion_mtf": True,
     "mtf_modo_seleccion": "Automático",
     "marcos_consenso_mtf": ["5m", "15m", "1h"],
     "consenso_mtf_estricto": True,
@@ -176,7 +176,10 @@ def _validar(spec: tuple, valor):
     if tipo == "marcos":
         if not isinstance(valor, (list, tuple)) or any(m not in MARCOS for m in valor):
             raise ValueError(f"lista de marcos válidos: {', '.join(MARCOS)}")
-        return [m for m in MARCOS if m in valor]
+        limpios = [m for m in MARCOS if m in valor]
+        if not limpios:
+            raise ValueError("elige al menos un marco para el consenso MTF")
+        return limpios
     if isinstance(valor, bool) or not isinstance(valor, (int, float)):
         raise ValueError("debe ser un número")
     num = float(valor)
@@ -235,8 +238,15 @@ def valores_de_marco(cfg: dict, marco: str) -> dict:
     from nucleo import config_por_marco
 
     por_marco = config_por_marco.normalizar(cfg.get(config_por_marco.CLAVE_CFG)).get(str(marco)) or {}
+    nivel_superior = {k: cfg[k] for k in (*CAMPOS, "espacio_min_atr", "umbral_confluencia_habilitado") if k in cfg}
+    if "umbral_slider_guardado" in cfg:
+        nivel_superior["umbral_veredicto"] = cfg["umbral_slider_guardado"]
+    for k in _CON_MAESTRO:
+        k_g = f"{k}_guardado"
+        if k_g in cfg:
+            nivel_superior[k] = cfg[k_g]
     guardado = {
-        **{k: cfg[k] for k in (*CAMPOS, "espacio_min_atr", "umbral_confluencia_habilitado") if k in cfg},
+        **nivel_superior,
         **por_marco,
     }
     base = {**DEFECTOS, **guardado}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -11,7 +11,6 @@ import {
   Paper,
   Progress,
   Radio,
-  SegmentedControl,
   Select,
   Stack,
   Switch,
@@ -24,11 +23,12 @@ import {
   iniciarGrabacionRetroApi,
   obtenerEstadoReplay,
 } from '../api/cliente';
-import { MARCOS_TEMPORALES, type EstadoReplayResponse } from '../api/tipos';
+import type { EstadoReplayResponse } from '../api/tipos';
+import { useEventosWs } from '../api/useEventosWs';
 import { BotonCargarCache } from '../cache/TickerCache';
+import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 
 interface Props {
-  marcoInicial: string;
   tickersRadar: string[];
   favoritos: string[];
   onCambioReplay: () => void;
@@ -37,8 +37,8 @@ interface Props {
 const ALCANCES = ['Todos los activos', 'Favoritos', 'Activos específicos'] as const;
 const DIRECCIONES = ['Ambos', 'Compras', 'Ventas'] as const;
 
-export function SeccionReplayRetro({ marcoInicial, tickersRadar, favoritos, onCambioReplay }: Props) {
-  const [marco, setMarco] = useState(marcoInicial || '5m');
+export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: Props) {
+  const { marco } = useMarcoGlobal();
   const [datos, setDatos] = useState<EstadoReplayResponse | null>(null);
   const [cargando, setCargando] = useState(true);
   const [ocupado, setOcupado] = useState(false);
@@ -54,11 +54,14 @@ export function SeccionReplayRetro({ marcoInicial, tickersRadar, favoritos, onCa
   const [hastaFecha, setHastaFecha] = useState<string>('');
   const [hastaHora, setHastaHora] = useState<string>('');
   const [inicializado, setInicializado] = useState(false);
+  const eraEnCursoRef = useRef(false);
 
   const cargar = useCallback(async (m: string, signal?: AbortSignal) => {
     try {
       const r = await obtenerEstadoReplay(m, signal);
       if (signal?.aborted) return;
+      const terminoAhora = eraEnCursoRef.current && !r.en_curso;
+      eraEnCursoRef.current = Boolean(r.en_curso);
       setDatos(r);
       if (!inicializado) {
         setAlcance(r.grabar_retro_alcance || 'Todos los activos');
@@ -70,6 +73,10 @@ export function SeccionReplayRetro({ marcoInicial, tickersRadar, favoritos, onCa
         setDesdeFecha((prev) => (prev && r.fechas_disponibles.includes(prev) ? prev : r.fecha_actual || r.fechas_disponibles[0]));
         setHastaFecha((prev) => (prev && r.fechas_disponibles.includes(prev) ? prev : r.fechas_disponibles[0]));
       }
+      if (terminoAhora) {
+        // Refrescar 5️⃣ Señales y Calibración automáticamente cuando termina la grabación retrospectiva.
+        onCambioReplay();
+      }
     } catch (e) {
       if ((e as Error).name !== 'AbortError') {
         setFeedback({ color: 'red', texto: e instanceof Error ? e.message : 'No se pudo cargar Modo Replay.' });
@@ -77,13 +84,32 @@ export function SeccionReplayRetro({ marcoInicial, tickersRadar, favoritos, onCa
     } finally {
       setCargando(false);
     }
-  }, [inicializado]);
+  }, [inicializado, onCambioReplay]);
 
   useEffect(() => {
     const ctrl = new AbortController();
     void cargar(marco, ctrl.signal);
-    return () => ctrl.abort();
+    const onReplay = (ev: Event) => {
+      const det = (ev as CustomEvent<{ origen?: string }>).detail;
+      if (det?.origen === 'seccion') return;
+      void cargar(marco);
+    };
+    const onCfg = () => void cargar(marco);
+    window.addEventListener('warren:replay-cambiado', onReplay);
+    window.addEventListener('warren:config-actualizada', onCfg);
+    return () => {
+      ctrl.abort();
+      window.removeEventListener('warren:replay-cambiado', onReplay);
+      window.removeEventListener('warren:config-actualizada', onCfg);
+    };
   }, [cargar, marco]);
+
+  // Refresco automático cuando llegan nuevas velas (p. ej. al activar/desactivar Horario Extendido o cambiar historial).
+  useEventosWs({
+    onCuadroActualizado: () => {
+      void cargar(marco);
+    },
+  });
 
   // Refresco automático cada 2s mientras haya una grabación retrospectiva en curso.
   useEffect(() => {
@@ -103,17 +129,34 @@ export function SeccionReplayRetro({ marcoInicial, tickersRadar, favoritos, onCa
     [datos, hastaFecha],
   );
 
+  const primeraHoraPrevRef = useRef<string>('');
   useEffect(() => {
-    if (horasDesde.length > 0 && !horasDesde.includes(desdeHora)) {
-      setDesdeHora(horasDesde[0]);
+    const primera = horasDesde[0] ?? '';
+    if (!primera) return;
+    if (!horasDesde.includes(desdeHora) || (primeraHoraPrevRef.current && desdeHora === primeraHoraPrevRef.current && primera !== primeraHoraPrevRef.current)) {
+      setDesdeHora(primera);
     }
+    primeraHoraPrevRef.current = primera;
   }, [horasDesde, desdeHora]);
 
+  const ultimaHoraPrevRef = useRef<string>('');
   useEffect(() => {
-    if (horasHasta.length > 0 && !horasHasta.includes(hastaHora)) {
-      setHastaHora(horasHasta[horasHasta.length - 1]);
+    const ultima = horasHasta[horasHasta.length - 1] ?? '';
+    if (!ultima) return;
+    if (!horasHasta.includes(hastaHora) || (ultimaHoraPrevRef.current && hastaHora === ultimaHoraPrevRef.current && ultima !== ultimaHoraPrevRef.current)) {
+      setHastaHora(ultima);
     }
+    ultimaHoraPrevRef.current = ultima;
   }, [horasHasta, hastaHora]);
+
+  // Si la grabación retrospectiva paso a paso está activa en Replay, sincronizar el fin opcional.
+  useEffect(() => {
+    if (!datos?.modo_replay || !datos.grabar_retro_activo) return;
+    const finIso = definirFin ? (resolverIso(hastaFecha, hastaHora, true) ?? '') : '';
+    if (finIso === (datos.retro_fin_ts_iso ?? '')) return;
+    void actualizarEstadoReplay({ retro_fin_ts_iso: finIso, marco }).then(setDatos).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [definirFin, hastaFecha, hastaHora, datos?.modo_replay, datos?.grabar_retro_activo]);
 
   const actualizarReplay = async (parcial: Parameters<typeof actualizarEstadoReplay>[0]) => {
     setOcupado(true);
@@ -121,7 +164,7 @@ export function SeccionReplayRetro({ marcoInicial, tickersRadar, favoritos, onCa
     try {
       const r = await actualizarEstadoReplay({ ...parcial, marco });
       setDatos(r);
-      window.dispatchEvent(new CustomEvent('warren:replay-cambiado'));
+      window.dispatchEvent(new CustomEvent('warren:replay-cambiado', { detail: { origen: 'seccion' } }));
       onCambioReplay();
     } catch (e) {
       setFeedback({ color: 'red', texto: e instanceof Error ? e.message : 'No se pudo actualizar Modo Replay.' });
@@ -210,16 +253,8 @@ export function SeccionReplayRetro({ marcoInicial, tickersRadar, favoritos, onCa
   return (
     <Stack gap="xs">
       <Text size="xs" c="dimmed">
-        Congela todos los marcos en un instante pasado sin fuga de datos futuros para practicar o grabar señales retrospectivas.
+        Congela todos los marcos en un instante pasado sin fuga de datos futuros para practicar o grabar señales retrospectivas (marco activo: <b>{marco}</b>).
       </Text>
-
-      <SegmentedControl
-        size="xs"
-        value={marco}
-        onChange={setMarco}
-        data={[...MARCOS_TEMPORALES]}
-        aria-label="Marco de Replay"
-      />
 
       <Switch
         label="⏪ Activar Modo Replay"
@@ -230,6 +265,41 @@ export function SeccionReplayRetro({ marcoInicial, tickersRadar, favoritos, onCa
 
       {datos?.modo_replay && (
         <Stack gap={6}>
+          <Switch
+            size="xs"
+            label="📼 Grabar señales retrospectivas (paso a paso)"
+            checked={Boolean(datos.grabar_retro_activo)}
+            disabled={ocupado || (enCurso && !datos.grabar_retro_activo)}
+            onChange={(e) =>
+              void actualizarReplay({
+                grabar_retro_activo: e.currentTarget.checked,
+                grabar_retro_alcance: alcance,
+                grabar_retro_tickers: tickersSel,
+                grabar_direccion: direccion,
+                retro_fin_ts_iso: definirFin ? (resolverIso(hastaFecha, hastaHora, true) ?? '') : '',
+              })
+            }
+          />
+          {datos.grabar_retro_activo && (
+            <>
+              <Text size="xs" c="teal">
+                📼 Grabando al avanzar velas
+                {datos.retro_max_ts_iso
+                  ? ` · Máx. grabada: ${datos.retro_max_ts_iso.replace('T', ' ').slice(0, 16)} NY`
+                  : ''}
+                {datos.retro_fin_ts_iso
+                  ? ` · Fin: ${datos.retro_fin_ts_iso.replace('T', ' ').slice(0, 16)} NY`
+                  : ' · Sin fin (al salir completará hasta el presente)'}
+              </Text>
+              <Checkbox
+                size="xs"
+                label="🔴 Volver a en vivo al salir de la grabación"
+                checked={Boolean(datos.retro_volver_vivo)}
+                disabled={ocupado}
+                onChange={(e) => void actualizarReplay({ retro_volver_vivo: e.currentTarget.checked })}
+              />
+            </>
+          )}
           <Checkbox
             size="xs"
             label="🧪 Habilitar operaciones ficticias (Backtesting)"
@@ -302,7 +372,16 @@ export function SeccionReplayRetro({ marcoInicial, tickersRadar, favoritos, onCa
         </Alert>
       )}
 
-      <Radio.Group label="Activos a grabar:" value={alcance} onChange={setAlcance} size="xs" name="retro_alcance">
+      <Radio.Group
+        label="Activos a grabar:"
+        value={alcance}
+        onChange={(v) => {
+          setAlcance(v);
+          void actualizarEstadoReplay({ grabar_retro_alcance: v, marco }).catch(() => {});
+        }}
+        size="xs"
+        name="retro_alcance"
+      >
         <Stack gap={4} mt={4}>
           {ALCANCES.map((op) => (
             <Radio key={op} value={op} label={op} size="xs" />
@@ -323,20 +402,35 @@ export function SeccionReplayRetro({ marcoInicial, tickersRadar, favoritos, onCa
             label="Activos específicos:"
             data={opcionesTickers}
             value={tickersSel}
-            onChange={setTickersSel}
+            onChange={(v) => {
+              setTickersSel(v);
+              void actualizarEstadoReplay({ grabar_retro_tickers: v, marco }).catch(() => {});
+            }}
             searchable
             placeholder="Elige activos o pulsa 📋…"
             style={{ flex: 1 }}
           />
           <BotonCargarCache
             opciones={opcionesTickers}
-            onCargar={setTickersSel}
+            onCargar={(tks) => {
+              setTickersSel(tks);
+              void actualizarEstadoReplay({ grabar_retro_tickers: tks, marco }).catch(() => {});
+            }}
             ariaLabel="Cargar activos retrospectiva desde caché"
           />
         </Group>
       )}
 
-      <Radio.Group label="Dirección:" value={direccion} onChange={setDireccion} size="xs" name="retro_dir">
+      <Radio.Group
+        label="Dirección:"
+        value={direccion}
+        onChange={(v) => {
+          setDireccion(v);
+          void actualizarEstadoReplay({ grabar_direccion: v, marco }).catch(() => {});
+        }}
+        size="xs"
+        name="retro_dir"
+      >
         <Group gap="sm" mt={4}>
           {DIRECCIONES.map((d) => (
             <Radio key={d} value={d} label={d} size="xs" />

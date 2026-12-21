@@ -162,7 +162,10 @@ def _riesgo_desde_params(params: dict) -> dict:
         r_dec = (float(r_ui) / 100.0) if r_ui is not None else 0.005
     else:
         r_f = float(r_raw)
-        r_dec = r_f / 100.0 if r_f > 0.5 else r_f
+        if "riesgo_pct_ui" in params:
+            r_dec = r_f
+        else:
+            r_dec = r_f / 100.0 if r_f > 0.15 else r_f
     exp_pct = float(params.get("exposicion_max_pct", 50.0) or 50.0)
     permitir_frac = bool(params.get("permitir_fraccionadas", False))
     gestion = bool(params.get("gestion_riesgo_activa", True))
@@ -184,59 +187,95 @@ def _cargar_params_y_foto() -> tuple[dict, dict]:
         if not isinstance(cfg, dict) or not cfg:
             cfg = config_schema._valores_por_defecto()
         params = dict(cfg)
-        if "riesgo_pct" in params and float(params["riesgo_pct"]) > 0.5:
-            params["riesgo_pct"] = float(params["riesgo_pct"]) / 100.0
+        if "riesgo_pct" in params:
+            r_ui = float(params["riesgo_pct"])
+            params["riesgo_pct_ui"] = r_ui
+            params["riesgo_pct"] = r_ui / 100.0
     return params, foto
 
 
 def _evaluar_contexto(
     todas: list[dict], params: dict, foto: dict, *, evaluar_abiertas: bool = True
-) -> tuple[list[dict], dict, pd.DataFrame | None]:
-    """Evalúa abiertas con el mismo motor que Streamlit y devuelve (evaluaciones, datos_mtf, cuadro_est)."""
+) -> tuple[list[dict], dict, dict, pd.DataFrame | None, bool, bool, str | None]:
+    """Evalúa abiertas con el mismo aislamiento Real vs Ficticias en Replay que Streamlit.
+
+    Devuelve (evaluaciones, datos_mtf_raw, datos_mtf_replay, cuadro_est, en_replay, replay_fict, replay_ts_iso).
+    """
     from api.lectura_segura import leer_paquete_datos_vivo_seguro
     from api.rutas.radar import _params_de_marco, _silenciar_avisos_streamlit, _tableros_de_marco, _unir_marcos
 
     _silenciar_avisos_streamlit()
     meta, paquete = leer_paquete_datos_vivo_seguro()
-    datos_mtf: dict = {}
+    datos_mtf_raw: dict = {}
     if isinstance(meta, dict) and isinstance(paquete, dict):
-        datos_mtf = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
+        datos_mtf_raw = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
     marco = str(params.get("marco", "5m") or "5m")
     en_replay = False
+    replay_fict = False
     replay_ts_iso: str | None = None
-    if datos_mtf:
+    datos_mtf_rep = datos_mtf_raw
+    if datos_mtf_raw:
         from api.rutas.replay import aplicar_replay_a_datos
 
-        datos_mtf, en_replay, replay_ts_iso, _ = aplicar_replay_a_datos(datos_mtf, marco)
+        datos_mtf_rep, en_replay, replay_ts_iso, replay_fict = aplicar_replay_a_datos(datos_mtf_raw, marco)
+    replay_fict = bool(en_replay and replay_fict)
     tickers = [str(t).strip().upper() for t in (params.get("tickers") or []) if str(t).strip()]
     advisor = cuadro_est = None
     motor_por = None
-    hay_abiertas = any(str(p.get("estado", "")).upper() == "ABIERTA" for p in todas)
-    if datos_mtf:
+    motor_por_fict = None
+    abiertas_todas = [p for p in todas if str(p.get("estado", "")).upper() == "ABIERTA"]
+    hay_abiertas = bool(abiertas_todas)
+    if datos_mtf_rep:
         sel = _params_de_marco(
-            {**params, "modo_replay": en_replay, "replay_ts_iso": replay_ts_iso or ""}, foto, marco
+            {
+                **params,
+                "modo_replay": en_replay,
+                "replay_ts_iso": replay_ts_iso or "",
+                "replay_operaciones_ficticias": replay_fict,
+            },
+            foto,
+            marco,
         )
         if sel is not None:
             try:
-                advisor, _, cuadro_est, _ = _tableros_de_marco(paquete, foto, sel[0], sel[1], datos_mtf, marco)
+                advisor, _, cuadro_est, _ = _tableros_de_marco(paquete, foto, sel[0], sel[1], datos_mtf_rep, marco)
                 if evaluar_abiertas and hay_abiertas and advisor is not None:
-                    motor_por = MarketDataService.evaluar_motor_para_posiciones(
-                        advisor=advisor,
-                        posiciones=todas,
-                        datos_mtf_raw=datos_mtf,
-                        cuadro_est_activo=cuadro_est,
-                        marco_activo=marco,
-                    )
+                    if en_replay:
+                        fict_ab = [p for p in abiertas_todas if bool(p.get("ficticia", False))]
+                        if fict_ab:
+                            motor_por_fict = MarketDataService.evaluar_motor_para_posiciones(
+                                advisor=advisor,
+                                posiciones=fict_ab,
+                                datos_mtf_raw=datos_mtf_rep,
+                                cuadro_est_activo=cuadro_est,
+                                marco_activo=marco,
+                            )
+                    else:
+                        motor_por = MarketDataService.evaluar_motor_para_posiciones(
+                            advisor=advisor,
+                            posiciones=todas,
+                            datos_mtf_raw=datos_mtf_raw,
+                            cuadro_est_activo=cuadro_est,
+                            marco_activo=marco,
+                        )
             except Exception:
                 motor_por = None
+                motor_por_fict = None
+    kwargs_eval: dict[str, Any] = {
+        "cuadro_est": (None if en_replay else cuadro_est),
+        "motor_por_tk_marco": motor_por,
+        "tickers_radar": tickers,
+    }
+    if en_replay:
+        kwargs_eval["datos_mtf_ficticias"] = datos_mtf_rep
+        kwargs_eval["cuadro_est_ficticias"] = cuadro_est
+        kwargs_eval["motor_por_tk_marco_ficticias"] = motor_por_fict
     evs = (
-        PositionManager.evaluar_posiciones_abiertas(
-            todas, datos_mtf, cuadro_est=cuadro_est, motor_por_tk_marco=motor_por, tickers_radar=tickers
-        )
+        PositionManager.evaluar_posiciones_abiertas(todas, datos_mtf_raw, **kwargs_eval)
         if (evaluar_abiertas and hay_abiertas)
         else []
     )
-    return evs, datos_mtf, cuadro_est
+    return evs, datos_mtf_raw, datos_mtf_rep, cuadro_est, en_replay, replay_fict, replay_ts_iso
 
 
 def _rango_diario(periodo: str, desde: str | None, hasta: str | None, hoy):
@@ -461,12 +500,24 @@ def vista_posiciones(
     todas = leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or []
     todas = [p for p in todas if isinstance(p, dict)]
     cerradas = [p for p in todas if str(p.get("estado", "")).upper() == "CERRADA"]
-    evs, datos_mtf, cuadro_est = _evaluar_contexto(todas, params, foto)
+    evs, datos_mtf_raw, datos_mtf_rep, cuadro_est, en_replay, replay_fict, replay_ts_iso = _evaluar_contexto(
+        todas, params, foto
+    )
     resumen = PositionManager.resumir_portafolio(evs, cerradas, capital_cuenta=capital)
 
-    # 1) Alertas
-    criticas = [ev for ev in evs if ev.get("evento_critico") in EVENTOS_ALERTA]
-    alertas = [detalle_alerta_salida(ev, marco) for ev in criticas]
+    # 1) Alertas (en Replay sin Backtesting se ocultan; con Backtesting solo se muestran ficticias)
+    if en_replay and not replay_fict:
+        criticas: list[dict] = []
+    elif en_replay and replay_fict:
+        criticas = [ev for ev in evs if bool(ev.get("ficticia", False)) and ev.get("evento_critico") in EVENTOS_ALERTA]
+    else:
+        criticas = [ev for ev in evs if ev.get("evento_critico") in EVENTOS_ALERTA]
+    alertas = []
+    for ev in criticas:
+        al = detalle_alerta_salida(ev, marco)
+        if en_replay and bool(ev.get("ficticia", False)) and replay_ts_iso and al.get("nivel_ignorar") == "CONDICION":
+            al["salida_ts_sugerido"] = replay_ts_iso
+        alertas.append(al)
     titulo_alertas = None
     if criticas:
         titulo_alertas = (
@@ -526,19 +577,20 @@ def vista_posiciones(
     abiertas = []
     for ev in evs:
         f = fila_abierta(ev)
+        datos_ev = datos_mtf_rep if (en_replay and bool(ev.get("ficticia", False))) else datos_mtf_raw
         abiertas.append(
             {
                 "id": ev["id"],
                 "fila": sanear_respuesta(f),
                 "estilos": _estilos(f, ("PnL $", "PnL %", "R")),
-                "detalle": _detalle_abierta(ev, mapa_etq_ab.get(ev["id"], ev["ticker"]), datos_mtf, marco),
+                "detalle": _detalle_abierta(ev, mapa_etq_ab.get(ev["id"], ev["ticker"]), datos_ev, marco),
             }
         )
 
     ahora = PositionManager.ahora_ny()
     intradia = [ev for ev in evs if str(ev.get("marco", "5m") or "5m") in ("5m", "15m", "1h")]
     en_ventana_eod = bool(
-        ahora.weekday() < 5 and dt_time(15, 45) <= ahora.time() <= dt_time(16, 0) and intradia
+        (not en_replay) and ahora.weekday() < 5 and dt_time(15, 45) <= ahora.time() <= dt_time(16, 0) and intradia
     )
     aviso_eod = None
     if en_ventana_eod:
@@ -546,12 +598,13 @@ def vista_posiciones(
             f"⏰ Cerca del cierre de mercado NY (16:00): tienes **{len(intradia)}** "
             "posición(es) intradía abierta(s). Puedes cerrar todo de una vez con **Cierre masivo (Flat EOD)** abajo."
         )
+    evs_eod = [ev for ev in evs if bool(ev.get("ficticia", False))] if en_replay else evs
     cerrables_eod = [
-        ev for ev in evs if ev.get("precio_actual") is not None and float(ev["precio_actual"]) > 0.0
+        ev for ev in evs_eod if ev.get("precio_actual") is not None and float(ev["precio_actual"]) > 0.0
     ]
     sin_precio_eod = [
         str(ev.get("ticker", "")).upper()
-        for ev in evs
+        for ev in evs_eod
         if ev.get("precio_actual") is None or float(ev.get("precio_actual") or 0.0) <= 0.0
     ]
     pnl_est_eod = round(sum(float(ev.get("pnl_usd") or 0.0) for ev in cerrables_eod), 2)
@@ -559,8 +612,9 @@ def vista_posiciones(
         "en_ventana": en_ventana_eod,
         "n_intradia": len(intradia),
         "n_cerrables": len(cerrables_eod),
-        "n_total": len(evs),
+        "n_total": len(evs_eod),
         "n_ficticias": sum(1 for e in cerrables_eod if bool(e.get("ficticia", False))),
+        "solo_ficticias_replay": bool(en_replay),
         "pnl_estimado": pnl_est_eod,
         "pnl_estimado_txt": _fmt_signed_usd(pnl_est_eod),
         "sin_precio": sin_precio_eod,
@@ -681,8 +735,17 @@ def vista_posiciones(
         max_perdidas_seguidas=int(params.get("limite_perdidas_seguidas", 0)),
         incluir_flotante=bool(params.get("limite_perdida_incluir_flotante", True)),
     )
-    horario_mkt = PositionManager.evaluar_horario_mercado_ny(ahora)
+    reloj_mkt = ahora
     ultimo_habil_iso, fecha_def_iso, hora_def_str = _fecha_hora_default_manual(params)
+    if en_replay and replay_fict and replay_ts_iso:
+        try:
+            dt_rep = pd.Timestamp(replay_ts_iso).tz_convert("America/New_York").to_pydatetime()
+            reloj_mkt = dt_rep
+            fecha_def_iso = dt_rep.date().isoformat()
+            hora_def_str = dt_rep.strftime("%H:%M")
+        except Exception:
+            pass
+    horario_mkt = PositionManager.evaluar_horario_mercado_ny(reloj_mkt)
     cond_tpl = config_schema._parsear_condiciones_cierre_default(params.get("condiciones_cierre_default"))
     payload_cache = leer_con_reintento(_leer_payload_cache_disco, por_defecto={}) or {}
     tickers_cache = normalizar_lista_tickers(payload_cache.get("tickers") if isinstance(payload_cache, dict) else [])
@@ -690,6 +753,9 @@ def vista_posiciones(
     return sanear_respuesta(
         {
             "marco": marco,
+            "modo_replay": bool(en_replay),
+            "replay_operaciones_ficticias": bool(replay_fict),
+            "replay_ts_iso": str(replay_ts_iso or ""),
             "gestion_riesgo_activa": gestion,
             "params_riesgo": {
                 "capital": capital,
@@ -777,11 +843,14 @@ def obtener_plan_radar(
         and str(p.get("estado", "")).upper() == "ABIERTA"
         and bool(p.get("ficticia", False)) == bool(ficticia)
     ]
-    _, datos_mtf, cuadro_est = _evaluar_contexto(todas, params, foto, evaluar_abiertas=False)
+    _, datos_mtf_raw, datos_mtf_rep, cuadro_est, en_replay, _, _ = _evaluar_contexto(
+        todas, params, foto, evaluar_abiertas=False
+    )
+    datos_mtf_plan = datos_mtf_rep if (en_replay and bool(ficticia)) else datos_mtf_raw
     plan = extraer_plan_ticker_desde_tablero(
         tk,
         cuadro_est,
-        datos_mtf,
+        datos_mtf_plan,
         params,
         direccion_override=dir_ov,
         posiciones_abiertas=abiertas_pool,
@@ -902,9 +971,15 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
 
     if req.validar_ticker_mercado:
         from api.lectura_segura import leer_paquete_datos_vivo_seguro
+        from api.rutas.radar import _unir_marcos
 
         _, paquete = leer_paquete_datos_vivo_seguro()
-        ss = {"ultimo_datos_mtf_raw": (paquete or {}).get("intra") or {}}
+        datos_mtf_val = (
+            _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
+            if isinstance(paquete, dict)
+            else {}
+        )
+        ss = {"ultimo_datos_mtf_raw": datos_mtf_val}
         ok_tk, motivo_tk = MarketDataService.validar_ticker(tk, session_state=ss)
         if not ok_tk:
             raise HTTPException(
@@ -918,6 +993,43 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
     sl_val = float(req.sl) if (req.sl is not None and float(req.sl) > 0.0) else None
     tp_val = float(req.tp) if (req.tp is not None and float(req.tp) > 0.0) else None
 
+    from api.rutas.replay import leer_estado_replay_memoria
+
+    en_rep_reg, rep_ts_reg, rep_fict_reg = leer_estado_replay_memoria()
+    entrada_ts_eff = req.entrada_ts
+    if en_rep_reg and rep_fict_reg and bool(req.ficticia) and not entrada_ts_eff and rep_ts_reg:
+        entrada_ts_eff = rep_ts_reg
+
+    # Validar coherencia del precio de entrada contra el precio real de mercado (bloquea typos >50%, igual que Streamlit).
+    try:
+        from api.lectura_segura import leer_paquete_datos_vivo_seguro
+        from api.rutas.radar import _unir_marcos
+
+        _, paq_ref = leer_paquete_datos_vivo_seguro()
+        datos_ref_raw = (
+            _unir_marcos(paq_ref.get("tickers"), paq_ref.get("intra") or {}, paq_ref.get("diario") or {})
+            if isinstance(paq_ref, dict)
+            else {}
+        )
+        ref_mkt = MarketDataService.obtener_referencia_precio_fecha(
+            tk, entrada_ts_eff or PositionManager.ahora_ny(), datos_mtf_raw=datos_ref_raw
+        )
+        if isinstance(ref_mkt, dict) and ref_mkt.get("precio_ref"):
+            errs_px, _ = PositionManager.validar_coherencia_precio_mercado(
+                precio_entrada=float(req.precio_entrada),
+                precio_ref=float(ref_mkt["precio_ref"]),
+                low_dia=ref_mkt.get("low"),
+                high_dia=ref_mkt.get("high"),
+                ticker=tk,
+                fecha_txt=str(ref_mkt.get("fecha", "") or ""),
+            )
+            if errs_px:
+                raise HTTPException(status_code=422, detail=errs_px[0])
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+
     try:
         with PositionManager.bloqueo_posiciones():
             if req.promediar_pos_id:
@@ -928,7 +1040,7 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                     nota_extra=req.nota,
                     params_riesgo=params_riesgo,
                     ignorar_limites_riesgo=bool(req.ignorar_limites_riesgo),
-                    ts_referencia_iso=req.entrada_ts,
+                    ts_referencia_iso=entrada_ts_eff,
                 )
                 if upd is None:
                     raise HTTPException(status_code=404, detail="Posición abierta a promediar no encontrada.")
@@ -949,7 +1061,7 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                 tp=tp_val,
                 marco=str(req.marco or "5m").strip() or "5m",
                 setup=str(req.setup or "-").strip() or "-",
-                entrada_ts=req.entrada_ts,
+                entrada_ts=entrada_ts_eff,
                 nota=req.nota,
                 condiciones_cierre=req.condiciones_cierre,
                 params_riesgo=params_riesgo,
@@ -980,16 +1092,22 @@ def cerrar_masivo_eod(req: CerrarEodRequest, request: Request) -> dict:
     params, foto = _cargar_params_y_foto()
     with PositionManager.bloqueo_posiciones():
         todas = PositionManager.cargar_posiciones()
-        evs, _, _ = _evaluar_contexto(todas, params, foto)
-        if req.solo_ficticias is not None:
-            evs = [ev for ev in evs if bool(ev.get("ficticia", False)) == bool(req.solo_ficticias)]
+        evs, _, _, _, en_replay, _, replay_ts_iso = _evaluar_contexto(todas, params, foto)
+        solo_fict_eff = True if en_replay else req.solo_ficticias
+        if solo_fict_eff is not None:
+            evs = [ev for ev in evs if bool(ev.get("ficticia", False)) == bool(solo_fict_eff)]
+        salida_ts_eod = (
+            replay_ts_iso
+            if (en_replay and replay_ts_iso)
+            else datetime.now(TZ_NY).replace(microsecond=0).isoformat()
+        )
         res = PositionManager.cerrar_todas_posiciones_abiertas(
             evs,
             motivo_cierre=motivo,
-            salida_ts=datetime.now(TZ_NY).replace(microsecond=0).isoformat(),
+            salida_ts=salida_ts_eod,
             nota=req.nota,
             solo_con_precio_mercado=True,
-            solo_ficticias=req.solo_ficticias,
+            solo_ficticias=solo_fict_eff,
         )
     n_c = int(res.get("n_cerradas", 0))
     n_o = int(res.get("n_omitidas", 0))
@@ -1102,6 +1220,37 @@ def editar_posicion_abierta(pos_id: str, req: EditarPosicionAbiertaRequest, requ
             obj = next((p for p in existentes if p["id"] == pos_id), None)
             if obj is None or str(obj.get("estado", "")).upper() != "ABIERTA":
                 raise HTTPException(status_code=404, detail="Posición abierta no encontrada.")
+            if "precio_entrada" in kwargs and abs(float(kwargs["precio_entrada"]) - float(obj.get("precio_entrada") or 0.0)) > 1e-4:
+                try:
+                    from api.lectura_segura import leer_paquete_datos_vivo_seguro
+                    from api.rutas.radar import _unir_marcos
+
+                    _, paq_ed = leer_paquete_datos_vivo_seguro()
+                    datos_ed_raw = (
+                        _unir_marcos(paq_ed.get("tickers"), paq_ed.get("intra") or {}, paq_ed.get("diario") or {})
+                        if isinstance(paq_ed, dict)
+                        else {}
+                    )
+                    ref_ed = MarketDataService.obtener_referencia_precio_fecha(
+                        str(obj.get("ticker", "")).upper(),
+                        obj.get("entrada_ts"),
+                        datos_mtf_raw=datos_ed_raw,
+                    )
+                    if isinstance(ref_ed, dict) and ref_ed.get("precio_ref"):
+                        errs_px_ed, _ = PositionManager.validar_coherencia_precio_mercado(
+                            precio_entrada=float(kwargs["precio_entrada"]),
+                            precio_ref=float(ref_ed["precio_ref"]),
+                            low_dia=ref_ed.get("low"),
+                            high_dia=ref_ed.get("high"),
+                            ticker=str(obj.get("ticker", "")).upper(),
+                            fecha_txt=str(ref_ed.get("fecha", "") or ""),
+                        )
+                        if errs_px_ed:
+                            raise ValueError(errs_px_ed[0])
+                except ValueError:
+                    raise
+                except Exception:
+                    pass
             upd = PositionManager.actualizar_posicion(pos_id, **kwargs)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1120,11 +1269,18 @@ def cerrar_posicion(pos_id: str, req: CerrarPosicionRequest, request: Request) -
             obj = next((p for p in existentes if p["id"] == pos_id), None)
             if obj is None or str(obj.get("estado", "")).upper() != "ABIERTA":
                 raise HTTPException(status_code=404, detail="Posición abierta no encontrada.")
+            salida_ts_cierre = req.salida_ts
+            if not salida_ts_cierre and bool(obj.get("ficticia", False)):
+                from api.rutas.replay import leer_estado_replay_memoria
+
+                en_rep_c, rep_ts_c, _ = leer_estado_replay_memoria()
+                if en_rep_c and rep_ts_c:
+                    salida_ts_cierre = rep_ts_c
             cerr = PositionManager.cerrar_posicion(
                 pos_id,
                 precio_salida=float(req.precio_salida),
                 motivo_cierre=req.motivo_cierre,
-                salida_ts=req.salida_ts,
+                salida_ts=salida_ts_cierre,
                 nota=req.nota,
                 cantidad_cerrar=req.cantidad_cerrar,
             )

@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { marcarNotificacionesVistas, obtenerConfig, obtenerEstadoReplay, obtenerNotificaciones } from '../api/cliente';
+import {
+  marcarNotificacionesVistas,
+  obtenerConfig,
+  obtenerEstadoReplay,
+  obtenerNotificaciones,
+  registrarCanalNavegador,
+} from '../api/cliente';
 import type { NotificacionItem } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
 import { PanelNotificaciones } from './PanelNotificaciones';
@@ -126,44 +132,65 @@ export function SidebarNotificaciones({ wsHabilitado = true, wsUrl }: SidebarNot
       return combinados.slice(0, MAX_TOASTS);
     });
 
-    const primera = paraMostrar[0];
-    const esPrecio = (primera.tipo || '').toLowerCase() === 'precio';
-    const conSonido = esPrecio ? prefs.sonidoAlertas : prefs.sonidoSenales;
-    if (conSonido) {
-      reproducirTono(inferirTono(primera.titulo, primera.mensaje, primera.tipo));
+    // Registrar canal `navegador` (🌐) en SQLite igual que Streamlit.
+    const idsPositivos = paraMostrar.map((it) => it.id).filter((id) => id > 0);
+    if (idsPositivos.length > 0) {
+      void registrarCanalNavegador(idsPositivos).catch(() => {});
     }
-    if (
-      typeof window !== 'undefined' &&
-      'Notification' in window &&
-      window.Notification.permission === 'granted' &&
-      typeof document !== 'undefined' &&
-      document.hidden
-    ) {
-      try {
-        new window.Notification(primera.titulo, {
-          body: primera.mensaje.slice(0, 240),
-          tag: `warren-${primera.id}`,
-        });
-      } catch {
-        // Ignorado si el navegador bloquea Notification().
+
+    // Buscar el primer evento con sonido habilitado en ráfagas (no solo paraMostrar[0]).
+    const paraSonido = paraMostrar.find((item) => {
+      const esPrecio = (item.tipo || '').toLowerCase() === 'precio';
+      return esPrecio ? prefs.sonidoAlertas : prefs.sonidoSenales;
+    });
+    if (paraSonido) {
+      reproducirTono(inferirTono(paraSonido.titulo, paraSonido.mensaje, paraSonido.tipo));
+    }
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      if (window.Notification.permission === 'default') {
+        void window.Notification.requestPermission().catch(() => {});
+      }
+      if (window.Notification.permission === 'granted') {
+        for (const item of paraMostrar) {
+          try {
+            const n = new window.Notification(item.titulo, {
+              body: item.mensaje.slice(0, 240),
+              tag: `warren-${item.id}`,
+            });
+            n.onclick = () => {
+              window.focus();
+              n.close();
+            };
+          } catch {
+            // Ignorado si el navegador bloquea Notification().
+          }
+        }
       }
     }
   }, []);
 
-  // Carga inicial ligera para mostrar el contador "(N)" en la pestaña del borde derecho.
+  // Carga inicial + sondeo ligero cada 20s cuando está cerrado (igual que Streamlit) para mantener exacto el contador.
   useEffect(() => {
+    if (abierto) return;
     const ctrl = new AbortController();
-    obtenerNotificaciones({ limite: 1, offset: 0 }, ctrl.signal)
-      .then((res) => {
-        setNoVistas(res.no_vistas);
-        setVistoId(res.visto_id);
-        for (const it of res.items) idsContadosRef.current.add(it.id);
-      })
-      .catch(() => {
-        // Sin API todavía: la pestaña sigue disponible igualmente.
-      });
-    return () => ctrl.abort();
-  }, []);
+    const leerContador = (sig?: AbortSignal) => {
+      obtenerNotificaciones({ limite: 1, offset: 0 }, sig)
+        .then((res) => {
+          setNoVistas(res.no_vistas);
+          setVistoId(res.visto_id);
+          for (const it of res.items) idsContadosRef.current.add(it.id);
+        })
+        .catch(() => {
+          // Sin API todavía: la pestaña sigue disponible igualmente.
+        });
+    };
+    leerContador(ctrl.signal);
+    const id = window.setInterval(() => leerContador(ctrl.signal), 20_000);
+    return () => {
+      ctrl.abort();
+      window.clearInterval(id);
+    };
+  }, [abierto]);
 
   // Cerrar con Escape cuando está abierto.
   useEffect(() => {

@@ -38,6 +38,7 @@ import type {
   VistaPosiciones,
 } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
+import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { BarraGuardarCache, BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache, useTickerCache } from '../cache/useTickerCache';
 import { renderAyuda } from '../radar/AyudaMarkdown';
@@ -147,7 +148,9 @@ function TarjetaAlertaSalida({
             step={0.05}
             decimalScale={2}
             value={precio}
-            onChange={(v) => setPrecio(typeof v === 'number' ? v : 0.01)}
+            onChange={(v) => {
+              if (typeof v === 'number' && Number.isFinite(v)) setPrecio(v);
+            }}
           />
           <Button
             size="xs"
@@ -319,6 +322,7 @@ function CurvaGanancia({ puntos }: { puntos: VistaPosiciones['diario']['curva'] 
 }
 
 export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: number }) {
+  const { autoRefresh } = useMarcoGlobal();
   const [filtros, setFiltros] = useState<FiltrosDiario>(filtrosIniciales);
   const [datos, setDatos] = useState<VistaPosiciones | null>(null);
   const [cargando, setCargando] = useState(true);
@@ -338,9 +342,11 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
 
   const [pagCerr, setPagCerr] = useState(1);
   const [tamCerr, setTamCerr] = useState(leerTamanoCerradas);
+  const [syncCondToken, setSyncCondToken] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
   // Petición en curso: una recarga automática no la corta (en Replay, un instante nuevo tarda unos segundos).
   const enCursoRef = useRef(false);
+  const pendienteSyncCondRef = useRef(false);
 
   const cambiar = (parcial: Partial<FiltrosDiario>) => {
     setPagCerr(1);
@@ -368,6 +374,10 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
         if (!ctrl.signal.aborted) {
           setDatos(r);
           setError(null);
+          if (pendienteSyncCondRef.current) {
+            pendienteSyncCondRef.current = false;
+            setSyncCondToken((t) => t + 1);
+          }
           const idsVig = new Set(r.abiertas.map((a) => a.id));
           setIdsAbSel((prev) => prev.filter((id) => idsVig.has(id)));
         }
@@ -383,21 +393,30 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
 
   useEffect(() => {
     void cargar();
-    const id = window.setInterval(() => void cargar(true), REFRESCO_MS);
     return () => {
-      window.clearInterval(id);
       abortRef.current?.abort();
     };
   }, [cargar]);
-  useEventosWs({ onCuadroActualizado: () => void cargar(true) });
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const id = window.setInterval(() => void cargar(true), REFRESCO_MS);
+    return () => window.clearInterval(id);
+  }, [cargar, autoRefresh]);
+  useEventosWs({
+    onCuadroActualizado: () => {
+      if (autoRefresh) void cargar(true);
+    },
+  });
   useEffect(() => {
     if (!versionAjustes) return;
+    pendienteSyncCondRef.current = true;
     void cargar(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [versionAjustes]);
 
   const alExito = (mensaje: string, nivel: 'success' | 'info' | 'warning' = 'success') => {
     setFeedback({ nivel, mensaje });
+    window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
     void cargar(true);
   };
 
@@ -438,10 +457,10 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   };
 
   const borrarAbiertasSeleccionadas = async () => {
-    if (!idsAbSel.length || !confirmarBorrarAb) return;
+    if (!idsAbVisibles.length || !confirmarBorrarAb) return;
     setOcupadoAccion(true);
     try {
-      const r = await eliminarPosicionesAbiertasApi(idsAbSel, true);
+      const r = await eliminarPosicionesAbiertasApi(idsAbVisibles, true);
       setIdsAbSel([]);
       setConfirmarBorrarAb(false);
       alExito(r.mensaje, 'info');
@@ -460,6 +479,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
         motivo_cierre: motivoEod,
         nota: notaEod,
         confirmar: true,
+        solo_ficticias: datos?.modo_replay ? true : undefined,
       });
       setConfirmarEod(false);
       setNotaEod('');
@@ -500,6 +520,10 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
     () => aplicarFiltrosYOrden(datos?.abiertas ?? [], menuAbiertas, obtenerValorPos),
     [datos, menuAbiertas, obtenerValorPos],
   );
+  const idsAbVisibles = useMemo(() => {
+    const vis = new Set(abiertasVista.map((a) => a.id));
+    return idsAbSel.filter((id) => vis.has(id));
+  }, [abiertasVista, idsAbSel]);
   const detallesCerradas: DetallePosCerrada[] = useMemo(
     () => (datos?.diario.filas ?? []).map((f) => f.detalle).filter((det): det is DetallePosCerrada => Boolean(det)),
     [datos],
@@ -534,6 +558,23 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
 
       {datos ? (
         <>
+          {datos.modo_replay ? (
+            datos.replay_operaciones_ficticias ? (
+              <Alert color="violet" variant="light" py={8}>
+                ⏪ <b>Modo Replay + 🧪 Backtesting activo</b>
+                {datos.replay_ts_iso ? ` (${datos.replay_ts_iso.replace('T', ' ').slice(0, 16)} NY)` : ''} — Tus posiciones
+                reales permanecen protegidas con los últimos precios descargados. Las posiciones marcadas como <b>🧪 Ficticia</b>{' '}
+                se abren, evalúan paso a paso y cierran usando las velas del Replay.
+              </Alert>
+            ) : (
+              <Alert color="blue" variant="light" py={8}>
+                ⏪ <b>Modo Replay activo</b> — Tus posiciones reales se muestran con los últimos precios descargados (sin
+                mezclarse con las velas históricas del Replay). El auto-refresco y las notificaciones <code>ntfy</code>{' '}
+                permanecen en pausa hasta volver a <b>⏹️ Vivo</b>.
+              </Alert>
+            )
+          ) : null}
+
           {datos.titulo_alertas ? (
             <Stack gap="sm">
               <Title order={5}>{datos.titulo_alertas}</Title>
@@ -591,10 +632,10 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
 
               {/* Borrar posiciones abiertas seleccionadas con confirmación */}
               <Group justify="space-between" align="center" wrap="wrap" gap="sm">
-                {idsAbSel.length > 0 ? (
+                {idsAbVisibles.length > 0 ? (
                   <Checkbox
                     size="xs"
-                    label={`Confirmo borrar permanentemente ${idsAbSel.length} posición(es) abierta(s) seleccionada(s) (sin registrar en el diario)`}
+                    label={`Confirmo borrar permanentemente ${idsAbVisibles.length} posición(es) abierta(s) seleccionada(s) (sin registrar en el diario)`}
                     checked={confirmarBorrarAb}
                     onChange={(e) => setConfirmarBorrarAb(e.currentTarget.checked)}
                   />
@@ -608,10 +649,10 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                   color="red"
                   variant="light"
                   loading={ocupadoAccion}
-                  disabled={!idsAbSel.length || !confirmarBorrarAb}
+                  disabled={!idsAbVisibles.length || !confirmarBorrarAb}
                   onClick={() => void borrarAbiertasSeleccionadas()}
                 >
-                  🗑️ Borrar posiciones seleccionadas ({idsAbSel.length})
+                  🗑️ Borrar posiciones seleccionadas ({idsAbVisibles.length})
                 </Button>
               </Group>
 
@@ -627,11 +668,14 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                 <Paper withBorder p="sm" radius="md">
                   <Stack gap="xs">
                     <Text fw={700} size="sm">
-                      🧹 Cierre masivo / Flat EOD ({eod.n_cerrables}/{eod.n_total} abiertas · PnL est. {eod.pnl_estimado_txt})
+                      {eod.solo_ficticias_replay
+                        ? `🧹 Cierre masivo de ficticias / Replay (${eod.n_cerrables}/${eod.n_total} ficticias abiertas · PnL est. ${eod.pnl_estimado_txt})`
+                        : `🧹 Cierre masivo / Flat EOD (${eod.n_cerrables}/${eod.n_total} abiertas · PnL est. ${eod.pnl_estimado_txt})`}
                     </Text>
                     <Text size="xs" c="dimmed">
-                      Cierra todas las posiciones abiertas con cotización vigente usando su <b>precio actual de mercado</b> y las registra
-                      automáticamente en el Diario.
+                      {eod.solo_ficticias_replay
+                        ? 'En Modo Replay, este cierre masivo solo cierra tus posiciones 🧪 Ficticias al precio y hora de la vela del Replay, sin tocar posiciones reales.'
+                        : <>Cierra todas las posiciones abiertas con cotización vigente usando su <b>precio actual de mercado</b> y las registra automáticamente en el Diario.</>}
                     </Text>
                     {eod.sin_precio.length > 0 ? (
                       <Alert color="orange" variant="light" py={6}>
@@ -659,7 +703,11 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                       <Checkbox
                         size="xs"
                         label={`Confirmo cerrar ${eod.n_cerrables} posición(es) abierta(s)${
-                          eod.n_ficticias > 0 ? ` (incluye ${eod.n_ficticias} 🧪 ficticia(s))` : ' a precio de mercado actual'
+                          eod.solo_ficticias_replay
+                            ? ' ficticia(s) al precio del Replay'
+                            : eod.n_ficticias > 0
+                              ? ` (incluye ${eod.n_ficticias} 🧪 ficticia(s))`
+                              : ' a precio de mercado actual'
                         } (PnL est. ${eod.pnl_estimado_txt})`}
                         checked={confirmarEod}
                         onChange={(e) => setConfirmarEod(e.currentTarget.checked)}
@@ -671,7 +719,9 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                       disabled={eod.n_cerrables === 0 || !confirmarEod}
                       onClick={() => void ejecutarCierreEod()}
                     >
-                      🧹 Cerrar todas las abiertas ({eod.n_cerrables})
+                      {eod.solo_ficticias_replay
+                        ? `🧹 Cerrar ficticias abiertas (${eod.n_cerrables})`
+                        : `🧹 Cerrar todas las abiertas (${eod.n_cerrables})`}
                     </Button>
                   </Stack>
                 </Paper>
@@ -684,8 +734,10 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                 detalles={detallesAbiertas}
                 paramsRiesgo={datos.params_riesgo}
                 motivosValidos={motivosValidos}
-                marcosCondicion={marcosCondicion}
                 plantillaCondiciones={datos.condiciones_cierre_default}
+                modoReplay={datos.modo_replay}
+                replayTsIso={datos.replay_ts_iso}
+                syncCondToken={syncCondToken}
                 onExito={(msg) => alExito(msg, 'success')}
                 onError={alError}
               />
@@ -708,6 +760,10 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
             horarioMercado={datos.horario_mercado}
             limiteDiario={datos.limite_diario}
             marcosCondicion={marcosCondicion}
+            modoReplay={datos.modo_replay}
+            replayOperacionesFicticias={datos.replay_operaciones_ficticias}
+            replayTsIso={datos.replay_ts_iso}
+            syncCondToken={syncCondToken}
             defaultAbierto={datos.abiertas.length === 0 && (d?.total ?? 0) === 0}
             onExito={(msg) => alExito(msg, 'success')}
             onError={alError}

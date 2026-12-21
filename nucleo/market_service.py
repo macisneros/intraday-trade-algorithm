@@ -528,6 +528,17 @@ class MarketDataService:
                 default=1.0,
             )
 
+        hora_ref_macro = datetime.now(TZ_NY).strftime("%H:%M")
+        if bool(params.get("modo_replay", False)) and params.get("replay_ts_iso"):
+            try:
+                hora_ref_macro = (
+                    pd.Timestamp(params["replay_ts_iso"])
+                    .tz_convert(TZ_NY)
+                    .strftime("%H:%M")
+                )
+            except Exception:
+                pass
+
         advisor = MultiTimeframeIntradayAdvisor(
             capital=params["capital"],
             riesgo_pct=params["riesgo_pct"],
@@ -558,6 +569,7 @@ class MarketDataService:
             pausa_inmediata_noticia=params.get("pausa_inmediata_noticia", False),
             alcance_pausa_noticia=params.get("alcance_pausa_noticia", "Todos los activos"),
             tickers_pausa_noticia=params.get("tickers_pausa_noticia", ""),
+            hora_ref_macro=hora_ref_macro,
             busqueda_direccional_1d=busqueda_1d_activa,
             modo_busqueda_1d=modo_1d_sel,
             metodo_sl=params.get("metodo_sl", "ATR + Piso mínimo"),

@@ -44,7 +44,18 @@ PASOS_SALTO: dict[str, tuple[int, str]] = {
 # la app SIEMPRE arranca en vivo tras un reinicio, conservando `replay_ts_iso` y
 # `replay_operaciones_ficticias` en `user_config.csv` para cuando se reactive Replay a mano.
 _REPLAY_LOCK = threading.Lock()
-_ESTADO_REPLAY_MEM: dict[str, Any] = {"activo": False, "ts_iso": "", "ficticias": None}
+_MAX_VELAS_RETRO_EN_LINEA = 3
+_ESTADO_REPLAY_MEM: dict[str, Any] = {
+    "activo": False,
+    "ts_iso": "",
+    "ficticias": None,
+    "grabar_retro": False,
+    "retro_inicio_ts": "",
+    "retro_max_ts": "",
+    "retro_fin_ts": "",
+    "retro_marco": "",
+    "retro_volver_vivo": False,
+}
 
 
 def reiniciar_estado_replay_memoria() -> None:
@@ -53,6 +64,12 @@ def reiniciar_estado_replay_memoria() -> None:
         _ESTADO_REPLAY_MEM["activo"] = False
         _ESTADO_REPLAY_MEM["ts_iso"] = ""
         _ESTADO_REPLAY_MEM["ficticias"] = None
+        _ESTADO_REPLAY_MEM["grabar_retro"] = False
+        _ESTADO_REPLAY_MEM["retro_inicio_ts"] = ""
+        _ESTADO_REPLAY_MEM["retro_max_ts"] = ""
+        _ESTADO_REPLAY_MEM["retro_fin_ts"] = ""
+        _ESTADO_REPLAY_MEM["retro_marco"] = ""
+        _ESTADO_REPLAY_MEM["retro_volver_vivo"] = False
     replay_precalculo.reiniciar()
 
 
@@ -67,6 +84,22 @@ def leer_estado_replay_memoria(cfg: dict | None = None) -> tuple[bool, str, bool
     ts_eff = ts_mem or str(cfg.get("replay_ts_iso", "") or "").strip()
     fict_eff = bool(cfg.get("replay_operaciones_ficticias", False)) if fict_mem is None else bool(fict_mem)
     return activo, ts_eff, fict_eff
+
+
+def leer_grabar_retro_memoria() -> bool:
+    """Indica si la grabación retrospectiva paso a paso dentro de Replay está activa."""
+    with _REPLAY_LOCK:
+        return bool(_ESTADO_REPLAY_MEM["activo"] and _ESTADO_REPLAY_MEM["grabar_retro"])
+
+
+def detener_grabar_retro_memoria() -> None:
+    """Pausa la grabación retrospectiva paso a paso en Replay (p. ej. al vaciar el historial)."""
+    with _REPLAY_LOCK:
+        _ESTADO_REPLAY_MEM["grabar_retro"] = False
+        _ESTADO_REPLAY_MEM["retro_inicio_ts"] = ""
+        _ESTADO_REPLAY_MEM["retro_max_ts"] = ""
+        _ESTADO_REPLAY_MEM["retro_fin_ts"] = ""
+        _ESTADO_REPLAY_MEM["retro_marco"] = ""
 
 
 def aplicar_replay_a_datos(
@@ -163,6 +196,12 @@ def _construir_estado_replay(marco: str | None = None) -> dict[str, Any]:
         n_senales = int(SignalHistoryManager.contar_senales())
     except Exception:
         n_senales = 0
+    with _REPLAY_LOCK:
+        grabar_retro_act = bool(_ESTADO_REPLAY_MEM["grabar_retro"]) and modo_replay_act
+        retro_inicio_ts = str(_ESTADO_REPLAY_MEM["retro_inicio_ts"] or "")
+        retro_max_ts = str(_ESTADO_REPLAY_MEM["retro_max_ts"] or "")
+        retro_fin_ts = str(_ESTADO_REPLAY_MEM["retro_fin_ts"] or "")
+        retro_volver_vivo = bool(_ESTADO_REPLAY_MEM["retro_volver_vivo"])
 
     return sanear_json(
         {
@@ -171,6 +210,11 @@ def _construir_estado_replay(marco: str | None = None) -> dict[str, Any]:
             "modo_replay": modo_replay_act,
             "replay_ts_iso": replay_ts_iso,
             "replay_operaciones_ficticias": fict_act,
+            "grabar_retro_activo": grabar_retro_act,
+            "retro_inicio_ts_iso": retro_inicio_ts,
+            "retro_max_ts_iso": retro_max_ts,
+            "retro_fin_ts_iso": retro_fin_ts,
+            "retro_volver_vivo": retro_volver_vivo,
             "fecha_actual": ts_actual.strftime("%Y-%m-%d") if ts_actual is not None else "",
             "hora_actual": ts_actual.strftime("%H:%M") if (ts_actual is not None and es_intradia) else "",
             "indice_actual": idx_actual,
@@ -195,8 +239,12 @@ class ActualizarReplayPayload(BaseModel):
     replay_ts_iso: str | None = None
     replay_operaciones_ficticias: bool | None = None
     marco: str | None = None
+    grabar_retro_activo: bool | None = None
+    retro_fin_ts_iso: str | None = None
+    retro_volver_vivo: bool | None = None
     grabar_retro_alcance: str | None = None
     grabar_retro_tickers: list[str] | None = None
+    grabar_direccion: str | None = None
 
 
 class IniciarRetroPayload(BaseModel):
@@ -215,17 +263,132 @@ def obtener_estado_replay(marco: str | None = Query(default=None)) -> dict:
     return _construir_estado_replay(marco=marco)
 
 
+def _preparar_params_retro(cfg: dict, marco_norm: str, direccion: str | None = None) -> tuple[dict, dict]:
+    from api.rutas.radar import _params_de_marco
+
+    foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
+    foto_eff = foto if isinstance(foto, dict) else {}
+    tiene_foto_params = isinstance(foto_eff.get("params"), dict)
+    params_base = copy.deepcopy(foto_eff["params"] if tiene_foto_params else cfg)
+    if not tiene_foto_params and "riesgo_pct" in params_base:
+        r_ui = float(params_base.get("riesgo_pct") or 0.5)
+        params_base["riesgo_pct_ui"] = r_ui
+        params_base["riesgo_pct"] = r_ui / 100.0
+    sel = _params_de_marco(params_base, foto_eff, marco_norm)
+    if sel is not None:
+        params_m, estado_ui = sel
+    else:
+        params_m, estado_ui = {**params_base, "marco": marco_norm}, dict(foto_eff.get("estado_ui") or {})
+    params_m["grabar_direccion"] = str(direccion or cfg.get("grabar_direccion", "Ambos") or "Ambos")
+    params_m["modo_replay"] = True
+    return params_m, estado_ui
+
+
+def _ejecutar_paso_retro(
+    *,
+    cfg: dict,
+    marco_norm: str,
+    desde_iso: str,
+    hasta_iso: str | None,
+    incluir_desde: bool,
+    forzar_fondo: bool = False,
+) -> str | None:
+    """Ejecuta grabación retrospectiva en línea (<=3 velas) o en segundo plano (>3 velas o al salir de Replay)."""
+    from api.rutas.radar import _silenciar_avisos_streamlit
+    from nucleo.market_service import MarketDataService
+    from replay_engine import obtener_instantes_disponibles, recortar_datos_mtf_en_instante
+    from signal_history import SignalHistoryManager
+
+    _silenciar_avisos_streamlit()
+    _, paquete = leer_paquete_datos_vivo_seguro()
+    datos_raw = _unir_velas_paquete(paquete)
+    if not datos_raw:
+        return None
+    params_m, estado_ui = _preparar_params_retro(cfg, marco_norm)
+    instantes = obtener_instantes_disponibles(datos_raw, marco=marco_norm, tickers=params_m.get("tickers"))
+    if not instantes:
+        return None
+    objetivo = SignalHistoryManager.seleccionar_instantes_retrospectivos(
+        instantes,
+        desde_ts_iso=desde_iso,
+        hasta_ts_iso=hasta_iso,
+        incluir_desde=incluir_desde,
+    )
+    if not objetivo:
+        return None
+    tickers_perm = SignalHistoryManager.resolver_tickers_permitidos_grabacion(
+        str(cfg.get("grabar_retro_alcance", "Todos los activos") or "Todos los activos"),
+        tickers_especificos=list(cfg.get("grabar_retro_tickers") or []),
+        favoritos=list(cfg.get("favoritos_ejecucion") or []),
+    )
+    if tickers_perm is not None and len(tickers_perm) == 0:
+        return None
+
+    etq_dest = "el presente"
+    if hasta_iso:
+        ts_f = SignalHistoryManager._normalizar_ts_ny_seguro(hasta_iso)
+        if ts_f is not None:
+            etq_dest = (
+                ts_f.strftime("%Y-%m-%d")
+                if marco_norm in ("1D", "1W")
+                else ts_f.strftime("%Y-%m-%d %H:%M NY")
+            )
+
+    if forzar_fondo or len(objetivo) > _MAX_VELAS_RETRO_EN_LINEA:
+        if not retro_background.hay_trabajo_en_curso():
+            retro_background.iniciar_trabajo(
+                instantes=instantes,
+                datos_mtf_raw=datos_raw,
+                marco=marco_norm,
+                params=params_m,
+                desde_ts_iso=desde_iso,
+                hasta_ts_iso=hasta_iso,
+                incluir_desde=incluir_desde,
+                tickers_permitidos=tickers_perm,
+                estado_ui=estado_ui,
+                etiqueta_destino=etq_dest,
+            )
+            return objetivo[-1].isoformat()
+        return None
+
+    def _eval_fn(params: dict, datos_mtf: dict):
+        return MarketDataService.construir_advisor_y_tableros(
+            params=params, datos_mtf=datos_mtf, estado_ui=dict(estado_ui)
+        )
+
+    res = SignalHistoryManager.ejecutar_barrido_retrospectivo(
+        instantes=instantes,
+        datos_mtf_raw=datos_raw,
+        marco=marco_norm,
+        params=params_m,
+        desde_ts_iso=desde_iso,
+        hasta_ts_iso=hasta_iso,
+        incluir_desde=incluir_desde,
+        recortador_fn=recortar_datos_mtf_en_instante,
+        evaluador_fn=_eval_fn,
+        tickers_permitidos=tickers_perm,
+    )
+    return str(res.get("ultimo_ts_iso") or objetivo[-1].isoformat())
+
+
 @router.put("/replay/estado")
 def actualizar_estado_replay(payload: ActualizarReplayPayload, request: Request) -> dict:
-    """Actualiza Modo Replay, instante activo u opciones de backtesting ficticio en `user_config.csv`."""
+    """Actualiza Modo Replay, instante activo, grabación retrospectiva paso a paso u opciones de backtesting."""
     _exigir_origen_local(request)
     from replay_engine import buscar_indice_instante, obtener_instantes_disponibles
+    from signal_history import SignalHistoryManager
 
     marco_eff = normalizar_marco_o_404(payload.marco) if payload.marco else None
 
+    accion_retro: dict[str, Any] | None = None
+    activar_vivo_al_salir = False
+
     with config_escritura._LOCK:
         cfg = config_persistencia.cargar_configuracion()
+        marco_tab = marco_eff or str(cfg.get("marco", "5m") or "5m")
         with _REPLAY_LOCK:
+            era_activo = bool(_ESTADO_REPLAY_MEM["activo"])
+            era_grabar_retro = bool(_ESTADO_REPLAY_MEM["grabar_retro"])
             if payload.modo_replay is not None:
                 _ESTADO_REPLAY_MEM["activo"] = bool(payload.modo_replay)
             if payload.replay_ts_iso is not None:
@@ -236,6 +399,10 @@ def actualizar_estado_replay(payload: ActualizarReplayPayload, request: Request)
                 fict = bool(payload.replay_operaciones_ficticias)
                 cfg["replay_operaciones_ficticias"] = fict
                 _ESTADO_REPLAY_MEM["ficticias"] = fict
+            if payload.retro_fin_ts_iso is not None:
+                _ESTADO_REPLAY_MEM["retro_fin_ts"] = str(payload.retro_fin_ts_iso or "").strip()
+            if payload.retro_volver_vivo is not None:
+                _ESTADO_REPLAY_MEM["retro_volver_vivo"] = bool(payload.retro_volver_vivo)
             activo_ahora = bool(_ESTADO_REPLAY_MEM["activo"])
             ts_ahora = str(_ESTADO_REPLAY_MEM["ts_iso"] or cfg.get("replay_ts_iso") or "").strip()
 
@@ -250,35 +417,138 @@ def actualizar_estado_replay(payload: ActualizarReplayPayload, request: Request)
                 )
             except config_escritura.ErrorCambios as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if payload.grabar_direccion is not None:
+            if payload.grabar_direccion not in ("Ambos", "Compras", "Ventas"):
+                raise HTTPException(status_code=422, detail="Dirección no válida.")
+            cfg["grabar_direccion"] = payload.grabar_direccion
 
         # Si se acaba de encender Replay sin instante elegido, fijar en la última vela disponible del marco.
         if activo_ahora and not ts_ahora:
-            m_ref = marco_eff or str(cfg.get("marco", "5m") or "5m")
             _, paquete = leer_paquete_datos_vivo_seguro()
-            inst = obtener_instantes_disponibles(_unir_velas_paquete(paquete), marco=m_ref, tickers=cfg.get("tickers"))
+            inst = obtener_instantes_disponibles(_unir_velas_paquete(paquete), marco=marco_tab, tickers=cfg.get("tickers"))
             if inst:
                 idx = buscar_indice_instante(inst, None)
                 ts_ini = inst[idx].isoformat()
                 cfg["replay_ts_iso"] = ts_ini
                 with _REPLAY_LOCK:
                     _ESTADO_REPLAY_MEM["ts_iso"] = ts_ini
+                    ts_ahora = ts_ini
 
-        config_persistencia.guardar_configuracion(cfg)
-        motor_estado.marcar_config_externa("api")
+        # Gestión de la sesión paso a paso de 📼 Grabar señales retrospectivas (paridad con Streamlit).
         with _REPLAY_LOCK:
             ts_final = str(_ESTADO_REPLAY_MEM["ts_iso"] or cfg.get("replay_ts_iso") or "").strip()
             fict_mem = _ESTADO_REPLAY_MEM["ficticias"]
+
+            if not activo_ahora:
+                # Al salir de Replay con grabación retrospectiva activa: barrer en segundo plano hasta fin o presente.
+                if era_activo and era_grabar_retro and _ESTADO_REPLAY_MEM["retro_max_ts"]:
+                    accion_retro = {
+                        "marco": str(_ESTADO_REPLAY_MEM["retro_marco"] or marco_tab),
+                        "desde_iso": str(_ESTADO_REPLAY_MEM["retro_max_ts"]),
+                        "hasta_iso": str(_ESTADO_REPLAY_MEM["retro_fin_ts"] or "").strip() or None,
+                        "incluir_desde": False,
+                        "forzar_fondo": True,
+                    }
+                    activar_vivo_al_salir = bool(_ESTADO_REPLAY_MEM["retro_volver_vivo"])
+                _ESTADO_REPLAY_MEM["grabar_retro"] = False
+                _ESTADO_REPLAY_MEM["retro_inicio_ts"] = ""
+                _ESTADO_REPLAY_MEM["retro_max_ts"] = ""
+                _ESTADO_REPLAY_MEM["retro_fin_ts"] = ""
+                _ESTADO_REPLAY_MEM["retro_marco"] = ""
+            else:
+                if payload.grabar_retro_activo is not None:
+                    nuevo_gr = bool(payload.grabar_retro_activo)
+                    if nuevo_gr and not era_grabar_retro:
+                        if retro_background.hay_trabajo_en_curso():
+                            raise HTTPException(
+                                status_code=409,
+                                detail="Hay una grabación retrospectiva en segundo plano en curso.",
+                            )
+                        _ESTADO_REPLAY_MEM["grabar_retro"] = True
+                        _ESTADO_REPLAY_MEM["retro_inicio_ts"] = ts_final
+                        _ESTADO_REPLAY_MEM["retro_max_ts"] = ts_final
+                        _ESTADO_REPLAY_MEM["retro_marco"] = marco_tab
+                        if ts_final:
+                            fin_cur = str(_ESTADO_REPLAY_MEM["retro_fin_ts"] or "").strip() or None
+                            ts_f_obj = SignalHistoryManager._normalizar_ts_ny_seguro(fin_cur) if fin_cur else None
+                            ts_a_obj = SignalHistoryManager._normalizar_ts_ny_seguro(ts_final)
+                            if ts_f_obj is None or (ts_a_obj is not None and ts_a_obj <= ts_f_obj):
+                                accion_retro = {
+                                    "marco": marco_tab,
+                                    "desde_iso": ts_final,
+                                    "hasta_iso": ts_final,
+                                    "incluir_desde": True,
+                                    "forzar_fondo": False,
+                                }
+                    elif not nuevo_gr:
+                        _ESTADO_REPLAY_MEM["grabar_retro"] = False
+                        _ESTADO_REPLAY_MEM["retro_inicio_ts"] = ""
+                        _ESTADO_REPLAY_MEM["retro_max_ts"] = ""
+                        _ESTADO_REPLAY_MEM["retro_fin_ts"] = ""
+                        _ESTADO_REPLAY_MEM["retro_marco"] = ""
+                elif era_grabar_retro and payload.replay_ts_iso is not None and ts_final:
+                    ts_act_obj = SignalHistoryManager._normalizar_ts_ny_seguro(ts_final)
+                    ts_ini_obj = SignalHistoryManager._normalizar_ts_ny_seguro(_ESTADO_REPLAY_MEM["retro_inicio_ts"])
+                    ts_max_obj = SignalHistoryManager._normalizar_ts_ny_seguro(_ESTADO_REPLAY_MEM["retro_max_ts"])
+                    fin_cur = str(_ESTADO_REPLAY_MEM["retro_fin_ts"] or "").strip() or None
+                    ts_fin_obj = SignalHistoryManager._normalizar_ts_ny_seguro(fin_cur) if fin_cur else None
+                    if ts_act_obj is not None and ts_ini_obj is not None and ts_act_obj < ts_ini_obj:
+                        # Retrocedió antes del inicio: no graba nada hasta volver a pasar el inicio.
+                        pass
+                    elif ts_act_obj is not None and ts_max_obj is not None and ts_act_obj < ts_max_obj:
+                        # Rebobinar dentro del rango: actualiza max_ts a la nueva posición.
+                        _ESTADO_REPLAY_MEM["retro_max_ts"] = ts_final
+                    elif ts_act_obj is not None and ts_max_obj is not None and ts_act_obj > ts_max_obj:
+                        ts_tope = min(ts_act_obj, ts_fin_obj) if ts_fin_obj is not None else ts_act_obj
+                        if ts_tope > ts_max_obj:
+                            accion_retro = {
+                                "marco": str(_ESTADO_REPLAY_MEM["retro_marco"] or marco_tab),
+                                "desde_iso": str(_ESTADO_REPLAY_MEM["retro_max_ts"]),
+                                "hasta_iso": ts_tope.isoformat(),
+                                "incluir_desde": False,
+                                "forzar_fondo": False,
+                            }
+
+        if activar_vivo_al_salir:
+            cfg["grabar_senales"] = True
+        config_persistencia.guardar_configuracion(cfg)
+        if activar_vivo_al_salir or payload.grabar_direccion is not None:
+            foto_act = motor_estado.leer_foto_config()
+            if isinstance(foto_act, dict) and isinstance(foto_act.get("params"), dict):
+                foto_act = copy.deepcopy(foto_act)
+                if activar_vivo_al_salir:
+                    foto_act["params"]["grabar_senales"] = True
+                    foto_act["claves_suprimidas"] = set()
+                if payload.grabar_direccion is not None:
+                    foto_act["params"]["grabar_direccion"] = cfg["grabar_direccion"]
+                foto_act["tickers_permitidos_vivo"] = config_escritura._tickers_permitidos_vivo(foto_act["params"])
+                motor_estado.guardar_foto_config(foto_act)
+        motor_estado.marcar_config_externa("api")
         fict_final = bool(cfg.get("replay_operaciones_ficticias", False)) if fict_mem is None else bool(fict_mem)
+
+    if accion_retro is not None:
+        ult = _ejecutar_paso_retro(
+            cfg=cfg,
+            marco_norm=accion_retro["marco"],
+            desde_iso=accion_retro["desde_iso"],
+            hasta_iso=accion_retro["hasta_iso"],
+            incluir_desde=accion_retro["incluir_desde"],
+            forzar_fondo=accion_retro["forzar_fondo"],
+        )
+        if ult and activo_ahora:
+            with _REPLAY_LOCK:
+                if _ESTADO_REPLAY_MEM["grabar_retro"]:
+                    _ESTADO_REPLAY_MEM["retro_max_ts"] = ult
 
     # Como Streamlit: mientras miras esta vela se preparan las vecinas para que ⏭️/→ sea inmediato.
     if activo_ahora and ts_final:
         _, paquete = leer_paquete_datos_vivo_seguro()
-        marco_tab = str(cfg.get("marco", "5m") or "5m")
+        marco_tab_pre = str(cfg.get("marco", "5m") or "5m")
         replay_precalculo.programar(
             _unir_velas_paquete(paquete),
             cfg.get("tickers"),
-            marco_tab,
-            marco_eff or marco_tab,
+            marco_tab_pre,
+            marco_eff or marco_tab_pre,
             ts_final,
             fict_final,
         )
@@ -316,23 +586,18 @@ def iniciar_grabacion_retro(payload: IniciarRetroPayload, request: Request) -> d
         raise HTTPException(status_code=422, detail="No hay velas publicadas todavía para ejecutar la grabación.")
 
     cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
-    foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
-    foto_eff = foto if isinstance(foto, dict) else {}
-    params_base = copy.deepcopy(foto_eff.get("params") if isinstance(foto_eff.get("params"), dict) else cfg)
-    if "riesgo_pct" in params_base and float(params_base.get("riesgo_pct") or 0) > 0.5:
-        params_base["riesgo_pct"] = float(params_base["riesgo_pct"]) / 100.0
-
-    sel = _params_de_marco(params_base, foto_eff, marco_norm)
-    if sel is not None:
-        params_m, estado_ui = sel
-    else:
-        params_m, estado_ui = {**params_base, "marco": marco_norm}, dict(foto_eff.get("estado_ui") or {})
-
-    if payload.direccion is not None:
-        params_m["grabar_direccion"] = payload.direccion
-    else:
-        params_m["grabar_direccion"] = str(cfg.get("grabar_direccion", "Ambos") or "Ambos")
-    params_m["modo_replay"] = True
+    # Persistir alcance, tickers y dirección elegidos para la grabación retrospectiva (paridad Streamlit).
+    with config_escritura._LOCK:
+        cfg_g = config_persistencia.cargar_configuracion()
+        cfg_g["grabar_retro_alcance"] = payload.alcance
+        cfg_g["grabar_retro_tickers"] = config_escritura._normalizar_tickers_opcionales(
+            "grabar_retro_tickers", payload.tickers
+        )
+        if payload.direccion is not None:
+            cfg_g["grabar_direccion"] = payload.direccion
+        config_persistencia.guardar_configuracion(cfg_g)
+        cfg = cfg_g
+    params_m, estado_ui = _preparar_params_retro(cfg, marco_norm, direccion=payload.direccion)
 
     instantes = obtener_instantes_disponibles(datos_raw, marco=marco_norm, tickers=params_m.get("tickers"))
     if not instantes:

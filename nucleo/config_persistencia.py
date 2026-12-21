@@ -9,6 +9,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import threading
 import numpy as np
 import pandas as pd
 import config
@@ -65,13 +66,22 @@ def ruta_csv() -> str:
     return str((base_dir / "user_config.csv").resolve())
 
 
+_CFG_CACHE_LOCK = threading.Lock()
+_CFG_CACHE: dict[str, object] = {"clave": None, "cfg": None}
+
+
 def cargar_configuracion() -> dict:
-    cfg = _valores_por_defecto()
     archivo_csv = ruta_csv()
+    try:
+        st = os.stat(archivo_csv)
+    except OSError:
+        return _valores_por_defecto()
+    clave = (archivo_csv, st.st_ino, st.st_mtime_ns, st.st_size)
+    with _CFG_CACHE_LOCK:
+        if _CFG_CACHE["clave"] == clave and isinstance(_CFG_CACHE["cfg"], dict):
+            return copy.deepcopy(_CFG_CACHE["cfg"])
 
-    if not os.path.exists(archivo_csv):
-        return cfg
-
+    cfg = _valores_por_defecto()
     try:
         df = pd.read_csv(archivo_csv, dtype=str, keep_default_na=False)
         if df.empty or "parametro" not in df.columns or "valor" not in df.columns:
@@ -642,6 +652,9 @@ def cargar_configuracion() -> dict:
     except Exception:
         return _valores_por_defecto()
 
+    with _CFG_CACHE_LOCK:
+        _CFG_CACHE["clave"] = clave
+        _CFG_CACHE["cfg"] = copy.deepcopy(cfg)
     return cfg
 
 

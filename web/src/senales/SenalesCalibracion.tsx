@@ -6,7 +6,6 @@ import {
   Checkbox,
   Group,
   Loader,
-  MultiSelect,
   Pagination,
   Paper,
   Select,
@@ -27,8 +26,9 @@ import {
   obtenerSenales,
   vaciarSenalesApi,
 } from '../api/cliente';
-import { MARCOS_TEMPORALES, type DetalleSenal, type FilaRadar, type SenalHistorial, type SenalesResponse } from '../api/tipos';
+import { type DetalleSenal, type FilaRadar, type SenalHistorial, type SenalesResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
+import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { BarraGuardarCache } from '../cache/TickerCache';
 import { renderAyuda } from '../radar/AyudaMarkdown';
 import { estiloVeredicto, ordenarFilas, type DireccionOrden } from '../radar/formato';
@@ -41,12 +41,9 @@ import {
   AYUDA_OPERADA,
   AYUDAS_RESUMEN,
   COLUMNAS_SENALES,
-  FILTROS_VACIOS,
   estiloEstado,
-  filtrarSenales,
   kpisSenales,
   resumenPorSetup,
-  type FiltrosSenales,
   type FilaResumenSetup,
 } from './formato';
 
@@ -202,12 +199,18 @@ function DetalleConfiguracion({ filas }: { filas: SenalHistorial[] }) {
   );
 }
 
-export function SenalesCalibracion({ versionAjustes = 0 }: { versionAjustes?: number } = {}) {
+export function SenalesCalibracion({
+  versionAjustes = 0,
+  onConfigCambiada,
+}: {
+  versionAjustes?: number;
+  onConfigCambiada?: () => void;
+} = {}) {
+  const { autoRefresh } = useMarcoGlobal();
   const [datos, setDatos] = useState<SenalesResponse | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
-  const [filtros, setFiltros] = useState<FiltrosSenales>(FILTROS_VACIOS);
   const [orden, setOrden] = useState<{ col: string | null; dir: DireccionOrden }>({ col: null, dir: 'desc' });
   const [menuTabla, setMenuTabla] = useEstadoMenuTabla('hist_senales');
   const [pagina, setPagina] = useState(1);
@@ -217,6 +220,7 @@ export function SenalesCalibracion({ versionAjustes = 0 }: { versionAjustes?: nu
   const [confirmarVaciar, setConfirmarVaciar] = useState(false);
   const [ocupadoBorrado, setOcupadoBorrado] = useState(false);
   const [mensajeOk, setMensajeOk] = useState<string | null>(null);
+  const [versionHistorial, setVersionHistorial] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
   // Petición en curso: una recarga automática no la corta (en Replay, un instante nuevo tarda unos segundos).
   const enCursoRef = useRef(false);
@@ -244,18 +248,21 @@ export function SenalesCalibracion({ versionAjustes = 0 }: { versionAjustes?: nu
 
   useEffect(() => {
     void cargar();
-    const id = window.setInterval(() => void cargar(true), REFRESCO_MS);
     return () => {
-      window.clearInterval(id);
       abortRef.current?.abort();
     };
   }, [cargar, versionAjustes]);
-  useEventosWs({ onCuadroActualizado: () => void cargar(true) });
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const id = window.setInterval(() => void cargar(true), REFRESCO_MS);
+    return () => window.clearInterval(id);
+  }, [cargar, autoRefresh]);
+  useEventosWs({
+    onCuadroActualizado: () => {
+      if (autoRefresh) void cargar(true);
+    },
+  });
 
-  const cambiarFiltro = (parcial: Partial<FiltrosSenales>) => {
-    setFiltros((f) => ({ ...f, ...parcial }));
-    setPagina(1);
-  };
   const filas = useMemo(() => datos?.filas ?? [], [datos]);
   const colsMenu = useMemo(
     () => [
@@ -269,11 +276,10 @@ export function SenalesCalibracion({ versionAjustes = 0 }: { versionAjustes?: nu
     (s: SenalHistorial, col: string) => (s as unknown as Record<string, unknown>)[col],
     [],
   );
-  const filtradasBase = useMemo(() => filtrarSenales(filas, filtros), [filas, filtros]);
   const vista = useMemo(() => {
-    const conMenu = aplicarFiltrosYOrden(filtradasBase, menuTabla, obtenerValorSenal);
+    const conMenu = aplicarFiltrosYOrden(filas, menuTabla, obtenerValorSenal);
     return orden.col ? (ordenarFilas(conMenu as unknown as FilaRadar[], orden.col, orden.dir) as unknown as SenalHistorial[]) : conMenu;
-  }, [filtradasBase, menuTabla, obtenerValorSenal, orden]);
+  }, [filas, menuTabla, obtenerValorSenal, orden]);
   const kpis = useMemo(() => kpisSenales(vista), [vista]);
   const resumen = useMemo(() => resumenPorSetup(vista), [vista]);
   const porPagina = Number(tamano);
@@ -315,14 +321,15 @@ export function SenalesCalibracion({ versionAjustes = 0 }: { versionAjustes?: nu
   };
 
   const eliminarSeleccionadas = async () => {
-    if (!idsBorrar.length) return;
+    if (!idsBorrarVisibles.length) return;
     setOcupadoBorrado(true);
     setAviso(null);
     setMensajeOk(null);
     try {
-      const r = await eliminarSenalesApi(idsBorrar);
+      const r = await eliminarSenalesApi(idsBorrarVisibles);
       setIdsBorrar([]);
       setMensajeOk(`🗑️ Se eliminaron ${r.eliminadas} señal(es).`);
+      setVersionHistorial((v) => v + 1);
       await cargar(true);
     } catch (e) {
       setAviso(e instanceof Error ? e.message : 'No se pudieron eliminar las señales.');
@@ -341,6 +348,8 @@ export function SenalesCalibracion({ versionAjustes = 0 }: { versionAjustes?: nu
       setIdsBorrar([]);
       setConfirmarVaciar(false);
       setMensajeOk(r.mensaje);
+      setVersionHistorial((v) => v + 1);
+      window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
       await cargar(true);
     } catch (e) {
       setAviso(e instanceof Error ? e.message : 'No se pudo vaciar el historial.');
@@ -349,13 +358,20 @@ export function SenalesCalibracion({ versionAjustes = 0 }: { versionAjustes?: nu
     }
   };
 
-  const veredictos = useMemo(() => [...new Set(filas.map((s) => s.veredicto).filter(Boolean))].sort(), [filas]);
-  const estados = useMemo(() => [...new Set(filas.map((s) => s.estado).filter(Boolean))].sort(), [filas]);
+  const idsBorrarVisibles = useMemo(() => {
+    const visibles = new Set(vista.map((s) => s.id));
+    return idsBorrar.filter((id) => visibles.has(id));
+  }, [idsBorrar, vista]);
 
   return (
     <Stack gap="sm">
       {datos ? (
-        datos.grabacion_en_vivo ? (
+        datos.grabacion_retrospectiva ? (
+          <Alert color="green" variant="light">
+            📼 <b>Grabación retrospectiva activa (Modo Replay):</b> las señales nuevas hacia adelante en el tiempo se registran marcadas como{' '}
+            <b>Retrospectiva</b> (sin duplicados por día, marco y dirección).
+          </Alert>
+        ) : datos.grabacion_en_vivo ? (
           <Alert color="green" variant="light">
             🔴 <b>Grabación en vivo activa:</b> las señales nuevas de COMPRA/VENTA se guardan automáticamente (1 vez por día, marco y dirección, sin
             datos de gestión de capital).
@@ -400,27 +416,20 @@ export function SenalesCalibracion({ versionAjustes = 0 }: { versionAjustes?: nu
             <Kpi titulo="Máx. a favor prom." valor={kpis.mfeProm} />
           </SimpleGrid>
 
-          <Group align="flex-end" gap="sm" wrap="wrap">
-            <TextInput label="Buscar" placeholder="Ticker o nota…" value={filtros.busqueda} onChange={(e) => cambiarFiltro({ busqueda: e.currentTarget.value })} w={170} />
-            <MultiSelect label="Marco" placeholder="Todos" data={[...MARCOS_TEMPORALES]} value={filtros.marcos} onChange={(v) => cambiarFiltro({ marcos: v })} w={200} clearable />
-            <Select label="Veredicto" placeholder="Todos" data={veredictos} value={filtros.veredicto} onChange={(v) => cambiarFiltro({ veredicto: v })} clearable w={130} />
-            <Select label="Estado" placeholder="Todos" data={estados} value={filtros.estado} onChange={(v) => cambiarFiltro({ estado: v })} clearable w={130} />
-            <Select label="Origen" placeholder="Todos" data={['En vivo', 'Retrospectiva']} value={filtros.origen} onChange={(v) => cambiarFiltro({ origen: v })} clearable w={150} />
-            <Checkbox label="Solo operadas" checked={filtros.soloOperadas} onChange={(e) => cambiarFiltro({ soloOperadas: e.currentTarget.checked })} mb={8} />
-            {cargando ? <Loader size="xs" mb={10} /> : null}
+          <Group align="center" gap="xs">
+            <MenuTabla
+              tablaKey="hist_senales"
+              columnas={colsMenu}
+              filas={filas}
+              obtenerValor={obtenerValorSenal}
+              estado={menuTabla}
+              onChange={(m) => {
+                setMenuTabla(m);
+                setPagina(1);
+              }}
+            />
+            {cargando ? <Loader size="xs" /> : null}
           </Group>
-
-          <MenuTabla
-            tablaKey="hist_senales"
-            columnas={colsMenu}
-            filas={filtradasBase}
-            obtenerValor={obtenerValorSenal}
-            estado={menuTabla}
-            onChange={(m) => {
-              setMenuTabla(m);
-              setPagina(1);
-            }}
-          />
 
           {!vista.length ? (
             <Alert variant="light">Ninguna señal cumple los filtros de columna actuales.</Alert>
@@ -500,10 +509,10 @@ export function SenalesCalibracion({ versionAjustes = 0 }: { versionAjustes?: nu
                 color="red"
                 variant="light"
                 loading={ocupadoBorrado}
-                disabled={idsBorrar.length === 0}
+                disabled={idsBorrarVisibles.length === 0}
                 onClick={() => void eliminarSeleccionadas()}
               >
-                🗑️ Eliminar seleccionadas{idsBorrar.length > 0 ? ` (${idsBorrar.length})` : ''}
+                🗑️ Eliminar seleccionadas{idsBorrarVisibles.length > 0 ? ` (${idsBorrarVisibles.length})` : ''}
               </Button>
               <Button size="xs" variant="light" onClick={() => void descargar()} loading={descargando}>
                 ⬇️ Descargar CSV
@@ -598,7 +607,7 @@ export function SenalesCalibracion({ versionAjustes = 0 }: { versionAjustes?: nu
         </>
       ) : null}
 
-      <PanelCalibracion />
+      <PanelCalibracion version={versionAjustes + versionHistorial} onConfigCambiada={onConfigCambiada} />
     </Stack>
   );
 }

@@ -60,7 +60,7 @@ def valores(cfg: dict) -> dict:
         "tickers_pausa_noticia": lista_tickers(cfg.get("tickers_pausa_noticia", "")),
         "bloquear_evento_macro": bool(cfg.get("bloquear_evento_macro", False)),
         "ventana_macro_min": int(min(max(int(cfg.get("ventana_macro_min", 15)), 5), 60)),
-        "mult_evento_macro": float(min(max(float(cfg.get("mult_evento_macro", 0.65)), 0.20), 1.00)),
+        "mult_evento_macro": float(min(max(float(cfg.get("mult_evento_macro", 0.65)), 0.20), 1.20)),
         "eventos_macro": normalizar_df_eventos(cfg.get("eventos_macro")).to_dict(orient="records"),
     }
 
@@ -136,17 +136,20 @@ def validar(cambios: dict, actual: dict) -> tuple[dict, dict[str, str]]:
             elif k == "ventana_macro_min":
                 ok[k] = _numero(v, 5, 60, 5, entero=True)
             elif k == "mult_evento_macro":
-                ok[k] = _numero(v, 0.20, 1.00, 0.05)
+                ok[k] = _numero(v, 0.20, 1.20, 0.05)
             elif k == "eventos_macro":
                 ok[k] = _eventos(v)
         except ValueError as e:
             errores[k] = str(e)
     if errores:
         return {}, errores
-    # La escena manda sobre el entorno y la dirección, salvo en «Personalizado» (igual que la barra lateral).
+    # La escena fija entorno y dirección, salvo en «Personalizado»; el bloqueo de eventos solo hereda el default
+    # al cambiar de escena si el usuario no lo especificó aparte (como `_sincronizar_escena_macro` en Streamlit).
     escena = ok.get("escena_macro", escena_desde_cfg(actual))
     if escena != "Personalizado":
-        modo, sesgo, _ = ESCENAS_MACRO[escena]
+        modo, sesgo, bloquear = ESCENAS_MACRO[escena]
         if "escena_macro" in ok or "modo_macro" in ok or "sesgo_macro" in ok:
             ok["modo_macro"], ok["sesgo_macro"] = modo, sesgo
+        if "escena_macro" in ok and "bloquear_evento_macro" not in ok:
+            ok["bloquear_evento_macro"] = bool(bloquear)
     return ok, {}

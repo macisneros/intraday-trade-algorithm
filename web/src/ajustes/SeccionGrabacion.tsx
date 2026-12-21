@@ -9,6 +9,7 @@ interface Props {
   direccion: string;
   tickersRadar: string[];
   favoritos: string[];
+  replayActivo?: boolean;
   onCambio: (parcial: Record<string, unknown>) => void;
 }
 
@@ -22,6 +23,7 @@ export function SeccionGrabacion({
   direccion,
   tickersRadar,
   favoritos,
+  replayActivo = false,
   onCambio,
 }: Props) {
   const opciones = Array.from(new Set([...tickersRadar, ...tickersVivo]));
@@ -37,8 +39,14 @@ export function SeccionGrabacion({
       <Switch
         label="🔴 Grabar señales en vivo"
         checked={grabarSenales}
+        disabled={replayActivo}
         onChange={(e) => onCambio({ grabar_senales: e.currentTarget.checked })}
       />
+      {replayActivo && (
+        <Text size="xs" c="dimmed">
+          ⏪ Grabación en vivo pausada mientras Modo Replay está activo.
+        </Text>
+      )}
       <Radio.Group
         label="Dirección a grabar:"
         value={direccion}
@@ -103,6 +111,20 @@ export function SeccionGrabacion({
           )}
         </>
       )}
+
+      <Text size="xs" c={grabarSenales && !replayActivo ? 'teal' : 'dimmed'}>
+        {replayActivo
+          ? '⏸️ Grabación en vivo pausada en Replay.'
+          : grabarSenales
+            ? `🟢 Grabación en vivo activa (${
+                alcanceVivo === 'Favoritos'
+                  ? `⭐ Favoritos (${favoritos.length})`
+                  : alcanceVivo === 'Activos específicos'
+                    ? `Específicos (${tickersVivo.length})`
+                    : 'Todos'
+              }${direccion === 'Compras' ? ' · solo 🟢 Compras' : direccion === 'Ventas' ? ' · solo 🔴 Ventas' : ''}).`
+            : '⏸️ Grabación en vivo apagada.'}
+      </Text>
 
       <Text size="xs" c="dimmed">
         Para grabar señales históricas paso a paso o por rango, abre <b>⏪ Modo Replay y Retrospectiva</b> debajo.

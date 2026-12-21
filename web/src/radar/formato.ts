@@ -35,7 +35,7 @@ export function estiloRegimen(valor: Valor): CSSProperties {
 const AMBAR: CSSProperties = { color: '#f39c12', fontWeight: 700 };
 
 export function estiloEspacio(valor: Valor, umbralPct = 50, umbralAtr = 1.5): CSSProperties {
-  const txt = String(valor ?? '').trim();
+  const txt = String(valor ?? '').trim().split(' - $', 1)[0].trim();
   if (txt === 'Libre') return { color: '#00c853', fontWeight: 600 };
   if (txt.startsWith('Cerca:')) return AMBAR;
   if (txt.includes(' ATR (')) {

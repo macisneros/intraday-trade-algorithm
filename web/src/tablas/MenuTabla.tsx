@@ -88,19 +88,16 @@ export function MenuTabla<T>({
 
   // Autofiltro por caché en tablas habilitadas (Volúmenes y Pre-Market) cuando cache_precargada está ON.
   const colTicker = columnas.find((c) => c.id.toLowerCase() === 'ticker')?.id;
-  const opcionesTicker = useMemo(
-    () => (colTicker ? valoresUnicosColumna(filas, obtenerValor, colTicker) : []),
-    [colTicker, filas, obtenerValor],
-  );
   usePrecargarCache(`tc_autofiltro_${tablaKey}`, {
-    opciones: opcionesTicker.length ? opcionesTicker : undefined,
     disabled: !autofiltroCache || !colTicker,
     onAplicar: (tks) => {
       if (!colTicker || !tks.length) return;
-      const sinTickerPrev = estado.flt.filter((r) => r.col !== colTicker);
+      const sinTickerIncl = estado.flt.filter(
+        (r) => !(r.col === colTicker && (r.op === 'es' || r.op === 'contiene')),
+      );
       onChange({
         ...estado,
-        flt: [...sinTickerPrev, { col: colTicker, op: 'es', val: tks }],
+        flt: [...sinTickerIncl, { col: colTicker, op: 'contiene', val: tks }],
       });
     },
   });

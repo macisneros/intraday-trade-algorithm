@@ -66,8 +66,8 @@ export function detectarTipoColumna<T>(
     if (extraerValorNumerico(v) !== null) numericos += 1;
     unicos.add(s);
   }
-  if (noVacios > 0 && numericos / noVacios >= 0.7) return 'numerico';
-  if (unicos.size > 0 && unicos.size <= 35) return 'categorico';
+  if (noVacios > 0 && numericos / noVacios >= 0.6) return 'numerico';
+  if (unicos.size > 0 && unicos.size <= 30) return 'categorico';
   return 'texto';
 }
 
@@ -87,12 +87,14 @@ export function valoresUnicosColumna<T>(
 }
 
 function cumpleRegla(valorCelda: unknown, regla: ReglaFiltro): boolean {
-  const { op, val } = regla;
+  const { col, op, val } = regla;
   if ((OPS_NUMERICOS as readonly string[]).includes(op)) {
     const numCelda = extraerValorNumerico(valorCelda);
     const numRef = typeof val === 'number' ? val : extraerValorNumerico(val);
-    if (numCelda === null || numRef === null) return false;
-    const eps = 1e-9;
+    if (numRef === null) return false;
+    // Igual que Streamlit: `!=` incluye celdas vacías/NaN.
+    if (numCelda === null) return op === '!=';
+    const eps = 1e-6;
     switch (op) {
       case '>=':
         return numCelda >= numRef - eps;
@@ -111,11 +113,20 @@ function cumpleRegla(valorCelda: unknown, regla: ReglaFiltro): boolean {
     }
   }
 
-  const txt = String(valorCelda ?? '').trim().toLowerCase();
-  const objetivos = Array.isArray(val)
+  const txtBase = typeof valorCelda === 'boolean' ? (valorCelda ? 'sí' : 'no') : String(valorCelda ?? '');
+  const txt = txtBase.trim().toLowerCase();
+  const esLista = Array.isArray(val);
+  const objetivos = esLista
     ? val.map((x) => String(x).trim().toLowerCase()).filter(Boolean)
-    : [String(val ?? '').trim().toLowerCase()].filter(Boolean);
+    : String(val ?? '')
+        .split(/[,;\n]+/)
+        .map((x) => x.trim().toLowerCase())
+        .filter(Boolean);
   if (objetivos.length === 0) return true;
+
+  // Compatibilidad con Streamlit/Chunckies: cuando `col` es `Ticker` y `val` es una lista, `contiene` / `no contiene`
+  // comparan por igualdad exacta (isin), para que ["A"] no coincida con AAPL/AMZN.
+  const exactoTicker = col.toLowerCase() === 'ticker' && esLista;
 
   switch (op) {
     case 'es':
@@ -123,9 +134,9 @@ function cumpleRegla(valorCelda: unknown, regla: ReglaFiltro): boolean {
     case 'no es':
       return objetivos.every((o) => txt !== o);
     case 'contiene':
-      return objetivos.some((o) => txt.includes(o));
+      return exactoTicker ? objetivos.some((o) => txt === o) : objetivos.some((o) => txt.includes(o));
     case 'no contiene':
-      return objetivos.every((o) => !txt.includes(o));
+      return exactoTicker ? objetivos.every((o) => txt !== o) : objetivos.every((o) => !txt.includes(o));
     default:
       return true;
   }
@@ -143,25 +154,39 @@ export function aplicarFiltrosYOrden<T>(
 
   if (estado.ord.length === 0) return filtradas;
 
+  // Decidir si cada columna de orden es numérica a nivel de columna completa (igual que Streamlit).
+  const tipoPorCol = new Map<string, boolean>();
+  for (const regla of estado.ord) {
+    if (!tipoPorCol.has(regla.col)) {
+      tipoPorCol.set(regla.col, detectarTipoColumna(filtradas, obtenerValor, regla.col) === 'numerico');
+    }
+  }
+
   return [...filtradas].sort((a, b) => {
     for (const regla of estado.ord) {
       const va = obtenerValor(a, regla.col);
       const vb = obtenerValor(b, regla.col);
-      const na = extraerValorNumerico(va);
-      const nb = extraerValorNumerico(vb);
+      const esNum = tipoPorCol.get(regla.col) ?? false;
       let cmp = 0;
-      if (na !== null && nb !== null) {
-        cmp = na - nb;
-      } else if (na !== null) {
-        return -1;
-      } else if (nb !== null) {
-        return 1;
+      if (esNum) {
+        const na = extraerValorNumerico(va);
+        const nb = extraerValorNumerico(vb);
+        if (na === null && nb === null) cmp = 0;
+        else if (na === null) return 1;
+        else if (nb === null) return -1;
+        else {
+          const ra = Math.round(na * 1e6) / 1e6;
+          const rb = Math.round(nb * 1e6) / 1e6;
+          cmp = ra - rb;
+        }
       } else {
         const sa = String(va ?? '').trim();
         const sb = String(vb ?? '').trim();
-        if (!sa && !sb) cmp = 0;
-        else if (!sa) return 1;
-        else if (!sb) return -1;
+        const vacA = !sa || VACIOS.has(sa.toLowerCase());
+        const vacB = !sb || VACIOS.has(sb.toLowerCase());
+        if (vacA && vacB) cmp = 0;
+        else if (vacA) return 1;
+        else if (vacB) return -1;
         else cmp = sa.localeCompare(sb, undefined, { numeric: true, sensitivity: 'base' });
       }
       if (cmp !== 0) return regla.asc ? cmp : -cmp;

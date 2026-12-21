@@ -33,9 +33,10 @@ _CLAVES_SECRETAS = frozenset({"ntfy_tema"})
 _ULTIMO_BACKUP_PRESET: dict | None = None
 
 
-def _construir_params_para_marco(cfg: dict, marco: str) -> dict:
-    """Arma un diccionario plano `params` combinando cfg general + ajustes propios del marco."""
+def _construir_params_para_marco(cfg: dict, marco: str, valores_vivos: dict | None = None) -> dict:
+    """Arma un diccionario plano `params` combinando cfg general + ajustes propios del marco (+ borrador vivo)."""
     params = copy.deepcopy(cfg) if isinstance(cfg, dict) else {}
+    params.update(ajustes_notificaciones.valores_generales(params))
     if marco in MARCOS:
         por_m = config_por_marco.normalizar(cfg.get("config_por_marco"))
         bloque_m = por_m.get(marco) if isinstance(por_m.get(marco), dict) else {}
@@ -46,6 +47,16 @@ def _construir_params_para_marco(cfg: dict, marco: str) -> dict:
         params.update(avz_m)
         ntfy_m = ajustes_notificaciones.valores_de_marco(cfg, marco)
         params.update(ntfy_m)
+    if isinstance(valores_vivos, dict):
+        for k, v in valores_vivos.items():
+            if k in _CLAVES_SECRETAS:
+                continue
+            params[k] = copy.deepcopy(v)
+    if "riesgo_pct" in params and "riesgo_pct_ui" not in params:
+        try:
+            params["riesgo_pct_ui"] = float(params["riesgo_pct"])
+        except (TypeError, ValueError):
+            pass
     return params
 
 
@@ -53,8 +64,10 @@ def guardar_preset_desde_config(
     nombre: str,
     secciones: list[str] | tuple[str, ...],
     marco: str | None = None,
+    valores_vivos: dict | None = None,
+    actualizar: bool = False,
 ) -> dict:
-    """Guarda o actualiza un Chunckie con los valores actuales guardados de las secciones elegidas."""
+    """Guarda o actualiza un Chunckie con los valores actuales (vivos o guardados) de las secciones elegidas."""
     nom = str(nombre or "").strip()
     if not nom:
         raise ValueError("El nombre del Chunckie no puede estar vacío.")
@@ -63,9 +76,28 @@ def guardar_preset_desde_config(
         raise ValueError("Selecciona al menos una sección válida para guardar.")
 
     with _LOCK:
+        existentes = PresetManager.cargar_presets()
+        if not actualizar:
+            duplicado = next((k for k in existentes if k.lower() == nom.lower()), None)
+            if duplicado is not None:
+                raise ValueError(
+                    f"El nombre «{duplicado}» ya existe. Elige otro nombre o cárgalo con ✏️ para actualizarlo."
+                )
         cfg = config_persistencia.cargar_configuracion()
         marco_ef = marco if marco in MARCOS else str(cfg.get("marco", "5m"))
-        params = _construir_params_para_marco(cfg, marco_ef)
+        params = _construir_params_para_marco(cfg, marco_ef, valores_vivos=valores_vivos)
+        if "condiciones_pos" in secs:
+            from positions_manager import PositionManager, normalizar_condiciones_cierre
+
+            cond_norm = normalizar_condiciones_cierre(params.get("condiciones_cierre_default"))
+            cond_norm["marco_eval"] = ""
+            if cond_norm.get("activa"):
+                errores_cond = PositionManager.validar_condiciones_cierre(cond_norm)
+                if errores_cond:
+                    raise ValueError(
+                        f"Las reglas activas de cierre en Posiciones tienen un error: {errores_cond[0]}"
+                    )
+            params["condiciones_cierre_default"] = cond_norm
         datos = PresetManager.extraer_datos_secciones(params=params, secciones=secs)
         for k in _CLAVES_SECRETAS:
             datos.pop(k, None)
@@ -100,11 +132,45 @@ def aplicar_presets_a_config(
         if not parche or not secciones:
             raise ValueError("No se encontraron cambios válidos en los Chunckies seleccionados.")
 
+        # En Modo Replay omitir notificaciones y alertas de precio (igual que Streamlit).
+        try:
+            from api.rutas.replay import leer_estado_replay_memoria
+
+            en_rep_p, _, _ = leer_estado_replay_memoria()
+        except Exception:
+            en_rep_p = False
+        if en_rep_p:
+            omitir_secs = {"ntfy", "alertas"}
+            secs_filtradas = [s for s in secciones if s not in omitir_secs]
+            claves_omitir = set()
+            for sec_o in omitir_secs:
+                meta_o = SECCIONES_PRESET.get(sec_o)
+                if isinstance(meta_o, dict):
+                    claves_omitir.update(meta_o.get("claves") or ())
+            for k_o in list(parche.keys()):
+                if k_o in claves_omitir or k_o.startswith("ntfy_") or k_o.startswith("alertas_") or k_o.startswith("browser_"):
+                    parche.pop(k_o, None)
+            secciones = secs_filtradas
+            if not parche or not secciones:
+                raise ValueError("En Modo Replay se omiten Notificaciones y Alertas; no quedan secciones aplicables.")
+
         for k in _CLAVES_SECRETAS:
             parche.pop(k, None)
 
         if activar_secciones:
             parche = asegurar_secciones_activadas_en_parche(parche, secciones)
+
+        suf_cond = ""
+        if "condiciones_pos" in secciones and "condiciones_cierre_default" in parche:
+            from positions_manager import normalizar_condiciones_cierre, resumir_condiciones_cierre
+
+            cond_ap = normalizar_condiciones_cierre(parche.get("condiciones_cierre_default"))
+            cond_ap["marco_eval"] = ""
+            parche["condiciones_cierre_default"] = cond_ap
+            if cond_ap.get("activa"):
+                suf_cond = f" · ⚡ {resumir_condiciones_cierre(cond_ap)}"
+            else:
+                suf_cond = " · ⚠️ Plantilla desactivada"
 
         cfg = config_persistencia.cargar_configuracion()
         _ULTIMO_BACKUP_PRESET = {
@@ -112,7 +178,27 @@ def aplicar_presets_a_config(
             "cfg": copy.deepcopy(cfg),
         }
         marco_vigente = str(cfg.get("marco", "5m"))
-        marco_dest = marco if marco in MARCOS else marco_vigente
+        # Si el Chunckie incluye un cambio de marco (`config`), cambiar marco vigente antes de aplicar.
+        nuevo_marco_p = parche.get("marco")
+        if isinstance(nuevo_marco_p, str) and nuevo_marco_p in MARCOS and nuevo_marco_p != marco_vigente:
+            por_m_tmp = config_por_marco.normalizar(cfg.get(config_por_marco.CLAVE_CFG))
+            por_n_tmp = config_por_marco.normalizar_ntfy(cfg.get(config_por_marco.CLAVE_NTFY))
+            actuales_m = {k: copy.deepcopy(cfg[k]) for k in config_por_marco.CLAVES_POR_MARCO if k in cfg}
+            actuales_n = {k: copy.deepcopy(cfg[k]) for k in config_por_marco.CLAVES_NTFY_MARCO if k in cfg}
+            if marco_vigente in MARCOS:
+                por_m_tmp.setdefault(marco_vigente, copy.deepcopy(actuales_m))
+                por_n_tmp.setdefault(marco_vigente, copy.deepcopy(actuales_n))
+            por_m_tmp.setdefault(nuevo_marco_p, copy.deepcopy(actuales_m))
+            por_n_tmp.setdefault(nuevo_marco_p, copy.deepcopy(actuales_n))
+            cfg.update(copy.deepcopy(por_m_tmp[nuevo_marco_p]))
+            cfg.update(copy.deepcopy(por_n_tmp[nuevo_marco_p]))
+            cfg[config_por_marco.CLAVE_CFG] = por_m_tmp
+            cfg[config_por_marco.CLAVE_NTFY] = por_n_tmp
+            cfg["marco"] = nuevo_marco_p
+            marco_vigente = nuevo_marco_p
+            marco_dest = nuevo_marco_p
+        else:
+            marco_dest = marco if marco in MARCOS else marco_vigente
 
         claves_stop = set(config_por_marco.CLAVES_STOP)
         claves_avz = set(ajustes_avanzados.CAMPOS.keys())
@@ -157,15 +243,15 @@ def aplicar_presets_a_config(
 
         config_persistencia.guardar_configuracion(cfg)
 
-        motor_avisado = config_escritura._actualizar_foto_motor(
-            comp_parche,
-            marco_dest if stop_parche else None,
-            stop_parche,
-            avz_parche,
-            marco_dest if avz_parche else None,
-            ntfy_parche,
-            marco_dest if ntfy_parche else None,
-        )
+        foto_act = motor_estado.leer_foto_config()
+        if isinstance(foto_act, dict) and isinstance(foto_act.get("params"), dict):
+            foto_n = config_escritura.foto_desde_config(cfg, foto_act)
+            if "alertas_precio_activas" in comp_parche:
+                foto_n["alertas_pausadas_ids"] = []
+            motor_estado.guardar_foto_config(foto_n)
+            motor_avisado = True
+        else:
+            motor_avisado = False
         motor_estado.marcar_config_externa("api")
 
     etiquetas = [PresetManager.etiqueta_seccion(s) for s in secciones]
@@ -178,7 +264,7 @@ def aplicar_presets_a_config(
         "claves": sorted(parche.keys()),
         "motor_avisado": motor_avisado,
         "puede_deshacer": True,
-        "mensaje": f"Aplicados {len(lista)} Chunckie(s) en {marco_dest}: {', '.join(etiquetas)}.",
+        "mensaje": f"Aplicados {len(lista)} Chunckie(s) en {marco_dest}: {', '.join(etiquetas)}{suf_cond}.",
     }
 
 

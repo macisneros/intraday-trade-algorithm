@@ -316,9 +316,21 @@ def _firma_eval_nueva(params_antes: dict, params_despues: dict, firma_antes):
 
     a = json.dumps(_snap(params_antes), sort_keys=True, default=str)
     b = json.dumps(_snap(params_despues), sort_keys=True, default=str)
-    if a == b or firma_antes is None:
+    if a == b:
         return firma_antes
     return b
+
+
+def _tickers_permitidos_vivo(params: dict) -> list[str] | None:
+    """Resuelve los activos permitidos para grabación en vivo (None = todos, lista = filtro activo)."""
+    from signal_history import SignalHistoryManager
+
+    perm = SignalHistoryManager.resolver_tickers_permitidos_grabacion(
+        str(params.get("grabar_vivo_alcance", "Todos los activos") or "Todos los activos"),
+        tickers_especificos=params.get("grabar_vivo_tickers") or [],
+        favoritos=params.get("favoritos_ejecucion") or [],
+    )
+    return None if perm is None else sorted(perm)
 
 
 def _actualizar_foto_motor(
@@ -353,6 +365,10 @@ def _actualizar_foto_motor(
     foto = dict(foto)
     if "favoritos_ejecucion" in comp:
         foto["favoritos_ntfy"] = list(comp["favoritos_ejecucion"])
+    if any(k in comp for k in ("grabar_senales", "grabar_vivo_alcance", "grabar_vivo_tickers", "favoritos_ejecucion")):
+        foto["tickers_permitidos_vivo"] = _tickers_permitidos_vivo(params)
+    if comp.get("grabar_senales") is True and not bool(antes.get("grabar_senales", False)):
+        foto["claves_suprimidas"] = set()
     if avanzados and marco_avanzados:
         from nucleo import ajustes_avanzados
 
@@ -479,14 +495,16 @@ def copiar_ajustes_entre_marcos(origen: str, destino: str) -> dict:
         if ntf:
             ajustes_notificaciones.aplicar_a_config(cfg, destino, ntf, marco_vigente=vigente)
 
+        comp_copia: dict = {}
         mov_pct = cfg.get("ntfy_mov_pct") if isinstance(cfg.get("ntfy_mov_pct"), dict) else {}
         if origen in mov_pct:
             mov_pct = dict(mov_pct)
             mov_pct[destino] = mov_pct[origen]
             cfg["ntfy_mov_pct"] = mov_pct
+            comp_copia["ntfy_mov_pct"] = mov_pct
 
         config_persistencia.guardar_configuracion(cfg)
-        motor_avisado = _actualizar_foto_motor({}, destino, stp, avz, destino, ntf, destino)
+        motor_avisado = _actualizar_foto_motor(comp_copia, destino, stp, avz, destino, ntf, destino)
         motor_estado.marcar_config_externa("api")
 
     return {
@@ -575,6 +593,7 @@ def foto_desde_config(cfg: dict, foto: dict) -> dict:
         foto_n["estado_ui"] = {**dict(foto.get("estado_ui") or {}), **ajustes_avanzados.estado_ui(elegidos)}
     if isinstance(params_n.get("favoritos_ejecucion"), list):
         foto_n["favoritos_ntfy"] = list(params_n["favoritos_ejecucion"])
+    foto_n["tickers_permitidos_vivo"] = _tickers_permitidos_vivo(params_n)
     antes = foto.get("params") if isinstance(foto.get("params"), dict) else {}
     foto_n["params"] = params_n
     foto_n["firma_eval"] = _firma_eval_nueva(copy.deepcopy(antes), params_n, foto.get("firma_eval"))
@@ -598,7 +617,10 @@ def restablecer_valores_por_defecto(*, conservar_tickers: bool = True) -> dict:
         foto = motor_estado.leer_foto_config()
         motor_avisado = False
         if isinstance(foto, dict) and isinstance(foto.get("params"), dict):
-            motor_estado.guardar_foto_config(foto_desde_config(defecto, foto))
+            foto_reset = foto_desde_config(defecto, foto)
+            foto_reset["alertas_pausadas_ids"] = []
+            foto_reset["ntfy_tema"] = str(defecto.get("ntfy_tema", "") or "")
+            motor_estado.guardar_foto_config(foto_reset)
             motor_avisado = True
         motor_estado.marcar_config_externa("api")
 

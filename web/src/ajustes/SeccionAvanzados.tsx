@@ -18,6 +18,7 @@ interface Props {
 }
 
 function num(v: unknown, def = 0): number {
+  if (v === '' || v === null || v === undefined) return def;
   const n = typeof v === 'number' ? v : Number(v);
   return Number.isFinite(n) ? n : def;
 }
@@ -52,6 +53,11 @@ export function SeccionAvanzados({
       <Switch label={etiqueta} checked={b(clave)} disabled={deshabilitado} onChange={(e) => onCambio(clave, e.currentTarget.checked)} />
     </Ayuda>
   );
+  const chk = (clave: string, etiqueta: string, ayuda?: string, deshabilitado = false) => (
+    <Ayuda texto={ayuda}>
+      <Checkbox label={etiqueta} checked={b(clave)} disabled={deshabilitado} onChange={(e) => onCambio(clave, e.currentTarget.checked)} />
+    </Ayuda>
+  );
   const numero = (
     clave: string,
     etiqueta: string,
@@ -64,6 +70,7 @@ export function SeccionAvanzados({
     sufijo?: string,
   ) => (
     <NumberInput
+      key={`${marco}_${clave}`}
       label={etiqueta}
       description={ayuda}
       min={min}
@@ -74,7 +81,9 @@ export function SeccionAvanzados({
       suffix={sufijo}
       disabled={deshabilitado}
       value={num(v[clave], def)}
-      onChange={(x) => onCambio(clave, num(x, def))}
+      onChange={(x) => {
+        if (typeof x === 'number' && Number.isFinite(x)) onCambio(clave, x);
+      }}
       error={errores[clave]}
     />
   );
@@ -136,16 +145,16 @@ export function SeccionAvanzados({
 
       <Titulo>Combustible y Ruptura (RVOL / ORB)</Titulo>
       {sw('filtros_combustible_activos', 'Activar filtros de combustible y ruptura', 'Si está desactivado, no bloquea señales por RVOL o rango ORB mínimos.')}
-      {numero('rvol_min_senal', 'RVOL Mínimo para Señal', 0.5, 3, 0.05, 0.5, !combOn)}
-      {numero('rvol_min_ruptura', 'RVOL Mínimo para Ruptura', 0.8, 4, 0.1, 0.8, !combOn)}
-      {numero('rango_orb_min_pct', 'Rango ORB Mínimo (%)', 0.05, 1.5, 0.05, 0.05, !combOn)}
+      {numero('rvol_min_senal', 'RVOL Mínimo para Señal', 0.5, 3, 0.05, 1.1, !combOn)}
+      {numero('rvol_min_ruptura', 'RVOL Mínimo para Ruptura', 0.8, 4, 0.1, 1.25, !combOn)}
+      {numero('rango_orb_min_pct', 'Rango ORB Mínimo (%)', 0.05, 1.5, 0.05, 0.25, !combOn)}
 
       <Titulo>Mercado lateral y anti-chasing</Titulo>
       {sw('chasing_chop_activo', 'Activar mercado lateral y anti-chasing', 'Habilita o deshabilita en bloque el bloqueo de rupturas en mercado lateral (CHOP) y el filtro anti-chasing (extensión VWAP).')}
-      {sw('filtro_regimen_chop', 'Bloquear rupturas en mercado lateral', 'Evita falsas rupturas cuando el Choppiness Index indica mercado lateral (permite liberaciones reales de TTM Squeeze).', !chopOn)}
-      {sw('filtro_anti_chasing', 'Activar filtro anti-chasing (extensión VWAP)', 'Evita entrar tarde marcando ESPERAR (EXTENDIDO) cuando el precio se aleja demasiado del VWAP.', !chopOn)}
+      {chk('filtro_regimen_chop', 'Bloquear rupturas en mercado lateral', 'Evita falsas rupturas cuando el Choppiness Index indica mercado lateral (permite liberaciones reales de TTM Squeeze).', !chopOn)}
+      {chk('filtro_anti_chasing', 'Activar filtro anti-chasing (extensión VWAP)', 'Evita entrar tarde marcando ESPERAR (EXTENDIDO) cuando el precio se aleja demasiado del VWAP.', !chopOn)}
       {numero('max_ext_vwap_atr', 'Máx. extensión sobre VWAP (× ATR)', 1, 5, 0.25, 2.5, !(chopOn && b('filtro_anti_chasing')))}
-      {sw(
+      {chk(
         'etiqueta_neutral_lateral',
         'Marcar NEUTRAL en mercado lateral',
         "Cuando no hay señal y el régimen es LATERAL (CHOP alto / ADX bajo), el veredicto muestra 'ESPERAR / NEUTRAL (LATERAL)': la falta de dirección viene del mercado. Cuenta como NEUTRAL en posiciones y alertas.",
@@ -180,7 +189,7 @@ export function SeccionAvanzados({
 
       <Titulo>Espacio a niveles clave y calidad de vela</Titulo>
       {sw('espacio_niveles_activo', 'Activar espacio a niveles clave y calidad de vela', 'Habilita o deshabilita en bloque el filtro de espacio a niveles clave y el filtro de calidad de vela (anti-rechazo).')}
-      {sw('filtro_espacio_niveles', 'Exigir espacio libre a niveles clave', 'Evita entrar justo contra un techo o piso clave (máximo, mínimo o cierre de ayer, pre-market o semana anterior) antes de alcanzar tu objetivo.', !espOn)}
+      {chk('filtro_espacio_niveles', 'Exigir espacio libre a niveles clave', 'Evita entrar justo contra un techo o piso clave (máximo, mínimo o cierre de ayer, pre-market o semana anterior) antes de alcanzar tu objetivo.', !espOn)}
       {numero(
         'espacio_min_tp_pct',
         gestionRiesgo ? 'Espacio mínimo libre hacia el TP (%)' : 'Espacio mínimo libre hacia +R (%)',
@@ -193,14 +202,14 @@ export function SeccionAvanzados({
           ? 'Porcentaje mínimo libre hacia tu Take Profit (+R = Ratio R:R, con 1R = Stop Loss de Gestión de Riesgo) antes del próximo nivel clave.'
           : 'Porcentaje mínimo libre hacia el objetivo +R de 5️⃣ Señales y Calibración (con 1R calculado mediante ATR + Piso mínimo) antes del próximo nivel clave.',
       )}
-      {sw(
+      {chk(
         'espacio_incluir_orb',
         'Incluir ORB High/Low como obstáculos',
         "El ORB High (para compras) y el ORB Low (para ventas) cuentan como techo/piso en el Espacio, igual que los niveles de ayer y del pre-market: afecta al texto, al bloqueo 'ESPERAR (CERCA ORB …)' y al multiplicador de Espacio. Solo existe tras el rango inicial (09:30–09:44). La calibración por ajustes separa las señales grabadas con y sin esta opción.",
         !espOn,
       )}
-      {sw('espacio_solo_con_veredicto', 'Solo calcular Espacio cuando hay veredicto', "Si está activado, Espacio muestra '-' en filas ESPERAR / NEUTRAL y solo se calcula cuando hay señal o aviso específico.", !espOn)}
-      {sw('filtro_calidad_vela', 'Exigir calidad de vela', 'Filtra rupturas y señales contra velas con mecha de rechazo dominante o cierre débil.', !espOn)}
+      {chk('espacio_solo_con_veredicto', 'Solo calcular Espacio cuando hay veredicto', "Si está activado, Espacio muestra '-' en filas ESPERAR / NEUTRAL y solo se calcula cuando hay señal o aviso específico.", !espOn)}
+      {chk('filtro_calidad_vela', 'Exigir calidad de vela', 'Filtra rupturas y señales contra velas con mecha de rechazo dominante o cierre débil.', !espOn)}
 
       <Titulo>Alineación Multi-Timeframe (MTF)</Titulo>
       {sw('exigir_alineacion_mtf', 'Exigir alineación MTF en señales', 'Valida que los marcos seleccionados acompañen la señal (2 de 3 entre EMA 9/21, VWAP y SuperTrend, sin chop lateral extremo) y marca ESPERAR (CONTRA MTF) si discrepan.')}
@@ -212,22 +221,33 @@ export function SeccionAvanzados({
         'Automático usa siempre los marcos superiores al marco activo (5m → 15m/1h, 15m → 1h/4h, 1h → 4h/1D, 4h → 1D/1W, 1D → 1W). Manual te deja elegir libremente.',
       )}
       {v.mtf_modo_seleccion === 'Manual' ? (
-        <Group gap="sm">
-          {MARCOS.map((m) => (
-            <Checkbox
-              key={m}
-              label={m}
-              disabled={!mtfOn}
-              checked={marcosMtf.includes(m)}
-              onChange={(e) =>
-                onCambio(
-                  'marcos_consenso_mtf',
-                  MARCOS.filter((x) => (x === m ? e.currentTarget.checked : marcosMtf.includes(x))),
-                )
-              }
-            />
-          ))}
-        </Group>
+        <Stack gap={4}>
+          <Group gap="sm">
+            {MARCOS.map((m) => (
+              <Checkbox
+                key={m}
+                label={m}
+                disabled={!mtfOn}
+                checked={marcosMtf.includes(m)}
+                onChange={(e) =>
+                  onCambio(
+                    'marcos_consenso_mtf',
+                    MARCOS.filter((x) => (x === m ? e.currentTarget.checked : marcosMtf.includes(x))),
+                  )
+                }
+              />
+            ))}
+          </Group>
+          {errores.marcos_consenso_mtf ? (
+            <Text size="xs" c="red">
+              {errores.marcos_consenso_mtf}
+            </Text>
+          ) : mtfOn && marcosMtf.length === 0 ? (
+            <Text size="xs" c="yellow">
+              Elige al menos un marco para el consenso MTF.
+            </Text>
+          ) : null}
+        </Stack>
       ) : (
         <Text size="xs" c="dimmed">
           Marcos superiores para <b>{marco}</b>: {marcosSuperiores.join(', ')}
@@ -270,7 +290,7 @@ export function SeccionAvanzados({
 
       <Titulo>Agotamiento de Tendencia (Salidas)</Titulo>
       {sw('deteccion_agotamiento_activa', 'Activar detección de agotamiento', 'Habilita o deshabilita en bloque el estado intermedio DESACELERANDO y la detección de posible divergencia (giro, solo 5m). Al apagarla se conservan tus casillas de abajo.')}
-      {sw('deteccion_desaceleracion_activa', 'Activar estado intermedio DESACELERANDO', 'Sigue el ciclo NEUTRAL → COMPRA/VENTA → DESACELERANDO → NEUTRAL para avisar pérdida real de impulso antes del giro y filtrar falsos positivos.', !agotOn)}
+      {chk('deteccion_desaceleracion_activa', 'Activar estado intermedio DESACELERANDO', 'Sigue el ciclo NEUTRAL → COMPRA/VENTA → DESACELERANDO → NEUTRAL para avisar pérdida real de impulso antes del giro y filtrar falsos positivos.', !agotOn)}
       {opciones(
         'sensibilidad_desaceleracion',
         'Precisión del detector de salida',
@@ -279,7 +299,7 @@ export function SeccionAvanzados({
         'Sensible: avisa antes sin confirmación de 2 velas. Balanceada: confirmación de 2 velas y filtro contra pausas sanas (recomendada). Alta precisión: exige 3+ señales simultáneas.',
       )}
       {es5m
-        ? sw(
+        ? chk(
             'absorcion_impulso_activa',
             'Detectar absorción por volumen (5m)',
             "Absorción = mucho esfuerzo sin resultado: velas pequeñas (cuerpo ≤ 0.40 ATR) con volumen alto para esa hora (RVOL ≥ 1.5×) mientras estrategias e indicadores siguen votando a favor. Si ocurre en 3 de las últimas 5 velas, pasa directo a DESACELERANDO y suma al % de desaceleración. Aplica a COMPRA y a VENTA. Aparece como motivo 'Absorción' en Impulso. Solo en 5m: en 15m empeoró el acierto y en 1h, 4h, 1D y 1W no aportó en el backtest.",
@@ -287,14 +307,14 @@ export function SeccionAvanzados({
           )
         : null}
       {es5m
-        ? sw(
+        ? chk(
             'pausa_sana_impulso_activa',
             'Detectar pausa sana por volumen bajo (5m)',
             "Pausa sana = el precio retrocede (≥ 0.3 ATR en 3 velas) con volumen bajo para esa hora (RVOL medio < 1.0×) mientras los 4 indicadores siguen a favor y como mucho 1 estrategia acompaña. En ese caso COMPRA no pasa a DESACELERANDO por momentum o confluencia débil, y en Impulso aparece 'Pausa sana (vol. bajo)'. La regla de bajar del umbral y la absorción fuerte siguen mandando. Solo en 5m y en compras (validada con backtest).",
             !desacOn,
           )
         : null}
-      {sw(
+      {chk(
         'desac_al_bajar_umbral',
         'Pasar a DESACELERANDO si la Confluencia baja del umbral',
         'Ayuda a evitar mantener COMPRA o VENTA cuando la confluencia cae por debajo del nivel que elijas en el slider inferior. Si un activo entró en COMPRA/VENTA y su Confluencia baja de ese umbral, pasará de inmediato a COMPRA/VENTA DESACELERANDO (mostrando el motivo en Impulso). Solo cierra a NEUTRAL por quiebre estructural o con Cierre automático.',
@@ -303,7 +323,7 @@ export function SeccionAvanzados({
       {b('desac_al_bajar_umbral')
         ? numero('desac_umbral_bajar', 'Pasar a DESACELERANDO si Confluencia <', 2, 9.5, 0.25, 7, !desacOn, 'Nivel mínimo de Confluencia a favor para sostener COMPRA o VENTA. Puede ser mayor que el umbral de entrada.')
         : null}
-      {sw(
+      {chk(
         'desac_salida_personalizada_activa',
         'Cierre automático de DESACELERANDO',
         'Extensión opcional: cierra COMPRA/VENTA DESACELERANDO hacia ESPERAR / NEUTRAL al cumplirse el nivel de Confluencia, el % de Impulso restante o la primera condición que se cumpla.',
@@ -311,9 +331,9 @@ export function SeccionAvanzados({
       )}
       {desacOn && b('desac_salida_personalizada_activa') ? (
         <Stack gap="xs" pl="md">
-          {sw('desac_salida_por_confluencia', 'Por nivel de confluencia', 'Cierra DESACELERANDO cuando la Confluencia a favor de la tendencia cae igual o por debajo de este nivel.')}
+          {chk('desac_salida_por_confluencia', 'Por nivel de confluencia', 'Cierra DESACELERANDO cuando la Confluencia a favor de la tendencia cae igual o por debajo de este nivel.')}
           {numero('desac_umbral_confluencia_salida', 'Cerrar si Confluencia ≤', 0, 10, 0.25, 2, !b('desac_salida_por_confluencia'))}
-          {sw('desac_salida_por_impulso', 'Por % de impulso restante', 'Cierra DESACELERANDO cuando el porcentaje de Impulso restante cae igual o por debajo de este umbral (0% = frenado total, 100% = impulso máximo).')}
+          {chk('desac_salida_por_impulso', 'Por % de impulso restante', 'Cierra DESACELERANDO cuando el porcentaje de Impulso restante cae igual o por debajo de este umbral (0% = frenado total, 100% = impulso máximo).')}
           {numero('desac_umbral_impulso_salida', 'Cerrar si Impulso ≤ (%)', 0, 100, 1, 20, !b('desac_salida_por_impulso'))}
           <Text size="xs" c="dimmed">
             {b('desac_salida_por_confluencia') && b('desac_salida_por_impulso')
@@ -327,7 +347,7 @@ export function SeccionAvanzados({
         </Stack>
       ) : null}
       {es5m
-        ? sw(
+        ? chk(
             'deteccion_divergencia_activa',
             'Detectar posible divergencia (giro, 5m)',
             'Muestra la columna Divergencia (pestañas 1 y 4), los avisos 🔀 de la pestaña 4 y habilita su notificación en 🔔 Notificaciones. Independiente del estado DESACELERANDO. Solo en 5m.',
@@ -340,21 +360,21 @@ export function SeccionAvanzados({
         Evita entradas de una sola vela y salidas a NEUTRAL por una vela suelta. Funciona con o sin el estado intermedio DESACELERANDO.
       </Text>
       {sw('confirmacion_senales_activa', 'Activar confirmación de señales', 'Habilita o deshabilita en bloque la confirmación de entrada y de quiebre por varias velas.')}
-      {sw(
+      {chk(
         'confirmacion_entrada_activa',
         'Confirmar entrada con varias velas',
         'Solo pasa de NEUTRAL a COMPRA o VENTA cuando la señal se cumple en varias velas cerradas seguidas. Quita las entradas de una sola vela en días sin dirección, a cambio de entrar más tarde (cada vela extra son 5 min en 5m, 15 min en 15m y 1 h en 1h). Una señal contraria aún sin confirmar saca a NEUTRAL hasta que se confirme.',
         !confOn,
       )}
       {numero('confirmacion_entrada_velas', 'Velas para confirmar la entrada', 2, 5, 1, 2, !(confOn && b('confirmacion_entrada_activa')), '2 es lo recomendado en 5m. Con 4 o 5 la señal llega tan tarde que suele perderse buena parte del movimiento.')}
-      {sw(
+      {chk(
         'confirmacion_quiebre_activa',
         'Confirmar salida con varias velas',
         'Evita que COMPRA/VENTA caiga a NEUTRAL por una sola vela. Con DESACELERANDO activo: el cruce EMA9/EMA21 en contra o el giro del SuperTrend tiene que mantenerse varias velas seguidas (la señal contraria y la ruptura del VWAP con la Confluencia agotada siguen siendo inmediatas). Sin DESACELERANDO: la señal se mantiene hasta que deja de cumplirse varias velas seguidas; una señal contraria la saca a NEUTRAL de inmediato.',
         !confOn,
       )}
       {numero('confirmacion_quiebre_velas', 'Velas para confirmar la salida', 2, 5, 1, 2, !(confOn && b('confirmacion_quiebre_activa')), '2 o 3 recomendado. Con 4 o 5 puedes seguir en COMPRA/VENTA mucho después de que la tendencia se rompió.')}
-      {sw(
+      {chk(
         'histeresis_activa',
         'Mantener señal mientras la Confluencia sea ≥',
         "Histéresis: se entra con el umbral de Confluencia de siempre, pero una vez en COMPRA/VENTA la señal se mantiene mientras la Confluencia a favor no baje del nivel del slider, aunque la vela ya no cumpla los filtros de entrada. Sale a NEUTRAL al bajar de ese nivel (o tras las velas de 'Confirmar salida'), con señal contraria o si lo bloquea el filtro 1D o macro. Solo sin DESACELERANDO: con él activo usa 'Pasar a DESACELERANDO si Confluencia <'.",

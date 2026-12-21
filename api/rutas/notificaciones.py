@@ -210,3 +210,20 @@ def borrar_notificaciones(peticion: PeticionBorrarNotif, request: Request) -> Es
     despues = _estado_actual()
     despues.borradas = max(0, antes - despues.total_historial)
     return despues
+
+
+class PeticionCanalNavegador(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=200)
+
+
+@router.post("/notificaciones/canal-navegador")
+def registrar_canal_navegador(peticion: PeticionCanalNavegador, request: Request) -> dict:
+    """Agrega el canal `navegador` (🌐) en SQLite para avisos espejados en el navegador (como Streamlit)."""
+    _exigir_origen_local(request)
+    if hist.ruta_db().exists():
+        for nid in peticion.ids:
+            try:
+                hist.agregar_canal(int(nid), "navegador")
+            except Exception:
+                pass
+    return {"ok": True}

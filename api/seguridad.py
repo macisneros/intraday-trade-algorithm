@@ -5,6 +5,7 @@ Este módulo NO importa ui/ ni streamlit.
 from __future__ import annotations
 
 from datetime import date, datetime
+from decimal import Decimal
 import math
 from pathlib import Path
 from typing import Any
@@ -64,9 +65,13 @@ def sanear_json(obj: Any) -> Any:
         return bool(obj)
     if isinstance(obj, (int, np.integer)):
         return int(obj)
-    if isinstance(obj, (float, np.floating)):
+    if obj is pd.NaT:
+        return None
+    if isinstance(obj, (float, np.floating, Decimal)):
         val = float(obj)
         return val if math.isfinite(val) else None
+    if isinstance(obj, np.ndarray):
+        return [sanear_json(v) for v in obj.tolist()]
     if isinstance(obj, pd.Timestamp):
         if pd.isna(obj):
             return None
@@ -77,7 +82,7 @@ def sanear_json(obj: Any) -> Any:
         return str(obj)
     if isinstance(obj, dict):
         return {str(k): sanear_json(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple, set)):
+    if isinstance(obj, (list, tuple, set, frozenset)):
         return [sanear_json(v) for v in obj]
     try:
         if pd.isna(obj):

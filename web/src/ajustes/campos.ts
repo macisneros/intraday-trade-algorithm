@@ -104,7 +104,12 @@ export function leerStop(config: Valores, marco: string): Valores {
   const propio = porMarco[marco] ?? {};
   const salida: Valores = {};
   for (const [k, def] of Object.entries(DEFECTOS_STOP)) {
-    const v = propio[k] ?? config[k];
+    let v = propio[k] ?? config[k];
+    if ((v === undefined || v === null) && k === 'piso_sl_pct') {
+      v = propio.piso_sl_valor ?? config.piso_sl_valor;
+    } else if ((v === undefined || v === null) && k === 'delta_sl_valor') {
+      v = propio.delta_sl_pct ?? config.delta_sl_pct;
+    }
     salida[k] = v === undefined || v === null ? def : v;
   }
   return salida;
@@ -165,7 +170,7 @@ export function formatoUsd(valor: number, decimales = 2): string {
   return `$${valor.toLocaleString('en-US', { minimumFractionDigits: decimales, maximumFractionDigits: decimales })}`;
 }
 
-/** Lo que pasa en Streamlit al elegir una escena: fija entorno, dirección y bloqueo (y «Día normal» quita la pausa). */
+/** Al elegir una escena fija entorno, dirección y bloqueo, sin tocar la pausa manual por noticia. */
 export function cambiosDeEscena(escena: string, escenas: Record<string, [string | null, string | null, boolean | null]>): Valores {
   const def = escenas[escena];
   if (!def || escena === 'Personalizado') return { escena_macro: escena };
@@ -175,6 +180,5 @@ export function cambiosDeEscena(escena: string, escenas: Record<string, [string 
     modo_macro: modo,
     sesgo_macro: sesgo,
     bloquear_evento_macro: Boolean(bloqueo),
-    ...(escena === 'Día normal' ? { pausa_inmediata_noticia: false } : {}),
   };
 }

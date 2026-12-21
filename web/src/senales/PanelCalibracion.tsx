@@ -57,6 +57,10 @@ function CurvaCalibracionSvg({
     .join(' ');
   const areaIc = `${bandaSup} ${bandaInf} Z`;
 
+  const maxN = Math.max(1, ...bins.map((b) => numSeguro(b.n, 0)));
+  const anchoBarra = bins.length > 1 ? Math.max(10, Math.min(34, ((W - pad.l - pad.r) / bins.length) * 0.45)) : 28;
+  const hPlot = H - pad.t - pad.b;
+
   return (
     <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label={`Curva de calibración ${etiquetaR}`}>
       {[0, 25, 50, 75, 100].map((v) => (
@@ -67,6 +71,23 @@ function CurvaCalibracionSvg({
           </text>
         </g>
       ))}
+      {bins.map((b, i) => {
+        const nVal = numSeguro(b.n, 0);
+        const hBar = (nVal / maxN) * hPlot * 0.45;
+        return (
+          <rect
+            key={`bar-${b.rango}-${i}`}
+            x={x(i) - anchoBarra / 2}
+            y={H - pad.b - hBar}
+            width={anchoBarra}
+            height={hBar}
+            rx={2}
+            fill="rgba(148, 163, 184, 0.18)"
+          >
+            <title>{`${b.rango}: ${nVal} señal(es) resuelta(s)`}</title>
+          </rect>
+        );
+      })}
       <line
         x1={pad.l}
         x2={W - pad.r}
@@ -104,21 +125,35 @@ function CurvaCalibracionSvg({
   );
 }
 
-export function PanelCalibracion() {
+export function PanelCalibracion({
+  version = 0,
+  onConfigCambiada,
+}: {
+  version?: number;
+  onConfigCambiada?: () => void;
+} = {}) {
   const { marco } = useMarcoGlobal();
   const [fuente, setFuente] = useState<'combinado' | 'historial'>('combinado');
   const [objetivoR, setObjetivoR] = useState<number | undefined>(undefined);
   const [soloMarco, setSoloMarco] = useState(true);
   const [activo, setActivo] = useState('Todos');
-  // Al cambiar el marco global, el activo elegido puede no existir en el nuevo marco.
-  const [marcoPrevio, setMarcoPrevio] = useState(marco);
-  if (marcoPrevio !== marco) {
-    setMarcoPrevio(marco);
-    setActivo('Todos');
-  }
   const [veredicto, setVeredicto] = useState('Ambos');
   const [ajustesObj, setAjustesObj] = useState(SENTINEL_ACTUAL);
   const [slCfgEdit, setSlCfgEdit] = useState<Record<string, unknown>>({});
+  const ultimaSlCfgSigRef = useState<{ sig: string }>(() => ({ sig: '' }))[0];
+  // Al cambiar el marco global o los ajustes de riesgo, el objetivo (+R) y config 1R se resincronizan.
+  const [marcoPrevio, setMarcoPrevio] = useState(marco);
+  const [versionPrevia, setVersionPrevia] = useState(version);
+  if (marcoPrevio !== marco) {
+    setMarcoPrevio(marco);
+    setActivo('Todos');
+    setObjetivoR(undefined);
+    setSlCfgEdit({});
+    ultimaSlCfgSigRef.sig = '';
+  } else if (versionPrevia !== version) {
+    setVersionPrevia(version);
+    setObjetivoR(undefined);
+  }
   const [guardando1R, setGuardando1R] = useState(false);
   const [datos, setDatos] = useState<CalibracionResponse | null>(null);
   const [cargando, setCargando] = useState(true);
@@ -143,7 +178,11 @@ export function PanelCalibracion() {
         );
         setDatos(r);
         if (r.sl_cfg && typeof r.sl_cfg === 'object') {
-          setSlCfgEdit((prev) => (Object.keys(prev).length ? prev : { ...r.sl_cfg }));
+          const sigNueva = JSON.stringify(r.sl_cfg);
+          if (sigNueva !== ultimaSlCfgSigRef.sig) {
+            ultimaSlCfgSigRef.sig = sigNueva;
+            setSlCfgEdit({ ...r.sl_cfg });
+          }
         }
         setError(null);
       } catch (e) {
@@ -161,7 +200,7 @@ export function PanelCalibracion() {
     const ctrl = new AbortController();
     void cargar(false, ctrl.signal);
     return () => ctrl.abort();
-  }, [cargar]);
+  }, [cargar, version]);
 
   const etqR = datos?.etiqueta_r ?? '+1R';
   const opcionesActivos = (() => {
@@ -210,11 +249,19 @@ export function PanelCalibracion() {
         ...(nuevoObjR !== undefined ? { objetivo_r_calibracion: nuevoObjR } : {}),
         sl_cfg_calibracion: merged,
       });
+      window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
+      onConfigCambiada?.();
       await cargar(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'No se pudo guardar la configuración de 1R.');
     } finally {
       setGuardando1R(false);
+    }
+  };
+
+  const siNumSl = (clave: string) => (v: string | number) => {
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      setSlCfgEdit((p) => ({ ...p, [clave]: v }));
     }
   };
 
@@ -307,7 +354,12 @@ export function PanelCalibracion() {
             variant="light"
             loading={cargando}
             disabled={!datos?.velas_disponibles || (Boolean(ajustesObj) && ajustesObj !== SENTINEL_ACTUAL)}
-            onClick={() => void cargar(true)}
+            onClick={() => {
+              void cargar(true).then(() => {
+                window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
+                onConfigCambiada?.();
+              });
+            }}
           >
             📊 Calibrar con velas actuales
           </Button>
@@ -357,7 +409,7 @@ export function PanelCalibracion() {
                           decimalScale={2}
                           w={105}
                           value={numSeguro(slCfgEdit.mult_atr_sl, 1.5)}
-                          onChange={(v) => setSlCfgEdit((p) => ({ ...p, mult_atr_sl: numSeguro(v, 1.5) }))}
+                          onChange={siNumSl('mult_atr_sl')}
                         />
                       )}
                       {visSl.pctFijo && (
@@ -370,7 +422,7 @@ export function PanelCalibracion() {
                           decimalScale={2}
                           w={105}
                           value={numSeguro(slCfgEdit.sl_pct_fijo, 0.5)}
-                          onChange={(v) => setSlCfgEdit((p) => ({ ...p, sl_pct_fijo: numSeguro(v, 0.5) }))}
+                          onChange={siNumSl('sl_pct_fijo')}
                         />
                       )}
                       {visSl.lookback && (
@@ -382,22 +434,66 @@ export function PanelCalibracion() {
                           step={1}
                           w={100}
                           value={numSeguro(slCfgEdit.lookback_estructura_sl, 20)}
-                          onChange={(v) => setSlCfgEdit((p) => ({ ...p, lookback_estructura_sl: numSeguro(v, 20) }))}
+                          onChange={siNumSl('lookback_estructura_sl')}
+                        />
+                      )}
+                      {visSl.multRango && (
+                        <NumberInput
+                          size="xs"
+                          label={visSl.etiquetaMultRango}
+                          min={0.1}
+                          max={5}
+                          step={0.05}
+                          decimalScale={2}
+                          w={150}
+                          value={numSeguro(slCfgEdit.mult_rango_sl, 1.0)}
+                          onChange={siNumSl('mult_rango_sl')}
                         />
                       )}
                       {visSl.piso && (
-                        <NumberInput
-                          size="xs"
-                          label={`Piso (${String(slCfgEdit.tipo_piso_sl ?? '%')})`}
-                          min={0}
-                          max={10000}
-                          step={0.05}
-                          decimalScale={2}
-                          w={105}
-                          value={numSeguro(slCfgEdit.piso_sl_pct, 0.2)}
-                          onChange={(v) => setSlCfgEdit((p) => ({ ...p, piso_sl_pct: numSeguro(v, 0) }))}
-                        />
+                        <>
+                          <Select
+                            size="xs"
+                            label="Tipo piso"
+                            data={['%', '$']}
+                            value={String(slCfgEdit.tipo_piso_sl ?? '%')}
+                            onChange={(v) => v && setSlCfgEdit((p) => ({ ...p, tipo_piso_sl: v }))}
+                            allowDeselect={false}
+                            w={78}
+                          />
+                          <NumberInput
+                            size="xs"
+                            label={`Piso (${String(slCfgEdit.tipo_piso_sl ?? '%')})`}
+                            min={0}
+                            max={10000}
+                            step={0.05}
+                            decimalScale={2}
+                            w={105}
+                            value={numSeguro(slCfgEdit.piso_sl_pct, 0.2)}
+                            onChange={siNumSl('piso_sl_pct')}
+                          />
+                        </>
                       )}
+                      <Select
+                        size="xs"
+                        label="Tipo delta"
+                        data={['%', '$']}
+                        value={String(slCfgEdit.tipo_delta_sl ?? '%')}
+                        onChange={(v) => v && setSlCfgEdit((p) => ({ ...p, tipo_delta_sl: v }))}
+                        allowDeselect={false}
+                        w={78}
+                      />
+                      <NumberInput
+                        size="xs"
+                        label={`Delta (${String(slCfgEdit.tipo_delta_sl ?? '%')})`}
+                        min={0}
+                        max={10000}
+                        step={0.05}
+                        decimalScale={2}
+                        w={105}
+                        value={numSeguro(slCfgEdit.delta_sl_valor, 0)}
+                        onChange={siNumSl('delta_sl_valor')}
+                      />
                       <Button size="xs" variant="light" loading={guardando1R} onClick={() => void aplicarConfig1R()}>
                         💾 Aplicar 1R
                       </Button>
@@ -551,6 +647,60 @@ export function PanelCalibracion() {
                       • <b>Banda sombreada (IC 95% de Wilson):</b> mientras más estrecha sea la banda (mayor N), más fiable
                       es la estimación en ese rango de Confluencia.
                     </Text>
+                    <Text size="xs">
+                      • <b>Barras grises de fondo:</b> cantidad de señales resueltas (N) en cada rango de Confluencia.
+                    </Text>
+                    {datos.suficiente && typeof datos.tasa_base_pct === 'number' ? (() => {
+                      const rVal = numSeguro(datos.objetivo_r, 1);
+                      const p = datos.tasa_base_pct / 100;
+                      const ev = p * rVal - (1 - p);
+                      const binsConN = binsCal.filter((b) => numSeguro(b.n, 0) > 0);
+                      const pocos = binsConN.filter((b) => numSeguro(b.n, 0) < 20).map((b) => b.rango);
+                      const difCurva =
+                        binsConN.length >= 2
+                          ? numSeguro(binsConN[binsConN.length - 1].prob_calibrada_pct) - numSeguro(binsConN[0].prob_calibrada_pct)
+                          : null;
+                      return (
+                        <>
+                          <Divider my={4} />
+                          <Text size="xs" fw={700}>
+                            Lectura de tus datos actuales
+                          </Text>
+                          <Text size="xs">
+                            • Tasa base <b>{datos.tasa_base_pct.toFixed(1)}%</b> frente al equilibrio de <b>{eqPct.toFixed(1)}%</b> para{' '}
+                            {etqR} → {datos.tasa_base_pct > eqPct ? '✅ por encima' : '⚠️ por debajo'} del equilibrio. Expectativa aprox.:{' '}
+                            <b>
+                              {ev >= 0 ? '+' : ''}
+                              {ev.toFixed(2)}R por señal
+                            </b>{' '}
+                            (antes de comisiones y deslizamiento).
+                          </Text>
+                          {difCurva !== null && (
+                            <Text size="xs">
+                              •{' '}
+                              {difCurva < 5 ? (
+                                <>
+                                  <b>Curva casi plana</b> ({numSeguro(binsConN[0].prob_calibrada_pct).toFixed(0)}% →{' '}
+                                  {numSeguro(binsConN[binsConN.length - 1].prob_calibrada_pct).toFixed(0)}%): por encima del umbral, más
+                                  confluencia apenas cambia la probabilidad.
+                                </>
+                              ) : (
+                                <>
+                                  <b>La curva sube</b> ({numSeguro(binsConN[0].prob_calibrada_pct).toFixed(0)}% →{' '}
+                                  {numSeguro(binsConN[binsConN.length - 1].prob_calibrada_pct).toFixed(0)}%): las señales con más
+                                  confluencia han acertado más.
+                                </>
+                              )}
+                            </Text>
+                          )}
+                          {pocos.length > 0 && (
+                            <Text size="xs">
+                              • <b>Rangos con poca muestra (&lt;20 señales):</b> {pocos.join(', ')}. Revisa su intervalo IC 95%.
+                            </Text>
+                          )}
+                        </>
+                      );
+                    })() : null}
                   </Stack>
                 </Accordion.Panel>
               </Accordion.Item>

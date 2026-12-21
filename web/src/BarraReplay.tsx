@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Badge, Button, Group, Paper, SegmentedControl, Select, Stack, Text, Transition } from '@mantine/core';
+import { Badge, Button, Group, Paper, Select, Stack, Text, Transition } from '@mantine/core';
 import { actualizarEstadoReplay, obtenerEstadoReplay } from './api/cliente';
-import { MARCOS_TEMPORALES, type EstadoReplayResponse } from './api/tipos';
+import type { EstadoReplayResponse } from './api/tipos';
+import { useEventosWs } from './api/useEventosWs';
+import { useMarcoGlobal } from './marco/useMarcoGlobal';
 
 interface Props {
-  marcoInicial: string;
   versionAjustes: number;
+  posRealesAbiertasN?: number;
+  posRealesAbiertasTickers?: string[];
+  posFicticiasAbiertasN?: number;
   onCambiado: () => void;
 }
 
@@ -13,8 +17,14 @@ interface Props {
  * Barra superior interactiva visible mientras ⏪ Modo Replay está activo.
  * Permite mover la fecha/hora NY, avanzar/retroceder vela a vela o saltar bloque, y salir a vivo.
  */
-export function BarraReplay({ marcoInicial, versionAjustes, onCambiado }: Props) {
-  const [marco, setMarco] = useState(marcoInicial || '5m');
+export function BarraReplay({
+  versionAjustes,
+  posRealesAbiertasN = 0,
+  posRealesAbiertasTickers = [],
+  posFicticiasAbiertasN = 0,
+  onCambiado,
+}: Props) {
+  const { marco } = useMarcoGlobal();
   const [datos, setDatos] = useState<EstadoReplayResponse | null>(null);
   const [ocupado, setOcupado] = useState(false);
   // Cuando la barra queda fuera de la vista (al bajar por la página) aparece una versión compacta flotante.
@@ -36,12 +46,18 @@ export function BarraReplay({ marcoInicial, versionAjustes, onCambiado }: Props)
     return () => ctrl.abort();
   }, [cargar, marco, versionAjustes]);
 
+  useEventosWs({
+    onCuadroActualizado: () => {
+      void cargar(marco);
+    },
+  });
+
   const aplicar = async (parcial: Parameters<typeof actualizarEstadoReplay>[0]) => {
     setOcupado(true);
     try {
       const r = await actualizarEstadoReplay({ ...parcial, marco });
       setDatos(r);
-      window.dispatchEvent(new CustomEvent('warren:replay-cambiado'));
+      window.dispatchEvent(new CustomEvent('warren:replay-cambiado', { detail: { origen: 'barra' } }));
       onCambiado();
     } finally {
       setOcupado(false);
@@ -200,13 +216,6 @@ export function BarraReplay({ marcoInicial, versionAjustes, onCambiado }: Props)
             </Group>
 
             <Group gap="xs" wrap="wrap" align="center">
-              <SegmentedControl
-                size="xs"
-                value={marco}
-                onChange={setMarco}
-                data={[...MARCOS_TEMPORALES]}
-                aria-label="Marco de pasos Replay"
-              />
               {datos.fechas_disponibles.length > 0 && (
                 <Select
                   size="xs"
@@ -266,6 +275,18 @@ export function BarraReplay({ marcoInicial, versionAjustes, onCambiado }: Props)
             </Group>
           </Group>
 
+          {posRealesAbiertasN > 0 && (
+            <Text size="xs" c="orange">
+              ⚠️ Tienes <b>{posRealesAbiertasN}</b> posición(es) abierta(s) reales (
+              <b>{posRealesAbiertasTickers.join(', ')}</b>): su monitoreo en vivo de SL/TP está pausado durante Replay; al
+              volver a <b>⏹️ Salir a vivo</b> se barrerán todas las velas posteriores a la entrada.
+            </Text>
+          )}
+          {datos.replay_operaciones_ficticias && posFicticiasAbiertasN > 0 && (
+            <Text size="xs" c="cyan">
+              🧪 {posFicticiasAbiertasN} posición(es) ficticia(s) abierta(s) en evaluación paso a paso.
+            </Text>
+          )}
           {datos.replay_operaciones_ficticias && total > 0 && idx >= total - 1 && (
             <Text size="xs" c="yellow">
               ⚠️ Estás en la última vela disponible del Replay: retrocede en Fecha/Hora NY (o pulsa ⏮️) antes de abrir una operación

@@ -10,6 +10,7 @@ Este módulo NO importa ui/ ni streamlit.
 from __future__ import annotations
 
 import re
+import threading
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -50,6 +51,7 @@ class ResultadoCambios(BaseModel):
     guardado: bool
     claves: list[str]
     motor_avisado: bool
+    recargando_velas: bool = False
 
 
 class PeticionTickers(BaseModel):
@@ -73,6 +75,54 @@ def _exigir_origen_local(request: Request, *, requiere_json: bool = True) -> Non
             raise HTTPException(status_code=415, detail="Se espera JSON.")
 
 
+_CLAVES_RECARGA_VELAS = frozenset({"horario_extendido", "solo_velas_cerradas", "periodo", "tickers"})
+
+
+_RECARGA_VELAS_LOCK = threading.Lock()
+_RECARGA_VELAS_SEQ = 0
+
+
+def _lanzar_recarga_velas_si_motor_detenido(claves: list[str]) -> bool:
+    """Si cambió `horario_extendido`, `solo_velas_cerradas`, `periodo` o `tickers`:
+    devuelve True si `datos_vivo.pkl` necesita re-descarga; si el motor está detenido, la lanza en hilo serializado."""
+    global _RECARGA_VELAS_SEQ
+    if not (_CLAVES_RECARGA_VELAS & set(claves)):
+        return False
+    from nucleo import ciclo_vivo, config_persistencia, motor_estado
+
+    cfg = config_persistencia.cargar_configuracion()
+    foto = motor_estado.leer_foto_config()
+    params = dict((foto or {}).get("params") if isinstance(foto, dict) and isinstance(foto.get("params"), dict) else cfg)
+    meta = motor_estado.leer_meta_datos_vivo()
+    necesita = not isinstance(meta, dict) or list(meta.get("config") or []) != ciclo_vivo._config_descarga(params)
+    if not necesita and "tickers" in claves:
+        req = set(ciclo_vivo.tickers_requeridos(params, foto if isinstance(foto, dict) else None))
+        necesita = not req <= set(meta.get("tickers") or ())
+    if not necesita:
+        return False
+    if motor_estado.motor_activo():
+        return True
+
+    with _RECARGA_VELAS_LOCK:
+        _RECARGA_VELAS_SEQ += 1
+        mi_seq = _RECARGA_VELAS_SEQ
+
+    def _run() -> None:
+        with _RECARGA_VELAS_LOCK:
+            if mi_seq != _RECARGA_VELAS_SEQ:
+                return
+            try:
+                cfg_n = config_persistencia.cargar_configuracion()
+                foto_n = motor_estado.leer_foto_config()
+                params_n = dict((foto_n or {}).get("params") if isinstance(foto_n, dict) and isinstance(foto_n.get("params"), dict) else cfg_n)
+                ciclo_vivo.publicar_velas_silencioso(params_n, foto_n if isinstance(foto_n, dict) else None)
+            except Exception:
+                pass
+
+    threading.Thread(target=_run, daemon=True, name="api-recarga-velas").start()
+    return True
+
+
 @router.put("/ajustes", response_model=ResultadoCambios)
 def guardar_ajustes(cambios: CambiosAjustes, request: Request) -> ResultadoCambios:
     """Guarda ajustes compartidos y por marco (stop, avanzados y notificaciones)."""
@@ -89,7 +139,8 @@ def guardar_ajustes(cambios: CambiosAjustes, request: Request) -> ResultadoCambi
         )
     except config_escritura.ErrorCambios as e:
         raise HTTPException(status_code=422, detail={"errores": e.errores}) from e
-    return ResultadoCambios(**r)
+    recargando = _lanzar_recarga_velas_si_motor_detenido(list(r.get("claves") or []))
+    return ResultadoCambios(**r, recargando_velas=recargando)
 
 
 @router.get("/ajustes/avanzados/{marco}")
@@ -121,13 +172,23 @@ def leer_macro() -> dict:
     from nucleo import config_persistencia, contexto_macro
     from nucleo.esquema_heatmaps_macro import ESCENAS_MACRO, ETIQUETAS_MODO_MACRO, ETIQUETAS_SESGO_MACRO
 
+    from api.rutas.replay import leer_estado_replay_memoria
+    import pandas as _pd
+
     cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
+    en_rep, rep_ts, _ = leer_estado_replay_memoria(cfg)
+    hora_ny_txt = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d %H:%M NY")
+    if en_rep and rep_ts:
+        try:
+            hora_ny_txt = _pd.Timestamp(rep_ts).tz_convert("America/New_York").strftime("%Y-%m-%d %H:%M NY (Replay)")
+        except Exception:
+            pass
     return {
         "valores": contexto_macro.valores(cfg),
         "escenas": {k: list(v) for k, v in ESCENAS_MACRO.items()},
         "etiquetas_modo": ETIQUETAS_MODO_MACRO,
         "etiquetas_sesgo": ETIQUETAS_SESGO_MACRO,
-        "hora_ny": datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d %H:%M NY"),
+        "hora_ny": hora_ny_txt,
         "activos_disponibles": [str(t).strip().upper() for t in (cfg.get("tickers") or []) if str(t).strip()],
     }
 
@@ -150,6 +211,11 @@ def validar_tickers(peticion: PeticionTickers, request: Request) -> list[Resulta
             continue
         try:
             ok, motivo = MarketDataService.validar_ticker(tk, session_state=ss)
+            if not ok and "." in tk:
+                alt = tk.replace(".", "-")
+                ok_alt, motivo_alt = MarketDataService.validar_ticker(alt, session_state=ss)
+                if ok_alt:
+                    tk, ok, motivo = alt, True, motivo_alt
         except Exception:
             ok, motivo = False, "no se pudo comprobar"
         resultados.append(ResultadoTicker(ticker=tk, valido=bool(ok), motivo=str(motivo)))

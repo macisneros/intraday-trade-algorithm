@@ -25,6 +25,9 @@ interface Props {
   motivoHorario: string;
   limiteDiarioAlcanzado: boolean;
   limiteDiarioMotivos: string[];
+  modoReplay?: boolean;
+  replayOperacionesFicticias?: boolean;
+  replayTsIso?: string;
   onRegistrada?: () => void;
 }
 
@@ -41,8 +44,12 @@ export function PosicionRapida({
   motivoHorario,
   limiteDiarioAlcanzado,
   limiteDiarioMotivos,
+  modoReplay = false,
+  replayOperacionesFicticias = false,
+  replayTsIso = '',
   onRegistrada,
 }: Props) {
+  const esFicticiaReplay = Boolean(modoReplay && replayOperacionesFicticias);
   const opciones = useMemo(() => {
     const lista = filas
       .map((f) => ({
@@ -86,7 +93,7 @@ export function PosicionRapida({
   const cargarPlan = async (tk: string, dir?: 'LONG' | 'SHORT') => {
     if (!tk) return;
     try {
-      const res = await obtenerPlanRadar(tk, dir, false);
+      const res = await obtenerPlanRadar(tk, dir, esFicticiaReplay);
       const p = res.plan;
       setDireccion(p.direccion);
       setEntrada(Number(p.precio_entrada) || 0.01);
@@ -96,7 +103,7 @@ export function PosicionRapida({
       setTp(Math.max(0, Number(p.tp) || 0));
       setMarcoPlan(p.marco || '5m');
       setSetupPlan(p.setup || '');
-      setEntradaTs(p.entrada_ts || null);
+      setEntradaTs((esFicticiaReplay && replayTsIso) || p.entrada_ts || null);
       setCapDispPlan(res.capital_disponible);
       setFeedback(null);
     } catch {
@@ -106,7 +113,7 @@ export function PosicionRapida({
 
   useEffect(() => {
     if (ticker) void cargarPlan(ticker);
-  }, [ticker]);
+  }, [ticker, esFicticiaReplay, replayTsIso]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Recalcula cantidad cuando se define por Monto ($)
   useEffect(() => {
@@ -127,6 +134,18 @@ export function PosicionRapida({
     return () => ctrl.abort();
   }, [modoTamano, montoUsd, entrada]);
 
+  if (modoReplay && !replayOperacionesFicticias) {
+    return (
+      <Alert color="violet" variant="light" p="xs">
+        <Text size="xs">
+          ⏪ Estás en Modo Replay sin backtesting ficticio: el registro rápido está bloqueado para no abrir operaciones
+          reales con precios históricos. Activa <b>🧪 Operaciones ficticias (Backtesting)</b> en Ajustes → Modo Replay si
+          quieres practicar desde el tablero.
+        </Text>
+      </Alert>
+    );
+  }
+
   if (!opciones.length) {
     return (
       <Text size="xs" c="dimmed">
@@ -138,7 +157,7 @@ export function PosicionRapida({
   const inversion = entrada * cantidad;
   const topeOp = (capitalCuenta * exposicionMaxPct) / 100;
   const bloqueadoHorario = !enHorarioRegular && !fueraMercado;
-  const bloqueadoLimite = limiteDiarioAlcanzado && !forzarLimite;
+  const bloqueadoLimite = !esFicticiaReplay && limiteDiarioAlcanzado && !forzarLimite;
 
   const enviar = async () => {
     if (!ticker || guardando) return;
@@ -156,11 +175,11 @@ export function PosicionRapida({
         tp: tp > 0 ? tp : null,
         marco: marcoPlan,
         setup: setupPlan,
-        entrada_ts: entradaTs,
-        ficticia: false,
+        entrada_ts: (esFicticiaReplay && replayTsIso) || entradaTs,
+        ficticia: esFicticiaReplay,
         ignorar_limites_riesgo: forzarRiesgo,
         permitir_fuera_mercado: fueraMercado,
-        permitir_duplicado: true,
+        permitir_duplicado: false,
       });
       setFeedback({
         nivel: 'success',
@@ -341,11 +360,12 @@ export function PosicionRapida({
       <Button
         size="xs"
         fullWidth
+        color={esFicticiaReplay ? 'cyan' : undefined}
         loading={guardando}
         disabled={Boolean(errorMonto) || bloqueadoHorario || bloqueadoLimite}
         onClick={() => void enviar()}
       >
-        📌 Tomar posición en {ticker} ({direccion})
+        {esFicticiaReplay ? '🧪 Registrar posición FICTICIA' : '📌 Tomar posición'} en {ticker} ({direccion})
       </Button>
     </Stack>
   );

@@ -99,7 +99,9 @@ def obtener_portafolio(
 
     from api.rutas.replay import aplicar_replay_a_datos
 
-    datos_mtf, en_replay, replay_ts_iso, _ = aplicar_replay_a_datos(datos_mtf, marco_ef)
+    # Igual que Streamlit: el instante de Replay se recorta con el marco global (marco_ui),
+    # no con el selector propio de Portafolio, para mantener un único punto en el tiempo.
+    datos_mtf, en_replay, replay_ts_iso, _ = aplicar_replay_a_datos(datos_mtf, marco_ui)
 
     # Como en Streamlit: otro marco se evalúa con tu misma configuración, solo cambiando el marco.
     params_m = {**params, "marco": marco_ef}
@@ -142,11 +144,13 @@ def obtener_portafolio(
         capital=float(params.get("capital") or 0.0),
         n_sectores_total=len(ps.SECTORES),
         resumen=sanear_json(dict(r)),
-        columnas=[c for c in cols if c == "Peso del riesgo" or (isinstance(df, pd.DataFrame) and c in df.columns)],
+        columnas=[c for c in cols if isinstance(df, pd.DataFrame) and c in df.columns],
         filas=_registros(df, cols),
         descartados=_registros(res["descartados"], ("Ticker", "Sector", "Veredicto", "Confluencia", "Motivo")),
         radar_por_sector=radar_sector,
         sectores_faltantes=faltan,
         sugerencias=sugerencias,
+        modo_replay=bool(en_replay),
+        replay_ts_iso=str(replay_ts_iso or ""),
         **base,
     )

@@ -1275,7 +1275,7 @@ class SignalHistoryManager:
                 if not datos_t:
                     continue
                 _, cuadro_ind_t, cuadro_est_t = evaluador_fn(
-                    params={**p_base, "tickers": pendientes}, datos_mtf=datos_t
+                    params={**p_base, "tickers": pendientes, "replay_ts_iso": ts_iso}, datos_mtf=datos_t
                 )
             velas_eval += 1
             ultimo_ts_iso = ts_iso

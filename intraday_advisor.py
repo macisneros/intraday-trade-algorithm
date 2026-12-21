@@ -74,6 +74,7 @@ class MultiTimeframeIntradayAdvisor(
         pausa_inmediata_noticia: bool = False,
         alcance_pausa_noticia: str = "Todos los activos",
         tickers_pausa_noticia: str = "",
+        hora_ref_macro: str | None = None,
         metodo_sl: str = getattr(config, "METODO_SL", "ATR + Piso mínimo"),
         mult_atr_sl: float = getattr(config, "MULT_ATR_SL", 1.50),
         piso_sl_pct: float = getattr(config, "PISO_SL_PCT", 0.20),
@@ -198,6 +199,7 @@ class MultiTimeframeIntradayAdvisor(
         self.pausa_inmediata_noticia = bool(pausa_inmediata_noticia)
         self.alcance_pausa_noticia = str(alcance_pausa_noticia).strip()
         self.tickers_pausa_noticia = str(tickers_pausa_noticia).strip().upper()
+        self.hora_ref_macro = str(hora_ref_macro).strip() if hora_ref_macro else None
         self.busqueda_direccional_1d = bool(busqueda_direccional_1d)
         modo_limpio = str(modo_busqueda_1d).strip()
         self.modo_busqueda_1d = (
@@ -858,7 +860,9 @@ class MultiTimeframeIntradayAdvisor(
         )
         factor_mtf = mult_mtf if self.exigir_alineacion_mtf else 1.0
 
-        if marco == "4h" and isinstance(df_m.index, pd.DatetimeIndex):
+        if self.hora_ref_macro:
+            hora_ref = self.hora_ref_macro
+        elif marco == "4h" and isinstance(df_m.index, pd.DatetimeIndex):
             hora_ref = df_m.index[-1].strftime("%H:%M")
         elif es_swing:
             hora_ref = datetime.now(ZoneInfo("America/New_York")).strftime("%H:%M")
@@ -1117,6 +1121,24 @@ class MultiTimeframeIntradayAdvisor(
                 and (en_ventana_macro or self.modo_macro == "EVENTO_PROXIMO")
             )
         )
+        if (
+            candidato is None
+            and entorno_macro_bloqueado
+            and mult_macro < 1.0
+            and dir_base in ("COMPRA", "VENTA")
+        ):
+            sc_sin_macro = round(
+                float(
+                    np.clip(
+                        score_base * factor_mtf * factor_estructura * factor_entrada,
+                        -10.0,
+                        10.0,
+                    )
+                ),
+                2,
+            )
+            if abs(sc_sin_macro) >= self.umbral_veredicto:
+                candidato = dir_base
         bloqueo_macro_activo = (
             candidato in ("COMPRA", "VENTA") and entorno_macro_bloqueado
         )

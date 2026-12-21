@@ -10,9 +10,11 @@ Este módulo NO importa streamlit.
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import pickle
+import threading
 import time
 from pathlib import Path
 
@@ -165,10 +167,28 @@ def guardar_foto_config(foto: dict) -> bool:
         return False
 
 
+_FOTO_CACHE_LOCK = threading.Lock()
+_FOTO_CACHE: dict[str, object] = {"clave": None, "foto": None}
+
+
 def leer_foto_config() -> dict | None:
+    ruta = ruta_foto_config()
     try:
-        foto = pickle.loads(ruta_foto_config().read_bytes())
-        return foto if isinstance(foto, dict) else None
+        st = os.stat(ruta)
+    except OSError:
+        return None
+    clave = (str(ruta), st.st_ino, st.st_mtime_ns, st.st_size)
+    with _FOTO_CACHE_LOCK:
+        if _FOTO_CACHE["clave"] == clave and isinstance(_FOTO_CACHE["foto"], dict):
+            return copy.deepcopy(_FOTO_CACHE["foto"])
+    try:
+        foto = pickle.loads(ruta.read_bytes())
+        if isinstance(foto, dict):
+            with _FOTO_CACHE_LOCK:
+                _FOTO_CACHE["clave"] = clave
+                _FOTO_CACHE["foto"] = copy.deepcopy(foto)
+            return foto
+        return None
     except Exception:
         return None
 
