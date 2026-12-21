@@ -117,7 +117,7 @@ function montarInferior(chart: IChartApi, s: Record<string, Serie>, inferior: Gr
       s.confRaw.createPriceLine({ price: -conf.umbral, color: '#94a3b8', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: `-${conf.umbral}` });
     }
   }
-  chart.panes()[1]?.setHeight(175);
+  chart.panes()[1]?.setHeight(130);
 }
 
 export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, velasVisibles = 120 }: Props) {

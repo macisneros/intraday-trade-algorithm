@@ -84,7 +84,7 @@ class TestApiGrafico(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_velas_indicadores_y_orb_en_5m(self):
-        d = self.client.get("/api/grafico/aapl/5m", params={"perfil_volumen": True}).json()
+        d = self.client.get("/api/grafico/aapl/5m", params={"perfil_volumen": True, "n_velas": 200}).json()
         self.assertTrue(d["disponible"], d)
         self.assertEqual((d["ticker"], d["marco"], d["es_swing"]), ("AAPL", "5m", False))
         self.assertEqual(len(d["velas"]), 156)
@@ -99,6 +99,30 @@ class TestApiGrafico(unittest.TestCase):
         self.assertIsNotNone(d["perfil"])
         self.assertIsNotNone(d["cierre_vela_ms"])
         self.assertEqual(d["posiciones"], [{"direccion": "LONG", "ficticia": False, "entrada": 110.0, "sl": 108.0, "tp": 114.0}])
+
+    def test_desde_hasta_solo_dibuja_las_velas_de_la_ventana(self):
+        # Como Streamlit (`recortar_velas_visibles`): sin velas de sesiones anteriores a la izquierda.
+        d = self.client.get("/api/grafico/AAPL/5m", params={"desde_fecha": "2026-12-18", "desde_hora": "09:30"}).json()
+        self.assertEqual(len(d["velas"]), 78)
+        hora = lambda t: pd.Timestamp(t, unit="s").strftime("%Y-%m-%d %H:%M")
+        self.assertEqual(hora(d["velas"][0]["time"]), "2026-12-18 09:30")
+        self.assertEqual(d["rango_desde_ts"], d["velas"][0]["time"])
+        self.assertTrue(all(p["time"] >= d["velas"][0]["time"] for p in d["series"]["vwap"]))
+        self.assertEqual(d["sesiones_disponibles"], ["2026-12-18", "2026-12-17"])  # el selector sigue ofreciendo todas
+        d = self.client.get(
+            "/api/grafico/AAPL/5m",
+            params={"desde_fecha": "2026-12-17", "desde_hora": "10:00", "hasta_fecha": "2026-12-17", "hasta_hora": "11:00"},
+        ).json()
+        self.assertEqual([hora(d["velas"][0]["time"]), hora(d["velas"][-1]["time"])], ["2026-12-17 10:00", "2026-12-17 11:00"])
+        self.assertEqual(len(d["velas"]), 13)
+
+    def test_sin_ventana_solo_las_ultimas_n_velas(self):
+        # Como Streamlit (`df.tail(n_velas)`): velas, indicadores y votos cubren el mismo tramo.
+        d = self.client.get("/api/grafico/AAPL/5m", params={"n_velas": 50, "inferior": "votos"}).json()
+        self.assertEqual(len(d["velas"]), 50)
+        self.assertEqual(len(d["series"]["vwap"]), 50)
+        self.assertEqual(d["series"]["vwap"][0]["time"], d["velas"][0]["time"])
+        self.assertEqual(d["sesiones_disponibles"], ["2026-12-18", "2026-12-17"])
 
     def test_marco_swing_sin_orb_ni_bandas(self):
         d = self.client.get("/api/grafico/AAPL/1D").json()

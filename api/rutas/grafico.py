@@ -218,7 +218,6 @@ def obtener_grafico(
         )
 
     df = df.tail(MAX_VELAS)
-    tiempos = [_segundos_ny(t) for t in df.index]
 
     # Sesiones disponibles y horas por sesión (para selector Desde/Hasta sesión y hora).
     sesiones_disp: list[str] = []
@@ -260,29 +259,40 @@ def obtener_grafico(
             df_rango = sub
             rango_desde_ts = _segundos_ny(sub.index[0])
             rango_hasta_ts = _segundos_ny(sub.index[-1])
-    n_velas_eff = len(df_rango) if (rango_desde_ts is not None or rango_hasta_ts is not None) else n_velas
+    hay_rango = rango_desde_ts is not None or rango_hasta_ts is not None
+    n_velas_eff = len(df_rango) if hay_rango else n_velas
+    # Como Streamlit (`recortar_velas_visibles`): con Desde/Hasta solo se dibujan las velas de esa ventana.
+    # Los indicadores ya vienen calculados con todo el historial, así que no cambian al recortar.
+    # Sin ventana, solo las últimas `n_velas` (como `recortar_velas_visibles` con `df.tail(n)`): así las velas,
+    # los indicadores y el panel de votos/confluencia cubren el mismo tramo.
+    df_vis = df_rango if hay_rango else df.tail(n_velas)
+    t_vis = [_segundos_ny(t) for t in df_vis.index]
     velas = []
-    for t, o, h, l, c, v in zip(tiempos, df["Open"], df["High"], df["Low"], df["Close"], df.get("Volume", [None] * len(df))):
+    for t, o, h, l, c, v in zip(
+        t_vis, df_vis["Open"], df_vis["High"], df_vis["Low"], df_vis["Close"], df_vis.get("Volume", [None] * len(df_vis))
+    ):
         fo, fh, fl, fc = _num(o), _num(h), _num(l), _num(c)
         if None in (fo, fh, fl, fc):
             continue
         velas.append({"time": t, "open": fo, "high": fh, "low": fl, "close": fc, "volume": _num(v) or 0.0})
 
-    st_dir = pd.to_numeric(df.get("SuperTrend_Dir"), errors="coerce") if "SuperTrend_Dir" in df.columns else None
+    st_dir = pd.to_numeric(df_vis.get("SuperTrend_Dir"), errors="coerce") if "SuperTrend_Dir" in df_vis.columns else None
     series = {
-        "vwap": _serie(df, "VWAP", tiempos),
-        "ema9": _serie(df, "EMA_9", tiempos),
-        "ema21": _serie(df, "EMA_21", tiempos),
-        "squeeze_mom": _serie(df, "Squeeze_Mom", tiempos),
+        "vwap": _serie(df_vis, "VWAP", t_vis),
+        "ema9": _serie(df_vis, "EMA_9", t_vis),
+        "ema21": _serie(df_vis, "EMA_21", t_vis),
+        "squeeze_mom": _serie(df_vis, "Squeeze_Mom", t_vis),
     }
     if not es_swing:
-        series["vwap_sup"] = _serie(df, "VWAP_Upper_2", tiempos)
-        series["vwap_inf"] = _serie(df, "VWAP_Lower_2", tiempos)
+        series["vwap_sup"] = _serie(df_vis, "VWAP_Upper_2", t_vis)
+        series["vwap_inf"] = _serie(df_vis, "VWAP_Lower_2", t_vis)
     if st_dir is not None:
-        series["supertrend_alcista"] = _serie(df, "SuperTrend", tiempos, list(st_dir == 1))
-        series["supertrend_bajista"] = _serie(df, "SuperTrend", tiempos, list(st_dir == -1))
+        series["supertrend_alcista"] = _serie(df_vis, "SuperTrend", t_vis, list(st_dir == 1))
+        series["supertrend_bajista"] = _serie(df_vis, "SuperTrend", t_vis, list(st_dir == -1))
     squeeze_on = (
-        [{"time": t, "on": bool(v)} for t, v in zip(tiempos, df["Squeeze_On"])] if "Squeeze_On" in df.columns else []
+        [{"time": t, "on": bool(v)} for t, v in zip(t_vis, df_vis["Squeeze_On"])]
+        if "Squeeze_On" in df_vis.columns
+        else []
     )
 
     orb_h, orb_l = _orb(datos_tk) if not es_swing else (None, None)
