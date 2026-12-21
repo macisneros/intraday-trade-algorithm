@@ -396,14 +396,16 @@ def cambiar_tema_ntfy(req: CambioTemaNtfy, request: Request) -> dict:
             status_code=422,
             detail={"errores": {"ntfy_tema": "No válido: usa solo letras sin acentos, números, guion o guion bajo (máx. 64)."}},
         )
-    config_persistencia.guardar_claves({"ntfy_tema": nuevo})
-    foto = motor_estado.leer_foto_config()
-    if isinstance(foto, dict):
-        foto = dict(foto)
-        foto["ntfy_tema"] = nuevo
-        if isinstance(foto.get("params"), dict):
-            foto["params"] = {**foto["params"], "ntfy_tema": nuevo}
-        motor_estado.guardar_foto_config(foto)
+    # Mismo lock que el resto de escrituras de user_config.csv y de la foto del motor.
+    with config_escritura._LOCK:
+        config_persistencia.guardar_claves({"ntfy_tema": nuevo})
+        foto = motor_estado.leer_foto_config()
+        if isinstance(foto, dict):
+            foto = dict(foto)
+            foto["ntfy_tema"] = nuevo
+            if isinstance(foto.get("params"), dict):
+                foto["params"] = {**foto["params"], "ntfy_tema": nuevo}
+            motor_estado.guardar_foto_config(foto)
     try:
         motor_estado.marcar_config_externa("api")
     except Exception:

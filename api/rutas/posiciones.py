@@ -1382,13 +1382,17 @@ def guardar_plantilla_condiciones(req: PlantillaCondicionesRequest, request: Req
     _exigir_origen_local(request)
     from positions_manager import resumir_condiciones_cierre
 
+    from nucleo import config_escritura
+
     cond = normalizar_condiciones_cierre(req.condiciones)
-    config_persistencia.guardar_claves({"condiciones_cierre_default": dict(cond)})
-    foto = motor_estado.leer_foto_config()
-    if isinstance(foto, dict) and isinstance(foto.get("params"), dict):
-        # La vista de posiciones lee la foto compartida: sin Streamlit abierto nadie más la pondría al día.
-        foto = {**foto, "params": {**foto["params"], "condiciones_cierre_default": dict(cond)}}
-        motor_estado.guardar_foto_config(foto)
+    # Mismo lock que el resto de escrituras de user_config.csv y de la foto del motor.
+    with config_escritura._LOCK:
+        config_persistencia.guardar_claves({"condiciones_cierre_default": dict(cond)})
+        foto = motor_estado.leer_foto_config()
+        if isinstance(foto, dict) and isinstance(foto.get("params"), dict):
+            # La vista de posiciones lee la foto compartida: sin Streamlit abierto nadie más la pondría al día.
+            foto = {**foto, "params": {**foto["params"], "condiciones_cierre_default": dict(cond)}}
+            motor_estado.guardar_foto_config(foto)
     try:
         motor_estado.marcar_config_externa("api")
     except Exception:

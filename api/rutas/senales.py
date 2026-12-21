@@ -402,26 +402,26 @@ def guardar_config_1r_calibracion(cuerpo: Config1RCalBody, request: Request) -> 
     from advisor.calibracion_probabilidad import normalizar_multiplo_r, normalizar_sl_cfg_calibracion
 
     _exigir_origen_local(request)
-    cfg = config_persistencia.cargar_configuracion()
-    if cuerpo.objetivo_r_calibracion is not None:
-        cfg["objetivo_r_calibracion"] = normalizar_multiplo_r(cuerpo.objetivo_r_calibracion, default=1.0)
-    if isinstance(cuerpo.sl_cfg_calibracion, dict):
-        cfg["sl_cfg_calibracion"] = normalizar_sl_cfg_calibracion(cuerpo.sl_cfg_calibracion)
-    config_persistencia.guardar_configuracion(cfg)
-    foto = motor_estado.leer_foto_config()
-    if isinstance(foto, dict) and isinstance(foto.get("params"), dict):
-        from nucleo import config_escritura
-
-        foto_n = dict(foto)
-        antes_p = dict(foto["params"])
-        params_n = dict(foto["params"])
-        if "objetivo_r_calibracion" in cfg:
-            params_n["objetivo_r_calibracion"] = cfg["objetivo_r_calibracion"]
-        if "sl_cfg_calibracion" in cfg:
-            params_n["sl_cfg_calibracion"] = cfg["sl_cfg_calibracion"]
-        foto_n["params"] = params_n
-        foto_n["firma_eval"] = config_escritura._firma_eval_nueva(antes_p, params_n, foto.get("firma_eval"))
-        motor_estado.guardar_foto_config(foto_n)
+    # Mismo lock que el resto de escrituras de user_config.csv y de la foto del motor.
+    with config_escritura._LOCK:
+        cfg = config_persistencia.cargar_configuracion()
+        if cuerpo.objetivo_r_calibracion is not None:
+            cfg["objetivo_r_calibracion"] = normalizar_multiplo_r(cuerpo.objetivo_r_calibracion, default=1.0)
+        if isinstance(cuerpo.sl_cfg_calibracion, dict):
+            cfg["sl_cfg_calibracion"] = normalizar_sl_cfg_calibracion(cuerpo.sl_cfg_calibracion)
+        config_persistencia.guardar_configuracion(cfg)
+        foto = motor_estado.leer_foto_config()
+        if isinstance(foto, dict) and isinstance(foto.get("params"), dict):
+            foto_n = dict(foto)
+            antes_p = dict(foto["params"])
+            params_n = dict(foto["params"])
+            if "objetivo_r_calibracion" in cfg:
+                params_n["objetivo_r_calibracion"] = cfg["objetivo_r_calibracion"]
+            if "sl_cfg_calibracion" in cfg:
+                params_n["sl_cfg_calibracion"] = cfg["sl_cfg_calibracion"]
+            foto_n["params"] = params_n
+            foto_n["firma_eval"] = config_escritura._firma_eval_nueva(antes_p, params_n, foto.get("firma_eval"))
+            motor_estado.guardar_foto_config(foto_n)
     motor_estado.marcar_config_externa("api")
     limpiar_cache_senales()
     try:

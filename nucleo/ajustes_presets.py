@@ -122,7 +122,9 @@ def aplicar_presets_a_config(
     if not lista:
         raise ValueError("Elige al menos un Chunckie para aplicar.")
 
-    with _LOCK:
+    # Mismo lock que PUT /api/ajustes y demás escrituras de user_config.csv: sin él, un autoguardado
+    # simultáneo podría pisar el Chunckie aplicado (o al revés).
+    with _LOCK, config_escritura._LOCK:
         catalogo = PresetManager.cargar_presets()
         faltantes = [n for n in lista if n not in catalogo]
         if faltantes:
@@ -278,7 +280,7 @@ def hay_deshacer_disponible() -> dict:
 def deshacer_ultimo_preset() -> dict:
     """Revierte la configuración al estado previo al último Chunckie aplicado."""
     global _ULTIMO_BACKUP_PRESET
-    with _LOCK:
+    with _LOCK, config_escritura._LOCK:
         if not isinstance(_ULTIMO_BACKUP_PRESET, dict) or not isinstance(_ULTIMO_BACKUP_PRESET.get("cfg"), dict):
             raise ValueError("No hay ningún Chunckie reciente para deshacer.")
         etiqueta = str(_ULTIMO_BACKUP_PRESET.get("etiqueta", ""))
