@@ -6,6 +6,7 @@ Opera en modo estrictamente solo lectura mediante sondeo ligero de los archivos 
 from __future__ import annotations
 
 import asyncio
+import re
 
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 
@@ -55,12 +56,21 @@ def _snapshot_salud() -> dict:
     }
 
 
+_ORIGEN_LOCAL = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$")
+
+
 @router.websocket("/ws/eventos")
 async def ws_eventos(
     websocket: WebSocket,
     intervalo_seg: float = Query(default=INTERVALO_SONDEO_DEFAULT_SEG, ge=0.05, le=30.0),
 ) -> None:
     """Canal WebSocket que notifica en tiempo real nuevos avisos y publicaciones del motor."""
+    # CORS no protege los WebSocket: sin esto, cualquier web abierta en el navegador podría
+    # conectarse y leer las notificaciones. Solo se aceptan la app local o clientes sin Origin.
+    origen = websocket.headers.get("origin")
+    if origen is not None and not _ORIGEN_LOCAL.match(origen):
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
 
     salud_prev = _snapshot_salud()
