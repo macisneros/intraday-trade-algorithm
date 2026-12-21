@@ -190,6 +190,44 @@ def ejecutar_escaner_premarket(
             f["En_Radar"] = "✅" if tk in rad_set else ""
             filas.append(f)
 
+    # Activos del universo sin ninguna operación antes de las 09:30 (sin precio no hay gap que medir):
+    # se muestran al final, marcados, para que se vea que se escanearon (los tickers adicionales sin
+    # velas ya se avisan aparte en `sin_velas_extra`).
+    extras_fuera = set(extras) - rad_set
+    for tk in universo:
+        if tk in presentes or tk in extras_fuera:
+            continue
+        df5 = (datos_pre.get(tk) or {}).get("5m") if isinstance(datos_pre, dict) else None
+        tiene_velas = isinstance(df5, pd.DataFrame) and not df5.empty
+        sesion = ""
+        if tiene_velas and isinstance(df5.index, pd.DatetimeIndex):
+            try:
+                idx = df5.index.tz_convert("America/New_York") if df5.index.tz is not None else df5.index
+                if corte_eff is not None:
+                    idx = idx[idx <= corte_eff]
+                if len(idx):
+                    sesion = str(idx.max().date())
+            except Exception:
+                sesion = ""
+        filas.append(
+            {
+                "Ticker": tk,
+                "Sesion": sesion,
+                "Hora_Pre": "",
+                "Lectura_Pre": "⚪ Sin operaciones pre-market" if tiene_velas else "⚪ Sin velas (Yahoo no devolvió datos)",
+                "Precio_Pre": None,
+                "Cierre_Ayer": None,
+                "Gap_%": None,
+                "Vol_Pre": None,
+                "Vol_Pre_%_1D": None,
+                "Pos_Rango_Pre_%": None,
+                "Cercania_Ayer": "-",
+                "Score_Gap": None,
+                "En_Radar": "✅" if tk in rad_set else "",
+                "Sin_Pre": True,
+            }
+        )
+
     return {
         "ok": True,
         "universo_modo": modo,

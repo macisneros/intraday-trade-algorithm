@@ -97,6 +97,8 @@ export function SeccionPreMarket({ onRadarCambiado }: { onRadarCambiado?: () => 
   const filtradasBase = useMemo(() => {
     const src = datos?.filas ?? [];
     return src.filter((f: FilaRadar) => {
+      // Activos sin operaciones antes de las 09:30: solo se ven sin filtros de gap/volumen/lectura.
+      if (f.Sin_Pre) return dirGap === 'Todos' && !(gapMin > 0) && !(volMin > 0) && !soloRec;
       const gap = typeof f['Gap_%'] === 'number' ? f['Gap_%'] : Number(f['Gap_%'] ?? 0);
       const vol = typeof f.Vol_Pre === 'number' ? f.Vol_Pre : Number(f.Vol_Pre ?? 0);
       const lectura = String(f.Lectura_Pre ?? '');
@@ -127,6 +129,7 @@ export function SeccionPreMarket({ onRadarCambiado }: { onRadarCambiado?: () => 
     return Array.from(
       new Set(
         filtradasBase
+          .filter((f) => !f.Sin_Pre)
           .map((f) => String(f.Ticker ?? '').toUpperCase())
           .filter((tk) => tk && !enRadar.has(tk)),
       ),
@@ -342,7 +345,8 @@ export function SeccionPreMarket({ onRadarCambiado }: { onRadarCambiado?: () => 
                 {vista.length > 10 && (
                   <Group justify="space-between">
                     <Text size="xs" c="dimmed">
-                      {vista.length} gappers
+                      {vista.filter((f) => !f.Sin_Pre).length} gappers
+                      {vista.some((f) => f.Sin_Pre) ? ` · ${vista.filter((f) => f.Sin_Pre).length} sin operaciones pre-market` : ''}
                     </Text>
                     <Group gap="xs">
                       {totalPag > 1 && <Pagination size="sm" total={totalPag} value={pagSegura} onChange={setPagina} />}
