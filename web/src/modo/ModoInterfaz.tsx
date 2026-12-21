@@ -38,7 +38,7 @@ export function ModoInterfazProvider({
 }: {
   children: ReactNode;
   versionAjustes?: number;
-  /** Tras cambiar de modo: cada modo tiene su propio dinero, estilo y avisos (los activos y el marco son comunes). */
+  /** Tras cambiar de modo: cada modo tiene su propio estilo (activos, marco, dinero y avisos son comunes). */
   onCambiado?: () => void;
 }) {
   const [modo, setModo] = useState<ModoInterfaz>(modoLocal);
@@ -105,9 +105,9 @@ export function SelectorModoInterfaz() {
       label={
         error ??
         'Básico: lo esencial para decidir (señales, gráfico y tus operaciones) con ajustes simples. ' +
-          'Avanzado: todas las pestañas y ajustes. Cada modo guarda su propio dinero, estilo y avisos: lo ' +
-          'que cambies en uno no toca el otro. Tus activos y el marco temporal son comunes a los dos. El ' +
-          'motor usa los ajustes del modo en el que estés.'
+          'Avanzado: todas las pestañas y ajustes. Cada modo guarda su propio estilo (los filtros técnicos ' +
+          'que fija Prudente/Equilibrado/Agresivo): lo que cambies en uno no toca el otro. Tus activos, el ' +
+          'marco temporal, tu dinero y los avisos son comunes a los dos.'
       }
       color={error ? 'red' : undefined}
       multiline

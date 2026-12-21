@@ -23,7 +23,7 @@ import type { CambiosAjustes, NotificacionesAjustesResponse } from '../api/tipos
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { useModoInterfaz } from '../modo/useModoInterfaz';
 import { leerCompartidos } from './campos';
-import { DESCRIPCION_ESTILO, ESTILOS, detectarEstilo, type Estilo } from './estilos';
+import { DESCRIPCION_ESTILO, detectarEstilo, estiloParaMarco, resumenEstilo, type Estilo } from './estilos';
 
 /**
  * ⚙️ Ajustes del modo básico: 4 preguntas (activos, dinero, cómo operas y avisos).
@@ -85,6 +85,8 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
   const [dineroOrig, setDineroOrig] = useState<[number, number]>([25000, 0.5]);
   const [gestionActiva, setGestionActiva] = useState(true);
   const [estiloActual, setEstiloActual] = useState<Estilo | 'Personalizado'>('Personalizado');
+  // El estilo guardado es de la versión anterior (igual en todos los marcos): se avisa para actualizarlo.
+  const [estiloAnterior, setEstiloAnterior] = useState(false);
   const [notif, setNotif] = useState<NotificacionesAjustesResponse | null>(null);
 
   const cargar = useCallback(async () => {
@@ -100,7 +102,9 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
       setRiesgo(rp);
       setDineroOrig([cap, rp]);
       setGestionActiva(comp.gestion_riesgo_activa !== false);
-      setEstiloActual(detectarEstilo(av.valores));
+      const det = detectarEstilo(av.valores, marco);
+      setEstiloActual(det.estilo);
+      setEstiloAnterior(det.anterior);
       setNotif(nt);
       setError(null);
     } catch (e) {
@@ -149,9 +153,9 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
   return (
     <Stack gap="lg">
       <Text size="sm" c="dimmed">
-        Modo básico: lo esencial. Tu dinero, tu estilo y los avisos que cambies aquí no tocan los del modo
-        avanzado: cada modo guarda los suyos. Tus activos, el marco temporal y lo que no aparece aquí (métodos de
-        Stop, otros filtros…) son comunes a los dos.
+        Modo básico: lo esencial. El estilo que elijas aquí no toca los filtros del modo avanzado: cada modo
+        guarda el suyo. Tus activos, el marco temporal, tu dinero, los avisos y lo que no aparece aquí (métodos
+        de Stop, otros filtros…) son comunes a los dos.
       </Text>
       {error ? (
         <Alert color="red" variant="light">
@@ -194,7 +198,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
 
       <Bloque
         titulo="2. Tu dinero"
-        ayuda="Con esto la app calcula cuántas acciones comprar para que, si sale mal, solo pierdas el % que elijas."
+        ayuda="Con esto la app calcula cuántas acciones comprar para que, si sale mal, solo pierdas el % que elijas. Son los mismos valores que «💼 Gestión de Riesgo» del modo avanzado: cambiarlos aquí los cambia allí."
       >
         {!gestionActiva ? (
           <Alert color="yellow" variant="light" p="xs">
@@ -287,8 +291,9 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
           onChange={(v) => {
             const e = v as Estilo;
             setEstiloActual(e);
+            setEstiloAnterior(false);
             void guardar(
-              { avanzados: ESTILOS[e], marco_avanzados: marco },
+              { avanzados: estiloParaMarco(e, marco), marco_avanzados: marco },
               `Estilo «${e}» aplicado en ${marco}.`,
             );
           }}
@@ -297,14 +302,46 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
         />
         <Text size="xs" c="dimmed">
           {estiloActual === 'Personalizado'
-            ? `Personalizado: los ajustes técnicos de ${marco} se cambiaron en modo avanzado. Elige un estilo para volver a valores conocidos.`
+            ? `Personalizado: los ajustes técnicos de ${marco} se cambiaron a mano. Elige un estilo para volver a valores conocidos.`
             : DESCRIPCION_ESTILO[estiloActual]}
         </Text>
+        {estiloActual !== 'Personalizado' ? (
+          <Text size="xs" c="dimmed">
+            {resumenEstilo(estiloActual, marco)}
+          </Text>
+        ) : null}
+        {estiloActual !== 'Personalizado' && estiloAnterior ? (
+          <Alert color="blue" variant="light" p="xs">
+            <Group justify="space-between" gap="xs" wrap="nowrap">
+              <Text size="xs">
+                Hay una versión de «{estiloActual}» ajustada a {marco}. Tus ajustes de este marco son de la versión
+                anterior (igual en todos los marcos).
+              </Text>
+              <Button
+                size="compact-xs"
+                variant="light"
+                onClick={() => {
+                  const e = estiloActual;
+                  setEstiloAnterior(false);
+                  void guardar(
+                    { avanzados: estiloParaMarco(e, marco), marco_avanzados: marco },
+                    `Estilo «${e}» actualizado para ${marco}.`,
+                  );
+                }}
+              >
+                Actualizar
+              </Button>
+            </Group>
+          </Alert>
+        ) : null}
       </Bloque>
 
       <Divider />
 
-      <Bloque titulo="4. Avisos" ayuda={`Te avisamos cuando aparezca una señal nueva en ${marco}.`}>
+      <Bloque
+        titulo="4. Avisos"
+        ayuda={`Te avisamos cuando aparezca una señal nueva en ${marco}. Son los mismos avisos que «🔔 Notificaciones» del modo avanzado: cambiarlos aquí los cambia allí.`}
+      >
         <Switch
           checked={avisosOn}
           disabled={guardando}
