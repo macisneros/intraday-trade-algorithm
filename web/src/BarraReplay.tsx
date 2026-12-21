@@ -18,6 +18,9 @@ interface Props {
  * Barra superior interactiva visible mientras ⏪ Modo Replay está activo.
  * Permite mover la fecha/hora NY, avanzar/retroceder vela a vela o saltar bloque, y salir a vivo.
  */
+const CONTROLES_CON_FLECHAS =
+  '[role="slider"],[role="radio"],[role="radiogroup"],[role="listbox"],[role="option"],[role="menu"],[role="menuitem"],[role="combobox"],[role="spinbutton"]';
+
 export function BarraReplay({
   versionAjustes,
   posRealesAbiertasN = 0,
@@ -88,13 +91,19 @@ export function BarraReplay({
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
       if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+      if (ev.defaultPrevented) return;
       const t = ev.target as HTMLElement | null;
       if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
+      // Controles que ya usan las flechas (deslizadores, listas, radios, menús): ahí la flecha es suya.
+      if (t?.closest?.(CONTROLES_CON_FLECHAS)) return;
       ev.preventDefault();
+      // En las pestañas (foco tras hacer clic en una) la flecha mueve el Replay y NO cambia de pestaña:
+      // se escucha en captura y se detiene antes de que llegue a las pestañas de Mantine.
+      if (t?.closest?.('[role="tab"],[role="tablist"]')) ev.stopPropagation();
       moverRef.current(ev.key === 'ArrowLeft' ? -1 : ev.shiftKey ? 0 : 1);
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, []);
 
   if (!datos) return null;
