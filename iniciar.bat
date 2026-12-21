@@ -60,13 +60,24 @@ if errorlevel 1 (
   exit /b 1
 )
 
-if not exist "web\dist\index.html" if exist "web\package.json" (
+rem Compilar el frontend si falta o si algo de web\ es mas nuevo que la ultima compilacion
+rem (p. ej. tras un `git pull`); asi no hace falta acordarse de `npm run build`.
+set "WEB_COMPILAR=0"
+set "WEB_INSTALAR=0"
+if exist "web\package.json" (
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "$d = Get-Item 'web\dist\index.html' -ErrorAction SilentlyContinue; if (-not $d) { exit 1 }; $n = Get-ChildItem -Path 'web\src','web\index.html','web\package.json','web\package-lock.json','web\vite.config.ts','web\tsconfig*.json' -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $d.LastWriteTime } | Select-Object -First 1; if ($n) { exit 1 } else { exit 0 }"
+  if errorlevel 1 set "WEB_COMPILAR=1"
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "$m = Get-Item 'web\node_modules\.package-lock.json' -ErrorAction SilentlyContinue; if (-not $m) { exit 1 }; $n = Get-ChildItem -Path 'web\package.json','web\package-lock.json' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $m.LastWriteTime } | Select-Object -First 1; if ($n) { exit 1 } else { exit 0 }"
+  if errorlevel 1 set "WEB_INSTALAR=1"
+)
+if "%WEB_COMPILAR%"=="1" (
   where npm >nul 2>&1
   if not errorlevel 1 (
     echo Compilando frontend React ^(web\dist^)...
     pushd web
-    if not exist "node_modules" call npm install
+    if "%WEB_INSTALAR%"=="1" call npm install
     call npm run build
+    if errorlevel 1 echo Aviso: no se pudo compilar web\dist; la API arrancara igualmente.
     popd
   ) else (
     echo Aviso: npm no esta instalado; se arranca la API sin compilar web\dist.

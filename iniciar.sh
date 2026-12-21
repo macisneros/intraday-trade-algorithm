@@ -43,12 +43,26 @@ if ! "$PY" -c "import fastapi, uvicorn" >/dev/null 2>&1; then
   exit 1
 fi
 
-if [ ! -f "web/dist/index.html" ] && [ -f "web/package.json" ]; then
+# Compilar el frontend si falta o si algo de web/ es más nuevo que la última compilación
+# (p. ej. tras un `git pull`); así no hace falta acordarse de `npm run build`.
+web_desactualizada() {
+  [ -f "web/dist/index.html" ] || return 0
+  [ -n "$(find web/src web/index.html web/package.json web/package-lock.json web/vite.config.ts web/tsconfig*.json \
+    -newer web/dist/index.html -print 2>/dev/null | head -n 1)" ]
+}
+dependencias_desactualizadas() {
+  [ -d "web/node_modules" ] || return 0
+  [ -f "web/node_modules/.package-lock.json" ] || return 0
+  [ -n "$(find web/package.json web/package-lock.json -newer web/node_modules/.package-lock.json -print 2>/dev/null | head -n 1)" ]
+}
+if [ -f "web/package.json" ] && web_desactualizada; then
   if command -v npm >/dev/null 2>&1; then
     echo "Compilando frontend React (web/dist)…"
     (
+      if dependencias_desactualizadas; then
+        cd web && npm install && cd ..
+      fi
       cd web
-      [ -d "node_modules" ] || npm install
       npm run build
     ) || echo "Aviso: no se pudo compilar web/dist; la API arrancará igualmente."
   else
