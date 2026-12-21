@@ -116,12 +116,16 @@ export function Portafolio({ versionAjustes = 0, onRadarCambiado }: Props) {
   const [msgRadar, setMsgRadar] = useState<{ color: string; texto: string } | null>(null);
   const [menuPortafolio, setMenuPortafolio] = useEstadoMenuTabla('portafolio');
   const abortRef = useRef<AbortController | null>(null);
+  // Petición en curso: una recarga automática no la corta (en Replay, un instante nuevo tarda unos segundos).
+  const enCursoRef = useRef(false);
 
   const cargar = useCallback(
     async (silencioso = false) => {
+      if (silencioso && enCursoRef.current) return;
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
+      enCursoRef.current = true;
       if (!silencioso) setCargando(true);
       try {
         const r = await obtenerPortafolio(prefs, ctrl.signal);
@@ -130,6 +134,7 @@ export function Portafolio({ versionAjustes = 0, onRadarCambiado }: Props) {
       } catch (e) {
         if ((e as Error).name !== 'AbortError') setError(e instanceof Error ? e.message : 'No se pudo cargar.');
       } finally {
+        if (abortRef.current === ctrl) enCursoRef.current = false;
         if (!ctrl.signal.aborted) setCargando(false);
       }
     },
@@ -147,7 +152,8 @@ export function Portafolio({ versionAjustes = 0, onRadarCambiado }: Props) {
 
   useEffect(() => {
     if (!versionAjustes) return;
-    void cargar(true);
+    // Con indicador de carga: tras avanzar en Replay se ve que está recalculando.
+    void cargar(false);
     const id = window.setTimeout(() => void cargar(true), 5000);
     return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps

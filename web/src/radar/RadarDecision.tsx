@@ -90,13 +90,17 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
   const [encendiendoVistas, setEncendiendoVistas] = useState(false);
   const [seccionesAbiertas, setSeccionesAbiertas] = usePersistente<string[]>('warren.radar.secciones', ['heatmaps'], esListaTextos);
   const abortRef = useRef<AbortController | null>(null);
+  // Petición en curso: una recarga automática no la corta (en Replay, un instante nuevo tarda unos segundos).
+  const enCursoRef = useRef(false);
   const { sincronizar: sincronizarCache } = useTickerCache();
 
   const cargar = useCallback(
     async (silencioso = false) => {
+      if (silencioso && enCursoRef.current) return;
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
+      enCursoRef.current = true;
       if (!silencioso) setCargando(true);
       try {
         const r = await obtenerRadar(marco, ctrl.signal);
@@ -111,6 +115,7 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
       } catch (e) {
         if (!ctrl.signal.aborted) setError(e instanceof Error ? e.message : 'Error al cargar el radar.');
       } finally {
+        if (abortRef.current === ctrl) enCursoRef.current = false;
         if (!ctrl.signal.aborted) setCargando(false);
       }
     },
@@ -131,7 +136,8 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
   // Tras guardar ajustes: ahora y otra vez cuando el motor ya reevaluó (~3 s).
   useEffect(() => {
     if (!versionAjustes) return;
-    void cargar(true);
+    // Con indicador de carga: tras avanzar en Replay se ve que está recalculando.
+    void cargar(false);
     const id = window.setTimeout(() => void cargar(true), 5000);
     return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps

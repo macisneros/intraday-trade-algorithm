@@ -218,11 +218,15 @@ export function SenalesCalibracion({ versionAjustes = 0 }: { versionAjustes?: nu
   const [ocupadoBorrado, setOcupadoBorrado] = useState(false);
   const [mensajeOk, setMensajeOk] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // Petición en curso: una recarga automática no la corta (en Replay, un instante nuevo tarda unos segundos).
+  const enCursoRef = useRef(false);
 
   const cargar = useCallback(async (silencioso = false) => {
+    if (silencioso && enCursoRef.current) return;
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    enCursoRef.current = true;
     if (!silencioso) setCargando(true);
     try {
       const r = await obtenerSenales(ctrl.signal);
@@ -233,6 +237,7 @@ export function SenalesCalibracion({ versionAjustes = 0 }: { versionAjustes?: nu
     } catch (e) {
       if ((e as Error).name !== 'AbortError') setError(e instanceof Error ? e.message : 'No se pudo cargar.');
     } finally {
+      if (abortRef.current === ctrl) enCursoRef.current = false;
       if (!ctrl.signal.aborted) setCargando(false);
     }
   }, []);

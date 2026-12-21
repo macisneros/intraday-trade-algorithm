@@ -339,6 +339,8 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   const [pagCerr, setPagCerr] = useState(1);
   const [tamCerr, setTamCerr] = useState(leerTamanoCerradas);
   const abortRef = useRef<AbortController | null>(null);
+  // Petición en curso: una recarga automática no la corta (en Replay, un instante nuevo tarda unos segundos).
+  const enCursoRef = useRef(false);
 
   const cambiar = (parcial: Partial<FiltrosDiario>) => {
     setPagCerr(1);
@@ -355,9 +357,11 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
 
   const cargar = useCallback(
     async (silencioso = false) => {
+      if (silencioso && enCursoRef.current) return;
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
+      enCursoRef.current = true;
       if (!silencioso) setCargando(true);
       try {
         const r = await obtenerVistaPosiciones(filtros, ctrl.signal);
@@ -370,6 +374,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
       } catch (e) {
         if ((e as Error).name !== 'AbortError') setError(e instanceof Error ? e.message : 'No se pudo cargar.');
       } finally {
+        if (abortRef.current === ctrl) enCursoRef.current = false;
         if (!ctrl.signal.aborted) setCargando(false);
       }
     },
@@ -387,7 +392,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   useEventosWs({ onCuadroActualizado: () => void cargar(true) });
   useEffect(() => {
     if (!versionAjustes) return;
-    void cargar(true);
+    void cargar(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [versionAjustes]);
 

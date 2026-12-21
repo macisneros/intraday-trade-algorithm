@@ -106,6 +106,8 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   const [hastaFecha, setHastaFecha] = useState<string>('');
   const [hastaHora, setHastaHora] = useState<string>('');
   const abortRef = useRef<AbortController | null>(null);
+  // Petición en curso: una recarga automática no la corta (en Replay, un instante nuevo tarda unos segundos).
+  const enCursoRef = useRef(false);
 
   // Carga inicial de Lista personalizada compartida con Streamlit en `.ticker_cache.json`.
   useEffect(() => {
@@ -170,9 +172,11 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
         setCargando(false);
         return;
       }
+      if (silencioso && enCursoRef.current) return;
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
+      enCursoRef.current = true;
       if (!silencioso) setCargando(true);
       try {
         const r = await obtenerGrafico(
@@ -196,6 +200,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       } catch (e) {
         if ((e as Error).name !== 'AbortError') setError(e instanceof Error ? e.message : 'No se pudo cargar.');
       } finally {
+        if (abortRef.current === ctrl) enCursoRef.current = false;
         if (!ctrl.signal.aborted) setCargando(false);
       }
     },
@@ -246,7 +251,12 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   useEffect(() => {
     if (!versionAjustes) return;
     void cargarRadar();
-    const id = window.setTimeout(() => void cargarRadar(), 5000);
+    // Las velas también: al avanzar en Replay el gráfico debe mostrar el nuevo instante.
+    void cargarGrafico(false);
+    const id = window.setTimeout(() => {
+      void cargarRadar();
+      void cargarGrafico(true);
+    }, 5000);
     return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [versionAjustes]);
