@@ -53,3 +53,28 @@ describe('seguimiento', () => {
     expect(esViejo(s, '1W', (s.guardado ?? 0) + 4 * 86400000)).toBe(false);
   });
 });
+
+describe('señal en otro marco y motivo', () => {
+  it('ordena los marcos recordados y olvida los que ya no la tienen', async () => {
+    const { marcosConSenalRecordada, olvidarSenalRecordada } = await import('./seguimientoSenal');
+    vi.useFakeTimers();
+    vi.setSystemTime(ms('2026-12-21T10:00:00-05:00'));
+    actualizarSeguimiento('1W', 'AAPL', fila('COMPRA', 8), 1000, 100);
+    vi.setSystemTime(ms('2026-12-21T11:00:00-05:00'));
+    actualizarSeguimiento('1D', 'AAPL', fila('COMPRA', 8), 1000, 100);
+    expect(marcosConSenalRecordada('AAPL', '4h').map((c) => c.marco)).toEqual(['1D', '1W']);
+    olvidarSenalRecordada('1D', 'AAPL');
+    expect(marcosConSenalRecordada('AAPL', '4h').map((c) => c.marco)).toEqual(['1W']);
+    // Al abrir 1D sin señal se apunta la vela real de la pérdida.
+    expect(actualizarSeguimiento('1D', 'AAPL', fila('ESPERAR / NEUTRAL', 3), 2000, 99)?.perdida?.vela).toBe(2000);
+  });
+
+  it('no dice «bajó» si la fuerza subió y explica el fin de la desaceleración', () => {
+    const subio = { direccion: 'COMPRA' as const, confluencia: 2.8, vela: 1, precio: 1 };
+    expect(motivoSinSenal(fila('ESPERAR / NEUTRAL', 4.2), subio).texto).toContain('(4,2) sigue por debajo');
+    expect(motivoSinSenal(fila('ESPERAR / NEUTRAL', 4.2), null).texto).toContain('(4,2) está por debajo');
+    expect(motivoSinSenal(fila('ESPERAR / NEUTRAL', 4.2), { ...subio, desacelerando: true }).texto).toContain('se estaba frenando');
+    const desac = actualizarSeguimiento('5m', 'AAPL', fila('COMPRA DESACELERANDO', 3), 1000, 100);
+    expect(desac?.desacelerando).toBe(true);
+  });
+});

@@ -4,7 +4,14 @@ import { obtenerRadar } from '../api/cliente';
 import type { FilaRadar, PosicionGrafico } from '../api/tipos';
 import { CerrarModal } from './MisOperaciones';
 import { direccionDe, esDesacelerando } from './semaforo';
-import { horaVela, motivoSinSenal, senalEnOtroMarco, type Seguimiento } from './seguimientoSenal';
+import {
+  horaVela,
+  marcosConSenalRecordada,
+  motivoSinSenal,
+  olvidarSenalRecordada,
+  type Direccion,
+  type Seguimiento,
+} from './seguimientoSenal';
 
 /**
  * Gráfico del modo básico: qué ha pasado con la señal del activo (perdida, recuperada o girada, con el
@@ -25,6 +32,41 @@ function hace(ts: string | undefined): string {
   return `hace ${Math.floor(min / 60 / 24)} días`;
 }
 
+/**
+ * Otro marco donde el activo tiene señal AHORA: prueba los marcos recordados (del más reciente al más antiguo)
+ * contra su Radar y se queda con el primero que la sigue teniendo. Los que ya no la tienen se olvidan, para
+ * no mandarte a un marco donde tampoco hay señal.
+ */
+function useSenalEnOtroMarco(ticker: string, marco: string, activo: boolean): { marco: string; direccion: Direccion } | null {
+  const [otro, setOtro] = useState<{ marco: string; direccion: Direccion } | null>(null);
+  useEffect(() => {
+    setOtro(null);
+    if (!activo) return;
+    const candidatos = marcosConSenalRecordada(ticker, marco);
+    if (!candidatos.length) return;
+    const ctrl = new AbortController();
+    void (async () => {
+      for (const c of candidatos) {
+        try {
+          const r = await obtenerRadar(c.marco, ctrl.signal, { sinHeatmaps: true });
+          const f = (r.basico_filas ?? []).find((x) => String(x.Ticker ?? '') === ticker) ?? null;
+          const dir = f ? direccionDe(f) : null;
+          if (ctrl.signal.aborted) return;
+          if (dir) {
+            setOtro({ marco: c.marco, direccion: dir });
+            return;
+          }
+          olvidarSenalRecordada(c.marco, ticker);
+        } catch {
+          if (ctrl.signal.aborted) return;
+        }
+      }
+    })();
+    return () => ctrl.abort();
+  }, [ticker, marco, activo]);
+  return otro;
+}
+
 function AvisosSenal({
   ticker,
   marco,
@@ -43,11 +85,11 @@ function AvisosSenal({
   onCambiarMarco: (m: string) => void;
 }) {
   const dir = fila ? direccionDe(fila) : null;
-  const otro = dir ? null : senalEnOtroMarco(ticker, marco);
+  const otro = useSenalEnOtroMarco(ticker, marco, !dir);
   const lineaOtro = otro ? (
     <Group gap="xs" wrap="wrap">
       <Text size="sm">
-        En <b>{otro.marco}</b> sí tenía señal: <b>{verbo(otro.direccion)}</b>.
+        En <b>{otro.marco}</b> sí tiene señal ahora: <b>{verbo(otro.direccion)}</b>.
       </Text>
       <Button size="compact-xs" variant="light" onClick={() => onCambiarMarco(otro.marco)}>
         Volver a {otro.marco}
@@ -100,7 +142,7 @@ function AvisosSenal({
         <Text size="sm">
           <b>Por qué:</b> {motivo.texto}
         </Text>
-        {seg?.perdida ? (
+        {seg?.perdida && seg.perdida.vela > seg.vela ? (
           <Text size="sm">
             <b>Cuándo:</b> tenía señal hasta la vela de {horaVela(seg.vela, swing)} y la perdió en la de {horaVela(seg.perdida.vela, swing)}.
           </Text>

@@ -579,69 +579,68 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       {basico ? (
         <Stack gap="xs">
           {opcionesBasico.length ? (
-            <Group align="flex-end" gap="md" wrap="wrap">
-              {opcionesBasico.length <= 8 ? (
-                <Stack gap={4}>
-                  <Text size="sm" fw={500}>
-                    Activo (de tus tarjetas de 🎯):
-                  </Text>
-                  <SegmentedControl
-                    size="xs"
-                    data={opcionesBasico.map((o) => ({
-                      value: o.value,
-                      label: o.abierta ? (
-                        <Group gap={5} wrap="nowrap" justify="center">
+            <Stack gap={6}>
+              <Group gap="md" align="center" wrap="wrap">
+                <Text size="sm" fw={500}>
+                  Activo (de tus tarjetas de 🎯):
+                </Text>
+                {hayAbiertasEnSelector ? (
+                  <Group gap={5} wrap="nowrap">
+                    <span
+                      aria-hidden
+                      style={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: '50%',
+                        background: 'var(--mantine-color-blue-5)',
+                        display: 'inline-block',
+                        flexShrink: 0,
+                      }}
+                    />
+                    <Text size="xs" c="dimmed">
+                      = tienes una operación abierta
+                    </Text>
+                  </Group>
+                ) : null}
+                {cargando ? <Loader size="xs" /> : null}
+              </Group>
+              {/* Botones que saltan de línea: se ven todos los activos, sean cuantos sean. */}
+              <Group gap={6} wrap="wrap" role="radiogroup" aria-label="Activo del gráfico">
+                {opcionesBasico.map((o) => {
+                  const activo = o.value === tickerBasico;
+                  return (
+                    <Button
+                      key={o.value}
+                      size="compact-sm"
+                      radius="sm"
+                      variant={activo ? 'filled' : 'default'}
+                      role="radio"
+                      aria-checked={activo}
+                      aria-label={o.abierta ? `${o.label} (tienes una operación abierta)` : o.label}
+                      onClick={() => elegirBasico(o.value)}
+                      leftSection={
+                        o.abierta ? (
                           <span
-                            aria-label="tienes una operación abierta"
-                            style={{
-                              width: 8,
-                              height: 8,
-                              borderRadius: '50%',
-                              background: 'var(--mantine-color-blue-5)',
-                              display: 'inline-block',
-                              flexShrink: 0,
-                            }}
-                          />
-                          {o.label}
-                        </Group>
-                      ) : (
-                        o.label
-                      ),
-                    }))}
-                    value={tickerBasico}
-                    onChange={elegirBasico}
-                    aria-label="Activo del gráfico"
-                  />
-                </Stack>
-              ) : (
-                <Select
-                  label="Activo (de tus tarjetas de 🎯):"
-                  data={opcionesBasico.map((o) => ({ value: o.value, label: o.abierta ? `🔵 ${o.label}` : o.label }))}
-                  value={tickerBasico || null}
-                  onChange={(v) => v && elegirBasico(v)}
-                  searchable
-                  allowDeselect={false}
-                  w={240}
-                />
-              )}
-              {hayAbiertasEnSelector ? (
-                <Group gap={5} mb={6} wrap="nowrap">
-                  <span
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: '50%',
-                      background: 'var(--mantine-color-blue-5)',
-                      display: 'inline-block',
-                    }}
-                  />
-                  <Text size="xs" c="dimmed">
-                    = tienes una operación abierta
-                  </Text>
-                </Group>
-              ) : null}
-              {cargando ? <Loader size="xs" mb={10} /> : null}
-            </Group>
+                      aria-hidden
+                      style={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: '50%',
+                        background: 'var(--mantine-color-blue-5)',
+                        display: 'inline-block',
+                        flexShrink: 0,
+                      }}
+                    />
+                        ) : undefined
+                      }
+                      fw={activo ? 600 : 400}
+                    >
+                      {o.label}
+                    </Button>
+                  );
+                })}
+              </Group>
+            </Stack>
           ) : radar ? (
             <Alert color="blue" variant="light">
               Ahora no hay activos con señal en «🎯 ¿Qué hago ahora?». Cuando aparezca una tarjeta podrás verla aquí.

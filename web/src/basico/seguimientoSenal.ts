@@ -4,7 +4,7 @@
  * Se guarda en el navegador (localStorage), por marco y activo.
  */
 import type { FilaRadar } from '../api/tipos';
-import { direccionDe } from './semaforo';
+import { direccionDe, esDesacelerando } from './semaforo';
 
 const CLAVE = 'warren.basico.seguimientoSenal';
 
@@ -15,6 +15,8 @@ export interface Seguimiento {
   direccion: Direccion;
   /** Fuerza (confluencia, valor absoluto) en la última vela con señal. */
   confluencia: number | null;
+  /** Si la última señal vista era «desacelerando» (se mantiene con poca fuerza y termina por sí sola). */
+  desacelerando?: boolean;
   /** Hora de la última vela con señal (segundos, hora NY como UTC, igual que el gráfico). */
   vela: number;
   /** Cierre de esa vela. */
@@ -74,16 +76,30 @@ export function leerSeguimiento(marco: string, ticker: string): Seguimiento | nu
   return s && !esViejo(s, marco) ? s : null;
 }
 
-/** Otro marco en el que el activo tenía señal (la más reciente y no vieja), para «En 15m sí la tenía». */
-export function senalEnOtroMarco(ticker: string, marcoActual: string): { marco: string; direccion: Direccion } | null {
-  let mejor: { marco: string; direccion: Direccion; t: number } | null = null;
+/**
+ * Otros marcos en los que el activo tenía señal la última vez que se vieron (no viejos), del más reciente al
+ * más antiguo. Es lo recordado: hay que comprobar en el Radar que la siga teniendo antes de proponerlo.
+ */
+export function marcosConSenalRecordada(ticker: string, marcoActual: string): { marco: string; direccion: Direccion }[] {
+  const lista: { marco: string; direccion: Direccion; t: number }[] = [];
   for (const [clave, s] of Object.entries(leerTodo())) {
     const [m, tk] = clave.split('|');
     if (tk !== ticker || m === marcoActual || !s || s.perdida || esViejo(s, m)) continue;
-    const t = s.guardado ?? s.vela * 1000;
-    if (!mejor || t > mejor.t) mejor = { marco: m, direccion: s.direccion, t };
+    lista.push({ marco: m, direccion: s.direccion, t: s.guardado ?? s.vela * 1000 });
   }
-  return mejor ? { marco: mejor.marco, direccion: mejor.direccion } : null;
+  return lista.sort((a, b) => b.t - a.t).map(({ marco, direccion }) => ({ marco, direccion }));
+}
+
+/** El más reciente de {@link marcosConSenalRecordada}, sin comprobar. */
+export function senalEnOtroMarco(ticker: string, marcoActual: string): { marco: string; direccion: Direccion } | null {
+  return marcosConSenalRecordada(ticker, marcoActual)[0] ?? null;
+}
+
+/** Marca como perdida la señal recordada de otro marco (comprobada en su Radar), para no volver a proponerla. */
+export function olvidarSenalRecordada(marco: string, ticker: string): void {
+  const prev = leerTodo()[claveDe(marco, ticker)];
+  if (!prev || prev.perdida) return;
+  guardar(marco, ticker, { ...prev, perdida: { vela: prev.vela, precio: prev.precio }, volvio: null });
 }
 
 function guardar(marco: string, ticker: string, s: Seguimiento) {
@@ -125,6 +141,7 @@ export function actualizarSeguimiento(
     nuevo = {
       direccion: dir,
       confluencia: fuerza(fila),
+      desacelerando: fila ? esDesacelerando(fila) : false,
       vela,
       precio,
       perdida: null,
@@ -136,7 +153,8 @@ export function actualizarSeguimiento(
             ? prev.giro
             : null,
     };
-  } else if (prev && !prev.perdida && vela > prev.vela) {
+  } else if (prev && (!prev.perdida || prev.perdida.vela <= prev.vela) && vela > prev.vela) {
+    // Sin pérdida aún, o marcada desde otro marco sin su vela (olvidarSenalRecordada): se apunta la real.
     nuevo = { ...prev, perdida: { vela, precio }, volvio: null };
   }
   if (nuevo && nuevo !== prev) guardar(marco, ticker, nuevo);
@@ -161,9 +179,18 @@ export function motivoSinSenal(fila: FilaRadar | null | undefined, antes: Seguim
     const obs = /CERCA\s+([^)]+)/.exec(v)?.[1]?.trim();
     return { texto: `Hay un obstáculo de precio${obs ? ` (${obs})` : ''} demasiado cerca del objetivo.`, tipo: 'debil' };
   }
-  if (antes?.confluencia != null && f != null)
+  if (antes?.desacelerando)
+    return {
+      texto: `La señal se estaba frenando (desaceleración) y ese tramo terminó; la fuerza ahora (${fTxt(f)}) no llega al mínimo para avisar.`,
+      tipo: 'debil',
+    };
+  if (antes?.confluencia != null && f != null && f < antes.confluencia - 0.05)
     return { texto: `La fuerza de la señal bajó de ${fTxt(antes.confluencia)} a ${fTxt(f)}, por debajo del mínimo para avisar.`, tipo: 'debil' };
-  return { texto: `La fuerza de la señal (${fTxt(f)}) está por debajo del mínimo para avisar.`, tipo: 'debil' };
+  if (f == null) return { texto: 'La señal no llega al mínimo para avisar.', tipo: 'debil' };
+  return {
+    texto: `La fuerza de la señal (${fTxt(f)}) ${antes ? 'sigue' : 'está'} por debajo del mínimo para avisar.`,
+    tipo: 'debil',
+  };
 }
 
 export type Tipo = 'extendido' | 'debil';
