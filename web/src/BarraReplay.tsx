@@ -4,6 +4,7 @@ import { actualizarEstadoReplay, obtenerEstadoReplay } from './api/cliente';
 import type { EstadoReplayResponse } from './api/tipos';
 import { useEventosWs } from './api/useEventosWs';
 import { useMarcoGlobal } from './marco/useMarcoGlobal';
+import { cancelarPasoReplay, iniciarPasoReplay, pasoReplayAplicado, useCargaReplay } from './replay/cargaReplay';
 
 interface Props {
   versionAjustes: number;
@@ -26,7 +27,10 @@ export function BarraReplay({
 }: Props) {
   const { marco } = useMarcoGlobal();
   const [datos, setDatos] = useState<EstadoReplayResponse | null>(null);
-  const [ocupado, setOcupado] = useState(false);
+  const [guardando, setOcupado] = useState(false);
+  // Mientras se carga la vela nueva tampoco se puede dar otro paso (botones y teclado).
+  const cargandoVela = useCargaReplay();
+  const ocupado = guardando || cargandoVela;
   // Cuando la barra queda fuera de la vista (al bajar por la página) aparece una versión compacta flotante.
   const barraRef = useRef<HTMLDivElement | null>(null);
   const [fueraDeVista, setFueraDeVista] = useState(false);
@@ -54,11 +58,17 @@ export function BarraReplay({
 
   const aplicar = async (parcial: Parameters<typeof actualizarEstadoReplay>[0]) => {
     setOcupado(true);
+    // Bloquea las pestañas con un indicador de carga hasta que muestren la nueva vela.
+    iniciarPasoReplay();
     try {
       const r = await actualizarEstadoReplay({ ...parcial, marco });
       setDatos(r);
       window.dispatchEvent(new CustomEvent('warren:replay-cambiado', { detail: { origen: 'barra' } }));
       onCambiado();
+      pasoReplayAplicado();
+    } catch (e) {
+      cancelarPasoReplay();
+      throw e;
     } finally {
       setOcupado(false);
     }
@@ -277,9 +287,9 @@ export function BarraReplay({
 
           {posRealesAbiertasN > 0 && (
             <Text size="xs" c="orange">
-              ⚠️ Tienes <b>{posRealesAbiertasN}</b> posición(es) abierta(s) reales (
-              <b>{posRealesAbiertasTickers.join(', ')}</b>): su monitoreo en vivo de SL/TP está pausado durante Replay; al
-              volver a <b>⏹️ Salir a vivo</b> se barrerán todas las velas posteriores a la entrada.
+              ⚠️ Tienes <b>{posRealesAbiertasN}</b> posición(es) abierta(s) reales (<b>{posRealesAbiertasTickers.join(', ')}</b>): su
+              monitoreo en vivo de SL/TP está pausado durante Replay; al volver a <b>⏹️ Salir a vivo</b> se barrerán todas las velas
+              posteriores a la entrada.
             </Text>
           )}
           {datos.replay_operaciones_ficticias && posFicticiasAbiertasN > 0 && (

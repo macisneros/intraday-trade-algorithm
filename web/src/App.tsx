@@ -5,6 +5,7 @@ import { EncabezadoGlobal } from './EncabezadoGlobal';
 import { ErrorBoundary } from './ErrorBoundary';
 import { SidebarNotificaciones } from './notificaciones/SidebarNotificaciones';
 import { MarcoGlobalProvider, SelectorMarcoGlobal } from './marco/MarcoGlobal';
+import { CapaCargaReplay } from './replay/CapaCargaReplay';
 
 const BarraAjustes = lazy(() => import('./ajustes/BarraAjustes').then((m) => ({ default: m.BarraAjustes })));
 const RadarDecision = lazy(() => import('./radar/RadarDecision').then((m) => ({ default: m.RadarDecision })));
@@ -110,14 +111,7 @@ export function App() {
                 <SelectorMarcoGlobal />
               </Group>
               <Tooltip label="Ajustes" position="bottom" withArrow>
-                <ActionIcon
-                  size="md"
-                  radius="md"
-                  variant="default"
-                  aria-label="Ajustes"
-                  onClick={abrirAjustes}
-                  fz="md"
-                >
+                <ActionIcon size="md" radius="md" variant="default" aria-label="Ajustes" onClick={abrirAjustes} fz="md">
                   ⚙️
                 </ActionIcon>
               </Tooltip>
@@ -149,59 +143,62 @@ export function App() {
               ) : null}
             </Drawer>
 
-            <Tabs value={pestana} onChange={cambiar} keepMounted={false}>
-              <Tabs.List>
-                <Tabs.Tab value="radar">1️⃣ Radar y Decisión</Tabs.Tab>
-                <Tabs.Tab value="portafolio">2️⃣ Portafolio</Tabs.Tab>
-                <Tabs.Tab value="volumen">3️⃣ Volumen e Indicadores</Tabs.Tab>
-                <Tabs.Tab value="grafico">4️⃣ Gráfico y Estructura</Tabs.Tab>
-                <Tabs.Tab value="senales">5️⃣ Señales y Calibración</Tabs.Tab>
-                <Tabs.Tab value="posiciones">6️⃣ Posiciones y Diario</Tabs.Tab>
-              </Tabs.List>
-            </Tabs>
+            <div style={{ position: 'relative' }}>
+              <CapaCargaReplay />
+              <Tabs value={pestana} onChange={cambiar} keepMounted={false}>
+                <Tabs.List>
+                  <Tabs.Tab value="radar">1️⃣ Radar y Decisión</Tabs.Tab>
+                  <Tabs.Tab value="portafolio">2️⃣ Portafolio</Tabs.Tab>
+                  <Tabs.Tab value="volumen">3️⃣ Volumen e Indicadores</Tabs.Tab>
+                  <Tabs.Tab value="grafico">4️⃣ Gráfico y Estructura</Tabs.Tab>
+                  <Tabs.Tab value="senales">5️⃣ Señales y Calibración</Tabs.Tab>
+                  <Tabs.Tab value="posiciones">6️⃣ Posiciones y Diario</Tabs.Tab>
+                </Tabs.List>
+              </Tabs>
 
-            <PanelPestana
-              activa={pestana === 'radar'}
-              montada={visitadas.has('radar')}
-              nombre="1️⃣ Radar y Decisión"
-              versionAjustes={versionAjustes}
-              render={(v) => <RadarDecision versionAjustes={v} />}
-            />
-            <PanelPestana
-              activa={pestana === 'portafolio'}
-              montada={visitadas.has('portafolio')}
-              nombre="2️⃣ Portafolio"
-              versionAjustes={versionAjustes}
-              render={(v) => <Portafolio versionAjustes={v} onRadarCambiado={() => setVersionAjustes((n) => n + 1)} />}
-            />
-            <PanelPestana
-              activa={pestana === 'volumen'}
-              montada={visitadas.has('volumen')}
-              nombre="3️⃣ Volumen e Indicadores"
-              versionAjustes={versionAjustes}
-              render={(v) => <VolumenIndicadores versionAjustes={v} />}
-            />
-            <PanelPestana
-              activa={pestana === 'grafico'}
-              montada={visitadas.has('grafico')}
-              nombre="4️⃣ Gráfico y Estructura"
-              versionAjustes={versionAjustes}
-              render={(v) => <GraficoEstructura versionAjustes={v} />}
-            />
-            <PanelPestana
-              activa={pestana === 'senales'}
-              montada={visitadas.has('senales')}
-              nombre="5️⃣ Señales y Calibración"
-              versionAjustes={versionAjustes}
-              render={(v) => <SenalesCalibracion versionAjustes={v} onConfigCambiada={marcarAjustesCambiados} />}
-            />
-            <PanelPestana
-              activa={pestana === 'posiciones'}
-              montada={visitadas.has('posiciones')}
-              nombre="6️⃣ Posiciones y Diario"
-              versionAjustes={versionAjustes}
-              render={(v) => <PosicionesDiario versionAjustes={v} />}
-            />
+              <PanelPestana
+                activa={pestana === 'radar'}
+                montada={visitadas.has('radar')}
+                nombre="1️⃣ Radar y Decisión"
+                versionAjustes={versionAjustes}
+                render={(v) => <RadarDecision versionAjustes={v} />}
+              />
+              <PanelPestana
+                activa={pestana === 'portafolio'}
+                montada={visitadas.has('portafolio')}
+                nombre="2️⃣ Portafolio"
+                versionAjustes={versionAjustes}
+                render={(v) => <Portafolio versionAjustes={v} onRadarCambiado={() => setVersionAjustes((n) => n + 1)} />}
+              />
+              <PanelPestana
+                activa={pestana === 'volumen'}
+                montada={visitadas.has('volumen')}
+                nombre="3️⃣ Volumen e Indicadores"
+                versionAjustes={versionAjustes}
+                render={(v) => <VolumenIndicadores versionAjustes={v} />}
+              />
+              <PanelPestana
+                activa={pestana === 'grafico'}
+                montada={visitadas.has('grafico')}
+                nombre="4️⃣ Gráfico y Estructura"
+                versionAjustes={versionAjustes}
+                render={(v) => <GraficoEstructura versionAjustes={v} />}
+              />
+              <PanelPestana
+                activa={pestana === 'senales'}
+                montada={visitadas.has('senales')}
+                nombre="5️⃣ Señales y Calibración"
+                versionAjustes={versionAjustes}
+                render={(v) => <SenalesCalibracion versionAjustes={v} onConfigCambiada={marcarAjustesCambiados} />}
+              />
+              <PanelPestana
+                activa={pestana === 'posiciones'}
+                montada={visitadas.has('posiciones')}
+                nombre="6️⃣ Posiciones y Diario"
+                versionAjustes={versionAjustes}
+                render={(v) => <PosicionesDiario versionAjustes={v} />}
+              />
+            </div>
           </Stack>
         </Container>
 

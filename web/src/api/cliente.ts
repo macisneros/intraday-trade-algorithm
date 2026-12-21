@@ -35,6 +35,7 @@ import type {
   VistaPosiciones,
   VolumenResponse,
 } from './tipos';
+import { peticionFin, peticionInicio } from '../replay/cargaReplay';
 
 export class ErrorApi extends Error {
   readonly status: number;
@@ -50,6 +51,16 @@ export class ErrorApi extends Error {
 }
 
 async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  // Cuenta las lecturas en curso: el aviso de «cargando vela» del Replay espera a que terminen.
+  peticionInicio();
+  try {
+    return await fetchJsonSinContar<T>(url, signal);
+  } finally {
+    peticionFin();
+  }
+}
+
+async function fetchJsonSinContar<T>(url: string, signal?: AbortSignal): Promise<T> {
   const respuesta = await fetch(url, {
     method: 'GET',
     headers: { Accept: 'application/json' },
