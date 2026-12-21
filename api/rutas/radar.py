@@ -209,6 +209,34 @@ def _tableros_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dic
         return advisor, cuadro_ind, cuadro_est, "calculado"
 
 
+def precalentar_evaluacion_replay(marco: str, ts_iso: str, datos_cut: dict, ficticias: bool) -> None:
+    """Deja en caché la evaluación del Cuadro de `marco` en el instante `ts_iso` del Replay.
+
+    Usa exactamente los mismos ajustes y la misma clave que `GET /api/radar/{marco}`, para que al
+    avanzar a esa vela el endpoint la encuentre ya hecha (lo usa `api/replay_precalculo.py`).
+    """
+    _silenciar_avisos_streamlit()
+    foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
+    if not isinstance(foto, dict) or not isinstance(foto.get("params"), dict):
+        return
+    params = dict(foto["params"])
+    params["modo_replay"] = False
+    _, paquete = leer_paquete_datos_vivo_seguro()
+    if not isinstance(paquete, dict):
+        return
+    sel = _params_de_marco(params, foto, marco)
+    if sel is None:
+        return
+    params_m, estado_ui = sel
+    params_m = {
+        **params_m,
+        "modo_replay": True,
+        "replay_ts_iso": ts_iso,
+        "replay_operaciones_ficticias": ficticias,
+    }
+    _tableros_de_marco(paquete, foto, params_m, estado_ui, datos_cut, marco)
+
+
 def _cuadros_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dict, datos_mtf: dict, marco: str):
     """(cuadro_ind, cuadro_est, origen)."""
     _, ind, est, origen = _tableros_de_marco(paquete, foto, params_m, estado_ui, datos_mtf, marco)

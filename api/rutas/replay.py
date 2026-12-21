@@ -22,6 +22,7 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from api import replay_precalculo
 from api.lectura_segura import leer_con_reintento, leer_paquete_datos_vivo_seguro, normalizar_marco_o_404
 from api.rutas.ajustes import _exigir_origen_local
 from api.seguridad import sanear_json
@@ -52,6 +53,7 @@ def reiniciar_estado_replay_memoria() -> None:
         _ESTADO_REPLAY_MEM["activo"] = False
         _ESTADO_REPLAY_MEM["ts_iso"] = ""
         _ESTADO_REPLAY_MEM["ficticias"] = None
+    replay_precalculo.reiniciar()
 
 
 def leer_estado_replay_memoria(cfg: dict | None = None) -> tuple[bool, str, bool]:
@@ -86,11 +88,7 @@ def aplicar_replay_a_datos(
     if not activo:
         return datos_mtf_raw, False, None, False
 
-    from replay_engine import (
-        buscar_indice_instante,
-        obtener_instantes_disponibles,
-        recortar_datos_mtf_en_instante,
-    )
+    from replay_engine import buscar_indice_instante, obtener_instantes_disponibles
 
     marco_str = str(marco or cfg.get("marco", "5m") or "5m")
     ts_cfg = ts_cfg_str or None
@@ -104,7 +102,8 @@ def aplicar_replay_a_datos(
     if not ts_eff:
         return datos_mtf_raw, True, None, fict_eff
 
-    datos_cut = recortar_datos_mtf_en_instante(datos_mtf_raw, ts_eff, marco_activo=marco_str)
+    # Recorte compartido: las pestañas que piden el mismo instante a la vez no lo recalculan cada una.
+    datos_cut = replay_precalculo.recorte(datos_mtf_raw, ts_eff, marco_str)
     return (
         datos_cut if datos_cut else datos_mtf_raw,
         True,
@@ -266,6 +265,25 @@ def actualizar_estado_replay(payload: ActualizarReplayPayload, request: Request)
 
         config_persistencia.guardar_configuracion(cfg)
         motor_estado.marcar_config_externa("api")
+        with _REPLAY_LOCK:
+            ts_final = str(_ESTADO_REPLAY_MEM["ts_iso"] or cfg.get("replay_ts_iso") or "").strip()
+            fict_mem = _ESTADO_REPLAY_MEM["ficticias"]
+        fict_final = bool(cfg.get("replay_operaciones_ficticias", False)) if fict_mem is None else bool(fict_mem)
+
+    # Como Streamlit: mientras miras esta vela se preparan las vecinas para que ⏭️/→ sea inmediato.
+    if activo_ahora and ts_final:
+        _, paquete = leer_paquete_datos_vivo_seguro()
+        marco_tab = str(cfg.get("marco", "5m") or "5m")
+        replay_precalculo.programar(
+            _unir_velas_paquete(paquete),
+            cfg.get("tickers"),
+            marco_tab,
+            marco_eff or marco_tab,
+            ts_final,
+            fict_final,
+        )
+    elif not activo_ahora:
+        replay_precalculo.reiniciar()
 
     return _construir_estado_replay(marco=marco_eff)
 

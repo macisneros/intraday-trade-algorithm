@@ -1,0 +1,208 @@
+"""Recorte compartido y precálculo en segundo plano de las velas vecinas del ⏪ Modo Replay (API).
+
+Equivalente a `ui/replay_prefetch.py` de Streamlit:
+
+- **Recorte compartido:** al avanzar una vela, Radar, Gráfico, Volumen, Portafolio, Posiciones y la
+  barra de estado piden a la vez los datos recortados al mismo instante. Antes cada una recortaba
+  por su cuenta (≈3 s cada una, compitiendo por el procesador); ahora el primero lo calcula y los
+  demás esperan y reciben una copia.
+- **Precálculo de vecinas:** tras cada paso del Replay, un único hilo prepara las velas siguientes
+  (y la anterior): recorta los datos y evalúa el Cuadro con los mismos ajustes, para que al pulsar
+  ⏭️/→ el resultado ya esté hecho. Cada paso REEMPLAZA la cola, y el hilo solo trabaja cuando no hay
+  peticiones de la interfaz en curso, para no quitarle procesador a lo que el usuario espera.
+
+Si algo falla, cada endpoint calcula como siempre. Este módulo NO importa ui/ ni streamlit.
+"""
+from __future__ import annotations
+
+import threading
+import time
+from collections import OrderedDict
+from typing import Any
+
+import pandas as pd
+
+_COND = threading.Condition()
+# clave -> (datos_raw: se guarda para que los id() de la firma sigan siendo válidos, recorte)
+_RECORTES: "OrderedDict[tuple, tuple[dict, dict]]" = OrderedDict()
+_EN_CURSO: dict[tuple, threading.Event] = {}
+# Vela actual + 3 siguientes + 1 anterior y algo de margen (cada recorte ocupa unas decenas de MB).
+_MAX_RECORTES = 6
+
+_ESTADO: dict[str, Any] = {
+    "activas": 0,  # peticiones HTTP en curso
+    "ultima": 0.0,  # monotonic de la última petición terminada
+    "cola": [],  # instantes pendientes del trabajo vigente
+    "trabajo": None,  # dict con marco, ficticias y datos del trabajo vigente
+    "generacion": 0,  # cambia con cada paso: el trabajo viejo se abandona
+    "hilo": None,
+}
+# Tras la última petición, esperar esto antes de calcular (las pestañas piden justo después del paso).
+_REPOSO_SEG = 0.5
+_ESPERA_MAX_SEG = 60.0
+_VECINAS = (1, -1, 2, 3)
+
+
+# ---------------------------------------------------------------- peticiones en curso (middleware)
+def peticion_inicio() -> None:
+    with _COND:
+        _ESTADO["activas"] += 1
+
+
+def peticion_fin() -> None:
+    with _COND:
+        _ESTADO["activas"] = max(0, _ESTADO["activas"] - 1)
+        _ESTADO["ultima"] = time.monotonic()
+        _COND.notify_all()
+
+
+class ContadorPeticiones:
+    """Middleware ASGI: cuenta las peticiones HTTP en curso para que el precálculo no compita con ellas."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        peticion_inicio()
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            peticion_fin()
+
+
+# ---------------------------------------------------------------- recorte compartido
+def _firma_datos(datos_raw: dict) -> tuple:
+    partes = []
+    for tk, info in datos_raw.items():
+        if not isinstance(info, dict):
+            continue
+        for m, df in info.items():
+            partes.append((str(tk), str(m), id(df), len(df) if isinstance(df, pd.DataFrame) else -1))
+    partes.sort()
+    return tuple(partes)
+
+
+def _copiar(recorte: dict) -> dict:
+    return {
+        tk: ({m: (df.copy() if isinstance(df, pd.DataFrame) else df) for m, df in info.items()} if isinstance(info, dict) else info)
+        for tk, info in recorte.items()
+    }
+
+
+def recorte(datos_raw: dict, ts_iso: str, marco: str) -> dict:
+    """Datos de `datos_raw` recortados a `ts_iso` sin fuga futura (una copia propia para quien llama)."""
+    from replay_engine import recortar_datos_mtf_en_instante
+
+    clave = (_firma_datos(datos_raw), str(ts_iso), str(marco))
+    while True:
+        with _COND:
+            guardado = _RECORTES.get(clave)
+            if guardado is not None:
+                _RECORTES.move_to_end(clave)
+            ev = _EN_CURSO.get(clave) if guardado is None else None
+            mio = guardado is None and ev is None
+            if mio:
+                ev = threading.Event()
+                _EN_CURSO[clave] = ev
+        if guardado is not None:
+            return _copiar(guardado[1])
+        if not mio:
+            # Otra petición (o el precálculo) ya lo está recortando: esperar y reutilizarlo.
+            ev.wait(_ESPERA_MAX_SEG)
+            continue
+        try:
+            res = recortar_datos_mtf_en_instante(datos_raw, ts_iso, marco_activo=marco)
+            with _COND:
+                _RECORTES[clave] = (datos_raw, res)
+                while len(_RECORTES) > _MAX_RECORTES:
+                    _RECORTES.popitem(last=False)
+            return _copiar(res)
+        finally:
+            with _COND:
+                _EN_CURSO.pop(clave, None)
+            ev.set()
+
+
+# ---------------------------------------------------------------- precálculo de vecinas
+def reiniciar() -> None:
+    """Vacía la cola y los recortes guardados (al salir de Replay y en pruebas)."""
+    with _COND:
+        _ESTADO["generacion"] += 1
+        _ESTADO["cola"] = []
+        _ESTADO["trabajo"] = None
+        _RECORTES.clear()
+        _COND.notify_all()
+
+
+def programar(datos_raw: dict, tickers, marco_tab: str, marco_paso: str, ts_actual: str, ficticias: bool) -> None:
+    """Tras un paso del Replay: precalcular las velas vecinas de `ts_actual` (reemplaza lo pendiente)."""
+    try:
+        from replay_engine import buscar_indice_instante, obtener_instantes_disponibles
+
+        inst_paso = obtener_instantes_disponibles(datos_raw, marco=marco_paso, tickers=tickers)
+        if not inst_paso:
+            return
+        inst_tab = (
+            inst_paso
+            if marco_tab == marco_paso
+            else obtener_instantes_disponibles(datos_raw, marco=marco_tab, tickers=tickers)
+        )
+        if not inst_tab:
+            return
+        i = buscar_indice_instante(inst_paso, ts_actual)
+        actual = inst_tab[buscar_indice_instante(inst_tab, ts_actual)].isoformat()
+        cola: list[str] = []
+        for d in _VECINAS:
+            j = i + d
+            if 0 <= j < len(inst_paso):
+                iso = inst_tab[buscar_indice_instante(inst_tab, inst_paso[j].isoformat())].isoformat()
+                if iso != actual and iso not in cola:
+                    cola.append(iso)
+    except Exception:
+        return
+    with _COND:
+        _ESTADO["generacion"] += 1
+        _ESTADO["cola"] = cola
+        _ESTADO["trabajo"] = {"datos_raw": datos_raw, "marco": marco_tab, "ficticias": bool(ficticias)}
+        hilo = _ESTADO["hilo"]
+        if hilo is None or not hilo.is_alive():
+            hilo = threading.Thread(target=_trabajador, daemon=True, name="replay-precalculo-api")
+            _ESTADO["hilo"] = hilo
+            hilo.start()
+        _COND.notify_all()
+
+
+def _esperar_reposo(generacion: int) -> bool:
+    """Espera a que no haya peticiones en curso. False si llegó otro paso (trabajo obsoleto)."""
+    with _COND:
+        while True:
+            if _ESTADO["generacion"] != generacion:
+                return False
+            libre = _ESTADO["activas"] == 0 and time.monotonic() - _ESTADO["ultima"] >= _REPOSO_SEG
+            if libre:
+                return True
+            _COND.wait(0.2)
+
+
+def _trabajador() -> None:
+    while True:
+        with _COND:
+            while not _ESTADO["cola"]:
+                _COND.wait(1.0)
+            generacion = _ESTADO["generacion"]
+            ts_iso = _ESTADO["cola"].pop(0)
+            trabajo = _ESTADO["trabajo"]
+        if not trabajo or not _esperar_reposo(generacion):
+            continue
+        try:
+            datos = recorte(trabajo["datos_raw"], ts_iso, trabajo["marco"])
+            if not datos or not _esperar_reposo(generacion):
+                continue
+            from api.rutas.radar import precalentar_evaluacion_replay
+
+            precalentar_evaluacion_replay(trabajo["marco"], ts_iso, datos, trabajo["ficticias"])
+        except Exception:
+            pass  # sin precálculo: el endpoint calculará como siempre

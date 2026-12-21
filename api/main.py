@@ -22,6 +22,7 @@ _RAIZ = str(_RAIZ_PATH)
 if _RAIZ not in sys.path:
     sys.path.insert(0, _RAIZ)
 
+from api import replay_precalculo  # noqa: E402
 from api.rutas import ajustes as rutas_ajustes  # noqa: E402
 from api.rutas import config as rutas_config  # noqa: E402
 from api.rutas import grafico as rutas_grafico  # noqa: E402
@@ -75,6 +76,8 @@ def crear_app() -> FastAPI:
         allow_methods=["GET", "PUT", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
+    # Cuenta las peticiones en curso: el precálculo del Modo Replay solo trabaja cuando la interfaz no espera nada.
+    aplicacion.add_middleware(replay_precalculo.ContadorPeticiones)
 
     aplicacion.include_router(rutas_salud.router)
     aplicacion.include_router(rutas_config.router)
