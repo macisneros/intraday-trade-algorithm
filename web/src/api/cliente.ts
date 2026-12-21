@@ -623,6 +623,7 @@ export async function actualizarEstadoReplay(payload: {
 
 export async function iniciarGrabacionRetroApi(payload: {
   marco: string;
+  marcos?: string[];
   desde_ts_iso: string;
   hasta_ts_iso?: string | null;
   incluir_desde?: boolean;
@@ -633,14 +634,16 @@ export async function iniciarGrabacionRetroApi(payload: {
   return enviarJson<IniciarRetroResponse>('/api/replay/retro/iniciar', 'POST', payload);
 }
 
-export async function cancelarGrabacionRetroApi(): Promise<{ ok: boolean; en_curso: boolean }> {
-  const res = await fetch('/api/replay/retro/cancelar', { method: 'POST', headers: { Accept: 'application/json' } });
+export async function cancelarGrabacionRetroApi(idTrabajo?: string): Promise<{ ok: boolean; en_curso: boolean }> {
+  const qs = idTrabajo ? `?id_trabajo=${encodeURIComponent(idTrabajo)}` : '';
+  const res = await fetch(`/api/replay/retro/cancelar${qs}`, { method: 'POST', headers: { Accept: 'application/json' } });
   if (!res.ok) throw new ErrorApi(`HTTP ${res.status}`, res.status);
   return (await res.json()) as { ok: boolean; en_curso: boolean };
 }
 
-export async function descartarResultadoRetroApi(): Promise<{ ok: boolean; consumido: boolean }> {
-  const res = await fetch('/api/replay/retro/descartar-resultado', {
+export async function descartarResultadoRetroApi(idTrabajo?: string): Promise<{ ok: boolean; consumido: boolean }> {
+  const qs = idTrabajo ? `?id_trabajo=${encodeURIComponent(idTrabajo)}` : '';
+  const res = await fetch(`/api/replay/retro/descartar-resultado${qs}`, {
     method: 'POST',
     headers: { Accept: 'application/json' },
   });

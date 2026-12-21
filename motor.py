@@ -56,10 +56,13 @@ def _hilo_latido(detener: threading.Event, estado: dict) -> None:
 
 
 def _hilo_cola_trabajos(detener: threading.Event, estado: dict) -> None:
-    """Procesa los trabajos que encarga la interfaz (p. ej. grabaciones retrospectivas)."""
+    """Procesa los trabajos que encarga la interfaz (p. ej. grabaciones retrospectivas en varios marcos a la vez)."""
     from nucleo import cola_trabajos, retro_background
 
     ejecutores = {retro_background.TIPO_COLA: retro_background.ejecutar_trabajo_de_cola}
+    max_concurrentes = 6
+    semaforo = threading.Semaphore(max_concurrentes)
+    activos: dict[str, str] = {}
     try:
         n = cola_trabajos.reencolar_interrumpidos()
         if n:
@@ -67,36 +70,64 @@ def _hilo_cola_trabajos(detener: threading.Event, estado: dict) -> None:
         cola_trabajos.limpiar_viejos()
     except Exception as exc:
         log.error("Cola de trabajos no disponible: %s", exc)
+
+    def _correr_trabajo(info: dict, datos: dict) -> None:
+        id_t = str(info["id"])
+        tipo_t = str(info.get("tipo") or "")
+        marco_t = str(info.get("marco") or "")
+        etq = f"{tipo_t}:{marco_t}" if marco_t else tipo_t
+        fn = ejecutores.get(tipo_t)
+        log.info("Trabajo %s (%s) iniciado", id_t[:8], etq)
+        with _ESTADO_LOCK:
+            activos[id_t] = etq
+            estado["trabajo_actual"] = ", ".join(activos.values())
+        t0 = time.time()
+        try:
+            if fn is None:
+                cola_trabajos.actualizar(
+                    id_t,
+                    estado="error",
+                    error="Tipo de trabajo desconocido",
+                    fin_epoch=time.time(),
+                )
+            else:
+                fn(info, datos)
+        except Exception as exc:
+            log.error("Trabajo %s (%s) con error: %s\n%s", id_t[:8], etq, exc, traceback.format_exc())
+            try:
+                cola_trabajos.actualizar(id_t, estado="error", error=str(exc), fin_epoch=time.time())
+            except Exception:
+                pass
+        finally:
+            with _ESTADO_LOCK:
+                activos.pop(id_t, None)
+                if activos:
+                    estado["trabajo_actual"] = ", ".join(activos.values())
+                else:
+                    estado.pop("trabajo_actual", None)
+            semaforo.release()
+            log.info("Trabajo %s (%s) terminado en %.1f s", id_t[:8], etq, time.time() - t0)
+
     while not detener.is_set():
+        if not semaforo.acquire(timeout=0.5):
+            continue
         try:
             siguiente = cola_trabajos.tomar_siguiente()
         except Exception as exc:
             log.error("Error leyendo la cola: %s", exc)
             siguiente = None
         if siguiente is None:
+            semaforo.release()
             detener.wait(1.0)
             continue
         info, datos = siguiente
-        fn = ejecutores.get(info.get("tipo"))
-        log.info("Trabajo %s (%s) iniciado", info["id"][:8], info.get("tipo"))
-        with _ESTADO_LOCK:
-            estado["trabajo_actual"] = info.get("tipo")
-        t0 = time.time()
-        try:
-            if fn is None:
-                cola_trabajos.actualizar(info["id"], estado="error", error="Tipo de trabajo desconocido",
-                                         fin_epoch=time.time())
-            else:
-                fn(info, datos)
-        except Exception as exc:
-            log.error("Trabajo %s con error: %s\n%s", info["id"][:8], exc, traceback.format_exc())
-            try:
-                cola_trabajos.actualizar(info["id"], estado="error", error=str(exc), fin_epoch=time.time())
-            except Exception:
-                pass
-        with _ESTADO_LOCK:
-            estado.pop("trabajo_actual", None)
-        log.info("Trabajo %s terminado en %.1f s", info["id"][:8], time.time() - t0)
+        hilo_w = threading.Thread(
+            target=_correr_trabajo,
+            args=(info, datos),
+            daemon=True,
+            name=f"motor-trabajo-{str(info['id'])[:8]}",
+        )
+        hilo_w.start()
 
 
 def _ultimo_cierre_mercado_ny(extendido: bool) -> float:
@@ -190,10 +221,10 @@ _SEG_CALMA_AJUSTES = 3.0
 
 
 def _firma_ajustes(foto: dict) -> str | None:
-    """Ajustes que, si cambian en la interfaz, hacen reevaluar ya: los de evaluación y los de a quién y
-    qué se avisa (señales, desaceleración, posiciones, movimientos…). None si la interfaz aún no ha
-    enviado ajustes."""
-    from nucleo.ciclo_vivo import firma_notificaciones
+    """Ajustes que, si cambian en la interfaz, hacen reevaluar ya: los de evaluación (del marco activo y
+    de cada marco vigilado) y los de a quién y qué se avisa (canales, interruptor maestro, casillas,
+    alcances, tipos, alertas de precio, movimientos…). None si la interfaz aún no ha enviado ajustes."""
+    from nucleo.ciclo_vivo import firma_eval_vigilados, firma_notificaciones
 
     foto = foto or {}
     if foto.get("firma_eval") is None:
@@ -202,7 +233,11 @@ def _firma_ajustes(foto: dict) -> str | None:
         notif = firma_notificaciones(foto)
     except Exception:
         notif = ""
-    return f"{foto.get('firma_eval')}\n{notif}"
+    try:
+        eval_vig = firma_eval_vigilados(foto)
+    except Exception:
+        eval_vig = ""
+    return f"{foto.get('firma_eval')}\n{notif}\n{eval_vig}"
 
 
 def _esperar_cierre_o_cambio(detener: threading.Event, hasta: float, firma_ciclo) -> None:

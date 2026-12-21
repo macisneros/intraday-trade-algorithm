@@ -88,9 +88,12 @@ _COLS = "id, tipo, estado, info, cancelar, consumido, creado, actualizado"
 
 
 # ------------------------------------------------------------------ lado de la interfaz
-def encolar(tipo: str, datos: dict, info: dict) -> str | None:
+def encolar(tipo: str, datos: dict, info: dict, *, clave_unica: str | None = None) -> str | None:
     """
-    Encola un trabajo si no hay otro activo del mismo tipo. Devuelve su id (o None si ya hay uno).
+    Encola un trabajo si no hay otro activo en conflicto. Devuelve su id (o None si ya hay uno).
+    - Sin `clave_unica`: a lo sumo un trabajo activo de ese `tipo`.
+    - Con `clave_unica` (p. ej. el marco temporal `"5m"`, `"15m"`…): permite varios trabajos activos
+      en simultáneo siempre que tengan distinta `clave_unica` (guardada en `info["marco"]`).
     `datos` se guarda en un archivo aparte (puede ser grande); `info` es el estado visible (JSON).
     """
     id_t = uuid.uuid4().hex
@@ -102,11 +105,24 @@ def encolar(tipo: str, datos: dict, info: dict) -> str | None:
     con = _conectar()
     try:
         con.execute("BEGIN IMMEDIATE")
-        activo = con.execute(
-            f"SELECT 1 FROM trabajos WHERE tipo=? AND estado IN ({','.join('?' * len(ESTADOS_ACTIVOS))})",
+        filas_act = con.execute(
+            f"SELECT info FROM trabajos WHERE tipo=? AND estado IN ({','.join('?' * len(ESTADOS_ACTIVOS))})",
             (tipo, *ESTADOS_ACTIVOS),
-        ).fetchone()
-        if activo:
+        ).fetchall()
+        conflicto = False
+        if clave_unica is None:
+            conflicto = bool(filas_act)
+        else:
+            clave_norm = str(clave_unica).strip()
+            for (info_raw,) in filas_act:
+                try:
+                    d_act = json.loads(info_raw or "{}")
+                except Exception:
+                    d_act = {}
+                if str((d_act or {}).get("marco", "")).strip() == clave_norm:
+                    conflicto = True
+                    break
+        if conflicto:
             con.execute("ROLLBACK")
             ruta.unlink(missing_ok=True)
             return None
@@ -120,33 +136,45 @@ def encolar(tipo: str, datos: dict, info: dict) -> str | None:
     return id_t
 
 
-def ultimo_no_consumido(tipo: str) -> dict | None:
-    """El trabajo más reciente de ese tipo que la interfaz aún no ha recogido."""
+def listar_no_consumidos(tipo: str) -> list[dict]:
+    """Todos los trabajos de ese tipo aún no recogidos (activos y terminados), del más nuevo al más viejo."""
     try:
         con = _conectar()
     except Exception:
-        return None
+        return []
     try:
-        fila = con.execute(
-            f"SELECT {_COLS} FROM trabajos WHERE tipo=? AND consumido=0 ORDER BY creado DESC LIMIT 1",
+        filas = con.execute(
+            f"SELECT {_COLS} FROM trabajos WHERE tipo=? AND consumido=0 ORDER BY creado DESC",
             (tipo,),
-        ).fetchone()
+        ).fetchall()
     finally:
         con.close()
-    if not fila:
-        return None
-    t = _fila_a_dict(fila)
-    # Si el motor se detuvo con el trabajo a medias, no debe quedar bloqueado para siempre.
-    if t["estado"] in ESTADOS_ACTIVOS and not motor_estado.motor_activo():
-        actualizar(
-            t["id"],
-            estado="error",
-            error="El motor en segundo plano se detuvo antes de terminar.",
-            fin_epoch=time.time(),
-        )
-        t["estado"] = "error"
-        t["error"] = "El motor en segundo plano se detuvo antes de terminar."
-    return t
+    if not filas:
+        return []
+    motor_vivo: bool | None = None
+    salida: list[dict] = []
+    for fila in filas:
+        t = _fila_a_dict(fila)
+        if t["estado"] in ESTADOS_ACTIVOS:
+            if motor_vivo is None:
+                motor_vivo = motor_estado.motor_activo()
+            if not motor_vivo:
+                actualizar(
+                    t["id"],
+                    estado="error",
+                    error="El motor en segundo plano se detuvo antes de terminar.",
+                    fin_epoch=time.time(),
+                )
+                t["estado"] = "error"
+                t["error"] = "El motor en segundo plano se detuvo antes de terminar."
+        salida.append(t)
+    return salida
+
+
+def ultimo_no_consumido(tipo: str) -> dict | None:
+    """El trabajo más reciente de ese tipo que la interfaz aún no ha recogido."""
+    todos = listar_no_consumidos(tipo)
+    return todos[0] if todos else None
 
 
 def pedir_cancelacion(id_trabajo: str) -> None:

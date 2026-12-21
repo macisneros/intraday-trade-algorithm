@@ -400,6 +400,11 @@ def cargar_configuracion() -> dict:
             )
         if "ntfy_activo" in mapa:
             cfg["ntfy_activo"] = _parsear_bool(mapa["ntfy_activo"], cfg["ntfy_activo"])
+        if "ntfy_alertar_resumen" in mapa:
+            cfg["ntfy_alertar_resumen"] = _parsear_bool(
+                mapa["ntfy_alertar_resumen"],
+                cfg.get("ntfy_alertar_resumen", True),
+            )
         if "ntfy_alertar_desaceleracion" in mapa:
             cfg["ntfy_alertar_desaceleracion"] = _parsear_bool(
                 mapa["ntfy_alertar_desaceleracion"],
@@ -1393,6 +1398,17 @@ def filas_configuracion(params: dict, efectos: bool = True, *, session_state=Non
         {"parametro": "marcos_consenso_mtf", "valor": ",".join(marcos_mtf)},
         {"parametro": "consenso_mtf_estricto", "valor": str(bool(params.get("consenso_mtf_estricto", True)))},
         {"parametro": "ntfy_activo", "valor": str(bool(params.get("ntfy_activo", True)))},
+        {
+            "parametro": "ntfy_alertar_resumen",
+            "valor": str(
+                bool(
+                    params.get(
+                        "ntfy_alertar_resumen",
+                        ss.get("ntfy_alertar_resumen", True),
+                    )
+                )
+            ),
+        },
         {
             "parametro": "ntfy_alertar_desaceleracion",
             "valor": str(

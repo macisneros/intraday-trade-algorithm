@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   marcarNotificacionesVistas,
   obtenerConfig,
-  obtenerEstadoReplay,
   obtenerNotificaciones,
   registrarCanalNavegador,
 } from '../api/cliente';
@@ -11,8 +10,6 @@ import { useEventosWs } from '../api/useEventosWs';
 import { PanelNotificaciones } from './PanelNotificaciones';
 import { ToastsNotificaciones } from './ToastsNotificaciones';
 import { inferirTono, registrarDesbloqueoAudio, reproducirTono } from './sonidos';
-
-const MAX_TOASTS = 6;
 
 export interface SidebarNotificacionesProps {
   wsHabilitado?: boolean;
@@ -38,8 +35,6 @@ export function SidebarNotificaciones({ wsHabilitado = true, wsUrl }: SidebarNot
     sonidoSenales: true,
     sonidoAlertas: true,
   });
-  // En Modo Replay no se muestran avisos en el navegador (Streamlit los pausa); siguen en el historial.
-  const replayRef = useRef(false);
 
   useEffect(() => {
     registrarDesbloqueoAudio();
@@ -77,44 +72,28 @@ export function SidebarNotificaciones({ wsHabilitado = true, wsUrl }: SidebarNot
         mensaje: det.mensaje ?? 'Las notificaciones y el sonido del navegador están funcionando correctamente.',
         canales: ['navegador'],
       };
-      setToasts((prev) => [item, ...prev].slice(0, MAX_TOASTS));
+      setToasts((prev) => [item, ...prev]);
       reproducirTono('test');
     };
     window.addEventListener('warren:toast-prueba', onPrueba);
     return () => window.removeEventListener('warren:toast-prueba', onPrueba);
   }, []);
 
-  const cargarReplay = useCallback((signal?: AbortSignal) => {
-    obtenerEstadoReplay(undefined, signal)
-      .then((r) => {
-        replayRef.current = Boolean(r.modo_replay);
-      })
-      .catch(() => {
-        // Sin API todavía: se asume en vivo.
-      });
-  }, []);
-
+  // Las notificaciones de Replay nunca se generan; todas las que llegan por WS/SQLite son del motor
+  // en vivo y deben seguir mostrándose aunque el usuario esté inspeccionando Modo Replay.
   useEffect(() => {
     const ctrl = new AbortController();
     cargarPrefsBrowser(ctrl.signal);
-    cargarReplay(ctrl.signal);
-    const onCfg = () => {
-      cargarPrefsBrowser();
-      cargarReplay();
-    };
-    const onReplay = () => cargarReplay();
+    const onCfg = () => cargarPrefsBrowser();
     window.addEventListener('warren:config-actualizada', onCfg);
-    window.addEventListener('warren:replay-cambiado', onReplay);
     return () => {
       ctrl.abort();
       window.removeEventListener('warren:config-actualizada', onCfg);
-      window.removeEventListener('warren:replay-cambiado', onReplay);
     };
-  }, [cargarPrefsBrowser, cargarReplay]);
+  }, [cargarPrefsBrowser]);
 
   const despacharToasts = useCallback((entrantes: NotificacionItem[]) => {
     const prefs = prefsBrowserRef.current;
-    if (replayRef.current) return;
     const paraMostrar: NotificacionItem[] = [];
     for (const item of entrantes) {
       if (idsToastRef.current.has(item.id)) continue;
@@ -128,8 +107,7 @@ export function SidebarNotificaciones({ wsHabilitado = true, wsUrl }: SidebarNot
 
     setToasts((prev) => {
       const vistos = new Set(prev.map((t) => t.id));
-      const combinados = [...paraMostrar.filter((t) => !vistos.has(t.id)), ...prev];
-      return combinados.slice(0, MAX_TOASTS);
+      return [...paraMostrar.filter((t) => !vistos.has(t.id)), ...prev];
     });
 
     // Registrar canal `navegador` (🌐) en SQLite igual que Streamlit.

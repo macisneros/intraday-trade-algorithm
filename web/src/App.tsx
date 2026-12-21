@@ -131,9 +131,10 @@ export function App() {
               size="md"
               keepMounted
               trapFocus={false}
+              lockScroll={false}
               styles={{
-                content: { overflowAnchor: 'none' },
-                body: { overflowAnchor: 'none' },
+                content: { overflowAnchor: 'none', overscrollBehavior: 'contain' },
+                body: { overflowAnchor: 'none', overscrollBehavior: 'contain' },
               }}
             >
               {ajustesMontados ? (

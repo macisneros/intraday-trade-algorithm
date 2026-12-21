@@ -11,8 +11,9 @@ import sys
 import threading
 import time
 import traceback
+import uuid
 
-_RETRO_BACKGROUND_REV = 4
+_RETRO_BACKGROUND_REV = 5
 
 # Velas por bloque: entre bloques se actualiza el progreso y se revisa la cancelación.
 _VELAS_POR_BLOQUE = 10
@@ -33,11 +34,15 @@ CLAVES_ESTADO_EVALUADOR = (
 # Registro global (en `sys` para sobrevivir a recargas del módulo).
 _REGISTRO = getattr(sys, "_warren_retro_bg_registro", None)
 if _REGISTRO is None:
-    _REGISTRO = {"lock": threading.Lock(), "trabajo": None}
+    _REGISTRO = {"lock": threading.Lock(), "trabajo": None, "trabajos": {}}
     setattr(sys, "_warren_retro_bg_registro", _REGISTRO)
+elif "trabajos" not in _REGISTRO:
+    _REGISTRO["trabajos"] = {}
 
 
 TIPO_COLA = "grabacion_retro"
+_ESTADOS_ACTIVOS = ("preparando", "en_curso")
+_ESTADOS_FINALES = ("completado", "cancelado", "error")
 
 
 def _cola():
@@ -59,71 +64,152 @@ def _motor_activo() -> bool:
         return False
 
 
-def _trabajo_de_cola() -> dict | None:
+def _normalizar_remoto(t: dict) -> dict:
+    d = dict(t)
+    if d.get("estado") == "pendiente":
+        d["estado"] = "preparando"  # para la interfaz es lo mismo: aún no empieza
+    d["en_motor"] = True
+    return d
+
+
+def _trabajos_de_cola() -> list[dict]:
     cola = _cola()
     if cola is None:
-        return None
+        return []
     try:
-        t = cola.ultimo_no_consumido(TIPO_COLA)
+        if hasattr(cola, "listar_no_consumidos"):
+            lista = cola.listar_no_consumidos(TIPO_COLA)
+        else:
+            uno = cola.ultimo_no_consumido(TIPO_COLA)
+            lista = [uno] if isinstance(uno, dict) else []
     except Exception:
-        return None
-    if not isinstance(t, dict):
-        return None
-    if t.get("estado") == "pendiente":
-        t["estado"] = "preparando"  # para la interfaz es lo mismo: aún no empieza
-    t["en_motor"] = True
-    return t
+        return []
+    return [_normalizar_remoto(t) for t in lista if isinstance(t, dict)]
+
+
+def _trabajo_de_cola() -> dict | None:
+    todos = _trabajos_de_cola()
+    return todos[0] if todos else None
+
+
+def _limpiar_dict_local(trabajo: dict) -> dict:
+    return {k: v for k, v in trabajo.items() if k not in ("cancelar_evt", "hilo")}
+
+
+def _trabajos_locales() -> list[dict]:
+    with _REGISTRO["lock"]:
+        mapa = _REGISTRO.get("trabajos") or {}
+        lista = [_limpiar_dict_local(t) for t in mapa.values() if isinstance(t, dict)]
+        legado = _REGISTRO.get("trabajo")
+        if isinstance(legado, dict) and str(legado.get("id") or "") not in mapa:
+            lista.append(_limpiar_dict_local(legado))
+    lista.sort(key=lambda t: float(t.get("inicio_epoch") or 0.0), reverse=True)
+    return lista
 
 
 def _estado_local() -> dict | None:
-    with _REGISTRO["lock"]:
-        trabajo = _REGISTRO["trabajo"]
-        if not isinstance(trabajo, dict):
-            return None
-        return {k: v for k, v in trabajo.items() if k not in ("cancelar_evt", "hilo")}
+    locales = _trabajos_locales()
+    return locales[0] if locales else None
+
+
+def listar_trabajos() -> list[dict]:
+    """Todos los trabajos activos y terminados sin recoger (locales + motor), activos primero."""
+    vistos: set[str] = set()
+    combinados: list[dict] = []
+    for t in (*_trabajos_locales(), *_trabajos_de_cola()):
+        tid = str(t.get("id") or "")
+        if tid and tid in vistos:
+            continue
+        if tid:
+            vistos.add(tid)
+        combinados.append(t)
+    combinados.sort(
+        key=lambda t: (
+            0 if t.get("estado") in _ESTADOS_ACTIVOS else 1,
+            -float(t.get("inicio_epoch") or t.get("creado") or 0.0),
+        )
+    )
+    return combinados
+
+
+def marcos_en_curso() -> set[str]:
+    """Marcos temporales que tienen una grabación retrospectiva en curso en este momento."""
+    return {
+        str(t.get("marco") or "").strip()
+        for t in listar_trabajos()
+        if t.get("estado") in _ESTADOS_ACTIVOS and str(t.get("marco") or "").strip()
+    }
 
 
 def estado_trabajo() -> dict | None:
-    """Copia del estado del trabajo actual (o None si no hay): primero el local, luego el del motor."""
-    local = _estado_local()
-    if isinstance(local, dict) and local.get("estado") in ("preparando", "en_curso"):
-        return local
-    remoto = _trabajo_de_cola()
-    if isinstance(remoto, dict):
-        return remoto
-    return local
+    """Copia del trabajo más relevante (o None si no hay): primero activos, luego último terminado."""
+    todos = listar_trabajos()
+    return todos[0] if todos else None
 
 
 def hay_trabajo_en_curso() -> bool:
-    est = estado_trabajo()
-    return bool(est and est.get("estado") in ("preparando", "en_curso"))
+    return any(t.get("estado") in _ESTADOS_ACTIVOS for t in listar_trabajos())
 
 
-def cancelar_trabajo() -> None:
-    remoto = _trabajo_de_cola()
-    if isinstance(remoto, dict) and remoto.get("estado") in ("preparando", "en_curso"):
+def cancelar_trabajo(id_trabajo: str | None = None) -> None:
+    """Cancela un trabajo específico por `id_trabajo`, o todos los trabajos activos si `id_trabajo` es None."""
+    for remoto in _trabajos_de_cola():
+        if remoto.get("estado") not in _ESTADOS_ACTIVOS:
+            continue
+        if id_trabajo is not None and str(remoto.get("id") or "") != str(id_trabajo):
+            continue
         try:
             _cola().pedir_cancelacion(remoto["id"])
         except Exception:
             pass
     with _REGISTRO["lock"]:
-        trabajo = _REGISTRO["trabajo"]
-        if isinstance(trabajo, dict) and trabajo.get("estado") in ("preparando", "en_curso"):
+        mapa = _REGISTRO.get("trabajos") or {}
+        candidatos = [t for t in mapa.values() if isinstance(t, dict)]
+        legado = _REGISTRO.get("trabajo")
+        if isinstance(legado, dict) and legado not in candidatos:
+            candidatos.append(legado)
+        for trabajo in candidatos:
+            if trabajo.get("estado") not in _ESTADOS_ACTIVOS:
+                continue
+            if id_trabajo is not None and str(trabajo.get("id") or "") != str(id_trabajo):
+                continue
             # Se marca cancelado al instante (libera el bloqueo); el hilo se detiene en el próximo bloque.
-            trabajo["cancelar_evt"].set()
+            evt = trabajo.get("cancelar_evt")
+            if evt is not None:
+                evt.set()
             trabajo["estado"] = "cancelado"
             trabajo["fin_epoch"] = time.time()
 
 
-def tomar_resultado_terminado() -> dict | None:
-    """Devuelve el trabajo terminado una sola vez (para mostrar el aviso) y lo retira."""
+def tomar_resultado_terminado(id_trabajo: str | None = None) -> dict | None:
+    """Devuelve el trabajo terminado pedido (o el más reciente) una sola vez y lo retira."""
     with _REGISTRO["lock"]:
-        trabajo = _REGISTRO["trabajo"]
-        if isinstance(trabajo, dict) and trabajo.get("estado") in ("completado", "cancelado", "error"):
-            _REGISTRO["trabajo"] = None
-            return {k: v for k, v in trabajo.items() if k not in ("cancelar_evt", "hilo")}
-    remoto = _trabajo_de_cola()
-    if isinstance(remoto, dict) and remoto.get("estado") in ("completado", "cancelado", "error"):
+        mapa = _REGISTRO.get("trabajos") or {}
+        if id_trabajo is not None:
+            t_loc = mapa.get(str(id_trabajo))
+            if isinstance(t_loc, dict) and t_loc.get("estado") in _ESTADOS_FINALES:
+                mapa.pop(str(id_trabajo), None)
+                if _REGISTRO.get("trabajo") is t_loc:
+                    _REGISTRO["trabajo"] = None
+                return _limpiar_dict_local(t_loc)
+        else:
+            terminados = [t for t in mapa.values() if isinstance(t, dict) and t.get("estado") in _ESTADOS_FINALES]
+            if terminados:
+                terminados.sort(key=lambda t: float(t.get("fin_epoch") or t.get("inicio_epoch") or 0.0), reverse=True)
+                elegido = terminados[0]
+                mapa.pop(str(elegido.get("id") or ""), None)
+                if _REGISTRO.get("trabajo") is elegido:
+                    _REGISTRO["trabajo"] = None
+                return _limpiar_dict_local(elegido)
+            legado = _REGISTRO.get("trabajo")
+            if isinstance(legado, dict) and legado.get("estado") in _ESTADOS_FINALES:
+                _REGISTRO["trabajo"] = None
+                return _limpiar_dict_local(legado)
+    for remoto in _trabajos_de_cola():
+        if remoto.get("estado") not in _ESTADOS_FINALES:
+            continue
+        if id_trabajo is not None and str(remoto.get("id") or "") != str(id_trabajo):
+            continue
         try:
             if _cola().marcar_consumido(remoto["id"]):
                 return remoto
@@ -247,9 +333,15 @@ def iniciar_trabajo(
     estado_ui: dict,
     etiqueta_destino: str,
     evaluador_base_fn=None,
+    permitir_multiples: bool = False,
 ) -> bool:
-    """Lanza el barrido (en el motor si está activo; si no, en un hilo). False si ya hay uno en curso."""
-    if hay_trabajo_en_curso():
+    """Lanza el barrido (en el motor si está activo; si no, en un hilo). False si ya hay conflicto.
+    Con `permitir_multiples=True`, permite grabar varios marcos en simultáneo (uno activo por marco)."""
+    marco_str = str(marco).strip()
+    if permitir_multiples:
+        if marco_str in marcos_en_curso():
+            return False
+    elif hay_trabajo_en_curso():
         return False
     if _motor_activo() and _cola() is not None:
         permitidos = set(tickers_permitidos) if tickers_permitidos is not None else None
@@ -264,7 +356,7 @@ def iniciar_trabajo(
             else dict(datos_mtf_raw)
         )
         info = {
-            "marco": str(marco),
+            "marco": marco_str,
             "desde_ts_iso": str(desde_ts_iso),
             "hasta_ts_iso": hasta_ts_iso,
             "etiqueta_destino": etiqueta_destino,
@@ -277,7 +369,7 @@ def iniciar_trabajo(
         datos = dict(
             instantes=list(instantes),
             datos_mtf_raw=datos_envio,
-            marco=marco,
+            marco=marco_str,
             params=dict(params),
             desde_ts_iso=str(desde_ts_iso),
             hasta_ts_iso=hasta_ts_iso,
@@ -286,17 +378,32 @@ def iniciar_trabajo(
             estado_ui=dict(estado_ui),
         )
         try:
-            return _cola().encolar(TIPO_COLA, datos, info) is not None
+            clave_u = marco_str if permitir_multiples else None
+            return _cola().encolar(TIPO_COLA, datos, info, clave_unica=clave_u) is not None
         except Exception:
             pass  # si la cola falla, se hace como siempre (hilo local)
     with _REGISTRO["lock"]:
-        previo = _REGISTRO["trabajo"]
-        if isinstance(previo, dict) and previo.get("estado") in ("preparando", "en_curso"):
-            return False
+        mapa = _REGISTRO.setdefault("trabajos", {})
+        if permitir_multiples:
+            if any(
+                isinstance(t, dict)
+                and t.get("estado") in _ESTADOS_ACTIVOS
+                and str(t.get("marco") or "").strip() == marco_str
+                for t in mapa.values()
+            ):
+                return False
+        else:
+            previo = _REGISTRO.get("trabajo")
+            if isinstance(previo, dict) and previo.get("estado") in _ESTADOS_ACTIVOS:
+                return False
+            if any(isinstance(t, dict) and t.get("estado") in _ESTADOS_ACTIVOS for t in mapa.values()):
+                return False
         cancelar_evt = threading.Event()
+        id_local = f"local_{uuid.uuid4().hex[:10]}"
         trabajo = {
+            "id": id_local,
             "estado": "preparando",
-            "marco": str(marco),
+            "marco": marco_str,
             "desde_ts_iso": str(desde_ts_iso),
             "hasta_ts_iso": hasta_ts_iso,
             "etiqueta_destino": etiqueta_destino,
@@ -312,7 +419,7 @@ def iniciar_trabajo(
             kwargs=dict(
                 instantes=list(instantes),
                 datos_mtf_raw=datos_mtf_raw,
-                marco=marco,
+                marco=marco_str,
                 params=dict(params),
                 desde_ts_iso=str(desde_ts_iso),
                 hasta_ts_iso=hasta_ts_iso,
@@ -325,10 +432,11 @@ def iniciar_trabajo(
                 trabajo=trabajo,
                 evaluador_base_fn=evaluador_base_fn,
             ),
-            name="warren-grabacion-retro",
+            name=f"warren-grabacion-retro-{marco_str}",
             daemon=True,
         )
         trabajo["hilo"] = hilo
+        mapa[id_local] = trabajo
         _REGISTRO["trabajo"] = trabajo
     hilo.start()
     return True

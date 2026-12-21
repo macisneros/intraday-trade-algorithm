@@ -95,7 +95,7 @@ export function SeccionAlertas({
     return () => window.removeEventListener('warren:config-actualizada', onCfg);
   }, [cargar, ticker]);
 
-  const deshab = !activasOn || replayActivo;
+  const deshab = !activasOn;
 
   const crear = async () => {
     if (!ticker || ocupado) return;
@@ -206,13 +206,12 @@ export function SeccionAlertas({
     <Stack gap="xs">
       {replayActivo && (
         <Alert color="violet" variant="light" p="xs">
-          <Text size="xs">⏪ Alertas de precio en pausa mientras Modo Replay está activo.</Text>
+          <Text size="xs">⏪ En Modo Replay no se disparan alertas del replay; las alertas de precio en vivo siguen activas.</Text>
         </Alert>
       )}
       <Switch
         label="Activar alertas"
         checked={activasOn}
-        disabled={replayActivo}
         onChange={(e) => onCambioInterruptor('ntfy_alertas_precio', e.currentTarget.checked)}
       />
       <Checkbox

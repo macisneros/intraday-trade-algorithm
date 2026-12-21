@@ -217,7 +217,12 @@ def _construir_estado_replay(marco: str | None = None) -> dict[str, Any]:
     replay_ts_iso = ts_actual.isoformat() if ts_actual is not None else ts_guardado
 
     salto_n, etq_salto = PASOS_SALTO.get(marco_eff, (6, "+6"))
-    trabajo = retro_background.estado_trabajo()
+    trabajos_todos = retro_background.listar_trabajos()
+    trabajo = trabajos_todos[0] if trabajos_todos else None
+    marcos_act = sorted(
+        retro_background.marcos_en_curso(),
+        key=lambda x: config_escritura.MARCOS.index(x) if x in config_escritura.MARCOS else 99,
+    )
     try:
         n_senales = int(SignalHistoryManager.contar_senales())
     except Exception:
@@ -251,8 +256,10 @@ def _construir_estado_replay(marco: str | None = None) -> dict[str, Any]:
             "grabar_retro_tickers": list(cfg.get("grabar_retro_tickers") or []),
             "grabar_direccion": str(cfg.get("grabar_direccion", "Ambos") or "Ambos"),
             "n_senales_guardadas": n_senales,
-            "en_curso": retro_background.hay_trabajo_en_curso(),
+            "en_curso": bool(marcos_act),
+            "marcos_en_curso": marcos_act,
             "trabajo_retro": _sanear_trabajo(trabajo),
+            "trabajos_retro": [t for t in (_sanear_trabajo(x) for x in trabajos_todos) if t is not None],
         }
     )
     # Listas ya limpias (solo textos) y compartidas entre llamadas: copias superficiales para no tocarlas.
@@ -277,6 +284,7 @@ class ActualizarReplayPayload(BaseModel):
 
 class IniciarRetroPayload(BaseModel):
     marco: str = "5m"
+    marcos: list[str] | None = None
     desde_ts_iso: str
     hasta_ts_iso: str | None = None
     incluir_desde: bool = True
@@ -611,20 +619,20 @@ def actualizar_estado_replay(payload: ActualizarReplayPayload, request: Request)
 
 @router.post("/replay/retro/iniciar")
 def iniciar_grabacion_retro(payload: IniciarRetroPayload, request: Request) -> dict:
-    """Inicia una grabación retrospectiva de señales sobre un rango de velas (en motor o hilo local)."""
+    """Inicia una o varias grabaciones retrospectivas en simultáneo (una por marco temporal elegido)."""
     _exigir_origen_local(request)
-    from api.rutas.radar import _params_de_marco, _silenciar_avisos_streamlit
+    from api.rutas.radar import _silenciar_avisos_streamlit
     from replay_engine import obtener_instantes_disponibles
     from signal_history import SignalHistoryManager
 
     _silenciar_avisos_streamlit()
-    marco_norm = normalizar_marco_o_404(payload.marco)
-
-    if retro_background.hay_trabajo_en_curso():
-        raise HTTPException(
-            status_code=409,
-            detail="Ya hay una grabación retrospectiva en curso. Espera a que termine o cancélala primero.",
-        )
+    if payload.marcos is not None:
+        ped_raw = [normalizar_marco_o_404(m) for m in payload.marcos if str(m or "").strip()]
+        marcos_ped = [m for m in config_escritura.MARCOS if m in set(ped_raw)]
+        if not marcos_ped:
+            raise HTTPException(status_code=422, detail="Elige al menos un marco temporal para grabar.")
+    else:
+        marcos_ped = [normalizar_marco_o_404(payload.marco)]
 
     if payload.alcance not in ("Todos los activos", "Favoritos", "Activos específicos"):
         raise HTTPException(status_code=422, detail="Alcance no válido.")
@@ -648,25 +656,6 @@ def iniciar_grabacion_retro(payload: IniciarRetroPayload, request: Request) -> d
             cfg_g["grabar_direccion"] = payload.direccion
         config_persistencia.guardar_configuracion(cfg_g)
         cfg = cfg_g
-    params_m, estado_ui = _preparar_params_retro(cfg, marco_norm, direccion=payload.direccion)
-
-    instantes = obtener_instantes_disponibles(datos_raw, marco=marco_norm, tickers=params_m.get("tickers"))
-    if not instantes:
-        raise HTTPException(status_code=422, detail=f"No hay suficientes velas en {marco_norm} para grabar.")
-
-    desde_iso = str(payload.desde_ts_iso or "").strip()
-    hasta_iso = str(payload.hasta_ts_iso or "").strip() or None
-    objetivo = SignalHistoryManager.seleccionar_instantes_retrospectivos(
-        instantes,
-        desde_ts_iso=desde_iso,
-        hasta_ts_iso=hasta_iso,
-        incluir_desde=bool(payload.incluir_desde),
-    )
-    if not objetivo:
-        raise HTTPException(
-            status_code=422,
-            detail="El rango seleccionado no contiene ninguna vela disponible para evaluar.",
-        )
 
     favoritos = list(cfg.get("favoritos_ejecucion") or [])
     tickers_perm = SignalHistoryManager.resolver_tickers_permitidos_grabacion(
@@ -682,57 +671,134 @@ def iniciar_grabacion_retro(payload: IniciarRetroPayload, request: Request) -> d
             ),
         )
 
-    etq_dest = "el presente"
-    if hasta_iso:
-        ts_f = SignalHistoryManager._normalizar_ts_ny_seguro(hasta_iso)
-        if ts_f is not None:
-            etq_dest = (
-                ts_f.strftime("%Y-%m-%d")
-                if marco_norm in ("1D", "1W")
-                else ts_f.strftime("%Y-%m-%d %H:%M NY")
+    desde_iso = str(payload.desde_ts_iso or "").strip()
+    hasta_iso = str(payload.hasta_ts_iso or "").strip() or None
+    ya_activos = retro_background.marcos_en_curso()
+
+    # Preparar y validar cada marco solicitado antes de lanzar.
+    preparados: list[dict[str, Any]] = []
+    omitidos_en_curso: list[str] = []
+    errores_marco: list[str] = []
+    for m in marcos_ped:
+        if m in ya_activos:
+            omitidos_en_curso.append(m)
+            continue
+        params_m, estado_ui = _preparar_params_retro(cfg, m, direccion=payload.direccion)
+        instantes = obtener_instantes_disponibles(datos_raw, marco=m, tickers=params_m.get("tickers"))
+        if not instantes:
+            errores_marco.append(f"{m}: sin velas suficientes")
+            continue
+        # En 1D/1W las velas se fechan a 00:00 NY: usar la fecha completa para no excluir el día de inicio/fin.
+        desde_m = desde_iso[:10] if (m in ("1D", "1W") and len(desde_iso) >= 10) else desde_iso
+        hasta_m = (
+            f"{hasta_iso[:10]}T23:59:59"
+            if (hasta_iso and m in ("1D", "1W") and len(hasta_iso) >= 10)
+            else hasta_iso
+        )
+        objetivo = SignalHistoryManager.seleccionar_instantes_retrospectivos(
+            instantes,
+            desde_ts_iso=desde_m,
+            hasta_ts_iso=hasta_m,
+            incluir_desde=bool(payload.incluir_desde),
+        )
+        if not objetivo:
+            errores_marco.append(f"{m}: sin velas en el rango seleccionado")
+            continue
+        etq_dest = "el presente"
+        if hasta_iso:
+            ts_f = SignalHistoryManager._normalizar_ts_ny_seguro(hasta_iso)
+            if ts_f is not None:
+                etq_dest = (
+                    ts_f.strftime("%Y-%m-%d")
+                    if m in ("1D", "1W")
+                    else ts_f.strftime("%Y-%m-%d %H:%M NY")
+                )
+        preparados.append(
+            {
+                "marco": m,
+                "instantes": instantes,
+                "params": params_m,
+                "estado_ui": estado_ui,
+                "desde_iso": desde_m,
+                "hasta_iso": hasta_m,
+                "etiqueta_destino": etq_dest,
+                "velas": len(objetivo),
+            }
+        )
+
+    if not preparados:
+        if omitidos_en_curso and not errores_marco:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Ya hay una grabación retrospectiva en curso para {', '.join(omitidos_en_curso)}.",
             )
+        raise HTTPException(
+            status_code=422,
+            detail="; ".join(errores_marco) or "El rango seleccionado no contiene velas disponibles.",
+        )
 
-    iniciado = retro_background.iniciar_trabajo(
-        instantes=instantes,
-        datos_mtf_raw=datos_raw,
-        marco=marco_norm,
-        params=params_m,
-        desde_ts_iso=desde_iso,
-        hasta_ts_iso=hasta_iso,
-        incluir_desde=bool(payload.incluir_desde),
-        tickers_permitidos=tickers_perm,
-        estado_ui=estado_ui,
-        etiqueta_destino=etq_dest,
-    )
-    if not iniciado:
-        raise HTTPException(status_code=409, detail="No se pudo iniciar: ya existe una grabación en curso.")
+    iniciados: list[str] = []
+    velas_por_marco: dict[str, int] = {}
+    for item in preparados:
+        ok = retro_background.iniciar_trabajo(
+            instantes=item["instantes"],
+            datos_mtf_raw=datos_raw,
+            marco=item["marco"],
+            params=item["params"],
+            desde_ts_iso=item["desde_iso"],
+            hasta_ts_iso=item["hasta_iso"],
+            incluir_desde=bool(payload.incluir_desde),
+            tickers_permitidos=tickers_perm,
+            estado_ui=item["estado_ui"],
+            etiqueta_destino=item["etiqueta_destino"],
+            permitir_multiples=True,
+        )
+        if ok:
+            iniciados.append(item["marco"])
+            velas_por_marco[item["marco"]] = int(item["velas"])
 
+    if not iniciados:
+        raise HTTPException(status_code=409, detail="No se pudo iniciar: esos marcos ya tienen una grabación en curso.")
+
+    trabajos_act = [t for t in (_sanear_trabajo(x) for x in retro_background.listar_trabajos()) if t is not None]
     return sanear_json(
         {
             "ok": True,
             "iniciado": True,
-            "velas_estimadas": len(objetivo),
-            "etiqueta_destino": etq_dest,
-            "trabajo_retro": _sanear_trabajo(retro_background.estado_trabajo()),
+            "marcos": iniciados,
+            "velas_estimadas": sum(velas_por_marco.values()),
+            "velas_por_marco": velas_por_marco,
+            "etiqueta_destino": preparados[0]["etiqueta_destino"],
+            "omitidos_en_curso": omitidos_en_curso,
+            "trabajo_retro": trabajos_act[0] if trabajos_act else None,
+            "trabajos_retro": trabajos_act,
         }
     )
 
 
 @router.post("/replay/retro/cancelar")
-def cancelar_grabacion_retro(request: Request) -> dict:
-    """Cancela la grabación retrospectiva en curso (en el motor o en hilo local)."""
+def cancelar_grabacion_retro(
+    request: Request,
+    id_trabajo: str | None = Query(default=None, description="ID del trabajo a cancelar (vacío = cancelar todos)."),
+) -> dict:
+    """Cancela una grabación retrospectiva concreta o todas las que estén en curso."""
     _exigir_origen_local(request, requiere_json=False)
-    retro_background.cancelar_trabajo()
+    retro_background.cancelar_trabajo(id_trabajo=id_trabajo)
+    trabajos_act = [t for t in (_sanear_trabajo(x) for x in retro_background.listar_trabajos()) if t is not None]
     return {
         "ok": True,
         "en_curso": retro_background.hay_trabajo_en_curso(),
-        "trabajo_retro": _sanear_trabajo(retro_background.estado_trabajo()),
+        "trabajo_retro": trabajos_act[0] if trabajos_act else None,
+        "trabajos_retro": trabajos_act,
     }
 
 
 @router.post("/replay/retro/descartar-resultado")
-def descartar_resultado_retro(request: Request) -> dict:
-    """Consume y retira el resultado terminado (completado/cancelado/error) de la última grabación."""
+def descartar_resultado_retro(
+    request: Request,
+    id_trabajo: str | None = Query(default=None, description="ID del resultado terminado a descartar."),
+) -> dict:
+    """Consume y retira el resultado terminado (completado/cancelado/error) de una grabación."""
     _exigir_origen_local(request, requiere_json=False)
-    res = retro_background.tomar_resultado_terminado()
+    res = retro_background.tomar_resultado_terminado(id_trabajo=id_trabajo)
     return {"ok": True, "consumido": res is not None}

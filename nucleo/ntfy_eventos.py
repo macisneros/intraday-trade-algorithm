@@ -5,6 +5,7 @@ Este módulo NO importa streamlit.
 from __future__ import annotations
 
 from datetime import datetime
+import json
 import time
 from zoneinfo import ZoneInfo
 import pandas as pd
@@ -477,6 +478,26 @@ class NtfyEventosMixin:
         historial = self._cargar_historial_archivo(self.ruta_historial_movimientos, estado_key)
         enviados = 0
         hubo_cambios = False
+        # Solo los marcos cuyos ajustes de movimiento cambiaron vuelven a avisar en esta vela,
+        # sin resetear ni volver a disparar los demás marcos del mismo grupo (p. ej. cambiar 5m no reevalúa 15m).
+        marcos_cambiados: set[str] = set()
+        for m in marcos:
+            k_firma_m = f"__firma_mov__{m}"
+            firma_m = json.dumps(
+                {
+                    "pct": umbrales[m],
+                    "dir": cfg["ntfy_mov_direccion"],
+                    "alc": cfg["ntfy_mov_alcance"],
+                    "tks": sorted(cfg["ntfy_mov_tickers"]),
+                },
+                sort_keys=True,
+            )
+            prev_firma_m = historial.get(k_firma_m)
+            if prev_firma_m != firma_m:
+                if prev_firma_m is not None:
+                    marcos_cambiados.add(m)
+                historial[k_firma_m] = firma_m
+                hubo_cambios = True
         for tk in datos_mtf:
             if tk not in activos:
                 continue
@@ -496,19 +517,26 @@ class NtfyEventosMixin:
                 grupos: dict[str, list[str]] = {}
                 for m in cumplen:
                     grupos.setdefault(f"{mf.GRUPO_MARCO[m]}|{tk}|{signo}", []).append(m)
-                nuevos = [
-                    k for k, ms in grupos.items()
-                    if mf.corresponde_avisar(
+                nuevos_por_grupo: dict[str, list[str]] = {}
+                for k, ms in grupos.items():
+                    ms_cambiados = [m for m in ms if m in marcos_cambiados]
+                    if ms_cambiados:
+                        nuevos_por_grupo[k] = ms_cambiados
+                    elif mf.corresponde_avisar(
                         historial.get(k),
                         grupo=k[0],
                         precio=precio,
                         ts=ts,
                         signo=signo,
                         pct_min=min(umbrales[m] for m in ms),
-                    )
-                ]
+                    ):
+                        nuevos_por_grupo[k] = ms
+                nuevos = list(nuevos_por_grupo.keys())
                 if nuevos:
-                    principal = max((m for k in nuevos for m in grupos[k]), key=lambda m: abs(cambios[m]["pct"]))
+                    principal = max(
+                        (m for ms in nuevos_por_grupo.values() for m in ms),
+                        key=lambda m: abs(cambios[m]["pct"]),
+                    )
                     c = cambios[principal]
                     icono, verbo = ("📈", "sube") if signo > 0 else ("📉", "cae")
                     if principal == "1D":

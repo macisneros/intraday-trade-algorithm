@@ -37,6 +37,9 @@ interface Props {
 
 const ALCANCES = ['Todos los activos', 'Favoritos', 'Activos específicos'] as const;
 const DIRECCIONES = ['Ambos', 'Compras', 'Ventas'] as const;
+const MARCOS_RETRO = ['5m', '15m', '1h', '4h', '1D', '1W'] as const;
+const ESTADOS_ACTIVOS = new Set(['pendiente', 'preparando', 'en_curso']);
+const ESTADOS_FINALES = new Set(['completado', 'cancelado', 'error']);
 
 export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: Props) {
   const { marco } = useMarcoGlobal();
@@ -46,6 +49,8 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
   const [feedback, setFeedback] = useState<{ color: string; texto: string } | null>(null);
 
   // Parámetros del barrido retrospectivo
+  const [marcosSel, setMarcosSel] = useState<string[]>([marco]);
+  const marcosPersonalizadosRef = useRef(false);
   const [alcance, setAlcance] = useState<string>('Todos los activos');
   const [tickersSel, setTickersSel] = useState<string[]>([]);
   const [direccion, setDireccion] = useState<string>('Ambos');
@@ -57,14 +62,33 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
   const [hastaFecha, setHastaFecha] = useState<string>('');
   const [hastaHora, setHastaHora] = useState<string>('');
   const [inicializado, setInicializado] = useState(false);
-  const eraEnCursoRef = useRef(false);
+  const activosPrevRef = useRef<Set<string>>(new Set());
+
+  // Si el usuario aún no eligió marcos manualmente, sincroniza con el marco global.
+  useEffect(() => {
+    if (!marcosPersonalizadosRef.current) {
+      setMarcosSel([marco]);
+    }
+  }, [marco]);
 
   const cargar = useCallback(async (m: string, signal?: AbortSignal) => {
     try {
       const r = await obtenerEstadoReplay(m, signal);
       if (signal?.aborted) return;
-      const terminoAhora = eraEnCursoRef.current && !r.en_curso;
-      eraEnCursoRef.current = Boolean(r.en_curso);
+      const listaTrabajos = r.trabajos_retro ?? (r.trabajo_retro ? [r.trabajo_retro] : []);
+      const activosAhora = new Set(
+        listaTrabajos
+          .filter((t) => ESTADOS_ACTIVOS.has(t.estado))
+          .map((t) => String(t.id ?? t.marco ?? '')),
+      );
+      let terminoAlguno = false;
+      for (const idPrev of activosPrevRef.current) {
+        if (!activosAhora.has(idPrev)) {
+          terminoAlguno = true;
+          break;
+        }
+      }
+      activosPrevRef.current = activosAhora;
       setDatos(r);
       if (!inicializado) {
         setAlcance(r.grabar_retro_alcance || 'Todos los activos');
@@ -87,8 +111,8 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
         setDesdeFecha((prev) => (prev && r.fechas_disponibles.includes(prev) ? prev : r.fecha_actual || r.fechas_disponibles[0]));
         setHastaFecha((prev) => (prev && r.fechas_disponibles.includes(prev) ? prev : r.fechas_disponibles[0]));
       }
-      if (terminoAhora) {
-        // Refrescar 5️⃣ Señales y Calibración automáticamente cuando termina la grabación retrospectiva.
+      if (terminoAlguno) {
+        // Refrescar 5️⃣ Señales y Calibración automáticamente cuando termina cualquier grabación retrospectiva.
         onCambioReplay();
       }
     } catch (e) {
@@ -232,6 +256,11 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
   };
 
   const iniciarRetro = async () => {
+    const marcosElegidos = MARCOS_RETRO.filter((m) => marcosSel.includes(m));
+    if (!marcosElegidos.length) {
+      setFeedback({ color: 'yellow', texto: 'Elige al menos un marco temporal para grabar.' });
+      return;
+    }
     const desdeIso = resolverIso(desdeFecha, desdeHora, false) ?? datos?.replay_ts_iso ?? null;
     if (!desdeIso) {
       setFeedback({ color: 'yellow', texto: 'No hay velas disponibles para iniciar la grabación retrospectiva.' });
@@ -242,7 +271,8 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
     setFeedback(null);
     try {
       const r = await iniciarGrabacionRetroApi({
-        marco,
+        marco: marcosElegidos[0],
+        marcos: marcosElegidos,
         desde_ts_iso: desdeIso,
         hasta_ts_iso: hastaIso,
         incluir_desde: true,
@@ -250,9 +280,13 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
         tickers: tickersSel,
         direccion,
       });
+      const iniciados = r.marcos?.length ? r.marcos : marcosElegidos;
+      const detalleMarcos = r.velas_por_marco
+        ? iniciados.map((m) => `${m}: ${r.velas_por_marco?.[m] ?? 0}`).join(' · ')
+        : `${r.velas_estimadas} velas`;
       setFeedback({
         color: 'blue',
-        texto: `📼 Grabación retrospectiva iniciada (${r.velas_estimadas} velas hasta ${r.etiqueta_destino}).`,
+        texto: `📼 Grabación retrospectiva iniciada en ${iniciados.join(', ')} (${detalleMarcos} hasta ${r.etiqueta_destino}).`,
       });
       await cargar(marco);
     } catch (e) {
@@ -262,11 +296,16 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
     }
   };
 
-  const cancelarRetro = async () => {
+  const cancelarRetro = async (idTrabajo?: string, marcoEtq?: string) => {
     setOcupado(true);
     try {
-      await cancelarGrabacionRetroApi();
-      setFeedback({ color: 'blue', texto: '⏹️ Grabación retrospectiva cancelada. Las señales ya grabadas se conservan.' });
+      await cancelarGrabacionRetroApi(idTrabajo);
+      setFeedback({
+        color: 'blue',
+        texto: marcoEtq
+          ? `⏹️ Grabación de ${marcoEtq} cancelada. Las señales ya grabadas se conservan.`
+          : '⏹️ Grabaciones retrospectivas canceladas. Las señales ya grabadas se conservan.',
+      });
       await cargar(marco);
       onCambioReplay();
     } catch (e) {
@@ -276,9 +315,9 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
     }
   };
 
-  const descartarResultado = async () => {
+  const descartarResultado = async (idTrabajo?: string) => {
     try {
-      await descartarResultadoRetroApi();
+      await descartarResultadoRetroApi(idTrabajo);
       await cargar(marco);
       onCambioReplay();
     } catch {
@@ -289,13 +328,14 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
   if (cargando && !datos) return <Loader size="xs" />;
 
   const opcionesTickers = Array.from(new Set([...tickersRadar, ...tickersSel]));
-  const trabajo = datos?.trabajo_retro ?? null;
-  const estadoTrabajo = trabajo?.estado ?? '';
-  const enCurso = Boolean(datos?.en_curso);
-  const terminado = !enCurso && ['completado', 'cancelado', 'error'].includes(estadoTrabajo);
-  const hechas = trabajo?.velas_hechas ?? 0;
-  const totalV = trabajo?.velas_total ?? 0;
-  const pct = totalV > 0 ? Math.min(100, Math.round((hechas / totalV) * 100)) : 0;
+  const todosTrabajos = datos?.trabajos_retro ?? (datos?.trabajo_retro ? [datos.trabajo_retro] : []);
+  const trabajosActivos = todosTrabajos.filter((t) => ESTADOS_ACTIVOS.has(t.estado));
+  const trabajosTerminados = todosTrabajos.filter((t) => ESTADOS_FINALES.has(t.estado));
+  const enCurso = trabajosActivos.length > 0 || Boolean(datos?.en_curso);
+  const marcosEnCursoSet = new Set(
+    datos?.marcos_en_curso ?? trabajosActivos.map((t) => String(t.marco ?? '')).filter(Boolean),
+  );
+  const marcosParaIniciar = MARCOS_RETRO.filter((m) => marcosSel.includes(m) && !marcosEnCursoSet.has(m));
 
   return (
     <Stack gap="xs">
@@ -388,49 +428,108 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
         Recorre un rango histórico en segundo plano ({datos?.n_senales_guardadas ?? 0} señales guardadas en historial). Si el motor está activo, lo ejecuta el motor sin bloquear la app.
       </Text>
 
-      {enCurso && trabajo && (
-        <Paper withBorder p="xs" radius="sm" bg="rgba(77, 171, 247, 0.08)">
-          <Stack gap={6}>
-            <Group justify="space-between" gap="xs">
-              <Text size="xs" fw={600}>
-                📼 Grabando {trabajo.marco ?? marco} → {trabajo.etiqueta_destino ?? 'el presente'}
-              </Text>
-              <Badge size="xs" color={trabajo.en_motor ? 'teal' : 'blue'} variant="light">
-                {trabajo.en_motor ? 'En motor' : 'Segundo plano'}
-              </Badge>
-            </Group>
-            <Progress value={totalV > 0 ? pct : 100} animated striped size="sm" />
-            <Text size="xs" c="dimmed">
-              Velas: <b>{hechas}{totalV > 0 ? `/${totalV}` : ''}</b> · Señales nuevas: <b>{trabajo.senales_nuevas ?? 0}</b>
-              {trabajo.ultimo_ts_iso ? ` · Última: ${trabajo.ultimo_ts_iso.replace('T', ' ').slice(0, 16)} NY` : ''}
-            </Text>
-            <Button size="xs" color="red" variant="light" loading={ocupado} onClick={() => void cancelarRetro()}>
-              ⏹️ Cancelar grabación retrospectiva
+      {trabajosActivos.length > 0 && (
+        <Stack gap="xs">
+          {trabajosActivos.map((t, idx) => {
+            const hechasT = t.velas_hechas ?? 0;
+            const totalT = t.velas_total ?? 0;
+            const pctT = totalT > 0 ? Math.min(100, Math.round((hechasT / totalT) * 100)) : 0;
+            const marcoT = t.marco ?? marco;
+            return (
+              <Paper key={t.id ?? `${marcoT}-${idx}`} withBorder p="xs" radius="sm" bg="rgba(77, 171, 247, 0.08)">
+                <Stack gap={6}>
+                  <Group justify="space-between" gap="xs">
+                    <Text size="xs" fw={600}>
+                      📼 Grabando {marcoT} → {t.etiqueta_destino ?? 'el presente'}
+                    </Text>
+                    <Badge size="xs" color={t.en_motor ? 'teal' : 'blue'} variant="light">
+                      {t.en_motor ? 'En motor' : 'Segundo plano'}
+                    </Badge>
+                  </Group>
+                  <Progress value={totalT > 0 ? pctT : 100} animated striped size="sm" />
+                  <Text size="xs" c="dimmed">
+                    Velas: <b>{hechasT}{totalT > 0 ? `/${totalT}` : ''}</b> · Señales nuevas: <b>{t.senales_nuevas ?? 0}</b>
+                    {t.ultimo_ts_iso ? ` · Última: ${t.ultimo_ts_iso.replace('T', ' ').slice(0, 16)} NY` : ''}
+                  </Text>
+                  <Button
+                    size="xs"
+                    color="red"
+                    variant="light"
+                    loading={ocupado}
+                    onClick={() => void cancelarRetro(t.id, marcoT)}
+                  >
+                    ⏹️ Cancelar {marcoT}
+                  </Button>
+                </Stack>
+              </Paper>
+            );
+          })}
+          {trabajosActivos.length > 1 && (
+            <Button size="xs" color="red" variant="outline" loading={ocupado} onClick={() => void cancelarRetro()}>
+              ⏹️ Cancelar todas ({trabajosActivos.length})
             </Button>
-          </Stack>
-        </Paper>
+          )}
+        </Stack>
       )}
 
-      {terminado && trabajo && (
-        <Alert
-          color={estadoTrabajo === 'completado' ? 'green' : estadoTrabajo === 'error' ? 'red' : 'blue'}
-          variant="light"
-          p="xs"
-        >
-          <Stack gap={4}>
-            <Text size="xs">
-              {estadoTrabajo === 'completado'
-                ? `✅ Grabación completada (${trabajo.marco ?? marco} hasta ${trabajo.etiqueta_destino ?? 'el presente'}): ${hechas} vela(s), ${trabajo.senales_nuevas ?? 0} señal(es) nueva(s).`
-                : estadoTrabajo === 'cancelado'
-                  ? `⏹️ Grabación cancelada: ${hechas} vela(s), ${trabajo.senales_nuevas ?? 0} señal(es) conservadas.`
-                  : `❌ Error en grabación: ${trabajo.error ?? 'error desconocido'}.`}
-            </Text>
-            <Button size="compact-xs" variant="subtle" onClick={() => void descartarResultado()}>
-              Cerrar aviso
-            </Button>
-          </Stack>
-        </Alert>
-      )}
+      {trabajosTerminados.map((t, idx) => {
+        const estadoT = t.estado ?? '';
+        const hechasT = t.velas_hechas ?? 0;
+        const marcoT = t.marco ?? marco;
+        return (
+          <Alert
+            key={t.id ?? `fin-${marcoT}-${idx}`}
+            color={estadoT === 'completado' ? 'green' : estadoT === 'error' ? 'red' : 'blue'}
+            variant="light"
+            p="xs"
+          >
+            <Stack gap={4}>
+              <Text size="xs">
+                {estadoT === 'completado'
+                  ? `✅ Grabación completada (${marcoT} hasta ${t.etiqueta_destino ?? 'el presente'}): ${hechasT} vela(s), ${t.senales_nuevas ?? 0} señal(es) nueva(s).`
+                  : estadoT === 'cancelado'
+                    ? `⏹️ Grabación de ${marcoT} cancelada: ${hechasT} vela(s), ${t.senales_nuevas ?? 0} señal(es) conservadas.`
+                    : `❌ Error en grabación (${marcoT}): ${t.error ?? 'error desconocido'}.`}
+              </Text>
+              <Button size="compact-xs" variant="subtle" onClick={() => void descartarResultado(t.id)}>
+                Cerrar aviso
+              </Button>
+            </Stack>
+          </Alert>
+        );
+      })}
+
+      <Stack gap={4}>
+        <Text size="xs" fw={500}>
+          ⏱️ Marcos temporales a grabar:
+        </Text>
+        <Group gap="sm">
+          {MARCOS_RETRO.map((m) => {
+            const activoM = marcosEnCursoSet.has(m);
+            const marcado = marcosSel.includes(m);
+            return (
+              <Checkbox
+                key={m}
+                size="xs"
+                label={activoM ? `${m} ⏳` : m}
+                checked={marcado}
+                onChange={(e) => {
+                  marcosPersonalizadosRef.current = true;
+                  const on = e.currentTarget.checked;
+                  setMarcosSel((prev) =>
+                    on
+                      ? MARCOS_RETRO.filter((x) => x === m || prev.includes(x))
+                      : prev.filter((x) => x !== m),
+                  );
+                }}
+              />
+            );
+          })}
+        </Group>
+        <Text size="xs" c="dimmed">
+          Cada marco usa sus propios Ajustes Avanzados y Stop/R:R, y pueden grabar varios en simultáneo.
+        </Text>
+      </Stack>
 
       <Radio.Group
         label="Activos a grabar:"
@@ -558,10 +657,14 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
         variant="light"
         color="violet"
         loading={ocupado}
-        disabled={enCurso || !datos?.total_instantes}
+        disabled={marcosParaIniciar.length === 0 || !datos?.total_instantes}
         onClick={() => void iniciarRetro()}
       >
-        ▶️ Iniciar grabación retrospectiva ({marco})
+        {marcosParaIniciar.length > 0
+          ? `▶️ Iniciar grabación retrospectiva (${marcosParaIniciar.join(', ')})`
+          : marcosSel.length === 0
+            ? '▶️ Elige al menos un marco temporal'
+            : '⏳ Marcos seleccionados ya en curso'}
       </Button>
     </Stack>
   );

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -82,18 +82,27 @@ export function PosicionRapida({
   const [forzarRiesgo, setForzarRiesgo] = useState(false);
   const [fueraMercado, setFueraMercado] = useState(false);
   const [forzarLimite, setForzarLimite] = useState(false);
+  const [cargandoPlan, setCargandoPlan] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [feedback, setFeedback] = useState<{ nivel: 'success' | 'error'; texto: string } | null>(null);
+  const abortPlanRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (!ticker && opciones.length > 0) setTicker(opciones[0].ticker);
+    if (opciones.length > 0 && (!ticker || !opciones.some((o) => o.ticker === ticker))) {
+      setTicker(opciones[0].ticker);
+    }
   }, [opciones, ticker]);
 
-  // Carga el plan sugerido al cambiar de ticker (y toma su dirección recomendada)
+  // Carga el plan sugerido al cambiar de ticker (y toma su dirección recomendada), cancelando peticiones viejas.
   const cargarPlan = async (tk: string, dir?: 'LONG' | 'SHORT') => {
     if (!tk) return;
+    abortPlanRef.current?.abort();
+    const ctrl = new AbortController();
+    abortPlanRef.current = ctrl;
+    setCargandoPlan(true);
     try {
-      const res = await obtenerPlanRadar(tk, dir, esFicticiaReplay);
+      const res = await obtenerPlanRadar(tk, dir, esFicticiaReplay, ctrl.signal);
+      if (ctrl.signal.aborted) return;
       const p = res.plan;
       setDireccion(p.direccion);
       setEntrada(Number(p.precio_entrada) || 0.01);
@@ -107,12 +116,17 @@ export function PosicionRapida({
       setCapDispPlan(res.capital_disponible);
       setFeedback(null);
     } catch {
-      // Si el motor no tiene plan para ese ticker, se mantienen los valores actuales.
+      // Si se abortó o el motor no tiene plan para ese ticker, se ignora sin pisar el estado vigente.
+    } finally {
+      if (abortPlanRef.current === ctrl) setCargandoPlan(false);
     }
   };
 
   useEffect(() => {
     if (ticker) void cargarPlan(ticker);
+    return () => {
+      abortPlanRef.current?.abort();
+    };
   }, [ticker, esFicticiaReplay, replayTsIso]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Recalcula cantidad cuando se define por Monto ($)
@@ -185,6 +199,7 @@ export function PosicionRapida({
         nivel: 'success',
         texto: res.mensaje || `✅ Posición ${ticker} (${direccion}) registrada (@ $${entrada.toFixed(2)}).`,
       });
+      window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
       onRegistrada?.();
     } catch (e) {
       setFeedback({
@@ -324,7 +339,7 @@ export function PosicionRapida({
         </Stack>
       )}
 
-      {limiteDiarioAlcanzado && (
+      {!esFicticiaReplay && limiteDiarioAlcanzado && (
         <Stack gap={4}>
           <Alert color="red" variant="light" p="xs">
             <Text size="xs">🛑 Límite de pérdida diaria alcanzado: {limiteDiarioMotivos.join(' · ')}.</Text>
@@ -362,10 +377,12 @@ export function PosicionRapida({
         fullWidth
         color={esFicticiaReplay ? 'cyan' : undefined}
         loading={guardando}
-        disabled={Boolean(errorMonto) || bloqueadoHorario || bloqueadoLimite}
+        disabled={cargandoPlan || Boolean(errorMonto) || bloqueadoHorario || bloqueadoLimite}
         onClick={() => void enviar()}
       >
-        {esFicticiaReplay ? '🧪 Registrar posición FICTICIA' : '📌 Tomar posición'} en {ticker} ({direccion})
+        {cargandoPlan
+          ? `⏳ Cargando plan de ${ticker}…`
+          : `${esFicticiaReplay ? '🧪 Registrar posición FICTICIA' : '📌 Tomar posición'} en ${ticker} (${direccion})`}
       </Button>
     </Stack>
   );

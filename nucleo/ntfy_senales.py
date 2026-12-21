@@ -39,6 +39,8 @@ class NtfySenalesMixin:
         """Tras `procesar_cuadro`: envía el resumen de señales vigentes si cambiaron los ajustes, se volvió
         al marco, se reactivaron las señales, es la apertura o alguna señal dejó de estar vigente. Si ntfy
         falla, queda pendiente y se reintenta en el siguiente ciclo."""
+        if not getattr(self, "alertar_resumen", True):
+            return False
         ajustes = bool(getattr(self, "ajustes_cambiados", False))
         apertura = bool(getattr(self, "resumen_apertura", False)) and not ajustes
         terminadas = list(getattr(self, "senales_terminadas", []) or [])
@@ -98,15 +100,17 @@ class NtfySenalesMixin:
         desde: dict | None = None,
         fuera_de_alcance=(),
     ) -> bool | None:
-        """Un solo mensaje con todas las señales vigentes (COMPRA/VENTA, también desacelerando) del alcance
-        de las señales, y las que dejaron de estarlo. Las nuevas ya llegan aparte, marcadas con 🆕."""
-        if not self.alertar_senales or not self.puede_entregar_senales or cuadro_est is None:
+        """Un solo mensaje con las señales que ya estaban vigentes (COMPRA/VENTA, también desacelerando)
+        del alcance de las señales —excluyendo las nuevas que ya llegaron aparte marcadas con 🆕— y las
+        que dejaron de estarlo."""
+        if not self.alertar_senales or not getattr(self, "alertar_resumen", True) or not self.puede_entregar_senales or cuadro_est is None:
             return None
+        nuevas_set = {str(t).strip().upper() for t in (nuevas or ()) if str(t).strip()}
         filas = []
         for _, fila in cuadro_est.iterrows():
             ticker = str(fila.get("Ticker", "")).strip().upper()
             veredicto = str(fila.get("Veredicto", "")).strip().upper()
-            if not ticker or _es_estado_neutro_senal(veredicto):
+            if not ticker or ticker in nuevas_set or _es_estado_neutro_senal(veredicto):
                 continue
             direccion = "COMPRA" if veredicto.startswith("COMPRA") else "VENTA"
             if not self._permitido_por_alcance(ticker) or not self._senal_permitida(ticker, direccion):
@@ -117,6 +121,12 @@ class NtfySenalesMixin:
                 score = 0.0
             filas.append((-abs(score) if pd.notna(score) else 0.0, ticker, veredicto, score))
         filas.sort()
+        terminadas = [tuple(x) for x in terminadas or ()]
+        ya_no_lista = [str(t) for t in ya_no_vigentes or ()]
+        fuera_de_alcance = [tuple(x) for x in fuera_de_alcance or ()]
+        if not filas and not terminadas and not ya_no_lista and not fuera_de_alcance and nuevas_set:
+            # Todas las señales vigentes ya llegaron aparte como 🆕 y no hay bajas ni salidas de alcance.
+            return None
         desde = desde if isinstance(desde, dict) else {}
 
         def _linea(t: str, v: str, s) -> str:
@@ -131,14 +141,15 @@ class NtfySenalesMixin:
         # En la web y en el historial van todas; al móvil, las que quepan en un mensaje de ntfy.
         lineas_senales = [_linea(t, v, s) for _, t, v, s in filas]
         if not lineas_senales:
-            lineas_senales = ["Ninguna señal vigente con estos ajustes." if por_ajustes else "Ninguna señal vigente."]
+            if nuevas_set:
+                lineas_senales = ["Sin otras señales vigentes aparte de las nuevas."]
+            else:
+                lineas_senales = ["Ninguna señal vigente con estos ajustes." if por_ajustes else "Ninguna señal vigente."]
         # Grupos de activos tras las señales: en la web, un encabezado («… (N):») y un activo por línea, sin
         # recortar; al móvil, en una sola línea separada por comas (recortada si es muy larga).
-        terminadas = [tuple(x) for x in terminadas or ()]
-        fuera_de_alcance = [tuple(x) for x in fuera_de_alcance or ()]
         grupos = [
             ("Terminadas en esta vela", [f"{t} ({p} → {a})" for t, p, a in terminadas]),
-            ("Ya no vigentes con estos ajustes", [str(t) for t in ya_no_vigentes or ()]),
+            ("Ya no vigentes con estos ajustes", ya_no_lista),
             ("Siguen vigentes, pero ya no se avisan", [f"{t} ({v})" for t, v in fuera_de_alcance]),
         ]
         lineas = []
@@ -648,7 +659,10 @@ class NtfySenalesMixin:
             hubo_cambios = True
         # Si toca resumen, queda pendiente junto con este estado: si la página se recarga antes de
         # enviarlo, sale en la siguiente evaluación. `enviar_resumen_si_toca` lo borra al enviarlo.
-        if self.ajustes_cambiados or self.resumen_apertura or self.senales_terminadas or self.ya_no_vigentes:
+        if not getattr(self, "alertar_resumen", True):
+            if historial.pop(k_pendiente, None) is not None:
+                hubo_cambios = True
+        elif self.ajustes_cambiados or self.resumen_apertura or self.senales_terminadas or self.ya_no_vigentes:
             pend_ahora = {
                 "marco": marco,
                 "ajustes": bool(self.ajustes_cambiados),

@@ -113,6 +113,7 @@ export const ETIQUETAS_AJUSTES: Record<string, string> = {
   "ntfy_marcos_vigilados": "Marcos vigilados",
   "ntfy_solo_favoritos": "Notificar solo favoritos",
   "ntfy_alertar_desaceleracion": "Alertar desaceleración",
+  "ntfy_alertar_resumen": "Notificar resumen de señales",
   "ntfy_aviso_divergencia": "Alertar posible divergencia",
   "ntfy_alertar_posiciones": "Alertar SL, TP, +1R y desaceleración en posiciones",
   "ntfy_pos_alcance": "Posiciones: activos",

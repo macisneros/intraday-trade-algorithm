@@ -213,6 +213,7 @@ SECCIONES_PRESET: dict[str, dict] = {
         "claves": (
             "ntfy_activo",
             "ntfy_alertar_senales",
+            "ntfy_alertar_resumen",
             "ntfy_alertar_desaceleracion",
             "ntfy_alertar_posiciones",
             "ntfy_aviso_divergencia",

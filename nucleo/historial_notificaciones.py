@@ -103,8 +103,11 @@ def registrar(titulo: str, mensaje: str, canal: str, ahora: float | None = None)
                 canales = igual["canales"].split(",")
                 reciente = float(igual["creada"]) >= ahora - SEGUNDOS_MISMO_AVISO
                 pendiente_movil = CANAL_SIN_MOVIL in canales and "movil" not in canales
-                if reciente or pendiente_movil:
-                    # El mismo aviso: se suma el canal a su fila (o ya estaba y no se repite).
+                if pendiente_movil or (reciente and canal not in canales):
+                    # El mismo aviso por otro canal (móvil + navegador) o reintento de uno sin móvil:
+                    # se suma el canal a su fila en lugar de duplicarla. Si vuelve a dispararse por el
+                    # mismo canal (p. ej. al cambiar ajustes ida y vuelta en la misma vela), se inserta
+                    # como aviso nuevo para que el navegador lo vuelva a mostrar.
                     if canal not in canales:
                         con.execute(
                             "UPDATE notificaciones SET canales = ? WHERE id = ?",

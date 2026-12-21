@@ -133,24 +133,27 @@ body {
   padding: 1rem 1rem 2rem 1rem;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
   background: #1b1c22;
   color: #fafafa;
   border-left: 1px solid rgba(250, 250, 250, 0.15);
   box-shadow: -8px 0 24px rgba(0, 0, 0, 0.45);
 }
 
-/* Avisos flotantes (toasts) en esquina inferior derecha; se corren a la izquierda si el sidebar está abierto. */
+/* Avisos flotantes (toasts) ocupando todo el alto disponible con scroll vertical; se corren a la izquierda si el sidebar está abierto. */
 .notif-toast-stack {
   position: fixed;
   right: 40px;
-  bottom: 16px;
+  top: 12px;
   z-index: 430;
   width: min(360px, calc(100vw - 56px));
-  max-height: 70vh;
+  max-height: calc(100vh - 24px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  padding-right: 2px;
   transition: right 180ms ease;
 }
 
@@ -158,7 +161,16 @@ body {
   right: calc(min(370px, calc(100vw - 44px)) + 40px);
 }
 
+.notif-toast-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  flex-shrink: 0;
+  padding-bottom: 2px;
+}
+
 .notif-toast-card {
+  flex-shrink: 0;
   background: rgba(27, 28, 34, 0.96);
   border: 1px solid rgba(250, 250, 250, 0.16);
   border-left: 4px solid #4dabf7;

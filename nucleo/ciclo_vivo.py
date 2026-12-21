@@ -264,9 +264,10 @@ def params_notif_de_marco(params: dict, marco: str) -> dict:
 
 
 def firma_notificaciones(foto: dict) -> str:
-    """A quién y qué se avisa: casillas, alcances, tipos y activos de señales, desaceleración y quiebres,
-    divergencias, posiciones y movimientos fuertes (con su dirección y % mínimo), de cada marco vigilado.
-    Si cambian en la interfaz, el motor reevalúa sin esperar al siguiente cierre de vela."""
+    """A quién y qué se avisa: canales, interruptor maestro, casillas, alcances, tipos y activos de señales,
+    desaceleración y quiebres, divergencias, posiciones, alertas de precio y movimientos fuertes (con su
+    dirección y % mínimo), de cada marco vigilado. Si cambian en la interfaz, el motor reevalúa sin esperar
+    al siguiente cierre de vela."""
     import json
 
     from nucleo import alcances_avisos, config_por_marco
@@ -274,9 +275,19 @@ def firma_notificaciones(foto: dict) -> str:
     foto = foto or {}
     params = foto.get("params") or {}
     generales = (
+        "ntfy_activo",
+        "ntfy_movil_senales",
+        "browser_notif_senales",
+        "ntfy_marcos_vigilados",
+        "ntfy_alertar_resumen",
         "ntfy_alertar_desaceleracion",
         "ntfy_alertar_posiciones",
         "ntfy_aviso_divergencia",
+        "deteccion_divergencia_activa",
+        "ntfy_alertas_precio",
+        "ntfy_movil_alertas",
+        "browser_notif_alertas",
+        "ntfy_mov_pct",
         *alcances_avisos.CLAVES_CFG,
     )
     partes: list = [{k: params.get(k) for k in generales}]
@@ -288,6 +299,32 @@ def firma_notificaciones(foto: dict) -> str:
         # Con «Solo favoritos» en algún aviso, cambiar la lista de favoritos también cuenta.
         texto += json.dumps(sorted(foto.get("favoritos_ntfy") or []))
     return texto
+
+
+def firma_eval_vigilados(foto: dict) -> str:
+    """Firma de evaluación de todos los marcos vigilados (incluidos los que no se están viendo en la
+    interfaz) y del `estado_ui` relevante (ponderación, búsqueda 1D, objetivo +R…). Así, cambiar
+    Ajustes Avanzados o Stop/R:R de cualquier marco vigilado hace que el motor reevalúe en ~3 s."""
+    import json
+
+    foto = foto or {}
+    params = foto.get("params") or {}
+    estado_ui = {
+        k: v
+        for k, v in (foto.get("estado_ui") or {}).items()
+        if not str(k).startswith("_")
+    }
+    vigilados: dict[str, str] = {}
+    for m in marcos_vigilados(params):
+        ev = evaluacion_de_marco(params, foto, m)
+        if ev is not None:
+            vigilados[m] = ev[2]
+    return json.dumps(
+        {"estado_ui": estado_ui, "vigilados": vigilados},
+        sort_keys=True,
+        default=str,
+        ensure_ascii=False,
+    )
 
 
 def avisar_movimientos(notificador, params: dict, datos_mtf: dict) -> int:
@@ -353,7 +390,7 @@ def evaluacion_de_marco(params: dict, foto: dict, marco: str) -> tuple[dict, dic
     guardados (se guardan al visitarlo en la interfaz)."""
     import json
 
-    from nucleo import config_por_marco
+    from nucleo import ajustes_avanzados, config_por_marco
     from nucleo.esquema_heatmaps_macro import estilo_activo
 
     estado_ui = dict(foto.get("estado_ui") or {})
@@ -367,7 +404,9 @@ def evaluacion_de_marco(params: dict, foto: dict, marco: str) -> tuple[dict, dic
         params_m = {**params, **ent["params"], "marco": marco, "estilo_marco": estilo_activo(marco)}
         # Activos, tipo de señal y avisos de las notificaciones de ese marco.
         params_m.update(config_por_marco.normalizar_ntfy(params.get(config_por_marco.CLAVE_NTFY)).get(marco) or {})
-        estado_ui = {**estado_ui, **ent["estado_ui"]}
+        # No arrastrar pesos ni búsqueda 1D del marco visible hacia otros marcos vigilados.
+        estado_base = {k: v for k, v in estado_ui.items() if k not in ajustes_avanzados._ESTADO_UI}
+        estado_ui = {**estado_base, **ent["estado_ui"]}
         # Solo se evalúan los activos que ese marco puede notificar (el marco que se ve se evalúa entero
         # porque la tabla lo necesita).
         notificables = tickers_notificables(params_m, foto)
@@ -436,6 +475,7 @@ def _crear_notificador(foto: dict, params: dict):
         tipo_senal=str(params.get("ntfy_tipo_senal", "Ambas")),
         reglas_tickers=params.get("ntfy_reglas_tickers", {}),
         alertar_senales=bool(params.get("ntfy_alertar_senales", True)),
+        alertar_resumen=bool(params.get("ntfy_alertar_resumen", True)),
         alcances_avisos=params,
         registrar_historial=True,
         alertar_desaceleracion=bool(

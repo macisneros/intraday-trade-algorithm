@@ -202,6 +202,16 @@ export function BarraReplay({
                   {datos.etiqueta_salto}
                 </Button>
               </Button.Group>
+              <Button
+                size="xs"
+                color="red"
+                variant="light"
+                disabled={ocupado}
+                onClick={() => void aplicar({ modo_replay: false })}
+                title="Salir de Modo Replay y volver a vivo"
+              >
+                ⏹️ Salir a vivo
+              </Button>
               {ocupado ? (
                 <Text size="xs" c="dimmed">
                   ⏳

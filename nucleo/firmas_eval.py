@@ -60,6 +60,7 @@ CLAVES_IGNORAR_EVAL = frozenset({
     "ntfy_alertar_posiciones",
     "ntfy_aviso_divergencia",
     "ntfy_alertar_senales",
+    "ntfy_alertar_resumen",
     *alcances_avisos.CLAVES_CFG,
     "ntfy_mov_activo",
     "ntfy_mov_direccion",

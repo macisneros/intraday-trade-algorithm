@@ -42,6 +42,7 @@ class NtfyNotifierBase(
         alertar_posiciones: bool = True,
         aviso_divergencia: bool = False,
         alertar_senales: bool = True,
+        alertar_resumen: bool = True,
         alcances_avisos: dict | None = None,
         registrar_historial: bool = False,
         modo_async: bool = False,
@@ -86,6 +87,7 @@ class NtfyNotifierBase(
                     self.tickers_especificos.add(tk)
         # Señales nuevas de COMPRA/VENTA (desaceleración, divergencia y posiciones tienen su propia casilla).
         self.alertar_senales = bool(alertar_senales)
+        self.alertar_resumen = bool(alertar_resumen)
         self.alertar_desaceleracion = bool(alertar_desaceleracion)
         # Activos y tipo propios de desaceleración, divergencia y posiciones (sin ellos, heredan los de las señales).
         self.alcances_avisos = alcances_avisos_mod.normalizar_config(

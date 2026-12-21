@@ -199,9 +199,10 @@ export function SeccionNotificaciones({
   const ntfyActivo = Boolean(g.ntfy_activo ?? true);
   const movilOn = Boolean(g.ntfy_movil_senales ?? true);
   const navOn = Boolean(g.browser_notif_senales ?? false);
+  const resumenOn = Boolean(g.ntfy_alertar_resumen ?? true);
   const vigilados = (g.ntfy_marcos_vigilados as string[] | undefined) ?? [];
   const marcoVigilado = vigilados.includes(marco);
-  const deshabSenales = !ntfyActivo || replayActivo;
+  const deshabSenales = !ntfyActivo;
   const deshabMarco = deshabSenales || !marcoVigilado;
 
   const desacActiva = Boolean(g.ntfy_alertar_desaceleracion ?? true);
@@ -293,23 +294,16 @@ export function SeccionNotificaciones({
 
   return (
     <Stack gap="xs">
-      <Ayuda
-        texto={
-          replayActivo
-            ? 'Pausado temporalmente mientras Modo Replay está activo.'
-            : 'Envía una notificación vía ntfy cuando un activo pasa a veredicto COMPRA o VENTA.'
-        }
-      >
+      <Ayuda texto="Envía una notificación vía ntfy cuando un activo pasa a veredicto COMPRA o VENTA.">
         <Switch
           label="Activar notificaciones"
           checked={ntfyActivo}
-          disabled={replayActivo}
           onChange={(e) => onCambioGeneral({ ntfy_activo: e.currentTarget.checked })}
         />
       </Ayuda>
       {replayActivo && (
         <Text size="xs" c="dimmed">
-          ⏸️ Notificaciones pausadas mientras Modo Replay está activo.
+          ⏪ En Modo Replay no se generan notificaciones del replay; las notificaciones en vivo siguen activas.
         </Text>
       )}
 
@@ -335,7 +329,21 @@ export function SeccionNotificaciones({
           onChange={(e) => onCambioGeneral({ browser_notif_senales: e.currentTarget.checked })}
         />
       </Ayuda>
-      {ntfyActivo && !replayActivo && !movilOn && !navOn && (
+      <Ayuda
+        texto={
+          'Envía un resumen consolidado de señales vigentes (y las que dejaron de estarlo) al abrir la sesión, ' +
+          'cambiar ajustes, volver a un marco o reactivar las notificaciones. Desactívalo si solo quieres avisos ' +
+          'individuales de señales nuevas.'
+        }
+      >
+        <Checkbox
+          label="📋 Notificar resumen de señales"
+          checked={resumenOn}
+          disabled={deshabSenales || (!movilOn && !navOn)}
+          onChange={(e) => onCambioGeneral({ ntfy_alertar_resumen: e.currentTarget.checked })}
+        />
+      </Ayuda>
+      {ntfyActivo && !movilOn && !navOn && (
         <Text size="xs" c="dimmed">
           ℹ️ Activa al menos un canal (app móvil o navegador) para recibir notificaciones.
         </Text>

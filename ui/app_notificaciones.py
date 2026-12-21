@@ -146,6 +146,7 @@ def procesar_notificaciones(
         tipo_senal=ntfy_tipo_senal,
         reglas_tickers=ntfy_reglas_tickers,
         alertar_senales=bool(params.get("ntfy_alertar_senales", True)),
+        alertar_resumen=bool(params.get("ntfy_alertar_resumen", True)),
         alcances_avisos=params,
         registrar_historial=True,
         alertar_desaceleracion=bool(

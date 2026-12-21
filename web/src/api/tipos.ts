@@ -936,13 +936,19 @@ export interface EstadoReplayResponse {
   grabar_direccion: string;
   n_senales_guardadas: number;
   en_curso: boolean;
+  marcos_en_curso?: string[];
   trabajo_retro: TrabajoRetro | null;
+  trabajos_retro?: TrabajoRetro[];
 }
 
 export interface IniciarRetroResponse {
   ok: boolean;
   iniciado: boolean;
+  marcos?: string[];
   velas_estimadas: number;
+  velas_por_marco?: Record<string, number>;
   etiqueta_destino: string;
+  omitidos_en_curso?: string[];
   trabajo_retro: TrabajoRetro | null;
+  trabajos_retro?: TrabajoRetro[];
 }

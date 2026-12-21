@@ -835,6 +835,127 @@ class SignalHistoryManager:
         return resumen_macro, resumen_avanzados, json.dumps(snapshot, ensure_ascii=False)
 
     @staticmethod
+    def _firma_config_desde_snapshot(
+        snap_raw: str | dict | None,
+        *,
+        ajustes_txt: str = "",
+        contexto_txt: str = "",
+        objetivo_r: str = "",
+        metodo_r: str = "",
+    ) -> str:
+        """Firma canónica de la configuración con la que se tomó una señal (ajustes avanzados,
+        contexto macro —sin `mult_macro` derivado de la vela— y configuración de 1R/+R)."""
+        obj = None
+        if isinstance(snap_raw, dict):
+            obj = snap_raw
+        elif isinstance(snap_raw, str) and snap_raw.strip():
+            try:
+                parsed = json.loads(snap_raw)
+                if isinstance(parsed, dict):
+                    obj = parsed
+            except Exception:
+                obj = None
+        if isinstance(obj, dict) and obj:
+            cm = obj.get("contexto_macro")
+            cm_norm = (
+                {k: v for k, v in cm.items() if k != "mult_macro"}
+                if isinstance(cm, dict)
+                else {}
+            )
+            av = obj.get("ajustes_avanzados") if isinstance(obj.get("ajustes_avanzados"), dict) else {}
+            cr = obj.get("config_r") if isinstance(obj.get("config_r"), dict) else {}
+            return json.dumps(
+                {"contexto_macro": cm_norm, "ajustes_avanzados": av, "config_r": cr},
+                sort_keys=True,
+                default=str,
+                ensure_ascii=False,
+            )
+        return json.dumps(
+            {
+                "ajustes_avanzados": str(ajustes_txt or "").strip(),
+                "contexto_macro": str(contexto_txt or "").strip(),
+                "objetivo_r": str(objetivo_r or "").strip(),
+                "metodo_r": str(metodo_r or "").strip(),
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+
+    @classmethod
+    def _firma_config_actual(cls, params: dict | None, marco: str) -> str:
+        """Firma canónica de la configuración vigente (mismo formato que `_firma_config_desde_snapshot`)."""
+        from advisor.calibracion_probabilidad import resolver_config_r_calibracion
+
+        marco_str = str(marco or "5m").strip()
+        cfg_r_sig = resolver_config_r_calibracion(params)
+        config_r_snapshot = {
+            "objetivo_r": float(cfg_r_sig.get("objetivo_r", 1.0) or 1.0),
+            "gestion_riesgo_activa": bool(cfg_r_sig.get("gestion_riesgo_activa", False)),
+            **{
+                k: v
+                for k, v in (cfg_r_sig.get("sl_cfg") or {}).items()
+                if k != "delta_sl_pct"
+            },
+        }
+        ctx_txt, av_txt, cfg_json = cls.construir_snapshot_config(params=params, marco=marco_str)
+        snap_obj = None
+        if cfg_json:
+            try:
+                parsed = json.loads(cfg_json)
+                if isinstance(parsed, dict):
+                    parsed["config_r"] = config_r_snapshot
+                    snap_obj = parsed
+            except Exception:
+                snap_obj = None
+        return cls._firma_config_desde_snapshot(
+            snap_obj,
+            ajustes_txt=av_txt,
+            contexto_txt=ctx_txt,
+            objetivo_r=str(cfg_r_sig.get("etiqueta_r", "+1R") or "+1R").strip(),
+            metodo_r=str(cfg_r_sig.get("metodo_sl", "ATR + Piso mínimo") or "ATR + Piso mínimo").strip(),
+        )
+
+    @classmethod
+    def _claves_existentes_para_config(
+        cls,
+        hist: pd.DataFrame,
+        firma_cfg: str | None,
+    ) -> set[tuple[str, str, str, str]]:
+        """Devuelve las claves `(fecha_ny, marco, ticker, veredicto)` ya grabadas cuya configuración
+        coincide con `firma_cfg` (si `firma_cfg` es None, devuelve todas sin distinguir configuración)."""
+        claves: set[tuple[str, str, str, str]] = set()
+        if hist is None or hist.empty:
+            return claves
+        if firma_cfg is None:
+            claves.update(
+                zip(
+                    hist["fecha_ny"].astype(str).str.strip(),
+                    hist["marco"].astype(str).str.strip(),
+                    hist["ticker"].astype(str).str.strip().str.upper(),
+                    hist["veredicto"].astype(str).str.strip().str.upper(),
+                )
+            )
+            return claves
+        for _, row in hist.iterrows():
+            firma_row = cls._firma_config_desde_snapshot(
+                row.get("config_snapshot"),
+                ajustes_txt=str(row.get("ajustes_avanzados", "") or ""),
+                contexto_txt=str(row.get("contexto_macro", "") or ""),
+                objetivo_r=str(row.get("objetivo_r", "") or ""),
+                metodo_r=str(row.get("metodo_r", "") or ""),
+            )
+            if firma_row == firma_cfg:
+                claves.add(
+                    (
+                        str(row.get("fecha_ny", "")).strip(),
+                        str(row.get("marco", "")).strip(),
+                        str(row.get("ticker", "")).strip().upper(),
+                        str(row.get("veredicto", "")).strip().upper(),
+                    )
+                )
+        return claves
+
+    @staticmethod
     def resolver_tickers_permitidos_grabacion(
         alcance: str,
         tickers_especificos: list[str] | tuple[str, ...] | set[str] | None = None,
@@ -901,21 +1022,19 @@ class SignalHistoryManager:
             # Sin poder leer lo ya grabado no se graba nada (se reintenta en la siguiente vela).
             _log.warning("No se graban señales: no se pudo leer el historial (%s)", exc)
             return 0
+        marco_str = str(marco or "5m").strip()
+        firma_cfg_actual = (
+            cls._firma_config_actual(params, marco_str)
+            if isinstance(params, dict) and params
+            else None
+        )
         claves_existentes: set[tuple[str, str, str, str]] = set()
         if isinstance(claves_suprimidas, (set, list, tuple)):
             claves_existentes.update(claves_suprimidas)
         if not hist.empty:
-            claves_existentes.update(
-                zip(
-                    hist["fecha_ny"].astype(str).str.strip(),
-                    hist["marco"].astype(str).str.strip(),
-                    hist["ticker"].astype(str).str.strip().str.upper(),
-                    hist["veredicto"].astype(str).str.strip().str.upper(),
-                )
-            )
+            claves_existentes.update(cls._claves_existentes_para_config(hist, firma_cfg_actual))
 
         nuevas_filas: list[dict] = []
-        marco_str = str(marco or "5m").strip()
         from advisor.calibracion_probabilidad import resolver_config_r_calibracion
 
         cfg_r_sig = resolver_config_r_calibracion(params)
@@ -1209,6 +1328,11 @@ class SignalHistoryManager:
             if tk in datos_mtf_eval and (permitidos_set is None or tk in permitidos_set)
         ]
         marco_str = str(marco or "5m").strip()
+        firma_cfg_actual = (
+            cls._firma_config_actual(p_base, marco_str)
+            if isinstance(p_base, dict) and p_base
+            else None
+        )
 
         def _claves_grabadas() -> set[tuple[str, str, str, str]]:
             claves: set[tuple[str, str, str, str]] = set()
@@ -1216,14 +1340,7 @@ class SignalHistoryManager:
                 claves.update(claves_suprimidas)
             hist_c = cls.cargar_historial()
             if not hist_c.empty:
-                claves.update(
-                    zip(
-                        hist_c["fecha_ny"].astype(str).str.strip(),
-                        hist_c["marco"].astype(str).str.strip(),
-                        hist_c["ticker"].astype(str).str.strip().str.upper(),
-                        hist_c["veredicto"].astype(str).str.strip().str.upper(),
-                    )
-                )
+                claves.update(cls._claves_existentes_para_config(hist_c, firma_cfg_actual))
             return claves
 
         claves_ya = _claves_grabadas()

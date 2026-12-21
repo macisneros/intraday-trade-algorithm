@@ -35,7 +35,7 @@ export function ToastsNotificaciones({ toasts, sidebarAbierto, onCerrar, onCerra
       aria-live="polite"
     >
       {toasts.length > 1 && (
-        <Group justify="flex-end">
+        <Group justify="flex-end" className="notif-toast-header">
           <Button size="compact-xs" variant="default" onClick={onCerrarTodos}>
             Cerrar todos ({toasts.length})
           </Button>

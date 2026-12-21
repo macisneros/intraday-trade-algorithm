@@ -378,6 +378,7 @@ def _valores_por_defecto() -> dict:
         "consenso_mtf_estricto": bool(getattr(config, "CONSENSO_MTF_ESTRICTO", True)),
         "ntfy_activo": True,
         "ntfy_alertar_senales": True,
+        "ntfy_alertar_resumen": True,
         "ntfy_alertar_desaceleracion": bool(
             getattr(config, "NTFY_ALERTAR_DESACELERACION", True)
         ),
