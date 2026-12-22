@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useHayCapaBloqueo } from '../util/useHayCapaBloqueo';
 import {
   ActionIcon,
   Alert,
@@ -38,6 +39,8 @@ interface Props {
 
 export function SeccionPresets({ valoresVivos, onAplicado }: Props) {
   const { marco: marcoDestino } = useMarcoGlobal();
+  // Con una capa de carga que bloquea la interfaz no se aplican ni deshacen Chunckies.
+  const hayCapaBloqueo = useHayCapaBloqueo();
   const condViva = useCondicionesVivas();
   const [datos, setDatos] = useState<PresetsResponse | null>(null);
   const [cargando, setCargando] = useState(true);
@@ -130,7 +133,7 @@ export function SeccionPresets({ valoresVivos, onAplicado }: Props) {
   };
 
   const aplicar = async () => {
-    if (!seleccionados.length) return;
+    if (!seleccionados.length || hayCapaBloqueo) return;
     setOcupado(true);
     setFeedback(null);
     try {
@@ -155,6 +158,7 @@ export function SeccionPresets({ valoresVivos, onAplicado }: Props) {
   };
 
   const deshacer = async () => {
+    if (hayCapaBloqueo) return;
     setOcupado(true);
     setFeedback(null);
     try {
@@ -335,13 +339,15 @@ export function SeccionPresets({ valoresVivos, onAplicado }: Props) {
             size="xs"
             variant="light"
             loading={ocupado}
-            disabled={!seleccionados.length || (editandoNombre !== null && seleccionados.includes(editandoNombre))}
+            disabled={
+              hayCapaBloqueo || !seleccionados.length || (editandoNombre !== null && seleccionados.includes(editandoNombre))
+            }
             onClick={() => void aplicar()}
           >
             ⚡ Aplicar {seleccionados.length || ''} Chunckie{seleccionados.length === 1 ? '' : 's'} en {marcoDestino}
           </Button>
           {puedeDeshacer && (
-            <Button size="xs" variant="default" loading={ocupado} onClick={() => void deshacer()}>
+            <Button size="xs" variant="default" loading={ocupado} disabled={hayCapaBloqueo} onClick={() => void deshacer()}>
               ↩️ Deshacer último cambio
             </Button>
           )}
