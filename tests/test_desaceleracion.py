@@ -24,10 +24,18 @@ from intraday_advisor import MultiTimeframeIntradayAdvisor
 from replay_engine import recortar_datos_mtf_en_instante
 from signal_history import SignalHistoryManager
 from stop_loss_calculator import es_veredicto_accionable
-from ui.charts_view import IntradayChartsView
-from ui.notifications_ntfy import NtfyNotifier
-from ui.state_manager import IntradayStateManager
-from ui.tab_decision_view import TabDecisionView
+from nucleo.cuadro_ejecucion import obtener_columnas_visibles
+from nucleo.notificador_ntfy import NtfyNotifierBase as NtfyNotifier
+from nucleo import config_persistencia as _config_persistencia
+from nucleo import config_schema as _config_schema
+
+
+class ConfigNucleo:
+    """Lectura/guardado de la configuración directamente sobre nucleo/ (antes, fachada de la interfaz Streamlit)."""
+
+    cargar_configuracion = staticmethod(_config_persistencia.cargar_configuracion)
+    guardar_configuracion = staticmethod(_config_persistencia.guardar_configuracion)
+    _valores_por_defecto = staticmethod(_config_schema._valores_por_defecto)
 
 
 def _crear_df_sintetico(
@@ -354,7 +362,7 @@ class TestDesaceleracionTendencia(unittest.TestCase):
 
     def test_signal_history_snapshot_e_ignora_desacelerando(self):
         """El historial incluye la config de desaceleración en el snapshot y no graba avisos de salida."""
-        params = IntradayStateManager._valores_por_defecto()
+        params = ConfigNucleo._valores_por_defecto()
         params["deteccion_desaceleracion_activa"] = True
         params["sensibilidad_desaceleracion"] = "Alta precisión"
         _, av_txt, cfg_json = SignalHistoryManager.construir_snapshot_config(params, marco="5m")
@@ -422,10 +430,6 @@ class TestDesaceleracionTendencia(unittest.TestCase):
                 return True
 
             with patch.object(ntfy, "enviar", side_effect=fake_enviar):
-                import streamlit as st
-
-                st.session_state.pop("test_ntfy_hist", None)
-
                 df1 = pd.DataFrame([{"Ticker": "NVDA", "Veredicto": "COMPRA", "Score_Total": 8.5, "RVOL": 1.4, "Impulso": "Acelerando"}])
                 mtf1 = {"NVDA": {"5m": pd.DataFrame({"Close": [100]}, index=pd.to_datetime(["2026-12-01 10:00"]))}}
                 self.assertEqual(ntfy.procesar_cuadro(df1, "5m", mtf1, estado_key="test_ntfy_hist"), 1)
@@ -476,53 +480,30 @@ class TestDesaceleracionTendencia(unittest.TestCase):
         self.assertIn(ESTADO_COMPRA, estados[idx_desac + 1 :])
         self.assertEqual(estados[-1], ESTADO_COMPRA)
 
-    def test_ui_estilos_grafico_4colores_y_persistencia_csv(self):
-        self.assertIn("#f9a825", TabDecisionView._estilizar_veredicto(ESTADO_COMPRA_DESAC))
-        self.assertIn("#ef6c00", TabDecisionView._estilizar_veredicto(ESTADO_VENTA_DESAC))
-        cols_all = TabDecisionView._obtener_columnas_visibles({"estructura": True, "veredicto": True})
+    def test_columnas_visibles_y_persistencia_csv(self):
+        cols_all = obtener_columnas_visibles({"estructura": True, "veredicto": True})
         self.assertEqual(
             cols_all[cols_all.index("Regimen") : cols_all.index("Impulso") + 1],
             ["Regimen", "Setup", "Ext_ATR", "Espacio", "Objetivo_R", "Metodo_R", "Impulso"],
         )
         self.assertEqual(cols_all[-3:], ["Confluencia", "Prob_1R", "Veredicto"])
-        self.assertIn("ATR", TabDecisionView._obtener_columnas_visibles({"volumen": True, "estructura": False, "metricas": False}))
-        self.assertNotIn("Ext_ATR", TabDecisionView._obtener_columnas_visibles({"metricas": True, "estructura": False}))
-        cols_ver = TabDecisionView._obtener_columnas_visibles({"estructura": False, "veredicto": True})
+        self.assertIn("ATR", obtener_columnas_visibles({"volumen": True, "estructura": False, "metricas": False}))
+        self.assertNotIn("Ext_ATR", obtener_columnas_visibles({"metricas": True, "estructura": False}))
+        cols_ver = obtener_columnas_visibles({"estructura": False, "veredicto": True})
         self.assertNotIn("Impulso", cols_ver)
-
-        df = _crear_df_sintetico([100, 102, 105, 104, 102, 99, 96, 98, 101])
-        df["Squeeze_Mom"] = [1.0, 2.0, 3.0, 2.0, 1.0, -1.0, -3.0, -2.0, 0.5]
-        df["Squeeze_On"] = [True, True, False, False, False, False, False, True, False]
-        fig = IntradayChartsView.graficar_velas_mtf(df, "TEST", "5m")
-        sqz_trace = [t for t in fig.data if t.name == "Squeeze Mom"][0]
-        colores = list(sqz_trace.marker.color)
-        self.assertIn("#00e676", colores)
-        self.assertIn("#2e7d32", colores)
-        self.assertIn("#ff1744", colores)
-        self.assertIn("#8e2438", colores)
-        # Conserva los puntos Squeeze On/Off propios de day_trading_bug_fix
-        sqz_dots = [t for t in fig.data if t.name == "Squeeze On/Off"]
-        self.assertEqual(len(sqz_dots), 1)
 
         with tempfile.TemporaryDirectory() as tmp:
             csv_path = os.path.join(tmp, "test_cfg.csv")
             with patch.dict(os.environ, {"TRADING_CONFIG_CSV": csv_path}):
-                params = IntradayStateManager._valores_por_defecto()
+                params = ConfigNucleo._valores_por_defecto()
                 params["deteccion_desaceleracion_activa"] = True
                 params["sensibilidad_desaceleracion"] = "Alta precisión"
                 params["ntfy_alertar_desaceleracion"] = False
-                IntradayStateManager.guardar_configuracion(params)
-                cargado = IntradayStateManager.cargar_configuracion()
+                ConfigNucleo.guardar_configuracion(params)
+                cargado = ConfigNucleo.cargar_configuracion()
                 self.assertTrue(cargado["deteccion_desaceleracion_activa"])
                 self.assertEqual(cargado["sensibilidad_desaceleracion"], "Alta precisión")
                 self.assertFalse(cargado["ntfy_alertar_desaceleracion"])
-
-    def test_ui_app_sys_path_guard(self):
-        app_path = os.path.join(ROOT_DIR, "ui", "app.py")
-        with open(app_path, encoding="utf-8") as fh:
-            src = fh.read()
-        self.assertIn("_ROOT_DIR = str(Path(__file__).resolve().parent.parent)", src)
-        self.assertIn("sys.path.insert(0, _ROOT_DIR)", src)
 
     def test_cierre_automatico_desacelerando_confluencia_impulso_y_logica_o(self):
         """Prueba extensión opcional de cierre: apagada, solo Confluencia, solo Impulso y primera condición (O)."""
@@ -720,7 +701,7 @@ class TestDesaceleracionTendencia(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             csv_path = os.path.join(tmp, "cfg_desac_sal.csv")
             with patch.dict(os.environ, {"TRADING_CONFIG_CSV": csv_path}):
-                params = IntradayStateManager._valores_por_defecto()
+                params = ConfigNucleo._valores_por_defecto()
                 self.assertFalse(params["desac_salida_personalizada_activa"])
                 self.assertEqual(params["desac_umbral_impulso_salida"], 20.0)
                 params["desac_salida_personalizada_activa"] = True
@@ -728,8 +709,8 @@ class TestDesaceleracionTendencia(unittest.TestCase):
                 params["desac_umbral_confluencia_salida"] = 3.25
                 params["desac_salida_por_impulso"] = True
                 params["desac_umbral_impulso_salida"] = 25.0
-                IntradayStateManager.guardar_configuracion(params)
-                cargado = IntradayStateManager.cargar_configuracion()
+                ConfigNucleo.guardar_configuracion(params)
+                cargado = ConfigNucleo.cargar_configuracion()
                 self.assertTrue(cargado["desac_salida_personalizada_activa"])
                 self.assertTrue(cargado["desac_salida_por_confluencia"])
                 self.assertEqual(cargado["desac_umbral_confluencia_salida"], 3.25)
@@ -738,8 +719,8 @@ class TestDesaceleracionTendencia(unittest.TestCase):
 
                 # Verifica rango completo 0-100% en persistencia CSV
                 params["desac_umbral_impulso_salida"] = 75.0
-                IntradayStateManager.guardar_configuracion(params)
-                cargado_75 = IntradayStateManager.cargar_configuracion()
+                ConfigNucleo.guardar_configuracion(params)
+                cargado_75 = ConfigNucleo.cargar_configuracion()
                 self.assertEqual(cargado_75["desac_umbral_impulso_salida"], 75.0)
                 params["desac_umbral_impulso_salida"] = 25.0
 
@@ -750,56 +731,6 @@ class TestDesaceleracionTendencia(unittest.TestCase):
         self.assertEqual(snap["desac_umbral_confluencia_salida"], 3.25)
         self.assertTrue(snap["desac_salida_por_impulso"])
         self.assertEqual(snap["desac_umbral_impulso_salida"], 25.0)
-
-    def test_replay_cache_sincroniza_agregar_y_quitar_activos(self):
-        """En Modo Replay, agregar o quitar activos debe reflejarse de inmediato sin recorte obsoleto."""
-        from ui.app import IntradayDashboardApp
-
-        df_spy = _crear_df_sintetico([500.0 + i * 0.2 for i in range(40)])
-        df_nvda = _crear_df_sintetico([120.0 + i * 0.3 for i in range(40)])
-        df_coin = _crear_df_sintetico([200.0 + i * 0.4 for i in range(40)])
-        ts_corte = df_spy.index[25].isoformat()
-        base_key = (("5m", False, True, "10d", 25, "", ""), "5m", ts_corte, 0)
-
-        raw_inicial = {
-            "SPY": {"5m": df_spy},
-            "NVDA": {"5m": df_nvda},
-        }
-        snap1 = IntradayDashboardApp._obtener_datos_replay_cacheados(
-            datos_mtf_raw=raw_inicial,
-            replay_ts_iso=ts_corte,
-            marco_activo="5m",
-            base_key_replay=base_key,
-            cache_snap=None,
-        )
-        self.assertEqual(set(snap1.keys()), {"SPY", "NVDA"})
-        self.assertEqual(snap1["NVDA"]["5m"].index[-1], df_spy.index[25])
-
-        # Agregar COIN con la misma cache key (SPY no cambió) debe recortarlo e incluirlo
-        raw_con_coin = {**raw_inicial, "COIN": {"5m": df_coin}}
-        snap2 = IntradayDashboardApp._obtener_datos_replay_cacheados(
-            datos_mtf_raw=raw_con_coin,
-            replay_ts_iso=ts_corte,
-            marco_activo="5m",
-            base_key_replay=base_key,
-            cache_snap=(base_key, snap1),
-        )
-        self.assertEqual(set(snap2.keys()), {"SPY", "NVDA", "COIN"})
-        self.assertEqual(snap2["COIN"]["5m"].index[-1], df_spy.index[25])
-        self.assertIs(snap2["SPY"], snap1["SPY"])
-
-        # Quitar NVDA con la misma cache key debe removerlo de inmediato del snapshot
-        raw_sin_nvda = {"SPY": {"5m": df_spy}, "COIN": {"5m": df_coin}}
-        snap3 = IntradayDashboardApp._obtener_datos_replay_cacheados(
-            datos_mtf_raw=raw_sin_nvda,
-            replay_ts_iso=ts_corte,
-            marco_activo="5m",
-            base_key_replay=base_key,
-            cache_snap=(base_key, snap2),
-        )
-        self.assertEqual(set(snap3.keys()), {"SPY", "COIN"})
-        self.assertNotIn("NVDA", snap3)
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

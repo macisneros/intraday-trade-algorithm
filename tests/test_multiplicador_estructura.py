@@ -16,7 +16,16 @@ from advisor.contexto_evaluador import ContextoMercadoMixin
 from advisor.desaceleracion import _construir_series_historicas
 from intraday_advisor import MultiTimeframeIntradayAdvisor
 from signal_history import SignalHistoryManager
-from ui.state_manager import IntradayStateManager
+from nucleo import config_persistencia as _config_persistencia
+from nucleo import config_schema as _config_schema
+
+
+class ConfigNucleo:
+    """Lectura/guardado de la configuración directamente sobre nucleo/ (antes, fachada de la interfaz Streamlit)."""
+
+    cargar_configuracion = staticmethod(_config_persistencia.cargar_configuracion)
+    guardar_configuracion = staticmethod(_config_persistencia.guardar_configuracion)
+    _valores_por_defecto = staticmethod(_config_schema._valores_por_defecto)
 
 
 def _crear_df_sintetico(
@@ -374,7 +383,7 @@ class TestModuladoresConfluencia(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             csv_path = os.path.join(tmp, "cfg_mods.csv")
             with patch.dict(os.environ, {"TRADING_CONFIG_CSV": csv_path}):
-                params = IntradayStateManager._valores_por_defecto()
+                params = ConfigNucleo._valores_por_defecto()
                 self.assertTrue(params["moduladores_confluencia_activos"])
                 self.assertTrue(params["mod_confluencia_regimen"])
                 self.assertTrue(params["mod_confluencia_setup"])
@@ -390,8 +399,8 @@ class TestModuladoresConfluencia(unittest.TestCase):
                 params["mod_confluencia_setup_guardado"] = False
                 params["mod_confluencia_rvol_guardado"] = False
                 params["mod_confluencia_ext_espacio_guardado"] = True
-                IntradayStateManager.guardar_configuracion(params)
-                cargado = IntradayStateManager.cargar_configuracion()
+                ConfigNucleo.guardar_configuracion(params)
+                cargado = ConfigNucleo.cargar_configuracion()
                 self.assertFalse(cargado["moduladores_confluencia_activos"])
                 self.assertTrue(cargado["mod_confluencia_regimen"])
                 self.assertFalse(cargado["mod_confluencia_setup"])
@@ -402,7 +411,7 @@ class TestModuladoresConfluencia(unittest.TestCase):
                 pd.DataFrame(
                     [{"parametro": "mult_estructura_activo", "valor": "False"}]
                 ).to_csv(csv_path, index=False)
-                migrado = IntradayStateManager.cargar_configuracion()
+                migrado = ConfigNucleo.cargar_configuracion()
                 self.assertFalse(migrado["mod_confluencia_regimen"])
                 self.assertFalse(migrado["mod_confluencia_setup"])
 
@@ -415,10 +424,10 @@ class TestModuladoresConfluencia(unittest.TestCase):
                         {"parametro": "mod_confluencia_ext_espacio", "valor": "False"},
                     ]
                 ).to_csv(csv_path, index=False)
-                migrado_off = IntradayStateManager.cargar_configuracion()
+                migrado_off = ConfigNucleo.cargar_configuracion()
                 self.assertFalse(migrado_off["moduladores_confluencia_activos"])
 
-        params_snap = IntradayStateManager._valores_por_defecto()
+        params_snap = ConfigNucleo._valores_por_defecto()
         params_snap["mod_confluencia_regimen"] = True
         params_snap["mod_confluencia_setup"] = False
         params_snap["mod_confluencia_rvol"] = True
@@ -432,67 +441,6 @@ class TestModuladoresConfluencia(unittest.TestCase):
         self.assertFalse(snap["mod_confluencia_setup"])
         self.assertTrue(snap["mod_confluencia_rvol"])
         self.assertTrue(snap["mod_confluencia_ext_espacio"])
-
-    def test_resumen_activo_en_grafico_velas_una_fila_y_orden(self):
-        from ui.tab_escaner_velas_view import TabEscanerVelasView
-
-        df_est = pd.DataFrame(
-            [
-                {
-                    "Ticker": "AAPL",
-                    "Regimen": "TENDENCIA",
-                    "Setup": "PULLBACK",
-                    "Ext_ATR": -1.25,
-                    "Espacio": "Libre",
-                    "Impulso": "Firme",
-                    "RVOL": 1.85,
-                    "ATR": 0.92,
-                    "Score_Total": -6.45,
-                    "Veredicto": "VENTA",
-                },
-                {
-                    "Ticker": "NVDA",
-                    "Regimen": "LATERAL",
-                    "Setup": "-",
-                    "Ext_ATR": 0.10,
-                    "Espacio": "Cerca: 0.4 ATR (Máx. ayer)",
-                    "Impulso": "Neutro",
-                    "RVOL": 0.90,
-                    "ATR": 1.40,
-                    "Score_Total": 1.15,
-                    "Veredicto": "ESPERAR / NEUTRAL",
-                },
-            ]
-        )
-
-        fila = TabEscanerVelasView.construir_fila_resumen_grafico(df_est, "aapl")
-        self.assertEqual(len(fila), 1)
-        self.assertEqual(
-            list(fila.columns),
-            [
-                "Regimen",
-                "Setup",
-                "Ext_ATR",
-                "Espacio",
-                "Impulso",
-                "RVOL",
-                "ATR",
-                "Confluencia",
-                "Prob_1R",
-                "Veredicto",
-            ],
-        )
-        self.assertEqual(fila.iloc[0]["Regimen"], "TENDENCIA")
-        self.assertAlmostEqual(float(fila.iloc[0]["Confluencia"]), -6.45, places=2)
-        self.assertEqual(fila.iloc[0]["Prob_1R"], "⚪ Sin calibrar")
-        self.assertEqual(fila.iloc[0]["Veredicto"], "VENTA")
-
-        self.assertTrue(
-            TabEscanerVelasView.construir_fila_resumen_grafico(df_est, "MSFT").empty
-        )
-        self.assertTrue(
-            TabEscanerVelasView.construir_fila_resumen_grafico(None, "AAPL").empty
-        )
 
     def test_espacio_en_r_reglas_gestion_riesgo_y_calibracion(self):
         # 1) Formato directo en evaluar_espacio_niveles: Libre / X.XR / Cerca: X.XR

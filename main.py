@@ -1,6 +1,3 @@
-import os
-import subprocess
-import sys
 import numpy as np
 import pandas as pd
 import config
@@ -138,19 +135,5 @@ def ejecutar_consola():
     print(cuadro_est.to_string(index=False))
 
 
-def lanzar_ui(extra_args: list[str] | None = None):
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    ruta_app = os.path.join(base_dir, "ui", "app.py")
-    if not os.path.exists(ruta_app):
-        ruta_app = os.path.join(base_dir, "app.py")
-    print("🚀 Abriendo interfaz web interactiva en el navegador...")
-    cmd = [sys.executable, "-m", "streamlit", "run", ruta_app, *(extra_args or [])]
-    subprocess.run(cmd)
-
-
 if __name__ == "__main__":
-    if "--ui" in sys.argv:
-        args_ui = [arg for arg in sys.argv[1:] if arg != "--ui"]
-        lanzar_ui(args_ui)
-    else:
-        ejecutar_consola()
+    ejecutar_consola()

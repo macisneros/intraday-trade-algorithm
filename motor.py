@@ -1,7 +1,7 @@
 """
 Motor en segundo plano de Warren Strategy.
 
-Corre aparte de la interfaz (Streamlit): en cada cierre de vela de 5 minutos descarga los datos,
+Corre aparte de la interfaz (API FastAPI + React): en cada cierre de vela de 5 minutos descarga los datos,
 evalúa con la última configuración guardada por la interfaz, graba las señales en vivo y envía
 las notificaciones ntfy de señales. Así siguen funcionando aunque cierres el navegador.
 Además procesa la cola de trabajos que encarga la interfaz (grabaciones retrospectivas).
@@ -147,7 +147,7 @@ def _ultimo_cierre_mercado_ny(extendido: bool) -> float:
 
 def _datos_vivo_config_desactualizada(foto: dict) -> bool:
     """True si `datos_vivo.pkl` falta, cambió la config de descarga (periodo, horario_extendido, solo_velas_cerradas)
-    o faltan tickers requeridos. Aplica incluso con mercado cerrado o `auto_refresh=False` (como Streamlit)."""
+    o faltan tickers requeridos. Aplica incluso con mercado cerrado o `auto_refresh=False`."""
     from nucleo import ciclo_vivo
 
     params = foto.get("params") if isinstance(foto.get("params"), dict) else {}

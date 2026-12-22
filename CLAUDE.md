@@ -1,6 +1,6 @@
 # CLAUDE.md — Warren Strategy
 
-Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**, plataforma de análisis de trading multi-timeframe (`5m`, `15m`, `1h`, `4h`, `1D`, `1W`) en **Python 3.12 + Streamlit 1.67**, compatible con **macOS y Windows** y en preparación para una futura migración a **FastAPI + React**.
+Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**, plataforma de análisis de trading multi-timeframe (`5m`, `15m`, `1h`, `4h`, `1D`, `1W`) en **Python 3.12 + FastAPI** (API local) y **React + TypeScript** (interfaz web), compatible con **macOS y Windows**. La interfaz Streamlit anterior se retiró.
 
 ---
 
@@ -11,19 +11,18 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
 |---|---|
 | `iniciar.sh` / `iniciar.bat` / `iniciar.command` | Lanzadores recomendados (Linux/Mac/Windows): inician `motor.py` y la app React + FastAPI (`http://127.0.0.1:8600`), abriendo el navegador; al cerrar detienen ambos procesos. |
 | `motor.py` | Proceso independiente en segundo plano: latido periódico, ciclo en vivo cada cierre de vela dentro de horario NY (regular o extendido), reevaluación ~3 s tras cambios de ajustes/notificaciones y procesamiento de la cola de trabajos retrospectivos. |
-| `main.py` | Entrada CLI (modo consola) y lanzador `--ui` (solo Streamlit, sin motor). |
+| `main.py` | Entrada CLI (modo consola). |
 | `config.py` | Valores por defecto del sistema (watchlist, riesgo, 6 métodos SL, filtros, desaceleración, divergencia, macro, sincronización). |
 | `market_data.py` | Descarga `5m`/`1d`/`1wk` con `yfinance`, remuestreo alineado a `09:30 NY` (`15m`, `1h`, `4h`) y cálculo de indicadores técnicos. |
 | `scanner.py` | Escáner de actividad institucional (RVOL por franja horaria, apertura, ORB y Pre-Market). |
 | `intraday_advisor.py` | Motor central `MultiTimeframeIntradayAdvisor`: confluencia ponderada `[-10, +10]`, filtros de calidad, sizing y veredictos. |
 | `stop_loss_calculator.py` | Calculadora unificada de los 6 métodos de Stop Loss, cantidad de acciones, TP y riesgo USD. |
-| `sl_live_sync.py` | Lectura en vivo de parámetros de riesgo/SL desde `st.session_state`/params y recálculo de filas de ejecución. |
+| `sl_live_sync.py` | Lectura de parámetros de riesgo/SL desde la configuración guardada (`params`) y recálculo de filas de ejecución. |
 | `signal_history.py` | Historial de señales en SQLite (`senales_historial.db` + copia CSV), grabación en vivo, barrido retrospectivo y seguimiento. |
 | `sync_scheduler.py` | Reloj de sincronización alineado al cierre de vela en `America/New_York` y ventana de mercado (regular `09:30–16:05` / extendido `04:00–20:05`, L–V). |
 | `replay_engine.py` | Motor de Modo Replay (viaje en el tiempo sin sesgo futuro en los 6 marcos). |
 | `positions_manager.py` | Gestión y persistencia de posiciones reales y ficticias (`user_positions.json`), evaluación de SL/TP/+1R/condiciones de cierre y resumen de diario. |
 | `escritura_atomica.py` | Escritura atómica mediante archivo temporal + `os.replace` (segura frente a cortes y concurrencia). |
-| `notifications.py` | Cliente `ntfy` legado (respaldo CLI). |
 
 ### `advisor/` (lógica pura de señales, sin Streamlit)
 - `advisor/indicadores_estrategias.py`: 6 estrategias (`E1..E6`), 4 indicadores (`I1..I4`), régimen de mercado y calidad de vela.
@@ -50,7 +49,7 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
   - `nucleo/ntfy_formato.py`: formateo de velas/`desde…`, recorte móvil (3.500 bytes), orden por importancia y reglas de alcance/tipo.
   - `nucleo/ntfy_senales.py`: procesamiento de señales del Cuadro, desaceleración, quiebre, agrupación cerca del límite y resúmenes de vigentes.
   - `nucleo/ntfy_eventos.py`: alertas de precio, divergencia, movimientos fuertes, posiciones abiertas y cierres automáticos.
-  - `nucleo/notificador_ntfy.py`: orquestador `NtfyNotifierBase` sin Streamlit (usado directamente por el motor con sesión en dict y extendido por `ui/notifications_ntfy.py`).
+  - `nucleo/notificador_ntfy.py`: orquestador `NtfyNotifierBase` sin Streamlit (usado directamente por el motor con sesión en dict).
 - **Posiciones y coordinación (sin Streamlit):**
   - `nucleo/contexto_macro.py`: 🌐 Contexto Macro y Eventos desde la API (lectura normalizada, validación; la escena fija entorno y dirección salvo en «Personalizado»).
   - `nucleo/ajustes_avanzados.py`: 🔧 Ajustes Avanzados por marco sin Streamlit (límites de cada control, valores efectivos y «_guardado» como los entrega la barra lateral, y guardado en `config_por_marco`, `eval_por_marco` con su `estado_ui` y el primer nivel si es el marco a la vista).
@@ -60,14 +59,14 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
   - `nucleo/grafico_calculos.py`: cálculo puro de Votos por vela, Confluencia (EMA) y avisos cerrables (quiebre de impulso, posible divergencia 5m, desaceleración y niveles HTF) persistidos en `.ticker_cache.json`.
   - `nucleo/premarket_datos.py`: descarga y ejecución del Escáner Pre-Market de Gappers (04:00–09:29 NY) sin Streamlit.
   - `nucleo/config_escritura.py`: validación y guardado de ajustes desde la API (General, Activos en Radar, 👁️ Vistas, 💼 Gestión de Riesgo, 🌐 Contexto Macro, stop/R:R, 🔧 Ajustes Avanzados, 🔔 Notificaciones por marco, interruptores de 🎯 Alertas, 📹 Registro de Señales y estados de menú de tablas `tc_*`): actualiza `user_config.csv`, la foto del motor y la marca `config_externa.json` para que Streamlit recargue sin pisar el cambio.
-  - `nucleo/senales_detalle.py`: Resumen por Setup y textos del detalle de configuración grabada (Contexto Macro y Ajustes Avanzados) de la pestaña 5️⃣, compartidos por Streamlit y la API.
-  - `nucleo/portafolio_sectores.py`: portafolio diversificado por sectores de la pestaña 2️⃣ (sectores con caché, selección por Confluencia, avisos); `ui/portafolio_sectores.py` es su fachada.
-  - `nucleo/ticker_cache_disco.py`: lectura/escritura atómica de `.ticker_cache.json` sin Streamlit (re-exportada por `ui/ticker_cache.py`).
+  - `nucleo/senales_detalle.py`: Resumen por Setup y textos del detalle de configuración grabada (Contexto Macro y Ajustes Avanzados) de la pestaña 5️⃣, usados por la API.
+  - `nucleo/portafolio_sectores.py`: portafolio diversificado por sectores de la pestaña 2️⃣ (sectores con caché, selección por Confluencia, avisos).
+  - `nucleo/ticker_cache_disco.py`: lectura/escritura atómica de `.ticker_cache.json` sin Streamlit.
   - `nucleo/calendario_resultados.py`: 📅 próximas presentaciones de resultados (earnings) desde yfinance en segundo plano, con caché diaria en `<carpeta del motor>/resultados_empresas.json` (columna «Resultados» del Cuadro, aviso en las tarjetas del básico y motivo de cautela de la entrada; la descarga solo se habilita en la app real, nunca en pruebas).
   - `nucleo/entrada_escalonada.py`: sugerencia de entrada completa o escalonada (1, 2 o 3 partes) según los motivos de cautela de la señal, sin cambiar Stop ni total de acciones (columna «Entrada» del Cuadro y bloque «🪜 Cómo entrar» del modo básico).
-  - `nucleo/cuadro_ejecucion.py`: tabla «Cuadro Detallado de Ejecución y Sizing», ayudas de columnas, etiquetas de Prob. Éxito/Espacio y KPIs superiores de la pestaña 1 (compartido por Streamlit y la API).
+  - `nucleo/cuadro_ejecucion.py`: tabla «Cuadro Detallado de Ejecución y Sizing», ayudas de columnas, etiquetas de Prob. Éxito/Espacio y KPIs superiores de la pestaña 1 (usado por la API).
   - `nucleo/posiciones_logica.py`: formateadores, cálculo de tamaño de posición desde monto, estados de abiertas y estilos CSS de celdas.
-  - `nucleo/posiciones_vista.py`: filas de «📌 Posiciones Abiertas» y del Diario de cerradas, texto y acciones sugeridas de alertas de salida (`detalle_alerta_salida`), etiquetas de selectores y `extraer_plan_ticker_desde_tablero`, compartidos por Streamlit y la API.
+  - `nucleo/posiciones_vista.py`: filas de «📌 Posiciones Abiertas» y del Diario de cerradas, texto y acciones sugeridas de alertas de salida (`detalle_alerta_salida`), etiquetas de selectores y `extraer_plan_ticker_desde_tablero`, usados por la API.
   - `nucleo/firmas_eval.py`: `CLAVES_IGNORAR_EVAL`, clasificación de marcos swing, formateo puro de barra de estado y recorte incremental de Replay.
   - `nucleo/coordinacion_motor.py`: armado de foto de config para el motor y política de canales UI vs motor (`espejo_movil`, `posiciones_al_movil`, `solo_conciliar`).
 - **Motor en segundo plano y datos de mercado:**
@@ -75,9 +74,9 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
   - `nucleo/retro_background.py`: ejecución de grabaciones retrospectivas en segundo plano o delegadas al motor vía cola de trabajos, sin dependencia de Streamlit.
   - `nucleo/motor_estado.py`: latido del motor, foto de configuración compartida (`config_interfaz.pkl`), velas/tableros publicados (`datos_vivo.pkl`), rutas compartidas de historial móvil y marca `config_externa.json` (ajustes guardados desde la app React).
   - `nucleo/cola_trabajos.py`: cola persistente en SQLite (`.motor/cola_trabajos.db`) para encargos de la interfaz al motor (grabaciones retrospectivas).
-  - `nucleo/ciclo_vivo.py`: ciclo en vivo sin interfaz (descargar velas → evaluar marcos vigilados → grabar señales → enviar notificaciones `ntfy`). Cero imports de `ui/` ni `streamlit`.
+  - `nucleo/ciclo_vivo.py`: ciclo en vivo sin interfaz (descargar velas → evaluar marcos vigilados → grabar señales → enviar notificaciones `ntfy`). Cero imports de `streamlit`.
 
-### `api/` (API local FastAPI, sin `ui/` ni `streamlit`; escrituras locales seguras con `_exigir_origen_local`)
+### `api/` (API local FastAPI, sin `streamlit`; escrituras locales seguras con `_exigir_origen_local`)
 - `api/main.py`: aplicación FastAPI (`crear_app`, CORS acotado a `127.0.0.1`/`localhost`) pensada para escuchar únicamente en `127.0.0.1:8600`.
 - `api/esquemas.py`: modelos Pydantic v2 de respuesta.
 - `api/seguridad.py`: redacción recursiva de secretos (`ntfy_tema`, `NTFY_TOPIC`, tokens/claves) y saneamiento JSON (`NaN`/`Inf`/`Timestamp`).
@@ -102,7 +101,7 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
 - `web/vite.config.ts`: servidor de desarrollo en `127.0.0.1:5173` con proxy `/api` → `http://127.0.0.1:8600` y `/ws` → `ws://127.0.0.1:8600`.
 - `web/src/api/`: tipos TypeScript (`tipos.ts`), cliente `fetch` tipado (`cliente.ts`) y hook WebSocket (`useEventosWs.ts`).
 - `web/src/cache/`: memoria caché compartida de tickers (`TickerCache.tsx`: `TickerCacheProvider`, `BarraGuardarCache` con `Visibles`/`Primeros N`, `BotonCargarCache` `📋`, y `useTickerCache.ts`: `useTickerCache`, `usePrecargarCache`) con prueba Vitest (`TickerCache.test.tsx`).
-- `web/src/marco/`: ⏱️ Marco Temporal Global en la cabecera (`MarcoGlobal.tsx`: `MarcoGlobalProvider`, `SelectorMarcoGlobal`; `useMarcoGlobal.ts`), que siguen Radar, Volumen, Gráfico y Calibración, como el selector de ⚙️ Configuración en Streamlit.
+- `web/src/marco/`: ⏱️ Marco Temporal Global en la cabecera (`MarcoGlobal.tsx`: `MarcoGlobalProvider`, `SelectorMarcoGlobal`; `useMarcoGlobal.ts`), que siguen Radar, Volumen, Gráfico y Calibración.
 - `web/src/EncabezadoGlobal.tsx` y `web/src/BarraReplay.tsx`: barra de estado global (motor, última descarga, `🔄 Actualizar Datos Ahora`), banners transversales (límite de pérdida diaria, alertas de posiciones abiertas, riesgo simultáneo) y barra interactiva de ⏪ Modo Replay (selector de marco, fecha/hora NY, `⏮️`/`⏭️`/salto y `⏹️ Salir a vivo`).
 - `web/src/tablas/`: menú de filtros multicolumna y ordenamiento multinivel (`motorFiltros.ts`, `MenuTabla.tsx`, `useEstadoMenuTabla.ts`) sincronizado con `user_config.csv` (`tc_*`) e integrado en Cuadro Detallado, Portafolio, Volumen/Diagnóstico, Pre-Market, Señales y Posiciones Abiertas, con prueba Vitest (`MenuTabla.test.tsx`).
 - `web/src/radar/`: pantalla **1️⃣ Radar y Decisión** (`formato.ts`, `AyudaMarkdown.tsx`, `TablaRadar.tsx`, `MapasCalor.tsx`, `PosicionRapida.tsx`, `RadarDecision.tsx`) con 🌅 Escáner Pre-Market (primera tabla, con columna `En_Radar` y envío de gappers al Radar), Favoritos editables, caché de tickers (`📋`), `MenuTabla`, registro rápido de posición y mapas de calor con filtros/orden sincronizados y paginación persistente, y pruebas Vitest (`formato.test.ts`, `RadarDecision.test.tsx`).
@@ -114,31 +113,10 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
 - `web/src/ajustes/`: barra lateral **⚙️ Ajustes** (cajón izquierdo) con ⚙️ Configuración (incl. autoguardado, copiar entre marcos y restablecer por defecto), 📡 Activos en Radar (`🔤 A–Z`, `↩️ Deshacer`, `🧹 Quitar sin datos`), 👁️ Vistas, 💼 Gestión de Riesgo, 🌐 Contexto Macro y Eventos, 🔧 Ajustes Avanzados, 🔔 Notificaciones por marco (con sonidos independientes y aviso de prueba), 🎯 Alertas de precio, 📹 Registro de Señales, ⏪ Modo Replay y Grabación Retrospectiva (`SeccionReplayRetro.tsx`) y 🧩 Presets (Chunckies con vista previa, solapamiento, editar y deshacer) (`campos.ts`, `BarraAjustes.tsx`, `SeccionVistas.tsx`, `SeccionMacro.tsx`, `SeccionAvanzados.tsx`, `SeccionNotificaciones.tsx`, `SeccionAlertas.tsx`, `SeccionGrabacion.tsx`, `SeccionReplayRetro.tsx`, `SeccionPresets.tsx`) y pruebas Vitest (`campos.test.ts`, `BarraAjustes.test.tsx`).
 - `web/src/notificaciones/`: **pestaña vertical fija en el borde derecho** que despliega el sidebar de historial de notificaciones + **avisos flotantes (toasts) y tonos Web Audio** (`SidebarNotificaciones.tsx`, `PanelNotificaciones.tsx`, `ToastsNotificaciones.tsx`, `sonidos.ts`, `FiltrosNotificaciones.tsx`, `TarjetaNotificacion.tsx`, `CuerpoNotificacion.tsx`, `formato.ts`) y pruebas Vitest (`formato.test.ts`, `PanelNotificaciones.test.tsx`, `SidebarNotificaciones.test.tsx`).
 
-### `ui/` (interfaz Streamlit y adaptadores delgados)
-- **Orquestador principal:**
-  - `ui/app.py`: controlador principal Streamlit, guarda `sys.path`, recarga automática (`_ORDEN_RECARGA`) y `@st.fragment` en vivo.
-  - `ui/app_styles_js.py`, `ui/app_kpis_banners.py`, `ui/app_notificaciones.py`, `ui/app_replay_retro.py`: estilos/JS de pestaña, KPIs superiores, coordinación de notificaciones/motor y grabación Replay/en vivo.
-- **Estado y configuración en sesión:**
-  - `ui/state_manager.py`: fachada compatible de `IntradayStateManager` sobre `nucleo/config_*` y `ui/state_*`.
-  - `ui/state_sync.py` y `ui/state_tickers_condiciones.py`: sincronización con `st.session_state`, editores vivos de condiciones y callbacks del radar.
-  - `ui/config_por_marco.py` y `ui/cambios_pendientes.py`: puente de sesión por marco temporal y aviso de cambios sin guardar / «Descartar cambios».
-  - `ui/presets_manager.py` (fachada de `nucleo/presets_manager.py`) y `ui/sidebar_presets.py`.
-- **Notificaciones en interfaz:**
-  - `ui/notifications_ntfy.py`: adaptador delgado `NtfyNotifier` sobre `nucleo/notificador_ntfy.py` conectado a `st.session_state` y `BrowserNotifier`.
-  - `ui/alcances_avisos.py`, `ui/movimientos_fuertes.py`, `ui/historial_notificaciones.py`: fachadas compatibles que re-exportan desde `nucleo/`.
-  - `ui/panel_notificaciones.py` y `ui/browser_notifications.py`: drawer lateral de historial y notificaciones nativas/toasts/Web Audio del navegador.
-- **Pestaña Posiciones (dividida por sub-vista):**
-  - `ui/tab_posiciones_view.py`: fachada compatible `TabPosicionesView` que orquesta las sub-vistas.
-  - `ui/posiciones_widgets.py`, `ui/posiciones_abiertas_view.py`, `ui/posiciones_gestion_view.py`, `ui/posiciones_alta_view.py`, `ui/posiciones_diario_view.py`.
-- **Otras pestañas, barra lateral y servicios UI:**
-  - `ui/market_service.py`, `ui/ticker_cache.py`, `ui/retro_background.py`, `ui/replay_prefetch.py`, `ui/tareas_fondo.py`.
-  - `ui/sidebar_view.py`, `ui/sidebar_general.py`, `ui/sidebar_riesgo_macro.py`, `ui/sidebar_alertas_ntfy.py`, `ui/sidebar_helpers.py`.
-  - `ui/tab_decision_view.py`, `ui/tab_portafolio_view.py`, `ui/portafolio_sectores.py`, `ui/tab_escaner_velas_view.py`, `ui/tab_historial_view.py`, `ui/charts_view.py`, `ui/table_controls.py`, `ui/autoajuste_tablas.py`.
-
-### `tests/` (155 pruebas en 16 archivos `unittest.TestCase`)
-- Pruebas originales (95): `test_desaceleracion.py` (19), `test_grabar_direccion.py` (5), `test_multiplicador_estructura.py` (10), `test_nuevas_features.py` (11), `test_posiciones.py` (33), `test_presets_y_reset.py` (6), `test_retro_horario_cache.py` (4), `test_sync_scheduler.py` (7).
-- Pruebas de `nucleo/` (50): `test_nucleo_config.py` (11), `test_nucleo_ntfy_senales.py` (10), `test_nucleo_ntfy_eventos.py` (8), `test_nucleo_historial.py` (6), `test_nucleo_motor_horario.py` (7), `test_nucleo_presets_posiciones.py` (8).
-- Pruebas de `api/`: `test_api_lectura.py`, `test_api_ws.py`, `test_api_radar.py` (6), `test_api_ajustes.py` (8), `test_api_portafolio.py` (6), `test_api_grafico.py` (3), `test_api_volumen.py` (3), `test_api_senales.py` (5), `test_api_posiciones_vista.py` (4), `test_api_posiciones_escritura.py` (7), `test_api_ajustes_avanzados.py` (4), `test_api_ajustes_macro.py` (4), `test_api_paridad_streamlit.py` (7).
+### `tests/` (210 pruebas en 31 archivos `unittest.TestCase`)
+- Pruebas originales (56): `test_desaceleracion.py` (17), `test_grabar_direccion.py` (5), `test_multiplicador_estructura.py` (9), `test_nuevas_features.py` (5), `test_posiciones.py` (11), `test_presets_y_reset.py` (1), `test_retro_horario_cache.py` (2), `test_sync_scheduler.py` (6). Al retirar Streamlit se eliminaron las pruebas que solo cubrían su interfaz (`AppTest`, vistas y gráficos Plotly); las de lógica usan ahora `nucleo/` directamente.
+- Pruebas de `nucleo/` (64): `test_nucleo_config.py` (11), `test_nucleo_diario_metricas.py` (14), `test_nucleo_ntfy_senales.py` (10), `test_nucleo_ntfy_eventos.py` (8), `test_nucleo_historial.py` (6), `test_nucleo_motor_horario.py` (7), `test_nucleo_presets_posiciones.py` (8).
+- Pruebas de `api/` (90): `test_api_ajustes.py` (8), `test_api_ajustes_avanzados.py` (4), `test_api_ajustes_macro.py` (4), `test_api_ajustes_notificaciones.py` (3), `test_api_grafico.py` (5), `test_api_lectura.py` (9), `test_api_migracion_extra.py` (7), `test_api_notificaciones_escritura.py` (2), `test_api_paridad_streamlit.py` (11), `test_api_portafolio.py` (6), `test_api_posiciones_escritura.py` (8), `test_api_posiciones_vista.py` (4), `test_api_radar.py` (9), `test_api_senales.py` (5), `test_api_volumen.py` (3), `test_api_ws.py` (2).
 
 ---
 
@@ -147,19 +125,11 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
 ### Modo normal (motor + React + API FastAPI)
 - **macOS / Linux:** `./iniciar.sh` (o doble clic en `iniciar.command` en macOS).
 - **Windows:** `iniciar.bat`.
-- Abre **React + FastAPI** en `http://127.0.0.1:8600` (compilando `web/dist` automáticamente si falta y existe `npm`, y sin levantar Streamlit).
+- Abre **React + FastAPI** en `http://127.0.0.1:8600` (compilando `web/dist` automáticamente si falta y existe `npm`).
 - Flags opcionales: `--sin-motor` (sin motor en segundo plano), `--sin-navegador` (no abre el navegador automáticamente).
-- *(La interfaz Streamlit anterior sigue disponible manualmente con `.venv/bin/python -m streamlit run ui/app.py` si la necesitas.)*
 
 ### Arranque manual para pruebas / desarrollo
-- **Interfaz en puerto alternativo** (NUNCA usar el puerto `8510`, pertenece a otro proyecto):
-  ```bash
-  .venv/bin/python -m streamlit run ui/app.py --server.port 8534 --server.headless true
-  ```
-  En Windows:
-  ```bat
-  .venv\Scripts\python -m streamlit run ui\app.py --server.port 8534 --server.headless true
-  ```
+- **Puertos:** NUNCA usar el puerto `8510`, pertenece a otro proyecto.
 - **Motor en segundo plano:**
   ```bash
   .venv/bin/python motor.py            # bucle continuo
@@ -188,7 +158,7 @@ Mapa técnico, guía de operación y reglas de desarrollo de **Warren Strategy**
 
 ## 3. Cómo ejecutar las pruebas (siempre aisladas)
 
-Los 8 archivos de `tests/` usan `unittest.TestCase` (sin necesidad de instalar `pytest` en `.venv`):
+Los archivos de `tests/` usan `unittest.TestCase` (sin necesidad de instalar `pytest` en `.venv`):
 
 - **macOS / Linux:**
   ```bash
@@ -228,7 +198,6 @@ Los 8 archivos de `tests/` usan `unittest.TestCase` (sin necesidad de instalar `
 - **Compatibilidad Windows:** usar `pathlib.Path`, evitar comandos exclusivos de macOS y rutas hardcodeadas con `/`.
 - **Sin dependencias nuevas** sin aprobación previa.
 - **Refactorización pura:** no cambiar comportamiento, textos visibles, claves de configuración, formatos de archivos guardados ni esquema SQLite; no borrar funciones, opciones ni pruebas.
-- **Recarga en caliente:** cualquier módulo nuevo añadido en `nucleo/` o `ui/` debe registrarse en orden de dependencias dentro de `_ORDEN_RECARGA` en `ui/app.py`.
 
 ---
 

@@ -27,9 +27,17 @@ from sync_scheduler import (
     vela_5m_esperada_cerrada,
     vela_esta_en_formacion,
 )
-from ui.app import IntradayDashboardApp
-from ui.market_service import MarketDataService
-from ui.state_manager import IntradayStateManager
+from nucleo.firmas_eval import formatear_barra_estado
+from nucleo import config_persistencia as _config_persistencia
+from nucleo import config_schema as _config_schema
+
+
+class ConfigNucleo:
+    """Lectura/guardado de la configuración directamente sobre nucleo/ (antes, fachada de la interfaz Streamlit)."""
+
+    cargar_configuracion = staticmethod(_config_persistencia.cargar_configuracion)
+    guardar_configuracion = staticmethod(_config_persistencia.guardar_configuracion)
+    _valores_por_defecto = staticmethod(_config_schema._valores_por_defecto)
 
 
 def _df_ohlcv(start: str, periods: int, freq: str = "5min", tz: str | None = "America/New_York") -> pd.DataFrame:
@@ -196,122 +204,21 @@ class TestSyncScheduler(unittest.TestCase):
         self.assertNotIn("1D", res_cerr["SPY"])
 
 
-class TestMarketServiceSyncCaching(unittest.TestCase):
-    def test_cache_dos_niveles_y_reintento_anti_stale(self):
-        fake_ss: dict = {}
-        df_lag = _df_ohlcv("2026-12-03 09:30", periods=3, freq="5min")   # última: 09:40
-        df_ok = _df_ohlcv("2026-12-03 09:30", periods=4, freq="5min")    # última: 09:45
-        df_1d = _df_ohlcv("2026-11-20", periods=10, freq="1D")
-
-        llamadas_intra: list[tuple] = []
-        llamadas_diario: list[tuple] = []
-
-        def fake_intra(tickers_tuple, periodo, slot_sync, horario_extendido, solo_velas_cerradas, intento_sync=0, nonce_manual=0):
-            llamadas_intra.append((tickers_tuple, slot_sync, intento_sync))
-            df_use = df_lag if intento_sync == 0 else df_ok
-            return {tk: {"5m": df_use} for tk in tickers_tuple}, t_actual[0]
-
-        def fake_diario(tickers_tuple, bloque_diario, nonce_manual=0):
-            llamadas_diario.append((tickers_tuple, bloque_diario))
-            return {tk: {"1D": df_1d} for tk in tickers_tuple}, t_actual[0]
-
-        # 09:50:20 NY -> vela esperada cerrada: 09:45
-        dt_0950 = datetime(2026, 12, 3, 9, 50, 20, tzinfo=TZ_NY)
-        t_actual = [dt_0950.timestamp()]
-
-        class FakeDatetime(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return datetime.fromtimestamp(t_actual[0], tz=tz)
-
-        params = {
-            "tickers": ["NVDA"],
-            "marco": "5m",
-            "periodo": "5d",
-            "auto_refresh": True,
-            "modo_replay": False,
-            "horario_extendido": False,
-            "solo_velas_cerradas": True,
-            "sync_buffer_seg": 15,
-        }
-
-        with (
-            patch("ui.market_service.st.session_state", fake_ss),
-            patch("ui.market_service.cargar_intradia_cacheado", side_effect=fake_intra),
-            patch("ui.market_service.cargar_diario_semanal_cacheado", side_effect=fake_diario),
-            patch("ui.market_service.time.time", side_effect=lambda: t_actual[0]),
-            patch("ui.market_service.datetime", FakeDatetime),
-        ):
-            # 1) Primera carga a las 09:50:20: Yahoo devuelve datos retrasados (09:40 < 09:45)
-            datos1, meta1 = MarketDataService.obtener_datos_mtf_con_meta(params)
-            self.assertIn("NVDA", datos1)
-            self.assertIn("5m", datos1["NVDA"])
-            self.assertIn("1D", datos1["NVDA"])
-            self.assertTrue(meta1["frescura"]["datos_retrasados"])
-            self.assertIsNotNone(meta1["proximo_reintento_ts"])
-            self.assertEqual(len(llamadas_intra), 1)
-            self.assertEqual(len(llamadas_diario), 1)
-            ts_descarga_1 = meta1["descargado_en_epoch"]
-
-            # 2) Render intermedio 5s después: debe usar caché y preservar hora real de descarga
-            t_actual[0] += 5.0
-            _, meta_hit = MarketDataService.obtener_datos_mtf_con_meta(params)
-            self.assertEqual(len(llamadas_intra), 1)
-            self.assertEqual(len(llamadas_diario), 1)
-            self.assertEqual(meta_hit["descargado_en_epoch"], ts_descarga_1)
-
-            # 3) Watchdog dispara reintento corto (+15s): re-descarga SOLO intradía, NO 1D/1W
-            t_actual[0] += 11.0
-            fake_ss["_sync_forzar_reintento"] = True
-            _, meta_retry = MarketDataService.obtener_datos_mtf_con_meta(params)
-            self.assertEqual(len(llamadas_intra), 2)
-            self.assertEqual(len(llamadas_diario), 1)
-            self.assertEqual(meta_retry["intento_sync"], 1)
-            self.assertFalse(meta_retry["frescura"]["datos_retrasados"])
-            self.assertIsNone(meta_retry["proximo_reintento_ts"])
-
-            # 4) Añadir un ticker nuevo en el mismo bloque: descarga incremental SOLO del nuevo
-            params_add = {**params, "tickers": ["NVDA", "AAPL"]}
-            MarketDataService.obtener_datos_mtf_con_meta(params_add)
-            self.assertEqual(llamadas_intra[-1][0], ("AAPL",))
-            self.assertEqual(llamadas_diario[-1][0], ("AAPL",))
-
-            # 5) Siguiente bloque 5m (09:55:20 NY): la vela nueva se descarga en segundo plano
-            #    (se siguen mostrando los datos del bloque anterior) y 1D/1W sigue cacheado (TTL 30m)
-            t_actual[0] = datetime(2026, 12, 3, 9, 55, 20, tzinfo=TZ_NY).timestamp()
-            n_diario_antes = len(llamadas_diario)
-            n_intra_antes = len(llamadas_intra)
-            descargas_fondo: list[tuple] = []
-            with patch(
-                "ui.market_service._iniciar_descarga_intradia_fondo",
-                side_effect=lambda clave, *a, **k: descargas_fondo.append(clave),
-            ):
-                datos5, meta5 = MarketDataService.obtener_datos_mtf_con_meta(params_add)
-            self.assertEqual(len(llamadas_diario), n_diario_antes)
-            self.assertEqual(len(llamadas_intra), n_intra_antes)  # sin descarga bloqueante
-            self.assertTrue(meta5["descarga_fondo_pendiente"])
-            self.assertIn("NVDA", datos5)
-            self.assertEqual(len(descargas_fondo), 1)
-            self.assertEqual(descargas_fondo[0][1][4], 0)  # reinicia intento_sync a 0
-
+class TestPersistenciaYBarraEstado(unittest.TestCase):
     def test_persistencia_csv_y_formato_barra_estado(self):
-        fake_ss: dict = {}
         with tempfile.TemporaryDirectory() as tmpdir:
             ruta_csv = os.path.join(tmpdir, "user_config_sync.csv")
-            with (
-                patch.dict(os.environ, {"TRADING_CONFIG_CSV": ruta_csv}),
-                patch("ui.state_manager.st.session_state", fake_ss),
-            ):
-                cfg_def = IntradayStateManager._valores_por_defecto()
+            with patch.dict(os.environ, {"TRADING_CONFIG_CSV": ruta_csv}):
+                cfg_def = ConfigNucleo._valores_por_defecto()
                 cfg_def["solo_velas_cerradas"] = False
                 cfg_def["sync_buffer_seg"] = 25
-                IntradayStateManager.guardar_configuracion(cfg_def)
-                cfg_leido = IntradayStateManager.cargar_configuracion()
+                ConfigNucleo.guardar_configuracion(cfg_def)
+                cfg_leido = ConfigNucleo.cargar_configuracion()
                 self.assertFalse(cfg_leido["solo_velas_cerradas"])
                 self.assertEqual(cfg_leido["sync_buffer_seg"], 25)
 
         ahora_epoch = datetime(2026, 12, 3, 9, 36, 15, tzinfo=TZ_NY).timestamp()
-        barra = IntradayDashboardApp._formatear_barra_estado(
+        barra = formatear_barra_estado(
             {
                 "hora_descarga_ny": "09:35:16 EST",
                 "ultima_vela": "09:30–09:35 NY (cerrada)",

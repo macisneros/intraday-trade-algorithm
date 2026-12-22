@@ -1350,7 +1350,7 @@ class SignalHistoryManager:
 
             recortador_fn = recortar_datos_mtf_en_instante
         if evaluador_fn is None:
-            from ui.market_service import MarketDataService
+            from nucleo.market_service import MarketDataService
 
             evaluador_fn = MarketDataService.construir_advisor_y_tableros
 

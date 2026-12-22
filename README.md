@@ -1,6 +1,6 @@
 # 📈 Warren Strategy — Mesa de Análisis Multi-Timeframe (Day Trading & Swing Trading)
 
-Plataforma interactiva de análisis técnico multi-timeframe (**`5m`**, **`15m`**, **`1h`**, **`4h`**, **`1D`** y **`1W`**) desarrollada en **Python 3.12+** y **Streamlit**. Combina descarga de velas desde `yfinance`, escáner de volumen relativo por franja horaria (**Time-of-Day RVOL**), motor de **confluencia ponderada (`[-10.0, +10.0]`)**, detector de **régimen de mercado**, setups de **Pullback / Squeeze / Ruptura**, **niveles clave institucionales con espacio libre al objetivo**, **gestión de riesgo con 6 métodos de Stop Loss**, control de **contexto macro/noticias** y alertas móviles vía **`ntfy`**.
+Plataforma interactiva de análisis técnico multi-timeframe (**`5m`**, **`15m`**, **`1h`**, **`4h`**, **`1D`** y **`1W`**) desarrollada en **Python 3.12+** con una API local **FastAPI** y una interfaz web **React + TypeScript**. Combina descarga de velas desde `yfinance`, escáner de volumen relativo por franja horaria (**Time-of-Day RVOL**), motor de **confluencia ponderada (`[-10.0, +10.0]`)**, detector de **régimen de mercado**, setups de **Pullback / Squeeze / Ruptura**, **niveles clave institucionales con espacio libre al objetivo**, **gestión de riesgo con 6 métodos de Stop Loss**, control de **contexto macro/noticias** y alertas móviles vía **`ntfy`**.
 
 > **Uso de referencia rápida:** Este documento funciona como manual completo de la plataforma — fórmulas, umbrales, significados de cada columna, veredictos, filtros y comandos de ejecución.
 
@@ -15,7 +15,7 @@ Plataforma interactiva de análisis técnico multi-timeframe (**`5m`**, **`15m`*
 5. [Diccionario de Veredictos](#5-diccionario-de-veredictos)
 6. [Gestión de Riesgo, Sizing y los 6 Métodos de Stop Loss](#6-gestión-de-riesgo-sizing-y-los-6-métodos-de-stop-loss)
 7. [Contexto Macro y Eventos Económicos](#7-contexto-macro-y-eventos-económicos)
-8. [Guía de la Interfaz Gráfica (`ui/`)](#8-guía-de-la-interfaz-gráfica-ui)
+8. [Guía de la Interfaz Gráfica (`web/`)](#8-guía-de-la-interfaz-gráfica-web)
 9. [Notificaciones `ntfy` y Alertas de Precio](#9-notificaciones-ntfy-y-alertas-de-precio)
 10. [Valores por Defecto (`config.py`)](#10-valores-por-defecto-configpy)
 11. [Instalación, Ejecución y Persistencia](#11-instalación-ejecución-y-persistencia)
@@ -29,17 +29,16 @@ intraday-trade-algorithm/
 ├── iniciar.sh                      # Arranque recomendado: motor en segundo plano + interfaz (Ctrl+C detiene ambos)
 ├── iniciar.bat                     # Lo mismo para Windows (cmd / PowerShell)
 ├── motor.py                        # Motor en segundo plano: descarga por vela, grabación en vivo, ntfy y cola de trabajos
-├── main.py                         # Entrada CLI (consola) y lanzador de la UI (--ui: solo la interfaz, sin motor)
+├── main.py                         # Entrada CLI (análisis en consola, sin navegador)
 ├── config.py                       # Valores por defecto del sistema (watchlist, riesgo, SL, filtros y macro)
 ├── market_data.py                  # Descarga 5m/1d/1wk en yfinance, remuestreo 15m/1h/4h e indicadores técnicos
 ├── scanner.py                      # Escáner de actividad intradía (RVOL de apertura, RVOL actual, ORB y score)
 ├── intraday_advisor.py             # Motor central de confluencia, filtros de calidad, sizing y veredicto
 ├── stop_loss_calculator.py         # Calculadora unificada de los 6 métodos de Stop Loss, Acciones, TP y Riesgo_$
-├── sl_live_sync.py                 # Sincronización en vivo de parámetros de riesgo/SL con st.session_state
+├── sl_live_sync.py                 # Parámetros de riesgo/SL desde la configuración guardada y recálculo de filas
 ├── signal_history.py               # Grabación de señales en SQLite (exporta CSV), barrido retrospectivo y seguimiento
 ├── sync_scheduler.py               # Bloques de sincronización alineados al cierre de vela y ventana de mercado
 ├── replay_engine.py                # Motor de Modo Replay (viaje en el tiempo) sin sesgo futuro en los 6 marcos
-├── notifications.py                # Cliente ntfy legado (respaldo CLI)
 ├── user_config.csv                 # Persistencia local de todos los ajustes del usuario (no versionado)
 ├── senales_historial.db            # Historial de señales grabadas en SQLite (no versionado)
 ├── senales_historial.csv           # Copia exportada del historial en cada guardado (no versionado)
@@ -47,7 +46,7 @@ intraday-trade-algorithm/
 ├── requirements.txt                # Dependencias Python
 ├── Dockerfile                      # Imagen Python 3.12-slim en puerto 8502
 ├── docker-compose.yml              # Orquestación Docker: user_config.csv + volumen ./datos (historial, motor…)
-├── nucleo/                         # Piezas sin interfaz, compartidas por el motor y la UI
+├── nucleo/                         # Lógica de negocio sin interfaz, compartida por el motor y la API
 │   ├── motor_estado.py             # Latido del motor, configuración compartida con la UI y velas/Cuadro publicados
 │   ├── ciclo_vivo.py               # Ciclo en vivo: descargar → evaluar → grabar → notificar
 │   └── cola_trabajos.py            # Cola de trabajos en SQLite (grabaciones retrospectivas encargadas al motor)
@@ -55,23 +54,11 @@ intraday-trade-algorithm/
 │   ├── calibracion_probabilidad.py # Calibración de Prob. Éxito (isotónica + Wilson) por +R, método, activo y dirección
 │   ├── indicadores_estrategias.py  # Evaluación de 6 estrategias (E1..E6), 4 indicadores (I1..I4), régimen y velas
 │   └── contexto_evaluador.py       # Niveles clave, espacio libre al TP, alineación MTF, filtro 1D y eventos macro
-└── ui/
-    ├── app.py                      # Controlador principal Streamlit, KPIs, pestañas y @st.fragment en vivo
-    ├── market_service.py           # Caché de datos, descarga en segundo plano, velas del motor y armado de tableros
-    ├── retro_background.py         # Grabación retrospectiva en segundo plano (en el motor si está activo)
-    ├── tareas_fondo.py             # Tareas en segundo plano de la UI (p. ej. muestra de calibración)
-    ├── state_manager.py            # Carga/guardado en user_config.csv y sincronización de st.session_state
-    ├── sidebar_view.py             # Orquestador de la barra lateral y botones Actualizar / Guardar
-    ├── sidebar_general.py          # Marco global, auto-refresco, horario extendido, radar (pills) y 👁️ Vistas
-    ├── sidebar_riesgo_macro.py     # Gestión de Riesgo, Contexto Macro y Ajustes Avanzados
-    ├── sidebar_alertas_ntfy.py     # Notificaciones ntfy (con topic visible), alertas rápidas a niveles y switch Grabar
-    ├── sidebar_helpers.py          # Filtros de heatmaps (activos y subconjuntos de estados) y utilidades macro
-    ├── tab_decision_view.py        # Pestaña 1: Heatmaps, Favoritos y Cuadro Detallado de Ejecución y Sizing
-    ├── tab_portafolio_view.py      # Pestaña 2: Portafolio diversificado por sectores (lógica en portafolio_sectores.py)
-    ├── tab_escaner_velas_view.py   # Pestaña 3 (Escáner + Diagnóstico) y Pestaña 4 (Gráfico de Velas)
-    ├── tab_historial_view.py       # Pestaña 5: Historial de Señales, seguimiento de precio y resumen por Setup
-    ├── charts_view.py              # Visualizaciones Plotly (heatmaps y gráfico multi-panel con niveles/bandas)
-    └── notifications_ntfy.py       # Motor de envíos ntfy, historial anti-duplicados y alertas de precio
+├── api/                            # API local FastAPI (127.0.0.1:8600): lectura y escrituras seguras solo desde este equipo
+│   ├── main.py                     # Aplicación FastAPI y servicio de la web compilada (web/dist)
+│   └── rutas/                      # Radar, Portafolio, Volumen, Gráfico, Señales, Posiciones, Ajustes, Replay, WebSocket…
+└── web/                            # Interfaz React + TypeScript + Vite (Mantine oscuro + lightweight-charts)
+    └── src/                        # Pantallas 1️⃣–6️⃣, barra de ⚙️ Ajustes, notificaciones y modo básico
 ```
 
 ---
@@ -289,10 +276,10 @@ El bloque **🌐 Contexto Macro y Eventos** modula el puntaje (`Mult_Macro`) y p
 
 ---
 
-## 8. Guía de la Interfaz Gráfica (`ui/`)
+## 8. Guía de la Interfaz Gráfica (`web/`)
 
 ### Barra lateral (*Sidebar*)
-* **⚙️ Configuración:** selector de marco global (`5m` a `1W`), toggle de auto-refresco cada 5 minutos (`@st.fragment`), toggle de horario extendido (`04:00–20:00 NY`) y selector de historial (`5d`, `10d`, `1mo`, `60d`).
+* **⚙️ Configuración:** selector de marco global (`5m` a `1W`), toggle de auto-refresco cada 5 minutos, toggle de horario extendido (`04:00–20:00 NY`) y selector de historial (`5d`, `10d`, `1mo`, `60d`).
 * **📡 Activos en Radar:** expander colapsable (título fijo para no cerrarse al editar), caja + botón `➕` con **validación real contra Yahoo Finance** antes de agregar (rechaza símbolos inválidos o deslistados), caché incremental por ticker (quitar o re-agregar un símbolo no vuelve a descargar el resto), limpieza en 1 clic (`🧹 Quitar sin datos`), ordenamiento **`🔤 A–Z`**, botón **`↩️ Deshacer`** (incluso tras borrado múltiple) y etiquetas con **`×`** para evitar borrados accidentales.
 * **👁️ Vistas:** controla qué bloques de columnas se muestran en las tablas de Favoritos y Ejecución:
   * `Ticker` · `Contexto` *(solo macro)* · `MTF` · **`Estructura`** *(`Régimen`, `Setup`, `Dist. VWAP`, `Espacio`, `Impulso`)* · `Gestión de riesgo` *(`Acciones`, `Inversión $`, `SL`, `TP`, `Riesgo $`)* · **`Volumen y Volatilidad`** *(`RVOL`, `Rango_ORB_%`, `ATR`)* · `Veredicto` *(`Confluencia`, `Veredicto`)* · **`Métricas`** *(`Est_Neto`, `Ind_Neto`, `Flujo_Inst`, `Sesgo`)* · checkboxes para ocultar Favoritos o el Cuadro Detallado.
@@ -429,17 +416,16 @@ iniciar.bat        :: en PowerShell: .\iniciar.bat
 
 `iniciar.bat` abre el motor en una ventana minimizada ("Warren motor") y la interfaz en la terminal. Al cerrar la interfaz con Ctrl+C, responde **N** a "¿Desea terminar el trabajo por lotes?" para que también cierre el motor (si respondes S, cierra la ventana "Warren motor" a mano). `iniciar.bat --sin-motor` abre solo la interfaz.
 
-> **¿`python main.py --ui` sigue funcionando?** Sí, pero **solo abre la interfaz, sin el motor**: la grabación en vivo y los `ntfy` de señales funcionan únicamente mientras la interfaz está abierta, las grabaciones retrospectivas corren dentro de Streamlit y la interfaz descarga sus propios datos. Equivale a `./iniciar.sh --sin-motor`.
+> **Nota:** la interfaz Streamlit anterior se retiró y `python main.py --ui` ya no existe. La interfaz es ahora la app web React servida por la API en `http://127.0.0.1:8600`.
 
 ```bash
-./iniciar.sh --sin-motor               # solo la interfaz (igual que antes del motor)
-python main.py --ui                    # solo la interfaz
-python main.py --ui --server.port=8502 # solo la interfaz, en otro puerto
+./iniciar.sh --sin-motor               # solo la interfaz (API + web), sin motor
+./iniciar.sh --sin-navegador           # no abre el navegador automáticamente
 ```
 
 > La primera vez, abre la interfaz al menos una vez: el motor usa la configuración que ella guarda (activos, marco, ajustes, ntfy). Si cambias ajustes en Modo Replay, el motor sigue con la última configuración en vivo.
 
-**Motor en segundo plano (`motor.py`).** Corre aparte de Streamlit y, en cada cierre de vela de 5m:
+**Motor en segundo plano (`motor.py`).** Corre aparte de la interfaz y, en cada cierre de vela de 5m:
 descarga las velas una sola vez, evalúa con la última configuración que dejó la interfaz, graba las
 señales en vivo y envía las notificaciones ntfy de señales (aunque cierres el navegador). Además
 procesa la cola de grabaciones retrospectivas. La interfaz lee del disco las velas y el Cuadro que
@@ -459,14 +445,16 @@ CSV se sigue exportando en cada guardado. El estado del motor y la cola de traba
 
 Alternativas locales:
 ```bash
-# Ejecutar Streamlit directamente
-python -m streamlit run ui/app.py
+# Solo la API + interfaz web (siempre en 127.0.0.1)
+python -m uvicorn api.main:app --host 127.0.0.1 --port 8600
 
 # Ejecutar análisis en consola (sin navegador)
 python main.py
 ```
 
 ### Opción 2: Ejecución con Docker Compose
+> ⚠️ **Desactualizado:** el `Dockerfile` y `docker-compose.yml` aún apuntan a la interfaz Streamlit retirada (puerto `8502`). Hay que adaptarlos a la API + web antes de usarlos.
+
 ```bash
 # 1. Crear archivo de configuración si no existe (para el montaje del volumen)
 touch user_config.csv

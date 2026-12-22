@@ -4,13 +4,17 @@ from collections.abc import Mapping
 from typing import Any
 import numpy as np
 import pandas as pd
-import streamlit as st
 
 from stop_loss_calculator import (
     calcular_ejecucion_trade,
     es_veredicto_accionable,
     normalizar_metodo_sl,
 )
+
+
+# Antes se leían primero los controles de la interfaz Streamlit (session_state). Ya no hay interfaz
+# Streamlit: los valores salen siempre de `params` (la configuración guardada), como en la API y el motor.
+_SESION_UI: Mapping[str, Any] = {}
 
 
 def _es_mapeo(obj: Any) -> bool:
@@ -37,7 +41,7 @@ def _leer_numero(
     default: float,
 ) -> float:
     """Lee el valor numérico priorizando los controles activos en session_state, luego params y cfg."""
-    ss = getattr(st, "session_state", {})
+    ss = _SESION_UI
     if _es_mapeo(ss):
         for s_key in session_keys:
             if s_key in ss and ss[s_key] is not None:
@@ -66,7 +70,7 @@ def _leer_numero(
 
 def _leer_riesgo_pct_decimal(params: dict[str, Any] | None, default: float = 0.005) -> float:
     """Lee riesgo_pct sin ambigüedad entre escala UI (%) [0.1..15.0] y escala decimal [0.001..0.15]."""
-    ss = getattr(st, "session_state", {})
+    ss = _SESION_UI
     if _es_mapeo(ss):
         if "slider_riesgo_pct" in ss and ss["slider_riesgo_pct"] is not None:
             val_ui = _a_float_valido(ss["slider_riesgo_pct"])
@@ -101,7 +105,7 @@ def _leer_texto(
     cfg_key: str,
     default: str,
 ) -> str:
-    ss = getattr(st, "session_state", {})
+    ss = _SESION_UI
     if _es_mapeo(ss):
         for s_key in session_keys:
             if s_key in ss and ss[s_key]:
@@ -123,7 +127,7 @@ def _leer_bool(
     cfg_key: str,
     default: bool,
 ) -> bool:
-    ss = getattr(st, "session_state", {})
+    ss = _SESION_UI
     if _es_mapeo(ss):
         for s_key in session_keys:
             if s_key in ss and ss[s_key] is not None:
