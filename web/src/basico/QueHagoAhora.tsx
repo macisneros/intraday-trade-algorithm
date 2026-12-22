@@ -547,7 +547,10 @@ function LineaEnCurso({ a, antes, resumen = false }: { a: AccionesSenal; antes?:
         {pos.ficticia ? "🧪 " : ""}
         {disponibles
           ? `✅ En curso · ${accionesTexto(disponibles)} ${disponibles === 1 ? "acción disponible" : "acciones disponibles"}`
-          : pos.en_curso_texto}
+          : // En la tarjeta, sin el «(X de Y acc.)» final para que quepa junto a los botones; entero en el detalle.
+            resumen
+            ? pos.en_curso_texto.replace(/ \([^)]*\)$/, "")
+            : pos.en_curso_texto}
       </Text>
       {resumen ? null : <BotonAnadir pos={pos} a={a} antes={antes} />}
     </Group>
@@ -564,7 +567,7 @@ function EstadoPosicion({
   ticker: string;
   a: AccionesSenal;
   antes?: () => void;
-  /** Tarjeta con «Ver detalles»: la parte que aún espera su condición solo sale en el detalle. */
+  /** Tarjeta con «Ver detalles»: la parte pendiente solo sale aquí cuando el precio acaba de cumplir su condición. */
   resumen?: boolean;
 }) {
   const pos = a.posicion;
@@ -576,7 +579,9 @@ function EstadoPosicion({
       </Text>
     ) : null;
   }
-  const sig = resumen && pos.siguiente?.estado !== "lista" ? null : pos.siguiente;
+  // La parte «ahora» a medias no espera ningún precio: no es un aviso, así que tampoco sale en la tarjeta.
+  const toca = pos.siguiente?.estado === "lista" && pos.siguiente.tipo !== "ahora";
+  const sig = resumen && !toca ? null : pos.siguiente;
   if (!sig && !pos.aviso_1r && !pos.aviso_2r) return null;
   return (
     <Stack gap={6}>

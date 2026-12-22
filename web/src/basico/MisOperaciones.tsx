@@ -168,6 +168,48 @@ function AvisoSalida({ aviso, onCerrarParte }: { aviso: AvisoSalidaEscalonada; o
   );
 }
 
+/** Stop en tu precio de entrada o mejor: si salta, ya no pierdes. */
+const stopProtegido = (p: DetallePosAbierta) =>
+  p.en_breakeven ||
+  (p.sl != null && (p.direccion === 'LONG' ? p.sl >= p.precio_entrada - 1e-4 : p.sl <= p.precio_entrada + 1e-4));
+
+/** «🛡️ Stop a breakeven» en cualquier momento en que vayas ganando (sin esperar al aviso de +1R). */
+function BotonBreakeven({ pos, onError }: { pos: DetallePosAbierta; onError: (mensaje: string | null) => void }) {
+  const [enviando, setEnviando] = useState(false);
+  const mover = async () => {
+    setEnviando(true);
+    onError(null);
+    try {
+      await moverSlBreakevenApi(pos.id, pos.ultima_vela_ts || null);
+      avisarPosicionesCambiadas();
+    } catch (e) {
+      onError(e instanceof Error ? e.message : 'No se pudo mover el Stop.');
+    } finally {
+      setEnviando(false);
+    }
+  };
+  return (
+    <Tooltip
+      label={
+        pos.puede_be
+          ? `Pone el Stop en tu precio de entrada (${usd(pos.precio_entrada)}): si salta, sales sin perder. Muévelo también en tu broker. Si te quedaban partes por entrar, la entrada se da por terminada.`
+          : 'Disponible cuando vayas ganando: con el precio en tu contra, el Stop saltaría al momento.'
+      }
+      multiline
+      w={270}
+      withArrow
+      openDelay={250}
+    >
+      {/* El span mantiene la ayuda visible con el botón desactivado. */}
+      <span>
+        <Button size="xs" variant="subtle" color="teal" disabled={!pos.puede_be} loading={enviando} onClick={() => void mover()}>
+          🛡️ Stop a breakeven
+        </Button>
+      </span>
+    </Tooltip>
+  );
+}
+
 /**
  * Cierra la operación entera o solo una parte (las demás acciones siguen abiertas). Con `salida` viene
  * rellenada la parte sugerida y, además, sube el Stop del resto.
@@ -387,7 +429,8 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
                   {acciones(p.cantidad)} · entrada {usd(p.precio_entrada)} · ahora {usd(p.precio_actual)}
                 </Text>
                 <Text size="sm" c="dimmed">
-                  Stop {p.sl != null ? usd(p.sl) : 'sin definir'} · Objetivo {p.tp != null ? usd(p.tp) : 'sin definir'}
+                  Stop {p.sl != null ? usd(p.sl) : 'sin definir'}
+                  {stopProtegido(p) ? ' 🛡️ sin pérdida' : ''} · Objetivo {p.tp != null ? usd(p.tp) : 'sin definir'}
                 </Text>
                 {p.sl == null ? (
                   <Text size="xs" c="orange">
@@ -400,7 +443,9 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
                     onCerrarParte={() => setCerrando({ pos: p, salida: avisosSalida.get(p.id) ?? null })}
                   />
                 ) : null}
-                <Group justify="flex-end" mt="auto" pt={6}>
+                <Group justify="flex-end" gap="xs" mt="auto" pt={6}>
+                  {/* Con el aviso de +1R / +2R, el Stop se sube desde sus botones. */}
+                  {!avisosSalida.has(p.id) && !stopProtegido(p) ? <BotonBreakeven pos={p} onError={setError} /> : null}
                   <Button size="xs" variant="light" onClick={() => setCerrando({ pos: p, salida: null })}>
                     Cerrar todo o parte
                   </Button>
