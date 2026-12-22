@@ -209,6 +209,11 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
         .map((tk) => datos.filas.find((f) => String(f.Ticker).toUpperCase() === tk))
         .filter((f): f is NonNullable<typeof f> => Boolean(f))
     : [];
+  // Favoritos y el Cuadro llevan cada uno su 📏 Barrido.
+  const barrido = useMemo(
+    () => (datos ? { marco: datos.marco, clave: `${versionAjustes}|${datos.modo_replay ? (datos.replay_ts_iso ?? '') : ''}` } : undefined),
+    [datos, versionAjustes],
+  );
   const sinColumnas = Boolean(datos?.disponible && datos.columnas.length === 0);
   const hayHeatmaps = Boolean(
     datos?.disponible &&
@@ -301,6 +306,7 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
               filas={filasFav}
               umbralEspacioPct={datos.umbral_espacio_pct}
               umbralEspacioAtr={datos.umbral_espacio_atr}
+              barrido={barrido}
               pieTabla={(vis) => (
                 <BarraGuardarCache
                   tickersVisibles={vis.map((f) => String(f.Ticker ?? '').toUpperCase()).filter(Boolean)}
@@ -357,6 +363,7 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
                   umbralEspacioAtr={datos.umbral_espacio_atr}
                   paginar
                   deshabilitarOrdenCabecera
+                  barrido={barrido}
                   pieTabla={(vis, ord) => (
                     <BarraGuardarCache
                       tickersVisibles={vis.map((f) => String(f.Ticker ?? '').toUpperCase()).filter(Boolean)}

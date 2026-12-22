@@ -37,6 +37,8 @@ import type {
   VistaPosiciones,
   VolumenResponse,
   VelaFantasmaResponse,
+  BarridoActivosResponse,
+  BarridoResponse,
 } from './tipos';
 import { peticionFin, peticionInicio } from '../replay/cargaReplay';
 import { iniciarBloqueoUi, terminarAlCalmarse } from '../util/bloqueoUi';
@@ -213,6 +215,24 @@ export async function obtenerVelaFantasma(
     `/api/grafico/${encodeURIComponent(ticker)}/${encodeURIComponent(marco)}/fantasma${cierre === null ? '' : `?cierre=${cierre}`}`,
     signal,
   );
+}
+
+/** 📏 Veredicto y confluencia de la vela en curso en cada precio de cierre del rango (null: el automático, como en el Radar). */
+export async function obtenerBarrido(
+  ticker: string,
+  marco: string,
+  rango: { desde: number; hasta: number; paso: number } | null,
+  signal?: AbortSignal,
+): Promise<BarridoResponse> {
+  return fetchJson<BarridoResponse>(
+    `/api/grafico/${encodeURIComponent(ticker)}/${encodeURIComponent(marco)}/barrido${rango ? `?desde=${rango.desde}&hasta=${rango.hasta}&paso=${rango.paso}` : ''}`,
+    signal,
+  );
+}
+
+/** 📏 Barrido de varios activos a la vez, cada uno alrededor de su precio. */
+export async function obtenerBarridoActivos(marco: string, tickers: string[], signal?: AbortSignal): Promise<BarridoActivosResponse> {
+  return fetchJson<BarridoActivosResponse>(`/api/barrido/${encodeURIComponent(marco)}?tickers=${encodeURIComponent(tickers.join(','))}`, signal);
 }
 
 export async function obtenerGrafico(

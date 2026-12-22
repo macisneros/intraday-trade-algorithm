@@ -3,7 +3,7 @@
 Velas e indicadores ya calculados que publicó el motor (`datos_vivo.pkl`), más lo que la pestaña de
 Streamlit dibuja encima: rango ORB, niveles clave, máx./mín. 1D·1W·1M cercanos, perfil de volumen y las
 líneas de las posiciones abiertas del activo. Solo lectura: nunca escribe, y solo la 👻 vela fantasma y el precio en vivo
-(`GET /api/grafico/{ticker}/{marco}/fantasma`) pide a Yahoo las velas de hoy del activo.
+(`GET /api/grafico/{ticker}/{marco}/fantasma` y `/barrido`) pide a Yahoo las velas de hoy del activo.
 
 Las horas se envían como «hora de Nueva York escrita como si fuera UTC» (segundos), que es como
 lightweight-charts muestra la hora local de la bolsa sin convertirla a la zona del navegador.
@@ -15,12 +15,13 @@ from __future__ import annotations
 import math
 import threading
 from collections import OrderedDict
+from types import SimpleNamespace
 
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
-from api.esquemas import GraficoResponse, VelaFantasmaResponse
+from api.esquemas import BarridoActivosResponse, BarridoResponse, GraficoResponse, PuntoBarrido, VelaFantasmaResponse
 from api.lectura_segura import leer_con_reintento, leer_paquete_datos_vivo_seguro, normalizar_marco_o_404
 from api.rutas.ajustes import _exigir_origen_local
 from api.rutas.radar import (
@@ -535,28 +536,18 @@ def obtener_grafico(
     )
 
 
-@router.get("/grafico/{ticker}/{marco}/fantasma", response_model=VelaFantasmaResponse)
-def obtener_vela_fantasma(
-    ticker: str,
-    marco: str,
-    cierre: float | None = Query(None, gt=0, description="Precio al que cerraría; sin él, el último de Yahoo."),
-) -> VelaFantasmaResponse:
-    """👻 Veredicto del activo si la vela en curso cerrara a ese precio; la apertura, el máximo, el mínimo y el volumen
-    son los que lleva la vela en Yahoo. No guarda nada ni cambia el veredicto real."""
+def _preparar_comun(marco: str) -> SimpleNamespace:
+    """Lo que comparten todos los activos al suponer el cierre de la vela en curso; `motivo` si no se puede."""
     from datetime import datetime
 
     from api.rutas.replay import aplicar_replay_a_datos
-    from nucleo import config_persistencia, cuadro_ejecucion, macro_automatico, vela_fantasma as vf
-    from nucleo.esquema_heatmaps_macro import estilo_activo
+    from nucleo import config_persistencia, macro_automatico, vela_fantasma as vf
 
     marco_norm = normalizar_marco_o_404(marco)
-    tk = str(ticker or "").strip().upper()
-    if not tk or len(tk) > 15:
-        raise HTTPException(status_code=404, detail="Ticker no válido.")
     _silenciar_avisos_streamlit()
 
-    def _no(motivo: str) -> VelaFantasmaResponse:
-        return VelaFantasmaResponse(disponible=False, motivo=motivo, ticker=tk, marco=marco_norm)
+    def _no(motivo: str) -> SimpleNamespace:
+        return SimpleNamespace(motivo=motivo, marco=marco_norm)
 
     if marco_norm not in vf.MARCOS:
         return _no("La vela fantasma funciona en 5m, 15m, 1h y 4h.")
@@ -573,52 +564,97 @@ def obtener_vela_fantasma(
     if en_replay and replay_ts:
         params_m = {**params_m, "modo_replay": True, "replay_ts_iso": replay_ts}
     cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
-    extendido = bool(cfg.get("horario_extendido", False))
-    ahora = None if en_replay else datetime.now(vf.TZ_NY)
+    return SimpleNamespace(
+        motivo="", marco=marco_norm, paquete=paquete, foto=foto, datos_mtf=datos_mtf, en_replay=en_replay, replay_ts=replay_ts,
+        params_radar=params_m, params_marco=sel[0], estado_ui=estado_ui, extendido=bool(cfg.get("horario_extendido", False)),
+        # El régimen del día sale de las velas de todo el mercado, como en el veredicto real.
+        params_m=macro_automatico.aplicar(params_m, datos_mtf),
+        ahora=None if en_replay else datetime.now(vf.TZ_NY),
+    )
+
+
+def _preparar_activo(comun: SimpleNamespace, tk: str, leidas: tuple[pd.DataFrame, float] | None = None) -> SimpleNamespace:
+    """Todo lo que la vela en curso del activo necesita antes de ponerle un cierre; `motivo` si no se puede.
+
+    Un barrido lo prepara una sola vez: así todos sus precios se evalúan con la misma vela y a la misma hora.
+    `leidas`: las velas de hoy de Yahoo, si ya se pidieron."""
+    from nucleo import vela_fantasma as vf
+
+    marco, ahora, extendido, datos_mtf = comun.marco, comun.ahora, comun.extendido, comun.datos_mtf
+
+    def _no(motivo: str) -> SimpleNamespace:
+        return SimpleNamespace(motivo=motivo, tk=tk, marco=marco)
+
     datos_tk = datos_mtf.get(tk) or {}
     if ahora is not None:
         datos_tk = vf.solo_cerradas(datos_tk, ahora, extendido)
-    df = datos_tk.get(marco_norm)
+    df = datos_tk.get(marco)
     if not isinstance(df, pd.DataFrame) or df.empty:
-        return _no(f"No hay velas de {tk} en {marco_norm}.")
-    inicio, motivo = vf.inicio_vela(df.index[-1], marco_norm, ahora, extendido)
+        return _no(f"No hay velas de {tk} en {marco}.")
+    inicio, motivo = vf.inicio_vela(df.index[-1], marco, ahora, extendido)
     if inicio is None:
         return _no(motivo)
-    fin = vf.calcular_fin_vela_ny(inicio, marco_norm, incluir_extendido=extendido)
+    fin = vf.calcular_fin_vela_ny(inicio, marco, incluir_extendido=extendido)
 
     ultimo = float(df["Close"].iloc[-1])
     viva = None
     if ahora is not None:
         try:
-            viva = vf.vela_en_vivo(tk, inicio, fin, extendido)
+            viva = vf.vela_en_vivo(tk, inicio, fin, extendido, leidas)
         except Exception:
             viva = None
     real = viva or {"open": ultimo, "high": ultimo, "low": ultimo, "close": ultimo, "volume": 0.0}
-    precio = cierre or real["close"]
-    habitual = vf.volumen_habitual(df[df.index < inicio], inicio, marco_norm)
-    vela = {
-        "open": real["open"],
-        "high": max(real["high"], precio),
-        "low": min(real["low"], precio),
-        "close": precio,
-        "volume": vf.volumen_al_cierre(real["volume"], habitual, inicio, fin, ahora),
-    }
-
-    # El régimen del día sale de las velas de todo el mercado, como en el veredicto real.
-    params_radar = params_m
-    params_m = macro_automatico.aplicar(params_m, datos_mtf)
-    # Copia aparte: `datos_mtf` se usa abajo para el veredicto real, que se guarda en la caché del Radar.
+    # Copia aparte: `datos_mtf` se usa después para el veredicto real, que se guarda en la caché del Radar.
     referencia: dict = {}
     if tk != "SPY" and "SPY" in datos_mtf:
         spy = vf.solo_cerradas(datos_mtf["SPY"], ahora, extendido) if ahora is not None else datos_mtf["SPY"]
-        referencia = {"SPY": vf.referencia_al_dia(spy, marco_norm, inicio)}
-    reales = None
-    if viva is not None and marco_norm != "5m" and isinstance(datos_tk.get("5m"), pd.DataFrame):
-        reales = vf.reales_de_5m(tk, inicio, fin, ahora, extendido, datos_tk["5m"], precio)
-    velas_tk = vf.con_vela(datos_tk, marco_norm, inicio, vela, extendido, reales)
+        referencia = {"SPY": vf.referencia_al_dia(spy, marco, inicio)}
+    # Las velas de 5m reales que lleva la vela, leídas una vez.
+    hoy = None
+    if viva is not None and marco != "5m" and isinstance(datos_tk.get("5m"), pd.DataFrame):
+        hoy = leidas[0] if leidas else vf.velas_de_hoy(tk, extendido)
+    return SimpleNamespace(
+        **{**vars(comun), "motivo": ""}, tk=tk, datos_tk=datos_tk, df=df, inicio=inicio, fin=fin, ultimo=ultimo, viva=viva, real=real,
+        referencia=referencia, hoy=hoy, habitual=vf.volumen_habitual(df[df.index < inicio], inicio, marco),
+    )
+
+
+def _preparar_fantasma(ticker: str, marco: str) -> SimpleNamespace:
+    """`_preparar_activo` de un solo activo."""
+    normalizar_marco_o_404(marco)
+    tk = str(ticker or "").strip().upper()
+    if not tk or len(tk) > 15:
+        raise HTTPException(status_code=404, detail="Ticker no válido.")
+    comun = _preparar_comun(marco)
+    if comun.motivo:
+        return SimpleNamespace(motivo=comun.motivo, tk=tk, marco=comun.marco)
+    return _preparar_activo(comun, tk)
+
+
+@router.get("/grafico/{ticker}/{marco}/fantasma", response_model=VelaFantasmaResponse)
+def obtener_vela_fantasma(
+    ticker: str,
+    marco: str,
+    cierre: float | None = Query(None, gt=0, description="Precio al que cerraría; sin él, el último de Yahoo."),
+) -> VelaFantasmaResponse:
+    """👻 Veredicto del activo si la vela en curso cerrara a ese precio; la apertura, el máximo, el mínimo y el volumen
+    son los que lleva la vela en Yahoo. No guarda nada ni cambia el veredicto real."""
+    from nucleo import cuadro_ejecucion, vela_fantasma as vf
+    from nucleo.esquema_heatmaps_macro import estilo_activo
+
+    ctx = _preparar_fantasma(ticker, marco)
+    if ctx.motivo:
+        return VelaFantasmaResponse(disponible=False, motivo=ctx.motivo, ticker=ctx.tk, marco=ctx.marco)
+    tk, marco_norm, df, real, viva = ctx.tk, ctx.marco, ctx.df, ctx.real, ctx.viva
+    paquete, foto, datos_mtf, en_replay = ctx.paquete, ctx.foto, ctx.datos_mtf, ctx.en_replay
+    params_m, estado_ui, referencia = ctx.params_m, ctx.estado_ui, ctx.referencia
+    precio = cierre or real["close"]
+    vela, velas_tk = vf.velas_con_cierre(ctx, precio)
     asesor, cuadro_tk = vf.tablero(params_m, estado_ui, referencia, tk, velas_tk)
     if cuadro_tk is None:
-        return _no(f"No hay velas suficientes de {tk} para evaluar el marco {marco_norm}.")
+        return VelaFantasmaResponse(
+            disponible=False, motivo=f"No hay velas suficientes de {tk} para evaluar el marco {marco_norm}.", ticker=tk, marco=marco_norm
+        )
     fila = vf.fila_de(cuadro_tk)
     # Lo que esa vela dibuja en el gráfico inferior.
     df_vela = velas_tk[marco_norm]
@@ -639,11 +675,11 @@ def obtener_vela_fantasma(
     }
     # La misma tabla que el Radar, con el mismo modelo de Prob. Éxito y solo este activo.
     modelo = _modelo_calibracion(
-        params_radar,
+        ctx.params_radar,
         marco_norm,
         datos_mtf,
         str(paquete.get("id") or "") or None,
-        str(replay_ts or "") if en_replay else "",
+        str(ctx.replay_ts or "") if en_replay else "",
         contexto={"datos_mtf": datos_mtf, "estado_ui": estado_ui, "foto": foto, "paquete": paquete},
     )
     tabla = cuadro_ejecucion.construir_tabla_ejecucion(
@@ -653,7 +689,7 @@ def obtener_vela_fantasma(
     resumen_fila = sanear_json({**resumen_fila, "Veredicto": fila.get("Veredicto")})
     actual: dict = {}
     try:
-        _, _, cuadro, _ = _tableros_de_marco(paquete, foto, sel[0] if not en_replay else params_m, estado_ui, datos_mtf, marco_norm)
+        _, _, cuadro, _ = _tableros_de_marco(paquete, foto, ctx.params_marco if not en_replay else params_m, estado_ui, datos_mtf, marco_norm)
         m = cuadro[cuadro["Ticker"].astype(str).str.upper() == tk]
         actual = m.iloc[0].to_dict() if not m.empty else {}
     except Exception:
@@ -662,8 +698,8 @@ def obtener_vela_fantasma(
         disponible=True,
         ticker=tk,
         marco=marco_norm,
-        time=_segundos_ny(inicio),
-        horario=f"{inicio:%H:%M}–{fin:%H:%M}",
+        time=_segundos_ny(ctx.inicio),
+        horario=f"{ctx.inicio:%H:%M}–{ctx.fin:%H:%M}",
         en_vivo=viva is not None,
         antiguedad_seg=round(viva["antiguedad_seg"], 1) if viva else None,
         abajo=sanear_json(abajo),
@@ -672,7 +708,7 @@ def obtener_vela_fantasma(
         low=real["low"],
         close=real["close"],
         cierre=precio,
-        ultimo_cierre=ultimo,
+        ultimo_cierre=ctx.ultimo,
         atr=_num(df["ATR"].iloc[-1]) if "ATR" in df.columns else None,
         veredicto=str(fila.get("Veredicto") or ""),
         confluencia=_num(fila.get("Score_Total")),
@@ -684,4 +720,116 @@ def obtener_vela_fantasma(
         resumen_fila=resumen_fila,
         espacio_usd=_num(fila.get("Espacio_USD")),
         r_espacio=_num(fila.get("R_Espacio")),
+    )
+
+
+# Cada precio tarda unos 0.06 s: con 300, el barrido más largo ronda los 20 s.
+MAX_PRECIOS_BARRIDO = 300
+
+
+def _desde_ahora(ctx: SimpleNamespace) -> pd.Timestamp:
+    """Desde cuándo le queda recorrido a la vela. En Replay o sin dato de Yahoo no está empezada: queda entera."""
+    return max(ctx.inicio, pd.Timestamp(ctx.ahora)) if ctx.viva is not None else ctx.inicio
+
+
+def _atr_5m(ctx: SimpleNamespace) -> float | None:
+    df5 = ctx.datos_tk.get("5m")
+    return _num(df5["ATR"].iloc[-1]) if isinstance(df5, pd.DataFrame) and len(df5) and "ATR" in df5.columns else None
+
+
+@router.get("/grafico/{ticker}/{marco}/barrido", response_model=BarridoResponse)
+def obtener_barrido(
+    ticker: str,
+    marco: str,
+    desde: float | None = Query(None, gt=0, description="Primer precio de cierre."),
+    hasta: float | None = Query(None, gt=0, description="Último precio de cierre (siempre se incluye)."),
+    paso: float | None = Query(None, ge=0.01, description="Distancia entre precios."),
+) -> BarridoResponse:
+    """📏 El veredicto y la confluencia que daría la vela en curso en cada precio de cierre de un rango. No guarda nada.
+
+    Sin `desde`, `hasta` ni `paso`, el rango automático: el mismo que usan las tablas del Radar."""
+    from api import barrido_activos as ba
+    from nucleo import vela_fantasma as vf
+
+    precios = None
+    if desde is not None or hasta is not None or paso is not None:
+        if desde is None or hasta is None or paso is None:
+            raise HTTPException(status_code=422, detail="Escribe «Desde», «Hasta» y «Paso», o ninguno.")
+        if hasta <= desde:
+            raise HTTPException(status_code=422, detail="«Hasta» debe ser mayor que «Desde».")
+        if (hasta - desde) / paso > MAX_PRECIOS_BARRIDO + 1e-6:
+            raise HTTPException(status_code=422, detail=f"Son demasiados precios (máximo {MAX_PRECIOS_BARRIDO}). Sube el paso o acorta el rango.")
+        n = int((hasta - desde) / paso + 1e-6)
+        precios = sorted({round(desde + k * paso, 2) for k in range(n + 1)} | {round(hasta, 2)})
+    ctx = _preparar_fantasma(ticker, marco)
+    if ctx.motivo:
+        return BarridoResponse(disponible=False, motivo=ctx.motivo, ticker=ctx.tk, marco=ctx.marco)
+    if precios and (desde < ctx.ultimo * 0.5 or hasta > ctx.ultimo * 1.5):
+        raise HTTPException(status_code=422, detail=f"El rango está muy lejos del precio actual (${ctx.ultimo:,.2f}).")
+    base = ba.base(ctx, _desde_ahora(ctx), _atr_5m(ctx))
+    if precios is None:
+        precios, paso = base.precios, base.paso
+    puntos = []
+    for precio in precios:
+        fila = ba.fila_en(ctx, precio)
+        if fila is None:
+            return BarridoResponse(
+                disponible=False, motivo=f"No hay velas suficientes de {ctx.tk} para evaluar el marco {ctx.marco}.", ticker=ctx.tk, marco=ctx.marco
+            )
+        puntos.append(
+            PuntoBarrido(
+                precio=precio,
+                veredicto=str(fila.get("Veredicto") or ""),
+                confluencia=_num(fila.get("Score_Total")),
+                falta_confirmar=vf.falta_confirmar(ctx.params_m, fila),
+            )
+        )
+    veredictos = [p.veredicto for p in puntos]
+    cortes = ba.fronteras(ctx, precios, [ba.clase(v) for v in veredictos])
+    tramos, fuera = ba.tramos(base, precios, veredictos, cortes, [p.confluencia for p in puntos])
+    return BarridoResponse(
+        disponible=True,
+        ticker=ctx.tk,
+        marco=ctx.marco,
+        time=_segundos_ny(ctx.inicio),
+        horario=f"{ctx.inicio:%H:%M}–{ctx.fin:%H:%M}",
+        precio_actual=base.precio,
+        prob_fuera=fuera,
+        paso=paso,
+        tramos=tramos,
+        puntos=puntos,
+    )
+
+
+# Más activos que los de cualquier página del Radar.
+MAX_ACTIVOS_BARRIDO = 200
+# Los barridos de las dos tablas van de uno en uno: a la vez se quitarían el procesador.
+_LOCK_BARRIDO = threading.Lock()
+
+
+@router.get("/barrido/{marco}", response_model=BarridoActivosResponse)
+def obtener_barrido_activos(
+    marco: str,
+    tickers: str = Query(..., min_length=1, max_length=4000, description="Activos separados por comas."),
+) -> BarridoActivosResponse:
+    """📏 Barrido de varios activos a la vez, cada uno alrededor de su precio: dónde cambiaría su veredicto si la vela en
+    curso cerrara ahí y con qué probabilidad. No guarda nada."""
+    lista = list(dict.fromkeys(t.strip().upper() for t in tickers.split(",") if t.strip()))
+    if not lista or len(lista) > MAX_ACTIVOS_BARRIDO or any(len(t) > 15 for t in lista):
+        raise HTTPException(status_code=422, detail=f"Lista de activos no válida (máximo {MAX_ACTIVOS_BARRIDO}).")
+    from api import barrido_activos
+
+    with _LOCK_BARRIDO:
+        comun = _preparar_comun(marco)
+        if comun.motivo:
+            return BarridoActivosResponse(disponible=False, motivo=comun.motivo, marco=comun.marco)
+        activos = barrido_activos.barrer(comun, lista, _preparar_activo, _desde_ahora, _atr_5m)
+    buenos = [a for a in activos if a.disponible]
+    return BarridoActivosResponse(
+        disponible=bool(buenos),
+        motivo="" if buenos else activos[0].motivo,
+        marco=comun.marco,
+        horario=buenos[0].horario if buenos else "",
+        en_replay=comun.en_replay,
+        activos=activos,
     )

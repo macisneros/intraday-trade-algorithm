@@ -2,7 +2,9 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
 import { GraficoEstructura } from './GraficoEstructura';
+import { verBarridoEnGrafico } from './pedirBarrido';
 
 vi.mock('../api/useEventosWs', () => ({ useEventosWs: () => 'conectado' }));
 // El gráfico real necesita un lienzo (canvas) que el entorno de pruebas no tiene.
@@ -62,6 +64,61 @@ describe('GraficoEstructura', () => {
     await user.click(screen.getByText('Favoritos'));
     await waitFor(() => expect(screen.getByTestId('grafico')).toHaveTextContent('NVDA 5m'));
     expect(screen.getByText('2.25')).toBeInTheDocument();
+  });
+
+  it('abre el barrido pedido desde el Radar y lo deja puesto en los demás activos', async () => {
+    const barridos: string[] = [];
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/radar/')) return json({ ...RADAR, favoritos: ['AAPL'] });
+      const f = /\/api\/grafico\/([^/]+)\/([^/?]+)\/(fantasma|barrido)/.exec(url);
+      if (f?.[3] === 'barrido') {
+        barridos.push(`${f[1]} ${url.split('?')[1] ?? 'automático'}`);
+        return json({
+          disponible: true, motivo: '', ticker: f[1], marco: '5m', time: 1, horario: '10:30–10:35', precio_actual: 100, prob_fuera: 0.01, paso: 0.2,
+          tramos: [{ veredicto: 'VENTA', desde: 98, hasta: 102, prob: 0.99, conf_min: -8, conf_max: -8 }],
+          puntos: [98, 102].map((precio) => ({ precio, veredicto: 'VENTA', confluencia: -8, falta_confirmar: false })),
+        });
+      }
+      if (f) {
+        return json({
+          disponible: true, motivo: '', ticker: f[1], marco: '5m', time: 1, horario: '10:30–10:35', en_vivo: true, open: 100, high: 101, low: 99, close: 100,
+          cierre: 100, ultimo_cierre: 100, atr: 1, veredicto: 'ESPERAR / NEUTRAL', confluencia: 1, falta_confirmar: false, sl: null, tp: null, veredicto_actual: '',
+          confluencia_actual: null, abajo: null, antiguedad_seg: 1, resumen_fila: {}, espacio_usd: null, r_espacio: null,
+        });
+      }
+      const m = /\/api\/grafico\/([^/]+)\/([^?]+)/.exec(url);
+      if (m) return json(grafico(decodeURIComponent(m[1]), decodeURIComponent(m[2])));
+      return json({});
+    });
+    // Sin montar y con «Favoritos» elegido, donde NVDA no está.
+    window.localStorage.setItem('warren.grafico', JSON.stringify({ modo: 'Favoritos', ticker: 'AAPL' }));
+    verBarridoEnGrafico('NVDA');
+    const user = userEvent.setup();
+    const elegir = async (tk: string) => {
+      await user.click(screen.getAllByLabelText('Selecciona el Activo:')[0]);
+      await user.click(await screen.findByRole('option', { name: tk, hidden: true }));
+    };
+    render(
+      <MantineProvider forceColorScheme="dark">
+        <GraficoEstructura />
+      </MantineProvider>,
+    );
+    await waitFor(() => expect(barridos).toEqual(['NVDA automático']));
+    expect(screen.getByTestId('grafico')).toHaveTextContent('NVDA 5m');
+    // Ya montado, y otro activo.
+    act(() => verBarridoEnGrafico('AAPL'));
+    await waitFor(() => expect(barridos).toEqual(['NVDA automático', 'AAPL automático']));
+    await waitFor(() => expect(screen.getByLabelText('Hasta (barrido)')).toHaveValue('$102'));
+    // Al elegir otro activo a mano, el barrido sigue puesto y se calcula solo.
+    await elegir('NVDA');
+    await waitFor(() => expect(barridos).toHaveLength(3));
+    expect(barridos[2]).toBe('NVDA automático');
+    // Quitado con su botón, el siguiente activo ya no lo lleva.
+    await user.click(await screen.findByRole('button', { name: '📏 Barrido' }));
+    await elegir('AAPL');
+    await waitFor(() => expect(screen.getByTestId('grafico')).toHaveTextContent('AAPL 5m'));
+    expect(await screen.findByRole('button', { name: '📏 Barrido' })).toHaveAttribute('aria-expanded', 'false');
+    expect(barridos).toHaveLength(3);
   });
 
   it('pide el perfil de volumen al marcar la casilla y lo recuerda', async () => {

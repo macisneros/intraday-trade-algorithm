@@ -152,6 +152,14 @@ class TestApiGrafico(unittest.TestCase):
         self.mock_paquete.return_value = (None, None)
         self.assertFalse(self.client.get("/api/grafico/AAPL/5m").json()["disponible"])
 
+    def test_barrido_rechaza_rangos_no_validos(self):
+        url = "/api/grafico/AAPL/5m/barrido"
+        for rango in ({"desde": 101, "hasta": 100, "paso": 1}, {"desde": 100, "hasta": 101, "paso": 0}, {"desde": 100, "hasta": 200, "paso": 0.01}, {"desde": 100}):
+            self.assertEqual(self.client.get(url, params=rango).status_code, 422, rango)
+        d = self.client.get("/api/grafico/AAPL/1D/barrido", params={"desde": 100, "hasta": 101, "paso": 0.5}).json()
+        self.assertFalse(d["disponible"])
+        self.assertEqual(d["puntos"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

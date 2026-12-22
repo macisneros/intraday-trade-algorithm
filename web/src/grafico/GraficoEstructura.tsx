@@ -40,6 +40,7 @@ import { TablaRadar } from '../radar/TablaRadar';
 import { MARCOS_FANTASMA, cuentaAtras, filaConEspacio, type GraficoInferior, type SenalGrafico, type VelaSupuesta } from './formato';
 import { GraficoVelas, type CapasGrafico } from './GraficoVelas';
 import { PanelVelaFantasma, type ResultadoFantasma } from './PanelVelaFantasma';
+import { EVENTO_VER_BARRIDO, tomarPeticionBarrido } from './pedirBarrido';
 import { usePrecioEnVivo } from './usePrecioEnVivo';
 
 const CLAVE_PREFS = 'warren.grafico';
@@ -158,6 +159,12 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   const cacheGraficoRef = useRef<Map<string, GraficoResponse>>(new Map());
   const prefetchEnVueloRef = useRef<Set<string>>(new Set());
 
+  // 📏 Barrido pedido desde una tabla del Radar: activo que hay que abrir con su vela fantasma.
+  const [pedido, setPedido] = useState<string | null>(null);
+  // Entrada desde el Radar: el barrido queda puesto al cambiar de activo, hasta que lo quites o cierres la fantasma.
+  const [barridoAuto, setBarridoAuto] = useState(0);
+  const pedidoRef = useRef(false);
+
   // Carga inicial de Lista personalizada compartida con Streamlit en `.ticker_cache.json`.
   useEffect(() => {
     const ctrl = new AbortController();
@@ -168,7 +175,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
           setPrefs((prev) => ({
             ...prev,
             lista: res.tickers,
-            ticker: prev.modo === 'Lista personalizada' && res.activo ? res.activo : prev.ticker,
+            ticker: prev.modo === 'Lista personalizada' && res.activo && !pedidoRef.current ? res.activo : prev.ticker,
           }));
         }
       })
@@ -209,6 +216,27 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     if (prefs.modo === 'Lista personalizada') return prefs.lista.filter((t) => todos.includes(t));
     return todos;
   }, [prefs.modo, prefs.lista, radar, todos]);
+  useEffect(() => {
+    const atender = () => {
+      const p = tomarPeticionBarrido();
+      if (!p) return;
+      pedidoRef.current = true;
+      setPedido(p);
+      setFantasmaAbierta(true);
+      setBarridoAuto((n) => n + 1);
+    };
+    atender();
+    window.addEventListener(EVENTO_VER_BARRIDO, atender);
+    return () => window.removeEventListener(EVENTO_VER_BARRIDO, atender);
+  }, []);
+  // Hasta que su gráfico carga: si el activo no está en la lista elegida, se pasa a «Todos los activos».
+  useEffect(() => {
+    if (!pedido || todos.length === 0) return;
+    if (!todos.includes(pedido)) setPedido(null);
+    else if (!opciones.includes(pedido)) cambiar({ ticker: pedido, modo: 'Todos los activos' });
+    else if (prefs.ticker !== pedido) cambiar({ ticker: pedido });
+    else if (datos?.ticker === pedido) setPedido(null);
+  }, [pedido, todos, opciones, prefs.ticker, datos?.ticker, cambiar]);
   const tickerAvanzado = opciones.includes(prefs.ticker) ? prefs.ticker : (opciones[0] ?? '');
 
   // Modo básico: solo los activos con tarjeta en «🎯 ¿Qué hago ahora?». El que eligió el usuario se
@@ -824,7 +852,10 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
             withArrow
             openDelay={300}
           >
-            <Button size="compact-xs" variant={fantasmaAbierta ? 'filled' : 'light'} color="violet" onClick={() => setFantasmaAbierta((x) => !x)}>
+            <Button size="compact-xs" variant={fantasmaAbierta ? 'filled' : 'light'} color="violet" onClick={() => {
+                setFantasmaAbierta((x) => !x);
+                setBarridoAuto(0);
+              }}>
               👻 Vela fantasma
             </Button>
           </Tooltip>
@@ -1041,7 +1072,13 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
           onVela={setFantasma}
           onResultado={setResFantasma}
           verOficial={Boolean(velaViva)}
-          onCerrar={() => setFantasmaAbierta(false)}
+          onCerrar={() => {
+            setFantasmaAbierta(false);
+            setBarridoAuto(0);
+          }}
+          // Mientras se cambia al activo pedido, el anterior no se barre.
+          barridoAuto={pedido ? 0 : barridoAuto}
+          onQuitarBarridoAuto={() => setBarridoAuto(0)}
         />
       ) : null}
 

@@ -1,0 +1,70 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MantineProvider } from '@mantine/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BarridoFantasma } from './BarridoFantasma';
+
+const PUNTOS = [
+  { precio: 99, veredicto: 'VENTA', confluencia: -8.5, falta_confirmar: false },
+  { precio: 100, veredicto: 'ESPERAR / NEUTRAL', confluencia: 1, falta_confirmar: false },
+  { precio: 101, veredicto: 'COMPRA', confluencia: 7.5, falta_confirmar: false },
+  { precio: 102, veredicto: 'COMPRA', confluencia: 9, falta_confirmar: false },
+];
+
+const TRAMOS = [
+  { veredicto: 'VENTA', desde: 99, hasta: 99.4, prob: 0.12, conf_min: -8.5, conf_max: -8.5 },
+  { veredicto: 'ESPERAR / NEUTRAL', desde: 99.41, hasta: 100.7, prob: 0.55, conf_min: 1, conf_max: 1 },
+  { veredicto: 'COMPRA', desde: 100.71, hasta: 102, prob: 0.27, conf_min: 7.5, conf_max: 9 },
+];
+
+describe('BarridoFantasma', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('barre el rango escrito, muestra dónde cambia el veredicto y lleva la vela al precio elegido', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ disponible: true, motivo: '', ticker: 'AAPL', marco: '5m', time: 1300, horario: '14:55–15:00', precio_actual: 100.2, prob_fuera: 0.06, paso: 1, tramos: TRAMOS, puntos: PUNTOS }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const onElegir = vi.fn();
+    const onRango = vi.fn();
+    const pinta = (vela: number) => (
+      <MantineProvider>
+        <BarridoFantasma ticker="AAPL" marco="5m" sugerido={{ desde: 98, hasta: 102, paso: 0.5 }} vela={vela} precio={100} onElegir={onElegir} onRango={onRango} />
+      </MantineProvider>
+    );
+    const user = userEvent.setup();
+    const { rerender, unmount } = render(pinta(1300));
+    expect(screen.getByText('9 precios · unos 1 s')).toBeInTheDocument();
+
+    const paso = screen.getByLabelText('Paso (barrido)');
+    await user.clear(paso);
+    await user.type(paso, '0.01');
+    expect(screen.getByText(/el máximo es 300/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Barrer' })).toBeDisabled();
+    await user.clear(paso);
+    await user.type(paso, '1');
+    const desde = screen.getByLabelText('Desde (barrido)');
+    await user.clear(desde);
+    await user.type(desde, '99');
+    expect(onRango).toHaveBeenLastCalledWith({ desde: 99, hasta: 102 });
+    await user.click(screen.getByRole('button', { name: 'Barrer' }));
+
+    const tramos = within(await screen.findByLabelText('Tramos del barrido'));
+    expect(fetchMock.mock.calls[0]).toEqual(expect.arrayContaining(['/api/grafico/AAPL/5m/barrido?desde=99&hasta=102&paso=1']));
+    expect(tramos.getByText('🎲 12% · VENTA · $99.00 a $99.40 · conf. -8.5')).toBeInTheDocument();
+    expect(tramos.getByText('🎲 27% · COMPRA · $100.71 a $102.00 · conf. 7.5 a 9.0')).toBeInTheDocument();
+    expect(tramos.getByText('🎲 6% · fuera del rango')).toBeInTheDocument();
+    expect(screen.getByText(/cierre ahí desde \$100.20/)).toBeInTheDocument();
+    await user.click(screen.getByLabelText('Poner la vela fantasma en $101.00'));
+    expect(onElegir).toHaveBeenCalledWith(101);
+
+    rerender(pinta(1600));
+    await waitFor(() => expect(screen.getByText(/ya cerró: vuelve a barrer/)).toBeInTheDocument());
+    unmount();
+    expect(onRango).toHaveBeenLastCalledWith(null);
+  });
+});

@@ -69,7 +69,7 @@ def inicio_vela(ultima: pd.Timestamp, marco: str, ahora: datetime | None, extend
     return (ini, "") if ini < cierra else (None, "La sesión ya terminó: no hay ninguna vela en curso.")
 
 
-def _velas_de_hoy(ticker: str, extendido: bool) -> tuple[pd.DataFrame, float]:
+def leer_hoy(ticker: str, extendido: bool) -> tuple[pd.DataFrame, float]:
     """(velas de 5m de hoy de ese activo según Yahoo, segundos desde que las dio). Mientras mueves el precio se reutilizan unos segundos; si Yahoo
     falla, sigue lo último que dio."""
     import yfinance as yf
@@ -91,14 +91,15 @@ def _velas_de_hoy(ticker: str, extendido: bool) -> tuple[pd.DataFrame, float]:
         df, leido = guardado[1], guardado[2]
     with _LOCK_HOY:
         _HOY[clave] = (ahora, df, leido)
-        while len(_HOY) > 20:
+        while len(_HOY) > 200:
             _HOY.pop(next(iter(_HOY)))
     return df, ahora - leido
 
 
-def vela_en_vivo(ticker: str, inicio: pd.Timestamp, fin: pd.Timestamp, extendido: bool) -> dict | None:
-    """Lo que Yahoo lleva de la vela en curso de ese activo. None si aún no la trae."""
-    df, antiguedad = _velas_de_hoy(ticker, extendido)
+def vela_en_vivo(ticker: str, inicio: pd.Timestamp, fin: pd.Timestamp, extendido: bool,
+                 leidas: tuple[pd.DataFrame, float] | None = None) -> dict | None:
+    """Lo que Yahoo lleva de la vela en curso de ese activo (`leidas`: lo que ya dio `leer_hoy`). None si aún no la trae."""
+    df, antiguedad = leidas or leer_hoy(ticker, extendido)
     if df.empty:
         return None
     df = df[(df.index >= inicio) & (df.index < fin)]
@@ -114,10 +115,17 @@ def vela_en_vivo(ticker: str, inicio: pd.Timestamp, fin: pd.Timestamp, extendido
     }
 
 
+def velas_de_hoy(ticker: str, extendido: bool) -> pd.DataFrame:
+    """Velas de 5m de hoy del activo según Yahoo (las últimas leídas, si son de hace unos segundos)."""
+    return leer_hoy(ticker, extendido)[0]
+
+
 def reales_de_5m(ticker: str, inicio: pd.Timestamp, fin: pd.Timestamp, ahora: datetime, extendido: bool, df5: pd.DataFrame,
-                 cierre: float) -> pd.DataFrame:
-    """Las velas de 5m que lleva la vela en curso en Yahoo; la última, cerrando en `cierre` y con su volumen estimado."""
-    df = _velas_de_hoy(ticker, extendido)[0]
+                 cierre: float, hoy: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Las velas de 5m que lleva la vela en curso en Yahoo; la última, cerrando en `cierre` y con su volumen estimado.
+
+    `hoy`: las velas de hoy ya leídas, para que un barrido use las mismas en todos sus precios."""
+    df = leer_hoy(ticker, extendido)[0] if hoy is None else hoy
     if df.empty:
         return df
     df = df.loc[(df.index >= inicio) & (df.index < fin), _OHLCV].astype(float)
@@ -211,6 +219,23 @@ def con_vela(datos_tk: dict, marco: str, inicio: pd.Timestamp, vela: dict, exten
         if len(nuevas):
             salida[m] = _anexar(df, nuevas, m)
     return salida
+
+
+def velas_con_cierre(ctx, precio: float) -> tuple[dict, dict]:
+    """(la vela en curso cerrando en `precio`, las velas del activo con ella puesta).
+
+    `ctx`: lo que prepara `api.rutas.grafico._preparar_activo`."""
+    vela = {
+        "open": ctx.real["open"],
+        "high": max(ctx.real["high"], precio),
+        "low": min(ctx.real["low"], precio),
+        "close": precio,
+        "volume": volumen_al_cierre(ctx.real["volume"], ctx.habitual, ctx.inicio, ctx.fin, ctx.ahora),
+    }
+    reales = None
+    if ctx.hoy is not None:
+        reales = reales_de_5m(ctx.tk, ctx.inicio, ctx.fin, ctx.ahora, ctx.extendido, ctx.datos_tk["5m"], precio, ctx.hoy)
+    return vela, con_vela(ctx.datos_tk, ctx.marco, ctx.inicio, vela, ctx.extendido, reales)
 
 
 def referencia_al_dia(datos_spy: dict, marco: str, inicio: pd.Timestamp) -> dict:

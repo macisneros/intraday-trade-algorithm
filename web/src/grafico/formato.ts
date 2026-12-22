@@ -197,6 +197,12 @@ export interface CapaExtra {
 
 const VIOLETA = 'rgba(167,139,250,0.55)';
 
+/** Probabilidad en porcentaje entero, sin afirmar nunca 0 % ni 100 %. */
+export function pctProb(p: number): string {
+  if (p < 0.01) return '<1%';
+  return p > 0.99 ? '>99%' : `${Math.round(p * 100)}%`;
+}
+
 /** Fila del resumen con el Espacio en dólares por acción y la columna «R» (1R en $). */
 export function filaConEspacio(fila: FilaRadar, espUsd: number | null | undefined, rEsp: number | null | undefined): FilaRadar {
   const f = { ...fila };

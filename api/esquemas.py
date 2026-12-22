@@ -276,6 +276,69 @@ class VelaFantasmaResponse(BaseModel):
     r_espacio: float | None = None
 
 
+class PuntoBarrido(BaseModel):
+    precio: float
+    veredicto: str
+    confluencia: float | None = None
+    falta_confirmar: bool = False
+
+
+class TramoBarrido(BaseModel):
+    """Precios de cierre seguidos con el mismo veredicto (en las tablas del Radar, los «ESPERAR…» van juntos)."""
+
+    veredicto: str
+    desde: float
+    hasta: float
+    # Probabilidad de que la vela cierre ahí (None sin muestra suficiente).
+    prob: float | None = None
+    conf_min: float | None = None
+    conf_max: float | None = None
+
+
+class BarridoResponse(BaseModel):
+    """📏 Barrido de 4️⃣ Gráfico: qué daría la vela en curso en cada precio de cierre de un rango."""
+
+    disponible: bool
+    motivo: str = ""
+    ticker: str
+    marco: str
+    time: int | None = None
+    horario: str = ""
+    # Precio desde el que se calculan las probabilidades y la de cerrar fuera del rango.
+    precio_actual: float | None = None
+    prob_fuera: float | None = None
+    paso: float | None = None
+    tramos: list[TramoBarrido] = Field(default_factory=list)
+    puntos: list[PuntoBarrido] = Field(default_factory=list)
+
+
+class BarridoActivo(BaseModel):
+    """📏 Un activo del barrido del Radar."""
+
+    ticker: str
+    disponible: bool = True
+    motivo: str = ""
+    horario: str = ""
+    # Cuándo cierra la vela (segundos UTC): después, el resultado ya no vale.
+    cierra_en: float | None = None
+    # False: Yahoo no dio el precio de ahora y se parte del último cierre.
+    en_vivo: bool = False
+    precio_actual: float | None = None
+    prob_fuera: float | None = None
+    tramos: list[TramoBarrido] = Field(default_factory=list)
+
+
+class BarridoActivosResponse(BaseModel):
+    """📏 Barrido de los activos a la vista en una tabla del Radar."""
+
+    disponible: bool
+    motivo: str = ""
+    marco: str
+    horario: str = ""
+    en_replay: bool = False
+    activos: list[BarridoActivo] = Field(default_factory=list)
+
+
 class GraficoResponse(BaseModel):
     """Pestaña «4️⃣ Gráfico y Estructura»: velas, indicadores y niveles listos para dibujar."""
 

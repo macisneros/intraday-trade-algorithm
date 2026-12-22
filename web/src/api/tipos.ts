@@ -304,6 +304,64 @@ export interface VelaFantasmaResponse {
   r_espacio: number | null;
 }
 
+export interface PuntoBarrido {
+  precio: number;
+  veredicto: string;
+  confluencia: number | null;
+  falta_confirmar: boolean;
+}
+
+/** Precios de cierre seguidos con el mismo veredicto (en las tablas del Radar, los «ESPERAR…» van juntos). */
+export interface TramoBarrido {
+  veredicto: string;
+  desde: number;
+  hasta: number;
+  /** Probabilidad (0 a 1) de cerrar ahí; null si no se pudo calcular. */
+  prob: number | null;
+  conf_min: number | null;
+  conf_max: number | null;
+}
+
+/** 📏 Un activo del barrido de las tablas del Radar. */
+export interface BarridoActivo {
+  ticker: string;
+  disponible: boolean;
+  motivo: string;
+  horario: string;
+  /** Cuándo cierra la vela (segundos UTC): después ya no vale. */
+  cierra_en: number | null;
+  /** false: Yahoo no dio el precio de ahora y se parte del último cierre. */
+  en_vivo: boolean;
+  precio_actual: number | null;
+  prob_fuera: number | null;
+  tramos: TramoBarrido[];
+}
+
+export interface BarridoActivosResponse {
+  disponible: boolean;
+  motivo: string;
+  marco: string;
+  horario: string;
+  en_replay: boolean;
+  activos: BarridoActivo[];
+}
+
+/** 📏 Qué daría la vela en curso en cada precio de cierre de un rango. */
+export interface BarridoResponse {
+  disponible: boolean;
+  motivo: string;
+  ticker: string;
+  marco: string;
+  time: number | null;
+  horario: string;
+  /** Precio desde el que se calculan las probabilidades. */
+  precio_actual: number | null;
+  prob_fuera: number | null;
+  paso: number | null;
+  tramos: TramoBarrido[];
+  puntos: PuntoBarrido[];
+}
+
 /** 🌐 Contexto Macro y Eventos guardado. */
 export interface MacroResponse {
   valores: Record<string, unknown>;

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActionIcon, Badge, Button, Group, Loader, NumberInput, Paper, Slider, Stack, Text, Tooltip } from '@mantine/core';
 import { obtenerVelaFantasma } from '../api/cliente';
 import type { VelaFantasmaResponse } from '../api/tipos';
+import { BarridoFantasma } from './BarridoFantasma';
 import type { VelaSupuesta } from './formato';
 
 const SEGUIR_MS = 10_000;
@@ -26,19 +27,26 @@ interface Props {
   /** La primera fila de la tabla va en vivo: aquí se recuerda el veredicto de la última vela cerrada. */
   verOficial: boolean;
   onCerrar: () => void;
+  /** Se entró desde el barrido del Radar: el 📏 Barrido sigue puesto en todos los activos (cambia con cada entrada); 0 = no. */
+  barridoAuto?: number;
+  onQuitarBarridoAuto?: () => void;
 }
 
 const conf = (n: number | null) => (n === null ? '' : ` (${n.toFixed(1)})`);
 const redondo = (n: number) => Math.round(n * 100) / 100;
 
 /** 👻 Tú pones el cierre; el resto de la vela en curso lo trae Yahoo. Muestra el veredicto que daría. No guarda nada. */
-export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, onResultado, verOficial, onCerrar }: Props) {
+export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, onResultado, verOficial, onCerrar, barridoAuto = 0, onQuitarBarridoAuto }: Props) {
   // Lo último que contestó la API: la vela en curso y el veredicto.
   const [res, setRes] = useState<VelaFantasmaResponse | null>(null);
   // Precio que pusiste tú; null = sigue el de Yahoo.
   const [cierre, setCierre] = useState<number | null>(null);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [barridoAMano, setBarridoAMano] = useState(false);
+  const barrido = barridoAMano || barridoAuto > 0;
+  // Con el barrido abierto, el slider tiene sus mismos límites.
+  const [rango, setRango] = useState<{ desde: number; hasta: number } | null>(null);
   const caja = useRef<HTMLDivElement | null>(null);
   const ctrlRef = useRef<AbortController | null>(null);
   const cierreRef = useRef<number | null>(null);
@@ -164,8 +172,8 @@ export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, on
                 style={{ flex: 1, minWidth: 180 }}
                 color="violet"
                 size="sm"
-                min={redondo(Math.min(centro - margen, precio!))}
-                max={redondo(Math.max(centro + margen, precio!))}
+                min={rango?.desde ?? redondo(Math.min(centro - margen, precio!))}
+                max={rango?.hasta ?? redondo(Math.max(centro + margen, precio!))}
                 step={0.01}
                 value={precio!}
                 onChange={mover}
@@ -199,6 +207,20 @@ export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, on
                   </Badge>
                 </Tooltip>
               )}
+              <Tooltip
+                label="Prueba de una vez todos los cierres de un rango: enseña en qué precio cambia el veredicto y cuánto cambia la confluencia."
+                multiline
+                w={260}
+                withArrow
+                openDelay={300}
+              >
+                <Button size="compact-xs" variant={barrido ? 'filled' : 'light'} color="violet" aria-expanded={barrido} onClick={() => {
+                    setBarridoAMano(!barrido);
+                    onQuitarBarridoAuto?.();
+                  }}>
+                  📏 Barrido
+                </Button>
+              </Tooltip>
             </>
           ) : null}
           {cargando && !disponible ? <Loader size="xs" color="violet" /> : null}
@@ -225,6 +247,19 @@ export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, on
           <Text size="xs" c="yellow">
             El puntaje llega al umbral, pero la señal pide confirmarse con otra vela.
           </Text>
+        ) : null}
+        {disponible && barrido ? (
+          <BarridoFantasma
+            key={barridoAuto}
+            auto={barridoAuto > 0}
+            ticker={ticker}
+            marco={marco}
+            sugerido={{ desde: redondo(precio! - margen), hasta: redondo(precio! + margen), paso: Math.max(0.01, redondo(margen / 10)) }}
+            vela={res!.time}
+            precio={precio!}
+            onElegir={mover}
+            onRango={setRango}
+          />
         ) : null}
       </Stack>
     </Paper>

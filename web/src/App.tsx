@@ -14,6 +14,7 @@ import { CapaCargaMarco } from './marco/CapaCargaMarco';
 import { CapaBloqueoUi } from './util/CapaBloqueoUi';
 import { terminarAlCalmarse } from './util/bloqueoUi';
 import { EVENTO_VER_GRAFICO } from './basico/seleccionGrafico';
+import { EVENTO_VER_BARRIDO } from './grafico/pedirBarrido';
 
 const BarraBasica = lazy(() => import('./ajustes/BarraBasica').then((m) => ({ default: m.BarraBasica })));
 const MisOperaciones = lazy(() => import('./basico/MisOperaciones').then((m) => ({ default: m.MisOperaciones })));
@@ -197,13 +198,17 @@ function AppContenido({
     }
   };
 
-  // «📈 Ver en el gráfico» desde una tarjeta del modo básico.
+  // «📈 Ver en el gráfico» desde una tarjeta del modo básico, y el 📏 Barrido desde las tablas del Radar.
   const cambiarRef = useRef(cambiar);
   cambiarRef.current = cambiar;
   useEffect(() => {
     const abrir = () => cambiarRef.current('grafico');
     window.addEventListener(EVENTO_VER_GRAFICO, abrir);
-    return () => window.removeEventListener(EVENTO_VER_GRAFICO, abrir);
+    window.addEventListener(EVENTO_VER_BARRIDO, abrir);
+    return () => {
+      window.removeEventListener(EVENTO_VER_GRAFICO, abrir);
+      window.removeEventListener(EVENTO_VER_BARRIDO, abrir);
+    };
   }, []);
 
   const abrirAjustes = () => {

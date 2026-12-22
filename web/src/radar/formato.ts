@@ -23,6 +23,20 @@ export function estiloVeredicto(valor: Valor): CSSProperties {
   return { backgroundColor: '#2f3542', color: '#ced6e0', fontWeight: 500 };
 }
 
+/** Desde aquí la señal del 📏 Barrido es probable, y por debajo de la otra, poco probable. */
+export const PROB_ALTA = 0.7;
+export const PROB_BAJA = 0.3;
+
+/** Color del veredicto con más o menos fuerza según su probabilidad 🎲: relleno, a medias o solo el borde. */
+export function estiloPorProbabilidad(veredicto: string, prob: number | null): CSSProperties {
+  const base = estiloVeredicto(veredicto);
+  const color = String(base.backgroundColor);
+  if (veredicto.startsWith('ESPERAR')) return { ...base, border: '1px solid transparent' };
+  if (prob === null || prob >= PROB_ALTA) return { ...base, border: `1px solid ${color}` };
+  if (prob >= PROB_BAJA) return { backgroundColor: `${color}59`, color: '#ffffff', fontWeight: 700, border: `1px solid ${color}` };
+  return { backgroundColor: 'transparent', color, fontWeight: 600, border: `1px solid ${color}66` };
+}
+
 export function estiloDivergencia(valor: Valor): CSSProperties {
   return String(valor ?? '').includes('Giro') ? { color: '#c084fc', fontWeight: 700 } : {};
 }
