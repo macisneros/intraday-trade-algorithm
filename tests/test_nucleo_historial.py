@@ -79,14 +79,16 @@ class TestNucleoHistorialNotificaciones(unittest.TestCase):
         # 1) Mismo aviso por movil y navegador en <= 15 min -> se fusionan en 1 sola fila
         hn.registrar("🆕 Warren Strategy · NVDA", "COMPRA en NVDA (5m)", "movil", ahora=t0)
         hn.registrar("🆕 Warren Strategy · NVDA", "COMPRA en NVDA (5m)", "navegador", ahora=t0 + 300)
-        hn.registrar("🆕 Warren Strategy · NVDA", "COMPRA en NVDA (5m)", "navegador", ahora=t0 + 305)  # sin duplicar
         filas = hn.listar()
         self.assertEqual(len(filas), 1)
         self.assertEqual(filas[0]["canales"], "movil,navegador")
+        hn.registrar("🆕 Warren Strategy · NVDA", "COMPRA en NVDA (5m)", "navegador", ahora=t0 + 305)
+        # Si vuelve a dispararse por un canal que ya lo tenía, es un aviso nuevo: el navegador lo muestra otra vez
+        self.assertEqual(sorted(f["canales"] for f in hn.listar()), ["movil,navegador", "navegador"])
 
         # 2) Fuera de 15 min (> 900s) crea una fila nueva
-        hn.registrar("🆕 Warren Strategy · NVDA", "COMPRA en NVDA (5m)", "movil", ahora=t0 + 1000)
-        self.assertEqual(len(hn.listar()), 2)
+        hn.registrar("🆕 Warren Strategy · NVDA", "COMPRA en NVDA (5m)", "movil", ahora=t0 + 305 + 901)
+        self.assertEqual(len(hn.listar()), 3)
 
         # 3) Aviso con sin_movil fusiona si el móvil logra entregar dentro de 12 horas
         hn.registrar("📋 Señales vigentes en 5m: 1", "AMD COMPRA · +7.50", hn.CANAL_SIN_MOVIL, ahora=t0)

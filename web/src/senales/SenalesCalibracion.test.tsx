@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SenalHistorial } from '../api/tipos';
+import type { EstadisticasLaboratorio, LaboratorioResponse, SenalHistorial } from '../api/tipos';
 import { SenalesCalibracion } from './SenalesCalibracion';
 import { FILTROS_VACIOS, filtrarSenales, kpisSenales, resumenPorSetup } from './formato';
 
@@ -22,6 +22,15 @@ const FILAS = [
   senal({ id: 'b', ticker: 'NVDA', veredicto: 'VENTA', estado: 'En contra', var_pct: -2, max_favor_pct: 0.4, max_contra_pct: 3, setup: 'Squeeze', origen: 'Retrospectiva', operada: true, nota: 'entré tarde' }),
   senal({ id: 'c', ticker: 'MSFT', estado: 'Reciente', var_pct: null, setup: 'Ruptura' }),
 ];
+
+const SIN_MUESTRA: EstadisticasLaboratorio = {
+  n: 0, ganadas: 0, perdidas: 0, pct_acierto: null, ic_inf: null, ic_sup: null, exp_r: null, total_r: 0, peor_racha: 0, max_caida_r: 0, factor_beneficio: null,
+};
+const LABORATORIO: LaboratorioResponse = {
+  marco: '5m', fuente: 'combinado', etiqueta_r: '+2R', metodo_sl_corto: 'ATR + Piso', velas_disponibles: true, n_historial: 0, n_velas: 0,
+  min_muestra_fiable: 20, objetivo_r: 2, equilibrio_pct: 33.3, filtros: { direccion: 'AMBAS', conf_min: 0, prob_min: 0, activos: [], tramos: {} },
+  hay_filtros: false, todas: SIN_MUESTRA, filtradas: SIN_MUESTRA, conclusion: '', desglose: {}, nombres_factor: {}, nombres_tramo: {}, activos: [],
+};
 
 describe('formato de señales', () => {
   it('KPIs y resumen por setup como en Streamlit', () => {
@@ -45,6 +54,7 @@ describe('SenalesCalibracion', () => {
     fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       const json = (c: unknown) => new Response(JSON.stringify(c), { status: 200, headers: { 'Content-Type': 'application/json' } });
       if (url === '/api/senales') return json({ disponible: true, motivo: '', grabacion_en_vivo: true, velas_disponibles: true, filas: FILAS });
+      if (url === '/api/senales/laboratorio') return json(LABORATORIO);
       if (url.endsWith('/detalle'))
         return json({ id: 'a', etiqueta: 'x', con_snapshot: true, macro_activo: false, texto_macro: '', eventos: [], texto_ajustes: '- **Umbral confluencia:** 5.0 (personalizado)' });
       if (init?.method === 'PATCH') return json({ id: 'a', guardado: true });
@@ -78,6 +88,7 @@ describe('SenalesCalibracion', () => {
     fetchMock.mockImplementation(async (url: string) => {
       const json = (c: unknown) => new Response(JSON.stringify(c), { status: 200, headers: { 'Content-Type': 'application/json' } });
       if (url === '/api/senales') return json({ disponible: true, motivo: '', grabacion_en_vivo: false, velas_disponibles: true, filas: FILAS });
+      if (url === '/api/senales/laboratorio') return json(LABORATORIO);
       if (url.startsWith('/api/senales/calibracion')) {
         return json({
           marco: '5m',

@@ -443,7 +443,7 @@ class TestModuladoresConfluencia(unittest.TestCase):
         self.assertTrue(snap["mod_confluencia_ext_espacio"])
 
     def test_espacio_en_r_reglas_gestion_riesgo_y_calibracion(self):
-        # 1) Formato directo en evaluar_espacio_niveles: Libre / X.XR / Cerca: X.XR
+        # 1) Formato directo en evaluar_espacio_niveles: Libre / X.XXXR / Cerca: X.XXXR
         ev = ContextoMercadoMixin.evaluar_espacio_niveles
         niveles = {"Máx. ayer": 102.0}
         # stop_dist = 1.0 -> dist_min = 2.0 -> room_r = 2.0R
@@ -459,14 +459,14 @@ class TestModuladoresConfluencia(unittest.TestCase):
             precio=100.6, direccion="COMPRA", stop_dist=1.0,
             niveles=niveles, ratio_rr=2.0, modo_atr=False, espacio_min_tp_pct=50.0,
         )
-        self.assertEqual(res_medio["texto_espacio"], "1.4R (Máx. ayer)")
+        self.assertEqual(res_medio["texto_espacio"], "1.400R (Máx. ayer)")
 
         # dist_min = 0.7 -> room_r = 0.7R (< 50%=1.0R)
         res_cerca = ev(
             precio=101.3, direccion="COMPRA", stop_dist=1.0,
             niveles=niveles, ratio_rr=2.0, modo_atr=False, espacio_min_tp_pct=50.0,
         )
-        self.assertEqual(res_cerca["texto_espacio"], "Cerca: 0.7R (Máx. ayer)")
+        self.assertEqual(res_cerca["texto_espacio"], "Cerca: 0.700R (Máx. ayer)")
 
         # 2) Con Gestión de Riesgo ACTIVA usa método SL configurado y ratio_rr;
         #    sin Gestión de Riesgo usa ATR + Piso mínimo (defaults) y objetivo_r_calibracion.

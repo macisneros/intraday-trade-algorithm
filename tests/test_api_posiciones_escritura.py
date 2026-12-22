@@ -122,9 +122,18 @@ class TestApiPosicionesEscritura(unittest.TestCase):
         )
         self._p = patch("api.lectura_segura.leer_paquete_datos_vivo_seguro", return_value=(None, None))
         self._p.start()
+        # Precio real de mercado simulado: sin él, el alta lo consultaría en Yahoo y la prueba dependería del día.
+        self.precios_mercado: dict[str, float] = {}
+        self._p_ref = patch("nucleo.market_service.MarketDataService.obtener_referencia_precio_fecha", side_effect=self._precio_ref)
+        self._p_ref.start()
         self.client = TestClient(app)
 
+    def _precio_ref(self, ticker, *_args, **_kwargs):
+        px = self.precios_mercado.get(ticker)
+        return None if px is None else {"precio_ref": px, "low": px * 0.98, "high": px * 1.02, "fecha": "2026-12-18"}
+
     def tearDown(self):
+        self._p_ref.stop()
         self._p.stop()
         self._env.stop()
         self._tmp.cleanup()
@@ -161,6 +170,16 @@ class TestApiPosicionesEscritura(unittest.TestCase):
         self.assertTrue(d_calc["solo_enteras"])
         self.assertEqual(d_calc["sobrante_usd"], 50.0)
         self.assertIn("10 acc. enteras", d_calc["caption"])
+
+        self.precios_mercado = {"TSLA": 101.0, "AMD": 150.0}
+        # Un precio muy lejos del real (error al teclear) se rechaza y no se guarda
+        r_irreal = self.client.post(
+            "/api/posiciones",
+            json={"ticker": "TSLA", "precio_entrada": 1000.0, "cantidad": 1, "entrada_ts": "2026-12-18T11:00:00-05:00"},
+        )
+        self.assertEqual(r_irreal.status_code, 422, r_irreal.text)
+        self.assertIn("Precio de entrada irreal", r_irreal.text)
+        self.assertNotIn("TSLA", [p["ticker"] for p in PositionManager.cargar_posiciones()])
 
         # Registrar posición real usando monto_usd
         r_alta = self.client.post(

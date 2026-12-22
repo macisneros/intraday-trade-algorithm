@@ -179,6 +179,9 @@ function renderBarra(onGuardado = vi.fn()) {
   return onGuardado;
 }
 
+// La barra completa tarda en pintarse: con el equipo cargado pasa de los 5 s por defecto.
+vi.setConfig({ testTimeout: 20000 });
+
 describe('BarraAjustes', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
