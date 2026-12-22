@@ -80,6 +80,9 @@ _CLAVES_RECARGA_VELAS = frozenset({"horario_extendido", "solo_velas_cerradas", "
 
 _RECARGA_VELAS_LOCK = threading.Lock()
 _RECARGA_VELAS_SEQ = 0
+# Memoria entre recargas (motor detenido): descarga en bruto del bloque y velas diarias, para no volver a
+# descargar todo al cambiar solo el horario extendido o «solo velas cerradas». Solo se usa bajo el lock.
+_MEMORIA_RECARGA: dict = {}
 
 
 def _lanzar_recarga_velas_si_motor_detenido(claves: list[str]) -> bool:
@@ -115,7 +118,9 @@ def _lanzar_recarga_velas_si_motor_detenido(claves: list[str]) -> bool:
                 cfg_n = config_persistencia.cargar_configuracion()
                 foto_n = motor_estado.leer_foto_config()
                 params_n = dict((foto_n or {}).get("params") if isinstance(foto_n, dict) and isinstance(foto_n.get("params"), dict) else cfg_n)
-                ciclo_vivo.publicar_velas_silencioso(params_n, foto_n if isinstance(foto_n, dict) else None)
+                ciclo_vivo.publicar_velas_silencioso(
+                    params_n, foto_n if isinstance(foto_n, dict) else None, _MEMORIA_RECARGA
+                )
             except Exception:
                 pass
 

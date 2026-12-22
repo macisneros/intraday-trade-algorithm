@@ -151,8 +151,15 @@ class YFinanceMultiTimeframeHandler:
         ahora_ny: datetime | pd.Timestamp | None = None,
         usar_threads: bool = True,
         incluir_spy: bool = True,
+        cache_raw: dict | None = None,
     ) -> dict[str, dict[str, pd.DataFrame]]:
-        """Descarga solo velas 5m y construye 5m, 15m, 1h y 4h con indicadores."""
+        """Descarga solo velas 5m y construye 5m, 15m, 1h y 4h con indicadores.
+
+        `cache_raw` (opcional): diccionario donde guardar/reutilizar la descarga en bruto, una por horario
+        (regular y extendido). Así, volver a un horario ya descargado (o cambiar «solo velas cerradas») no
+        descarga otra vez. Quien lo pasa decide cuánto vale (p. ej. un dict nuevo por cada bloque de
+        sincronización). Cada horario usa su propia descarga: el resultado es idéntico al de sin caché.
+        """
         tickers_req = self._normalizar_tickers_req(watchlist, incluir_spy=incluir_spy)
         if not tickers_req:
             return {}
@@ -168,13 +175,25 @@ class YFinanceMultiTimeframeHandler:
             periodo_yf = "5d"
         usar_prepost = bool(incluir_extendido)
 
-        raw_5m = self._descargar_lote_yf(
-            tickers_req=tickers_req,
-            periodo=periodo_yf,
-            intervalo="5m",
-            usar_prepost=usar_prepost,
-            usar_threads=usar_threads,
-        )
+        previa = cache_raw.get(usar_prepost) if isinstance(cache_raw, dict) else None
+        if (
+            isinstance(previa, dict)
+            and previa.get("periodo") == periodo_yf
+            and tuple(previa.get("tickers") or ()) == tuple(tickers_req)
+            and isinstance(previa.get("raw"), pd.DataFrame)
+            and not previa["raw"].empty
+        ):
+            raw_5m = previa["raw"]
+        else:
+            raw_5m = self._descargar_lote_yf(
+                tickers_req=tickers_req,
+                periodo=periodo_yf,
+                intervalo="5m",
+                usar_prepost=usar_prepost,
+                usar_threads=usar_threads,
+            )
+            if isinstance(cache_raw, dict) and isinstance(raw_5m, pd.DataFrame) and not raw_5m.empty:
+                cache_raw[usar_prepost] = {"periodo": periodo_yf, "tickers": tuple(tickers_req), "raw": raw_5m}
 
         min_velas = 15 if usar_prepost else 25
         for ticker in tickers_req:

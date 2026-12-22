@@ -108,6 +108,19 @@ def descargar_datos(
         # velas corregidas por Yahoo y avisos distintos de lo que muestra la tabla.
         intra = previa["intra"]
     else:
+        # Descargas en bruto (una por horario: regular y extendido) guardadas durante el bloque de
+        # sincronización en curso: volver a un horario ya descargado o cambiar «solo velas cerradas» no
+        # descarga otra vez. Con el bloque siguiente (vela nueva) se descarga de nuevo.
+        from sync_scheduler import calcular_slot_sincronizacion
+
+        intervalo = int(getattr(config, "SYNC_INTERVALO_SEG", 300))
+        buffer_seg = int(params.get("sync_buffer_seg", getattr(config, "SYNC_BUFFER_CIERRE_SEG", 15)))
+        buffer_seg = max(0, min(buffer_seg, max(0, intervalo - 1)))
+        slot_raw = calcular_slot_sincronizacion(time.time(), intervalo_seg=intervalo, buffer_seg=buffer_seg)
+        cache_raw = memoria.get("raw_5m")
+        if not isinstance(cache_raw, dict) or cache_raw.get("slot_bloque") != slot_raw:
+            cache_raw = {}
+        raw_dict: dict = dict(cache_raw.get("datos") or {})
         intra = proveedor.descargar_intradia_mtf(
             requeridos,
             periodo=str(params.get("periodo", "5d")),
@@ -118,7 +131,9 @@ def descargar_datos(
             ahora_ny=datetime.now(TZ_NY),
             usar_threads=True,
             incluir_spy=False,
+            cache_raw=raw_dict,
         ) or {}
+        memoria["raw_5m"] = {"slot_bloque": slot_raw, "datos": raw_dict}
 
     ttl_diario = max(60, int(getattr(config, "TTL_HISTORICO_DIARIO_SEG", 1800)))
     bloque = int(time.time() // ttl_diario)
