@@ -8,6 +8,8 @@ import { MarcoGlobalProvider, SelectorMarcoGlobal } from './marco/MarcoGlobal';
 import { ModoInterfazProvider, SelectorModoInterfaz } from './modo/ModoInterfaz';
 import { useModoInterfaz } from './modo/useModoInterfaz';
 import { CapaCargaReplay } from './replay/CapaCargaReplay';
+import { CapaCargaVelas } from './velas/CapaCargaVelas';
+import { CapaCargaMarco } from './marco/CapaCargaMarco';
 import { EVENTO_VER_GRAFICO } from './basico/seleccionGrafico';
 
 const BarraBasica = lazy(() => import('./ajustes/BarraBasica').then((m) => ({ default: m.BarraBasica })));
@@ -200,6 +202,8 @@ function AppContenido({
 
             <div style={{ position: 'relative' }}>
               <CapaCargaReplay />
+              <CapaCargaVelas onTerminado={marcarAjustesCambiados} />
+              <CapaCargaMarco />
               <Tabs value={pestanaVisible} onChange={cambiar} keepMounted={false}>
                 {basico ? (
                   <Tabs.List>

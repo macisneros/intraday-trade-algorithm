@@ -45,6 +45,11 @@ export function peticionFin(): void {
   ultimoCambio = Date.now();
 }
 
+/** Lecturas a la API en curso y momento del último inicio/fin (los usa también la carga de cambio de marco). */
+export function estadoPeticiones(): { enCurso: number; ultimoCambio: number } {
+  return { enCurso, ultimoCambio };
+}
+
 export function iniciarPasoReplay(): void {
   aplicado = false;
   if (!cargando) {

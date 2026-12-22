@@ -186,6 +186,18 @@ def _precalentar_marcos_en_fondo(datos_id: str | None, paquete: dict, foto: dict
                     _cuadros_de_marco(paquete, foto, params_m, estado_ui, datos_mtf_raw, m)
                 except Exception:
                     continue
+                # Prob. Éxito del marco (muestra de velas + modelo): lo otro lento al cambiar de marco.
+                try:
+                    _modelo_calibracion(
+                        params_m,
+                        m,
+                        datos_mtf_raw,
+                        datos_id,
+                        "",
+                        contexto={"datos_mtf": datos_mtf_raw, "estado_ui": estado_ui, "foto": foto, "paquete": paquete},
+                    )
+                except Exception:
+                    pass
         except Exception:
             pass
 
@@ -329,10 +341,19 @@ def _tiene_evento_macro_horario(params_m: dict) -> bool:
     return any(isinstance(e, dict) and bool(e.get("activo")) and not bool(e.get("todo_el_dia")) for e in evs)
 
 
+# Claves que no cambian la evaluación pero sí difieren entre el marco a la vista y el mismo marco leído de
+# `config_por_marco` (p. ej. `estilo_marco` solo se guarda): fuera de la firma para que lo precalculado sirva.
+_IGNORAR_FIRMA_RADAR = frozenset({"estilo_marco"})
+
+
 def _firma(params_m: dict, estado_ui: dict) -> str:
     return json.dumps(
         {
-            "p": {k: v for k, v in params_m.items() if k not in CLAVES_IGNORAR_EVAL},
+            "p": {
+                k: v
+                for k, v in params_m.items()
+                if k not in CLAVES_IGNORAR_EVAL and k not in _IGNORAR_FIRMA_RADAR
+            },
             "e": {k: v for k, v in estado_ui.items() if not str(k).startswith("_")},
         },
         sort_keys=True,

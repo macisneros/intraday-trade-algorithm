@@ -24,6 +24,7 @@ import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { useModoInterfaz } from '../modo/useModoInterfaz';
 import { leerCompartidos } from './campos';
 import { mercadoEnHorario } from './horarioMercado';
+import { useEsperandoVelas } from '../velas/cargaVelas';
 import { DESCRIPCION_ESTILO, detectarEstilo, estiloParaMarco, resumenEstilo, type Estilo } from './estilos';
 
 /**
@@ -76,6 +77,8 @@ function Bloque({ titulo, ayuda, children }: { titulo: string; ayuda: string; ch
 export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
   const { marco, cambiar: cambiarMarco } = useMarcoGlobal();
   const { cambiar: cambiarModo } = useModoInterfaz();
+  // Mientras se descargan velas no se cambia de modo (igual que el selector de la cabecera).
+  const cargandoVelas = useEsperandoVelas();
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // Resultado del último guardado, mostrado dentro de su sección (arriba del todo empujaría el contenido y
@@ -455,7 +458,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
       </Bloque>
 
       <Divider />
-      <Button variant="subtle" onClick={() => cambiarModo('Avanzado')}>
+      <Button variant="subtle" disabled={cargandoVelas} onClick={() => cambiarModo('Avanzado')}>
         🧠 Pasar a modo avanzado
       </Button>
     </Stack>

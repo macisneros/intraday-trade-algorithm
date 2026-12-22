@@ -16,6 +16,7 @@ import {
   Tooltip,
 } from "@mantine/core";
 import { guardarAjustes, obtenerRadar } from "../api/cliente";
+import { useModoInterfaz } from "../modo/useModoInterfaz";
 import type { FilaRadar, RadarResponse } from "../api/tipos";
 import { useEventosWs } from "../api/useEventosWs";
 import { useMarcoGlobal } from "../marco/useMarcoGlobal";
@@ -274,6 +275,17 @@ export function QueHagoAhora({
       if (autoRefresh) void cargar(true);
     },
   });
+
+  // Al volver al modo básico (cada modo tiene su propio estilo): carga visible, sin enseñar las tarjetas
+  // del otro modo mientras llegan las nuevas.
+  const { modo } = useModoInterfaz();
+  const modoPrevioRef = useRef(modo);
+  useEffect(() => {
+    if (modoPrevioRef.current === modo) return;
+    modoPrevioRef.current = modo;
+    void cargar();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modo]);
 
   useEffect(() => {
     if (!versionAjustes) return;

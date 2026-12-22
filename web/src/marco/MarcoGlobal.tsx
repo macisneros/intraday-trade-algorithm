@@ -2,6 +2,8 @@ import { Group, SegmentedControl, Text, Tooltip } from '@mantine/core';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { cambiarMarcoGlobal, ErrorApi, obtenerConfig, obtenerEstadoReplay } from '../api/cliente';
 import { MARCOS_TEMPORALES } from '../api/tipos';
+import { estaEsperandoVelas, useEsperandoVelas } from '../velas/cargaVelas';
+import { cambioMarcoAplicado, cancelarCambioMarco, estaCargandoMarco, iniciarCambioMarco, useCargaMarco } from './cargaMarco';
 import { MarcoContext, useMarcoGlobal } from './useMarcoGlobal';
 
 /**
@@ -88,9 +90,17 @@ export function MarcoGlobalProvider({
     };
   }, [versionAjustes]);
 
+  const marcoRef = useRef(marco);
+  marcoRef.current = marco;
   const cambiar = useCallback(
     (m: string) => {
       if (!esMarco(m)) return;
+      // Mientras se descargan velas (p. ej. tras cambiar el horario extendido) no se cambia de marco.
+      if (estaEsperandoVelas()) return;
+      // Mientras carga el marco anterior no se elige otro (el selector está bloqueado).
+      if (estaCargandoMarco()) return;
+      // Capa con spinner sobre las pestañas (y selector bloqueado) hasta que lleguen los datos del marco.
+      if (m !== marcoRef.current) iniciarCambioMarco();
       setMarco(m);
       recordar(m);
       setError(null);
@@ -100,8 +110,10 @@ export function MarcoGlobalProvider({
         .then((r) => {
           confirmado.current = m;
           if (r.cambiado) onCambiado?.();
+          cambioMarcoAplicado();
         })
         .catch((e) => {
+          cancelarCambioMarco();
           // Volver al marco guardado (si no hay otro cambio en curso que lo vaya a fijar).
           if (pendiente.current === 1) {
             setMarco(confirmado.current);
@@ -132,14 +144,22 @@ export function MarcoGlobalProvider({
 /** Selector de la cabecera. */
 export function SelectorMarcoGlobal() {
   const { marco, cambiar, error } = useMarcoGlobal();
+  const cargandoVelas = useEsperandoVelas();
+  const cargandoMarco = useCargaMarco();
   const selector = (
     <Tooltip
-      label={error ?? 'Recomendados para Day Trading: 5m, 15m, 1h. Recomendados para Swing Trading: 4h, 1D, 1W.'}
+      label={
+        error ??
+        (cargandoMarco ? `⏱️ Cargando las velas del marco ${marco}…` : null) ??
+        (cargandoVelas
+          ? '⏳ Descargando velas por el cambio de horario extendido (u otro ajuste de descarga). Podrás cambiar de marco en cuanto terminen.'
+          : null) ??
+        'Recomendados para Day Trading: 5m, 15m, 1h. Recomendados para Swing Trading: 4h, 1D, 1W.'}
       color={error ? 'red' : undefined}
       multiline
       w={260}
     >
-      <SegmentedControl size="xs" value={marco} onChange={cambiar} data={[...MARCOS_TEMPORALES]} aria-label="Marco Temporal Global" />
+      <SegmentedControl size="xs" value={marco} onChange={cambiar} disabled={cargandoVelas || cargandoMarco} data={[...MARCOS_TEMPORALES]} aria-label="Marco Temporal Global" />
     </Tooltip>
   );
   if (!error) return selector;

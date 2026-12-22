@@ -1,6 +1,7 @@
 import { Group, SegmentedControl, Text, Tooltip } from '@mantine/core';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ErrorApi, guardarAjustes, obtenerConfig } from '../api/cliente';
+import { estaEsperandoVelas, useEsperandoVelas } from '../velas/cargaVelas';
 import { ModoContext, useModoInterfaz, type ModoInterfaz } from './useModoInterfaz';
 
 /**
@@ -72,6 +73,8 @@ export function ModoInterfazProvider({
   modoRef.current = modo;
   const cambiar = useCallback((m: ModoInterfaz) => {
     if (!esModo(m)) return;
+    // Mientras se descargan velas (p. ej. tras cambiar el horario extendido) no se cambia de modo.
+    if (estaEsperandoVelas()) return;
     const anterior = modoRef.current;
     setModo(m);
     recordar(m);
@@ -105,10 +108,14 @@ export function ModoInterfazProvider({
 /** Selector de la cabecera. */
 export function SelectorModoInterfaz() {
   const { modo, cambiar, error } = useModoInterfaz();
+  const cargandoVelas = useEsperandoVelas();
   const selector = (
     <Tooltip
       label={
         error ??
+        (cargandoVelas
+          ? '⏳ Descargando velas por el cambio de horario extendido (u otro ajuste de descarga). Podrás cambiar de modo en cuanto terminen.'
+          : null) ??
         'Básico: lo esencial para decidir (señales, gráfico y tus operaciones) con ajustes simples. ' +
           'Avanzado: todas las pestañas y ajustes. Cada modo guarda su propio estilo (los filtros técnicos ' +
           'que fija Prudente/Equilibrado/Agresivo): lo que cambies en uno no toca el otro. Tus activos, el ' +
@@ -121,6 +128,7 @@ export function SelectorModoInterfaz() {
       <SegmentedControl
         size="xs"
         value={modo}
+        disabled={cargandoVelas}
         onChange={(v) => cambiar(v as ModoInterfaz)}
         data={[
           { value: 'Básico', label: '🌱 Básico' },

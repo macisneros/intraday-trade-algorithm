@@ -35,7 +35,7 @@ import {
   validarTickers,
 } from '../api/cliente';
 import type { AvanzadosMarco, MacroResponse, NotificacionesAjustesResponse } from '../api/tipos';
-import { useEventosWs } from '../api/useEventosWs';
+import { alTerminarEsperaVelas, iniciarEsperaVelas, useEsperandoVelas } from '../velas/cargaVelas';
 import { SeccionMacro } from './SeccionMacro';
 import { MAX_LINEAS_CAMBIOS, lineasDeCambios, type LineaCambio } from './cambiosPendientes';
 import { SeccionAvanzados } from './SeccionAvanzados';
@@ -92,10 +92,9 @@ export function BarraAjustes({ onGuardado }: Props) {
   const [stopPorMarco, setStopPorMarco] = useState<Record<string, Valores>>({});
   const [marcoStop, setMarcoStop] = useState<string>('5m');
   const [guardando, setGuardando] = useState(false);
-  const [esperandoVelas, setEsperandoVelas] = useState(false);
-  const esperandoVelasRef = useRef(false);
-  esperandoVelasRef.current = esperandoVelas;
-  const descAntesRef = useRef<number | null>(null);
+  // Descarga de velas tras cambiar el horario extendido u otro ajuste de descarga: estado global (sigue y se ve
+  // en la cabecera aunque se cierre esta barra o se pase al modo básico).
+  const esperandoVelas = useEsperandoVelas();
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [erroresCampo, setErroresCampo] = useState<Record<string, string>>({});
   const [textoTickers, setTextoTickers] = useState('');
@@ -550,12 +549,10 @@ export function BarraAjustes({ onGuardado }: Props) {
         fijarOriginalesGuardados();
         await cargar(seqAntesGuardar);
         if (recargandoVelas) {
+          iniciarEsperaVelas(null);
           obtenerEstadoGlobal()
-            .then((eg) => {
-              descAntesRef.current = eg.descargado_en ?? null;
-            })
+            .then((eg) => iniciarEsperaVelas(eg.descargado_en ?? null))
             .catch(() => {});
-          setEsperandoVelas(true);
           setFeedback({
             nivel: 'info',
             texto: '⏳ Descargando velas actualizadas (horario extendido / historial / velas cerradas)…',
@@ -594,44 +591,14 @@ export function BarraAjustes({ onGuardado }: Props) {
     [hayCambios, cambiosCompartidos, cambiosStop, cambiosAvz, cambiosNtfy, cargar, onGuardado, firmaCambios, avisarConfigActualizada],
   );
 
-  useEventosWs({
-    habilitado: esperandoVelas,
-    onCuadroActualizado: () => {
-      if (!esperandoVelasRef.current) return;
-      setEsperandoVelas(false);
-      setFeedback({ nivel: 'success', texto: '✅ Velas actualizadas.' });
-      avisarConfigActualizada();
-      onGuardado?.();
-    },
-  });
-  // Respaldo: si las velas tardan o el evento WS ya pasó antes de suscribirse, sondea estado-global hasta detectar descarga nueva.
-  useEffect(() => {
-    if (!esperandoVelas) return;
-    let vivo = true;
-    const inicio = Date.now();
-    const id = window.setInterval(() => {
-      if (!vivo) return;
-      if (Date.now() - inicio > 30_000) {
-        setEsperandoVelas(false);
-        return;
-      }
-      obtenerEstadoGlobal()
-        .then((eg) => {
-          if (!vivo || !esperandoVelasRef.current) return;
-          if (descAntesRef.current !== null && eg.descargado_en !== null && eg.descargado_en !== descAntesRef.current) {
-            setEsperandoVelas(false);
-            setFeedback({ nivel: 'success', texto: '✅ Velas actualizadas.' });
-            avisarConfigActualizada();
-            onGuardado?.();
-          }
-        })
-        .catch(() => {});
-    }, 1500);
-    return () => {
-      vivo = false;
-      window.clearInterval(id);
-    };
-  }, [esperandoVelas, onGuardado, avisarConfigActualizada]);
+  // Al terminar la descarga (la cabecera recarga las pantallas): solo el mensaje de esta barra.
+  useEffect(
+    () =>
+      alTerminarEsperaVelas(() =>
+        setFeedback((f) => (f?.nivel === 'info' && f.texto.startsWith('⏳ Descargando velas') ? { nivel: 'success', texto: '✅ Velas actualizadas.' } : f)),
+      ),
+    [],
+  );
 
   // 💾 Guardado automático cuando el interruptor está activo (o al apagarlo para que el cambio persista).
   const autoGuardarOn = Boolean(compartidos.auto_guardar_config);
