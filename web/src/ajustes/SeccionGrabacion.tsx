@@ -1,4 +1,5 @@
 import { Group, MultiSelect, Radio, Stack, Switch, Text } from '@mantine/core';
+import { useHayCapaBloqueo } from '../util/useHayCapaBloqueo';
 import { BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache } from '../cache/useTickerCache';
 
@@ -27,6 +28,7 @@ export function SeccionGrabacion({
   onCambio,
 }: Props) {
   const opciones = Array.from(new Set([...tickersRadar, ...tickersVivo]));
+  const hayCapaBloqueo = useHayCapaBloqueo();
 
   usePrecargarCache('grabacion_vivo_tickers', {
     opciones,
@@ -39,7 +41,8 @@ export function SeccionGrabacion({
       <Switch
         label="🔴 Grabar señales en vivo"
         checked={grabarSenales}
-        disabled={replayActivo}
+        // Tampoco mientras una capa de carga bloquea la interfaz.
+        disabled={replayActivo || hayCapaBloqueo}
         onChange={(e) => onCambio({ grabar_senales: e.currentTarget.checked })}
       />
       {replayActivo && (

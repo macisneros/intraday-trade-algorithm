@@ -29,6 +29,7 @@ import { BotonCargarCache } from '../cache/TickerCache';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { cancelarPasoReplay, iniciarPasoReplay, pasoReplayAplicado } from '../replay/cargaReplay';
 import { iniciarBloqueoUi, terminarAlCalmarse } from '../util/bloqueoUi';
+import { useHayCapaBloqueo } from '../util/useHayCapaBloqueo';
 
 interface Props {
   tickersRadar: string[];
@@ -44,6 +45,8 @@ const ESTADOS_FINALES = new Set(['completado', 'cancelado', 'error']);
 
 export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: Props) {
   const { marco } = useMarcoGlobal();
+  // Con una capa de carga que bloquea la interfaz no se activa el Replay ni se inicia una grabación.
+  const hayCapaBloqueo = useHayCapaBloqueo();
   const [datos, setDatos] = useState<EstadoReplayResponse | null>(null);
   const [cargando, setCargando] = useState(true);
   const [ocupado, setOcupado] = useState(false);
@@ -362,7 +365,7 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
       <Switch
         label="⏪ Activar Modo Replay"
         checked={Boolean(datos?.modo_replay)}
-        disabled={ocupado}
+        disabled={ocupado || hayCapaBloqueo}
         onChange={(e) => {
           const activar = e.currentTarget.checked;
           if (!activar) {
@@ -678,7 +681,7 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
         variant="light"
         color="violet"
         loading={ocupado}
-        disabled={marcosParaIniciar.length === 0 || !datos?.total_instantes}
+        disabled={hayCapaBloqueo || marcosParaIniciar.length === 0 || !datos?.total_instantes}
         onClick={() => void iniciarRetro()}
       >
         {marcosParaIniciar.length > 0

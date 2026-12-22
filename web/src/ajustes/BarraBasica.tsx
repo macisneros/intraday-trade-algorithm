@@ -24,10 +24,9 @@ import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { useModoInterfaz } from '../modo/useModoInterfaz';
 import { leerCompartidos } from './campos';
 import { mercadoEnHorario } from './horarioMercado';
-import { useEsperandoVelas } from '../velas/cargaVelas';
 import { avisarRecargaSenales } from '../basico/recargaSenales';
+import { useHayCapaBloqueo } from '../util/useHayCapaBloqueo';
 import { iniciarBloqueoUi, terminarAlCalmarse } from '../util/bloqueoUi';
-import { useCargaMarco } from '../marco/cargaMarco';
 import { DESCRIPCION_ESTILO, detectarEstilo, estiloParaMarco, resumenEstilo, type Estilo } from './estilos';
 
 /**
@@ -65,9 +64,24 @@ const TIPOS: { value: string; label: string }[] = [
 
 type Seccion = 'activos' | 'dinero' | 'estilo' | 'avisos';
 
-function Bloque({ titulo, ayuda, children }: { titulo: string; ayuda: string; children: ReactNode }) {
+function Bloque({
+  titulo,
+  ayuda,
+  children,
+  bloqueado = false,
+}: {
+  titulo: string;
+  ayuda: string;
+  children: ReactNode;
+  /** Atenuado y sin clics (sus controles además están deshabilitados) mientras una capa de carga bloquea. */
+  bloqueado?: boolean;
+}) {
   return (
-    <Stack gap={6}>
+    <Stack
+      gap={6}
+      aria-disabled={bloqueado || undefined}
+      style={bloqueado ? { opacity: 0.45, pointerEvents: 'none', cursor: 'not-allowed', transition: 'opacity 120ms' } : { transition: 'opacity 120ms' }}
+    >
       <Title order={5}>{titulo}</Title>
       <Text size="xs" c="dimmed">
         {ayuda}
@@ -81,9 +95,8 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
   const { marco, cambiar: cambiarMarco } = useMarcoGlobal();
   const { cambiar: cambiarModo } = useModoInterfaz();
   // Mientras se descargan velas no se cambia de modo (igual que el selector de la cabecera).
-  const esperandoVelas = useEsperandoVelas();
-  const cargandoMarco = useCargaMarco();
-  const cargandoVelas = esperandoVelas || cargandoMarco;
+  // Con una capa de carga que bloquea la interfaz (cambio de modo, marco, estilo, velas…) no se cambia nada aquí.
+  const hayCapaBloqueo = useHayCapaBloqueo();
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // Resultado del último guardado, mostrado dentro de su sección (arriba del todo empujaría el contenido y
@@ -303,7 +316,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
 
       <Divider />
 
-      <Bloque titulo="3. Cómo operas" ayuda="Cuánto tiempo mantienes una operación, cada cuánto miras el mercado y cuántas señales quieres.">
+      <Bloque bloqueado={hayCapaBloqueo} titulo="3. Cómo operas" ayuda="Cuánto tiempo mantienes una operación, cada cuánto miras el mercado y cuántas señales quieres.">
         <SegmentedControl
           fullWidth
           size="xs"
@@ -317,6 +330,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
             { value: 'swing', label: '🌙 Swing trading' },
           ]}
           aria-label="Tipo de trading"
+          disabled={hayCapaBloqueo}
         />
         <Text size="xs" c="dimmed">
           {AYUDA_TIPO[tipoTrading]}
@@ -328,6 +342,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
           onChange={(m) => cambiarMarco(m)}
           data={MARCOS_TIPO[tipoTrading]}
           aria-label="Marco temporal"
+          disabled={hayCapaBloqueo}
         />
         <SegmentedControl
           fullWidth
@@ -347,6 +362,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
             ).finally(() => terminarAlCalmarse(finBloqueo));
           }}
           data={['Prudente', 'Equilibrado', 'Agresivo']}
+          disabled={hayCapaBloqueo}
           aria-label="Estilo"
         />
         <Text size="xs" c="dimmed">
@@ -369,6 +385,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
               <Button
                 size="compact-xs"
                 variant="light"
+                disabled={hayCapaBloqueo}
                 onClick={() => {
                   const e = estiloActual;
                   setEstiloAnterior(false);
@@ -393,12 +410,13 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
       <Divider />
 
       <Bloque
+        bloqueado={hayCapaBloqueo}
         titulo="4. Avisos"
         ayuda={`Te avisamos cuando aparezca una señal nueva en ${marco}. Son los mismos avisos que «🔔 Notificaciones» del modo avanzado: cambiarlos aquí los cambia allí.`}
       >
         <Switch
           checked={avisosOn}
-          disabled={guardando}
+          disabled={guardando || hayCapaBloqueo}
           label={`Avisarme de señales en ${marco}`}
           onChange={(e) => {
             const on = e.currentTarget.checked;
@@ -438,7 +456,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
               fullWidth
               size="xs"
               value={TIPOS.some((t) => t.value === tipo) ? tipo : 'Ambas'}
-              disabled={guardando}
+              disabled={guardando || hayCapaBloqueo}
               onChange={(v) =>
                 void guardar('avisos',
                   { notificaciones: { ntfy_tipo_senal: v }, marco_notificaciones: marco },
@@ -455,7 +473,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
             ) : null}
             <Switch
               checked={movil}
-              disabled={guardando || !notif?.ntfy_tema_configurado}
+              disabled={guardando || hayCapaBloqueo || !notif?.ntfy_tema_configurado}
               label="También en el móvil (ntfy)"
               description={notif?.ntfy_tema_configurado ? undefined : 'Primero configura tu topic de ntfy en modo avanzado.'}
               onChange={(e) =>
@@ -471,7 +489,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
       </Bloque>
 
       <Divider />
-      <Button variant="subtle" disabled={cargandoVelas} onClick={() => cambiarModo('Avanzado')}>
+      <Button variant="subtle" disabled={hayCapaBloqueo} onClick={() => cambiarModo('Avanzado')}>
         🧠 Pasar a modo avanzado
       </Button>
     </Stack>
