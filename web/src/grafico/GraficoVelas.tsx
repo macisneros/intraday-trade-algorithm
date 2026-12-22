@@ -13,7 +13,19 @@ import {
   type UTCTimestamp,
 } from 'lightweight-charts';
 import type { GraficoResponse, VelaGrafico } from '../api/tipos';
-import { COLORES, barrasSqueeze, barrasVolumen, coloresPerfil, lineasDePrecio, puntosSqueeze, type SenalGrafico } from './formato';
+import {
+  COLORES,
+  barrasSqueeze,
+  barrasVolumen,
+  capasExtra,
+  coloresPerfil,
+  confluenciaExtra,
+  lineasDePrecio,
+  puntosSqueeze,
+  type GraficoInferior,
+  type SenalGrafico,
+  type VelaSupuesta,
+} from './formato';
 
 export interface CapasGrafico {
   vwap: boolean;
@@ -22,8 +34,6 @@ export interface CapasGrafico {
   ema21: boolean;
   supertrend: boolean;
 }
-
-export type GraficoInferior = 'volumen' | 'squeeze' | 'votos' | 'confluencia';
 
 interface Props {
   datos: GraficoResponse;
@@ -34,6 +44,10 @@ interface Props {
   /** Modo básico: solo líneas de tus operaciones y de la señal actual. */
   basico?: boolean;
   senal?: SenalGrafico | null;
+  /** 👻 Vela supuesta, detrás de la última real. */
+  fantasma?: VelaSupuesta | null;
+  /** Vela en curso («Precio en vivo»). */
+  vivo?: VelaSupuesta | null;
   /** Velas visibles al abrir un activo o marco (como las 120 de Streamlit). */
   velasVisibles?: number;
 }
@@ -49,9 +63,27 @@ function fmtVol(v: number): string {
   return String(Math.round(v));
 }
 
+/** Velas que aún no cierran, en el gráfico inferior: cada una en sus series, encima de las cerradas. */
+function pintarExtras(s: Record<string, Serie>, inferior: GraficoInferior, datos: GraficoResponse, vivo: VelaSupuesta | null, fantasma: VelaSupuesta | null) {
+  for (const capa of capasExtra(inferior, datos, vivo, fantasma)) {
+    const serie = s[capa.clave];
+    if (!serie) continue;
+    if (capa.tipo === 'linea') serie.applyOptions({ color: capa.color });
+    serie.setData(capa.puntos.map((p) => ({ ...p, time: t(p.time) })));
+  }
+}
+
 /** Panel inferior: solo existe la serie que se ve (así el eje muestra su propio formato). */
-function montarInferior(chart: IChartApi, s: Record<string, Serie>, inferior: GraficoInferior, datos: GraficoResponse) {
+function montarInferior(
+  chart: IChartApi,
+  s: Record<string, Serie>,
+  inferior: GraficoInferior,
+  datos: GraficoResponse,
+  vivo: VelaSupuesta | null,
+  fantasma: VelaSupuesta | null,
+) {
   for (const clave of [
+    ...Object.keys(s).filter((c) => c.startsWith('x')),
     'volumen',
     'squeeze',
     'squeezeOn',
@@ -149,6 +181,18 @@ function montarInferior(chart: IChartApi, s: Record<string, Serie>, inferior: Gr
       s.confRaw.createPriceLine({ price: -conf.umbral, color: '#94a3b8', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: `-${conf.umbral}` });
     }
   }
+  const comun = { priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false } as const;
+  for (const capa of capasExtra(inferior, datos, null, null)) {
+    if (capa.tipo === 'barra') {
+      s[capa.clave] = chart.addSeries(HistogramSeries, { color: capa.color, priceLineVisible: false, lastValueVisible: false }, 1);
+    } else if (capa.tipo === 'punto') {
+      s[capa.clave] = chart.addSeries(LineSeries, { ...comun, lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 2 }, 1);
+    } else {
+      const ancho: LineWidth = capa.clave.startsWith('xEma') ? 3 : 1;
+      s[capa.clave] = chart.addSeries(LineSeries, { ...comun, color: capa.color, lineWidth: ancho, lineStyle: capa.guiones ? 2 : 0 }, 1);
+    }
+  }
+  pintarExtras(s, inferior, datos, vivo, fantasma);
   if (chart.paneSize(0).height >= 60) {
     chart.panes()[1]?.setHeight(130);
   }
@@ -177,7 +221,7 @@ function aplicarRangoVisible(chart: IChartApi, datos: GraficoResponse, velasVisi
   }
 }
 
-export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, basico = false, senal = null, velasVisibles = 120 }: Props) {
+export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, basico = false, senal = null, fantasma = null, vivo = null, velasVisibles = 120 }: Props) {
   const senalSl = senal?.sl ?? null;
   const senalTp = senal?.tp ?? null;
   const senalDir = senal?.direccion ?? null;
@@ -193,6 +237,8 @@ export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, basic
   const inferiorRef = useRef<GraficoInferior>(inferior);
   const datosRef = useRef<GraficoResponse>(datos);
   datosRef.current = datos;
+  const extrasRef = useRef({ vivo, fantasma });
+  extrasRef.current = { vivo, fantasma };
   const [vela, setVela] = useState<VelaGrafico | null>(null);
   const [, setRedibujo] = useState(0);
 
@@ -224,6 +270,24 @@ export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, basic
       wickUpColor: COLORES.alcista,
       wickDownColor: COLORES.bajista,
     });
+    // En sus propias series: al llegar velas nuevas las cerradas se repintan y estas no se tocan.
+    s.vivo = chart.addSeries(CandlestickSeries, {
+      upColor: COLORES.alcista,
+      downColor: COLORES.bajista,
+      borderVisible: false,
+      wickUpColor: COLORES.alcista,
+      wickDownColor: COLORES.bajista,
+    });
+    s.fantasma = chart.addSeries(CandlestickSeries, {
+      upColor: 'rgba(38,166,154,0.25)',
+      downColor: 'rgba(239,83,80,0.25)',
+      borderUpColor: '#c4b5fd',
+      borderDownColor: '#c4b5fd',
+      wickUpColor: '#c4b5fd',
+      wickDownColor: '#c4b5fd',
+      priceLineColor: '#a78bfa',
+      priceLineStyle: 2,
+    });
     const linea = (color: string, ancho: LineWidth, estilo = 0) =>
       chart.addSeries(LineSeries, {
         color,
@@ -245,7 +309,7 @@ export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, basic
     const redibujar = () => setRedibujo((n) => n + 1);
     chart.timeScale().subscribeVisibleLogicalRangeChange(redibujar);
     chart.subscribeCrosshairMove((param) => {
-      const d = param.seriesData.get(s.velas) as { open: number; high: number; low: number; close: number } | undefined;
+      const d = (param.seriesData.get(s.vivo) ?? param.seriesData.get(s.velas) ?? param.seriesData.get(s.fantasma)) as { open: number; high: number; low: number; close: number } | undefined;
       if (!d || param.time === undefined) {
         setVela(null);
         return;
@@ -293,7 +357,7 @@ export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, basic
     s.ema21.setData(serie('ema21'));
     s.stAlc.setData(serie('supertrend_alcista'));
     s.stBaj.setData(serie('supertrend_bajista'));
-    montarInferior(chart, s, inferiorRef.current, datos);
+    montarInferior(chart, s, inferiorRef.current, datos, extrasRef.current.vivo, extrasRef.current.fantasma);
     const el = contenedor.current;
     const visible = Boolean(el && el.clientWidth > 0 && el.clientHeight >= 60);
     if (!visible) {
@@ -337,6 +401,26 @@ export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, basic
     setRedibujo((x) => x + 1);
   }, [datos, nivelesHtf, perfil, basico, senalDir, senalSl, senalTp, velasVisibles]);
 
+  // Vela en curso: la línea del último precio pasa a ser la suya.
+  useEffect(() => {
+    const s = series.current;
+    if (!s.vivo) return;
+    s.vivo.setData(vivo ? [{ time: t(vivo.time), open: vivo.open, high: vivo.high, low: vivo.low, close: vivo.close }] : []);
+    s.velas.applyOptions({ priceLineVisible: !vivo, lastValueVisible: !vivo });
+  }, [vivo]);
+
+  // 👻 Vela fantasma.
+  useEffect(() => {
+    const s = series.current.fantasma;
+    if (!s) return;
+    s.setData(fantasma ? [{ time: t(fantasma.time), open: fantasma.open, high: fantasma.high, low: fantasma.low, close: fantasma.close }] : []);
+  }, [fantasma]);
+
+  // Las dos, también en el gráfico inferior.
+  useEffect(() => {
+    if (series.current.velas) pintarExtras(series.current, inferiorRef.current, datosRef.current, vivo, fantasma);
+  }, [vivo, fantasma]);
+
   // Capas visibles y gráfico inferior.
   useEffect(() => {
     const s = series.current;
@@ -355,7 +439,7 @@ export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, basic
     if (inferiorRef.current === inferior) return;
     inferiorRef.current = inferior;
     if (chartRef.current && series.current.velas) {
-      montarInferior(chartRef.current, series.current, inferior, datosRef.current);
+      montarInferior(chartRef.current, series.current, inferior, datosRef.current, extrasRef.current.vivo, extrasRef.current.fantasma);
       const el = contenedor.current;
       if (!el || el.clientWidth === 0 || el.clientHeight < 60) {
         pendienteAlturaRef.current = true;
@@ -384,14 +468,21 @@ export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, basic
   }
   const anchoPrecios = chart ? chart.priceScale('right').width() : 0;
   const altoPanelPrincipal = chart?.panes()[0]?.getHeight();
-  const ult = datos.velas[datos.velas.length - 1];
+  const ultCerrada = datos.velas[datos.velas.length - 1];
+  const ult = vivo ? { ...vivo, volume: 0 } : ultCerrada;
   const mostrada = vela ?? (ult ? { ...ult } : null);
-  const volMostrado = mostrada ? datos.velas.find((v) => v.time === mostrada.time)?.volume ?? 0 : 0;
+  // La leyenda sobre una vela que aún no cierra: primero la de en vivo.
+  const abierta = !mostrada ? null : vivo?.time === mostrada.time ? vivo : fantasma?.time === mostrada.time ? fantasma : null;
+  const volMostrado = !mostrada
+    ? 0
+    : abierta
+      ? ((abierta === vivo ? abierta.abajo?.volumen : abierta.abajo?.volumen_estimado) ?? 0)
+      : (datos.velas.find((v) => v.time === mostrada.time)?.volume ?? 0);
   const votoMostrado =
-    inferior === 'votos' && mostrada ? (datos.votos ?? []).find((v) => v.time === mostrada.time) ?? null : null;
+    inferior === 'votos' && mostrada ? (abierta?.abajo?.votos ?? (datos.votos ?? []).find((v) => v.time === mostrada.time) ?? null) : null;
   const confMostrada =
     inferior === 'confluencia' && mostrada
-      ? (datos.confluencia?.puntos ?? []).find((p) => p.time === mostrada.time) ?? null
+      ? (confluenciaExtra(datos, abierta) ?? (datos.confluencia?.puntos ?? []).find((p) => p.time === mostrada.time) ?? null)
       : null;
 
   return (

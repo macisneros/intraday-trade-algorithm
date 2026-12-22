@@ -16,6 +16,8 @@ interface Props {
   onOrden?: (orden: { col: string | null; dir: DireccionOrden }) => void;
   /** Cuando MenuTabla controla el orden multinivel, bloquea el clic en cabecera (igual que Streamlit). */
   deshabilitarOrdenCabecera?: boolean;
+  /** Filas que se ven atenuadas (p. ej. mientras se recalculan). */
+  atenuarFila?: (fila: FilaRadar) => boolean;
   /** Pie opcional que recibe las filas visibles en la página actual y todas las filas ordenadas. */
   pieTabla?: (visibles: FilaRadar[], ordenadas: FilaRadar[]) => ReactNode;
 }
@@ -46,6 +48,7 @@ export const TablaRadar = memo(function TablaRadar({
   orden: ordenExterno,
   onOrden,
   deshabilitarOrdenCabecera = false,
+  atenuarFila,
   pieTabla,
 }: Props) {
   const [ordenInterno, setOrdenInterno] = useState<{ col: string | null; dir: DireccionOrden }>({ col: null, dir: 'desc' });
@@ -127,7 +130,7 @@ export const TablaRadar = memo(function TablaRadar({
           </Table.Thead>
           <Table.Tbody>
             {visibles.map((fila, i) => (
-              <Table.Tr key={`${String(fila.Ticker)}-${i}`}>
+              <Table.Tr key={`${String(fila.Ticker)}-${i}`} style={atenuarFila?.(fila) ? { opacity: 0.45 } : undefined}>
                 {columnas.map((c) => (
                   <Table.Td
                     key={c.id}

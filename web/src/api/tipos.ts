@@ -271,6 +271,39 @@ export interface EventoMacro {
   auto_id?: string;
 }
 
+/** 👻 Vela fantasma de 4️⃣ Gráfico: la vela en curso y el veredicto si cerrara así. */
+export interface VelaFantasmaResponse {
+  disponible: boolean;
+  motivo: string;
+  ticker: string;
+  marco: string;
+  time: number | null;
+  horario: string;
+  en_vivo: boolean;
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  close: number | null;
+  /** Precio al que se supone que cierra (el tuyo o, sin él, `close`). */
+  cierre: number | null;
+  ultimo_cierre: number | null;
+  atr: number | null;
+  veredicto: string;
+  confluencia: number | null;
+  falta_confirmar: boolean;
+  sl: number | null;
+  tp: number | null;
+  veredicto_actual: string;
+  confluencia_actual: number | null;
+  abajo: InferiorVela | null;
+  /** Segundos desde que Yahoo dio el dato. */
+  antiguedad_seg: number | null;
+  /** Fila del resumen del activo con esa vela. */
+  resumen_fila: FilaRadar;
+  espacio_usd: number | null;
+  r_espacio: number | null;
+}
+
 /** 🌐 Contexto Macro y Eventos guardado. */
 export interface MacroResponse {
   valores: Record<string, unknown>;
@@ -411,6 +444,17 @@ export interface PuntoVotosVela {
   lst_est_short: string;
   lst_ind_alc: string;
   lst_ind_baj: string;
+}
+
+/** Lo que la vela en curso (o la 👻 fantasma) dibuja en el gráfico inferior. */
+export interface InferiorVela {
+  /** Lo negociado hasta ahora y lo estimado al cierre. */
+  volumen: number;
+  volumen_estimado: number;
+  squeeze: number | null;
+  squeeze_on: boolean | null;
+  votos: PuntoVotosVela | null;
+  conf: number | null;
 }
 
 export interface ConfluenciaVelaResponse {

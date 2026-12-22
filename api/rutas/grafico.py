@@ -2,7 +2,8 @@
 
 Velas e indicadores ya calculados que publicó el motor (`datos_vivo.pkl`), más lo que la pestaña de
 Streamlit dibuja encima: rango ORB, niveles clave, máx./mín. 1D·1W·1M cercanos, perfil de volumen y las
-líneas de las posiciones abiertas del activo. Solo lectura: nunca descarga ni escribe.
+líneas de las posiciones abiertas del activo. Solo lectura: nunca escribe, y solo la 👻 vela fantasma y el precio en vivo
+(`GET /api/grafico/{ticker}/{marco}/fantasma`) pide a Yahoo las velas de hoy del activo.
 
 Las horas se envían como «hora de Nueva York escrita como si fuera UTC» (segundos), que es como
 lightweight-charts muestra la hora local de la bolsa sin convertirla a la zona del navegador.
@@ -19,10 +20,17 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
-from api.esquemas import GraficoResponse
+from api.esquemas import GraficoResponse, VelaFantasmaResponse
 from api.lectura_segura import leer_con_reintento, leer_paquete_datos_vivo_seguro, normalizar_marco_o_404
 from api.rutas.ajustes import _exigir_origen_local
-from api.rutas.radar import _params_de_marco, _silenciar_avisos_streamlit, _tableros_de_marco, _unir_marcos
+from api.rutas.radar import (
+    COLUMNAS_RESUMEN_GRAFICO,
+    _modelo_calibracion,
+    _params_de_marco,
+    _silenciar_avisos_streamlit,
+    _tableros_de_marco,
+    _unir_marcos,
+)
 from api.seguridad import sanear_json
 from nucleo import grafico_calculos, motor_estado, ticker_cache_disco
 
@@ -524,4 +532,156 @@ def obtener_grafico(
         espacio_usd=espacio_usd,
         r_espacio=r_espacio,
         **base,
+    )
+
+
+@router.get("/grafico/{ticker}/{marco}/fantasma", response_model=VelaFantasmaResponse)
+def obtener_vela_fantasma(
+    ticker: str,
+    marco: str,
+    cierre: float | None = Query(None, gt=0, description="Precio al que cerraría; sin él, el último de Yahoo."),
+) -> VelaFantasmaResponse:
+    """👻 Veredicto del activo si la vela en curso cerrara a ese precio; la apertura, el máximo, el mínimo y el volumen
+    son los que lleva la vela en Yahoo. No guarda nada ni cambia el veredicto real."""
+    from datetime import datetime
+
+    from api.rutas.replay import aplicar_replay_a_datos
+    from nucleo import config_persistencia, cuadro_ejecucion, macro_automatico, vela_fantasma as vf
+    from nucleo.esquema_heatmaps_macro import estilo_activo
+
+    marco_norm = normalizar_marco_o_404(marco)
+    tk = str(ticker or "").strip().upper()
+    if not tk or len(tk) > 15:
+        raise HTTPException(status_code=404, detail="Ticker no válido.")
+    _silenciar_avisos_streamlit()
+
+    def _no(motivo: str) -> VelaFantasmaResponse:
+        return VelaFantasmaResponse(disponible=False, motivo=motivo, ticker=tk, marco=marco_norm)
+
+    if marco_norm not in vf.MARCOS:
+        return _no("La vela fantasma funciona en 5m, 15m, 1h y 4h.")
+    _, paquete = leer_paquete_datos_vivo_seguro()
+    foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
+    if not isinstance(paquete, dict) or not isinstance(foto, dict) or not isinstance(foto.get("params"), dict):
+        return _no("El motor aún no ha publicado velas.")
+    datos_mtf = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
+    datos_mtf, en_replay, replay_ts, _ = aplicar_replay_a_datos(datos_mtf, marco_norm)
+    sel = _params_de_marco(dict(foto["params"]), foto, marco_norm)
+    if sel is None:
+        return _no(f"El marco {marco_norm} aún no tiene ajustes guardados.")
+    params_m, estado_ui = sel
+    if en_replay and replay_ts:
+        params_m = {**params_m, "modo_replay": True, "replay_ts_iso": replay_ts}
+    cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
+    extendido = bool(cfg.get("horario_extendido", False))
+    ahora = None if en_replay else datetime.now(vf.TZ_NY)
+    datos_tk = datos_mtf.get(tk) or {}
+    if ahora is not None:
+        datos_tk = vf.solo_cerradas(datos_tk, ahora, extendido)
+    df = datos_tk.get(marco_norm)
+    if not isinstance(df, pd.DataFrame) or df.empty:
+        return _no(f"No hay velas de {tk} en {marco_norm}.")
+    inicio, motivo = vf.inicio_vela(df.index[-1], marco_norm, ahora, extendido)
+    if inicio is None:
+        return _no(motivo)
+    fin = vf.calcular_fin_vela_ny(inicio, marco_norm, incluir_extendido=extendido)
+
+    ultimo = float(df["Close"].iloc[-1])
+    viva = None
+    if ahora is not None:
+        try:
+            viva = vf.vela_en_vivo(tk, inicio, fin, extendido)
+        except Exception:
+            viva = None
+    real = viva or {"open": ultimo, "high": ultimo, "low": ultimo, "close": ultimo, "volume": 0.0}
+    precio = cierre or real["close"]
+    habitual = vf.volumen_habitual(df[df.index < inicio], inicio, marco_norm)
+    vela = {
+        "open": real["open"],
+        "high": max(real["high"], precio),
+        "low": min(real["low"], precio),
+        "close": precio,
+        "volume": vf.volumen_al_cierre(real["volume"], habitual, inicio, fin, ahora),
+    }
+
+    # El régimen del día sale de las velas de todo el mercado, como en el veredicto real.
+    params_radar = params_m
+    params_m = macro_automatico.aplicar(params_m, datos_mtf)
+    # Copia aparte: `datos_mtf` se usa abajo para el veredicto real, que se guarda en la caché del Radar.
+    referencia: dict = {}
+    if tk != "SPY" and "SPY" in datos_mtf:
+        spy = vf.solo_cerradas(datos_mtf["SPY"], ahora, extendido) if ahora is not None else datos_mtf["SPY"]
+        referencia = {"SPY": vf.referencia_al_dia(spy, marco_norm, inicio)}
+    reales = None
+    if viva is not None and marco_norm != "5m" and isinstance(datos_tk.get("5m"), pd.DataFrame):
+        reales = vf.reales_de_5m(tk, inicio, fin, ahora, extendido, datos_tk["5m"], precio)
+    velas_tk = vf.con_vela(datos_tk, marco_norm, inicio, vela, extendido, reales)
+    asesor, cuadro_tk = vf.tablero(params_m, estado_ui, referencia, tk, velas_tk)
+    if cuadro_tk is None:
+        return _no(f"No hay velas suficientes de {tk} para evaluar el marco {marco_norm}.")
+    fila = vf.fila_de(cuadro_tk)
+    # Lo que esa vela dibuja en el gráfico inferior.
+    df_vela = velas_tk[marco_norm]
+    try:
+        votos = grafico_calculos.calcular_votos_por_vela(
+            asesor, df_vela, velas_tk.get("5m"), estilo_activo(marco_norm) == "Swing Trading", df_vis=df_vela.tail(1)
+        )
+    except Exception:
+        votos = []
+    ult_vela = df_vela.iloc[-1]
+    abajo = {
+        "volumen": real["volume"],
+        "volumen_estimado": vela["volume"],
+        "squeeze": _num(ult_vela.get("Squeeze_Mom")),
+        "squeeze_on": bool(ult_vela["Squeeze_On"]) if "Squeeze_On" in df_vela.columns else None,
+        "votos": votos[-1] if votos else None,
+        "conf": _num(fila.get("Score_Total")),
+    }
+    # La misma tabla que el Radar, con el mismo modelo de Prob. Éxito y solo este activo.
+    modelo = _modelo_calibracion(
+        params_radar,
+        marco_norm,
+        datos_mtf,
+        str(paquete.get("id") or "") or None,
+        str(replay_ts or "") if en_replay else "",
+        contexto={"datos_mtf": datos_mtf, "estado_ui": estado_ui, "foto": foto, "paquete": paquete},
+    )
+    tabla = cuadro_ejecucion.construir_tabla_ejecucion(
+        params=params_m, datos_mtf={**referencia, tk: velas_tk}, cuadro_est=cuadro_tk, modelo_calibracion=modelo
+    )["df_ejecucion"]
+    resumen_fila = {c: tabla.iloc[0][c] for c in ("Ticker", *COLUMNAS_RESUMEN_GRAFICO) if c in tabla.columns}
+    resumen_fila = sanear_json({**resumen_fila, "Veredicto": fila.get("Veredicto")})
+    actual: dict = {}
+    try:
+        _, _, cuadro, _ = _tableros_de_marco(paquete, foto, sel[0] if not en_replay else params_m, estado_ui, datos_mtf, marco_norm)
+        m = cuadro[cuadro["Ticker"].astype(str).str.upper() == tk]
+        actual = m.iloc[0].to_dict() if not m.empty else {}
+    except Exception:
+        actual = {}
+    return VelaFantasmaResponse(
+        disponible=True,
+        ticker=tk,
+        marco=marco_norm,
+        time=_segundos_ny(inicio),
+        horario=f"{inicio:%H:%M}–{fin:%H:%M}",
+        en_vivo=viva is not None,
+        antiguedad_seg=round(viva["antiguedad_seg"], 1) if viva else None,
+        abajo=sanear_json(abajo),
+        open=real["open"],
+        high=real["high"],
+        low=real["low"],
+        close=real["close"],
+        cierre=precio,
+        ultimo_cierre=ultimo,
+        atr=_num(df["ATR"].iloc[-1]) if "ATR" in df.columns else None,
+        veredicto=str(fila.get("Veredicto") or ""),
+        confluencia=_num(fila.get("Score_Total")),
+        falta_confirmar=vf.falta_confirmar(params_m, fila),
+        sl=_num(fila.get("SL")),
+        tp=_num(fila.get("TP")),
+        veredicto_actual=str(actual.get("Veredicto") or ""),
+        confluencia_actual=_num(actual.get("Score_Total")),
+        resumen_fila=resumen_fila,
+        espacio_usd=_num(fila.get("Espacio_USD")),
+        r_espacio=_num(fila.get("R_Espacio")),
     )

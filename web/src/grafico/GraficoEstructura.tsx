@@ -9,6 +9,7 @@ import {
   Group,
   Loader,
   MultiSelect,
+  Paper,
   SegmentedControl,
   Select,
   Stack,
@@ -36,8 +37,10 @@ import { useEventosWs } from '../api/useEventosWs';
 import { BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache } from '../cache/useTickerCache';
 import { TablaRadar } from '../radar/TablaRadar';
-import { cuentaAtras, type SenalGrafico } from './formato';
-import { GraficoVelas, type CapasGrafico, type GraficoInferior } from './GraficoVelas';
+import { MARCOS_FANTASMA, cuentaAtras, filaConEspacio, type GraficoInferior, type SenalGrafico, type VelaSupuesta } from './formato';
+import { GraficoVelas, type CapasGrafico } from './GraficoVelas';
+import { PanelVelaFantasma, type ResultadoFantasma } from './PanelVelaFantasma';
+import { usePrecioEnVivo } from './usePrecioEnVivo';
 
 const CLAVE_PREFS = 'warren.grafico';
 const REFRESCO_MS = 60_000;
@@ -48,6 +51,12 @@ const COLS_RESUMEN = ['Regimen', 'Setup', 'Divergencia', 'Ext_ATR', 'Espacio', '
 const AYUDA_R_ESPACIO =
   '1R: distancia en dólares por acción entre el precio y el Stop Loss (calculado con el método de Stop Loss del marco). ' +
   'Es la unidad con la que se mide el **Espacio**.';
+
+const AYUDA_ZOOM = 'Rueda del ratón = zoom · arrastrar = desplazar, como en TradingView.';
+const FILA_FANTASMA = '👻';
+const AYUDA_VELA =
+  'Con qué vela se calcula cada fila. **Ahora**: la última vela cerrada (o la que está en curso, si marcas «Precio en vivo»). ' +
+  '**👻**: la vela en curso si cerrara al precio que pones en la vela fantasma.';
 
 const AYUDA_HTF =
   'Dibuja el máximo o mínimo del día anterior (1D), de la semana anterior (1W) o del mes anterior (1M) cuando ' +
@@ -67,6 +76,7 @@ interface Prefs {
   nivelesHtf: boolean;
   perfil: boolean;
   soloActivoAvisos: boolean;
+  enVivo: boolean;
   capas: CapasGrafico;
   inferior: GraficoInferior;
   desdeFecha: string;
@@ -82,6 +92,7 @@ const DEFECTO: Prefs = {
   nivelesHtf: true,
   perfil: false,
   soloActivoAvisos: false,
+  enVivo: false,
   capas: { vwap: false, bandas: false, ema9: false, ema21: false, supertrend: false },
   inferior: 'volumen',
   desdeFecha: '',
@@ -102,6 +113,7 @@ function prefsIniciales(): Prefs {
       nivelesHtf: p.nivelesHtf ?? true,
       perfil: Boolean(p.perfil),
       soloActivoAvisos: Boolean(p.soloActivoAvisos),
+      enVivo: Boolean(p.enVivo),
       capas: { ...DEFECTO.capas, ...(p.capas ?? {}) },
       inferior: INFERIORES_VALIDOS.includes(p.inferior as GraficoInferior) ? (p.inferior as GraficoInferior) : 'volumen',
       desdeFecha: typeof p.desdeFecha === 'string' ? p.desdeFecha : '',
@@ -114,6 +126,9 @@ function prefsIniciales(): Prefs {
   }
 }
 
+/** Avisos que la API ya da por terminados: van detrás de los que siguen activos. */
+const yaNoSeMarca = (av: AvisoGrafico) => av.texto.trimEnd().endsWith('ya no se marca');
+
 export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: number }) {
   const [prefs, setPrefs] = useState<Prefs>(prefsIniciales);
   const { marco, autoRefresh, cambiar: cambiarMarcoGlobal } = useMarcoGlobal();
@@ -125,6 +140,10 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [ahora, setAhora] = useState(() => Date.now());
+  const [fantasmaAbierta, setFantasmaAbierta] = useState(false);
+  const [opcionesAbiertas, setOpcionesAbiertas] = useState(false);
+  const [fantasma, setFantasma] = useState<VelaSupuesta | null>(null);
+  const [resFantasma, setResFantasma] = useState<ResultadoFantasma | null>(null);
   const desdeFecha = prefs.desdeFecha;
   const desdeHora = prefs.desdeHora;
   const hastaFecha = prefs.hastaFecha;
@@ -524,22 +543,30 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     }
     setSeguimiento(actualizarSeguimiento(marco, ticker, filaBasico, ultimaVela.time, ultimaVela.close));
   }, [basico, ticker, marco, radarMarco, enReplay, filaBasico, ultimaVela, datos?.marco]);
+  // «Precio en vivo»: la vela en curso del activo a la vista; el Radar y los avisos siguen con velas cerradas.
+  const cajaRef = useRef<HTMLDivElement | null>(null);
+  const puedeEnVivo =
+    !basico && !enReplay && !hastaFecha && datosCoincide && datos?.marco === marco && Boolean(datos?.disponible) && MARCOS_FANTASMA.includes(marco);
+  const { vivo: enVivo, aviso: avisoVivo } = usePrecioEnVivo(
+    puedeEnVivo && prefs.enVivo,
+    ticker,
+    marco,
+    `${datos?.datos_id ?? ''}|${ultimaVela?.time ?? ''}|${versionAjustes}`,
+    cajaRef,
+  );
+  const velaViva = useMemo<VelaSupuesta | null>(
+    () =>
+      enVivo && enVivo.time !== null && ultimaVela && enVivo.time >= ultimaVela.time
+        ? { time: enVivo.time, open: enVivo.open!, high: enVivo.high!, low: enVivo.low!, close: enVivo.close!, abajo: enVivo.abajo }
+        : null,
+    [enVivo, ultimaVela],
+  );
   const filaResumen = useMemo(() => {
     const base = (radar?.resumen_filas ?? radar?.filas ?? []).filter((f) => String(f.Ticker) === ticker);
     if (!base.length) return base;
-    const f = { ...base[0] };
-    const espUsd = datosCoincide ? datos?.espacio_usd : null;
-    const rEsp = datosCoincide ? datos?.r_espacio : null;
-    if (typeof espUsd === 'number' && espUsd > 0 && typeof f.Espacio === 'string' && f.Espacio.trim() && f.Espacio !== '-') {
-      let txt = f.Espacio;
-      if (typeof rEsp === 'number' && rEsp > 0 && /\d+(?:\.\d+)?R \(/.test(txt)) {
-        txt = txt.replace(/\d+(?:\.\d+)?R \(/, `${(espUsd / rEsp).toFixed(3)}R (`);
-      }
-      f.Espacio = `${txt} - $${espUsd.toFixed(2)}`;
-    }
-    f.R_Espacio = typeof rEsp === 'number' && rEsp > 0 ? `$${rEsp.toFixed(2)}` : '-';
-    return [f];
-  }, [radar, ticker, datosCoincide, datos?.espacio_usd, datos?.r_espacio]);
+    if (velaViva && enVivo) return [filaConEspacio({ ...base[0], ...enVivo.resumen_fila }, enVivo.espacio_usd, enVivo.r_espacio)];
+    return [filaConEspacio(base[0], datosCoincide ? datos?.espacio_usd : null, datosCoincide ? datos?.r_espacio : null)];
+  }, [radar, ticker, datosCoincide, datos?.espacio_usd, datos?.r_espacio, velaViva, enVivo]);
   const colsResumen = useMemo(() => {
     const base = radar?.resumen_columnas
       ? [...radar.resumen_columnas]
@@ -582,12 +609,40 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       cambiar({ hastaHora: '' });
     }
   }, [hastaHora, horasHasta, cambiar]);
+  // Sin activos que elegir (Favoritos o lista vacíos), las opciones se abren solas: ahí se cambia el modo o la lista.
+  const verOpciones = opcionesAbiertas || Boolean(radar && todos.length && !opciones.length);
   const usarRadioRapido = prefs.modo !== 'Todos los activos' && opciones.length > 0 && opciones.length <= 12;
   const hayGrafico = Boolean(ticker && datos?.disponible);
   // Modo básico: aún no están las velas del activo y marco elegidos (las recargas silenciosas no cuentan).
   const cargandoGraficoBasico = basico && Boolean(ticker) && (cargando || !datosCoincide || datos?.marco !== marco);
   const restante = cuentaAtras(datos?.cierre_vela_ms ?? null, ahora);
   const esSwing = datos?.es_swing ?? ['4h', '1D', '1W'].includes(marco);
+  // Con «Hasta sesión» la última vela a la vista no es la actual: no hay dónde dibujarla.
+  const puedeFantasma = !basico && hayGrafico && !hastaFecha && MARCOS_FANTASMA.includes(marco);
+  const fantasmaVisible = puedeFantasma && fantasma && ultimaVela && fantasma.time > ultimaVela.time ? fantasma : null;
+  // Con la vela fantasma abierta, la tabla lleva dos filas para comparar: la de ahora y la suya.
+  const filasTabla = useMemo(() => {
+    if (!resFantasma || !filaResumen.length) return filaResumen;
+    const { res, precio } = resFantasma;
+    const actual = velaViva?.close ?? datos?.ultimo_cierre;
+    return [
+      { ...filaResumen[0], Vela: `${velaViva ? 'En vivo' : 'Ahora'}${typeof actual === 'number' ? ` $${actual.toFixed(2)}` : ''}` },
+      { ...filaConEspacio(res.resumen_fila, res.espacio_usd, res.r_espacio), Ticker: FILA_FANTASMA, Vela: `👻 $${precio.toFixed(2)}` },
+    ];
+  }, [filaResumen, resFantasma, velaViva, datos?.ultimo_cierre]);
+  const colsTabla = useMemo(
+    // El Veredicto, delante: al final se salía de la pantalla cuando el Impulso trae mucho texto.
+    () => [
+      ...(resFantasma ? [{ id: 'Vela', etiqueta: 'Vela', ayuda: AYUDA_VELA, formato: null }] : []),
+      ...colsResumen.filter((c) => c.id === 'Veredicto'),
+      ...colsResumen.filter((c) => c.id !== 'Veredicto'),
+    ],
+    [colsResumen, resFantasma],
+  );
+  const avisosOrdenados = useMemo(() => {
+    const todosAvisos = datos?.avisos ?? [];
+    return [...todosAvisos.filter((a) => !yaNoSeMarca(a)), ...todosAvisos.filter(yaNoSeMarca)];
+  }, [datos?.avisos]);
   const senalBasico = useMemo<SenalGrafico | null>(() => {
     if (!basico || !ticker) return null;
     const f = (radarMarco?.basico_filas ?? []).find((x) => String(x.Ticker ?? '') === ticker);
@@ -606,15 +661,15 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   });
 
   return (
-    <Stack gap="sm">
-      <Group justify="space-between" align="flex-end">
+    <Stack gap="sm" ref={cajaRef}>
+      {basico ? (
         <div>
           <Title order={4}>Inspección Visual de Estructura</Title>
           <Text size="xs" c="dimmed">
-            Rueda del ratón = zoom · arrastrar = desplazar, como en TradingView.
+            {AYUDA_ZOOM}
           </Text>
         </div>
-      </Group>
+      ) : null}
 
       {basico ? (
         <Stack gap="xs">
@@ -708,59 +763,35 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
           ) : null}
         </Stack>
       ) : (
-      <Group align="flex-end" gap="md" wrap="wrap">
-        <Stack gap={4}>
-          <Text size="sm" fw={500}>
-            Modo de selección de activo:
+      <Group align="center" gap="md" wrap="wrap">
+        {prefs.modo !== 'Todos los activos' ? (
+          <Text size="xs" c="dimmed">
+            {prefs.modo === 'Favoritos' ? '⭐ Favoritos:' : 'Lista personalizada:'}
           </Text>
-          <SegmentedControl data={[...MODOS]} value={prefs.modo} onChange={(m) => cambiar({ modo: m as Modo })} aria-label="Modo de selección de activo" />
-        </Stack>
-        {prefs.modo === 'Lista personalizada' ? (
-          <Group gap={6} align="flex-end" wrap="nowrap" style={{ flex: 1, minWidth: 260 }}>
-            <MultiSelect
-              label="Lista de activos para graficar:"
-              placeholder="Elige activos…"
-              data={todos}
-              value={prefs.lista}
-              onChange={actualizarLista}
-              searchable
-              style={{ flex: 1 }}
-            />
-            <BotonCargarCache
-              opciones={todos}
-              tickersFallback={radar?.tickers_cache}
-              onCargar={actualizarLista}
-              ariaLabel="Cargar lista del gráfico desde caché"
-            />
-          </Group>
         ) : null}
         {opciones.length > 0 ? (
           usarRadioRapido ? (
-            <Stack gap={4}>
-              <Text size="sm" fw={500}>
-                Selecciona el Activo:
-              </Text>
-              <SegmentedControl
-                size="xs"
-                data={opciones.map((tk) => ({
-                  value: tk,
-                  label: (
-                    <span onMouseEnter={() => precargarTicker(tk)} style={{ display: 'inline-block', padding: '0 2px' }}>
-                      {tk}
-                    </span>
-                  ),
-                }))}
-                value={ticker}
-                onChange={(v) => {
-                  cambiar({ ticker: v });
-                  if (prefs.modo === 'Lista personalizada') void guardarListaGraficoApi(prefs.lista, v).catch(() => {});
-                }}
-                aria-label="Selecciona el Activo:"
-              />
-            </Stack>
+            <SegmentedControl
+              size="xs"
+              data={opciones.map((tk) => ({
+                value: tk,
+                label: (
+                  <span onMouseEnter={() => precargarTicker(tk)} style={{ display: 'inline-block', padding: '0 2px' }}>
+                    {tk}
+                  </span>
+                ),
+              }))}
+              value={ticker}
+              onChange={(v) => {
+                cambiar({ ticker: v });
+                if (prefs.modo === 'Lista personalizada') void guardarListaGraficoApi(prefs.lista, v).catch(() => {});
+              }}
+              aria-label="Selecciona el Activo:"
+            />
           ) : (
             <Select
-              label="Selecciona el Activo:"
+              aria-label="Selecciona el Activo:"
+              size="xs"
               data={opciones}
               value={ticker || null}
               onChange={(v) => {
@@ -774,9 +805,204 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
             />
           )
         ) : null}
-        {cargando ? <Loader size="xs" mb={10} /> : null}
+        {puedeEnVivo ? (
+          <Tooltip
+            label="Mueve la última vela con el precio de Yahoo cada 13 segundos y calcula con ella la tabla de arriba, solo de este activo. El RVOL usa el volumen estimado al cierre. El Radar, los avisos y las señales siguen con velas cerradas."
+            multiline
+            w={320}
+            withArrow
+            openDelay={300}
+          >
+            <Checkbox label="Precio en vivo" checked={prefs.enVivo} onChange={(e) => cambiar({ enVivo: e.currentTarget.checked })} />
+          </Tooltip>
+        ) : null}
+        {puedeFantasma ? (
+          <Tooltip
+            label="Dibuja cómo podría cerrar la vela en curso y mira qué veredicto daría. Es solo una prueba: no cambia el Radar ni envía avisos."
+            multiline
+            w={300}
+            withArrow
+            openDelay={300}
+          >
+            <Button size="compact-xs" variant={fantasmaAbierta ? 'filled' : 'light'} color="violet" onClick={() => setFantasmaAbierta((x) => !x)}>
+              👻 Vela fantasma
+            </Button>
+          </Tooltip>
+        ) : null}
+        <Button
+          size="compact-xs"
+          variant={verOpciones ? 'filled' : 'light'}
+          color="gray"
+          aria-expanded={verOpciones}
+          onClick={() => setOpcionesAbiertas(!verOpciones)}
+        >
+          ⚙️ Opciones
+        </Button>
+        {!esSwing && (desdeFecha || hastaFecha) ? (
+          <Group gap={4} wrap="nowrap">
+            <Badge variant="light" color="orange" tt="none">
+              📅 {desdeFecha ? `${desdeFecha}${desdeHora ? ` ${desdeHora}` : ''}` : 'Inicio'} → {hastaFecha ? `${hastaFecha}${hastaHora ? ` ${hastaHora}` : ''}` : 'hoy'}
+            </Badge>
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              onClick={() => cambiar({ desdeFecha: '', desdeHora: '', hastaFecha: '', hastaHora: '' })}
+            >
+              ↺ Vista actual
+            </Button>
+          </Group>
+        ) : null}
+        {restante ? (
+          <Badge variant="light" color={datos?.ultima_alcista ? 'teal' : 'red'}>
+            Cierra en {restante}
+          </Badge>
+        ) : null}
+        {cargando ? <Loader size="xs" /> : null}
       </Group>
       )}
+      {!basico && verOpciones ? (
+        <Paper withBorder p="sm" radius="md" aria-label="Opciones del gráfico">
+          <Stack gap="sm">
+            <Group align="flex-end" gap="md" wrap="wrap">
+              <Stack gap={4}>
+                <Text size="sm" fw={500}>
+                  Modo de selección de activo:
+                </Text>
+                <SegmentedControl data={[...MODOS]} value={prefs.modo} onChange={(m) => cambiar({ modo: m as Modo })} aria-label="Modo de selección de activo" />
+              </Stack>
+              {prefs.modo === 'Lista personalizada' ? (
+                <Group gap={6} align="flex-end" wrap="nowrap" style={{ flex: 1, minWidth: 260 }}>
+                  <MultiSelect
+                    label="Lista de activos para graficar:"
+                    placeholder="Elige activos…"
+                    data={todos}
+                    value={prefs.lista}
+                    onChange={(l) => {
+                      setOpcionesAbiertas(true); // que no se cierre a medio elegir, al dejar de estar vacía
+                      actualizarLista(l);
+                    }}
+                    searchable
+                    style={{ flex: 1 }}
+                  />
+                  <BotonCargarCache
+                    opciones={todos}
+                    tickersFallback={radar?.tickers_cache}
+                    onCargar={actualizarLista}
+                    ariaLabel="Cargar lista del gráfico desde caché"
+                  />
+                </Group>
+              ) : null}
+            </Group>
+            {hayGrafico && !esSwing && sesionesDisp.length > 0 ? (
+              <Group gap="xs" align="flex-end" wrap="wrap">
+                <Select
+                  size="xs"
+                  label="Desde sesión"
+                  placeholder="Últimas velas"
+                  data={sesionesDisp}
+                  value={desdeFecha || null}
+                  onChange={(v) => {
+                    const nueva = v ?? '';
+                    const parche: Partial<Prefs> = { desdeFecha: nueva, desdeHora: '' };
+                    if (nueva && hastaFecha && hastaFecha < nueva) {
+                      parche.hastaFecha = nueva;
+                      parche.hastaHora = '';
+                    }
+                    cambiar(parche);
+                  }}
+                  clearable
+                  w={135}
+                />
+                {!esSwing && desdeFecha && horasDesde.length > 0 && (
+                  <Select
+                    size="xs"
+                    label={`Desde hora (${marco})`}
+                    placeholder="09:30"
+                    data={horasDesde}
+                    value={desdeHora || null}
+                    onChange={(v) => cambiar({ desdeHora: v ?? '' })}
+                    clearable
+                    w={120}
+                  />
+                )}
+                <Select
+                  size="xs"
+                  label="Hasta sesión"
+                  placeholder="Hoy"
+                  data={desdeFecha ? sesionesDisp.filter((f) => f >= desdeFecha) : sesionesDisp}
+                  value={hastaFecha || null}
+                  onChange={(v) => cambiar({ hastaFecha: v ?? '', hastaHora: '' })}
+                  clearable
+                  w={135}
+                />
+                {!esSwing && hastaFecha && horasHasta.length > 0 && (
+                  <Select
+                    size="xs"
+                    label={`Hasta hora (${marco})`}
+                    placeholder="Última vela"
+                    data={horasHasta}
+                    value={hastaHora || null}
+                    onChange={(v) => cambiar({ hastaHora: v ?? '' })}
+                    clearable
+                    w={120}
+                  />
+                )}
+              </Group>
+            ) : null}
+            {hayGrafico ? (
+              <Group gap="lg" wrap="wrap">
+                <Tooltip
+                  label="Marcada: solo ves los avisos del activo en vista. Desmarcada: ves los avisos de todos los activos del grupo elegido."
+                  multiline
+                  w={320}
+                  withArrow
+                  openDelay={300}
+                >
+                  <Checkbox
+                    label="Permitir avisos solo del activo en vista"
+                    checked={prefs.soloActivoAvisos}
+                    onChange={(e) => cambiar({ soloActivoAvisos: e.currentTarget.checked })}
+                  />
+                </Tooltip>
+                {datos?.niveles_htf_disponible ? (
+                  <Tooltip label={AYUDA_HTF} multiline w={340} withArrow openDelay={300}>
+                    <Checkbox
+                      label="🧱 Máx./mín. 1D·1W·1M cerca"
+                      checked={prefs.nivelesHtf}
+                      onChange={(e) => cambiar({ nivelesHtf: e.currentTarget.checked })}
+                    />
+                  </Tooltip>
+                ) : null}
+                <Tooltip label={AYUDA_PERFIL} multiline w={340} withArrow openDelay={300}>
+                  <Checkbox label="📊 Perfil de volumen" checked={prefs.perfil} onChange={(e) => cambiar({ perfil: e.currentTarget.checked })} />
+                </Tooltip>
+                <Group gap={6}>
+                  <Chip size="xs" {...capa('vwap')}>
+                    {esSwing ? 'Ref Vol (20)' : 'VWAP'}
+                  </Chip>
+                  {!esSwing ? (
+                    <Chip size="xs" {...capa('bandas')}>
+                      VWAP ±2σ
+                    </Chip>
+                  ) : null}
+                  <Chip size="xs" {...capa('ema9')}>
+                    EMA 9
+                  </Chip>
+                  <Chip size="xs" {...capa('ema21')}>
+                    EMA 21
+                  </Chip>
+                  <Chip size="xs" {...capa('supertrend')}>
+                    SuperTrend
+                  </Chip>
+                </Group>
+              </Group>
+            ) : null}
+            <Text size="xs" c="dimmed">
+              {AYUDA_ZOOM}
+            </Text>
+          </Stack>
+        </Paper>
+      ) : null}
 
       {!basico && prefs.modo === 'Favoritos' && radar && !opciones.length ? (
         <Alert color="blue" variant="light">
@@ -791,86 +1017,33 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
 
       {!basico && filaResumen.length && colsResumen.length && radar ? (
         <TablaRadar
-          columnas={colsResumen}
-          filas={filaResumen}
+          columnas={colsTabla}
+          filas={filasTabla}
+          deshabilitarOrdenCabecera
+          atenuarFila={(f) => f.Ticker === FILA_FANTASMA && !resFantasma?.alDia}
           umbralEspacioPct={radar.umbral_espacio_pct}
           umbralEspacioAtr={radar.umbral_espacio_atr}
           etiqueta="Resumen del activo"
         />
       ) : null}
-
-      {!basico && hayGrafico && !esSwing && sesionesDisp.length > 0 && (
-        <Group gap="xs" align="flex-end" wrap="wrap">
-          <Select
-            size="xs"
-            label="Desde sesión"
-            placeholder="Últimas velas"
-            data={sesionesDisp}
-            value={desdeFecha || null}
-            onChange={(v) => {
-              const nueva = v ?? '';
-              const parche: Partial<Prefs> = { desdeFecha: nueva, desdeHora: '' };
-              if (nueva && hastaFecha && hastaFecha < nueva) {
-                parche.hastaFecha = nueva;
-                parche.hastaHora = '';
-              }
-              cambiar(parche);
-            }}
-            clearable
-            w={135}
-          />
-          {!esSwing && desdeFecha && horasDesde.length > 0 && (
-            <Select
-              size="xs"
-              label={`Desde hora (${marco})`}
-              placeholder="09:30"
-              data={horasDesde}
-              value={desdeHora || null}
-              onChange={(v) => cambiar({ desdeHora: v ?? '' })}
-              clearable
-              w={120}
-            />
-          )}
-          <Select
-            size="xs"
-            label="Hasta sesión"
-            placeholder="Hoy"
-            data={desdeFecha ? sesionesDisp.filter((f) => f >= desdeFecha) : sesionesDisp}
-            value={hastaFecha || null}
-            onChange={(v) => cambiar({ hastaFecha: v ?? '', hastaHora: '' })}
-            clearable
-            w={135}
-          />
-          {!esSwing && hastaFecha && horasHasta.length > 0 && (
-            <Select
-              size="xs"
-              label={`Hasta hora (${marco})`}
-              placeholder="Última vela"
-              data={horasHasta}
-              value={hastaHora || null}
-              onChange={(v) => cambiar({ hastaHora: v ?? '' })}
-              clearable
-              w={120}
-            />
-          )}
-          {(desdeFecha || hastaFecha) && (
-            <Button
-              size="compact-xs"
-              variant="subtle"
-              onClick={() =>
-                cambiar({
-                  desdeFecha: '',
-                  desdeHora: '',
-                  hastaFecha: '',
-                  hastaHora: '',
-                })
-              }
-            >
-              ↺ Vista actual
-            </Button>
-          )}
-        </Group>
-      )}
+      {puedeEnVivo && prefs.enVivo ? (
+        <Text size="xs" c={velaViva ? 'teal' : 'dimmed'}>
+          {velaViva && enVivo ? `● En vivo con la vela ${enVivo.horario}, que aún no cierra: el veredicto puede cambiar.` : avisoVivo}
+        </Text>
+      ) : null}
+      {puedeFantasma && fantasmaAbierta && datosCoincide && datos?.marco === marco ? (
+        <PanelVelaFantasma
+          key={`${ticker}|${marco}`}
+          ticker={ticker}
+          marco={marco}
+          version={`${datos.datos_id ?? ''}|${ultimaVela?.time ?? ''}|${versionAjustes}`}
+          enReplay={enReplay}
+          onVela={setFantasma}
+          onResultado={setResFantasma}
+          verOficial={Boolean(velaViva)}
+          onCerrar={() => setFantasmaAbierta(false)}
+        />
+      ) : null}
 
       {basico && hayGrafico ? (
         <Group gap="sm" wrap="wrap">
@@ -894,60 +1067,6 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
         </Group>
       ) : null}
 
-      {!basico && hayGrafico && (
-        <Group gap="lg" wrap="wrap">
-          <Tooltip
-            label="Marcada: solo ves los avisos del activo en vista. Desmarcada: ves los avisos de todos los activos del grupo elegido."
-            multiline
-            w={320}
-            withArrow
-            openDelay={300}
-          >
-            <Checkbox
-              label="Permitir avisos solo del activo en vista"
-              checked={prefs.soloActivoAvisos}
-              onChange={(e) => cambiar({ soloActivoAvisos: e.currentTarget.checked })}
-            />
-          </Tooltip>
-          {datos?.niveles_htf_disponible ? (
-            <Tooltip label={AYUDA_HTF} multiline w={340} withArrow openDelay={300}>
-              <Checkbox
-                label="🧱 Máx./mín. 1D·1W·1M cerca"
-                checked={prefs.nivelesHtf}
-                onChange={(e) => cambiar({ nivelesHtf: e.currentTarget.checked })}
-              />
-            </Tooltip>
-          ) : null}
-          <Tooltip label={AYUDA_PERFIL} multiline w={340} withArrow openDelay={300}>
-            <Checkbox label="📊 Perfil de volumen" checked={prefs.perfil} onChange={(e) => cambiar({ perfil: e.currentTarget.checked })} />
-          </Tooltip>
-          <Group gap={6}>
-            <Chip size="xs" {...capa('vwap')}>
-              {esSwing ? 'Ref Vol (20)' : 'VWAP'}
-            </Chip>
-            {!esSwing ? (
-              <Chip size="xs" {...capa('bandas')}>
-                VWAP ±2σ
-              </Chip>
-            ) : null}
-            <Chip size="xs" {...capa('ema9')}>
-              EMA 9
-            </Chip>
-            <Chip size="xs" {...capa('ema21')}>
-              EMA 21
-            </Chip>
-            <Chip size="xs" {...capa('supertrend')}>
-              SuperTrend
-            </Chip>
-          </Group>
-          {restante ? (
-            <Badge variant="light" color={datos?.ultima_alcista ? 'teal' : 'red'}>
-              Cierra en {restante}
-            </Badge>
-          ) : null}
-        </Group>
-      )}
-
       {error ? (
         <Alert color="red" variant="light" title="No se pudo cargar el gráfico">
           {error}
@@ -965,15 +1084,16 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       ) : null}
 
       {!basico && (datos?.avisos ?? []).length > 0 ? (
-        <Stack gap={4} aria-label="Avisos de estructura">
-          {(datos?.avisos ?? []).map((av) => (
+        <Group gap={6} wrap="wrap" aria-label="Avisos de estructura">
+          {avisosOrdenados.map((av) => (
             <div
               key={av.id}
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                justifyContent: 'space-between',
                 gap: 8,
+                maxWidth: '100%',
+                opacity: yaNoSeMarca(av) ? 0.7 : 1,
                 fontSize: '0.82rem',
                 padding: '4px 10px',
                 borderRadius: 6,
@@ -993,7 +1113,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
               </ActionIcon>
             </div>
           ))}
-        </Stack>
+        </Group>
       ) : null}
 
       {hayGrafico && datos && !(basico && cargandoGraficoBasico) ? (
@@ -1001,7 +1121,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
           {basico ? (
             <GraficoVelas datos={datosBasico ?? datos} capas={CAPAS_BASICO} inferior="volumen" nivelesHtf={false} perfil={false} basico senal={senalBasico} />
           ) : (
-            <GraficoVelas datos={datos} capas={prefs.capas} inferior={prefs.inferior} nivelesHtf={prefs.nivelesHtf} perfil={prefs.perfil} />
+            <GraficoVelas datos={datos} capas={prefs.capas} inferior={prefs.inferior} nivelesHtf={prefs.nivelesHtf} perfil={prefs.perfil} fantasma={fantasmaVisible} vivo={velaViva} />
           )}
 
           {basico ? null : (

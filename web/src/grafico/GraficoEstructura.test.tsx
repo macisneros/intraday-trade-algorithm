@@ -58,6 +58,7 @@ describe('GraficoEstructura', () => {
     );
     expect(await screen.findByTestId('grafico')).toHaveTextContent('AAPL 5m');
     expect(screen.getByText('1.50')).toBeInTheDocument();
+    await user.click(screen.getByText('⚙️ Opciones'));
     await user.click(screen.getByText('Favoritos'));
     await waitFor(() => expect(screen.getByTestId('grafico')).toHaveTextContent('NVDA 5m'));
     expect(screen.getByText('2.25')).toBeInTheDocument();
@@ -71,6 +72,7 @@ describe('GraficoEstructura', () => {
       </MantineProvider>,
     );
     await screen.findByTestId('grafico');
+    await user.click(screen.getByText('⚙️ Opciones'));
     await user.click(screen.getByLabelText('📊 Perfil de volumen'));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('perfil_volumen=true'))).toBe(true));
     expect(JSON.parse(window.localStorage.getItem('warren.grafico') ?? '{}').perfil).toBe(true);

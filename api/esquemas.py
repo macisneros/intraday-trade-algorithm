@@ -240,6 +240,42 @@ class PortafolioResponse(BaseModel):
     replay_ts_iso: str = ""
 
 
+class VelaFantasmaResponse(BaseModel):
+    """👻 Vela fantasma de 4️⃣ Gráfico: la vela en curso y el veredicto si cerrara a `cierre`."""
+
+    disponible: bool
+    motivo: str = ""
+    ticker: str
+    marco: str
+    time: int | None = None
+    horario: str = ""
+    # La vela trae lo que Yahoo lleva de ella; si no, parte del último cierre.
+    en_vivo: bool = False
+    open: float | None = None
+    high: float | None = None
+    low: float | None = None
+    close: float | None = None
+    # Precio al que se supone que cierra (el tuyo o, sin él, `close`).
+    cierre: float | None = None
+    ultimo_cierre: float | None = None
+    atr: float | None = None
+    veredicto: str = ""
+    confluencia: float | None = None
+    falta_confirmar: bool = False
+    sl: float | None = None
+    tp: float | None = None
+    veredicto_actual: str = ""
+    confluencia_actual: float | None = None
+    # Lo que la vela dibuja en el gráfico inferior: volumen (llevado y estimado al cierre), squeeze, votos y confluencia.
+    abajo: dict[str, Any] | None = None
+    # Segundos desde que Yahoo dio el dato.
+    antiguedad_seg: float | None = None
+    # Fila del resumen del activo con esa vela, con las mismas columnas que la del Radar.
+    resumen_fila: dict[str, Any] = Field(default_factory=dict)
+    espacio_usd: float | None = None
+    r_espacio: float | None = None
+
+
 class GraficoResponse(BaseModel):
     """Pestaña «4️⃣ Gráfico y Estructura»: velas, indicadores y niveles listos para dibujar."""
 

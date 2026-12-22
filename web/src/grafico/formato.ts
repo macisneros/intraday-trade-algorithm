@@ -1,7 +1,10 @@
-import type { GraficoResponse, PerfilVolumen, PuntoSerie, VelaGrafico } from '../api/tipos';
+import type { FilaRadar, GraficoResponse, InferiorVela, PerfilVolumen, PuntoSerie, VelaGrafico } from '../api/tipos';
 
 /** Estilos de línea de lightweight-charts (LineStyle): 0 sólida, 1 punteada, 2 guiones, 3 guiones largos. */
 export const ESTILO = { solida: 0, punteada: 1, guiones: 2, guionesLargos: 3 } as const;
+
+/** Marcos con 👻 vela fantasma (`nucleo/vela_fantasma.py`). */
+export const MARCOS_FANTASMA = ['5m', '15m', '1h', '4h'];
 
 export const COLORES = {
   alcista: '#089981',
@@ -169,6 +172,110 @@ export function barrasSqueeze(mom: PuntoSerie[]): { time: number; value: number;
 /** Puntos de Squeeze On/Off sobre el 0 (rojo = comprimido). */
 export function puntosSqueeze(on: { time: number; on: boolean }[]): { time: number; value: number; color: string }[] {
   return on.map((p) => ({ time: p.time, value: 0, color: p.on ? '#ff1744' : '#00e676' }));
+}
+
+export type GraficoInferior = 'volumen' | 'squeeze' | 'votos' | 'confluencia';
+
+/** Vela que aún no cierra: la de «Precio en vivo» o la 👻 fantasma. */
+export interface VelaSupuesta {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  abajo?: InferiorVela | null;
+}
+
+/** Capa del gráfico inferior con lo que aportan las velas que aún no cierran. */
+export interface CapaExtra {
+  clave: string;
+  tipo: 'barra' | 'linea' | 'punto';
+  color: string;
+  guiones?: boolean;
+  puntos: { time: number; value: number; color?: string }[];
+}
+
+const VIOLETA = 'rgba(167,139,250,0.55)';
+
+/** Fila del resumen con el Espacio en dólares por acción y la columna «R» (1R en $). */
+export function filaConEspacio(fila: FilaRadar, espUsd: number | null | undefined, rEsp: number | null | undefined): FilaRadar {
+  const f = { ...fila };
+  if (typeof espUsd === 'number' && espUsd > 0 && typeof f.Espacio === 'string' && f.Espacio.trim() && f.Espacio !== '-') {
+    let txt = f.Espacio;
+    if (typeof rEsp === 'number' && rEsp > 0 && /\d+(?:\.\d+)?R \(/.test(txt)) {
+      txt = txt.replace(/\d+(?:\.\d+)?R \(/, `${(espUsd / rEsp).toFixed(3)}R (`);
+    }
+    f.Espacio = `${txt} - $${espUsd.toFixed(2)}`;
+  }
+  f.R_Espacio = typeof rEsp === 'number' && rEsp > 0 ? `$${rEsp.toFixed(2)}` : '-';
+  return f;
+}
+
+/** Confluencia y su EMA en esa vela, continuando la EMA de la última vela cerrada. */
+export function confluenciaExtra(datos: GraficoResponse, x: VelaSupuesta | null) {
+  const c = x?.abajo?.conf;
+  if (!x || typeof c !== 'number') return null;
+  const previa = (datos.confluencia?.puntos ?? []).filter((p) => p.time < x.time).at(-1) ?? null;
+  const alfa = 2 / ((datos.confluencia?.periodo_ema ?? 9) + 1);
+  return { time: x.time, conf: c, ema: previa ? alfa * c + (1 - alfa) * previa.ema : c, previa };
+}
+
+/** Siempre las mismas capas para cada gráfico inferior (vacías si no hay vela): solo cambian sus puntos. */
+export function capasExtra(inferior: GraficoInferior, datos: GraficoResponse, vivo: VelaSupuesta | null, fantasma: VelaSupuesta | null): CapaExtra[] {
+  const barra = (clave: string, x: VelaSupuesta | null, valor: number | null | undefined, color: string): CapaExtra => ({
+    clave,
+    tipo: 'barra',
+    color,
+    puntos: x && typeof valor === 'number' ? [{ time: x.time, value: valor, color }] : [],
+  });
+  const v = vivo?.abajo;
+  const f = fantasma?.abajo;
+  if (inferior === 'volumen') {
+    return [
+      // Detrás, clara: el volumen estimado al cierre. Delante: lo negociado hasta ahora.
+      barra('xEstimado', fantasma ?? vivo, (f ?? v)?.volumen_estimado, fantasma ? VIOLETA : 'rgba(148,163,184,0.35)'),
+      barra('xVolumen', vivo, v?.volumen, vivo && vivo.close < vivo.open ? COLORES.volBajista : COLORES.volAlcista),
+    ];
+  }
+  if (inferior === 'squeeze') {
+    const mom = datos.series.squeeze_mom ?? [];
+    const conColor =
+      vivo && typeof v?.squeeze === 'number'
+        ? barrasSqueeze([...mom.filter((p) => p.time < vivo.time).slice(-1), { time: vivo.time, value: v.squeeze }]).at(-1)
+        : undefined;
+    const x = vivo ?? fantasma;
+    const on = (vivo ? v : f)?.squeeze_on;
+    return [
+      barra('xSqueeze', vivo, v?.squeeze, conColor?.color ?? '#00e676'),
+      barra('xSqueezeF', fantasma, f?.squeeze, VIOLETA),
+      { clave: 'xSqueezeOn', tipo: 'punto', color: '#00e676', puntos: x && typeof on === 'boolean' ? puntosSqueeze([{ time: x.time, on }]) : [] },
+    ];
+  }
+  if (inferior === 'votos') {
+    return [
+      barra('xAlcistas', vivo, v?.votos?.alcistas, '#2ca02c'),
+      barra('xEstLong', vivo, v?.votos?.est_long, '#3b82f6'),
+      barra('xBajistas', vivo, v?.votos ? -v.votos.bajistas : null, '#d9534f'),
+      barra('xEstShort', vivo, v?.votos ? -v.votos.est_short : null, '#3b82f6'),
+      barra('xAlcistasF', fantasma, f?.votos?.alcistas, VIOLETA),
+      barra('xBajistasF', fantasma, f?.votos ? -f.votos.bajistas : null, VIOLETA),
+    ];
+  }
+  const tramo = (sufijo: string, x: VelaSupuesta | null, violeta: boolean): CapaExtra[] => {
+    const c = confluenciaExtra(datos, x);
+    const linea = (clave: string, campo: 'conf' | 'ema', color: string): CapaExtra => ({
+      clave: clave + sufijo,
+      tipo: 'linea',
+      color,
+      guiones: violeta,
+      puntos: c ? [...(c.previa ? [{ time: c.previa.time, value: c.previa[campo] }] : []), { time: c.time, value: c[campo] }] : [],
+    });
+    return [
+      linea('xConf', 'conf', violeta ? VIOLETA : 'rgba(148,163,184,0.65)'),
+      linea('xEma', 'ema', violeta ? '#a78bfa' : (c?.ema ?? 0) >= 0 ? '#22c55e' : '#ef4444'),
+    ];
+  };
+  return [...tramo('', vivo, false), ...tramo('F', fantasma, true)];
 }
 
 /** Color de cada nivel del perfil de volumen (POC amarillo, zona de valor azul, resto gris). */

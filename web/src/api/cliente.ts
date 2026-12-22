@@ -36,6 +36,7 @@ import type {
   SenalesResponse,
   VistaPosiciones,
   VolumenResponse,
+  VelaFantasmaResponse,
 } from './tipos';
 import { peticionFin, peticionInicio } from '../replay/cargaReplay';
 import { iniciarBloqueoUi, terminarAlCalmarse } from '../util/bloqueoUi';
@@ -199,6 +200,19 @@ export async function obtenerPortafolio(p: ParametrosPortafolio, signal?: AbortS
     incluir_indices: String(p.incluir_indices),
   });
   return fetchJson<PortafolioResponse>(`/api/portafolio?${q.toString()}`, signal);
+}
+
+/** Vela en curso con el veredicto y el resumen del activo si cerrara a `cierre` (👻) o, sin él, al último precio de Yahoo. */
+export async function obtenerVelaFantasma(
+  ticker: string,
+  marco: string,
+  cierre: number | null,
+  signal?: AbortSignal,
+): Promise<VelaFantasmaResponse> {
+  return fetchJson<VelaFantasmaResponse>(
+    `/api/grafico/${encodeURIComponent(ticker)}/${encodeURIComponent(marco)}/fantasma${cierre === null ? '' : `?cierre=${cierre}`}`,
+    signal,
+  );
 }
 
 export async function obtenerGrafico(
