@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { cambiarMarcoGlobal, ErrorApi, obtenerConfig, obtenerEstadoReplay } from '../api/cliente';
 import { MARCOS_TEMPORALES } from '../api/tipos';
 import { estaEsperandoVelas, useEsperandoVelas } from '../velas/cargaVelas';
+import { estaBloqueadaUi, useBloqueoUi } from '../util/bloqueoUi';
 import { cambioMarcoAplicado, cancelarCambioMarco, estaCargandoMarco, iniciarCambioMarco, useCargaMarco } from './cargaMarco';
 import { MarcoContext, useMarcoGlobal } from './useMarcoGlobal';
 
@@ -99,6 +100,8 @@ export function MarcoGlobalProvider({
       if (estaEsperandoVelas()) return;
       // Mientras carga el marco anterior no se elige otro (el selector está bloqueado).
       if (estaCargandoMarco()) return;
+      // Ni mientras una tarea larga bloquea la interfaz (p. ej. el escáner Pre-Market).
+      if (estaBloqueadaUi()) return;
       // Capa con spinner sobre las pestañas (y selector bloqueado) hasta que lleguen los datos del marco.
       if (m !== marcoRef.current) iniciarCambioMarco();
       setMarco(m);
@@ -146,11 +149,13 @@ export function SelectorMarcoGlobal() {
   const { marco, cambiar, error } = useMarcoGlobal();
   const cargandoVelas = useEsperandoVelas();
   const cargandoMarco = useCargaMarco();
+  const bloqueo = useBloqueoUi();
   const selector = (
     <Tooltip
       label={
         error ??
         (cargandoMarco ? `⏱️ Cargando las velas del marco ${marco}…` : null) ??
+        (bloqueo ? `${bloqueo} Podrás cambiar de marco en cuanto termine.` : null) ??
         (cargandoVelas
           ? '⏳ Descargando velas por el cambio de horario extendido (u otro ajuste de descarga). Podrás cambiar de marco en cuanto terminen.'
           : null) ??
@@ -159,7 +164,7 @@ export function SelectorMarcoGlobal() {
       multiline
       w={260}
     >
-      <SegmentedControl size="xs" value={marco} onChange={cambiar} disabled={cargandoVelas || cargandoMarco} data={[...MARCOS_TEMPORALES]} aria-label="Marco Temporal Global" />
+      <SegmentedControl size="xs" value={marco} onChange={cambiar} disabled={cargandoVelas || cargandoMarco || Boolean(bloqueo)} data={[...MARCOS_TEMPORALES]} aria-label="Marco Temporal Global" />
     </Tooltip>
   );
   if (!error) return selector;

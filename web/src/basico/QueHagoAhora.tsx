@@ -6,7 +6,6 @@ import {
   Button,
   Card,
   Group,
-  Center,
   Loader,
   Modal,
   SimpleGrid,
@@ -17,6 +16,8 @@ import {
 } from "@mantine/core";
 import { guardarAjustes, obtenerRadar } from "../api/cliente";
 import { useModoInterfaz } from "../modo/useModoInterfaz";
+import { EVENTO_RECARGA_SENALES } from "./recargaSenales";
+import { CargaGrande } from "./CargaGrande";
 import type { FilaRadar, RadarResponse } from "../api/tipos";
 import { useEventosWs } from "../api/useEventosWs";
 import { useMarcoGlobal } from "../marco/useMarcoGlobal";
@@ -287,6 +288,13 @@ export function QueHagoAhora({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modo]);
 
+  // Cambio de estilo de trading (⚙️ Ajustes): mismas señales recalculadas, con el spinner grande.
+  useEffect(() => {
+    const onRecarga = () => void cargar();
+    window.addEventListener(EVENTO_RECARGA_SENALES, onRecarga);
+    return () => window.removeEventListener(EVENTO_RECARGA_SENALES, onRecarga);
+  }, [cargar]);
+
   useEffect(() => {
     if (!versionAjustes) return;
     void cargar(true);
@@ -331,14 +339,7 @@ export function QueHagoAhora({
     return (
       <Stack gap="md">
         <Title order={3}>🎯 ¿Qué hago ahora?</Title>
-        <Center py={60}>
-          <Stack align="center" gap="xs">
-            <Loader size="lg" />
-            <Text size="sm" c="dimmed">
-              Cargando tus activos y señales del marco {marco}…
-            </Text>
-          </Stack>
-        </Center>
+        <CargaGrande texto={`Cargando tus activos y señales del marco ${marco}…`} />
       </Stack>
     );
   }

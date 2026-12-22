@@ -37,6 +37,8 @@ import {
 import type { AvanzadosMarco, MacroResponse, NotificacionesAjustesResponse } from '../api/tipos';
 import { alTerminarEsperaVelas, iniciarEsperaVelas, useEsperandoVelas } from '../velas/cargaVelas';
 import { useCargaMarco } from '../marco/cargaMarco';
+import { useCargaReplay } from '../replay/cargaReplay';
+import { useBloqueoUi } from '../util/bloqueoUi';
 import { SeccionMacro } from './SeccionMacro';
 import { MAX_LINEAS_CAMBIOS, lineasDeCambios, type LineaCambio } from './cambiosPendientes';
 import { SeccionAvanzados } from './SeccionAvanzados';
@@ -97,6 +99,10 @@ export function BarraAjustes({ onGuardado }: Props) {
   // en la cabecera aunque se cierre esta barra o se pase al modo básico).
   const esperandoVelas = useEsperandoVelas();
   const cargandoMarco = useCargaMarco();
+  const bloqueoUi = useBloqueoUi();
+  const cargandoReplay = useCargaReplay();
+  // Cualquier capa que bloquea (marco, velas, Replay, escáner, veredictos, modo…).
+  const hayCapaBloqueo = cargandoMarco || esperandoVelas || cargandoReplay || Boolean(bloqueoUi);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [erroresCampo, setErroresCampo] = useState<Record<string, string>>({});
   const [textoTickers, setTextoTickers] = useState('');
@@ -731,7 +737,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 <Switch
                   label="🔁 Actualizar automáticamente"
                   checked={Boolean(compartidos.auto_refresh)}
-                  disabled={replayActivo}
+                  disabled={replayActivo || hayCapaBloqueo}
                   onChange={(e) => setC('auto_refresh', e.currentTarget.checked)}
                 />
               </Campo>
@@ -739,6 +745,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 <Switch
                   label="💾 Guardar configuración automáticamente"
                   checked={Boolean(compartidos.auto_guardar_config)}
+                  disabled={hayCapaBloqueo}
                   onChange={(e) => setC('auto_guardar_config', e.currentTarget.checked)}
                 />
               </Campo>
@@ -746,6 +753,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 <Switch
                   label="🕯️ Solo velas cerradas"
                   checked={Boolean(compartidos.solo_velas_cerradas)}
+                  disabled={hayCapaBloqueo}
                   onChange={(e) => setC('solo_velas_cerradas', e.currentTarget.checked)}
                 />
               </Campo>
@@ -766,8 +774,8 @@ export function BarraAjustes({ onGuardado }: Props) {
                   <Switch
                     label="🌙 Incluir Horario Extendido (Pre / Post)"
                     checked={Boolean(compartidos.horario_extendido)}
-                    // Mientras cargan los datos del marco recién elegido no se cambia el horario.
-                    disabled={cargandoMarco}
+                    // Mientras hay una capa de carga que bloquea la interfaz no se cambia el horario.
+                    disabled={hayCapaBloqueo}
                     onChange={(e) => setC('horario_extendido', e.currentTarget.checked)}
                   />
                   {esperandoVelas && <Loader size="xs" />}

@@ -16,6 +16,7 @@ import {
   Tooltip,
 } from '@mantine/core';
 import { escanearPreMarketApi, guardarAjustes, obtenerConfig } from '../api/cliente';
+import { iniciarBloqueoUi } from '../util/bloqueoUi';
 import type { FilaRadar, PreMarketResponse } from '../api/tipos';
 import { BarraGuardarCache, BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache } from '../cache/useTickerCache';
@@ -82,6 +83,8 @@ export function SeccionPreMarket({ onRadarCambiado }: { onRadarCambiado?: () => 
   });
 
   const escanear = async () => {
+    // Bloquea la interfaz (pestañas y selectores de la cabecera) mientras dura el escaneo.
+    const finBloqueo = iniciarBloqueoUi('🌅 Escaneando el Pre-Market…');
     setCargando(true);
     setError(null);
     try {
@@ -91,6 +94,7 @@ export function SeccionPreMarket({ onRadarCambiado }: { onRadarCambiado?: () => 
       setError(e instanceof Error ? e.message : 'No se pudo ejecutar el escáner Pre-Market.');
     } finally {
       setCargando(false);
+      finBloqueo();
     }
   };
 

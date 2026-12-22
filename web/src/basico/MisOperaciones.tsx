@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CargaGrande } from './CargaGrande';
 import {
   Alert,
   Badge,
   Button,
   Card,
   Group,
-  Loader,
   Modal,
   NumberInput,
   SegmentedControl,
@@ -197,7 +197,13 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
   const ganadas = cerradas.filter((f) => Number(f.detalle?.pnl_usd_realizado ?? 0) > 0).length;
   const perdidas = cerradas.filter((f) => Number(f.detalle?.pnl_usd_realizado ?? 0) < 0).length;
 
-  if (!datos && !error) return <Loader size="sm" my="md" />;
+  if (!datos && !error)
+    return (
+      <Stack gap="md">
+        <Title order={3}>💼 Mis operaciones</Title>
+        <CargaGrande texto="Cargando tus operaciones…" />
+      </Stack>
+    );
 
   return (
     <Stack gap="md">

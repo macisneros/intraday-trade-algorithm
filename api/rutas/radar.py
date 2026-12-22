@@ -204,6 +204,56 @@ def _precalentar_marcos_en_fondo(datos_id: str | None, paquete: dict, foto: dict
     threading.Thread(target=_worker, daemon=True, name="api-precalentar-marcos").start()
 
 
+def firmas_veredicto() -> tuple:
+    """Firma de evaluación de los 6 marcos (en la foto del motor y en la configuración guardada).
+
+    Si cambia entre antes y después de guardar, algún veredicto puede cambiar: la interfaz bloquea las
+    pestañas hasta que recargan. Ignora lo que no cuenta para evaluar (`CLAVES_IGNORAR_EVAL`, vistas…).
+    """
+    from nucleo import config_persistencia
+
+    def _de(params: dict | None, foto: dict) -> tuple:
+        if not isinstance(params, dict):
+            return ()
+        base = dict(params)
+        base["modo_replay"] = False
+        out = []
+        for m in _MARCOS_PRECALENTAR:
+            try:
+                sel = _params_de_marco(base, foto, m)
+            except Exception:
+                sel = None
+            out.append(_firma(*sel) if sel else None)
+        return tuple(out)
+
+    try:
+        foto = motor_estado.leer_foto_config()
+    except Exception:
+        foto = None
+    foto = foto if isinstance(foto, dict) else {}
+    try:
+        cfg = config_persistencia.cargar_configuracion()
+    except Exception:
+        cfg = None
+    return (_de(foto.get("params"), foto), _de(cfg, foto))
+
+
+def con_cambio_veredictos(guardar):
+    """Ejecuta `guardar()` y añade `cambia_veredictos` a su resultado (dict) comparando las firmas."""
+    try:
+        antes = firmas_veredicto()
+    except Exception:
+        antes = None
+    r = guardar()
+    if isinstance(r, dict):
+        try:
+            cambia = antes is not None and firmas_veredicto() != antes
+        except Exception:
+            cambia = False
+        r = {**r, "cambia_veredictos": bool(cambia)}
+    return r
+
+
 def precalentar_desde_disco() -> None:
     """Lanza el precálculo de los 6 marcos (tableros y Prob. Éxito) con las velas y ajustes publicados.
 

@@ -52,6 +52,9 @@ class ResultadoCambios(BaseModel):
     claves: list[str]
     motor_avisado: bool
     recargando_velas: bool = False
+    # Algún veredicto puede cambiar (cambió un ajuste que cuenta para evaluar): la interfaz bloquea las
+    # pestañas hasta que recargan.
+    cambia_veredictos: bool = False
 
 
 class PeticionTickers(BaseModel):
@@ -132,15 +135,19 @@ def _lanzar_recarga_velas_si_motor_detenido(claves: list[str]) -> bool:
 def guardar_ajustes(cambios: CambiosAjustes, request: Request) -> ResultadoCambios:
     """Guarda ajustes compartidos y por marco (stop, avanzados y notificaciones)."""
     _exigir_origen_local(request)
+    from api.rutas.radar import con_cambio_veredictos
+
     try:
-        r = config_escritura.aplicar_cambios(
-            cambios.compartidos,
-            cambios.stop,
-            cambios.marco_stop,
-            cambios.avanzados,
-            cambios.marco_avanzados,
-            cambios.notificaciones,
-            cambios.marco_notificaciones,
+        r = con_cambio_veredictos(
+            lambda: config_escritura.aplicar_cambios(
+                cambios.compartidos,
+                cambios.stop,
+                cambios.marco_stop,
+                cambios.avanzados,
+                cambios.marco_avanzados,
+                cambios.notificaciones,
+                cambios.marco_notificaciones,
+            )
         )
     except config_escritura.ErrorCambios as e:
         raise HTTPException(status_code=422, detail={"errores": e.errores}) from e
@@ -334,8 +341,12 @@ class RestablecerBody(BaseModel):
 def copiar_marco(payload: CopiarMarcoBody, request: Request) -> dict:
     """Copia Stop Loss/R:R, Ajustes Avanzados y Notificaciones de un marco a otro."""
     _exigir_origen_local(request)
+    from api.rutas.radar import con_cambio_veredictos
+
     try:
-        return config_escritura.copiar_ajustes_entre_marcos(payload.origen, payload.destino)
+        return con_cambio_veredictos(
+            lambda: config_escritura.copiar_ajustes_entre_marcos(payload.origen, payload.destino)
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -346,7 +357,11 @@ def restablecer_ajustes(payload: RestablecerBody, request: Request) -> dict:
     _exigir_origen_local(request)
     if not payload.confirmar:
         raise HTTPException(status_code=422, detail="Debes confirmar el restablecimiento a valores por defecto.")
-    return config_escritura.restablecer_valores_por_defecto(conservar_tickers=payload.conservar_tickers)
+    from api.rutas.radar import con_cambio_veredictos
+
+    return con_cambio_veredictos(
+        lambda: config_escritura.restablecer_valores_por_defecto(conservar_tickers=payload.conservar_tickers)
+    )
 
 
 class CambioMarcoBody(BaseModel):

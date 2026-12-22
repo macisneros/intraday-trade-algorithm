@@ -36,6 +36,7 @@ import type {
   VolumenResponse,
 } from './tipos';
 import { peticionFin, peticionInicio } from '../replay/cargaReplay';
+import { iniciarBloqueoUi, terminarAlCalmarse } from '../util/bloqueoUi';
 
 export class ErrorApi extends Error {
   readonly status: number;
@@ -255,7 +256,13 @@ export async function obtenerConfig(signal?: AbortSignal): Promise<ConfigRespons
   return fetchJson<ConfigResponse>('/api/config', signal);
 }
 
-async function enviarJson<T>(url: string, metodo: 'PUT' | 'POST' | 'PATCH' | 'DELETE', cuerpo?: unknown): Promise<T> {
+async function enviarJson<T>(
+  url: string,
+  metodo: 'PUT' | 'POST' | 'PATCH' | 'DELETE',
+  cuerpo?: unknown,
+  // false: quien guarda pone su propia capa de carga (p. ej. el cambio de modo).
+  bloquearVeredictos = true,
+): Promise<T> {
   const tieneCuerpo = cuerpo !== undefined;
   const respuesta = await fetch(url, {
     method: metodo,
@@ -282,11 +289,26 @@ async function enviarJson<T>(url: string, metodo: 'PUT' | 'POST' | 'PATCH' | 'DE
     }
     throw new ErrorApi(detalle, respuesta.status, errores);
   }
-  return (await respuesta.json()) as T;
+  const datos = (await respuesta.json()) as T;
+  if (bloquearVeredictos) bloquearSiCambianVeredictos(datos);
+  return datos;
 }
 
-export async function guardarAjustes(cambios: CambiosAjustes): Promise<ResultadoCambios> {
-  return enviarJson<ResultadoCambios>('/api/ajustes', 'PUT', cambios);
+/**
+ * Si un guardado cambia algún veredicto (la API lo indica con `cambia_veredictos`), bloquea la interfaz con
+ * una capa con spinner hasta que las pestañas terminan de recargar (las recargas que lanza quien guarda).
+ */
+function bloquearSiCambianVeredictos(datos: unknown): void {
+  if (!datos || typeof datos !== 'object' || (datos as { cambia_veredictos?: unknown }).cambia_veredictos !== true) return;
+  const fin = iniciarBloqueoUi('🔄 Recalculando los veredictos con los ajustes nuevos…');
+  terminarAlCalmarse(fin);
+}
+
+export async function guardarAjustes(
+  cambios: CambiosAjustes,
+  opciones?: { sinCapaVeredictos?: boolean },
+): Promise<ResultadoCambios> {
+  return enviarJson<ResultadoCambios>('/api/ajustes', 'PUT', cambios, !opciones?.sinCapaVeredictos);
 }
 
 /** ✏️ Cambia el topic de ntfy (solo escritura; la API nunca devuelve su valor). */
@@ -546,7 +568,9 @@ export async function deshacerPresetApi(): Promise<{ ok: boolean; motor_avisado:
     }
     throw new ErrorApi(detail, res.status);
   }
-  return (await res.json()) as { ok: boolean; motor_avisado: boolean; mensaje: string };
+  const datos = (await res.json()) as { ok: boolean; motor_avisado: boolean; mensaje: string };
+  bloquearSiCambianVeredictos(datos);
+  return datos;
 }
 
 export async function copiarMarcoApi(origen: string, destino: string): Promise<{ ok: boolean; motor_avisado: boolean; mensaje: string }> {

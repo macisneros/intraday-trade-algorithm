@@ -10,6 +10,8 @@ import { useModoInterfaz } from './modo/useModoInterfaz';
 import { CapaCargaReplay } from './replay/CapaCargaReplay';
 import { CapaCargaVelas } from './velas/CapaCargaVelas';
 import { CapaCargaMarco } from './marco/CapaCargaMarco';
+import { CapaBloqueoUi } from './util/CapaBloqueoUi';
+import { terminarAlCalmarse } from './util/bloqueoUi';
 import { EVENTO_VER_GRAFICO } from './basico/seleccionGrafico';
 
 const BarraBasica = lazy(() => import('./ajustes/BarraBasica').then((m) => ({ default: m.BarraBasica })));
@@ -47,18 +49,59 @@ function pestanaInicial(): Pestana {
  * Monta cada pestaña la primera vez que se visita y la mantiene viva al cambiar de tab (cambio instantáneo),
  * pero solo propaga cambios de `versionAjustes` cuando la pestaña está activa (evita tormenta de recargas).
  */
+/** Avisa (tras montarse junto a la pestaña, ya resuelto su código) de que la pestaña empezó a cargar sus datos. */
+function AlMontar({ onMontado }: { onMontado: () => void }) {
+  useEffect(() => {
+    onMontado();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return null;
+}
+
+const MAX_INICIO_MS = 30_000;
+
+/** Spinner que cubre toda la pestaña (no bloquea la cabecera ni las demás pestañas). */
+function CubiertaCargaPestana({ nombre }: { nombre: string }) {
+  return (
+    <div
+      role="status"
+      aria-label={`Cargando ${nombre}`}
+      style={{
+        position: 'absolute',
+        inset: 0,
+        zIndex: 50,
+        minHeight: 320,
+        // Mismo fondo que la página (body en styles/notificaciones.css): tapa la pestaña sin verse como un recuadro.
+        backgroundColor: '#13141a',
+      }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 100 }}>
+        <Stack align="center" gap="xs">
+          <Loader size="lg" />
+          <Text size="sm" c="dimmed">
+            Cargando {nombre}…
+          </Text>
+        </Stack>
+      </div>
+    </div>
+  );
+}
+
 function PanelPestana({
   activa,
   montada,
   nombre,
   versionAjustes,
   render,
+  cubrirAlIniciar = false,
 }: {
   activa: boolean;
   montada: boolean;
   nombre: string;
   versionAjustes: number;
   render: (versionEfectiva: number) => ReactNode;
+  /** Primera vez que se abre: spinner que cubre la pestaña hasta que termina de cargar sus datos. */
+  cubrirAlIniciar?: boolean;
 }) {
   const [versionEfectiva, setVersionEfectiva] = useState(versionAjustes);
   const versionRender = activa ? versionAjustes : versionEfectiva;
@@ -67,11 +110,46 @@ function PanelPestana({
       setVersionEfectiva(versionAjustes);
     }
   }, [activa, versionAjustes, versionEfectiva]);
+  // La pestaña se monta debajo de la cubierta (para que, al quitarla, ya esté entera) y la cubierta se quita
+  // cuando terminan las lecturas que lanzó al montarse. Una pestaña ya montada (p. ej. en el modo básico) no
+  // vuelve a cubrirse.
+  const [lista, setLista] = useState(false);
+  const yaMontadaRef = useRef(false);
+  const alMontarPestana = useCallback(() => {
+    if (yaMontadaRef.current) return;
+    yaMontadaRef.current = true;
+    if (!cubrirAlIniciar) {
+      setLista(true);
+      return;
+    }
+    let hecho = false;
+    const quitar = () => {
+      if (hecho) return;
+      hecho = true;
+      setLista(true);
+    };
+    terminarAlCalmarse(quitar);
+    // Por si algo queda colgado: nunca dejar la pestaña tapada.
+    window.setTimeout(quitar, MAX_INICIO_MS);
+  }, [cubrirAlIniciar]);
   if (!montada) return null;
+  const tapada = cubrirAlIniciar && !lista;
   return (
-    <div style={{ display: activa ? 'block' : 'none', paddingTop: 'var(--mantine-spacing-md)' }} aria-hidden={!activa}>
+    <div
+      style={{
+        display: activa ? 'block' : 'none',
+        paddingTop: 'var(--mantine-spacing-md)',
+        position: 'relative',
+        minHeight: tapada ? 320 : undefined,
+      }}
+      aria-hidden={!activa}
+    >
+      {tapada ? <CubiertaCargaPestana nombre={nombre} /> : null}
       <ErrorBoundary nombre={nombre}>
-        <Suspense fallback={<Loader size="sm" my="md" />}>{render(versionRender)}</Suspense>
+        <Suspense fallback={cubrirAlIniciar ? null : <Loader size="sm" my="md" />}>
+          {render(versionRender)}
+          <AlMontar onMontado={alMontarPestana} />
+        </Suspense>
       </ErrorBoundary>
     </div>
   );
@@ -204,6 +282,7 @@ function AppContenido({
               <CapaCargaReplay />
               <CapaCargaVelas onTerminado={marcarAjustesCambiados} />
               <CapaCargaMarco />
+              <CapaBloqueoUi />
               <Tabs value={pestanaVisible} onChange={cambiar} keepMounted={false}>
                 {basico ? (
                   <Tabs.List>
@@ -225,6 +304,7 @@ function AppContenido({
 
               <PanelPestana
                 activa={pestanaVisible === 'hoy'}
+                cubrirAlIniciar
                 montada={visitadas.has('hoy')}
                 nombre="🎯 ¿Qué hago ahora?"
                 versionAjustes={versionAjustes}
@@ -233,6 +313,7 @@ function AppContenido({
 
               <PanelPestana
                 activa={pestanaVisible === 'radar'}
+                cubrirAlIniciar
                 montada={visitadas.has('radar')}
                 nombre="1️⃣ Radar y Decisión"
                 versionAjustes={versionAjustes}
@@ -240,6 +321,7 @@ function AppContenido({
               />
               <PanelPestana
                 activa={pestanaVisible === 'portafolio'}
+                cubrirAlIniciar
                 montada={visitadas.has('portafolio')}
                 nombre="2️⃣ Portafolio"
                 versionAjustes={versionAjustes}
@@ -247,6 +329,7 @@ function AppContenido({
               />
               <PanelPestana
                 activa={pestanaVisible === 'volumen'}
+                cubrirAlIniciar
                 montada={visitadas.has('volumen')}
                 nombre="3️⃣ Volumen e Indicadores"
                 versionAjustes={versionAjustes}
@@ -254,6 +337,7 @@ function AppContenido({
               />
               <PanelPestana
                 activa={pestanaVisible === 'grafico'}
+                cubrirAlIniciar
                 montada={visitadas.has('grafico')}
                 nombre="4️⃣ Gráfico y Estructura"
                 versionAjustes={versionAjustes}
@@ -261,6 +345,7 @@ function AppContenido({
               />
               <PanelPestana
                 activa={pestanaVisible === 'senales'}
+                cubrirAlIniciar
                 montada={visitadas.has('senales')}
                 nombre="5️⃣ Señales y Calibración"
                 versionAjustes={versionAjustes}
@@ -268,6 +353,7 @@ function AppContenido({
               />
               <PanelPestana
                 activa={pestanaVisible === 'posiciones'}
+                cubrirAlIniciar
                 montada={visitadas.has('posiciones')}
                 nombre={basico ? '💼 Mis operaciones' : '6️⃣ Posiciones y Diario'}
                 versionAjustes={versionAjustes}

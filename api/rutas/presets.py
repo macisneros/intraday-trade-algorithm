@@ -89,11 +89,15 @@ def guardar_preset(cuerpo: GuardarPresetBody, request: Request) -> dict:
 def aplicar_presets(cuerpo: AplicarPresetsBody, request: Request) -> dict:
     """Compone y aplica uno o varios Chunckies a la configuración y avisa al motor."""
     _exigir_origen_local(request)
+    from api.rutas.radar import con_cambio_veredictos
+
     try:
-        return ajustes_presets.aplicar_presets_a_config(
-            nombres=cuerpo.nombres,
-            marco=cuerpo.marco,
-            activar_secciones=cuerpo.activar_secciones,
+        return con_cambio_veredictos(
+            lambda: ajustes_presets.aplicar_presets_a_config(
+                nombres=cuerpo.nombres,
+                marco=cuerpo.marco,
+                activar_secciones=cuerpo.activar_secciones,
+            )
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc).strip("'")) from exc
@@ -117,7 +121,9 @@ def eliminar_preset(nombre: str, request: Request) -> dict:
 def deshacer_preset(request: Request) -> dict:
     """Revierte la configuración al estado previo al último Chunckie aplicado."""
     _exigir_origen_local(request, requiere_json=False)
+    from api.rutas.radar import con_cambio_veredictos
+
     try:
-        return ajustes_presets.deshacer_ultimo_preset()
+        return con_cambio_veredictos(ajustes_presets.deshacer_ultimo_preset)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

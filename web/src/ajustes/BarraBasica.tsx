@@ -25,6 +25,8 @@ import { useModoInterfaz } from '../modo/useModoInterfaz';
 import { leerCompartidos } from './campos';
 import { mercadoEnHorario } from './horarioMercado';
 import { useEsperandoVelas } from '../velas/cargaVelas';
+import { avisarRecargaSenales } from '../basico/recargaSenales';
+import { iniciarBloqueoUi, terminarAlCalmarse } from '../util/bloqueoUi';
 import { useCargaMarco } from '../marco/cargaMarco';
 import { DESCRIPCION_ESTILO, detectarEstilo, estiloParaMarco, resumenEstilo, type Estilo } from './estilos';
 
@@ -335,10 +337,14 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
             const e = v as Estilo;
             setEstiloActual(e);
             setEstiloAnterior(false);
+            // Capa con spinner (y selectores de la cabecera bloqueados) hasta que las pantallas recargan sus
+            // señales con el estilo nuevo; «🎯 ¿Qué hago ahora?» no enseña las tarjetas del estilo anterior.
+            const finBloqueo = iniciarBloqueoUi(`🎚️ Aplicando el estilo «${e}»…`);
             void guardar('estilo',
               { avanzados: estiloParaMarco(e, marco), marco_avanzados: marco },
               `Estilo «${e}» aplicado en ${marco}.`,
-            );
+              avisarRecargaSenales,
+            ).finally(() => terminarAlCalmarse(finBloqueo));
           }}
           data={['Prudente', 'Equilibrado', 'Agresivo']}
           aria-label="Estilo"
@@ -366,10 +372,14 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
                 onClick={() => {
                   const e = estiloActual;
                   setEstiloAnterior(false);
+                  // Capa con spinner (y selectores de la cabecera bloqueados) hasta que las pantallas recargan sus
+                  // señales con el estilo nuevo; «🎯 ¿Qué hago ahora?» no enseña las tarjetas del estilo anterior.
+                  const finBloqueo = iniciarBloqueoUi(`🎚️ Actualizando el estilo «${e}»…`);
                   void guardar('estilo',
                     { avanzados: estiloParaMarco(e, marco), marco_avanzados: marco },
                     `Estilo «${e}» actualizado para ${marco}.`,
-                  );
+                    avisarRecargaSenales,
+                  ).finally(() => terminarAlCalmarse(finBloqueo));
                 }}
               >
                 Actualizar

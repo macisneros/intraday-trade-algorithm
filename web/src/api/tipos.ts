@@ -288,6 +288,8 @@ export interface ResultadoCambios {
   claves: string[];
   motor_avisado: boolean;
   recargando_velas?: boolean;
+  /** Algún veredicto puede cambiar: la interfaz se bloquea hasta que las pestañas recargan. */
+  cambia_veredictos?: boolean;
 }
 
 export interface ResultadoTicker {

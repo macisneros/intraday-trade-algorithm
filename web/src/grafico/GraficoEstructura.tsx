@@ -28,6 +28,7 @@ import { useModoInterfaz } from '../modo/useModoInterfaz';
 import { direccionDe } from '../basico/semaforo';
 import { EVENTO_VER_GRAFICO, guardarActivoGrafico, leerActivoGrafico } from '../basico/seleccionGrafico';
 import { PanelSenalGrafico } from '../basico/PanelSenalGrafico';
+import { CargaGrande } from '../basico/CargaGrande';
 import { actualizarSeguimiento, leerSeguimiento, type Seguimiento } from '../basico/seguimientoSenal';
 import { type AvisoGrafico, type GraficoResponse, type RadarResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
@@ -569,6 +570,8 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   }, [hastaHora, horasHasta, cambiar]);
   const usarRadioRapido = prefs.modo !== 'Todos los activos' && opciones.length > 0 && opciones.length <= 12;
   const hayGrafico = Boolean(ticker && datos?.disponible);
+  // Modo básico: aún no están las velas del activo y marco elegidos (las recargas silenciosas no cuentan).
+  const cargandoGraficoBasico = basico && Boolean(ticker) && (cargando || !datosCoincide || datos?.marco !== marco);
   const restante = cuentaAtras(datos?.cierre_vela_ms ?? null, ahora);
   const esSwing = datos?.es_swing ?? ['4h', '1D', '1W'].includes(marco);
   const senalBasico = useMemo<SenalGrafico | null>(() => {
@@ -669,13 +672,12 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
               Ahora no hay activos con señal en «🎯 ¿Qué hago ahora?». Cuando aparezca una tarjeta podrás verla aquí.
             </Alert>
           ) : (
-            <Group gap="xs">
-              <Loader size="xs" />
-              <Text size="sm" c="dimmed">
-                Cargando señales del marco {marco}…
-              </Text>
-            </Group>
+            <CargaGrande texto={`Cargando señales del marco ${marco}…`} />
           )}
+          {/* Activo nuevo, otro marco o primera carga: spinner grande en lugar del gráfico anterior. */}
+          {radarMarco && tickerBasico && cargandoGraficoBasico ? (
+            <CargaGrande texto={`Cargando el gráfico de ${tickerBasico} (${marco})…`} />
+          ) : null}
           {tickerBasico && datosCoincide && radarMarco && datos?.marco === marco ? (
             <PanelSenalGrafico
               replay={enReplay}
@@ -987,7 +989,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
         </Stack>
       ) : null}
 
-      {hayGrafico && datos ? (
+      {hayGrafico && datos && !(basico && cargandoGraficoBasico) ? (
         <>
           {basico ? (
             <GraficoVelas datos={datosBasico ?? datos} capas={CAPAS_BASICO} inferior="volumen" nivelesHtf={false} perfil={false} basico senal={senalBasico} />

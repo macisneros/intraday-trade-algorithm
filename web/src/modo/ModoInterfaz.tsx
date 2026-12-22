@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ErrorApi, guardarAjustes, obtenerConfig } from '../api/cliente';
 import { estaEsperandoVelas, useEsperandoVelas } from '../velas/cargaVelas';
 import { estaCargandoMarco, useCargaMarco } from '../marco/cargaMarco';
+import { estaBloqueadaUi, iniciarBloqueoUi, terminarAlCalmarse, useBloqueoUi } from '../util/bloqueoUi';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { ModoContext, useModoInterfaz, type ModoInterfaz } from './useModoInterfaz';
 
@@ -79,12 +80,15 @@ export function ModoInterfazProvider({
     if (estaEsperandoVelas()) return;
     // Ni mientras cargan los datos del marco recién elegido.
     if (estaCargandoMarco()) return;
+    if (estaBloqueadaUi()) return;
     const anterior = modoRef.current;
     setModo(m);
     recordar(m);
     setError(null);
     pendiente.current += 1;
-    guardarAjustes({ compartidos: { modo_interfaz: m } })
+    // Capa con spinner (pestañas y cabecera bloqueadas) hasta que las pantallas cargan el estilo del modo nuevo.
+    const finBloqueo = iniciarBloqueoUi(`🔄 Cambiando a modo ${m === 'Básico' ? 'básico' : 'avanzado'}…`);
+    guardarAjustes({ compartidos: { modo_interfaz: m } }, { sinCapaVeredictos: true })
       .then(() => {
         // El modo nuevo trae sus propios ajustes: que todo (marco, radar, gráfico…) los vuelva a leer.
         window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
@@ -102,6 +106,7 @@ export function ModoInterfazProvider({
       })
       .finally(() => {
         pendiente.current -= 1;
+        terminarAlCalmarse(finBloqueo);
       });
   }, [onCambiado]);
 
@@ -114,12 +119,14 @@ export function SelectorModoInterfaz() {
   const { modo, cambiar, error } = useModoInterfaz();
   const cargandoVelas = useEsperandoVelas();
   const cargandoMarco = useCargaMarco();
+  const bloqueo = useBloqueoUi();
   const { marco } = useMarcoGlobal();
   const selector = (
     <Tooltip
       label={
         error ??
         (cargandoMarco ? `⏱️ Cargando las velas del marco ${marco}… Podrás cambiar de modo en cuanto terminen.` : null) ??
+        (bloqueo ? `${bloqueo} Podrás cambiar de modo en cuanto termine.` : null) ??
         (cargandoVelas
           ? '⏳ Descargando velas por el cambio de horario extendido (u otro ajuste de descarga). Podrás cambiar de modo en cuanto terminen.'
           : null) ??
@@ -135,7 +142,7 @@ export function SelectorModoInterfaz() {
       <SegmentedControl
         size="xs"
         value={modo}
-        disabled={cargandoVelas || cargandoMarco}
+        disabled={cargandoVelas || cargandoMarco || Boolean(bloqueo)}
         onChange={(v) => cambiar(v as ModoInterfaz)}
         data={[
           { value: 'Básico', label: '🌱 Básico' },

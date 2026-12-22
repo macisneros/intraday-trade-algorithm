@@ -28,6 +28,7 @@ import { useEventosWs } from '../api/useEventosWs';
 import { BotonCargarCache } from '../cache/TickerCache';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { cancelarPasoReplay, iniciarPasoReplay, pasoReplayAplicado } from '../replay/cargaReplay';
+import { iniciarBloqueoUi, terminarAlCalmarse } from '../util/bloqueoUi';
 
 interface Props {
   tickersRadar: string[];
@@ -374,7 +375,12 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
             ultimoTsReplayRef.current = iso;
             if (datos?.es_intradia) horaSincronizadaRef.current = iso.slice(11, 16);
           }
-          void actualizarReplay(iso ? { modo_replay: true, replay_ts_iso: iso } : { modo_replay: true });
+          // Capa con spinner (pestañas y selectores de la cabecera bloqueados) hasta que las pantallas cargan el
+          // instante del Replay.
+          const finBloqueo = iniciarBloqueoUi('⏪ Activando el Modo Replay…');
+          void actualizarReplay(iso ? { modo_replay: true, replay_ts_iso: iso } : { modo_replay: true }).finally(() =>
+            terminarAlCalmarse(finBloqueo),
+          );
         }}
       />
 
