@@ -36,6 +36,7 @@ import {
 } from '../api/cliente';
 import type { AvanzadosMarco, MacroResponse, NotificacionesAjustesResponse } from '../api/tipos';
 import { alTerminarEsperaVelas, iniciarEsperaVelas, useEsperandoVelas } from '../velas/cargaVelas';
+import { useCargaMarco } from '../marco/cargaMarco';
 import { SeccionMacro } from './SeccionMacro';
 import { MAX_LINEAS_CAMBIOS, lineasDeCambios, type LineaCambio } from './cambiosPendientes';
 import { SeccionAvanzados } from './SeccionAvanzados';
@@ -95,6 +96,7 @@ export function BarraAjustes({ onGuardado }: Props) {
   // Descarga de velas tras cambiar el horario extendido u otro ajuste de descarga: estado global (sigue y se ve
   // en la cabecera aunque se cierre esta barra o se pase al modo básico).
   const esperandoVelas = useEsperandoVelas();
+  const cargandoMarco = useCargaMarco();
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [erroresCampo, setErroresCampo] = useState<Record<string, string>>({});
   const [textoTickers, setTextoTickers] = useState('');
@@ -764,6 +766,8 @@ export function BarraAjustes({ onGuardado }: Props) {
                   <Switch
                     label="🌙 Incluir Horario Extendido (Pre / Post)"
                     checked={Boolean(compartidos.horario_extendido)}
+                    // Mientras cargan los datos del marco recién elegido no se cambia el horario.
+                    disabled={cargandoMarco}
                     onChange={(e) => setC('horario_extendido', e.currentTarget.checked)}
                   />
                   {esperandoVelas && <Loader size="xs" />}

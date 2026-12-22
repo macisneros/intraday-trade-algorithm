@@ -25,6 +25,7 @@ import { useModoInterfaz } from '../modo/useModoInterfaz';
 import { leerCompartidos } from './campos';
 import { mercadoEnHorario } from './horarioMercado';
 import { useEsperandoVelas } from '../velas/cargaVelas';
+import { useCargaMarco } from '../marco/cargaMarco';
 import { DESCRIPCION_ESTILO, detectarEstilo, estiloParaMarco, resumenEstilo, type Estilo } from './estilos';
 
 /**
@@ -78,7 +79,9 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
   const { marco, cambiar: cambiarMarco } = useMarcoGlobal();
   const { cambiar: cambiarModo } = useModoInterfaz();
   // Mientras se descargan velas no se cambia de modo (igual que el selector de la cabecera).
-  const cargandoVelas = useEsperandoVelas();
+  const esperandoVelas = useEsperandoVelas();
+  const cargandoMarco = useCargaMarco();
+  const cargandoVelas = esperandoVelas || cargandoMarco;
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // Resultado del último guardado, mostrado dentro de su sección (arriba del todo empujaría el contenido y

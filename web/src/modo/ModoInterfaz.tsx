@@ -2,6 +2,8 @@ import { Group, SegmentedControl, Text, Tooltip } from '@mantine/core';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ErrorApi, guardarAjustes, obtenerConfig } from '../api/cliente';
 import { estaEsperandoVelas, useEsperandoVelas } from '../velas/cargaVelas';
+import { estaCargandoMarco, useCargaMarco } from '../marco/cargaMarco';
+import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { ModoContext, useModoInterfaz, type ModoInterfaz } from './useModoInterfaz';
 
 /**
@@ -75,6 +77,8 @@ export function ModoInterfazProvider({
     if (!esModo(m)) return;
     // Mientras se descargan velas (p. ej. tras cambiar el horario extendido) no se cambia de modo.
     if (estaEsperandoVelas()) return;
+    // Ni mientras cargan los datos del marco recién elegido.
+    if (estaCargandoMarco()) return;
     const anterior = modoRef.current;
     setModo(m);
     recordar(m);
@@ -109,10 +113,13 @@ export function ModoInterfazProvider({
 export function SelectorModoInterfaz() {
   const { modo, cambiar, error } = useModoInterfaz();
   const cargandoVelas = useEsperandoVelas();
+  const cargandoMarco = useCargaMarco();
+  const { marco } = useMarcoGlobal();
   const selector = (
     <Tooltip
       label={
         error ??
+        (cargandoMarco ? `⏱️ Cargando las velas del marco ${marco}… Podrás cambiar de modo en cuanto terminen.` : null) ??
         (cargandoVelas
           ? '⏳ Descargando velas por el cambio de horario extendido (u otro ajuste de descarga). Podrás cambiar de modo en cuanto terminen.'
           : null) ??
@@ -128,7 +135,7 @@ export function SelectorModoInterfaz() {
       <SegmentedControl
         size="xs"
         value={modo}
-        disabled={cargandoVelas}
+        disabled={cargandoVelas || cargandoMarco}
         onChange={(v) => cambiar(v as ModoInterfaz)}
         data={[
           { value: 'Básico', label: '🌱 Básico' },
