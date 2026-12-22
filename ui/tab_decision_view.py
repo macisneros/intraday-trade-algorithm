@@ -281,12 +281,23 @@ class TabDecisionView:
         marco_activo = params["marco"]
         # Cálculo de la tabla (acciones, SL, TP, inversión, riesgo, R, Prob. Éxito y veredicto final):
         # vive en nucleo/ para que la API muestre exactamente lo mismo.
+        try:
+            from nucleo import calendario_resultados
+
+            resultados_prox = (
+                None
+                if bool(params.get("modo_replay", False)) or "Ticker" not in cuadro_est.columns
+                else calendario_resultados.proximos_resultados(cuadro_est["Ticker"].tolist())
+            )
+        except Exception:
+            resultados_prox = None
         tabla_ej = construir_tabla_ejecucion(
             params=params,
             datos_mtf=datos_mtf,
             cuadro_est=cuadro_est,
             posiciones_abiertas=posiciones_abiertas,
             modelo_calibracion=modelo_calibracion,
+            resultados_proximos=resultados_prox,
         )
         df_ejecucion = tabla_ej["df_ejecucion"]
         gestion_riesgo_activa = tabla_ej["gestion_riesgo_activa"]
@@ -363,6 +374,12 @@ class TabDecisionView:
             ),
             "Acciones": st.column_config.TextColumn(
                 "Acciones", help=AYUDA_COLUMNAS_TABLA["Acciones"]
+            ),
+            "Resultados": st.column_config.TextColumn(
+                "Resultados", help=AYUDA_COLUMNAS_TABLA["Resultados"]
+            ),
+            "Entrada": st.column_config.TextColumn(
+                "Entrada", width="large", help=AYUDA_COLUMNAS_TABLA["Entrada"]
             ),
             "Inversion_$": st.column_config.TextColumn(
                 "Inversión $", help=AYUDA_COLUMNAS_TABLA["Inversion_$"]
@@ -954,7 +971,7 @@ class TabDecisionView:
                         and limite_diario.get("alcanzado")
                     ):
                         mot_ld_q = " · ".join(limite_diario.get("motivos") or []).replace("$", "\\$")
-                        st.error(f"🛑 Límite de pérdida diaria alcanzado: {mot_ld_q}.")
+                        st.error(f"🛑 Límite diario alcanzado: {mot_ld_q}.")
                         forzar_limite_diario_q = st.checkbox(
                             f"Confirmo tomar posición en {tk_q} pese al límite de pérdida diaria",
                             value=False,

@@ -2830,11 +2830,19 @@ class PositionManager:
         max_perdidas_seguidas: int = 0,
         incluir_flotante: bool = True,
         fecha_ref: date | None = None,
+        max_operaciones_dia: int = 0,
+        pausa_perdidas_seguidas: int = 0,
+        pausa_minutos: int = 30,
+        ahora_ref: datetime | None = None,
     ) -> dict:
         """
         Evalúa si se alcanzó el límite diario de pérdida (en $ o % de cuenta)
         o la racha máxima de operaciones perdedoras consecutivas del día (hora NY).
         Los cierres parciales de una misma posición se agrupan para no duplicar la racha.
+
+        Aparte (no dependen de `activo`): `max_operaciones_dia` > 0 cierra el día al llegar a ese número de
+        operaciones reales abiertas hoy, y `pausa_perdidas_seguidas` > 0 sugiere una pausa de `pausa_minutos`
+        desde la última pérdida cuando la racha llega a ese número (no cierra el día).
         """
         hoy = fecha_ref if isinstance(fecha_ref, date) else cls.ahora_ny().date()
         cerradas_hoy = [
@@ -2896,6 +2904,44 @@ class PositionManager:
                 break
 
         max_seg = max(0, int(max_perdidas_seguidas or 0))
+
+        # Operaciones reales abiertas hoy (una por posición: los parciales cuentan con su origen).
+        ids_operaciones_hoy: set[str] = set()
+        for p in list(posiciones_cerradas or []) + list(evaluaciones_abiertas or []):
+            if not isinstance(p, dict) or bool(p.get("ficticia", False)):
+                continue
+            if cls._normalizar_fecha_ny(p.get("entrada_ts")) != hoy:
+                continue
+            ids_operaciones_hoy.add(
+                str(p.get("posicion_origen_id") or p.get("id") or p.get("entrada_ts") or "")
+            )
+        operaciones_hoy = len(ids_operaciones_hoy)
+        max_ops = max(0, int(max_operaciones_dia or 0))
+
+        # Pausa tras racha de pérdidas: cuenta desde la hora de la última pérdida.
+        n_pausa = max(0, int(pausa_perdidas_seguidas or 0))
+        min_pausa = max(1, int(pausa_minutos or 30))
+        pausa_activa = False
+        pausa_hasta_iso = ""
+        pausa_min_restantes = 0
+        if n_pausa > 0 and perdidas_seguidas >= n_pausa and orden_grupos:
+            ts_ultima = _normalizar_ts_ny(orden_grupos[0]["ts"])
+            ahora_ts = _normalizar_ts_ny(ahora_ref if ahora_ref is not None else cls.ahora_ny())
+            if ts_ultima is not None and ahora_ts is not None:
+                hasta_ts = ts_ultima + pd.Timedelta(minutes=min_pausa)
+                if ahora_ts < hasta_ts:
+                    pausa_activa = True
+                    pausa_hasta_iso = hasta_ts.isoformat()
+                    pausa_min_restantes = max(
+                        1, int(math.ceil((hasta_ts - ahora_ts).total_seconds() / 60.0))
+                    )
+        pausa_texto = (
+            f"Llevas {perdidas_seguidas} pérdidas seguidas: tómate una pausa hasta las "
+            f"{pd.Timestamp(pausa_hasta_iso).strftime('%H:%M')} NY (quedan {pausa_min_restantes} min)"
+            if pausa_activa
+            else ""
+        )
+
         motivos: list[str] = []
         if activo:
             if limite_usd > 0.0 and perdida_hoy_usd >= limite_usd - 1e-6:
@@ -2912,7 +2958,10 @@ class PositionManager:
                     f"Racha de {perdidas_seguidas} pérdidas seguidas hoy (tope: {max_seg})"
                 )
 
-        alcanzado = bool(activo and len(motivos) > 0)
+        if max_ops > 0 and operaciones_hoy >= max_ops:
+            motivos.append(f"Ya abriste {operaciones_hoy} operaciones hoy (tope: {max_ops})")
+
+        alcanzado = bool(len(motivos) > 0)
         alerta_preventiva = bool(
             activo and not alcanzado and limite_usd > 0.0 and pct_consumido >= 80.0
         )
@@ -2935,6 +2984,12 @@ class PositionManager:
             "perdidas_seguidas_hoy": perdidas_seguidas,
             "max_perdidas_seguidas": max_seg,
             "incluir_flotante": bool(incluir_flotante),
+            "operaciones_hoy": operaciones_hoy,
+            "max_operaciones_dia": max_ops,
+            "pausa_activa": pausa_activa,
+            "pausa_hasta": pausa_hasta_iso,
+            "pausa_min_restantes": pausa_min_restantes,
+            "pausa_texto": pausa_texto,
         }
 
     @classmethod

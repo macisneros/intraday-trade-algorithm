@@ -104,6 +104,9 @@ export function estiloCelda(
       return estiloContexto(valor);
     case 'Prob_1R':
       return estiloProbExito(valor);
+    case 'Entrada':
+      // Texto largo con el plan completo: columna ancha y en varias líneas.
+      return { minWidth: 340, maxWidth: 480, whiteSpace: 'normal', lineHeight: 1.35 };
     default:
       return {};
   }

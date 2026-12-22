@@ -67,6 +67,8 @@ with _RELOAD_LOCK:
         "nucleo.notificador_ntfy",
         "nucleo.posiciones_logica",
         "nucleo.posiciones_vista",
+        "nucleo.calendario_resultados",
+        "nucleo.entrada_escalonada",
         "nucleo.cuadro_ejecucion",
         "nucleo.ticker_cache_disco",
         "nucleo.portafolio_sectores",
@@ -913,6 +915,9 @@ class IntradayDashboardApp:
             tipo_limite=str(params.get("limite_perdida_diaria_tipo", "%")),
             valor_limite=float(params.get("limite_perdida_diaria_valor", 2.0)),
             max_perdidas_seguidas=int(params.get("limite_perdidas_seguidas", 0)),
+            max_operaciones_dia=int(params.get("limite_operaciones_dia", 0) or 0),
+            pausa_perdidas_seguidas=int(params.get("pausa_perdidas_seguidas", 0) or 0),
+            pausa_minutos=int(params.get("pausa_minutos", 30) or 30),
             incluir_flotante=bool(params.get("limite_perdida_incluir_flotante", True)),
         )
 
@@ -920,7 +925,7 @@ class IntradayDashboardApp:
         if not modo_replay and limite_diario.get("alcanzado"):
             mot_lim = " · ".join(limite_diario.get("motivos") or []).replace("$", "\\$")
             slot_alerta_limite_diario.error(
-                f"🛑 **Límite de pérdida diaria alcanzado:** {mot_lim}. "
+                f"🛑 **Límite diario alcanzado:** {mot_lim}. "
                 "Las nuevas entradas requieren confirmación explícita en **6️⃣ Posiciones y Diario**."
             )
         elif not modo_replay and limite_diario.get("alerta_preventiva"):
@@ -1446,5 +1451,8 @@ class IntradayDashboardApp:
 
 
 if __name__ == "__main__":
+    from nucleo import calendario_resultados as _calendario_resultados
+
+    _calendario_resultados.habilitar_descarga()
     app = IntradayDashboardApp()
     app.run()

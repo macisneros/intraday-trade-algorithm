@@ -183,6 +183,8 @@ export interface RadarResponse {
   motivo_horario?: string;
   limite_diario_alcanzado?: boolean;
   limite_diario_motivos?: string[];
+  pausa_activa?: boolean;
+  pausa_texto?: string;
   modo_replay?: boolean;
   replay_ts_iso?: string;
   replay_operaciones_ficticias?: boolean;
@@ -675,6 +677,8 @@ export interface LimiteDiarioPos {
   alcanzado: boolean;
   alerta_preventiva: boolean;
   motivos: string[];
+  pausa_activa?: boolean;
+  pausa_texto?: string;
 }
 
 export interface VistaPosiciones {
@@ -946,6 +950,8 @@ export interface EstadoGlobalResponse {
     perdida_hoy_usd?: number;
     restante_usd?: number;
     motivos?: string[];
+    pausa_activa?: boolean;
+    pausa_texto?: string;
   };
   alertas_posiciones: string[];
   avisos_riesgo: string[];

@@ -249,6 +249,18 @@ def cargar_configuracion() -> dict:
             cfg["limite_perdidas_seguidas"] = max(
                 0, int(float(mapa["limite_perdidas_seguidas"]))
             )
+        for clave_int, minimo_int in (
+            ("limite_operaciones_dia", 0),
+            ("pausa_perdidas_seguidas", 0),
+            ("pausa_minutos", 1),
+        ):
+            if clave_int in mapa and mapa[clave_int]:
+                try:
+                    cfg[clave_int] = max(minimo_int, int(float(mapa[clave_int])))
+                except (TypeError, ValueError):
+                    pass
+        if "escalonar_con_probabilidad" in mapa:
+            cfg["escalonar_con_probabilidad"] = _parsear_bool(mapa["escalonar_con_probabilidad"], True)
         if "limite_perdida_incluir_flotante" in mapa:
             cfg["limite_perdida_incluir_flotante"] = _parsear_bool(
                 mapa["limite_perdida_incluir_flotante"], True
@@ -1168,6 +1180,22 @@ def filas_configuracion(params: dict, efectos: bool = True, *, session_state=Non
                     )
                 )
             ),
+        },
+        {
+            "parametro": "limite_operaciones_dia",
+            "valor": str(int(params.get("limite_operaciones_dia", 0) or 0)),
+        },
+        {
+            "parametro": "pausa_perdidas_seguidas",
+            "valor": str(int(params.get("pausa_perdidas_seguidas", 0) or 0)),
+        },
+        {
+            "parametro": "pausa_minutos",
+            "valor": str(int(params.get("pausa_minutos", 30) or 30)),
+        },
+        {
+            "parametro": "escalonar_con_probabilidad",
+            "valor": str(bool(params.get("escalonar_con_probabilidad", True))),
         },
         {
             "parametro": "limite_perdida_incluir_flotante",

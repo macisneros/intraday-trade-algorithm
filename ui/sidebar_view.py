@@ -32,6 +32,15 @@ class IntradaySidebarView:
     @staticmethod
     def _enriquecer_params_desde_session(params: dict) -> dict:
         completo = dict(params)
+        # Ajustes de disciplina que solo se editan en la app React: se conservan los guardados.
+        cfg_ini = st.session_state.get("cfg_inicial") or {}
+        for clave_disc, defecto_disc in (
+            ("limite_operaciones_dia", 0),
+            ("pausa_perdidas_seguidas", 0),
+            ("pausa_minutos", 30),
+            ("escalonar_con_probabilidad", True),
+        ):
+            completo.setdefault(clave_disc, cfg_ini.get(clave_disc, defecto_disc))
         completo["grabar_senales"] = bool(
             st.session_state.get(
                 "toggle_grabar_senales",

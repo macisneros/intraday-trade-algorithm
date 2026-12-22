@@ -237,10 +237,15 @@ export function EncabezadoGlobal({ versionAjustes, onRefrescado, onIrAPosiciones
 
       {!estado.modo_replay && lim.alcanzado && (
         <Alert color="red" variant="light" py={6}>
-          🛑 <b>Límite de pérdida diaria alcanzado:</b> {(lim.motivos ?? []).join(' · ')}. Las nuevas entradas
+          🛑 <b>Límite diario alcanzado:</b> {(lim.motivos ?? []).join(' · ')}. Las nuevas entradas
           requieren confirmación explícita en <b>6️⃣ Posiciones y Diario</b>.
         </Alert>
       )}
+      {!estado.modo_replay && !lim.alcanzado && lim.pausa_activa && lim.pausa_texto ? (
+        <Alert color="yellow" variant="light" py={6}>
+          ⏸️ <b>Pausa sugerida:</b> {lim.pausa_texto}. Respira, revisa qué pasó y vuelve con la cabeza fría.
+        </Alert>
+      ) : null}
       {!estado.modo_replay && !lim.alcanzado && lim.alerta_preventiva && (
         <Alert color="orange" variant="light" py={6}>
           ⚠️ <b>Cerca del límite diario de pérdida ({Math.round(lim.pct_consumido ?? 0)}% consumido):</b> llevas{' '}

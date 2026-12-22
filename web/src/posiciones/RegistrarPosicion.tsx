@@ -632,11 +632,11 @@ export function RegistrarPosicion({
             {limiteDiarioAlcanzado ? (
               <Stack gap={6}>
                 <Alert color="red" variant="light" py={6}>
-                  🛑 Límite de pérdida diaria alcanzado: {(limiteDiario?.motivos ?? []).join(' · ')}.
+                  🛑 Límite diario alcanzado: {(limiteDiario?.motivos ?? []).join(' · ')}.
                 </Alert>
                 <Checkbox
                   size="xs"
-                  label="Confirmo abrir/promediar pese a haber alcanzado el límite de pérdida diaria"
+                  label="Confirmo abrir/promediar pese a haber alcanzado el límite diario"
                   checked={forzarLimiteDiario}
                   onChange={(e) => setForzarLimiteDiario(e.currentTarget.checked)}
                 />

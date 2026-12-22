@@ -7,6 +7,7 @@ import {
   Loader,
   NumberInput,
   SegmentedControl,
+  Select,
   Stack,
   Switch,
   TagsInput,
@@ -64,6 +65,29 @@ const TIPOS: { value: string; label: string }[] = [
 
 type Seccion = 'activos' | 'dinero' | 'estilo' | 'avisos';
 
+const OPCIONES_OPS_DIA = [
+  { value: '0', label: 'Sin tope' },
+  { value: '3', label: '3 operaciones' },
+  { value: '5', label: '5 operaciones' },
+  { value: '8', label: '8 operaciones' },
+  { value: '10', label: '10 operaciones' },
+];
+const OPCIONES_PAUSA = [
+  { value: '0', label: 'No' },
+  { value: '2', label: 'Tras 2 pérdidas' },
+  { value: '3', label: 'Tras 3 pérdidas' },
+];
+
+/** Añade el valor guardado si no está en la lista (p. ej. uno elegido en el modo avanzado). */
+function opcionesConActual(
+  base: { value: string; label: string }[],
+  actual: number,
+  etiqueta: (n: number) => string,
+): { value: string; label: string }[] {
+  if (base.some((o) => o.value === String(actual))) return base;
+  return [...base, { value: String(actual), label: etiqueta(actual) }].sort((a, b) => Number(a.value) - Number(b.value));
+}
+
 function Bloque({
   titulo,
   ayuda,
@@ -110,6 +134,11 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
   const [riesgo, setRiesgo] = useState<number>(0.5);
   const [dineroOrig, setDineroOrig] = useState<[number, number]>([25000, 0.5]);
   const [gestionActiva, setGestionActiva] = useState(true);
+  // Disciplina: tope de operaciones al día y pausa tras pérdidas seguidas (se guardan al elegir).
+  const [opsDia, setOpsDia] = useState(0);
+  const [pausaN, setPausaN] = useState(0);
+  const [pausaMin, setPausaMin] = useState(30);
+  const [escalonarConProb, setEscalonarConProb] = useState(true);
   const [estiloActual, setEstiloActual] = useState<Estilo | 'Personalizado'>('Personalizado');
   // El estilo guardado es de la versión anterior (igual en todos los marcos): se avisa para actualizarlo.
   const [estiloAnterior, setEstiloAnterior] = useState(false);
@@ -144,6 +173,10 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
       }
       setDineroOrig([cap, rp]);
       setGestionActiva(comp.gestion_riesgo_activa !== false);
+      setOpsDia(Math.max(0, Number(comp.limite_operaciones_dia) || 0));
+      setPausaN(Math.max(0, Number(comp.pausa_perdidas_seguidas) || 0));
+      setPausaMin(Math.max(5, Number(comp.pausa_minutos) || 30));
+      setEscalonarConProb(comp.escalonar_con_probabilidad !== false);
       setHorarioExtendido(comp.horario_extendido === true);
       const det = detectarEstilo(av.valores, marco);
       setEstiloActual(det.estilo);
@@ -311,6 +344,59 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
             </Button>
           </Group>
         ) : null}
+        <Group grow align="flex-start">
+          <Select
+            label="Máximo de operaciones al día"
+            description="Para no sobreoperar"
+            data={opcionesConActual(OPCIONES_OPS_DIA, opsDia, (n) => `${n} operaciones`)}
+            value={String(opsDia)}
+            allowDeselect={false}
+            disabled={guardando}
+            onChange={(v) => {
+              if (v == null) return;
+              const n = Number(v);
+              setOpsDia(n);
+              void guardar(
+                'dinero',
+                { compartidos: { limite_operaciones_dia: n } },
+                n > 0 ? `Tope de ${n} operaciones al día guardado.` : 'Sin tope de operaciones al día.',
+              );
+            }}
+          />
+          <Select
+            label="Pausa tras pérdidas seguidas"
+            description={pausaN > 0 ? `Pausa de ${pausaMin} min desde la última pérdida` : 'Te avisa para parar un rato'}
+            data={opcionesConActual(OPCIONES_PAUSA, pausaN, (n) => `Tras ${n} pérdidas`)}
+            value={String(pausaN)}
+            allowDeselect={false}
+            disabled={guardando}
+            onChange={(v) => {
+              if (v == null) return;
+              const n = Number(v);
+              setPausaN(n);
+              void guardar(
+                'dinero',
+                { compartidos: { pausa_perdidas_seguidas: n } },
+                n > 0 ? `Pausa tras ${n} pérdidas seguidas guardada.` : 'Pausa tras pérdidas desactivada.',
+              );
+            }}
+          />
+        </Group>
+        <Switch
+          label="Contar la probabilidad al decidir cómo entrar"
+          description="Si la probabilidad es baja o aún no está calculada, te sugiere entrar en partes. Apágalo para que solo cuente el gráfico."
+          checked={escalonarConProb}
+          disabled={guardando}
+          onChange={(e) => {
+            const v = e.currentTarget.checked;
+            setEscalonarConProb(v);
+            void guardar(
+              'dinero',
+              { compartidos: { escalonar_con_probabilidad: v } },
+              v ? 'La probabilidad cuenta al decidir cómo entrar.' : 'La probabilidad ya no cuenta al decidir cómo entrar.',
+            );
+          }}
+        />
         {mensaje('dinero')}
       </Bloque>
 

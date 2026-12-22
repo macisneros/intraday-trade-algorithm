@@ -193,6 +193,8 @@ class RadarResponse(BaseModel):
     motivo_horario: str = ""
     limite_diario_alcanzado: bool = False
     limite_diario_motivos: list[str] = Field(default_factory=list)
+    pausa_activa: bool = False
+    pausa_texto: str = ""
     modo_replay: bool = False
     replay_ts_iso: str = ""
     replay_operaciones_ficticias: bool = False

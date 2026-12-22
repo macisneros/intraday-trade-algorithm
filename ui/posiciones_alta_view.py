@@ -458,9 +458,9 @@ def render_registrar_nueva_posicion(
                     forzar_limite_diario_rad = True
                     if not es_alta_ficticia and limite_diario_alcanzado:
                         mot_ld_r = " · ".join(limite_diario.get("motivos") or []).replace("$", "\\$")
-                        st.error(f"🛑 Límite de pérdida diaria alcanzado: {mot_ld_r}.")
+                        st.error(f"🛑 Límite diario alcanzado: {mot_ld_r}.")
                         forzar_limite_diario_rad = st.checkbox(
-                            "Confirmo abrir/promediar pese a haber alcanzado el límite de pérdida diaria",
+                            "Confirmo abrir/promediar pese a haber alcanzado el límite diario",
                             value=False,
                             key=f"pos_rad_forzar_limite_diario_{tk_sel}",
                         )
@@ -960,9 +960,9 @@ def render_registrar_nueva_posicion(
             forzar_limite_diario_man = True
             if not es_alta_ficticia and limite_diario_alcanzado:
                 mot_ld_m = " · ".join(limite_diario.get("motivos") or []).replace("$", "\\$")
-                st.error(f"🛑 Límite de pérdida diaria alcanzado: {mot_ld_m}.")
+                st.error(f"🛑 Límite diario alcanzado: {mot_ld_m}.")
                 forzar_limite_diario_man = st.checkbox(
-                    "Confirmo registrar entrada manual pese a haber alcanzado el límite de pérdida diaria",
+                    "Confirmo registrar entrada manual pese a haber alcanzado el límite diario",
                     value=False,
                     key="pos_man_forzar_limite_diario",
                 )

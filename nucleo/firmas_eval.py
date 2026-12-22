@@ -82,6 +82,10 @@ CLAVES_IGNORAR_EVAL = frozenset({
     "limite_perdida_diaria_tipo",
     "limite_perdida_diaria_valor",
     "limite_perdidas_seguidas",
+    "limite_operaciones_dia",
+    "pausa_perdidas_seguidas",
+    "pausa_minutos",
+    "escalonar_con_probabilidad",
     "limite_perdida_incluir_flotante",
 })
 

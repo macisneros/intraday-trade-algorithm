@@ -1297,6 +1297,59 @@ export function BarraAjustes({ onGuardado }: Props) {
                   </b>
                 </Text>
               )}
+
+              <Divider label="🧘 Disciplina" labelPosition="left" />
+              <Campo ayuda="Cuenta las operaciones reales que abres hoy (hora NY; los cierres parciales cuentan como una). Al llegar al tope sale el aviso de límite diario y registrar otra pide confirmación. 0 = sin tope.">
+                <NumberInput
+                  label="Máx. operaciones por día (0 = sin tope)"
+                  min={0}
+                  max={50}
+                  step={1}
+                  allowDecimal={false}
+                  disabled={deshabRiesgo}
+                  value={num(compartidos.limite_operaciones_dia, 0)}
+                  onChange={(v) => siNum(v, (n) => setC('limite_operaciones_dia', n))}
+                  error={err('limite_operaciones_dia')}
+                />
+              </Campo>
+              <Campo ayuda="Tras este número de pérdidas seguidas hoy se sugiere una pausa contada desde la última pérdida. No cierra el día: solo avisa en la cabecera y en «¿Qué hago ahora?». 0 = sin pausa.">
+                <Group gap="xs" align="flex-start" wrap="nowrap">
+                  <NumberInput
+                    label="Pausa tras pérdidas seguidas (0 = no)"
+                    min={0}
+                    max={20}
+                    step={1}
+                    allowDecimal={false}
+                    disabled={deshabRiesgo}
+                    value={num(compartidos.pausa_perdidas_seguidas, 0)}
+                    onChange={(v) => siNum(v, (n) => setC('pausa_perdidas_seguidas', n))}
+                    error={err('pausa_perdidas_seguidas')}
+                    style={{ flex: 3 }}
+                  />
+                  <NumberInput
+                    label="Minutos"
+                    min={5}
+                    max={240}
+                    step={5}
+                    allowDecimal={false}
+                    disabled={deshabRiesgo || num(compartidos.pausa_perdidas_seguidas, 0) <= 0}
+                    value={num(compartidos.pausa_minutos, 30)}
+                    onChange={(v) => siNum(v, (n) => setC('pausa_minutos', n))}
+                    error={err('pausa_minutos')}
+                    style={{ flex: 2 }}
+                  />
+                </Group>
+              </Campo>
+
+              <Divider label="🪜 Entrada escalonada" labelPosition="left" />
+              <Campo ayuda="Si está activo, una probabilidad por debajo del 55 % o sin calibrar cuenta como motivo de cautela y empuja a entrar en 2 o 3 partes. Apagado, el plan de «Entrada» solo mira el gráfico: extensión, impulso, espacio, régimen y resultados.">
+                <Switch
+                  label="Contar la probabilidad al escalonar"
+                  disabled={deshabRiesgo}
+                  checked={compartidos.escalonar_con_probabilidad !== false}
+                  onChange={(e) => setC('escalonar_con_probabilidad', e.currentTarget.checked)}
+                />
+              </Campo>
             </Stack>
           </Accordion.Panel>
         </Accordion.Item>

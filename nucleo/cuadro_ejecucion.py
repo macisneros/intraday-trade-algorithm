@@ -13,6 +13,8 @@ from advisor.calibracion_probabilidad import (
     formatear_metodo_sl_corto,
     resolver_config_r_calibracion,
 )
+from nucleo import calendario_resultados as cr
+from nucleo import entrada_escalonada as ee
 from positions_manager import PositionManager
 from sl_live_sync import (
     es_veredicto_accionable,
@@ -228,6 +230,8 @@ AYUDA_COLUMNAS_TABLA: dict[str, str] = {
         "Cantidad sugerida de acciones según tu capital, % de riesgo por operación y distancia al Stop Loss "
         "(respetando el tope de exposición y capital libre)."
     ),
+    "Entrada": ee.AYUDA_ENTRADA,
+    "Resultados": cr.AYUDA_RESULTADOS,
     "Inversion_$": "Capital total estimado que requiere la posición sugerida (Acciones × Precio actual).",
     "R": (
         "1R: distancia en dólares por acción entre el precio de entrada y el Stop Loss, según el método de "
@@ -401,7 +405,7 @@ def obtener_columnas_visibles(vistas: dict) -> list[str]:
     if vistas.get("mtf", True):
         cols.extend(["MTF_Corto", "MTF_Largo"])
     if vistas.get("contexto", True):
-        cols.append("Contexto")
+        cols.extend(["Contexto", "Resultados"])
     if vistas.get("volumen", True):
         cols.extend(["RVOL", "Rango_ORB_%", "ATR"])
     if vistas.get("estructura", True):
@@ -409,7 +413,7 @@ def obtener_columnas_visibles(vistas: dict) -> list[str]:
             ["Regimen", "Setup", "Divergencia", "Ext_ATR", "Espacio", "Objetivo_R", "Metodo_R", "Impulso"]
         )
     if vistas.get("gestion_riesgo", True):
-        cols.extend(["Acciones", "Inversion_$", "R", "SL", "TP", "Riesgo_$"])
+        cols.extend(["Acciones", "Entrada", "Inversion_$", "R", "SL", "TP", "Riesgo_$"])
     if vistas.get("veredicto", True):
         cols.extend(["Confluencia", "Confluencia_EMA", "Prob_1R", "Veredicto"])
     return cols
@@ -417,7 +421,7 @@ def obtener_columnas_visibles(vistas: dict) -> list[str]:
 # Columnas para decidir, en este orden, justo después del Ticker (el contexto queda a la derecha).
 COLUMNAS_DECISION_PRIMERO = (
     "Veredicto", "Prob_1R", "Confluencia", "Confluencia_EMA",
-    "R", "Riesgo_$", "Inversion_$", "Acciones", "SL", "TP",
+    "R", "Riesgo_$", "Inversion_$", "Acciones", "Entrada", "SL", "TP",
 )
 
 def priorizar_columnas_decision(cols: list[str]) -> list[str]:
@@ -432,8 +436,12 @@ def construir_tabla_ejecucion(
     cuadro_est: pd.DataFrame,
     posiciones_abiertas: list[dict] | None = None,
     modelo_calibracion: dict | None = None,
+    resultados_proximos: dict | None = None,
 ) -> dict:
     """Construye la tabla de ejecución a partir del Cuadro evaluado (mismo cálculo que la pestaña 1).
+
+    `resultados_proximos` ({TICKER: {"cuando", "texto"}} de `calendario_resultados.proximos_resultados`) añade
+    la columna «Resultados» y lo cuenta como motivo de cautela en la «Entrada»; None = sin dato.
 
     Devuelve `df_ejecucion` y los datos de capital/stop que la vista necesita para sus avisos.
     """
@@ -480,6 +488,7 @@ def construir_tabla_ejecucion(
     inversiones_reales: dict = {}
     r_reales: dict = {}
     veredictos_finales: dict = {}
+    datos_entrada: dict = {}
     gestion_riesgo_activa = bool(params.get("gestion_riesgo_activa", True))
     modo_replay_t1 = bool(params.get("modo_replay", False))
     replay_ficticias_t1 = bool(
@@ -591,6 +600,15 @@ def construir_tabla_ejecucion(
             df_ejecucion.at[idx_fila, "Acciones"] = (
                 float(acc_val) if permitir_frac else int(acc_val)
             )
+            datos_entrada[idx_fila] = {
+                "precio": precio_fila,
+                "sl": calc_vivo.get("sl"),
+                "r": calc_vivo.get("stop_dist"),
+                "acciones": acc_val,
+                "atr": atr_fila,
+                "vwap": ee.ultimo_valor(df_m_fila, "VWAP"),
+                "ema9": ee.ultimo_valor(df_m_fila, "EMA_9"),
+            }
             df_ejecucion.at[idx_fila, "SL"] = f"${float(calc_vivo['sl']):,.2f}"
             stop_dist_val = calc_vivo.get("stop_dist")
             r_reales[idx_fila] = (
@@ -688,6 +706,38 @@ def construir_tabla_ejecucion(
         for tk_p, sc, ver_p in zip(
             df_ejecucion["Ticker"], df_ejecucion["Confluencia"], df_ejecucion["Veredicto"]
         )
+    ]
+    # Entrada completa o escalonada (mismo plan en el Cuadro del modo avanzado y en las tarjetas del básico).
+    planes_entrada: dict = {}
+    for idx_fila, d_ent in datos_entrada.items():
+        ver_e = str(veredictos_finales.get(idx_fila, "")).upper()
+        direccion_e = "COMPRA" if ver_e.startswith("COMPRA") else ("VENTA" if ver_e.startswith("VENTA") else "")
+        fila_c = cuadro_est.loc[idx_fila]
+        try:
+            planes_entrada[idx_fila] = ee.sugerir_entrada(
+                direccion=direccion_e,
+                fraccionadas=permitir_frac,
+                veredicto=ver_e,
+                ext_atr=fila_c.get("Ext_ATR"),
+                espacio=str(fila_c.get("Espacio", "") or ""),
+                regimen=str(fila_c.get("Regimen", "") or ""),
+                impulso=str(fila_c.get("Impulso", "") or ""),
+                prob_pct=ee.leer_prob_pct(df_ejecucion.at[idx_fila, "Prob_1R"]),
+                contar_probabilidad=bool(params.get("escalonar_con_probabilidad", True)),
+                resultados=str(
+                    (resultados_proximos or {}).get(str(fila_c.get("Ticker", "")).strip().upper(), {}).get("cuando", "")
+                ),
+                **d_ent,
+            )
+        except Exception:
+            planes_entrada[idx_fila] = None
+    df_ejecucion["Entrada"] = [
+        (planes_entrada.get(idx_fila) or {}).get("resumen", "-") for idx_fila in cuadro_est.index
+    ]
+    df_ejecucion["Entrada_Plan"] = [planes_entrada.get(idx_fila) for idx_fila in cuadro_est.index]
+    df_ejecucion["Resultados"] = [
+        (resultados_proximos or {}).get(str(tk).strip().upper(), {}).get("texto", "-")
+        for tk in df_ejecucion["Ticker"]
     ]
     return {
         "df_ejecucion": df_ejecucion,

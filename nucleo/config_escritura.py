@@ -56,6 +56,10 @@ CAMPOS_COMPARTIDOS: dict[str, tuple] = {
     "limite_perdida_diaria_tipo": ("opcion", ("%", "$")),
     "limite_perdida_diaria_valor": ("float", 0.1, 1_000_000.0, None),
     "limite_perdidas_seguidas": ("int", 0, 20, 1),
+    "limite_operaciones_dia": ("int", 0, 50, 1),
+    "pausa_perdidas_seguidas": ("int", 0, 20, 1),
+    "pausa_minutos": ("int", 5, 240, 5),
+    "escalonar_con_probabilidad": ("bool",),
     "limite_perdida_incluir_flotante": ("bool",),
     # 🎯 Alertas de precio (interruptores compartidos)
     "ntfy_alertas_precio": ("bool",),

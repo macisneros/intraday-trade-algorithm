@@ -286,6 +286,9 @@ def _construir_estado_global() -> dict:
         tipo_limite=str(params.get("limite_perdida_diaria_tipo", "%")),
         valor_limite=float(params.get("limite_perdida_diaria_valor", 2.0)),
         max_perdidas_seguidas=int(params.get("limite_perdidas_seguidas", 0)),
+        max_operaciones_dia=int(params.get("limite_operaciones_dia", 0) or 0),
+        pausa_perdidas_seguidas=int(params.get("pausa_perdidas_seguidas", 0) or 0),
+        pausa_minutos=int(params.get("pausa_minutos", 30) or 30),
         incluir_flotante=bool(params.get("limite_perdida_incluir_flotante", True)),
     )
 

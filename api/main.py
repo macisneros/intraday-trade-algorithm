@@ -86,6 +86,9 @@ def crear_app(precalcular_en_fondo: bool = False) -> FastAPI:
     @asynccontextmanager
     async def _ciclo_vida(_app: FastAPI):
         if precalcular_en_fondo:
+            from nucleo import calendario_resultados
+
+            calendario_resultados.habilitar_descarga()
             rutas_radar.iniciar_vigilante_precalculo()
         yield
 

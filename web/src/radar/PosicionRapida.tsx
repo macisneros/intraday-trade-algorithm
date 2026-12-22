@@ -347,7 +347,7 @@ export function PosicionRapida({
       {!esFicticiaReplay && limiteDiarioAlcanzado && (
         <Stack gap={4}>
           <Alert color="red" variant="light" p="xs">
-            <Text size="xs">🛑 Límite de pérdida diaria alcanzado: {limiteDiarioMotivos.join(' · ')}.</Text>
+            <Text size="xs">🛑 Límite diario alcanzado: {limiteDiarioMotivos.join(' · ')}.</Text>
           </Alert>
           <Checkbox
             size="xs"

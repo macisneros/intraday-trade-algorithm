@@ -29,7 +29,7 @@ from api.lectura_segura import (
 )
 from api.rutas.ajustes import _exigir_origen_local
 from api.seguridad import sanear_json
-from nucleo import config_por_marco, motor_estado, ticker_cache_disco
+from nucleo import calendario_resultados, config_por_marco, motor_estado, ticker_cache_disco
 from nucleo import cuadro_ejecucion as ce
 from nucleo.firmas_eval import CLAVES_IGNORAR_EVAL
 from sync_scheduler import TZ_NY
@@ -64,6 +64,8 @@ _COLUMNAS_FIJAS: dict[str, tuple[str, str | None]] = {
     "Confluencia_EMA": ("", "%.2f"),  # el título depende de config.CONFLUENCIA_EMA_PERIODO
     "Impulso": ("Impulso", None),
     "Acciones": ("Acciones", None),
+    "Entrada": ("Entrada", None),
+    "Resultados": ("Resultados", None),
     "Inversion_$": ("Inversión $", None),
     "R": ("R", None),
     "SL": ("SL", None),
@@ -96,6 +98,9 @@ COLUMNAS_BASICO = (
     "Confluencia",
     "Espacio",
     "Acciones",
+    "Entrada",
+    "Entrada_Plan",
+    "Resultados",
     "Inversion_$",
     "Riesgo_$",
     "R",
@@ -940,12 +945,21 @@ def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
         replay_ts_iso if en_replay else "",
         contexto={"datos_mtf": datos_mtf_raw, "estado_ui": estado_ui, "foto": foto, "paquete": paquete},
     )
+    try:
+        resultados_prox = (
+            None
+            if en_replay or "Ticker" not in cuadro_est.columns
+            else calendario_resultados.proximos_resultados(cuadro_est["Ticker"].tolist())
+        )
+    except Exception:
+        resultados_prox = None
     tabla = ce.construir_tabla_ejecucion(
         params=params_m,
         datos_mtf=datos_mtf,
         cuadro_est=cuadro_est,
         posiciones_abiertas=abiertas_pool,
         modelo_calibracion=modelo,
+        resultados_proximos=resultados_prox,
     )
     df_ej = tabla["df_ejecucion"]
     gestion = bool(tabla["gestion_riesgo_activa"])
@@ -1096,6 +1110,9 @@ def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
                 tipo_limite=str(params_m.get("limite_perdida_diaria_tipo", "%")),
                 valor_limite=float(params_m.get("limite_perdida_diaria_valor", 2.0)),
                 max_perdidas_seguidas=int(params_m.get("limite_perdidas_seguidas", 0)),
+                max_operaciones_dia=int(params_m.get("limite_operaciones_dia", 0) or 0),
+                pausa_perdidas_seguidas=int(params_m.get("pausa_perdidas_seguidas", 0) or 0),
+                pausa_minutos=int(params_m.get("pausa_minutos", 30) or 30),
                 incluir_flotante=bool(params_m.get("limite_perdida_incluir_flotante", True)),
             )
         )
@@ -1136,6 +1153,8 @@ def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
         motivo_horario=str(estado_mkt.get("motivo", "") or ""),
         limite_diario_alcanzado=bool((lim_d or {}).get("alcanzado", False)),
         limite_diario_motivos=[str(x) for x in ((lim_d or {}).get("motivos") or [])],
+        pausa_activa=bool((lim_d or {}).get("pausa_activa", False)),
+        pausa_texto=str((lim_d or {}).get("pausa_texto", "") or ""),
         modo_replay=bool(en_replay),
         replay_ts_iso=str(replay_ts_iso or ""),
         replay_operaciones_ficticias=replay_fict_activo,

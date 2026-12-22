@@ -76,6 +76,89 @@ function Dato({
   );
 }
 
+interface TramoEntrada {
+  parte: number;
+  tipo: "ahora" | "retroceso" | "confirmacion";
+  pct: number;
+  acciones: number;
+  precio: number;
+  cuando: string;
+}
+
+interface PlanEntrada {
+  partes: number;
+  motivos: string[];
+  tramos: TramoEntrada[];
+  riesgo_max_usd: number;
+  stop?: number;
+}
+
+function leerPlanEntrada(valor: unknown): PlanEntrada | null {
+  if (!valor || typeof valor !== "object") return null;
+  const plan = valor as Partial<PlanEntrada>;
+  return Array.isArray(plan.tramos) && plan.tramos.length > 0
+    ? (plan as PlanEntrada)
+    : null;
+}
+
+function accionesTexto(n: number): string {
+  return Number.isInteger(n) ? String(n) : n.toFixed(n >= 1 ? 2 : 4);
+}
+
+/** «Cómo entrar»: todo de una vez o en 2–3 partes, con el porqué. */
+function ComoEntrar({ plan }: { plan: PlanEntrada }) {
+  const titulo =
+    plan.partes === 1 ? "Entra con todo de una vez" : `Entra en ${plan.partes} partes`;
+  return (
+    <Card withBorder radius="sm" padding="xs" bg="dark.6">
+      <Stack gap={4}>
+        <Tooltip
+          label="Regla orientativa: si la señal no tiene motivos de cautela, todo de una vez; con 1 motivo, 2 partes; con 2 o más, 3 partes. El Stop y el total de acciones no cambian, así que nunca arriesgas más de lo previsto."
+          multiline
+          w={300}
+          withArrow
+          openDelay={250}
+        >
+          <Text size="sm" fw={700} style={{ cursor: "help" }}>
+            🪜 Cómo entrar: {titulo}
+          </Text>
+        </Tooltip>
+        {plan.tramos.map((t) => (
+          <Text size="sm" key={t.parte}>
+            {plan.partes > 1 ? `${t.parte}. ` : ""}
+            <b>{accionesTexto(t.acciones)} acciones</b> ({t.pct}%) · {t.cuando}
+          </Text>
+        ))}
+        <Text size="xs">
+          {plan.stop != null ? (
+            <>
+              Stop <b>{dinero(plan.stop)}</b>
+              {plan.partes > 1 ? " para todas las partes" : ""} ·{" "}
+            </>
+          ) : null}
+          Pérdida máxima <b>{dinero(plan.riesgo_max_usd)}</b>
+          {plan.partes > 1 ? " si entran todas" : ""}
+        </Text>
+        {plan.motivos.length > 0 ? (
+          <Text size="xs" c="dimmed">
+            Por qué escalonar: {plan.motivos.join(", ")}.
+          </Text>
+        ) : (
+          <Text size="xs" c="dimmed">
+            La señal no tiene motivos de cautela.
+          </Text>
+        )}
+        {plan.partes > 1 ? (
+          <Text size="xs" c="dimmed">
+            Si una parte no llega a entrar, no la persigas: te quedas con menos
+            acciones y el mismo Stop.
+          </Text>
+        ) : null}
+      </Stack>
+    </Card>
+  );
+}
+
 function TarjetaSenal({
   t,
   conPlan,
@@ -88,6 +171,8 @@ function TarjetaSenal({
   const f = t.fila;
   const espacio = String(f.Espacio ?? "");
   const obstaculoCerca = /cerca/i.test(espacio);
+  const planEntrada = conPlan ? leerPlanEntrada(f.Entrada_Plan) : null;
+  const resultados = texto(f.Resultados);
   return (
     <Card
       withBorder
@@ -115,6 +200,12 @@ function TarjetaSenal({
           <Text size="xs" c="orange">
             ⚠️ La tendencia está perdiendo fuerza: si ya estás dentro, protege
             la ganancia; mejor no entrar tarde.
+          </Text>
+        ) : null}
+        {resultados !== "—" ? (
+          <Text size="xs" c="orange">
+            ⚠️ {resultados.replace("📅 Resultados", "📅 Presenta resultados")}:
+            ese día el precio puede dar saltos bruscos que se saltan el Stop.
           </Text>
         ) : null}
         {obstaculoCerca ? (
@@ -160,7 +251,7 @@ function TarjetaSenal({
             <Dato
               etiqueta="Acciones"
               valor={texto(f.Acciones)}
-              ayuda="Cuántas acciones comprar o vender según tu capital y tu riesgo."
+              ayuda="Cuántas acciones comprar o vender en total según tu capital y tu riesgo. Si toca entrar escalonado, repártelas como indica «Cómo entrar»."
             />
             <Dato
               etiqueta="Dinero a invertir"
@@ -174,6 +265,7 @@ function TarjetaSenal({
             />
           </SimpleGrid>
         ) : null}
+        {planEntrada ? <ComoEntrar plan={planEntrada} /> : null}
         {textoEv(t.prob.ev) ? (
           <Text size="xs" c="dimmed">
             {textoEv(t.prob.ev)}
@@ -400,9 +492,16 @@ export function QueHagoAhora({
         <Alert
           color="red"
           variant="light"
-          title="🛑 Has llegado a tu límite de pérdida de hoy"
+          title="🛑 Has llegado a tu límite de hoy"
         >
+          {(datos.limite_diario_motivos ?? []).join(" · ")}
+          {(datos.limite_diario_motivos ?? []).length ? ". " : ""}
           Mejor no abrir más operaciones hoy.
+        </Alert>
+      ) : datos?.pausa_activa && datos.pausa_texto ? (
+        <Alert color="yellow" variant="light" title="⏸️ Tómate una pausa">
+          {datos.pausa_texto}. Después de varias pérdidas seguidas es fácil
+          querer recuperar rápido: mejor esperar y volver con calma.
         </Alert>
       ) : null}
       {datos?.disponible && datos.en_horario_regular === false ? (
