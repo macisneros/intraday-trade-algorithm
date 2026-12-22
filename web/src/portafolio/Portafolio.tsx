@@ -192,6 +192,7 @@ export function Portafolio({ versionAjustes = 0, onRadarCambiado }: Props) {
         const cfg = await obtenerConfig();
         const actuales = Array.isArray(cfg.config.tickers) ? (cfg.config.tickers as string[]) : [];
         await guardarAjustes({ compartidos: { tickers: [...actuales, ...ok.filter((t) => !actuales.includes(t))] } });
+        window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
         onRadarCambiado?.();
       }
       setSugeridosSel([]);

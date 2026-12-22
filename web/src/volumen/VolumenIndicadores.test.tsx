@@ -1,5 +1,4 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VolumenIndicadores } from './VolumenIndicadores';
@@ -35,8 +34,9 @@ describe('VolumenIndicadores', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it('muestra las dos tablas y ordenar una ordena también la otra', async () => {
-    const user = userEvent.setup();
+  it('muestra las dos tablas y el orden del menú se aplica a las dos', async () => {
+    // El clic en la cabecera está desactivado (el orden lo lleva el menú de la tabla, como en Streamlit).
+    window.localStorage.setItem('warren.tc.tab2_vol_diag', JSON.stringify({ ord: [{ col: 'RVOL_Actual', asc: false }], flt: [] }));
     render(
       <MantineProvider forceColorScheme="dark">
         <VolumenIndicadores />
@@ -44,9 +44,7 @@ describe('VolumenIndicadores', () => {
     );
     const escaner = await screen.findByRole('table', { name: 'Escáner de volumen' });
     const diag = screen.getByRole('table', { name: 'Diagnóstico numérico' });
-    expect(tickers(escaner)).toEqual(['AAPL', 'NVDA']);
     expect(within(diag).getByText('80%')).toBeInTheDocument();
-    await user.click(within(escaner).getByText('RVOL actual'));
     await waitFor(() => expect(tickers(escaner)).toEqual(['NVDA', 'AAPL']));
     expect(tickers(diag)).toEqual(['NVDA', 'AAPL']);
   });

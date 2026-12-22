@@ -82,10 +82,15 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
   // Petición en curso: una recarga automática no la corta (en Replay, un instante nuevo tarda unos segundos).
   const enCursoRef = useRef(false);
   const { sincronizar: sincronizarCache } = useTickerCache();
+  // Favoritos guardándose y versión del último cambio: una recarga pedida antes de guardarlos no debe
+  // devolver en pantalla los favoritos viejos.
+  const favPendientesRef = useRef(0);
+  const favVersionRef = useRef(0);
 
   const cargar = useCallback(
     async (silencioso = false) => {
       if (silencioso && enCursoRef.current) return;
+      const favVersion = favVersionRef.current;
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
@@ -95,7 +100,7 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
         const r = await obtenerRadar(marco, ctrl.signal);
         if (!ctrl.signal.aborted) {
           setDatos(r);
-          setFavoritosLocal(r.favoritos);
+          if (favPendientesRef.current === 0 && favVersionRef.current === favVersion) setFavoritosLocal(r.favoritos);
           const cacheResp = r.tickers_cache ?? [];
           setTickersCacheFallback(cacheResp);
           sincronizarCache(cacheResp);
@@ -148,12 +153,16 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
     const limpios = Array.from(new Set(nuevos.map((t) => t.trim().toUpperCase()).filter(Boolean)));
     setFavoritosLocal(limpios);
     setGuardandoFav(true);
+    favVersionRef.current += 1;
+    favPendientesRef.current += 1;
     try {
       await guardarAjustes({ compartidos: { favoritos_ejecucion: limpios } });
+      window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'No se pudieron guardar los favoritos.');
     } finally {
-      setGuardandoFav(false);
+      favPendientesRef.current -= 1;
+      setGuardandoFav(favPendientesRef.current > 0);
     }
   }, []);
 
@@ -180,7 +189,9 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
           },
         },
       });
-      await cargar(true);
+      window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
+      // Sin «silencioso»: si había una recarga en curso (con las vistas viejas) se corta y se pide de nuevo.
+      await cargar(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'No se pudieron restaurar las columnas.');
     } finally {

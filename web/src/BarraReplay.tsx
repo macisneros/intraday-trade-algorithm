@@ -31,6 +31,8 @@ export function BarraReplay({
   const { marco } = useMarcoGlobal();
   const [datos, setDatos] = useState<EstadoReplayResponse | null>(null);
   const [guardando, setOcupado] = useState(false);
+  // Error del último paso (mover vela, cambiar fecha/hora o salir a vivo): se muestra en la barra.
+  const [errorPaso, setErrorPaso] = useState<string | null>(null);
   // Mientras se carga la vela nueva tampoco se puede dar otro paso (botones y teclado).
   const cargandoVela = useCargaReplay();
   const ocupado = guardando || cargandoVela;
@@ -61,6 +63,7 @@ export function BarraReplay({
 
   const aplicar = async (parcial: Parameters<typeof actualizarEstadoReplay>[0]) => {
     setOcupado(true);
+    setErrorPaso(null);
     // Bloquea las pestañas con un indicador de carga hasta que muestren la nueva vela.
     iniciarPasoReplay();
     try {
@@ -71,7 +74,12 @@ export function BarraReplay({
       pasoReplayAplicado();
     } catch (e) {
       cancelarPasoReplay();
-      throw e;
+      const detalle = e instanceof Error ? e.message : 'error desconocido';
+      setErrorPaso(
+        parcial.modo_replay === false
+          ? `No se pudo salir a vivo: ${detalle}.`
+          : `No se pudo mover el Replay: ${detalle}. Sigues en la vela anterior.`,
+      );
     } finally {
       setOcupado(false);
     }
@@ -170,6 +178,11 @@ export function BarraReplay({
               <Badge color="violet" variant="filled" size="sm">
                 ⏪ REPLAY
               </Badge>
+              {errorPaso && (
+                <Text size="xs" c="red" title={errorPaso} style={{ whiteSpace: 'nowrap' }}>
+                  ⚠️ Error
+                </Text>
+              )}
               <Text size="xs" style={{ whiteSpace: 'nowrap' }}>
                 <b>{etiquetaTs}</b> · {total > 0 ? `${idx + 1}/${total}` : '0/0'}
               </Text>
@@ -304,6 +317,11 @@ export function BarraReplay({
             </Group>
           </Group>
 
+          {errorPaso && (
+            <Text size="xs" c="red" role="alert">
+              ⚠️ {errorPaso}
+            </Text>
+          )}
           {posRealesAbiertasN > 0 && (
             <Text size="xs" c="orange">
               ⚠️ Tienes <b>{posRealesAbiertasN}</b> posición(es) abierta(s) reales (<b>{posRealesAbiertasTickers.join(', ')}</b>): su

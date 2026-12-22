@@ -160,7 +160,26 @@ export function BarraAjustes({ onGuardado }: Props) {
     });
   }, []);
 
-  const cargar = useCallback(async (seqEsperada?: number) => {
+  // Lo editado y sin guardar, para reaplicarlo encima de la configuración nueva al recargar.
+  const borradorRef = useRef({ config, compartidos, macro, macroEdit, ntfyGenOriginal, ntfyGenEdit });
+  borradorRef.current = { config, compartidos, macro, macroEdit, ntfyGenOriginal, ntfyGenEdit };
+  // true mientras esta barra avisa de su propio guardado (para no recargar dos veces).
+  const avisoPropioRef = useRef(false);
+  const avisarConfigActualizada = useCallback(() => {
+    avisoPropioRef.current = true;
+    try {
+      window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
+    } finally {
+      avisoPropioRef.current = false;
+    }
+  }, []);
+
+  /**
+   * `seqEsperada`: tras un guardado, si se editó algo mientras tanto, se conserva el borrador.
+   * `conservar`: recarga porque otra pantalla cambió la configuración; lo editado aquí y sin guardar se
+   * reaplica sobre los valores nuevos (así no se reenvían valores viejos que deshagan ese cambio).
+   */
+  const cargar = useCallback(async (seqEsperada?: number, conservar = false) => {
     try {
       preservarScroll();
       const mAvz = marcoAvzRef.current;
@@ -179,13 +198,38 @@ export function BarraAjustes({ onGuardado }: Props) {
         .catch(() => {});
       // Si el usuario editó otro control mientras un guardado estaba en curso, actualizar los originales
       // del servidor SIN pisar el borrador local más reciente (evita que switches/checkboxes se reviertan).
-      const mantenerBorrador = seqEsperada !== undefined && edicionSeqRef.current !== seqEsperada;
+      const mantenerBorrador = conservar || (seqEsperada !== undefined && edicionSeqRef.current !== seqEsperada);
+      const b = borradorRef.current;
       setMacro(m);
       setConfig(r.config);
       setCapAbierto({ invertido: r.capital_invertido ?? 0, n: r.n_abiertas ?? 0 });
-      setAvzOriginal(avzResp ? { [mAvz]: avzResp } : {});
-      setNtfyOriginal(ntfyResp ? { [mNtfy]: ntfyResp } : {});
-      setNtfyGenOriginal(ntfyResp ? (ntfyResp.generales as Valores) : null);
+      if (mantenerBorrador) {
+        // Solo lo que se cambió aquí, sobre los valores nuevos del servidor.
+        const baseComp = b.config ? leerCompartidos(b.config) : {};
+        const dComp = b.config ? diferencias(baseComp, b.compartidos) : {};
+        const nuevosComp = leerCompartidos(r.config);
+        if (dComp.vistas && typeof dComp.vistas === 'object') {
+          // 👁️ Vistas es un diccionario: reaplicar solo las casillas tocadas aquí, no el diccionario viejo entero.
+          const antes = (baseComp.vistas ?? {}) as Record<string, boolean>;
+          const ahora = dComp.vistas as Record<string, boolean>;
+          const vistas = { ...((nuevosComp.vistas ?? {}) as Record<string, boolean>) };
+          for (const [k, v] of Object.entries(ahora)) if (antes[k] !== v) vistas[k] = v;
+          dComp.vistas = vistas;
+        }
+        setCompartidos({ ...nuevosComp, ...dComp });
+        const dMacro = b.macro ? diferencias(b.macro.valores as Valores, b.macroEdit) : {};
+        setMacroEdit({ ...(m.valores as Valores), ...dMacro });
+        if (ntfyResp) {
+          const dGen = b.ntfyGenOriginal ? diferencias(b.ntfyGenOriginal, b.ntfyGenEdit) : {};
+          setNtfyGenEdit({ ...(ntfyResp.generales as Valores), ...dGen });
+        }
+        setAvzOriginal((prev) => (avzResp ? { ...prev, [mAvz]: avzResp } : prev));
+        setNtfyOriginal((prev) => (ntfyResp ? { ...prev, [mNtfy]: ntfyResp } : prev));
+      } else {
+        setAvzOriginal(avzResp ? { [mAvz]: avzResp } : {});
+        setNtfyOriginal(ntfyResp ? { [mNtfy]: ntfyResp } : {});
+      }
+      setNtfyGenOriginal(ntfyResp ? (ntfyResp.generales as Valores) : (mantenerBorrador ? b.ntfyGenOriginal : null));
       if (!mantenerBorrador) {
         setMacroEdit(m.valores as Valores);
         setCompartidos(leerCompartidos(r.config));
@@ -214,6 +258,17 @@ export function BarraAjustes({ onGuardado }: Props) {
 
   useEffect(() => {
     void cargar();
+  }, [cargar]);
+
+  // Otra pantalla guardó (activos desde Pre-Market o Portafolio, vistas desde el Radar, grabación al vaciar el
+  // historial…): recargar para no enviar después los valores viejos que tiene esta barra.
+  useEffect(() => {
+    const onCfg = () => {
+      if (avisoPropioRef.current) return;
+      void cargar(undefined, true);
+    };
+    window.addEventListener('warren:config-actualizada', onCfg);
+    return () => window.removeEventListener('warren:config-actualizada', onCfg);
   }, [cargar]);
 
   // ⏪ Modo Replay: como en Streamlit, mientras está activo las notificaciones quedan en pausa.
@@ -448,6 +503,28 @@ export function BarraAjustes({ onGuardado }: Props) {
       setGuardando(true);
       if (!silencioso) setFeedback(null);
       setErroresCampo({});
+      // Marcos ya guardados en esta pasada: sus valores originales pasan a ser los guardados, para que no sigan
+      // contando como «cambios sin guardar» (ni se pierdan los de otros marcos) aunque falle uno posterior.
+      const guardados: string[] = [];
+      const fijarOriginalesGuardados = () => {
+        if (!guardados.length) return;
+        setAvzOriginal((prev) => {
+          const sig = { ...prev };
+          for (const m of guardados) {
+            const o = sig[m];
+            if (o && cambiosAvz[m]) sig[m] = { ...o, valores: { ...(o.valores as Valores), ...cambiosAvz[m] } };
+          }
+          return sig;
+        });
+        setNtfyOriginal((prev) => {
+          const sig = { ...prev };
+          for (const m of guardados) {
+            const o = sig[m];
+            if (o && cambiosNtfy[m]) sig[m] = { ...o, marco_valores: { ...(o.marco_valores as Valores), ...cambiosNtfy[m] } };
+          }
+          return sig;
+        });
+      };
       try {
         const marcos = MARCOS.filter((m) => cambiosStop[m] || cambiosAvz[m] || cambiosNtfy[m]);
         let motorAvisado = false;
@@ -466,9 +543,11 @@ export function BarraAjustes({ onGuardado }: Props) {
             });
             motorAvisado = motorAvisado || r.motor_avisado;
             recargandoVelas = recargandoVelas || Boolean(r.recargando_velas);
+            guardados.push(m);
           }
         }
         autoGuardarFalloSigRef.current = null;
+        fijarOriginalesGuardados();
         await cargar(seqAntesGuardar);
         if (recargandoVelas) {
           obtenerEstadoGlobal()
@@ -489,17 +568,30 @@ export function BarraAjustes({ onGuardado }: Props) {
               : '✅ Configuración guardada.',
           });
         }
-        window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
+        avisarConfigActualizada();
         onGuardado?.();
       } catch (e) {
         autoGuardarFalloSigRef.current = firmaCambios;
         if (e instanceof ErrorApi && Object.keys(e.errores).length) setErroresCampo(e.errores);
-        setFeedback({ nivel: 'error', texto: e instanceof Error ? e.message : 'No se pudo guardar.' });
+        const msg = e instanceof Error ? e.message : 'No se pudo guardar.';
+        if (guardados.length) {
+          // Guardado a medias: lo ya guardado deja de figurar como pendiente; lo que falló sigue editado.
+          fijarOriginalesGuardados();
+          await cargar(undefined, true);
+          avisarConfigActualizada();
+          onGuardado?.();
+          setFeedback({
+            nivel: 'error',
+            texto: `Se guardó ${guardados.join(', ')}, pero no el resto: ${msg}`,
+          });
+        } else {
+          setFeedback({ nivel: 'error', texto: msg });
+        }
       } finally {
         setGuardando(false);
       }
     },
-    [hayCambios, cambiosCompartidos, cambiosStop, cambiosAvz, cambiosNtfy, cargar, onGuardado, firmaCambios],
+    [hayCambios, cambiosCompartidos, cambiosStop, cambiosAvz, cambiosNtfy, cargar, onGuardado, firmaCambios, avisarConfigActualizada],
   );
 
   useEventosWs({
@@ -508,7 +600,7 @@ export function BarraAjustes({ onGuardado }: Props) {
       if (!esperandoVelasRef.current) return;
       setEsperandoVelas(false);
       setFeedback({ nivel: 'success', texto: '✅ Velas actualizadas.' });
-      window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
+      avisarConfigActualizada();
       onGuardado?.();
     },
   });
@@ -529,7 +621,7 @@ export function BarraAjustes({ onGuardado }: Props) {
           if (descAntesRef.current !== null && eg.descargado_en !== null && eg.descargado_en !== descAntesRef.current) {
             setEsperandoVelas(false);
             setFeedback({ nivel: 'success', texto: '✅ Velas actualizadas.' });
-            window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
+            avisarConfigActualizada();
             onGuardado?.();
           }
         })
@@ -539,7 +631,7 @@ export function BarraAjustes({ onGuardado }: Props) {
       vivo = false;
       window.clearInterval(id);
     };
-  }, [esperandoVelas, onGuardado]);
+  }, [esperandoVelas, onGuardado, avisarConfigActualizada]);
 
   // 💾 Guardado automático cuando el interruptor está activo (o al apagarlo para que el cambio persista).
   const autoGuardarOn = Boolean(compartidos.auto_guardar_config);
@@ -761,7 +853,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                       const r = await copiarMarcoApi(copiarOrigen, copiarDestino);
                       await cargar();
                       setFeedback({ nivel: 'success', texto: r.mensaje });
-                      window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
+                      avisarConfigActualizada();
                       onGuardado?.();
                     } catch (e) {
                       setFeedback({ nivel: 'error', texto: e instanceof Error ? e.message : 'No se pudo copiar.' });
@@ -800,7 +892,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                     setConfirmarReset(false);
                     await cargar();
                     setFeedback({ nivel: 'success', texto: r.mensaje });
-                    window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
+                    avisarConfigActualizada();
                     onGuardado?.();
                   } catch (e) {
                     setFeedback({ nivel: 'error', texto: e instanceof Error ? e.message : 'No se pudo restablecer.' });
@@ -1368,7 +1460,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 }}
                 onAplicado={() => {
                   void cargar();
-                  window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
+                  avisarConfigActualizada();
                   onGuardado?.();
                 }}
               />

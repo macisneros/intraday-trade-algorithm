@@ -152,6 +152,7 @@ export function SeccionPreMarket({ onRadarCambiado }: { onRadarCambiado?: () => 
       const actuales = Array.isArray(cfg.config.tickers) ? (cfg.config.tickers as string[]) : [];
       const combinados = Array.from(new Set([...actuales, ...visiblesSel]));
       await guardarAjustes({ compartidos: { tickers: combinados } });
+      window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
       const agregados = [...visiblesSel];
       setSelEnviar([]);
       setDatos((prev) =>

@@ -52,13 +52,33 @@ export function useEstadoMenuTabla(tablaKey: string): [EstadoMenuTabla, (nuevo: 
   const [estado, setEstado] = useState<EstadoMenuTabla>(() => leerLocal(claveLocal));
   const editadoLocalRef = useRef(false);
   const timerRef = useRef<number | null>(null);
+  const pendienteRef = useRef<EstadoMenuTabla | null>(null);
+  // Cambios locales hechos (para descartar una lectura del servidor pedida antes) y guardados en curso.
+  const edicionSeqRef = useRef(0);
+  const guardandoRef = useRef(0);
+
+  const guardarEnServidor = useCallback(
+    (valor: EstadoMenuTabla) => {
+      if (!claveCfg) return;
+      guardandoRef.current += 1;
+      void guardarAjustes({ compartidos: { [claveCfg]: valor } })
+        .catch(() => {})
+        .finally(() => {
+          guardandoRef.current -= 1;
+        });
+    },
+    [claveCfg],
+  );
 
   const cargarDesdeServidor = useCallback(
     async (forzar: boolean, signal?: AbortSignal) => {
       if (!claveCfg) return;
+      const seq = edicionSeqRef.current;
       try {
         const r = await obtenerConfig(signal);
         if (signal?.aborted) return;
+        // Se cambió el filtro mientras se leía, o aún no se ha guardado: manda lo local.
+        if (seq !== edicionSeqRef.current || pendienteRef.current || guardandoRef.current > 0) return;
         const remoto = normalizar(r?.config?.[claveCfg]);
         if (!remoto) return;
         if (!forzar && editadoLocalRef.current) return;
@@ -82,6 +102,9 @@ export function useEstadoMenuTabla(tablaKey: string): [EstadoMenuTabla, (nuevo: 
       void cargarDesdeServidor(false, ctrl.signal);
     }, 0);
     const alActualizarConfig = () => {
+      // Con un cambio de filtro aún por guardar (o guardándose), no se recarga: el servidor todavía tiene el
+      // anterior y la tabla volvería a él mientras se guarda el nuevo.
+      if (pendienteRef.current || guardandoRef.current > 0) return;
       editadoLocalRef.current = false;
       void cargarDesdeServidor(true);
     };
@@ -96,17 +119,16 @@ export function useEstadoMenuTabla(tablaKey: string): [EstadoMenuTabla, (nuevo: 
         if (pendienteRef.current) {
           const ultimo = pendienteRef.current;
           pendienteRef.current = null;
-          void guardarAjustes({ compartidos: { [claveCfg]: ultimo } }).catch(() => {});
+          guardarEnServidor(ultimo);
         }
       }
     };
-  }, [claveCfg, cargarDesdeServidor]);
-
-  const pendienteRef = useRef<EstadoMenuTabla | null>(null);
+  }, [claveCfg, cargarDesdeServidor, guardarEnServidor]);
 
   const actualizar = useCallback(
     (nuevo: EstadoMenuTabla) => {
       editadoLocalRef.current = true;
+      edicionSeqRef.current += 1;
       setEstado(nuevo);
       guardarLocal(claveLocal, nuevo);
       if (!claveCfg) return;
@@ -115,10 +137,10 @@ export function useEstadoMenuTabla(tablaKey: string): [EstadoMenuTabla, (nuevo: 
       timerRef.current = window.setTimeout(() => {
         timerRef.current = null;
         pendienteRef.current = null;
-        void guardarAjustes({ compartidos: { [claveCfg]: nuevo } }).catch(() => {});
+        guardarEnServidor(nuevo);
       }, 450);
     },
-    [claveLocal, claveCfg],
+    [claveLocal, claveCfg, guardarEnServidor],
   );
 
   return [estado, actualizar];

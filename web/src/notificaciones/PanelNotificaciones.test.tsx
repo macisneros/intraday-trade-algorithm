@@ -235,7 +235,9 @@ describe('PanelNotificaciones', () => {
     expect(screen.getByTestId('notif-encabezado').textContent).toBe(
       '🔔 Historial de notificaciones (1)',
     );
-    const llamadasFetchIniciales = fetchMock.mock.calls.length;
+    // Solo cuentan las lecturas: al llegar notificaciones con el panel abierto se marcan como vistas (POST aparte).
+    const lecturas = () => fetchMock.mock.calls.filter(([u]) => !String(u).includes('/api/notificaciones/vistas')).length;
+    const llamadasFetchIniciales = lecturas();
 
     const ws = MockWebSocket.instancias[0];
     expect(ws).toBeDefined();
@@ -268,7 +270,7 @@ describe('PanelNotificaciones', () => {
       '🔔 Historial de notificaciones (2)',
     );
     expect(screen.getByTestId('notif-item-2').textContent).toContain('● Nueva');
-    expect(fetchMock.mock.calls.length).toBe(llamadasFetchIniciales);
+    expect(lecturas()).toBe(llamadasFetchIniciales);
 
     // Reenvío duplicado del id 2 -> sigue sin duplicarse ni incrementar el contador
     act(() => {

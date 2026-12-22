@@ -150,7 +150,7 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
         </Group>
       </Group>
       <Text size="xs" c="dimmed">
-        El filtro, el orden (clic en una columna) y la página se aplican a las dos tablas a la vez. El escáner usa siempre las
+        El filtro, el orden (desde el menú de la tabla) y la página se aplican a las dos tablas a la vez. El escáner usa siempre las
         velas de 5m de la última sesión; el diagnóstico, las del marco elegido.
       </Text>
 

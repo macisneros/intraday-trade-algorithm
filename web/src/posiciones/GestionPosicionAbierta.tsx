@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -60,6 +60,8 @@ export function GestionPosicionAbierta({
 
   // Estado de cierre
   const [precioSalida, setPrecioSalida] = useState<number>(0);
+  // true si el usuario escribió el precio de salida: entonces deja de seguir al precio actual.
+  const precioTocadoRef = useRef(false);
   const [qtyCerrar, setQtyCerrar] = useState<number>(1);
   const [motivoCerrar, setMotivoCerrar] = useState<string>('Manual');
   const [notaCerrar, setNotaCerrar] = useState<string>('');
@@ -100,6 +102,7 @@ export function GestionPosicionAbierta({
     if (!pos) return;
     const pDef = Math.max(0.01, Number((pos.precio_actual ?? pos.precio_entrada).toFixed(2)));
     setPrecioSalida(pDef);
+    precioTocadoRef.current = false;
     setQtyCerrar(Number(pos.cantidad.toFixed(4)));
     setMotivoCerrar('Manual');
     setNotaCerrar(pos.nota ?? '');
@@ -117,13 +120,26 @@ export function GestionPosicionAbierta({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sigPos]);
 
-  // En Replay (ficticia), actualizar el precio de salida sugerido al avanzar o retroceder velas.
+  // El precio de salida sugerido sigue al precio actual en cada refresco mientras no lo hayas escrito tú
+  // (si no, en vivo se cerraría con el precio de cuando elegiste la posición).
+  const precioActual = pos?.precio_actual;
   useEffect(() => {
-    if (!pos || !modoReplay || !pos.ficticia) return;
-    if (typeof pos.precio_actual === 'number' && pos.precio_actual > 0) {
+    if (precioTocadoRef.current) return;
+    if (typeof precioActual === 'number' && precioActual > 0) {
+      setPrecioSalida(Math.max(0.01, Number(precioActual.toFixed(2))));
+    }
+  }, [precioActual]);
+
+  // En Replay (ficticia), al avanzar o retroceder velas el precio sugerido pasa a ser el de la vela nueva,
+  // aunque hubieras escrito otro en la vela anterior (pero una recarga en la misma vela no lo pisa).
+  useEffect(() => {
+    if (!modoReplay) return;
+    precioTocadoRef.current = false;
+    if (pos?.ficticia && typeof pos.precio_actual === 'number' && pos.precio_actual > 0) {
       setPrecioSalida(Math.max(0.01, Number(pos.precio_actual.toFixed(2))));
     }
-  }, [pos, modoReplay, replayTsIso]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modoReplay, replayTsIso]);
 
   // Al aplicar un Chunckie con condiciones desde el sidebar, reflejarlo en el editor de la posición seleccionada.
   useEffect(() => {
@@ -233,6 +249,7 @@ export function GestionPosicionAbierta({
                     onChange={(v) => {
                       if (typeof v === 'number' && Number.isFinite(v)) {
                         setPrecioSalida(v);
+                        precioTocadoRef.current = true;
                         setConfirmAtipico(false);
                       }
                     }}
