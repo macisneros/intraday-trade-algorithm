@@ -204,6 +204,67 @@ def _precalentar_marcos_en_fondo(datos_id: str | None, paquete: dict, foto: dict
     threading.Thread(target=_worker, daemon=True, name="api-precalentar-marcos").start()
 
 
+def precalentar_desde_disco() -> None:
+    """Lanza el precálculo de los 6 marcos (tableros y Prob. Éxito) con las velas y ajustes publicados.
+
+    No hace nada si ya se lanzó para ese paquete y esos ajustes, si no hay velas o si el ⏪ Replay está activo.
+    """
+    from api.rutas.replay import leer_estado_replay_memoria
+
+    _silenciar_avisos_streamlit()
+    foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
+    if not isinstance(foto, dict) or not isinstance(foto.get("params"), dict):
+        return
+    params = dict(foto["params"])
+    params["modo_replay"] = False
+    if leer_estado_replay_memoria(params)[0]:
+        return
+    meta, paquete = leer_paquete_datos_vivo_seguro()
+    if not isinstance(meta, dict) or not meta.get("id") or not isinstance(paquete, dict):
+        return
+    # Sin marco «actual»: también el marco a la vista (sus tableros suelen venir ya del motor; su Prob. Éxito no).
+    _precalentar_marcos_en_fondo(str(meta["id"]), paquete, foto, "")
+
+
+_VIGILANTE_LOCK = threading.Lock()
+_VIGILANTE_INICIADO = False
+
+
+def iniciar_vigilante_precalculo(intervalo_seg: float = 2.0) -> None:
+    """Hilo de fondo que precalcula los marcos al arrancar la API y cada vez que el motor publica velas o
+    cambian los ajustes, sin esperar a que se abra el Radar. Solo lee: no escribe ningún archivo."""
+    global _VIGILANTE_INICIADO
+    with _VIGILANTE_LOCK:
+        if _VIGILANTE_INICIADO:
+            return
+        _VIGILANTE_INICIADO = True
+
+    def _bucle() -> None:
+        import time as _time
+
+        from api.lectura_segura import leer_meta_datos_vivo_seguro
+        from api.rutas.replay import leer_estado_replay_memoria
+
+        ultima = None
+        while True:
+            try:
+                meta = leer_meta_datos_vivo_seguro()
+                datos_id = str(meta.get("id") or "") if isinstance(meta, dict) else ""
+                clave = (
+                    datos_id,
+                    _stat_sig(motor_estado.ruta_foto_config()),
+                    leer_estado_replay_memoria({})[0],
+                )
+                if datos_id and clave != ultima:
+                    ultima = clave
+                    precalentar_desde_disco()
+            except Exception:
+                pass
+            _time.sleep(intervalo_seg)
+
+    threading.Thread(target=_bucle, daemon=True, name="api-vigilante-precalculo").start()
+
+
 def obtener_ranking_actividad_cacheado(
     datos_mtf: dict,
     tickers: list[str],

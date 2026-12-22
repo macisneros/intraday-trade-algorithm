@@ -11,6 +11,7 @@ Este módulo NO importa ui/ ni streamlit.
 from __future__ import annotations
 
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -75,9 +76,21 @@ def _archivo_seguro_en_dist(dist_dir: Path, ruta_relativa: str) -> Path | None:
     return candidato if candidato.is_file() else None
 
 
-def crear_app() -> FastAPI:
-    """Construye y configura la instancia de FastAPI con todos los routers de lectura y SPA."""
+def crear_app(precalcular_en_fondo: bool = False) -> FastAPI:
+    """Construye y configura la instancia de FastAPI con todos los routers de lectura y SPA.
+
+    `precalcular_en_fondo`: al arrancar el servidor, lanza el hilo que deja calculados los 6 marcos en cuanto
+    hay velas nuevas o cambian los ajustes (solo la app servida por uvicorn; las pruebas no lo arrancan).
+    """
+
+    @asynccontextmanager
+    async def _ciclo_vida(_app: FastAPI):
+        if precalcular_en_fondo:
+            rutas_radar.iniciar_vigilante_precalculo()
+        yield
+
     aplicacion = FastAPI(
+        lifespan=_ciclo_vida,
         title="Warren Strategy API",
         description=(
             "API local sobre la lógica de `nucleo/` y los datos publicados por `motor.py`. "
@@ -155,4 +168,4 @@ def crear_app() -> FastAPI:
     return aplicacion
 
 
-app = crear_app()
+app = crear_app(precalcular_en_fondo=True)
