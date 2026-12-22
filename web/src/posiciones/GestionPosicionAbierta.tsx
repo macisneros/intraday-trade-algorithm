@@ -21,9 +21,11 @@ import {
   eliminarPosicionesAbiertasApi,
   moverSlBreakevenApi,
 } from '../api/cliente';
-import type { CondicionesCierre, DetallePosAbierta, ParamsRiesgoPos } from '../api/tipos';
+import type { AvisoParteEntrada, CondicionesCierre, DetallePosAbierta, ParamsRiesgoPos } from '../api/tipos';
+import { SalidaPosicion } from '../basico/SalidaPosicion';
 import { EditorCondicionesCierre } from './EditorCondicionesCierre';
 import { PlantillaCierre } from './PlantillaCierre';
+import { TarjetaParteEntrada } from './TarjetaParteEntrada';
 import { publicarCondicionesVivas } from './condicionesVivas';
 import {
   CONDICIONES_CIERRE_DEFECTO,
@@ -42,6 +44,10 @@ export function GestionPosicionAbierta({
   modoReplay = false,
   replayTsIso = '',
   syncCondToken = 0,
+  ocupadoParte = false,
+  limiteDiario = null,
+  onEntreParte,
+  onDescartarParte,
   onExito,
   onError,
 }: {
@@ -52,6 +58,10 @@ export function GestionPosicionAbierta({
   modoReplay?: boolean;
   replayTsIso?: string;
   syncCondToken?: number;
+  ocupadoParte?: boolean;
+  limiteDiario?: string | null;
+  onEntreParte: (aviso: AvisoParteEntrada, acciones: number, precio: number) => Promise<string | null>;
+  onDescartarParte: (aviso: AvisoParteEntrada) => void;
   onExito: (mensaje: string) => void;
   onError: (mensaje: string) => void;
 }) {
@@ -184,6 +194,22 @@ export function GestionPosicionAbierta({
       ? (Math.abs(precioSalida - pos.precio_actual) / pos.precio_actual) * 100
       : 0;
 
+  const sig = pos?.plan?.siguiente ?? null;
+  const parteAviso: AvisoParteEntrada | null =
+    pos && pos.plan && sig
+      ? {
+          id: pos.id,
+          ticker: pos.ticker,
+          direccion: pos.direccion,
+          ficticia: pos.ficticia,
+          parte: sig.parte,
+          partes: pos.plan.partes,
+          acciones: sig.acciones,
+          precio: sig.precio,
+          texto: `${(sig.texto ?? '').replace(/\.$/, '')}.`,
+        }
+      : null;
+
   const erroresCond = validarCondicionesCierre(condEdit);
   const permitirFrac = Boolean(paramsRiesgo?.permitir_fraccionadas);
 
@@ -231,6 +257,23 @@ export function GestionPosicionAbierta({
                 ? ` · ✅ Regla activa: ${pos.condicion_resumen}`
                 : ' · Sin cierre condicional'}
           </Text>
+
+          {/* 🪜🏁 Plan de entrada y salida: el mismo estado que en las tarjetas del modo básico */}
+          {pos.plan?.total ? (
+            <Text size="sm" fw={600} c="teal">
+              {pos.plan.en_curso_texto}
+            </Text>
+          ) : null}
+          {parteAviso ? (
+            <TarjetaParteEntrada
+              aviso={parteAviso}
+              ocupado={ocupadoParte}
+              limiteDiario={limiteDiario}
+              onEntre={onEntreParte}
+              onDescartar={onDescartarParte}
+            />
+          ) : null}
+          {pos.plan ? <SalidaPosicion pos={pos.plan} /> : null}
 
           <SimpleGrid cols={{ base: 1, lg: 2 }} spacing="md">
             {/* Columna izquierda: Cerrar posición */}
@@ -281,6 +324,9 @@ export function GestionPosicionAbierta({
                   <Group grow gap="xs">
                     <Button size="xs" variant="default" onClick={() => aplicarFraccion(0.25)}>
                       ✂️ 25%
+                    </Button>
+                    <Button size="xs" variant="default" title="Un tercio de la posición" onClick={() => aplicarFraccion(1 / 3)}>
+                      ✂️ 33%
                     </Button>
                     <Button size="xs" variant="default" onClick={() => aplicarFraccion(0.5)}>
                       ✂️ 50%

@@ -315,10 +315,11 @@ def _aplicar_stop_a_config(cfg: dict, marco: str, stop: dict, *, marco_vigente: 
 
 def _firma_eval_nueva(params_antes: dict, params_despues: dict, firma_antes):
     """La firma de evaluación solo cambia si cambió algo que cuenta para evaluar (como en Streamlit)."""
+    from nucleo import eventos_macro
     from nucleo.firmas_eval import CLAVES_IGNORAR_EVAL
 
     def _snap(p):
-        return {k: v for k, v in p.items() if k not in CLAVES_IGNORAR_EVAL}
+        return {k: v for k, v in eventos_macro.para_firma(p).items() if k not in CLAVES_IGNORAR_EVAL}
 
     a = json.dumps(_snap(params_antes), sort_keys=True, default=str)
     b = json.dumps(_snap(params_despues), sort_keys=True, default=str)
@@ -459,6 +460,21 @@ def aplicar_cambios(
                     motor_estado.guardar_foto_config(foto_desde_config(cfg, foto))
                 motor_estado.marcar_config_externa("api")
                 return {"guardado": True, "claves": sorted(["modo_interfaz", *comp]), "motor_avisado": bool(motor_avisado)}
+        if avz:
+            from nucleo import perfiles_modo
+
+            if (
+                cfg.get("modo_interfaz") == "Básico"
+                and marco_avanzados in perfiles_modo.marcos_con_avanzado(cfg)
+                and any(k in perfiles_modo.CLAVES_ESTILO for k in avz)
+            ):
+                raise ErrorCambios(
+                    {"estilo": f"{marco_avanzados} usa la configuración del modo avanzado; desactívala para elegir un estilo"}
+                )
+        if "eventos_macro" in comp:
+            from nucleo import calendario_macro
+
+            calendario_macro.anotar_quitados(cfg.get("eventos_macro"), comp["eventos_macro"])
         for k, v in comp.items():
             if k == "vistas":
                 base_vistas = cfg.get("vistas") if isinstance(cfg.get("vistas"), dict) else {}
@@ -575,6 +591,24 @@ def cambiar_marco_vigente(nuevo: str) -> dict:
     return {"ok": True, "marco": nuevo, "cambiado": True, "motor_avisado": bool(motor_avisado)}
 
 
+def usar_avanzado_en_basico(marco: str, activo: bool) -> dict:
+    """Modo básico: usar en `marco` los filtros del modo avanzado (o volver al «Estilo» que tenía)."""
+    from nucleo import perfiles_modo
+
+    with _LOCK:
+        cfg = config_persistencia.cargar_configuracion()
+        cambiado = perfiles_modo.usar_avanzado_en_marco(cfg, marco, activo)
+        motor_avisado = False
+        if cambiado:
+            config_persistencia.guardar_configuracion(cfg)
+            foto = motor_estado.leer_foto_config()
+            motor_avisado = isinstance(foto, dict) and isinstance(foto.get("params"), dict)
+            if motor_avisado:
+                motor_estado.guardar_foto_config(foto_desde_config(cfg, foto))
+            motor_estado.marcar_config_externa("api")
+    return {"guardado": cambiado, "claves": ["basico_marcos_avanzado"] if cambiado else [], "motor_avisado": motor_avisado}
+
+
 def _cargar_marco_en_cfg(cfg: dict, nuevo: str) -> None:
     """Pone `nuevo` como marco vigente en `cfg` y carga al primer nivel sus ajustes propios."""
     previo = str(cfg.get("marco", "") or "")
@@ -635,6 +669,10 @@ def restablecer_valores_por_defecto(*, conservar_tickers: bool = True) -> dict:
         defecto = copy.deepcopy(config_schema._valores_por_defecto())
         if actual.get("ntfy_tema"):
             defecto["ntfy_tema"] = actual["ntfy_tema"]
+        # Las fechas que agregó la app no son un ajuste tuyo: se quedan.
+        from nucleo.eventos_macro import conservar_automaticos
+
+        defecto["eventos_macro"] = conservar_automaticos(defecto.get("eventos_macro"), actual.get("eventos_macro"))
         if conservar_tickers and actual.get("tickers"):
             defecto["tickers"] = list(actual["tickers"])
         if actual.get("favoritos_ejecucion") and conservar_tickers:

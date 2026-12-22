@@ -21,8 +21,11 @@ import type {
   HorarioMercadoPos,
   LimiteDiarioPos,
   ParamsRiesgoPos,
+  PlanEntradaRadar,
+  PlanRadarResponse,
 } from '../api/tipos';
 import { EditorCondicionesCierre } from './EditorCondicionesCierre';
+import { PlanEntradaLinea } from './PlanEntradaLinea';
 import { PlantillaCierre } from './PlantillaCierre';
 import { publicarCondicionesVivas } from './condicionesVivas';
 import {
@@ -102,6 +105,9 @@ export function RegistrarPosicion({
   const [fueraMercado, setFueraMercado] = useState(false);
   const [forzarLimiteDiario, setForzarLimiteDiario] = useState(false);
 
+  // Motivo del último rechazo, junto al botón (el aviso de arriba de la página queda fuera de la vista).
+  const [errorRegistro, setErrorRegistro] = useState<string | null>(null);
+  const [planEntrada, setPlanEntrada] = useState<{ ticker: string; direccion: string; plan: PlanEntradaRadar } | null>(null);
   const [calcMonto, setCalcMonto] = useState<CalculoTamanoResponse | null>(null);
   const [enviando, setEnviando] = useState(false);
 
@@ -145,7 +151,25 @@ export function RegistrarPosicion({
     if (horarioMercado?.hora_default) setHoraNy(horarioMercado.hora_default);
   }, [esReplayFicticio, replayTsIso, horarioMercado?.fecha_default, horarioMercado?.hora_default]);
 
-  // Cargar plan sugerido al elegir ticker del radar, cambiar ficticia o avanzar velas en Replay.
+  /** Pone acciones y su monto (redondeado hacia arriba para no perder una acción al convertirlo). */
+  const usarAcciones = (acc: number, precio: number) => {
+    setCantidad(Math.max(0.01, acc));
+    setMontoUsd(Math.max(1, Math.ceil(acc * precio * 100) / 100));
+  };
+  /** Tamaño sugerido: la parte 1 si la señal pide entrar por partes; si no, el total. */
+  const aplicarTamano = (res: PlanRadarResponse, tk: string) => {
+    const pe = res.plan_entrada ?? null;
+    setPlanEntrada(pe ? { ticker: tk, direccion: res.plan.direccion, plan: pe } : null);
+    if (pe && pe.partes > 1) usarAcciones(pe.tramos[0].acciones, res.plan.precio_entrada);
+    else {
+      setCantidad(Math.max(0.01, res.plan.cantidad));
+      setMontoUsd(Math.max(1, Number((res.plan.cantidad * res.plan.precio_entrada).toFixed(2))));
+    }
+  };
+
+  // Cargar plan sugerido al elegir ticker del radar, cambiar ficticia, avanzar velas en Replay o encender/apagar
+  // 💼 Gestión de Riesgo (sin ella no hay entrada por partes).
+  const gestionActiva = paramsRiesgo?.gestion_riesgo_activa !== false;
   useEffect(() => {
     if (origen !== 'radar' || !tickerRadar) return;
     const ctrl = new AbortController();
@@ -155,8 +179,7 @@ export function RegistrarPosicion({
         const p = res.plan;
         setDireccion(p.direccion);
         setPrecioEntrada(Math.max(0.01, Number(p.precio_entrada.toFixed(2))));
-        setCantidad(Math.max(0.01, p.cantidad));
-        setMontoUsd(Math.max(1, Number((p.cantidad * p.precio_entrada).toFixed(2))));
+        aplicarTamano(res, tickerRadar);
         setSl(Math.max(0, Number(p.sl.toFixed(2))));
         setTp(Math.max(0, Number(p.tp.toFixed(2))));
         setMarco(p.marco || '5m');
@@ -167,7 +190,8 @@ export function RegistrarPosicion({
         // Silencioso si se aborta o no hay plan disponible.
       });
     return () => ctrl.abort();
-  }, [origen, tickerRadar, ficticia, replayTsIso]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [origen, tickerRadar, ficticia, replayTsIso, gestionActiva]);
 
   // Recalcular cantidad desde monto mediante el backend (`nucleo/posiciones_logica.py`)
   useEffect(() => {
@@ -220,6 +244,11 @@ export function RegistrarPosicion({
       ? Number(((posProm.cantidad * posProm.precio_entrada + qtyEfectiva * precioEntrada) / qtyPromTotal).toFixed(4))
       : precioEntrada;
 
+  // Solo desde el radar y en la misma dirección de la señal; al promediar, las acciones se suman al plan que ya tenga.
+  const planVigente =
+    gestionActiva && origen === 'radar' && !esPromediar && planEntrada?.ticker === tickerRadar && planEntrada.direccion === direccion
+      ? planEntrada.plan
+      : null;
   const erroresCond = esPromediar ? [] : validarCondicionesCierre(condiciones);
   const fueraHorarioActual = Boolean(horarioMercado && !horarioMercado.en_horario_regular);
   const manualFueraHorario = useMemo(() => {
@@ -239,6 +268,8 @@ export function RegistrarPosicion({
     : (paramsRiesgo?.capital_disponible_real ?? paramsRiesgo?.capital ?? 25000);
   const topeOp = paramsRiesgo ? paramsRiesgo.capital * (paramsRiesgo.exposicion_max_pct / 100) : 12500;
 
+  const superaCapital = precioEntrada * qtyEfectiva > capDisp + 0.01;
+
   const cambiarDireccionRadar = async (dirNueva: 'LONG' | 'SHORT') => {
     setDireccion(dirNueva);
     if (origen !== 'radar' || !tickerRadar) return;
@@ -247,8 +278,7 @@ export function RegistrarPosicion({
       const p = res.plan;
       setSl(Math.max(0, Number(p.sl.toFixed(2))));
       setTp(Math.max(0, Number(p.tp.toFixed(2))));
-      setCantidad(Math.max(0.01, p.cantidad));
-      setMontoUsd(Math.max(1, Number((p.cantidad * p.precio_entrada).toFixed(2))));
+      aplicarTamano(res, tickerRadar);
     } catch {
       // Ignorado.
     }
@@ -256,6 +286,7 @@ export function RegistrarPosicion({
 
   const enviar = async () => {
     setEnviando(true);
+    setErrorRegistro(null);
     try {
       const entradaTs =
         origen === 'radar'
@@ -278,6 +309,7 @@ export function RegistrarPosicion({
         nota,
         ficticia: esReplayFicticio ? true : ficticia,
         condiciones_cierre: esPromediar ? null : { ...condiciones, marco_eval: '' },
+        plan_entrada: planVigente,
         promediar_pos_id: esPromediar && posProm ? posProm.id : null,
         ignorar_limites_riesgo: forzarRiesgo,
         permitir_fuera_mercado: fueraMercado,
@@ -296,7 +328,9 @@ export function RegistrarPosicion({
       setFueraMercado(false);
       onExito(r.mensaje);
     } catch (e) {
-      onError(e instanceof Error ? e.message : 'No se pudo registrar la posición.');
+      const motivo = e instanceof Error ? e.message : 'No se pudo registrar la posición.';
+      setErrorRegistro(motivo);
+      onError(motivo);
     } finally {
       setEnviando(false);
     }
@@ -504,6 +538,8 @@ export function RegistrarPosicion({
               />
             </SimpleGrid>
 
+            <PlanEntradaLinea plan={planVigente} cantidad={qtyEfectiva} onUsar={(acc) => usarAcciones(acc, precioEntrada)} />
+
             {modoTamano === 'Monto ($)' && calcMonto?.caption ? (
               <Text size="xs" c="dimmed">
                 {calcMonto.caption}
@@ -598,10 +634,11 @@ export function RegistrarPosicion({
             ) : null}
 
             {paramsRiesgo?.gestion_riesgo_activa ? (
-              <Text size="xs" c="dimmed">
+              <Text size="xs" c={superaCapital && !forzarRiesgo ? 'red' : 'dimmed'}>
                 💵 Inversión{esPromediar ? ' extra' : ''}: <b>{fmtPrecio(precioEntrada * qtyEfectiva)}</b> ·{' '}
                 {ficticia ? 'Disponible (ficticio)' : 'Disponible'}: <b>{fmtPrecio(capDisp)}</b> · Tope/op (
                 {Math.round(paramsRiesgo.exposicion_max_pct)}%): <b>{fmtPrecio(topeOp)}</b>
+                {superaCapital && !forzarRiesgo ? ' · No te alcanza el capital disponible' : ''}
               </Text>
             ) : null}
 
@@ -664,6 +701,11 @@ export function RegistrarPosicion({
               />
             ) : null}
 
+            {errorRegistro ? (
+              <Alert color="red" variant="light" py={6} withCloseButton onClose={() => setErrorRegistro(null)}>
+                {errorRegistro}
+              </Alert>
+            ) : null}
             <Button loading={enviando} disabled={botonDeshabilitado} onClick={() => void enviar()}>
               {labelBoton}
             </Button>

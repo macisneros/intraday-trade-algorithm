@@ -75,12 +75,88 @@ def _unir_marcos(requeridos, intra: dict, diario: dict) -> dict:
     return datos_mtf
 
 
+def _tickers_con_posicion() -> list[str]:
+    """Activos con posición abierta (real o ficticia), estén o no en el Radar."""
+    try:
+        from positions_manager import PositionManager
+
+        return sorted(
+            {
+                str(p.get("ticker", "")).strip().upper()
+                for p in PositionManager.cargar_posiciones()
+                if str(p.get("estado", "")).upper() == "ABIERTA"
+            }
+            - {""}
+        )
+    except Exception:
+        return []
+
+
 def tickers_requeridos(params: dict, foto: dict | None = None) -> list[str]:
-    """Mismos activos que descarga la interfaz: los de la lista + posiciones abiertas + SPY."""
+    """Activos que se descargan: los de la lista + posiciones abiertas + SPY.
+
+    Los de posiciones abiertas van siempre, aunque los quites del Radar: sin velas no se vigilarían su Stop ni sus
+    avisos. No aparecen en el Cuadro ni generan señales (eso solo mira la lista)."""
     # Mismo orden que ui/market_service.py (activos ordenados + extras + SPY): el Cuadro sale idéntico.
     tickers = sorted({str(t).strip().upper() for t in (params.get("tickers") or []) if str(t).strip()})
     extras = [str(t).strip().upper() for t in ((foto or {}).get("extra_tickers") or []) if str(t).strip()]
-    return list(dict.fromkeys(tickers + extras + ["SPY"]))
+    return list(dict.fromkeys(tickers + extras + _tickers_con_posicion() + ["SPY"]))
+
+
+# Respaldo de velas intradía: cuánto pueden ir por detrás de los demás activos (6 velas de 5m = 30 min).
+MAX_VELAS_RESPALDO = 6
+
+
+def _atraso_velas(marcos, referencia: pd.DataFrame) -> int | None:
+    """Velas de 5m que le faltan a `marcos` respecto a `referencia`; None si no tiene velas de 5m."""
+    df = marcos.get("5m") if isinstance(marcos, dict) else None
+    if not isinstance(df, pd.DataFrame) or df.empty:
+        return None
+    try:
+        return int((referencia.index > df.index[-1]).sum())
+    except TypeError:
+        return None
+
+
+def _completar_intradia(intra: dict, requeridos, previa: dict, config_desc: list) -> dict:
+    """Rellena con sus velas anteriores los activos que Yahoo no devolvió en esta descarga.
+
+    Sin ellas, el activo desaparecería del Cuadro y dejarían de vigilarse su Stop y sus avisos. Solo valen velas con
+    la misma configuración y hasta `MAX_VELAS_RESPALDO` por detrás de los demás (así también sirven las del cierre
+    anterior en la apertura). En cada bloque se vuelve a pedir el activo."""
+    faltan = [t for t in requeridos if t not in intra]
+    if not faltan:
+        return intra
+    nuevas = [m["5m"] for m in intra.values() if isinstance(m.get("5m"), pd.DataFrame) and not m["5m"].empty]
+    if not nuevas:
+        return intra
+    referencia = max(nuevas, key=lambda d: d.index[-1])
+
+    elegidas: dict[str, tuple[int, dict]] = {}
+
+    def _buscar(fuente) -> None:
+        if not isinstance(fuente, dict) or fuente.get("config") != config_desc or not fuente.get("intra"):
+            return
+        for t in faltan:
+            marcos = fuente["intra"].get(t)
+            atraso = _atraso_velas(marcos, referencia)
+            if atraso is not None and atraso <= MAX_VELAS_RESPALDO and (t not in elegidas or atraso < elegidas[t][0]):
+                elegidas[t] = (atraso, marcos)
+
+    _buscar(previa)
+    if any(t not in elegidas or elegidas[t][0] > 1 for t in faltan):
+        # Motor recién abierto o descarga pedida desde la app: las últimas velas publicadas.
+        meta = motor_estado.leer_meta_datos_vivo() or {}
+        if meta.get("id"):
+            _buscar(motor_estado.leer_datos_vivo(str(meta["id"])))
+    sin_respaldo = [t for t in faltan if t not in elegidas]
+    _log.warning(
+        "Yahoo no devolvió velas intradía de %s%s%s.",
+        ", ".join(faltan),
+        f"; se usan las anteriores para {', '.join(elegidas)}" if elegidas else "",
+        f"; sin velas: {', '.join(sin_respaldo)}" if sin_respaldo else "",
+    )
+    return {**intra, **{t: m for t, (_, m) in elegidas.items()}}
 
 
 def descargar_datos(
@@ -134,6 +210,11 @@ def descargar_datos(
             cache_raw=raw_dict,
         ) or {}
         memoria["raw_5m"] = {"slot_bloque": slot_raw, "datos": raw_dict}
+        if not intra:
+            # Yahoo no devolvió nada: no se publica y queda lo último que había (el motor avisa de que no
+            # consiguió descargar velas) en vez de vaciar el Cuadro.
+            return {}
+        intra = _completar_intradia(intra, requeridos, previa, config_desc)
 
     ttl_diario = max(60, int(getattr(config, "TTL_HISTORICO_DIARIO_SEG", 1800)))
     bloque = int(time.time() // ttl_diario)
@@ -546,8 +627,10 @@ def _avisar_posiciones(notificador, params: dict, advisor, cuadro_est, marco: st
     from nucleo import salida_escalonada
 
     fracc = bool(params.get("permitir_fraccionadas", False))
+    # La salida por partes solo se sugiere con 💼 Gestión de Riesgo activada.
+    por_partes = bool(params.get("gestion_riesgo_activa", True))
     for ev in evaluaciones:
-        if isinstance(ev, dict) and ev.get("listo_breakeven"):
+        if por_partes and isinstance(ev, dict) and ev.get("listo_breakeven"):
             ev["aviso_salida_escalonada"] = salida_escalonada.texto_aviso_1r(
                 ev, fraccionadas=fracc, parciales=salida_escalonada.parciales_de(todas, ev)
             )

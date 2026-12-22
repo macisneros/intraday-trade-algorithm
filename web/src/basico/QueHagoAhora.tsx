@@ -19,11 +19,13 @@ import { ConfirmarEntrada, type ObjetivoEntrada } from "./ConfirmarEntrada";
 import { useModoInterfaz } from "../modo/useModoInterfaz";
 import { EVENTO_POSICIONES_CAMBIADAS, EVENTO_RECARGA_SENALES } from "./recargaSenales";
 import { CargaGrande } from "./CargaGrande";
-import type { FilaRadar, PosicionBasico, RadarResponse, TramoSalidaPos } from "../api/tipos";
+import { SalidaPosicion } from "./SalidaPosicion";
+import type { FilaRadar, PosicionBasico, RadarResponse } from "../api/tipos";
 import { useEventosWs } from "../api/useEventosWs";
 import { useMarcoGlobal } from "../marco/useMarcoGlobal";
 import { PosicionRapida } from "../radar/PosicionRapida";
 import {
+  accionesTexto,
   direccionDe,
   esDesacelerando,
   explicarLuz,
@@ -127,10 +129,6 @@ function leerPlanEntrada(valor: unknown): PlanEntrada | null {
     : null;
 }
 
-function accionesTexto(n: number): string {
-  return Number.isInteger(n) ? String(n) : n.toFixed(n >= 1 ? 2 : 4);
-}
-
 /** «Cómo entrar»: todo de una vez o en 2–3 partes, con el porqué. */
 function ComoEntrar({ plan }: { plan: PlanEntrada }) {
   const titulo =
@@ -229,63 +227,6 @@ function ComoSalir({ salida }: { salida: PlanSalida }) {
 }
 
 /** Contenido de una señal: en la tarjeta (resumen) o en «Ver detalles» (con «Cómo entrar» y «Cómo salir»). */
-/** «Cómo salir» de tu operación abierta: a qué precio cerrar cada parte, con lo ya hecho marcado. */
-function SalidaPosicion({ pos }: { pos: PosicionBasico }) {
-  const salida = pos.salida;
-  if (!salida?.tramos.length) return null;
-  const varias = salida.partes > 1;
-  const linea = (t: TramoSalidaPos) => {
-    if (t.estado === "omitida") return <>➖ {t.cuando}: no cerraste nada, solo subiste el Stop</>;
-    const stop =
-      t.stop_despues != null && !t.stop_hecho ? (
-        <>
-          {" "}
-          → {t.stop_despues_texto}: <b>{dinero(t.stop_despues)}</b>
-        </>
-      ) : null;
-    if (t.estado === "hecha")
-      return (
-        <>
-          ✅ {t.cuando}: cerraste {accionesTexto(t.cerradas)} acciones{stop}
-        </>
-      );
-    return (
-      <>
-        {t.acciones > 0 ? (
-          <>
-            <b>{accionesTexto(t.acciones)} acciones</b> ·{" "}
-          </>
-        ) : null}
-        {t.cuando} en <b>{dinero(t.precio)}</b>
-        {stop}
-      </>
-    );
-  };
-  return (
-    <Card withBorder radius="sm" padding="xs" bg="dark.6">
-      <Stack gap={4}>
-        <Tooltip
-          label="Calculado con tu precio medio, tu Stop inicial, tu objetivo y tus acciones. Lo que ya cerraste en cada paso sale marcado."
-          multiline
-          w={300}
-          withArrow
-          openDelay={250}
-        >
-          <Text size="sm" fw={700} style={{ cursor: "help" }}>
-            🏁 Cómo salir: {varias ? `en ${salida.partes} partes` : "todo en el objetivo"}
-          </Text>
-        </Tooltip>
-        {salida.tramos.map((t) => (
-          <Text size="sm" key={t.parte} c={t.estado === "pendiente" ? undefined : "dimmed"}>
-            {varias ? `${t.parte}. ` : ""}
-            {linea(t)}
-          </Text>
-        ))}
-      </Stack>
-    </Card>
-  );
-}
-
 /** Tu operación abierta: acciones, precio medio, resultado, Stop y objetivo (no los de la señal). */
 function DatosPosicion({ pos }: { pos: PosicionBasico }) {
   const pnl = typeof pos.pnl_usd === "number" ? pos.pnl_usd : null;
@@ -557,7 +498,7 @@ function LineaEnCurso({ a, antes, resumen = false }: { a: AccionesSenal; antes?:
   );
 }
 
-/** Lo que toca hacer en tu operación: avisos de +1R / +2R y la parte pendiente con «✅ Entré» / «✋ No pondré más partes». */
+/** Lo que toca hacer en tu operación: avisos de salida y la parte pendiente con «✅ Entré» / «✋ No pondré más partes». */
 function EstadoPosicion({
   ticker,
   a,
@@ -587,7 +528,7 @@ function EstadoPosicion({
     <Stack gap={6}>
       {pos.aviso_2r ? (
         <Alert color="green" variant="light" p="xs">
-          <Text size="sm">🛡️ Llegó a +2R. {pos.aviso_2r}</Text>
+          <Text size="sm">🛡️ {pos.aviso_2r}</Text>
           <Text size="xs" c="dimmed">
             Hazlo en tu broker y regístralo en 💼 Mis operaciones.
           </Text>

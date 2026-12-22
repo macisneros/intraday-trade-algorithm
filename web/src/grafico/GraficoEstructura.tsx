@@ -702,6 +702,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
               precio={datos?.ultimo_cierre ?? null}
               swing={esSwing}
               posiciones={posicionesBasico}
+              gestion={radarMarco.gestion_riesgo_activa !== false}
               onCambiarMarco={cambiarMarcoGlobal}
             />
           ) : null}

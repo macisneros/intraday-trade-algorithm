@@ -55,10 +55,17 @@ def es_mercado_abierto_ny(
     dt_ny = asegurar_hora_ny(ahora_ny)
     if dt_ny.weekday() >= 5:
         return False
+    from nucleo import sesion_bolsa
+
+    if sesion_bolsa.festivo(dt_ny):
+        return False
     hora = dt_ny.time()
+    # 16:00 / 20:00 un día normal; antes si la bolsa cierra temprano.
     if incluir_extendido:
-        return dt_time(4, 0) <= hora < dt_time(20, 5)
-    return dt_time(9, 30) <= hora < dt_time(16, 5)
+        fin = sesion_bolsa.hora_cierre_extendido(dt_ny)
+        return dt_time(4, 0) <= hora < fin.replace(minute=fin.minute + 5)
+    fin = sesion_bolsa.hora_cierre(dt_ny)
+    return dt_time(9, 30) <= hora < fin.replace(minute=fin.minute + 5)
 
 
 def calcular_slot_sincronizacion(
@@ -193,8 +200,11 @@ def vela_5m_esperada_cerrada(
     Fuera de horario operativo (o antes de las 09:35 / 04:05) devuelve None.
     """
     dt_ny = asegurar_hora_ny(ahora_ny)
-    if dt_ny.weekday() >= 5:
+    from nucleo import sesion_bolsa
+
+    if dt_ny.weekday() >= 5 or sesion_bolsa.festivo(dt_ny):
         return None
+    fin_sesion = sesion_bolsa.hora_cierre_extendido(dt_ny) if incluir_extendido else sesion_bolsa.hora_cierre(dt_ny)
 
     ref = pd.Timestamp(dt_ny) - pd.Timedelta(seconds=max(0, int(buffer_seg)))
     if ref.date() != dt_ny.date():
@@ -202,14 +212,13 @@ def vela_5m_esperada_cerrada(
 
     hora_ref = ref.time()
     inicio_check = dt_time(4, 5) if incluir_extendido else dt_time(9, 35)
-    fin_check = dt_time(20, 15) if incluir_extendido else dt_time(16, 15)
+    fin_check = fin_sesion.replace(minute=fin_sesion.minute + 15)
     if not (inicio_check <= hora_ref <= fin_check):
         return None
 
     cierre_esperado = ref.floor("5min")
-    cierre_max_hora = 20 if incluir_extendido else 16
     cierre_max = cierre_esperado.replace(
-        hour=cierre_max_hora, minute=0, second=0, microsecond=0
+        hour=fin_sesion.hour, minute=fin_sesion.minute, second=0, microsecond=0
     )
     if cierre_esperado > cierre_max:
         cierre_esperado = cierre_max

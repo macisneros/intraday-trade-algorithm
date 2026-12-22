@@ -788,8 +788,10 @@ def _construir_series_historicas(
             if advisor.exigir_alineacion_mtf
             else 1.0
         )
+        fecha_ref = df_win.index[i].strftime("%Y-%m-%d") if isinstance(df_win.index, pd.DatetimeIndex) else None
         if i == n - 1 and getattr(advisor, "hora_ref_macro", None):
             hora_ref = str(advisor.hora_ref_macro)
+            fecha_ref = getattr(advisor, "fecha_ref_macro", None)
         elif marco == "4h" and isinstance(df_win.index, pd.DatetimeIndex):
             hora_ref = df_win.index[i].strftime("%H:%M")
         elif es_swing or not isinstance(df_win.index, pd.DatetimeIndex):
@@ -801,6 +803,7 @@ def _construir_series_historicas(
             score_base=sb,
             hora_ny_str=hora_ref,
             ticker=ticker,
+            fecha_ny=fecha_ref,
         )
         if es_lateral_arr[i]:
             reg_i = "LATERAL"

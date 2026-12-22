@@ -109,3 +109,8 @@ export function dinero(valor: unknown): string {
   const t = texto(valor);
   return t === '—' || t.startsWith('$') ? t : `$${t}`;
 }
+
+/** Acciones: enteras tal cual; fraccionadas con 2 decimales (4 si es menos de una). */
+export function accionesTexto(n: number): string {
+  return Number.isInteger(n) ? String(n) : n.toFixed(n >= 1 ? 2 : 4);
+}

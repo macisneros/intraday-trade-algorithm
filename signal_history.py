@@ -597,6 +597,9 @@ class SignalHistoryManager:
 
         eventos_raw = params.get("eventos_macro") or []
         eventos_activos: list[dict] = []
+        from nucleo.eventos_macro import cuenta_ese_dia, momento
+
+        hoy_ev = momento(params).date().isoformat()
         if isinstance(eventos_raw, pd.DataFrame):
             eventos_iter = eventos_raw.to_dict(orient="records")
         elif isinstance(eventos_raw, list):
@@ -606,7 +609,7 @@ class SignalHistoryManager:
         for ev in eventos_iter:
             if not isinstance(ev, dict):
                 continue
-            if _parsear_bool(ev.get("activo", False), False):
+            if _parsear_bool(ev.get("activo", False), False) and cuenta_ese_dia(ev, hoy_ev):
                 eventos_activos.append(
                     {
                         "hora_ny": str(ev.get("hora_ny", "")).strip(),

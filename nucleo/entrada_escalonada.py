@@ -60,10 +60,12 @@ def motivos_cautela(
     resultados: str = "",
     contar_probabilidad: bool = True,
     mercado: str = "",
+    evento: str = "",
 ) -> list[str]:
     """Motivos (en lenguaje sencillo) para no entrar con todo de una vez.
 
-    `mercado`: motivo del 🤖 Contexto Macro automático (volatilidad alta o señal contra el día), "" si no hay."""
+    `mercado`: motivo del 🤖 Contexto Macro automático (volatilidad alta o señal contra el día), "" si no hay.
+    `evento`: dato o decisión importante de hoy que afecta al activo (`nucleo/eventos_macro.py`)."""
     motivos: list[str] = []
     compra = direccion == "COMPRA"
     ext = _num(ext_atr)
@@ -82,6 +84,8 @@ def motivos_cautela(
         motivos.append(f"presenta resultados {resultados}")
     if mercado:
         motivos.append(str(mercado))
+    if evento:
+        motivos.append(str(evento))
     if not contar_probabilidad:
         pass
     elif prob_pct is None:
@@ -149,6 +153,7 @@ def sugerir_entrada(
     resultados: str = "",
     contar_probabilidad: bool = True,
     mercado: str = "",
+    evento: str = "",
     atr: float | None = None,
     vwap: float | None = None,
     ema9: float | None = None,
@@ -164,7 +169,7 @@ def sugerir_entrada(
     motivos = motivos_cautela(
         direccion=direccion, veredicto=veredicto, ext_atr=ext_atr, espacio=espacio,
         regimen=regimen, impulso=impulso, prob_pct=prob_pct, resultados=resultados,
-        contar_probabilidad=contar_probabilidad, mercado=mercado,
+        contar_probabilidad=contar_probabilidad, mercado=mercado, evento=evento,
     )
     partes = 1 if not motivos else (2 if len(motivos) == 1 else 3)
     # Sin acciones suficientes para repartir (sin fraccionadas) se reduce el número de partes.
@@ -226,6 +231,24 @@ def sugerir_entrada(
         "riesgo_max_usd": riesgo_max,
         "stop": round(sl_v, 2),
         "resumen": resumen,
+    }
+
+
+def reescalar_plan(plan: dict | None, acciones, fraccionadas: bool = False) -> dict | None:
+    """Mismo plan (partes, condiciones y motivos) repartido sobre otro total de acciones: el del formulario de alta."""
+    acc = _num(acciones)
+    tramos = (plan or {}).get("tramos") or []
+    if not tramos or not acc or acc <= 0:
+        return None
+    partes = len(tramos)
+    if not fraccionadas:
+        partes = max(1, min(partes, int(round(acc))))
+    pcts = REPARTO_PARTES[partes]
+    cantidades = _repartir(acc, pcts, fraccionadas)
+    return {
+        "partes": partes,
+        "motivos": list(plan.get("motivos") or []),
+        "tramos": [{**t, "pct": p, "acciones": c} for t, p, c in zip(tramos, pcts, cantidades)],
     }
 
 

@@ -2,6 +2,8 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 
+from nucleo.eventos_macro import cuenta_ese_dia, momento
+
 
 class ContextoMercadoMixin:
     """Evalúa filtro 1D, alineación MTF, multiplicadores de entorno y eventos macro."""
@@ -954,7 +956,7 @@ class ContextoMercadoMixin:
         return bool(valor)
 
     def _en_ventana_evento_macro(
-        self, hora_ny_str: str, ticker: str
+        self, hora_ny_str: str, ticker: str, fecha_ny: str | None = None
     ) -> tuple[bool, str, float]:
         if self.eventos_macro is None:
             return False, "", 1.0
@@ -968,6 +970,7 @@ class ContextoMercadoMixin:
 
         min_actual = self._parsear_minutos_hora(hora_ny_str)
         tk_up = ticker.strip().upper()
+        fecha_ref = fecha_ny or momento().date().isoformat()
         prioridad_impacto = {"ALTO": 3, "MEDIO": 2, "BAJO": 1}
         mejor_coincidencia: tuple[int, float, str, float] | None = None
 
@@ -975,6 +978,8 @@ class ContextoMercadoMixin:
             if not isinstance(ev, dict):
                 continue
             if not self._es_booleano_verdadero(ev.get("activo", False)):
+                continue
+            if not cuenta_ese_dia(ev, fecha_ref):
                 continue
 
             impacto = str(ev.get("impacto", "ALTO")).strip().upper()
@@ -1040,6 +1045,7 @@ class ContextoMercadoMixin:
         modo_macro: str = "NORMAL",
         bloquear_evento_macro: bool = False,
         minutos_aviso_previo: int = 30,
+        fecha_ref: str | None = None,
     ) -> str:
         """Genera un aviso compacto para el tablero si hay pausa activa o un evento en curso/próximo (<=30 min)."""
         if not contexto_macro_activo:
@@ -1067,6 +1073,8 @@ class ContextoMercadoMixin:
             if not isinstance(ev, dict):
                 continue
             if not cls._es_booleano_verdadero(ev.get("activo", False)):
+                continue
+            if not cuenta_ese_dia(ev, fecha_ref or momento().date().isoformat()):
                 continue
             impacto = str(ev.get("impacto", "ALTO")).strip().upper()
             if impacto not in prio_imp:
@@ -1123,13 +1131,14 @@ class ContextoMercadoMixin:
         score_base: float,
         hora_ny_str: str,
         ticker: str,
+        fecha_ny: str | None = None,
     ) -> tuple[float, bool, str]:
         if not getattr(self, "contexto_macro_activo", True):
             return 1.0, False, "DESACTIVADO"
 
         pausa_tk = self._pausa_activa_para_ticker(ticker)
         en_ventana, detalle_ev, mult_ev = self._en_ventana_evento_macro(
-            hora_ny_str, ticker
+            hora_ny_str, ticker, fecha_ny
         )
 
         if pausa_tk:

@@ -387,7 +387,8 @@ def leer_vista_marco(cfg: dict, marco: str) -> dict:
     favoritos = list(
         dict.fromkeys(str(t).strip().upper() for t in (cfg.get("favoritos_ejecucion") or []) if str(t).strip())
     )
-    disponibles = list(dict.fromkeys([*tickers_radar, *favoritos, *tickers_pos]))
+    # Los de posiciones abiertas van aparte: fuera del Radar solo se eligen en los avisos de posiciones.
+    disponibles = list(dict.fromkeys([*tickers_radar, *favoritos]))
 
     return {
         "marco": marco,

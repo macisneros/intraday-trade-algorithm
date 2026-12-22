@@ -393,6 +393,8 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
                   replayOperacionesFicticias={datos.replay_operaciones_ficticias ?? false}
                   replayTsIso={datos.replay_ts_iso ?? ''}
                   onRegistrada={() => void cargar(true)}
+                  conPlanEntrada
+                  abiertas={datos.posiciones_basico ?? []}
                 />
               )}
             </Accordion.Panel>

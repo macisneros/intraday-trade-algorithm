@@ -460,7 +460,9 @@ def obtener_grafico(
     elif activos_avisos.strip():
         lista_av = [x.strip().upper() for x in activos_avisos.split(",") if x.strip()]
     else:
-        lista_av = list(datos_mtf.keys())
+        # Se descargan también los activos con posición abierta fuera del Radar: aquí no se avisan.
+        en_radar = {str(t).strip().upper() for t in (params_eff.get("tickers") or [])} | {tk}
+        lista_av = [t for t in datos_mtf if t in en_radar]
 
     avisos_out = grafico_calculos.construir_avisos_grafico(
         cuadro_est=cuadro_est,

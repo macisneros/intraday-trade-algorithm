@@ -1,8 +1,6 @@
 import type { ReactNode } from 'react';
 import {
-  ActionIcon,
   Button,
-  Checkbox,
   Divider,
   Group,
   MultiSelect,
@@ -12,7 +10,6 @@ import {
   Stack,
   Switch,
   Text,
-  TextInput,
   Tooltip,
 } from '@mantine/core';
 import type { EventoMacro, MacroResponse } from '../api/tipos';
@@ -26,8 +23,6 @@ interface Props {
   onCambio: (parcial: Valores) => void;
   errores: Record<string, string>;
 }
-
-const FILA_NUEVA: EventoMacro = { activo: false, hora_ny: '08:30', evento: 'Dato Macro', impacto: 'ALTO', activos: 'TODOS', todo_el_dia: false };
 
 function Ayuda({ texto, children }: { texto?: string; children: ReactNode }) {
   if (!texto) return <>{children}</>;
@@ -47,7 +42,6 @@ export function SeccionMacro({ valores: v, meta, onCambio, errores }: Props) {
   const tickersPausa = (v.tickers_pausa_noticia as string[] | undefined) ?? [];
   const eventos = (v.eventos_macro as EventoMacro[] | undefined) ?? [];
   const activas = eventos.filter((e) => e.activo).length;
-  const todoDia = eventos.filter((e) => e.activo && e.todo_el_dia).length;
   const hayEventosOModo = activas > 0 || v.modo_macro === 'EVENTO_PROXIMO';
   const hayReduccion = hayEventosOModo || pausa;
   const opcionesPausa = [...new Set([...meta.activos_disponibles, ...tickersPausa])];
@@ -56,8 +50,6 @@ export function SeccionMacro({ valores: v, meta, onCambio, errores }: Props) {
     disabled: deshab || !pausa || alcance !== 'Solo activos indicados',
     onAplicar: (tks) => onCambio({ tickers_pausa_noticia: tks }),
   });
-  const setEvento = (i: number, parcial: Partial<EventoMacro>) =>
-    onCambio({ eventos_macro: eventos.map((e, j) => (j === i ? { ...e, ...parcial } : e)) });
 
   return (
     <Stack gap="xs">
@@ -158,51 +150,17 @@ export function SeccionMacro({ valores: v, meta, onCambio, errores }: Props) {
       ) : null}
 
       <Divider label={<b>Horario de datos y noticias programadas</b>} labelPosition="left" />
-      <Ayuda texto="Si está activo, bloquea las señales (ESPERAR (EVENTO MACRO)) durante la ventana de cualquier evento marcado como Activa abajo o en modo Evento próximo.">
+      <Ayuda texto="Si está activo, bloquea las señales (ESPERAR (EVENTO MACRO)) durante la ventana de cualquier evento activo de la pestaña Eventos o en modo Evento próximo.">
         <Switch label="Pausar señales cerca de eventos programados" checked={Boolean(v.bloquear_evento_macro)} disabled={deshab} onChange={(e) => onCambio({ bloquear_evento_macro: e.currentTarget.checked })} />
       </Ayuda>
       {!deshab && Boolean(v.bloquear_evento_macro) && !hayEventosOModo ? (
         <Text size="xs" c="dimmed">
-          ℹ️ Marca al menos un evento como <b>Activa</b> abajo para que esta pausa actúe.
+          ℹ️ Activa al menos un evento en la pestaña <b>Eventos</b> para que esta pausa actúe.
         </Text>
       ) : null}
       <Text size="xs" c="dimmed">
-        Hora de referencia (NY): {meta.hora_ny}
+        📅 Los eventos se ven y editan en la pestaña <b>Eventos</b>, en el borde derecho (activos: {activas}).
       </Text>
-      <Stack gap={6} aria-label="Eventos programados" role="list">
-        {eventos.map((e, i) => (
-          <Paper key={i} withBorder p={6} radius="sm" role="listitem">
-            <Group gap={6} wrap="nowrap" align="center">
-              <Checkbox size="xs" label="Activa" aria-label={`Activa fila ${i + 1}`} checked={e.activo} disabled={deshab} onChange={(x) => setEvento(i, { activo: x.currentTarget.checked })} />
-              <TextInput size="xs" w={64} placeholder="Hora NY" aria-label={`Hora NY fila ${i + 1}`} value={e.hora_ny} disabled={deshab} onChange={(x) => setEvento(i, { hora_ny: x.currentTarget.value })} />
-              <Select size="xs" w={84} aria-label={`Impacto fila ${i + 1}`} data={['ALTO', 'MEDIO', 'BAJO']} value={e.impacto} allowDeselect={false} disabled={deshab} onChange={(x) => x && setEvento(i, { impacto: x })} />
-              <Checkbox size="xs" label="Todo el día" aria-label={`Todo el día fila ${i + 1}`} checked={e.todo_el_dia} disabled={deshab} onChange={(x) => setEvento(i, { todo_el_dia: x.currentTarget.checked })} />
-              <ActionIcon ml="auto" variant="subtle" color="red" size="sm" aria-label={`Quitar fila ${i + 1}`} disabled={deshab} onClick={() => onCambio({ eventos_macro: eventos.filter((_, j) => j !== i) })}>
-                ✕
-              </ActionIcon>
-            </Group>
-            <Group gap={6} wrap="nowrap" mt={4}>
-              <TextInput size="xs" style={{ flex: 3 }} placeholder="Evento" aria-label={`Evento fila ${i + 1}`} value={e.evento} disabled={deshab} onChange={(x) => setEvento(i, { evento: x.currentTarget.value })} />
-              <Tooltip label="Usa TODOS o tickers separados por coma (ej: SPY, QQQ, AAPL)." withArrow>
-                <TextInput size="xs" style={{ flex: 2 }} placeholder="Activos" aria-label={`Activos fila ${i + 1}`} value={e.activos} disabled={deshab} onChange={(x) => setEvento(i, { activos: x.currentTarget.value.toUpperCase() })} />
-              </Tooltip>
-            </Group>
-          </Paper>
-        ))}
-      </Stack>
-      {errores.eventos_macro ? (
-        <Text size="xs" c="red">
-          {errores.eventos_macro}
-        </Text>
-      ) : null}
-      <Group justify="space-between">
-        <Button size="compact-xs" variant="light" disabled={deshab} onClick={() => onCambio({ eventos_macro: [...eventos, { ...FILA_NUEVA }] })}>
-          ➕ Agregar evento
-        </Button>
-        <Text size="xs" c="dimmed">
-          Activas: {activas} (todo el día: {todoDia}). Guarda con 💾 Guardar.
-        </Text>
-      </Group>
       <NumberInput
         label="Minutos antes y después del evento"
         min={5}

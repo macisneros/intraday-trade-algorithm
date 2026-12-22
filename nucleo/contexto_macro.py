@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 
+from nucleo.eventos_macro import fecha_valida
 from nucleo.esquema_heatmaps_macro import ALIAS_ESCENAS_MACRO, ESCENAS_MACRO, escena_desde_cfg, normalizar_df_eventos
 
 MODOS = ("NORMAL", "RIESGO_ON", "RIESGO_OFF", "EVENTO_PROXIMO")
@@ -33,6 +34,7 @@ CLAVES = (
 _REGEX_TICKER = re.compile(r"^[A-Z0-9][A-Z0-9.\-=^]{0,14}$")
 _REGEX_HORA = re.compile(r"^([01]?\d|2[0-3]):[0-5]\d$")
 MAX_EVENTOS = 50
+MAX_TEXTO_ACTIVOS = 400
 
 
 def lista_tickers(texto) -> list[str]:
@@ -91,8 +93,13 @@ def _eventos(raw) -> list[dict]:
         imp = str(ev.get("impacto", "") or "").strip().upper()
         if imp and imp not in IMPACTOS:
             raise ValueError(f"fila {i}: impacto válido ALTO, MEDIO o BAJO")
+        fecha = str(ev.get("fecha", "") or "").strip()
+        if fecha and not fecha_valida(fecha):
+            raise ValueError(f"fila {i}: la fecha debe ser AAAA-MM-DD")
+        if len(str(ev.get("auto_id", "") or "")) > 40:
+            raise ValueError(f"fila {i}: formato inválido")
         for campo in ("evento", "activos"):
-            if len(str(ev.get(campo, "") or "")) > 120:
+            if len(str(ev.get(campo, "") or "")) > (MAX_TEXTO_ACTIVOS if campo == "activos" else 120):
                 raise ValueError(f"fila {i}: «{campo}» es demasiado largo")
         for campo in ("activo", "todo_el_dia"):
             if campo in ev and not isinstance(ev[campo], bool):

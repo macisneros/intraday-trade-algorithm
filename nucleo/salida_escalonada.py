@@ -5,8 +5,9 @@ Regla fija y sencilla, sin Streamlit:
 - Objetivo < +1.5R (o una sola acción sin fraccionadas) → **todo en el objetivo** (escalonar no compensa).
 - Objetivo de +1.5R a < +3R → **2 partes**: la mitad en **+1R** (y el Stop pasa a **breakeven**) y el resto
   en el **objetivo**, protegido por el Stop dinámico.
-- Objetivo ≥ +3R → **3 partes**: un tercio en **+1R** (Stop a breakeven), un tercio en **+2R** (Stop a +1R)
-  y el resto en el **objetivo** con Stop dinámico.
+- Objetivo ≥ +3R → **3 partes**: un tercio en **+1R** (Stop a breakeven), un tercio a **mitad de camino** entre
+  +1R y el objetivo (Stop a +1R; +2R con objetivo +3R, +5.5R con +10R) y el resto en el **objetivo** con Stop
+  dinámico.
 
 El Stop inicial y el total de acciones no cambian. Se usa en la columna «Salida» del Cuadro, en «🪜 Cómo
 entrar» del modo básico y en el aviso «🛡️ +1R» de las posiciones abiertas.
@@ -18,6 +19,8 @@ import re
 
 OBJETIVO_MIN_2_PARTES = 1.5
 OBJETIVO_MIN_3_PARTES = 3.0
+# Los precios van a centavos: un objetivo configurado de +3R puede quedar en +2.9R y sigue contando como +3R.
+MARGEN_OBJETIVO_R = 0.15
 REPARTO_SALIDA: dict[int, tuple[int, ...]] = {1: (100,), 2: (50, 50), 3: (34, 33, 33)}
 # Un cierre parcial a mano cuenta como la parte de +1R / +2R desde este R; la parte se da por hecha con ese margen.
 R_MIN_PASO_1 = 0.5
@@ -54,11 +57,20 @@ def _fmt_r(v: float) -> str:
     return f"+{v:g}R"
 
 
+def r_segundo_paso(objetivo_r: float) -> float:
+    """R de la segunda venta en una salida en 3 partes: a mitad de camino entre +1R y el objetivo.
+
+    Se ajusta al cuarto de R más próximo si solo lo separa el redondeo a centavos (+1.98R → +2R)."""
+    medio = (1.0 + float(objetivo_r)) / 2.0
+    cuarto = round(medio * 4.0) / 4.0
+    return cuarto if abs(cuarto - medio) <= 0.08 else round(medio, 2)
+
+
 def numero_partes(objetivo_r: float, acciones: float, fraccionadas: bool) -> int:
     partes = 1
-    if objetivo_r >= OBJETIVO_MIN_3_PARTES:
+    if objetivo_r >= OBJETIVO_MIN_3_PARTES - MARGEN_OBJETIVO_R:
         partes = 3
-    elif objetivo_r >= OBJETIVO_MIN_2_PARTES:
+    elif objetivo_r >= OBJETIVO_MIN_2_PARTES - MARGEN_OBJETIVO_R:
         partes = 2
     if not fraccionadas:
         partes = max(1, min(partes, int(round(acciones))))
@@ -105,7 +117,7 @@ def sugerir_salida(
     else:
         pasos = [(1.0, round(precio_v, 2), "Stop a breakeven (tu precio de entrada)")]
         if partes == 3:
-            pasos.append((2.0, nivel(1.0), "Stop a +1R"))
+            pasos.append((r_segundo_paso(objetivo_r), nivel(1.0), "Stop a +1R"))
         for i, (mult, stop_nuevo, texto_stop) in enumerate(pasos):
             tramos.append({
                 "parte": i + 1, "pct": REPARTO_SALIDA[partes][i], "acciones": cantidades[i], "r": mult,
@@ -173,7 +185,9 @@ def parciales_de(posiciones: list | None, pos: dict) -> list[dict]:
 
 
 def _paso_de(p: dict) -> int:
-    """Paso de la salida al que corresponde un cierre parcial: 1 (+1R), 2 (+2R) o 0 (ajeno al plan)."""
+    """Paso de la salida al que corresponde un cierre parcial: 1 (+1R), 2 (segunda venta) o 0 (ajeno al plan).
+
+    La segunda venta cuenta desde +1.5R aunque el plan la pusiera más lejos: si la adelantas, no se vuelve a pedir."""
     m = re.match(r"Salida escalonada: parte (\d)", str(p.get("nota") or ""))
     if m:  # Cerrada con el botón del aviso.
         return int(m.group(1))
@@ -190,7 +204,7 @@ def _paso_de(p: dict) -> int:
 
 
 def _cerradas_por_paso(parciales: list | None) -> tuple[float, float]:
-    """Acciones ya cerradas en el paso de +1R y en el de +2R.
+    """Acciones ya cerradas en el paso de +1R y en el de la segunda venta.
 
     Lo cerrado a mano cuenta desde +0.5R (al llegar el aviso el precio puede haber cedido algo); con menos, no se
     toma como parte de la salida escalonada."""
@@ -205,7 +219,7 @@ def _cerradas_por_paso(parciales: list | None) -> tuple[float, float]:
 def estado_salida(pos: dict, parciales: list | None = None, fraccionadas: bool = False) -> dict | None:
     """Plan de salida de una posición ABIERTA con lo que ya se hizo; None si faltan datos.
 
-    Mandan las acciones: el reparto se calcula sobre las abiertas más las ya cerradas en +1R / +2R, así que cerrar
+    Mandan las acciones: el reparto se calcula sobre las abiertas más las ya cerradas en cada paso, así que cerrar
     una parte no hace que se vuelva a pedir. Cada tramo lleva `estado`: "hecha" (ya cerraste esa parte),
     "omitida" (subiste el Stop sin cerrar nada) o "pendiente" (`acciones` = lo que falta), más `cerradas` y
     `stop_hecho`."""
@@ -306,19 +320,20 @@ def texto_aviso_1r(pos: dict, fraccionadas: bool = False, parciales: list | None
 def aviso_2r(
     pos: dict, ev: dict | None = None, fraccionadas: bool = False, parciales: list | None = None
 ) -> dict | None:
-    """«🛡️ +2R» de una salida en 3 partes: el Stop ya está en breakeven y el precio llegó a +2R → vender la
-    segunda parte (si no la cerraste ya) y subir el Stop a +1R. None si no toca (o ya está hecho)."""
+    """Segunda venta de una salida en 3 partes: el Stop ya está en breakeven y el precio llegó a su nivel
+    (`r_segundo_paso`: +2R con objetivo +3R) → vender la segunda parte (si no la cerraste ya) y subir el Stop a +1R.
+    `r` es ese nivel. None si no toca (o ya está hecho)."""
     ev = ev or {}
     compra = str(pos.get("direccion", "LONG")).upper() == "LONG"
     precio = _num(ev.get("precio_actual"))
     if not precio or ev.get("sl_tocado") or ev.get("tp_tocado"):
         return None
-    if max(_num(ev.get("r_actual")) or 0.0, _num(ev.get("mfe_r")) or 0.0) < 2.0:
-        return None
     est = estado_salida(pos, parciales, fraccionadas)
     if not est or est["partes"] < 3:
         return None
     t1, t2 = est["tramos"][0], est["tramos"][1]
+    if max(_num(ev.get("r_actual")) or 0.0, _num(ev.get("mfe_r")) or 0.0) < float(t2["r"]):
+        return None
     # Primer paso hecho (Stop en breakeven o mejor) y el segundo no (Stop aún por debajo de +1R).
     if not t1["stop_hecho"] or t2["stop_hecho"]:
         return None
@@ -329,6 +344,8 @@ def aviso_2r(
     return {
         "acciones_vender": t2["acciones"] if t2["estado"] == "pendiente" else 0.0,
         "nuevo_sl": nivel_1r,
+        "r": float(t2["r"]),
+        "nivel_texto": _fmt_r(float(t2["r"])),
         "texto": f"Salida escalonada: {_accion_cerrar(t2, est['fraccionadas'])} el Stop a +1R (${nivel_1r:,.2f}).",
     }
 
@@ -338,8 +355,9 @@ AYUDA_SALIDA = (
     f"- **Objetivo menor de +{OBJETIVO_MIN_2_PARTES:g}R** → todo en el objetivo (escalonar no compensa).\n"
     f"- **De +{OBJETIVO_MIN_2_PARTES:g}R a menos de +{OBJETIVO_MIN_3_PARTES:g}R** → 2 partes: la mitad en **+1R** "
     "y subes el Stop a **breakeven**; el resto en el objetivo o con Stop dinámico.\n"
-    f"- **+{OBJETIVO_MIN_3_PARTES:g}R o más** → 3 partes: un tercio en +1R (Stop a breakeven), un tercio en +2R "
-    "(Stop a +1R) y el resto en el objetivo.\n\n"
+    f"- **+{OBJETIVO_MIN_3_PARTES:g}R o más** → 3 partes: un tercio en +1R (Stop a breakeven), un tercio a mitad de "
+    "camino entre +1R y el objetivo (Stop a +1R) y el resto en el objetivo. La segunda venta sale en +2R con "
+    "objetivo +3R, o en +5.5R con +10R.\n\n"
     "Así, al llegar a +1R la operación ya **no puede acabar en pérdida**. A cambio, si el precio llega directo al "
     "objetivo ganas algo menos que saliendo de golpe. "
     "Es una regla orientativa, no una recomendación personalizada."

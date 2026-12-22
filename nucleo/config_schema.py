@@ -215,6 +215,8 @@ def _valores_por_defecto() -> dict:
         "cache_precargada": False,
         # Interfaz de la app React: «Avanzado» (todo) o «Básico» (vista simplificada; mismos cálculos).
         "modo_interfaz": "Avanzado",
+        # Marcos que en modo básico usan los filtros del modo avanzado en vez de un «Estilo».
+        "basico_marcos_avanzado": [],
         "solo_velas_cerradas": bool(
             getattr(config, "EVALUAR_SOLO_VELAS_CERRADAS", True)
         ),

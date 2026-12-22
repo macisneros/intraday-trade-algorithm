@@ -114,7 +114,15 @@ body {
   background: #323442;
 }
 
-.notif-pestana-borde.abierta {
+/* «Eventos» termina justo encima de «Notificaciones», mida lo que mida. */
+.eventos-pestana-borde {
+  top: auto;
+  bottom: calc(58vh + 8px);
+}
+
+/* Con un panel derecho abierto se corren las dos pestañas y los avisos flotantes. */
+.notif-pestana-borde.abierta,
+body:has(.notif-sidebar-derecho) .notif-pestana-borde {
   right: min(370px, calc(100vw - 44px));
 }
 
@@ -157,7 +165,8 @@ body {
   transition: right 180ms ease;
 }
 
-.notif-toast-stack.con-sidebar {
+.notif-toast-stack.con-sidebar,
+body:has(.notif-sidebar-derecho) .notif-toast-stack {
   right: calc(min(370px, calc(100vw - 44px)) + 40px);
 }
 

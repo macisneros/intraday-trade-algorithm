@@ -287,7 +287,7 @@ describe('BarraAjustes', () => {
     });
   });
 
-  it('el contexto macro sigue la escena y guarda los eventos como compartidos', async () => {
+  it('el contexto macro sigue la escena y se guarda como compartido', async () => {
     const user = userEvent.setup();
     renderBarra();
     await user.click(await screen.findByText('🌐 Contexto Macro y Eventos'));
@@ -297,8 +297,7 @@ describe('BarraAjustes', () => {
     await user.click(await screen.findByRole('option', { name: 'Pausa por noticia / dato' }));
     expect(screen.getByLabelText('Pausar señales cerca de eventos programados')).toBeChecked();
     expect(ventana).toBeEnabled();
-    await user.click(screen.getByLabelText('Activa fila 1'));
-    expect(screen.getByText('Activas: 1 (todo el día: 0). Guarda con 💾 Guardar.')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Activa fila 1')).not.toBeInTheDocument(); // la tabla vive en la pestaña Eventos
     await user.click(screen.getByRole('button', { name: /Guardar Configuración/ }));
     await waitFor(() => {
       const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
@@ -308,7 +307,6 @@ describe('BarraAjustes', () => {
           escena_macro: 'Pausa por noticia / dato',
           modo_macro: 'EVENTO_PROXIMO',
           bloquear_evento_macro: true,
-          eventos_macro: [{ ...MACRO.valores.eventos_macro[0], activo: true }],
         },
       });
     });

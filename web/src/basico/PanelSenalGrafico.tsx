@@ -204,6 +204,7 @@ function TuOperacion({
   fila,
   filaVista,
   marcoVista,
+  gestion,
   onCerrar,
 }: {
   ticker: string;
@@ -214,6 +215,7 @@ function TuOperacion({
   /** Fila del Radar en el marco que se está viendo. */
   filaVista: FilaRadar | null;
   marcoVista: string;
+  gestion: boolean;
   onCerrar: () => void;
 }) {
   const marcoOp = p.marco || marcoVista;
@@ -242,7 +244,7 @@ function TuOperacion({
           </Text>
           {p.id ? (
             <Button size="xs" variant="light" color="red" onClick={onCerrar}>
-              Cerrar todo o parte
+              {gestion ? 'Cerrar todo o parte' : 'Cerrar posición'}
             </Button>
           ) : null}
         </Group>
@@ -299,6 +301,7 @@ export function PanelSenalGrafico({
   swing,
   replay = false,
   posiciones,
+  gestion = true,
   onCambiarMarco,
 }: {
   ticker: string;
@@ -310,6 +313,8 @@ export function PanelSenalGrafico({
   /** Modo Replay: no se usa ni se guarda el seguimiento de la señal. */
   replay?: boolean;
   posiciones: PosicionGrafico[];
+  /** Gestión de riesgo activada; sin ella la posición solo se cierra entera. */
+  gestion?: boolean;
   onCambiarMarco: (m: string) => void;
 }) {
   const [cerrando, setCerrando] = useState<PosicionGrafico | null>(null);
@@ -363,6 +368,7 @@ export function PanelSenalGrafico({
           fila={filaDe(p.marco || marco)}
           filaVista={fila}
           marcoVista={marco}
+          gestion={gestion}
           onCerrar={() => setCerrando(p)}
         />
       ))}
@@ -376,6 +382,7 @@ export function PanelSenalGrafico({
             precio_entrada: cerrando.entrada ?? 0,
             precio_actual: precio,
           }}
+          soloTodo={!gestion}
           onCerrar={() => setCerrando(null)}
           onHecho={() => setCerrando(null)}
         />

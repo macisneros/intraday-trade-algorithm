@@ -265,6 +265,10 @@ export interface EventoMacro {
   impacto: string;
   activos: string;
   todo_el_dia: boolean;
+  /** «AAAA-MM-DD» (NY); vacía = todos los días. */
+  fecha?: string;
+  /** La agregó la app (nucleo/calendario_macro.py). */
+  auto_id?: string;
 }
 
 /** 🌐 Contexto Macro y Eventos guardado. */
@@ -275,6 +279,12 @@ export interface MacroResponse {
   etiquetas_sesgo: Record<string, string>;
   hora_ny: string;
   activos_disponibles: string[];
+  /** Por `auto_id`: los activos del Radar que más suelen moverse con ese evento. */
+  eventos_sensibles?: Record<string, string>;
+  /** Eventos de la app que quitaste y aún no han pasado (se pueden recuperar). */
+  eventos_quitados?: EventoMacro[];
+  /** Primera descarga del calendario en curso: los eventos aún están llegando. */
+  calendario_cargando?: boolean;
   /** Régimen que fija la escena «Automático» (null sin velas de SPY suficientes). */
   automatico?: { regimen: string; titulo: string; modo_macro: string; sesgo_macro: string; texto: string } | null;
 }
@@ -286,6 +296,8 @@ export interface AvanzadosMarco {
   gestion_riesgo_activa: boolean;
   marcos_superiores: string[];
   valores: Record<string, unknown>;
+  /** En modo básico, este marco usa los filtros del modo avanzado en vez de un «Estilo». */
+  basico_usa_avanzado?: boolean;
 }
 
 export interface ResultadoCambios {
@@ -597,6 +609,8 @@ export interface DetallePosAbierta {
   help_be: string;
   marco_trailing: string;
   niveles_trailing: NivelTrailingSl[];
+  /** 🪜🏁 Estado del plan de entrada y salida (el mismo de las tarjetas del modo básico). */
+  plan?: PosicionBasico | null;
 }
 
 export interface DetallePosCerrada {
@@ -742,8 +756,16 @@ export interface PlanRadarResponse {
     confluencia: number | null;
     entrada_ts: string;
   };
+  /** 🪜 Entrada por partes de la señal repartida sobre `plan.cantidad`; null si vas contra la señal o no hay. */
+  plan_entrada?: PlanEntradaRadar | null;
   capital_disponible: number;
   tope_exposicion: number;
+}
+
+export interface PlanEntradaRadar {
+  partes: number;
+  motivos: string[];
+  tramos: { parte: number; tipo: string; pct: number; acciones: number; precio: number; cuando: string }[];
 }
 
 export interface CalculoTamanoResponse {
@@ -1160,8 +1182,10 @@ export interface AvisoSalidaEscalonada {
   cantidad: number;
   acciones_vender: number;
   partes: number;
-  /** Paso de la salida: «1R» (vender y Stop a breakeven) o «2R» (vender y Stop a +1R). */
+  /** Paso de la salida: «1R» (vender y Stop a breakeven) o «2R» (segunda venta y Stop a +1R). */
   nivel?: '1R' | '2R';
+  /** R en la que toca la segunda venta (+2R con objetivo +3R, +5.5R con +10R). */
+  r_aviso?: number;
   nuevo_sl?: number | null;
   ultima_vela_ts: string;
 }
@@ -1218,7 +1242,7 @@ export interface PosicionBasico {
   grupo?: number;
   /** 🛡️ Instrucción de +1R (vender parte y Stop a breakeven), si ya toca. */
   aviso_1r?: string | null;
-  /** 🛡️ Segundo paso de una salida en 3 partes (+2R: vender otra parte y Stop a +1R), si ya toca. */
+  /** 🛡️ Segunda venta de una salida en 3 partes («Llegó a +2R. …», con Stop a +1R), si ya toca. */
   aviso_2r?: string | null;
   /** 🏁 Plan de salida calculado con tu precio medio, tu Stop y tus acciones. */
   salida?: { partes: number; tramos: TramoSalidaPos[] } | null;

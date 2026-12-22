@@ -117,6 +117,42 @@ export function resumenEstilo(estilo: Estilo, marco: string): string {
   return `En ${marco}: ${partes.join(' · ')}.`;
 }
 
+/**
+ * Descripción de los 🔧 Ajustes Avanzados que se aplican en ese marco (interruptor «Usar configuración del modo
+ * avanzado»). Solo nombra lo que está encendido; una casilla cuenta si también lo está su interruptor general.
+ */
+export function resumenAvanzado(v: Record<string, unknown>, marco: string): string {
+  const on = (...claves: string[]) => claves.every((k) => v[k] === true);
+  const num = (k: string) => String(Number(v[k])).replace('.', ',');
+  const activos = [
+    on('filtros_combustible_activos') && `volumen mínimo (RVOL ${num('rvol_min_senal')})`,
+    on('chasing_chop_activo', 'filtro_regimen_chop') && 'filtro de mercado lateral',
+    on('chasing_chop_activo', 'filtro_anti_chasing') && 'anti-chasing',
+    on('moduladores_confluencia_activos') &&
+      ['regimen', 'setup', 'rvol', 'ext_espacio'].some((k) => on(`mod_confluencia_${k}`)) &&
+      'moduladores de confluencia',
+    on('espacio_niveles_activo') &&
+      (on('filtro_espacio_niveles') ? 'obstáculo cerca del objetivo bloquea' : 'obstáculo cerca del objetivo solo avisa'),
+    on('espacio_niveles_activo', 'filtro_calidad_vela') && 'calidad de vela',
+    marco !== '1W' && on('exigir_alineacion_mtf') && 'alineación con otros marcos',
+    on('ponderacion_personalizada_activa') && 'ponderación propia',
+    on('busqueda_direccional_1d') && `búsqueda en 1D (${String(v.modo_busqueda_1d).toLowerCase()})`,
+    on('deteccion_agotamiento_activa', 'deteccion_desaceleracion_activa') && 'aviso de desaceleración',
+    on('deteccion_agotamiento_activa', 'deteccion_divergencia_activa') && 'aviso de divergencia',
+    on('confirmacion_senales_activa', 'confirmacion_entrada_activa') &&
+      `confirmación de ${num('confirmacion_entrada_velas')} velas`,
+    on('confirmacion_senales_activa', 'confirmacion_quiebre_activa') &&
+      `confirmación de quiebre de ${num('confirmacion_quiebre_velas')} velas`,
+    on('confirmacion_senales_activa', 'histeresis_activa') &&
+      `mantiene la señal hasta fuerza ${num('histeresis_umbral_mantener')}`,
+  ].filter((x): x is string => typeof x === 'string');
+  const fuerza = on('usar_umbral_personalizado') ? num('umbral_veredicto') : '7 (recomendada)';
+  return (
+    `Configuración de tu modo avanzado en ${marco}: fuerza mínima ${fuerza}. ` +
+    (activos.length ? `Activado: ${activos.join(' · ')}.` : 'Tienes todos los filtros apagados.')
+  );
+}
+
 function igual(a: unknown, b: unknown): boolean {
   if (typeof a === 'number' || typeof b === 'number') return Math.abs(Number(a) - Number(b)) < 1e-9;
   return a === b;

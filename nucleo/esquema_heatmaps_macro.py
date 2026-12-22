@@ -242,4 +242,10 @@ def normalizar_df_eventos(raw_eventos) -> pd.DataFrame:
     df["activos"] = limpiar_texto_celda(df["activos"], "TODOS").str.upper()
     df["todo_el_dia"] = df["todo_el_dia"].fillna(False).astype(bool)
     df["activo"] = df["activo"].fillna(False).astype(bool)
+    # `fecha` (vacía = todos los días) y `auto_id` (la agregó nucleo/calendario_macro.py) solo si alguna fila las usa.
+    for extra in ("fecha", "auto_id"):
+        if extra in df.columns:
+            df[extra] = limpiar_texto_celda(df[extra], "")
+            if (df[extra] != "").any():
+                cols.append(extra)
     return df[cols].reset_index(drop=True)

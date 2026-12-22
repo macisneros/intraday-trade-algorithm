@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 import config
 from advisor.desaceleracion import VEREDICTOS_NEUTRALES
+from nucleo import sesion_bolsa
 
 
 def _bloquear_archivo_pos(fh) -> None:
@@ -267,7 +268,7 @@ class PositionManager:
     @classmethod
     def ultimo_dia_habil_ny(cls, fecha_ref: date | None = None) -> date:
         d = fecha_ref if isinstance(fecha_ref, date) else cls.ahora_ny().date()
-        while d.weekday() >= 5:
+        while d.weekday() >= 5 or sesion_bolsa.festivo(d):
             d = d - timedelta(days=1)
         return d
 
@@ -279,17 +280,18 @@ class PositionManager:
         horario_extendido: bool = False,
     ) -> bool:
         """Verifica si un timestamp/hora NY cae dentro del horario operativo de la bolsa."""
+        inicio = dt_time(4, 0) if horario_extendido else dt_time(9, 30)
+        fin = dt_time(20, 0) if horario_extendido else dt_time(16, 0)
         if isinstance(valor, dt_time):
             t = valor
         else:
             ts = _normalizar_ts_ny(valor)
             if ts is None:
                 return False
-            if ts.weekday() >= 5:
+            if ts.weekday() >= 5 or sesion_bolsa.festivo(ts):
                 return False
             t = ts.time()
-        inicio = dt_time(4, 0) if horario_extendido else dt_time(9, 30)
-        fin = dt_time(20, 0) if horario_extendido else dt_time(16, 0)
+            fin = sesion_bolsa.hora_cierre_extendido(ts) if horario_extendido else sesion_bolsa.hora_cierre(ts)
         return inicio <= t <= fin
 
     @classmethod
@@ -1192,13 +1194,22 @@ class PositionManager:
             ts = pd.Timestamp(cls.ahora_ny())
         hora_txt = ts.strftime("%Y-%m-%d %H:%M NY")
         es_fds = bool(ts.weekday() >= 5)
-        en_reg = bool((not es_fds) and dt_time(9, 30) <= ts.time() <= dt_time(16, 0))
+        festivo = "" if es_fds else sesion_bolsa.festivo(ts)
+        cierre = sesion_bolsa.hora_cierre(ts)
+        en_reg = bool((not es_fds) and not festivo and dt_time(9, 30) <= ts.time() <= cierre)
         if en_reg:
             motivo = ""
         elif es_fds:
             motivo = (
                 f"Fuera de horario de mercado ({hora_txt} · fin de semana). "
                 "La bolsa opera de lunes a viernes, 09:30–16:00 NY."
+            )
+        elif festivo:
+            motivo = f"Fuera de horario de mercado ({hora_txt} · la bolsa no abre: {festivo})."
+        elif cierre != sesion_bolsa.CIERRE_NORMAL:
+            motivo = (
+                f"Fuera de horario regular de mercado ({hora_txt}). "
+                f"Este día la bolsa cierra antes: la sesión es de 09:30–{cierre.strftime('%H:%M')} NY."
             )
         else:
             motivo = (
@@ -1277,8 +1288,14 @@ class PositionManager:
                     "La bolsa no opera los fines de semana (sábado/domingo). "
                     "Registra la entrada en un día hábil (lunes a viernes) o habilita operación fuera de mercado."
                 )
+            if sesion_bolsa.festivo(ts_obj):
+                raise ValueError(
+                    f"La bolsa no abre el {ts_obj.strftime('%d/%m')} ({sesion_bolsa.festivo(ts_obj)}). "
+                    "Registra la entrada en un día hábil o habilita operación fuera de mercado."
+                )
             if not cls.es_horario_bolsa_ny(ts_obj, horario_extendido=horario_extendido):
-                rango_h = "04:00–20:00 NY" if horario_extendido else "09:30–16:00 NY"
+                fin_h = (sesion_bolsa.hora_cierre_extendido if horario_extendido else sesion_bolsa.hora_cierre)(ts_obj)
+                rango_h = f"{'04:00' if horario_extendido else '09:30'}–{fin_h.strftime('%H:%M')} NY"
                 raise ValueError(
                     f"La bolsa no opera a las {ts_obj.strftime('%H:%M')} NY. "
                     f"Horario permitido: {rango_h}."
@@ -1467,6 +1484,16 @@ class PositionManager:
                 p["tp_vigilado_desde"] = ts_ref_str
                 p["tp_ignorado_ts"] = ""
             if cantidad is not None and qty_cand is not None and qty_cand > 0.0:
+                # Corregir la cantidad a mano también corrige lo comprado del plan de entrada por partes.
+                delta_qty = float(qty_cand) - float(p.get("cantidad") or 0.0)
+                plan_e = p.get("plan_entrada")
+                if abs(delta_qty) > 1e-6 and isinstance(plan_e, dict):
+                    compradas = plan_e.get("acciones_compradas")
+                    if isinstance(compradas, (int, float)):
+                        p["plan_entrada"] = {
+                            **plan_e,
+                            "acciones_compradas": round(max(float(qty_cand), float(compradas) + delta_qty), 4),
+                        }
                 p["cantidad"] = float(qty_cand)
             if nota is not None:
                 p["nota"] = str(nota).strip()

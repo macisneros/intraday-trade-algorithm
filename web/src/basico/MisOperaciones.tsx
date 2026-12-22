@@ -20,6 +20,7 @@ import { aplicarTrailingSlApi, cerrarPosicionApi, moverSlBreakevenApi, obtenerVi
 import { avisarPosicionesCambiadas, EVENTO_POSICIONES_CAMBIADAS } from './recargaSenales';
 import type { AvisoSalidaEscalonada, DetallePosAbierta, FiltrosDiario, VistaPosiciones } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
+import { nivelAviso, notaSalida } from '../posiciones/formato';
 import { CurvaGanancia } from '../posiciones/PosicionesDiario';
 
 /**
@@ -99,7 +100,7 @@ export interface PosParaCerrar {
 const destinoStop = (a: AvisoSalidaEscalonada) => (a.nivel === '2R' ? '+1R' : 'breakeven');
 const precioStop = (a: AvisoSalidaEscalonada) => (a.nivel === '2R' ? a.nuevo_sl : a.precio_entrada);
 
-/** Sube el Stop al nivel del aviso de salida escalonada: breakeven al llegar a +1R, o +1R al llegar a +2R. */
+/** Sube el Stop al nivel del aviso de salida escalonada: breakeven al llegar a +1R, o +1R en la segunda venta. */
 function subirStop(a: AvisoSalidaEscalonada) {
   return a.nivel === '2R' && typeof a.nuevo_sl === 'number'
     ? aplicarTrailingSlApi(a.id, {
@@ -110,7 +111,7 @@ function subirStop(a: AvisoSalidaEscalonada) {
     : moverSlBreakevenApi(a.id, a.ultima_vela_ts || null);
 }
 
-/** Aviso de +1R / +2R en la operación: cerrar la parte sugerida y subir el Stop, o solo subir el Stop. */
+/** Aviso de salida en la operación (+1R o segunda venta): cerrar la parte sugerida y subir el Stop, o solo subir el Stop. */
 function AvisoSalida({ aviso, onCerrarParte }: { aviso: AvisoSalidaEscalonada; onCerrarParte: () => void }) {
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -130,7 +131,7 @@ function AvisoSalida({ aviso, onCerrarParte }: { aviso: AvisoSalidaEscalonada; o
     <Alert color="green" variant="light" p="xs" mt={6}>
       <Stack gap={6}>
         <Text size="sm">
-          🛡️ Llegó a {aviso.nivel === '2R' ? '+2R' : '+1R'}. {aviso.texto}
+          🛡️ Llegó a {nivelAviso(aviso)}. {aviso.texto}
         </Text>
         <Group gap="xs">
           {aviso.acciones_vender > 0 ? (
@@ -212,21 +213,25 @@ function BotonBreakeven({ pos, onError }: { pos: DetallePosAbierta; onError: (me
 
 /**
  * Cierra la operación entera o solo una parte (las demás acciones siguen abiertas). Con `salida` viene
- * rellenada la parte sugerida y, además, sube el Stop del resto.
+ * rellenada la parte sugerida y, además, sube el Stop del resto. Con `soloTodo` (gestión de riesgo apagada)
+ * cierra la posición completa, sin elegir acciones.
  */
 export function CerrarModal({
   pos,
   salida = null,
+  soloTodo = false,
   onCerrar,
   onHecho,
 }: {
   pos: PosParaCerrar;
   salida?: AvisoSalidaEscalonada | null;
+  soloTodo?: boolean;
   onCerrar: () => void;
   onHecho: () => void;
 }) {
   const [precio, setPrecio] = useState<number>(pos.precio_actual ?? pos.precio_entrada);
-  const [cantidad, setCantidad] = useState<number>(salida?.acciones_vender || pos.cantidad);
+  const [cantidadElegida, setCantidad] = useState<number>(salida?.acciones_vender || pos.cantidad);
+  const cantidad = soloTodo ? pos.cantidad : cantidadElegida;
   // El Stop ya se subió en este intento (si falla el cierre y reintentas, no se repite).
   const stopSubidoRef = useRef(false);
   const [enviando, setEnviando] = useState(false);
@@ -236,8 +241,11 @@ export function CerrarModal({
   const quedan = pos.cantidad - cantidad;
   const parcial = quedan > 1e-6;
   const cantidadValida = cantidad > 0 && quedan >= -1e-6;
-  // Mitad en acciones enteras si la posición es entera (y hay al menos 2).
-  const mitad = Number.isInteger(pos.cantidad) ? Math.floor(pos.cantidad / 2) : Number((pos.cantidad / 2).toFixed(4));
+  // Fracción en acciones enteras si la posición es entera (0 = no alcanza: no se ofrece el botón).
+  const fraccion = (n: number) =>
+    Number.isInteger(pos.cantidad) ? Math.floor(pos.cantidad / n) : Number((pos.cantidad / n).toFixed(4));
+  const mitad = fraccion(2);
+  const tercio = fraccion(3);
   const cerrar = async () => {
     setEnviando(true);
     setError(null);
@@ -251,7 +259,7 @@ export function CerrarModal({
         precio_salida: precio,
         motivo_cierre: 'Manual',
         cantidad_cerrar: parcial ? cantidad : null,
-        nota: salida && parcial ? `Salida escalonada: parte ${salida.nivel === '2R' ? '2 en +2R' : '1 en +1R'}` : undefined,
+        nota: salida && parcial ? notaSalida(salida) : undefined,
       });
       avisarPosicionesCambiadas();
       onHecho();
@@ -268,27 +276,35 @@ export function CerrarModal({
         <Text size="sm">
           {pos.direccion === 'LONG' ? 'Compraste' : 'Vendiste'} {acciones(pos.cantidad)} a {usd(pos.precio_entrada)}.
         </Text>
-        <Group align="flex-end" gap="xs" wrap="nowrap">
-          <NumberInput
-            label="Acciones que cierras"
-            description={`Tienes ${acciones(pos.cantidad)}. Pon menos para cerrar solo una parte.`}
-            value={cantidad}
-            min={0}
-            max={pos.cantidad}
-            step={1}
-            decimalScale={4}
-            onChange={(v) => setCantidad(Number(v) || 0)}
-            style={{ flex: 1 }}
-          />
-          {mitad > 0 ? (
-            <Button variant="default" onClick={() => setCantidad(mitad)}>
-              Mitad
-            </Button>
-          ) : null}
-          <Button variant="default" onClick={() => setCantidad(pos.cantidad)}>
-            Todas
-          </Button>
-        </Group>
+        {soloTodo ? null : (
+          <Stack gap="xs">
+            <NumberInput
+              label="Acciones que cierras"
+              description={`Tienes ${acciones(pos.cantidad)}. Pon menos para cerrar solo una parte.`}
+              value={cantidad}
+              min={0}
+              max={pos.cantidad}
+              step={1}
+              decimalScale={4}
+              onChange={(v) => setCantidad(Number(v) || 0)}
+            />
+            <Group grow gap="xs">
+              {mitad > 0 ? (
+                <Button variant="default" onClick={() => setCantidad(mitad)}>
+                  Mitad
+                </Button>
+              ) : null}
+              {tercio > 0 ? (
+                <Button variant="default" onClick={() => setCantidad(tercio)}>
+                  Tercio
+                </Button>
+              ) : null}
+              <Button variant="default" onClick={() => setCantidad(pos.cantidad)}>
+                Todas
+              </Button>
+            </Group>
+          </Stack>
+        )}
         <NumberInput
           label="Precio al que saliste"
           description="Por defecto, el último precio conocido."
@@ -373,7 +389,12 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
         .filter((x): x is DetallePosAbierta => Boolean(x) && !x?.ficticia),
     [datos],
   );
-  const avisosSalida = useMemo(() => new Map((datos?.avisos_salida ?? []).map((a) => [a.id, a])), [datos]);
+  // Sin gestión de riesgo no hay salida por partes ni Stop a breakeven: solo «Cerrar posición».
+  const gestion = datos?.gestion_riesgo_activa !== false;
+  const avisosSalida = useMemo(
+    () => new Map((gestion ? (datos?.avisos_salida ?? []) : []).map((a) => [a.id, a])),
+    [datos, gestion],
+  );
   const cerradas = datos?.diario.filas ?? [];
   const neta = metrica(datos, 'Ganancia Neta');
   const winRate = metrica(datos, 'Win Rate');
@@ -444,10 +465,10 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
                   />
                 ) : null}
                 <Group justify="flex-end" gap="xs" mt="auto" pt={6}>
-                  {/* Con el aviso de +1R / +2R, el Stop se sube desde sus botones. */}
-                  {!avisosSalida.has(p.id) && !stopProtegido(p) ? <BotonBreakeven pos={p} onError={setError} /> : null}
+                  {/* Con el aviso de salida, el Stop se sube desde sus botones. */}
+                  {gestion && !avisosSalida.has(p.id) && !stopProtegido(p) ? <BotonBreakeven pos={p} onError={setError} /> : null}
                   <Button size="xs" variant="light" onClick={() => setCerrando({ pos: p, salida: null })}>
-                    Cerrar todo o parte
+                    {gestion ? 'Cerrar todo o parte' : 'Cerrar posición'}
                   </Button>
                 </Group>
               </Card>
@@ -530,6 +551,7 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
         <CerrarModal
           pos={cerrando.pos}
           salida={cerrando.salida}
+          soloTodo={!gestion}
           onCerrar={() => setCerrando(null)}
           onHecho={() => setCerrando(null)}
         />

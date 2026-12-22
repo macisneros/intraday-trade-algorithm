@@ -196,6 +196,9 @@ def _construir_estado_global() -> dict:
     try:
         from intraday_advisor import MultiTimeframeIntradayAdvisor
 
+        from nucleo import eventos_macro
+
+        params_ev = {**params, "modo_replay": bool(en_replay), "replay_ts_iso": replay_ts_iso}
         hora_ref_banner = datetime.now(TZ_NY).strftime("%H:%M")
         if en_replay and replay_ts_iso:
             try:
@@ -213,8 +216,9 @@ def _construir_estado_global() -> dict:
                 hora_ref_hhmm=hora_ref_banner,
                 modo_macro=str(params.get("modo_macro", "NORMAL")),
                 bloquear_evento_macro=bool(params.get("bloquear_evento_macro", False)),
+                fecha_ref=eventos_macro.momento(params_ev).date().isoformat(),
             )
-            or ""
+            or eventos_macro.aviso_del_dia(params_ev)
         )
     except Exception:
         aviso_macro = ""
@@ -404,6 +408,19 @@ def _construir_estado_global() -> dict:
                     avisos_riesgo.append(conc["texto"])
         except Exception:
             pass
+
+    # Posiciones cuyo activo sigue sin velas intradía (el respaldo del motor ya caducó): nadie vigila su Stop.
+    velas_intra = paquete.get("intra") if isinstance(paquete, dict) else None
+    if velas_intra and not en_replay:
+        sin_velas = sorted(
+            # Solo los que se pidieron: uno recién registrado aún espera su primera descarga.
+            ({str(p.get("ticker", "")).strip().upper() for p in pos_reales_abiertas} & set(paquete.get("tickers") or ()))
+            - {str(t) for t, m in velas_intra.items() if m}
+        )
+        if sin_velas:
+            avisos_riesgo.append(
+                f"📡 Sin velas recientes de {', '.join(sin_velas)}: vigila su Stop en tu broker hasta que vuelvan."
+            )
 
     grabar_activo = bool(params.get("grabar_senales", False)) and not modo_replay
     grabar_retro_activo = grabar_retro_activo_mem

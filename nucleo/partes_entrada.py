@@ -4,9 +4,13 @@ Al confirmar «✅ Entré» desde una tarjeta, la posición guarda el plan de en
 partes, cuántas acciones y en qué condición entra cada una. Aquí se mira, con las velas del marco de la
 posición, si ya toca la siguiente parte:
 
-- **retroceso** («si retrocede a $X»): lista en cuanto una vela posterior a la entrada toca ese precio.
-- **confirmación** («si la siguiente vela cierra a favor»): se mira la primera vela cerrada posterior a la
-  entrada; si cierra a favor queda lista y si cierra en contra caduca (esa parte ya no se hace).
+- **retroceso** («si retrocede a $X»): lista en cuanto una vela posterior a la entrada toca ese precio, mientras
+  el precio no vuelva a cerrar peor que tu primera entrada (entonces espera a que lo toque otra vez).
+- **confirmación** («si la siguiente vela cierra por encima de $X»): se mira la primera vela cerrada posterior a la
+  entrada; si cierra a favor queda lista (mientras el precio siga a favor) y si no, caduca.
+- No se propone comprar más cuando ya no conviene (`_freno`): con el Stop u objetivo tocado o tras llegar a +1R no
+  hay parte pendiente; con la señal en contra, cerca del cierre (marcos intradía) o alrededor de un evento macro
+  importante queda en pausa, pero se puede confirmar si ya entraste.
 - Las partes hechas se deducen de las acciones compradas en total: una parte está hecha cuando llegas a sus
   acciones acumuladas; si te quedas a medias, se propone lo que falta de ella (puedes entrar en más trozos que
   los sugeridos) y el plan solo se completa al llegar al total.
@@ -17,6 +21,8 @@ La app no está conectada al broker: solo propone; el usuario confirma lo que de
 from __future__ import annotations
 
 import pandas as pd
+
+from nucleo import sesion_bolsa
 
 _TZ_NY = "America/New_York"
 _MINUTOS_MARCO = {"5m": 5, "15m": 15, "1h": 60, "4h": 240, "1D": 1440, "1W": 10080}
@@ -75,7 +81,10 @@ def _ts_ny(valor) -> pd.Timestamp | None:
 
 
 def _velas_tras_entrada(df: pd.DataFrame | None, entrada_ts, marco: str) -> tuple[pd.DataFrame, bool]:
-    """(velas que empiezan en o después de la entrada, ¿la última está cerrada?)."""
+    """(velas que empiezan después de la entrada, ¿la última está cerrada?).
+
+    La que empieza justo a la hora de entrada no cuenta: desde el Radar y en Replay esa hora es la de la vela
+    en la que entraste."""
     if not isinstance(df, pd.DataFrame) or df.empty or not {"Open", "High", "Low", "Close"} <= set(df.columns):
         return pd.DataFrame(), False
     t0 = _ts_ny(entrada_ts)
@@ -86,7 +95,7 @@ def _velas_tras_entrada(df: pd.DataFrame | None, entrada_ts, marco: str) -> tupl
         idx_ny = idx.tz_localize(_TZ_NY) if idx.tz is None else idx.tz_convert(_TZ_NY)
     except Exception:
         return pd.DataFrame(), False
-    tras = df[idx_ny >= t0]
+    tras = df[idx_ny > t0]
     if tras.empty:
         return tras, False
     ultima = _ts_ny(tras.index[-1])
@@ -100,14 +109,55 @@ def _fmt_acc(acc: float, fraccionadas: bool = False) -> str:
     return f"{acc:.4f}".rstrip("0").rstrip(".") if fraccionadas or not acc.is_integer() else str(int(acc))
 
 
-def _estado_condicion(t: dict, compra: bool, tras: pd.DataFrame, ultima_cerrada: bool) -> str:
-    """«lista», «esperando» o «caducada» según la condición de la parte (retroceso / confirmación / ahora)."""
+def _cerca_del_cierre(marco: str, ahora=None) -> bool:
+    """True en los últimos 15 minutos de la sesión (15:45–16:00 NY, o antes si la bolsa cierra temprano). Solo marcos
+    intradía. `ahora`: la hora del Replay."""
+    if marco not in ("5m", "15m", "1h"):
+        return False
+    t = _ts_ny(ahora) if ahora else None
+    if t is None:
+        t = pd.Timestamp.now(tz=_TZ_NY)
+    return sesion_bolsa.cerca_del_cierre(t)
+
+
+def _freno(ev: dict | None, compra: bool, marco: str) -> tuple[str, str]:
+    """(tipo, motivo) por el que no conviene comprar más: "stop", "retirada", "pausa" o "" si nada lo impide.
+
+    `ev`: la posición evaluada (sl_tocado, tp_tocado, r_actual, mfe_r) con `senal_marco`, el veredicto de ahora en
+    el marco de la posición (si se conoce), `ahora_replay`, la hora del Replay si está en Replay, y `pausa_evento`, el
+    evento macro que está por salir o acaba de salir."""
+    ev = ev if isinstance(ev, dict) else {}
+    if ev.get("sl_tocado"):
+        return "stop", "el precio tocó tu Stop"
+    if ev.get("tp_tocado"):
+        return "stop", "el precio llegó a tu objetivo"
+    if max(_num(ev.get("r_actual")) or 0.0, _num(ev.get("mfe_r")) or 0.0) >= 1.0:
+        return "retirada", "ya pasó de +1R: toca recoger, no comprar más"
+    senal = str(ev.get("senal_marco") or "").strip().upper()
+    if senal.startswith("VENTA" if compra else "COMPRA"):
+        return "pausa", f"la señal ahora es {senal}"
+    if _cerca_del_cierre(marco, ev.get("ahora_replay")):
+        return "pausa", "el mercado está por cerrar"
+    if ev.get("pausa_evento"):
+        return "pausa", str(ev["pausa_evento"])
+    return "", ""
+
+
+def _estado_condicion(t: dict, compra: bool, tras: pd.DataFrame, ultima_cerrada: bool, entrada: float | None) -> str:
+    """«lista», «esperando» o «caducada» según la condición de la parte (retroceso / confirmación / ahora).
+
+    `entrada`: precio de tu primera entrada."""
     if t.get("tipo") == "ahora":
         return "lista"
     if tras.empty:
         return "esperando"
     if t.get("tipo") == "retroceso" and t.get("precio"):
         nivel = float(t["precio"])
+        if entrada:
+            # Solo cuentan los toques desde el último cierre peor que tu entrada: si no, el nivel ya quedó atrás.
+            lejos = ((tras["Close"] > entrada) if compra else (tras["Close"] < entrada)).to_numpy().nonzero()[0]
+            if len(lejos):
+                tras = tras.iloc[lejos[-1] + 1 :]
         tocado = (tras["Low"] <= nivel).any() if compra else (tras["High"] >= nivel).any()
         return "lista" if bool(tocado) else "esperando"
     if t.get("tipo") == "confirmacion":
@@ -115,20 +165,28 @@ def _estado_condicion(t: dict, compra: bool, tras: pd.DataFrame, ultima_cerrada:
         if cerradas.empty:
             return "esperando"
         v = cerradas.iloc[0]
-        a_favor = float(v["Close"]) > float(v["Open"]) if compra else float(v["Close"]) < float(v["Open"])
-        return "lista" if a_favor else "caducada"
+        ref = _num(t.get("precio")) or float(v["Open"])
+
+        def a_favor(cierre) -> bool:
+            return float(cierre) > ref if compra else float(cierre) < ref
+
+        if not a_favor(v["Close"]):
+            return "caducada"
+        return "lista" if a_favor(tras["Close"].iloc[-1]) else "esperando"
     return "esperando"
 
 
-def estado_partes(pos: dict, df_marco: pd.DataFrame | None) -> dict | None:
+def estado_partes(pos: dict, df_marco: pd.DataFrame | None, ev: dict | None = None) -> dict | None:
     """Estado de cada parte del plan guardado en la posición; None si la posición no tiene plan escalonado.
 
     Mandan las acciones compradas en total: una parte está hecha solo cuando las acciones llegan a su acumulado;
     si te quedas a medias en una parte, se propone lo que falta de ella (así puedes entrar en más trozos que los
-    sugeridos). Con «✋ No pondré más partes» (`terminada`) no se propone nada más.
+    sugeridos). Con «✋ No pondré más partes» (`terminada`) no se propone nada más. Con `ev` (la posición evaluada)
+    tampoco cuando ya no conviene comprar (ver `_freno`).
 
     Devuelve {partes, entradas, tramos: [... + estado], siguiente (parte lista), proxima (lista o en espera),
-    compradas, total, en_curso_texto}. Estados: "entrada", "descartada", "lista", "esperando", "caducada"."""
+    compradas, total, en_curso_texto}. Estados: "entrada", "descartada", "lista", "esperando", "caducada".
+    Una parte en pausa lleva `pausa` con el motivo."""
     plan = pos.get("plan_entrada") if isinstance(pos, dict) else None
     if not isinstance(plan, dict) or not plan.get("tramos"):
         return None
@@ -137,7 +195,11 @@ def estado_partes(pos: dict, df_marco: pd.DataFrame | None) -> dict | None:
     terminada = bool(plan.get("terminada"))
     entradas_expl = {int(x) for x in (plan.get("entradas") or [1]) if _num(x)}
     descartadas = {int(x) for x in (plan.get("descartadas") or []) if _num(x)}
-    tras, ultima_cerrada = _velas_tras_entrada(df_marco, pos.get("entrada_ts"), str(pos.get("marco") or "5m"))
+    marco = str(pos.get("marco") or "5m")
+    tras, ultima_cerrada = _velas_tras_entrada(df_marco, pos.get("entrada_ts"), marco)
+    freno, motivo = _freno(ev, compra, marco)
+    entrada_1 = next((_num(t.get("precio")) for t in plan["tramos"] if t.get("tipo") == "ahora"), None)
+    entrada_1 = entrada_1 or _num(pos.get("precio_entrada"))
     total = sum(float(_num(t.get("acciones")) or 0) for t in plan["tramos"])
     tramos = []
     acumulado = 0.0
@@ -157,8 +219,13 @@ def estado_partes(pos: dict, df_marco: pd.DataFrame | None) -> dict | None:
         elif terminada or n in descartadas:
             estado = "descartada"
         else:
-            estado = _estado_condicion(t, compra, tras, ultima_cerrada)
-        tramos.append({**t, "acciones": falta, "parcial": parcial, "estado": estado})
+            estado = _estado_condicion(t, compra, tras, ultima_cerrada, entrada_1)
+            if freno in ("stop", "retirada"):
+                estado = "caducada"
+            elif freno == "pausa" and estado == "lista":
+                estado = "esperando"
+        pausa = motivo if freno == "pausa" and estado == "esperando" else ""
+        tramos.append({**t, "acciones": falta, "parcial": parcial, "estado": estado, "pausa": pausa})
     hechas = sum(1 for t in tramos if t["estado"] == "entrada")
     siguiente = next((t for t in tramos if t["estado"] == "lista"), None)
     # Parte pendiente que se puede confirmar ya aunque su condición no se haya cumplido (entraste antes).
@@ -172,7 +239,7 @@ def estado_partes(pos: dict, df_marco: pd.DataFrame | None) -> dict | None:
             texto = f"✅ En curso · parte {hechas} de {len(tramos)}"
     elif compradas + 0.01 >= total:
         texto = "✅ En curso · entraste con todo"
-    elif proxima is None:
+    elif proxima is None and freno != "stop":
         texto = f"✅ En curso · entrada terminada ({_fmt_acc(compradas)} de {_fmt_acc(total)} acc.)"
     else:
         texto = f"✅ En curso · llevas {_fmt_acc(compradas)} de {_fmt_acc(total)} acc."
@@ -211,6 +278,7 @@ def texto_parte_pendiente(siguiente: dict, fraccionadas: bool = False) -> str:
     return (
         f"Parte {int(siguiente.get('parte') or 0)} pendiente: {_acc_parte(siguiente, fraccionadas)}"
         f"{' · ' + cuando if cuando else ''}"
+        f"{' · ⏸️ en pausa: ' + str(siguiente['pausa']) if siguiente.get('pausa') else ''}"
     )
 
 

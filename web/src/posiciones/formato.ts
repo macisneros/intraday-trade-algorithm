@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import type { CondicionesCierre, FiltrosDiario } from '../api/tipos';
+import type { AvisoSalidaEscalonada, CondicionesCierre, FiltrosDiario } from '../api/tipos';
 
 export const PERIODOS_DIARIO = ['Todo el historial', 'Hoy', 'Últimos 2 días', 'Últimos 7 días', 'Últimos 30 días', 'Rango personalizado'];
 export const TIPOS_DIARIO = ['Todas', 'Solo reales', 'Solo ficticias'];
@@ -194,6 +194,7 @@ export const AYUDAS_ABIERTAS: Record<string, string> = {
   Actual: 'Último precio de mercado disponible para el activo (en dólares).',
   SL: 'Nivel actual de Stop Loss configurado (- = sin Stop Loss definido).',
   TP: 'Nivel objetivo de Take Profit configurado (- = sin Take Profit definido).',
+  Plan: 'Entrada y salida por partes de la posición:\n- **🪜 X de Y**: acciones que llevas de las que sugería la señal (**completa** o **terminada** si ya no se proponen más; **⏸️** con el motivo si la siguiente parte está en pausa).\n- **🏁**: siguiente paso de la salida: cerrar una parte en +1R o a mitad de camino del objetivo, subir el Stop, o dejar el resto en el objetivo.\n- **-**: sin Stop inicial u objetivo con los que calcularlo.\n\nEs una sugerencia: se adapta a lo que compres y cierres.',
   'PnL $': 'Ganancia o pérdida flotante actual en dólares frente al precio de entrada:\n- **Verde (+)**: en ganancia · **Rojo (-)**: en pérdida.',
   'PnL %': 'Variación porcentual flotante actual respecto al precio de entrada.',
   R: 'Resultado en múltiplos de tu riesgo inicial (1R = distancia entre Entrada y Stop Loss):\n- **+1.00R**: ganas lo mismo que arriesgaste (relación 1:1).\n- **+2.00R**: ganas el doble de tu riesgo.\n- **-1.00R**: pérdida igual a tu Stop Loss inicial.',
@@ -207,3 +208,10 @@ export const AYUDAS_ABIERTAS: Record<string, string> = {
 export const AYUDAS_CERRADAS: Record<string, string> = {
   Tipo: 'Origen de la operación cerrada:\n- **Real**: operación registrada en vivo.\n- **🧪 Ficticia**: operación simulada de Backtesting en Modo Replay.',
 };
+
+/** Nivel del aviso de salida: «+1R», o el de la segunda venta («+2R» con objetivo +3R, «+5.5R» con +10R). */
+export const nivelAviso = (a: AvisoSalidaEscalonada) => (a.nivel === '2R' ? `+${a.r_aviso ?? 2}R` : '+1R');
+
+/** Nota del cierre parcial hecho desde el aviso (la API reconoce por ella qué parte cerraste). */
+export const notaSalida = (a: AvisoSalidaEscalonada) =>
+  `Salida escalonada: parte ${a.nivel === '2R' ? 2 : 1} en ${nivelAviso(a)}`;

@@ -714,7 +714,7 @@ def construir_tabla_ejecucion(
     # Entrada completa o escalonada (mismo plan en el Cuadro del modo avanzado y en las tarjetas del básico).
     planes_entrada: dict = {}
     # 🤖 Contexto Macro automático: volatilidad alta o señal contra el día cuenta como motivo de cautela.
-    from nucleo import macro_automatico
+    from nucleo import eventos_macro, macro_automatico
 
     regimen_auto = (
         macro_automatico.detectar(datos_mtf)
@@ -737,6 +737,7 @@ def construir_tabla_ejecucion(
                 prob_pct=ee.leer_prob_pct(df_ejecucion.at[idx_fila, "Prob_1R"]),
                 contar_probabilidad=bool(params.get("escalonar_con_probabilidad", True)),
                 mercado=macro_automatico.motivo_cautela(regimen_auto, direccion_e),
+                evento=eventos_macro.motivo_cautela(params, str(fila_c.get("Ticker", ""))),
                 resultados=str(
                     (resultados_proximos or {}).get(str(fila_c.get("Ticker", "")).strip().upper(), {}).get("cuando", "")
                 ),

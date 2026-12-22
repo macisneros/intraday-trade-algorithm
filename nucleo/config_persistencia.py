@@ -128,6 +128,10 @@ def cargar_configuracion() -> dict:
                         cfg[clave_perfil] = perfil
                 except (ValueError, TypeError):
                     pass
+        if "basico_marcos_avanzado" in mapa:
+            cfg["basico_marcos_avanzado"] = [
+                m for m in (x.strip() for x in str(mapa["basico_marcos_avanzado"]).split(",")) if m in MARCOS_VALIDOS
+            ]
         if "modo_interfaz" in mapa and str(mapa["modo_interfaz"]).strip() in ("Avanzado", "Básico"):
             cfg["modo_interfaz"] = str(mapa["modo_interfaz"]).strip()
         if "cache_precargada" in mapa:
@@ -1402,6 +1406,10 @@ def filas_configuracion(params: dict, efectos: bool = True, *, session_state=Non
         {
             "parametro": "modo_interfaz",
             "valor": str(params.get("modo_interfaz", "Avanzado") or "Avanzado"),
+        },
+        {
+            "parametro": "basico_marcos_avanzado",
+            "valor": ",".join(str(m) for m in (params.get("basico_marcos_avanzado") or [])),
         },
         # Ajustes de cada modo guardados aparte al cambiar de modo (nucleo/perfiles_modo.py).
         {

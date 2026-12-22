@@ -14,10 +14,12 @@ import {
   Title,
 } from '@mantine/core';
 import {
+  ErrorApi,
   guardarAjustes,
   obtenerAvanzados,
   obtenerConfig,
   obtenerNotificacionesAjustes,
+  usarAvanzadoEnBasico,
 } from '../api/cliente';
 import type { CambiosAjustes, NotificacionesAjustesResponse } from '../api/tipos';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
@@ -27,7 +29,7 @@ import { mercadoEnHorario } from './horarioMercado';
 import { avisarRecargaSenales } from '../basico/recargaSenales';
 import { useHayCapaBloqueo } from '../util/useHayCapaBloqueo';
 import { iniciarBloqueoUi, terminarAlCalmarse } from '../util/bloqueoUi';
-import { DESCRIPCION_ESTILO, detectarEstilo, estiloParaMarco, resumenEstilo, type Estilo } from './estilos';
+import { DESCRIPCION_ESTILO, detectarEstilo, estiloParaMarco, resumenAvanzado, resumenEstilo, type Estilo } from './estilos';
 
 /**
  * ⚙️ Ajustes del modo básico: 4 preguntas (activos, dinero, cómo operas y avisos).
@@ -114,6 +116,9 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
   const [estiloActual, setEstiloActual] = useState<Estilo | 'Personalizado'>('Personalizado');
   // El estilo guardado es de la versión anterior (igual en todos los marcos): se avisa para actualizarlo.
   const [estiloAnterior, setEstiloAnterior] = useState(false);
+  // Este marco usa los filtros del modo avanzado: los estilos quedan desactivados.
+  const [usaAvanzado, setUsaAvanzado] = useState(false);
+  const [valoresMarco, setValoresMarco] = useState<Record<string, unknown>>({});
   const [notif, setNotif] = useState<NotificacionesAjustesResponse | null>(null);
   const [horarioExtendido, setHorarioExtendido] = useState(false);
   // Se vuelve a mirar el reloj cada 30 s para que el aviso de «mercado cerrado» aparezca o se quite solo.
@@ -149,6 +154,8 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
       const det = detectarEstilo(av.valores, marco);
       setEstiloActual(det.estilo);
       setEstiloAnterior(det.anterior);
+      setUsaAvanzado(av.basico_usa_avanzado === true);
+      setValoresMarco(av.valores ?? {});
       setNotif(nt);
       setError(null);
     } catch (e) {
@@ -170,11 +177,16 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
     return () => window.removeEventListener('warren:config-actualizada', onCfg);
   }, [cargar]);
 
-  const guardar = async (seccion: Seccion, cambios: CambiosAjustes, ok: string, alGuardar?: () => void) => {
+  const guardar = async (
+    seccion: Seccion,
+    cambios: CambiosAjustes | (() => Promise<unknown>),
+    ok: string,
+    alGuardar?: () => void,
+  ) => {
     setGuardando(true);
     setAviso(null);
     try {
-      await guardarAjustes(cambios);
+      await (typeof cambios === 'function' ? cambios() : guardarAjustes(cambios));
       // Lo guardado pasa a ser el valor «original» antes de recargar, para no tomarlo por un cambio pendiente.
       alGuardar?.();
       setError(null);
@@ -182,7 +194,16 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
       onGuardado?.();
       window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
     } catch (e) {
-      setAviso({ seccion, texto: e instanceof Error ? e.message : 'No se pudo guardar.', error: true });
+      const apiAnterior = e instanceof ErrorApi && (e.status === 404 || e.status === 405);
+      setAviso({
+        seccion,
+        texto: apiAnterior
+          ? 'La API en marcha es de una versión anterior: reinicia la app para usar esta opción.'
+          : e instanceof Error
+            ? e.message
+            : 'No se pudo guardar.',
+        error: true,
+      });
     } finally {
       setGuardando(false);
     }
@@ -212,7 +233,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
     <Stack gap="lg">
       <Text size="sm" c="dimmed">
         Modo básico: lo esencial. El estilo que elijas aquí no toca los filtros del modo avanzado: cada modo
-        guarda el suyo. Tus activos, el marco temporal, tu dinero, los avisos y lo que no aparece aquí (métodos
+        guarda el suyo (o usa los del avanzado en los marcos que elijas). Tus activos, el marco temporal, tu dinero, los avisos y lo que no aparece aquí (métodos
         de Stop, otros filtros…) son comunes a los dos.
       </Text>
       {error ? (
@@ -348,7 +369,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
         <SegmentedControl
           fullWidth
           size="xs"
-          value={estiloActual === 'Personalizado' ? '' : estiloActual}
+          value={usaAvanzado || estiloActual === 'Personalizado' ? '' : estiloActual}
           onChange={(v) => {
             const e = v as Estilo;
             setEstiloActual(e);
@@ -363,20 +384,43 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
             ).finally(() => terminarAlCalmarse(finBloqueo));
           }}
           data={['Prudente', 'Equilibrado', 'Agresivo']}
-          disabled={hayCapaBloqueo}
+          disabled={hayCapaBloqueo || guardando || usaAvanzado}
           aria-label="Estilo"
         />
+        <Switch
+          size="sm"
+          checked={usaAvanzado}
+          disabled={guardando || hayCapaBloqueo}
+          label={`Usar configuración del modo avanzado en ${marco}`}
+          onChange={(e) => {
+            const on = e.currentTarget.checked;
+            const finBloqueo = iniciarBloqueoUi(
+              on ? `🎚️ Aplicando la configuración del modo avanzado en ${marco}…` : `🎚️ Volviendo a tu estilo en ${marco}…`,
+            );
+            void guardar(
+              'estilo',
+              () => usarAvanzadoEnBasico(marco, on),
+              on ? `${marco} usa ahora la configuración del modo avanzado.` : `${marco} vuelve a usar su estilo.`,
+              () => {
+                setUsaAvanzado(on);
+                avisarRecargaSenales();
+              },
+            ).finally(() => terminarAlCalmarse(finBloqueo));
+          }}
+        />
         <Text size="xs" c="dimmed">
-          {estiloActual === 'Personalizado'
+          {usaAvanzado
+            ? resumenAvanzado(valoresMarco, marco)
+            : estiloActual === 'Personalizado'
             ? `Personalizado: los ajustes técnicos de ${marco} se cambiaron a mano. Elige un estilo para volver a valores conocidos.`
             : DESCRIPCION_ESTILO[estiloActual]}
         </Text>
-        {estiloActual !== 'Personalizado' ? (
+        {!usaAvanzado && estiloActual !== 'Personalizado' ? (
           <Text size="xs" c="dimmed">
             {resumenEstilo(estiloActual, marco)}
           </Text>
         ) : null}
-        {estiloActual !== 'Personalizado' && estiloAnterior ? (
+        {!usaAvanzado && estiloActual !== 'Personalizado' && estiloAnterior ? (
           <Alert color="blue" variant="light" p="xs">
             <Group justify="space-between" gap="xs" wrap="nowrap">
               <Text size="xs">

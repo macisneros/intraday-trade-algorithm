@@ -56,6 +56,7 @@ import { AnalisisDiario } from './AnalisisDiario';
 import { DiarioEdicion } from './DiarioEdicion';
 import { GestionPosicionAbierta } from './GestionPosicionAbierta';
 import { RegistrarPosicion } from './RegistrarPosicion';
+import { TarjetaParteEntrada } from './TarjetaParteEntrada';
 import {
   AYUDAS_ABIERTAS,
   AYUDAS_CERRADAS,
@@ -65,6 +66,8 @@ import {
   PERIODOS_DIARIO,
   TIPOS_DIARIO,
   cssAObjeto,
+  nivelAviso,
+  notaSalida,
   ordenarPor,
   sinEscapes,
 } from './formato';
@@ -120,66 +123,6 @@ function Metrica({ m }: { m: MetricaPos }) {
   );
 }
 
-/** Tarjeta interactiva para una alerta de salida (cerrar con precio/motivo sugerido o ignorar toque/vela). */
-/** 🪜 Entrada escalonada: ya toca la siguiente parte del plan; «✅ Entré» la suma a la posición. */
-function TarjetaParteEntrada({
-  aviso,
-  ocupado,
-  onEntre,
-  onDescartar,
-}: {
-  aviso: AvisoParteEntrada;
-  ocupado: boolean;
-  onEntre: (aviso: AvisoParteEntrada, acciones: number, precio: number) => void;
-  onDescartar: (aviso: AvisoParteEntrada) => void;
-}) {
-  const [precio, setPrecio] = useState<number>(aviso.precio ?? 0);
-  const [acciones, setAcciones] = useState<number>(aviso.acciones);
-  useEffect(() => {
-    if (typeof aviso.precio === 'number' && aviso.precio > 0) setPrecio(aviso.precio);
-    setAcciones(aviso.acciones);
-  }, [aviso.id, aviso.parte, aviso.precio, aviso.acciones]);
-  return (
-    <Stack gap={6}>
-      <Alert color="teal" variant="light">
-        🪜 {aviso.ficticia ? '🧪 [Ficticia] ' : ''}
-        {aviso.texto} Si entraste, confírmalo: se suma a tu posición con el mismo Stop.
-      </Alert>
-      <SimpleGrid cols={{ base: 1, sm: 4 }} spacing="xs" style={{ alignItems: 'end' }}>
-        <NumberInput
-          size="xs"
-          label="Acciones"
-          min={0}
-          decimalScale={4}
-          value={acciones}
-          onChange={(v) => {
-            if (typeof v === 'number' && Number.isFinite(v)) setAcciones(v);
-          }}
-        />
-        <NumberInput
-          size="xs"
-          label={`Precio ${aviso.ficticia ? 'simulado' : 'real'} (${aviso.ticker})`}
-          min={0.01}
-          step={0.05}
-          decimalScale={2}
-          value={precio}
-          onChange={(v) => {
-            if (typeof v === 'number' && Number.isFinite(v)) setPrecio(v);
-          }}
-        />
-        <Button size="xs" color="teal" loading={ocupado} disabled={!(acciones > 0 && precio > 0)} onClick={() => onEntre(aviso, acciones, precio)}>
-          ✅ Entré (parte {aviso.parte} de {aviso.partes})
-        </Button>
-        <Tooltip label="Ya no vas a poner más partes: la entrada se da por terminada con lo que llevas y no se te proponen más." multiline w={260} withArrow openDelay={250}>
-          <Button size="xs" variant="subtle" color="gray" loading={ocupado} onClick={() => onDescartar(aviso)}>
-            ✋ No pondré más partes
-          </Button>
-        </Tooltip>
-      </SimpleGrid>
-    </Stack>
-  );
-}
-
 /** Salida escalonada: la posición llegó a +1R; vender la parte indicada y subir el Stop a breakeven. */
 function TarjetaSalidaEscalonada({
   aviso,
@@ -189,14 +132,17 @@ function TarjetaSalidaEscalonada({
 }: {
   aviso: AvisoSalidaEscalonada;
   ocupado: boolean;
-  onVenderYBreakeven: (aviso: AvisoSalidaEscalonada, precio: number) => void;
+  onVenderYBreakeven: (aviso: AvisoSalidaEscalonada, precio: number, acciones: number) => void;
   onSoloBreakeven: (aviso: AvisoSalidaEscalonada) => void;
 }) {
   const [precio, setPrecio] = useState<number>(aviso.precio_actual ?? aviso.precio_entrada);
   useEffect(() => {
     if (typeof aviso.precio_actual === 'number' && aviso.precio_actual > 0) setPrecio(aviso.precio_actual);
   }, [aviso.id, aviso.precio_actual]);
-  const accTxt = Number.isInteger(aviso.acciones_vender) ? String(aviso.acciones_vender) : aviso.acciones_vender.toFixed(4);
+  const [acciones, setAcciones] = useState<number>(aviso.acciones_vender);
+  useEffect(() => setAcciones(aviso.acciones_vender), [aviso.id, aviso.nivel, aviso.acciones_vender]);
+  const accTxt = Number(acciones.toFixed(4)).toString();
+  const cierraTodo = acciones >= aviso.cantidad - 1e-6;
   const rTxt = typeof aviso.r_actual === 'number' ? ` (va ${aviso.r_actual >= 0 ? '+' : ''}${aviso.r_actual.toFixed(2)}R)` : '';
   const es2r = aviso.nivel === '2R';
   const stopTxt = es2r ? 'Stop a +1R' : 'Stop a breakeven';
@@ -207,10 +153,23 @@ function TarjetaSalidaEscalonada({
         <b>
           {aviso.ticker} ({aviso.direccion})
         </b>{' '}
-        llegó a {es2r ? '+2R' : '+1R'}
+        llegó a {nivelAviso(aviso)}
         {rTxt}. {aviso.texto}
       </Alert>
-      <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="xs" style={{ alignItems: 'end' }}>
+      <SimpleGrid cols={{ base: 1, sm: 4 }} spacing="xs" style={{ alignItems: 'end' }}>
+        {aviso.acciones_vender > 0 ? (
+          <NumberInput
+            size="xs"
+            label="Acciones que cierras"
+            min={0}
+            max={aviso.cantidad}
+            decimalScale={4}
+            value={acciones}
+            onChange={(v) => {
+              if (typeof v === 'number' && Number.isFinite(v)) setAcciones(Math.min(aviso.cantidad, v));
+            }}
+          />
+        ) : null}
         {aviso.acciones_vender > 0 ? (
           <NumberInput
             size="xs"
@@ -235,8 +194,14 @@ function TarjetaSalidaEscalonada({
             w={280}
             withArrow
           >
-            <Button size="xs" color="teal" loading={ocupado} onClick={() => onVenderYBreakeven(aviso, precio)}>
-              💰 Vender {accTxt} acc. y {stopTxt}
+            <Button
+              size="xs"
+              color="teal"
+              loading={ocupado}
+              disabled={!(acciones > 0 && precio > 0)}
+              onClick={() => onVenderYBreakeven(aviso, precio, acciones)}
+            >
+              {cierraTodo ? `💰 Cerrar todo (${accTxt} acc.)` : `💰 Vender ${accTxt} acc. y ${stopTxt}`}
             </Button>
           </Tooltip>
         ) : null}
@@ -248,6 +213,7 @@ function TarjetaSalidaEscalonada({
   );
 }
 
+/** Tarjeta interactiva para una alerta de salida (cerrar con precio/motivo sugerido o ignorar toque/vela). */
 function TarjetaAlertaSalida({
   alerta,
   ocupado,
@@ -583,7 +549,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
     }
   };
 
-  /** Paso de la salida: Stop a breakeven tras +1R, o a +1R tras +2R. */
+  /** Paso de la salida: Stop a breakeven tras +1R, o a +1R tras la segunda venta. */
   const subirStopSalida = (a: AvisoSalidaEscalonada) =>
     a.nivel === '2R' && typeof a.nuevo_sl === 'number'
       ? aplicarTrailingSlApi(a.id, {
@@ -593,17 +559,18 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
         })
       : moverSlBreakevenApi(a.id, a.ultima_vela_ts || null);
 
-  const venderParteYBreakeven = async (a: AvisoSalidaEscalonada, precio: number) => {
+  const venderParteYBreakeven = async (a: AvisoSalidaEscalonada, precio: number, acciones: number) => {
     setOcupadoAccion(true);
     try {
-      await cerrarPosicionApi(a.id, {
+      const cierre = await cerrarPosicionApi(a.id, {
         precio_salida: precio,
         motivo_cierre: 'Manual',
         salida_ts: a.ultima_vela_ts || null,
-        nota: a.nivel === '2R' ? 'Salida escalonada: parte 2 en +2R' : 'Salida escalonada: parte 1 en +1R',
-        cantidad_cerrar: a.acciones_vender,
+        nota: notaSalida(a),
+        cantidad_cerrar: acciones,
       });
-      const r = await subirStopSalida(a);
+      // Si cerraste todo, ya no queda Stop que subir.
+      const r = acciones >= a.cantidad - 1e-6 ? cierre : await subirStopSalida(a);
       alExito(r.mensaje, 'success');
     } catch (e) {
       alError(e instanceof Error ? e.message : 'No se pudo aplicar la salida escalonada.');
@@ -612,7 +579,8 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
     }
   };
 
-  const entreParte = async (a: AvisoParteEntrada, acciones: number, precio: number) => {
+  /** Suma la parte a la posición. Devuelve el motivo si falla, para mostrarlo en la propia tarjeta. */
+  const entreParte = async (a: AvisoParteEntrada, acciones: number, precio: number): Promise<string | null> => {
     setOcupadoAccion(true);
     try {
       const r = await registrarPosicion({
@@ -628,12 +596,17 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
         permitir_fuera_mercado: true,
       });
       alExito(r.mensaje, 'success');
+      return null;
     } catch (e) {
-      alError(e instanceof Error ? e.message : 'No se pudo sumar la parte a la posición.');
+      return e instanceof Error ? e.message : 'No se pudo sumar la parte a la posición.';
     } finally {
       setOcupadoAccion(false);
     }
   };
+
+  const motivoLimite = datos?.limite_diario?.alcanzado
+    ? (datos.limite_diario.motivos ?? []).join(' · ') || 'no abras más operaciones hoy'
+    : null;
 
   const descartarParte = async (a: AvisoParteEntrada) => {
     setOcupadoAccion(true);
@@ -809,7 +782,8 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
             </Stack>
           ) : null}
 
-          {datos.avisos_parte?.length ? (
+          {/* Entradas y salidas por partes: solo con 💼 Gestión de Riesgo activada, como en el Radar. */}
+          {datos.gestion_riesgo_activa && datos.avisos_parte?.length ? (
             <Stack gap="sm">
               <Title order={5}>🪜 Entrada escalonada: toca la siguiente parte</Title>
               {datos.avisos_parte.map((a) => (
@@ -817,7 +791,8 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                   key={`${a.id}-${a.parte}`}
                   aviso={a}
                   ocupado={ocupadoAccion}
-                  onEntre={(av, acc, px) => void entreParte(av, acc, px)}
+                  limiteDiario={motivoLimite}
+                  onEntre={entreParte}
                   onDescartar={(av) => void descartarParte(av)}
                 />
               ))}
@@ -825,15 +800,15 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
             </Stack>
           ) : null}
 
-          {datos.avisos_salida?.length ? (
+          {datos.gestion_riesgo_activa && datos.avisos_salida?.length ? (
             <Stack gap="sm">
-              <Title order={5}>🏁 Salida escalonada: posiciones en +1R / +2R</Title>
+              <Title order={5}>🏁 Salida escalonada: siguiente paso</Title>
               {datos.avisos_salida.map((a) => (
                 <TarjetaSalidaEscalonada
                   key={a.id}
                   aviso={a}
                   ocupado={ocupadoAccion}
-                  onVenderYBreakeven={(av, px) => void venderParteYBreakeven(av, px)}
+                  onVenderYBreakeven={(av, px, acc) => void venderParteYBreakeven(av, px, acc)}
                   onSoloBreakeven={(av) => void soloBreakeven(av)}
                 />
               ))}
@@ -988,6 +963,10 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                 modoReplay={datos.modo_replay}
                 replayTsIso={datos.replay_ts_iso}
                 syncCondToken={syncCondToken}
+                ocupadoParte={ocupadoAccion}
+                limiteDiario={motivoLimite}
+                onEntreParte={entreParte}
+                onDescartarParte={(av) => void descartarParte(av)}
                 onExito={(msg) => alExito(msg, 'success')}
                 onError={alError}
               />

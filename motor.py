@@ -134,15 +134,20 @@ def _ultimo_cierre_mercado_ny(extendido: bool) -> float:
     """Epoch del último cierre de mercado NY (L–V 16:05 o 20:05 con extendido) ya transcurrido."""
     from datetime import timedelta
 
+    from nucleo import sesion_bolsa
+
+    def _cierre(dia) -> datetime:
+        fin = sesion_bolsa.hora_cierre_extendido(dia) if extendido else sesion_bolsa.hora_cierre(dia)
+        return datetime(dia.year, dia.month, dia.day, fin.hour, fin.minute + 5, 0, tzinfo=TZ_NY)
+
     ahora = datetime.now(TZ_NY)
-    hora_c = 20 if extendido else 16
-    cand = ahora.replace(hour=hora_c, minute=5, second=0, microsecond=0)
-    if ahora.weekday() < 5 and ahora >= cand:
-        return cand.timestamp()
-    dia = ahora.date() - timedelta(days=1)
-    while dia.weekday() >= 5:
+    dia = ahora.date()
+    if dia.weekday() < 5 and not sesion_bolsa.festivo(dia) and ahora >= _cierre(dia):
+        return _cierre(dia).timestamp()
+    dia -= timedelta(days=1)
+    while dia.weekday() >= 5 or sesion_bolsa.festivo(dia):
         dia -= timedelta(days=1)
-    return datetime(dia.year, dia.month, dia.day, hora_c, 5, 0, tzinfo=TZ_NY).timestamp()
+    return _cierre(dia).timestamp()
 
 
 def _datos_vivo_config_desactualizada(foto: dict) -> bool:

@@ -72,6 +72,8 @@ CLAVES_IGNORAR_EVAL = frozenset({
     "eval_por_marco",
     "ntfy_por_marco",
     "ntfy_marcos_vigilados",
+    # Solo dice de qué modo salen los filtros de cada marco; los filtros en sí ya cuentan.
+    "basico_marcos_avanzado",
     "ntfy_mov_alcance",
     "ntfy_mov_tickers",
     "ntfy_alertas_precio",

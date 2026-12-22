@@ -160,7 +160,7 @@ def leer_avanzados(marco: str) -> dict:
     """🔧 Ajustes Avanzados guardados de un marco (lo que eligió el usuario, como lo muestra Streamlit)."""
     from advisor.contexto_evaluador import ContextoMercadoMixin
     from api.lectura_segura import leer_con_reintento
-    from nucleo import ajustes_avanzados, config_persistencia
+    from nucleo import ajustes_avanzados, config_persistencia, perfiles_modo
 
     if marco not in config_escritura.MARCOS:
         raise HTTPException(status_code=404, detail=f"Marco desconocido: {marco}")
@@ -171,6 +171,8 @@ def leer_avanzados(marco: str) -> dict:
         "gestion_riesgo_activa": bool(cfg.get("gestion_riesgo_activa", True)),
         "marcos_superiores": list(ContextoMercadoMixin.marcos_superiores_para(marco)),
         "valores": ajustes_avanzados.valores_de_marco(cfg, marco),
+        # Interruptor del modo básico «Usar configuración del modo avanzado en…» para este marco.
+        "basico_usa_avanzado": marco in perfiles_modo.marcos_con_avanzado(cfg),
     }
 
 
@@ -212,8 +214,20 @@ def leer_macro() -> dict:
             hora_ny_txt = _pd.Timestamp(rep_ts).tz_convert("America/New_York").strftime("%Y-%m-%d %H:%M NY (Replay)")
         except Exception:
             pass
+    from nucleo import calendario_macro
+
+    valores_macro = contexto_macro.valores(cfg)
+    tickers_cfg = [str(t).strip().upper() for t in (cfg.get("tickers") or [])]
+    try:
+        sensibles = calendario_macro.mas_sensibles(valores_macro["eventos_macro"], tickers_cfg)
+        quitados = calendario_macro.quitados(tickers_cfg)
+    except Exception:
+        sensibles, quitados = {}, []
     return {
-        "valores": contexto_macro.valores(cfg),
+        "valores": valores_macro,
+        "eventos_sensibles": sensibles,
+        "eventos_quitados": quitados,
+        "calendario_cargando": calendario_macro.cargando(),
         "escenas": {k: list(v) for k, v in ESCENAS_MACRO.items()},
         "etiquetas_modo": ETIQUETAS_MODO_MACRO,
         "etiquetas_sesgo": ETIQUETAS_SESGO_MACRO,
@@ -221,6 +235,25 @@ def leer_macro() -> dict:
         "activos_disponibles": [str(t).strip().upper() for t in (cfg.get("tickers") or []) if str(t).strip()],
         "automatico": automatico,
     }
+
+
+class RecuperarEventoBody(BaseModel):
+    auto_id: str = Field(..., min_length=1, max_length=40)
+
+
+@router.post("/ajustes/macro/recuperar-evento")
+def recuperar_evento_macro(payload: RecuperarEventoBody, request: Request) -> dict:
+    """Vuelve a poner en la tabla de Macro un evento de la app que quitaste."""
+    _exigir_origen_local(request)
+    from api.rutas.radar import con_cambio_veredictos
+    from nucleo import calendario_macro
+
+    def _recuperar() -> dict:
+        if not calendario_macro.recuperar(payload.auto_id):
+            raise HTTPException(status_code=404, detail="Ese evento ya no está entre los quitados.")
+        return {"ok": True}
+
+    return con_cambio_veredictos(_recuperar)
 
 
 @router.post("/ajustes/validar-tickers", response_model=list[ResultadoTicker])
@@ -392,6 +425,25 @@ def cambiar_marco(payload: CambioMarcoBody, request: Request) -> dict:
     _exigir_origen_local(request)
     try:
         return config_escritura.cambiar_marco_vigente(payload.marco)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+class BasicoAvanzadoBody(BaseModel):
+    marco: str
+    activo: bool
+
+
+@router.put("/ajustes/basico-avanzado", response_model=ResultadoCambios)
+def usar_avanzado_en_basico(payload: BasicoAvanzadoBody, request: Request) -> ResultadoCambios:
+    """Modo básico: usar en ese marco los filtros del modo avanzado, o volver al estilo que tenía."""
+    _exigir_origen_local(request)
+    from api.rutas.radar import con_cambio_veredictos
+
+    try:
+        return ResultadoCambios(
+            **con_cambio_veredictos(lambda: config_escritura.usar_avanzado_en_basico(payload.marco, payload.activo))
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

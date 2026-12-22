@@ -3,6 +3,7 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState, type Dispatch
 import { TickerCacheProvider } from './cache/TickerCache';
 import { EncabezadoGlobal } from './EncabezadoGlobal';
 import { ErrorBoundary } from './ErrorBoundary';
+import { SidebarEventos } from './eventos/SidebarEventos';
 import { SidebarNotificaciones } from './notificaciones/SidebarNotificaciones';
 import { MarcoGlobalProvider, SelectorMarcoGlobal } from './marco/MarcoGlobal';
 import { ModoInterfazProvider, SelectorModoInterfaz } from './modo/ModoInterfaz';
@@ -363,6 +364,7 @@ function AppContenido({
           </Stack>
         </Container>
 
+        {basico ? null : <SidebarEventos onGuardado={marcarAjustesCambiados} />}
         <SidebarNotificaciones />
       </MarcoGlobalProvider>
     </TickerCacheProvider>

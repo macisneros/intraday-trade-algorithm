@@ -25,11 +25,41 @@ from positions_manager import TZ_NY, PositionManager
 EVENTOS_ALERTA = ("SL_TOCADO", "TP_TOCADO", "SL_Y_TP_MISMA_VELA", "CONDICION_CIERRE")
 
 
-def fila_abierta(ev: dict) -> dict:
-    """Fila de la tabla «📌 Posiciones Abiertas»."""
+def texto_plan(estado: dict | None) -> str:
+    """Columna «Plan»: cuánto llevas de la entrada por partes y cuál es el siguiente paso de la salida.
+
+    `estado` es el de la tarjeta del modo básico (`_posiciones_basico`), para que ambos modos digan lo mismo."""
+    if not isinstance(estado, dict):
+        return "-"
+    trozos: list[str] = []
+    total, compradas = estado.get("total"), estado.get("compradas")
+    if total and compradas is not None:
+        if float(compradas) + 0.01 >= float(total):
+            if int(estado.get("partes") or 1) > 1:
+                trozos.append("🪜 completa")
+        elif estado.get("siguiente"):
+            pausa = estado["siguiente"].get("pausa")
+            trozos.append(f"🪜 {_fmt_qty(compradas)} de {_fmt_qty(total)}" + (f" (⏸️ {pausa})" if pausa else ""))
+        else:
+            trozos.append("🪜 terminada")
+    tramos = (estado.get("salida") or {}).get("tramos") or []
+    for i, t in enumerate(tramos):
+        if i == len(tramos) - 1:
+            trozos.append("🏁 resto en el objetivo" if i else "🏁 todo en el objetivo")
+        elif t.get("estado") == "pendiente":
+            trozos.append(f"🏁 cerrar parte en +{float(t.get('r') or 0):g}R")
+            break
+        elif not t.get("stop_hecho"):
+            trozos.append("🏁 falta subir el Stop")
+            break
+    return " · ".join(trozos) or "-"
+
+
+def fila_abierta(ev: dict, plan: str | None = "-") -> dict:
+    """Fila de la tabla «📌 Posiciones Abiertas». Con `plan` None no lleva la columna «Plan»."""
     mfe_txt = _fmt_signed_pct(ev.get("mfe_pct")) if ev.get("mfe_pct") is not None else "-"
     mae_txt = f"-{float(ev['mae_pct']):.2f}%" if ev.get("mae_pct") is not None else "-"
-    return {
+    fila = {
         "Ticker": ev["ticker"],
         "Tipo": "🧪 Ficticia" if ev.get("ficticia") else "Real",
         "Dir.": ev["direccion"],
@@ -40,6 +70,7 @@ def fila_abierta(ev: dict) -> dict:
         "Actual": _fmt_precio(ev.get("precio_actual")),
         "SL": _fmt_precio(ev.get("sl")),
         "TP": _fmt_precio(ev.get("tp")),
+        "Plan": plan,
         "PnL $": _fmt_signed_usd(ev.get("pnl_usd")),
         "PnL %": _fmt_signed_pct(ev.get("pnl_pct")),
         "R": _fmt_r(ev.get("r_actual")),
@@ -49,6 +80,9 @@ def fila_abierta(ev: dict) -> dict:
         "Salida Cond.": ev.get("condicion_resumen", "-"),
         "Estado": _etiqueta_estado_abierta(ev),
     }
+    if plan is None:
+        del fila["Plan"]
+    return fila
 
 
 def fila_cerrada(p: dict) -> dict:

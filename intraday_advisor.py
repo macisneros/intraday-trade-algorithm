@@ -75,6 +75,7 @@ class MultiTimeframeIntradayAdvisor(
         alcance_pausa_noticia: str = "Todos los activos",
         tickers_pausa_noticia: str = "",
         hora_ref_macro: str | None = None,
+        fecha_ref_macro: str | None = None,
         metodo_sl: str = getattr(config, "METODO_SL", "ATR + Piso mínimo"),
         mult_atr_sl: float = getattr(config, "MULT_ATR_SL", 1.50),
         piso_sl_pct: float = getattr(config, "PISO_SL_PCT", 0.20),
@@ -200,6 +201,8 @@ class MultiTimeframeIntradayAdvisor(
         self.alcance_pausa_noticia = str(alcance_pausa_noticia).strip()
         self.tickers_pausa_noticia = str(tickers_pausa_noticia).strip().upper()
         self.hora_ref_macro = str(hora_ref_macro).strip() if hora_ref_macro else None
+        # Día NY de esa hora, para los eventos con fecha.
+        self.fecha_ref_macro = str(fecha_ref_macro).strip() if fecha_ref_macro else None
         self.busqueda_direccional_1d = bool(busqueda_direccional_1d)
         modo_limpio = str(modo_busqueda_1d).strip()
         self.modo_busqueda_1d = (
@@ -860,19 +863,24 @@ class MultiTimeframeIntradayAdvisor(
         )
         factor_mtf = mult_mtf if self.exigir_alineacion_mtf else 1.0
 
+        fecha_ref = None
         if self.hora_ref_macro:
             hora_ref = self.hora_ref_macro
+            fecha_ref = getattr(self, "fecha_ref_macro", None)
         elif marco == "4h" and isinstance(df_m.index, pd.DatetimeIndex):
             hora_ref = df_m.index[-1].strftime("%H:%M")
         elif es_swing:
             hora_ref = datetime.now(ZoneInfo("America/New_York")).strftime("%H:%M")
         else:
             hora_ref = ind["Hora_NY"]
+        if fecha_ref is None and not es_swing and isinstance(df_m.index, pd.DatetimeIndex):
+            fecha_ref = df_m.index[-1].strftime("%Y-%m-%d")
         mult_macro, en_ventana_macro, etiqueta_macro = (
             self._calcular_multiplicador_macro(
                 score_base=score_base,
                 hora_ny_str=hora_ref,
                 ticker=ticker,
+                fecha_ny=fecha_ref,
             )
         )
         rvol_actual = (

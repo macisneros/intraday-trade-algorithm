@@ -7,6 +7,7 @@ import {
 } from '../api/cliente';
 import type { NotificacionItem } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
+import { EVENTO_PANEL_DERECHO, avisarPanelDerecho } from '../util/panelDerecho';
 import { PanelNotificaciones } from './PanelNotificaciones';
 import { ToastsNotificaciones } from './ToastsNotificaciones';
 import { inferirTono, registrarDesbloqueoAudio, reproducirTono } from './sonidos';
@@ -170,6 +171,15 @@ export function SidebarNotificaciones({ wsHabilitado = true, wsUrl }: SidebarNot
     };
   }, [abierto]);
 
+  // Solo un panel derecho a la vez: al abrirse Eventos, este se cierra.
+  useEffect(() => {
+    const onOtro = (ev: Event) => {
+      if ((ev as CustomEvent<string>).detail !== 'notificaciones') setAbierto(false);
+    };
+    window.addEventListener(EVENTO_PANEL_DERECHO, onOtro);
+    return () => window.removeEventListener(EVENTO_PANEL_DERECHO, onOtro);
+  }, []);
+
   // Cerrar con Escape cuando está abierto.
   useEffect(() => {
     if (!abierto) return;
@@ -214,6 +224,7 @@ export function SidebarNotificaciones({ wsHabilitado = true, wsUrl }: SidebarNot
     }
     // Conserva el visto_id previo durante esta apertura para que sigan marcadas como "● Nueva".
     setVistoAlAbrir(vistoId);
+    avisarPanelDerecho('notificaciones');
     setAbierto(true);
     setNoVistas(0);
     marcarNotificacionesVistas()

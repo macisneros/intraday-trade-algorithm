@@ -132,7 +132,8 @@ export function SelectorModoInterfaz() {
           : null) ??
         'Básico: lo esencial para decidir (señales, gráfico y tus operaciones) con ajustes simples. ' +
           'Avanzado: todas las pestañas y ajustes. Cada modo guarda su propio estilo (los filtros técnicos ' +
-          'que fija Prudente/Equilibrado/Agresivo): lo que cambies en uno no toca el otro. Tus activos, el ' +
+          'que fija Prudente/Equilibrado/Agresivo): lo que cambies en uno no toca el otro, salvo en los marcos donde ' +
+          'el básico use la configuración del avanzado. Tus activos, el ' +
           'marco temporal, tu dinero y los avisos son comunes a los dos.'
       }
       color={error ? 'red' : undefined}

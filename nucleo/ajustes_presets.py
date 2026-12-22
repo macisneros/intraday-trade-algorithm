@@ -231,6 +231,10 @@ def aplicar_presets_a_config(
             elif k == "ntfy_mov_pct" and isinstance(v, dict):
                 base_p = cfg.get("ntfy_mov_pct") if isinstance(cfg.get("ntfy_mov_pct"), dict) else {}
                 cfg["ntfy_mov_pct"] = {**base_p, **v}
+            elif k == "eventos_macro":
+                from nucleo.eventos_macro import conservar_automaticos
+
+                cfg[k] = conservar_automaticos(copy.deepcopy(v), cfg.get(k))
             else:
                 cfg[k] = copy.deepcopy(v)
 

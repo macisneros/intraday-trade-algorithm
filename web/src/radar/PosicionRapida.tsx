@@ -12,8 +12,10 @@ import {
   Text,
 } from '@mantine/core';
 import { calcularTamanoDesdeMonto, obtenerPlanRadar, registrarPosicion } from '../api/cliente';
-import type { FilaRadar } from '../api/tipos';
+import type { FilaRadar, PlanEntradaRadar, PosicionBasico } from '../api/tipos';
 import { avisarPosicionesCambiadas } from '../basico/recargaSenales';
+import { accionesTexto } from '../basico/semaforo';
+import { PlanEntradaLinea } from '../posiciones/PlanEntradaLinea';
 
 interface Props {
   filas: FilaRadar[];
@@ -32,6 +34,10 @@ interface Props {
   onRegistrada?: () => void;
   /** Activo elegido al abrir (modo básico: el de la tarjeta pulsada). */
   tickerInicial?: string;
+  /** Modo avanzado: propone la parte 1 del plan de entrada y lo guarda en la posición. */
+  conPlanEntrada?: boolean;
+  /** Posiciones abiertas, para avisar si ya tienes una en el activo y poder sumarle esta compra. */
+  abiertas?: PosicionBasico[];
 }
 
 const ACCIONABLES = new Set(['COMPRA', 'VENTA', 'COMPRA DESACELERANDO', 'VENTA DESACELERANDO']);
@@ -52,6 +58,8 @@ export function PosicionRapida({
   replayTsIso = '',
   onRegistrada,
   tickerInicial,
+  conPlanEntrada = false,
+  abiertas = [],
 }: Props) {
   const esFicticiaReplay = Boolean(modoReplay && replayOperacionesFicticias);
   const opciones = useMemo(() => {
@@ -88,6 +96,8 @@ export function PosicionRapida({
   const [forzarRiesgo, setForzarRiesgo] = useState(false);
   const [fueraMercado, setFueraMercado] = useState(false);
   const [forzarLimite, setForzarLimite] = useState(false);
+  const [planEntrada, setPlanEntrada] = useState<{ ticker: string; direccion: string; plan: PlanEntradaRadar } | null>(null);
+  const [sumar, setSumar] = useState(false);
   const [cargandoPlan, setCargandoPlan] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [feedback, setFeedback] = useState<{ nivel: 'success' | 'error'; texto: string } | null>(null);
@@ -98,6 +108,12 @@ export function PosicionRapida({
       setTicker(opciones[0].ticker);
     }
   }, [opciones, ticker]);
+
+  /** Pone acciones y su monto (redondeado hacia arriba para no perder una acción al convertirlo). */
+  const usarAcciones = (acc: number, precio: number) => {
+    setCantidad(acc);
+    setMontoUsd(Math.max(1, Math.ceil(acc * precio)));
+  };
 
   // Carga el plan sugerido al cambiar de ticker (y toma su dirección recomendada), cancelando peticiones viejas.
   const cargarPlan = async (tk: string, dir?: 'LONG' | 'SHORT') => {
@@ -114,6 +130,9 @@ export function PosicionRapida({
       setEntrada(Number(p.precio_entrada) || 0.01);
       setCantidad(Math.max(0.01, Number(p.cantidad) || 1));
       setMontoUsd(Math.max(1, Math.round((Number(p.precio_entrada) || 1) * (Number(p.cantidad) || 1))));
+      const pe = conPlanEntrada ? (res.plan_entrada ?? null) : null;
+      setPlanEntrada(pe ? { ticker: tk, direccion: p.direccion, plan: pe } : null);
+      if (pe && pe.partes > 1) usarAcciones(pe.tramos[0].acciones, Number(p.precio_entrada) || 0.01);
       setSl(Math.max(0, Number(p.sl) || 0));
       setTp(Math.max(0, Number(p.tp) || 0));
       setMarcoPlan(p.marco || '5m');
@@ -128,12 +147,14 @@ export function PosicionRapida({
     }
   };
 
+  // Al encender o apagar 💼 Gestión de Riesgo se vuelve a pedir: sin ella no hay entrada por partes.
+  const porPartes = conPlanEntrada && gestionRiesgoActiva;
   useEffect(() => {
     if (ticker) void cargarPlan(ticker);
     return () => {
       abortPlanRef.current?.abort();
     };
-  }, [ticker, esFicticiaReplay, replayTsIso]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ticker, esFicticiaReplay, replayTsIso, porPartes]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Recalcula cantidad cuando se define por Monto ($)
   useEffect(() => {
@@ -174,6 +195,14 @@ export function PosicionRapida({
     );
   }
 
+  const delActivo = abiertas.filter((p) => p.ticker === ticker);
+  const mismaDir = delActivo.filter((p) => (p.direccion === 'COMPRA') === (direccion === 'LONG'));
+  // Si tienes varias, se suma a la que aún tiene partes pendientes (o a la última que abriste).
+  const destino = mismaDir.find((p) => p.siguiente) ?? mismaDir[mismaDir.length - 1] ?? null;
+  const sumando = sumar && destino !== null;
+  // Solo vale para el activo y la dirección con los que se calculó, y no al sumar a otra posición.
+  const planVigente =
+    porPartes && !sumando && planEntrada?.ticker === ticker && planEntrada.direccion === direccion ? planEntrada.plan : null;
   const inversion = entrada * cantidad;
   const topeOp = (capitalCuenta * exposicionMaxPct) / 100;
   const bloqueadoHorario = !enHorarioRegular && !fueraMercado;
@@ -200,7 +229,10 @@ export function PosicionRapida({
         ignorar_limites_riesgo: forzarRiesgo,
         permitir_fuera_mercado: fueraMercado,
         permitir_duplicado: false,
+        plan_entrada: planVigente,
+        promediar_pos_id: sumando ? destino.id : null,
       });
+      setSumar(false);
       setFeedback({
         nivel: 'success',
         texto: res.mensaje || `✅ Posición ${ticker} (${direccion}) registrada (@ $${entrada.toFixed(2)}).`,
@@ -312,10 +344,31 @@ export function PosicionRapida({
         />
       </SimpleGrid>
 
+      <PlanEntradaLinea plan={planVigente} cantidad={cantidad} onUsar={(acc) => usarAcciones(acc, entrada)} />
+
       {captionMonto && (
         <Text size="xs" c="dimmed">
           {captionMonto}
         </Text>
+      )}
+
+      {delActivo.length > 0 && (
+        <Alert color={destino ? 'blue' : 'orange'} variant="light" p="xs">
+          <Text size="xs">
+            {destino
+              ? `📌 Ya tienes ${mismaDir.length === 1 ? 'una posición abierta' : `${mismaDir.length} posiciones abiertas`} en ${ticker} (${direccion}). Si no la sumas, se abrirá otra aparte con su propio plan.`
+              : `⚠️ Tienes una posición abierta en ${ticker} en la dirección contraria.`}
+          </Text>
+          {destino ? (
+            <Checkbox
+              mt={6}
+              size="xs"
+              label={`Sumar a la que tengo (${accionesTexto(Number(destino.cantidad))} acc. @ $${Number(destino.precio_entrada).toFixed(2)}): conserva su Stop y objetivo`}
+              checked={sumar}
+              onChange={(e) => setSumar(e.currentTarget.checked)}
+            />
+          ) : null}
+        </Alert>
       )}
 
       {gestionRiesgoActiva && (
@@ -389,7 +442,9 @@ export function PosicionRapida({
       >
         {cargandoPlan
           ? `⏳ Cargando plan de ${ticker}…`
-          : `${esFicticiaReplay ? '🧪 Registrar posición FICTICIA' : '📌 Tomar posición'} en ${ticker} (${direccion})`}
+          : sumando
+            ? `➕ Sumar ${esFicticiaReplay ? 'FICTICIA ' : ''}a tu posición en ${ticker} (${direccion})`
+            : `${esFicticiaReplay ? '🧪 Registrar posición FICTICIA' : '📌 Tomar posición'} en ${ticker} (${direccion})`}
       </Button>
     </Stack>
   );

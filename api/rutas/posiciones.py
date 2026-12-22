@@ -21,7 +21,7 @@ from api.esquemas import PosicionesResponse
 from api.lectura_segura import leer_con_reintento
 from api.rutas.ajustes import _exigir_origen_local
 from api.seguridad import sanear_respuesta
-from nucleo import config_persistencia, config_schema, motor_estado
+from nucleo import config_persistencia, config_schema, eventos_macro, motor_estado, sesion_bolsa
 from nucleo.market_service import MarketDataService, _REGEX_TICKER_VALIDO
 from nucleo.posiciones_logica import (
     _estilo_estado_col,
@@ -41,6 +41,7 @@ from nucleo.posiciones_vista import (
     extraer_plan_ticker_desde_tablero,
     fila_abierta,
     fila_cerrada,
+    texto_plan,
 )
 from nucleo.ticker_cache_disco import _leer_payload_cache_disco, normalizar_lista_tickers
 from positions_manager import (
@@ -310,16 +311,17 @@ def _fecha_hora_default_manual(params: dict) -> tuple[str, str, str]:
     horario_ext = bool(params.get("horario_extendido", False))
     ultimo_habil = PositionManager.ultimo_dia_habil_ny(ahora_ny.date())
     inicio_ses = dt_time(4, 0) if horario_ext else dt_time(9, 30)
-    fin_ses = dt_time(20, 0) if horario_ext else dt_time(16, 0)
-    if PositionManager.es_fin_de_semana_ny(ahora_ny):
+    fin_reg = sesion_bolsa.hora_cierre(ultimo_habil)
+    fin_ses = sesion_bolsa.hora_cierre_extendido(ultimo_habil) if horario_ext else fin_reg
+    if PositionManager.es_fin_de_semana_ny(ahora_ny) or sesion_bolsa.festivo(ahora_ny):
         fecha_def = ultimo_habil
-        hora_def = dt_time(15, 55)
+        hora_def = sesion_bolsa.restar_minutos(sesion_bolsa.hora_cierre(fecha_def), 5)
     elif ahora_ny.time() < inicio_ses:
         fecha_def = PositionManager.ultimo_dia_habil_ny(ahora_ny.date() - timedelta(days=1))
-        hora_def = dt_time(15, 55)
+        hora_def = sesion_bolsa.restar_minutos(sesion_bolsa.hora_cierre(fecha_def), 5)
     elif ahora_ny.time() > fin_ses:
         fecha_def = ultimo_habil
-        hora_def = dt_time(19, 55) if horario_ext else dt_time(15, 55)
+        hora_def = sesion_bolsa.restar_minutos(fin_ses, 5)
     else:
         fecha_def = ultimo_habil
         hora_def = dt_time(ahora_ny.hour, ahora_ny.minute)
@@ -513,6 +515,15 @@ def vista_posiciones(
         todas, params, foto
     )
     resumen = PositionManager.resumir_portafolio(evs, cerradas, capital_cuenta=capital)
+    # Veredicto de ahora en el marco de la posición (si su condición de cierre no mira otro marco).
+    for ev in evs:
+        if str(ev.get("condicion_marco") or "") == str(ev.get("marco") or "5m"):
+            ev["senal_marco"] = ev.get("veredicto_motor")
+        if en_replay and ev.get("ficticia", False):
+            ev["ahora_replay"] = replay_ts_iso
+        ev["pausa_evento"] = eventos_macro.pausa_partes(
+            {**params, "modo_replay": bool(ev.get("ahora_replay")), "replay_ts_iso": replay_ts_iso}, ev.get("ticker")
+        )
 
     # 1) Alertas (en Replay sin Backtesting se ocultan; con Backtesting solo se muestran ficticias)
     if en_replay and not replay_fict:
@@ -538,7 +549,7 @@ def vista_posiciones(
             fracc_ev = permitir_fraccionadas or not float(ev.get("cantidad") or 0).is_integer()
             parc = salida_escalonada.parciales_de(todas, ev)
             if not ev.get("listo_breakeven"):
-                # 🛡️ Segundo paso (+2R) de una salida en 3 partes: vender otra parte y Stop a +1R.
+                # 🛡️ Segunda venta de una salida en 3 partes (+2R con objetivo +3R; más lejos si el objetivo lo está): vender otra parte y Stop a +1R.
                 a2 = salida_escalonada.aviso_2r(ev, ev, fraccionadas=fracc_ev, parciales=parc)
                 if a2:
                     avisos_salida.append(
@@ -555,6 +566,7 @@ def vista_posiciones(
                             "acciones_vender": a2["acciones_vender"],
                             "partes": 3,
                             "nivel": "2R",
+                            "r_aviso": a2["r"],
                             "nuevo_sl": a2["nuevo_sl"],
                             "ultima_vela_ts": str(ev.get("ultima_vela_ts") or ""),
                         }
@@ -586,6 +598,7 @@ def vista_posiciones(
     if not (en_replay and not replay_fict):
         from nucleo import partes_entrada
 
+        ev_por_id = {str(ev.get("id", "")): ev for ev in evs}
         for pos in todas:
             if str(pos.get("estado", "")).upper() != "ABIERTA" or not isinstance(pos.get("plan_entrada"), dict):
                 continue
@@ -595,9 +608,10 @@ def vista_posiciones(
             datos_p = datos_mtf_rep if (en_replay and fict) else datos_mtf_raw
             tk_p = str(pos.get("ticker", "")).upper()
             df_p = ((datos_p or {}).get(tk_p) or {}).get(str(pos.get("marco") or "5m"))
-            est = partes_entrada.estado_partes(pos, df_p)
+            est = partes_entrada.estado_partes(pos, df_p, ev_por_id.get(str(pos.get("id", ""))))
             sig = (est or {}).get("siguiente")
-            if not sig:
+            # La parte «ahora» a medias no espera ningún precio: se completa desde «Gestionar», sin aviso.
+            if not sig or sig.get("tipo") == "ahora":
                 continue
             fracc_p = permitir_fraccionadas or not float(sig.get("acciones") or 0).is_integer()
             avisos_parte.append(
@@ -669,29 +683,50 @@ def vista_posiciones(
             est["Estado"] = _estilo_estado_col(fila.get("Estado"))
         return {k: v for k, v in est.items() if v}
 
+    # 🪜🏁 Estado del plan de entrada y salida de cada abierta (el mismo de las tarjetas del modo básico).
+    # Como las columnas «Entrada» y «Salida» del Radar, solo con 💼 Gestión de Riesgo activada.
+    from api.rutas.radar import _posiciones_basico
+
+    def _usa_replay(ev: dict) -> bool:
+        return bool(en_replay and ev.get("ficticia", False))
+
+    planes = {
+        str(x["id"]): x
+        for pool, datos_pool in (
+            ([e for e in evs if not _usa_replay(e)], datos_mtf_raw),
+            ([e for e in evs if _usa_replay(e)], datos_mtf_rep),
+        )
+        if pool and gestion
+        for x in _posiciones_basico(todas, pool, datos_pool, {"permitir_fraccionadas": permitir_fraccionadas})
+    }
+
     mapa_etq_ab = etiquetas_selector_abiertas(evs)
     abiertas = []
     for ev in evs:
-        f = fila_abierta(ev)
+        plan_ev = planes.get(str(ev["id"]))
+        f = fila_abierta(ev, texto_plan(plan_ev) if gestion else None)
         datos_ev = datos_mtf_rep if (en_replay and bool(ev.get("ficticia", False))) else datos_mtf_raw
         abiertas.append(
             {
                 "id": ev["id"],
                 "fila": sanear_respuesta(f),
                 "estilos": _estilos(f, ("PnL $", "PnL %", "R")),
-                "detalle": _detalle_abierta(ev, mapa_etq_ab.get(ev["id"], ev["ticker"]), datos_ev, marco),
+                "detalle": {
+                    **_detalle_abierta(ev, mapa_etq_ab.get(ev["id"], ev["ticker"]), datos_ev, marco),
+                    "plan": plan_ev,
+                },
             }
         )
 
     ahora = PositionManager.ahora_ny()
     intradia = [ev for ev in evs if str(ev.get("marco", "5m") or "5m") in ("5m", "15m", "1h")]
     en_ventana_eod = bool(
-        (not en_replay) and ahora.weekday() < 5 and dt_time(15, 45) <= ahora.time() <= dt_time(16, 0) and intradia
+        (not en_replay) and sesion_bolsa.cerca_del_cierre(ahora) and intradia
     )
     aviso_eod = None
     if en_ventana_eod:
         aviso_eod = (
-            f"⏰ Cerca del cierre de mercado NY (16:00): tienes **{len(intradia)}** "
+            f"⏰ Cerca del cierre de mercado NY ({sesion_bolsa.hora_cierre(ahora).strftime('%H:%M')}): tienes **{len(intradia)}** "
             "posición(es) intradía abierta(s). Puedes cerrar todo de una vez con **Cierre masivo (Flat EOD)** abajo."
         )
     evs_eod = [ev for ev in evs if bool(ev.get("ficticia", False))] if en_replay else evs
@@ -958,6 +993,10 @@ def obtener_plan_radar(
         posiciones_abiertas=abiertas_pool,
     )
     sl_cfg = _riesgo_desde_params(params)
+    # 🪜 Entrada por partes de la señal (la del Cuadro), solo si vas en su misma dirección. En Replay, solo ficticias.
+    plan_entrada = None
+    if sl_cfg["gestion_riesgo_activa"] and not (en_replay and not ficticia):
+        plan_entrada = _plan_entrada_radar(plan, sl_cfg["permitir_fraccionadas"])
     capital = sl_cfg["capital"]
     exp_pct = sl_cfg["exposicion_max_pct"]
     cap_info = PositionManager.calcular_capital_disponible(
@@ -966,6 +1005,7 @@ def obtener_plan_radar(
     return sanear_respuesta(
         {
             "plan": plan,
+            "plan_entrada": plan_entrada,
             "capital_disponible": cap_info["capital_disponible"],
             "tope_exposicion": round(capital * (exp_pct / 100.0), 2),
         }
@@ -1043,18 +1083,37 @@ def diario_csv(
 # ---------------------------------------------------------------------------
 
 
+def _fila_radar(ticker: str, marco: str) -> dict | None:
+    """Fila del Radar de `ticker` en `marco`, sin depender de 👁️ Vistas; None si no hay."""
+    from api.rutas.radar import obtener_radar
+
+    resp = obtener_radar(marco, sin_heatmaps=True)
+    return next(
+        (f for f in (getattr(resp, "basico_filas", None) or []) if str(f.get("Ticker", "")).upper() == ticker),
+        None,
+    )
+
+
+def _plan_entrada_radar(plan: dict, fraccionadas: bool) -> dict | None:
+    """Plan de entrada por partes de la señal repartido sobre las acciones de `plan`; None si no aplica."""
+    try:
+        from nucleo import entrada_escalonada
+
+        fila = _fila_radar(str(plan["ticker"]), str(plan["marco"])) or {}
+        sentido = "COMPRA" if plan["direccion"] == "LONG" else "VENTA"
+        if not str(fila.get("Veredicto", "")).upper().startswith(sentido):
+            return None
+        return entrada_escalonada.reescalar_plan(fila.get("Entrada_Plan"), plan["cantidad"], fraccionadas)
+    except Exception:
+        return None
+
+
 def _contexto_radar(ticker: str, marco: str) -> dict:
     """Prob. Éxito, veredicto y confluencia del Radar para `ticker` en `marco` (vacío si no hay)."""
     try:
-        from api.rutas.radar import obtener_radar
         from nucleo import diario_metricas
 
-        resp = obtener_radar(marco, sin_heatmaps=True)
-        fila = next(
-            (f for f in (getattr(resp, "basico_filas", None) or []) if str(f.get("Ticker", "")).upper() == ticker),
-            None,
-        )
-        ctx = diario_metricas.contexto_desde_fila_radar(fila)
+        ctx = diario_metricas.contexto_desde_fila_radar(_fila_radar(ticker, marco))
         if ctx:
             ctx["marco"] = marco
         return ctx

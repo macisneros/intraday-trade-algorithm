@@ -313,6 +313,11 @@ export async function guardarAjustes(
   return enviarJson<ResultadoCambios>('/api/ajustes', 'PUT', cambios, !opciones?.sinCapaVeredictos);
 }
 
+/** Modo básico: usar en ese marco los filtros del modo avanzado, o volver al estilo que tenía. */
+export async function usarAvanzadoEnBasico(marco: string, activo: boolean): Promise<ResultadoCambios> {
+  return enviarJson<ResultadoCambios>('/api/ajustes/basico-avanzado', 'PUT', { marco, activo });
+}
+
 /** ✏️ Cambia el topic de ntfy (solo escritura; la API nunca devuelve su valor). */
 export async function cambiarTemaNtfy(tema: string): Promise<{ ntfy_tema_configurado: boolean; aviso: string; mensaje: string }> {
   return enviarJson('/api/ajustes/ntfy-tema', 'PUT', { tema });
@@ -325,6 +330,11 @@ export async function cambiarMarcoGlobal(marco: string): Promise<{ ok: boolean; 
 
 export async function obtenerMacro(): Promise<MacroResponse> {
   return fetchJson<MacroResponse>('/api/ajustes/macro');
+}
+
+/** Vuelve a poner en la tabla de Macro un evento de la app que se quitó. */
+export async function recuperarEventoMacro(autoId: string): Promise<{ ok: boolean }> {
+  return enviarJson('/api/ajustes/macro/recuperar-evento', 'POST', { auto_id: autoId });
 }
 
 export async function obtenerAvanzados(marco: string): Promise<AvanzadosMarco> {

@@ -560,6 +560,8 @@ class MarketDataService:
             except Exception:
                 pass
 
+        from nucleo.eventos_macro import momento
+
         advisor = MultiTimeframeIntradayAdvisor(
             capital=params["capital"],
             riesgo_pct=params["riesgo_pct"],
@@ -591,6 +593,7 @@ class MarketDataService:
             alcance_pausa_noticia=params.get("alcance_pausa_noticia", "Todos los activos"),
             tickers_pausa_noticia=params.get("tickers_pausa_noticia", ""),
             hora_ref_macro=hora_ref_macro,
+            fecha_ref_macro=momento(params).date().isoformat(),
             busqueda_direccional_1d=busqueda_1d_activa,
             modo_busqueda_1d=modo_1d_sel,
             metodo_sl=params.get("metodo_sl", "ATR + Piso mínimo"),

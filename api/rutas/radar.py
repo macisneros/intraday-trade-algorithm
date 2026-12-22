@@ -31,6 +31,7 @@ from api.rutas.ajustes import _exigir_origen_local
 from api.seguridad import sanear_json
 from nucleo import calendario_resultados, config_por_marco, motor_estado, ticker_cache_disco
 from nucleo import cuadro_ejecucion as ce
+from nucleo import eventos_macro
 from nucleo.firmas_eval import CLAVES_IGNORAR_EVAL
 from sync_scheduler import TZ_NY
 
@@ -454,10 +455,8 @@ def _params_de_marco(params: dict, foto: dict, marco: str) -> tuple[dict, dict] 
 def _tiene_evento_macro_horario(params_m: dict) -> bool:
     if not bool(params_m.get("contexto_macro_activo", True)):
         return False
-    evs = params_m.get("eventos_macro")
-    if not isinstance(evs, list):
-        return False
-    return any(isinstance(e, dict) and bool(e.get("activo")) and not bool(e.get("todo_el_dia")) for e in evs)
+    # Lejos de la hora de los eventos de hoy el resultado no depende del minuto: sirve lo ya calculado.
+    return eventos_macro.en_ventana_ahora(params_m)
 
 
 # Claves que no cambian la evaluación pero sí difieren entre el marco a la vista y el mismo marco leído de
@@ -470,7 +469,7 @@ def _firma(params_m: dict, estado_ui: dict) -> str:
         {
             "p": {
                 k: v
-                for k, v in params_m.items()
+                for k, v in eventos_macro.para_firma(params_m).items()
                 if k not in CLAVES_IGNORAR_EVAL and k not in _IGNORAR_FIRMA_RADAR
             },
             "e": {k: v for k, v in estado_ui.items() if not str(k).startswith("_")},
@@ -816,12 +815,12 @@ def _aviso_1r(salida_escalonada, pos: dict, ev: dict, fracc: bool, parciales: li
 
 
 def _aviso_2r(salida_escalonada, pos: dict, ev: dict, fracc: bool, parciales: list) -> str | None:
-    """Instrucción del segundo paso (+2R) de una salida en 3 partes, si ya toca."""
+    """Instrucción de la segunda venta de una salida en 3 partes («Llegó a +2R. …»), si ya toca."""
     try:
         a2 = salida_escalonada.aviso_2r(pos, ev, fraccionadas=fracc, parciales=parciales)
     except Exception:
         return None
-    return a2["texto"] if a2 else None
+    return f"Llegó a {a2['nivel_texto']}. {a2['texto']}" if a2 else None
 
 
 def _posiciones_basico(posiciones: list, abiertas_pool: list, datos_mtf: dict, params: dict) -> list[dict]:
@@ -832,16 +831,18 @@ def _posiciones_basico(posiciones: list, abiertas_pool: list, datos_mtf: dict, p
         evs = {str(ev.get("id", "")): ev for ev in abiertas_pool if isinstance(ev, dict)}
         ids = set(evs)
         fracc = bool(params.get("permitir_fraccionadas", False))
+        # Sin 💼 Gestión de Riesgo no se sugiere la salida por partes (igual que en 💼 Mis operaciones).
+        gestion = bool(params.get("gestion_riesgo_activa", True))
         salida = []
         for pos in posiciones:
             if not isinstance(pos, dict) or str(pos.get("id", "")) not in ids:
                 continue
             tk = str(pos.get("ticker", "")).strip().upper()
             df_p = ((datos_mtf or {}).get(tk) or {}).get(str(pos.get("marco") or "5m"))
-            est = partes_entrada.estado_partes(pos, df_p)
+            ev = evs.get(str(pos.get("id", ""))) or {}
+            est = partes_entrada.estado_partes(pos, df_p, ev)
             sig = (est or {}).get("proxima")
             lista = bool(sig) and sig.get("estado") == "lista"
-            ev = evs.get(str(pos.get("id", ""))) or {}
             parc = salida_escalonada.parciales_de(posiciones, pos)
             salida.append(
                 sanear_json(
@@ -861,9 +862,9 @@ def _posiciones_basico(posiciones: list, abiertas_pool: list, datos_mtf: dict, p
                         "pnl_usd": ev.get("pnl_usd"),
                         "precio_actual": ev.get("precio_actual"),
                         "r_actual": ev.get("r_actual"),
-                        "aviso_1r": _aviso_1r(salida_escalonada, pos, ev, fracc, parc),
-                        "aviso_2r": _aviso_2r(salida_escalonada, pos, ev, fracc, parc),
-                        "salida": salida_escalonada.estado_salida(pos, parc, fraccionadas=fracc),
+                        "aviso_1r": _aviso_1r(salida_escalonada, pos, ev, fracc, parc) if gestion else None,
+                        "aviso_2r": _aviso_2r(salida_escalonada, pos, ev, fracc, parc) if gestion else None,
+                        "salida": salida_escalonada.estado_salida(pos, parc, fraccionadas=fracc) if gestion else None,
                         "siguiente": (
                             {
                                 **sig,
@@ -1027,6 +1028,13 @@ def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
             p for p in posiciones if isinstance(p, dict) and str(p.get("estado", "ABIERTA")).upper() == "ABIERTA"
         ]
     abiertas_pool = [ev for ev in abiertas if bool(ev.get("ficticia", False)) == replay_fict_activo]
+    # El veredicto evaluado aquí es el del marco a la vista: solo vale para las posiciones de ese marco.
+    for ev in abiertas_pool:
+        if str(ev.get("marco") or "5m") == marco_norm:
+            ev["senal_marco"] = ev.get("veredicto_motor")
+        if replay_fict_activo:
+            ev["ahora_replay"] = replay_ts_iso
+        ev["pausa_evento"] = eventos_macro.pausa_partes(params_m, ev.get("ticker"))
     posiciones_basico = _posiciones_basico(
         posiciones, abiertas_pool, datos_mtf if replay_fict_activo else datos_mtf_raw, params_m
     )

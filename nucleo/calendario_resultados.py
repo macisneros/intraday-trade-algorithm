@@ -17,7 +17,7 @@ from pathlib import Path
 import pandas as pd
 
 from escritura_atomica import escribir_texto_atomico
-from nucleo import motor_estado
+from nucleo import motor_estado, sesion_bolsa
 
 _TZ_NY = "America/New_York"
 _NOMBRE_ARCHIVO = "resultados_empresas.json"
@@ -135,7 +135,7 @@ def _programar(faltan: list[str], hoy: date) -> None:
 
 def _siguiente_habil(d: date) -> date:
     sig = d + timedelta(days=1)
-    while sig.weekday() >= 5:
+    while sig.weekday() >= 5 or sesion_bolsa.festivo(sig):
         sig += timedelta(days=1)
     return sig
 

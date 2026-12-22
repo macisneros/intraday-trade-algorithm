@@ -278,6 +278,14 @@ export function BarraAjustes({ onGuardado }: Props) {
     return () => window.removeEventListener('warren:config-actualizada', onCfg);
   }, [cargar]);
 
+  // 🌐 Macro: al abrir la sección se relee (escena automática y eventos activos). Lo editado y sin guardar se conserva.
+  const macroAbierta = abiertos.includes('macro');
+  const macroAbiertaPrevia = useRef(macroAbierta);
+  useEffect(() => {
+    if (macroAbierta && !macroAbiertaPrevia.current) void cargar(undefined, true);
+    macroAbiertaPrevia.current = macroAbierta;
+  }, [macroAbierta, cargar]);
+
   // ⏪ Modo Replay: como en Streamlit, mientras está activo las notificaciones quedan en pausa.
   useEffect(() => {
     const ctrl = new AbortController();
