@@ -486,9 +486,14 @@ class YFinanceMultiTimeframeHandler:
             "Close": "last",
             "Volume": "sum",
         }
-        # Alinea bloques de 4h con la apertura regular de NY (09:30 y 13:30)
-        res = df_1h.resample("4h", origin="start_day", offset="9h30min").agg(agg)
-        return res.dropna(subset=["Open", "High", "Low", "Close"])
+        # Alinea bloques de 4h con la apertura regular de NY (09:30 y 13:30). Se agrupa con la hora de reloj de NY:
+        # con la zona puesta, pandas cuenta bloques de 4h exactas desde el primer día y, tras un cambio de hora,
+        # quedaban en 08:30 y 12:30 (la primera se perdía al recortar a la sesión regular).
+        zona = df_1h.index.tz
+        reloj = df_1h.tz_localize(None) if zona is not None else df_1h
+        res = reloj.resample("4h", origin="start_day", offset="9h30min").agg(agg)
+        res = res.dropna(subset=["Open", "High", "Low", "Close"])
+        return res.tz_localize(zona) if zona is not None else res
 
     @staticmethod
     def _remuestrear_semanal_desde_diario(df_1d: pd.DataFrame) -> pd.DataFrame:
