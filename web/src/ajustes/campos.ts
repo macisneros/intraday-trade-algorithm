@@ -57,6 +57,8 @@ export const DEFECTOS_COMPARTIDOS: Valores = {
   pausa_perdidas_seguidas: 0,
   pausa_minutos: 30,
   escalonar_con_probabilidad: true,
+  salida_escalonada: true,
+  pct_riesgo_correlacionado: 60,
   limite_perdida_incluir_flotante: true,
   ntfy_alertas_precio: true,
   ntfy_movil_alertas: true,

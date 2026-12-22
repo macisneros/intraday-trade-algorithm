@@ -89,6 +89,9 @@ def crear_app(precalcular_en_fondo: bool = False) -> FastAPI:
             from nucleo import calendario_resultados
 
             calendario_resultados.habilitar_descarga()
+            from nucleo import macro_automatico
+
+            macro_automatico.habilitar_descarga()
             rutas_radar.iniciar_vigilante_precalculo()
         yield
 

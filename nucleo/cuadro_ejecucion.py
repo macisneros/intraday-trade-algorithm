@@ -15,6 +15,7 @@ from advisor.calibracion_probabilidad import (
 )
 from nucleo import calendario_resultados as cr
 from nucleo import entrada_escalonada as ee
+from nucleo import salida_escalonada as se
 from positions_manager import PositionManager
 from sl_live_sync import (
     es_veredicto_accionable,
@@ -231,6 +232,7 @@ AYUDA_COLUMNAS_TABLA: dict[str, str] = {
         "(respetando el tope de exposición y capital libre)."
     ),
     "Entrada": ee.AYUDA_ENTRADA,
+    "Salida": se.AYUDA_SALIDA,
     "Resultados": cr.AYUDA_RESULTADOS,
     "Inversion_$": "Capital total estimado que requiere la posición sugerida (Acciones × Precio actual).",
     "R": (
@@ -413,7 +415,7 @@ def obtener_columnas_visibles(vistas: dict) -> list[str]:
             ["Regimen", "Setup", "Divergencia", "Ext_ATR", "Espacio", "Objetivo_R", "Metodo_R", "Impulso"]
         )
     if vistas.get("gestion_riesgo", True):
-        cols.extend(["Acciones", "Entrada", "Inversion_$", "R", "SL", "TP", "Riesgo_$"])
+        cols.extend(["Acciones", "Entrada", "Salida", "Inversion_$", "R", "SL", "TP", "Riesgo_$"])
     if vistas.get("veredicto", True):
         cols.extend(["Confluencia", "Confluencia_EMA", "Prob_1R", "Veredicto"])
     return cols
@@ -421,7 +423,7 @@ def obtener_columnas_visibles(vistas: dict) -> list[str]:
 # Columnas para decidir, en este orden, justo después del Ticker (el contexto queda a la derecha).
 COLUMNAS_DECISION_PRIMERO = (
     "Veredicto", "Prob_1R", "Confluencia", "Confluencia_EMA",
-    "R", "Riesgo_$", "Inversion_$", "Acciones", "Entrada", "SL", "TP",
+    "R", "Riesgo_$", "Inversion_$", "Acciones", "Entrada", "Salida", "SL", "TP",
 )
 
 def priorizar_columnas_decision(cols: list[str]) -> list[str]:
@@ -489,6 +491,7 @@ def construir_tabla_ejecucion(
     r_reales: dict = {}
     veredictos_finales: dict = {}
     datos_entrada: dict = {}
+    tp_entrada: dict = {}
     gestion_riesgo_activa = bool(params.get("gestion_riesgo_activa", True))
     modo_replay_t1 = bool(params.get("modo_replay", False))
     replay_ficticias_t1 = bool(
@@ -609,6 +612,7 @@ def construir_tabla_ejecucion(
                 "vwap": ee.ultimo_valor(df_m_fila, "VWAP"),
                 "ema9": ee.ultimo_valor(df_m_fila, "EMA_9"),
             }
+            tp_entrada[idx_fila] = calc_vivo.get("tp")
             df_ejecucion.at[idx_fila, "SL"] = f"${float(calc_vivo['sl']):,.2f}"
             stop_dist_val = calc_vivo.get("stop_dist")
             r_reales[idx_fila] = (
@@ -709,6 +713,14 @@ def construir_tabla_ejecucion(
     ]
     # Entrada completa o escalonada (mismo plan en el Cuadro del modo avanzado y en las tarjetas del básico).
     planes_entrada: dict = {}
+    # 🤖 Contexto Macro automático: volatilidad alta o señal contra el día cuenta como motivo de cautela.
+    from nucleo import macro_automatico
+
+    regimen_auto = (
+        macro_automatico.detectar(datos_mtf)
+        if macro_automatico.es_automatica(params) and params.get("contexto_macro_activo", True)
+        else None
+    )
     for idx_fila, d_ent in datos_entrada.items():
         ver_e = str(veredictos_finales.get(idx_fila, "")).upper()
         direccion_e = "COMPRA" if ver_e.startswith("COMPRA") else ("VENTA" if ver_e.startswith("VENTA") else "")
@@ -724,6 +736,7 @@ def construir_tabla_ejecucion(
                 impulso=str(fila_c.get("Impulso", "") or ""),
                 prob_pct=ee.leer_prob_pct(df_ejecucion.at[idx_fila, "Prob_1R"]),
                 contar_probabilidad=bool(params.get("escalonar_con_probabilidad", True)),
+                mercado=macro_automatico.motivo_cautela(regimen_auto, direccion_e),
                 resultados=str(
                     (resultados_proximos or {}).get(str(fila_c.get("Ticker", "")).strip().upper(), {}).get("cuando", "")
                 ),
@@ -731,8 +744,27 @@ def construir_tabla_ejecucion(
             )
         except Exception:
             planes_entrada[idx_fila] = None
+        # Salida escalonada (se puede desactivar en 💼 Gestión de Riesgo).
+        if planes_entrada.get(idx_fila) and bool(params.get("salida_escalonada", True)):
+            try:
+                planes_entrada[idx_fila]["salida"] = se.sugerir_salida(
+                    direccion=direccion_e,
+                    precio=d_ent.get("precio"),
+                    sl=d_ent.get("sl"),
+                    acciones=d_ent.get("acciones"),
+                    tp=tp_entrada.get(idx_fila),
+                    fraccionadas=permitir_frac,
+                )
+            except Exception:
+                planes_entrada[idx_fila]["salida"] = None
     df_ejecucion["Entrada"] = [
         (planes_entrada.get(idx_fila) or {}).get("resumen", "-") for idx_fila in cuadro_est.index
+    ]
+    df_ejecucion["Salida"] = [
+        ((planes_entrada.get(idx_fila) or {}).get("salida") or {}).get("resumen", "-")
+        if bool(params.get("salida_escalonada", True))
+        else "-"
+        for idx_fila in cuadro_est.index
     ]
     df_ejecucion["Entrada_Plan"] = [planes_entrada.get(idx_fila) for idx_fila in cuadro_est.index]
     df_ejecucion["Resultados"] = [

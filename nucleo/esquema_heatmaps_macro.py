@@ -45,6 +45,8 @@ CLAVES_FILTRO_ESTADOS_HM = (
 
 ESCENAS_MACRO = {
     "Día normal": ("NORMAL", "NEUTRAL", False),
+    # Entorno y dirección se detectan en cada evaluación (nucleo/macro_automatico.py); esto es lo guardado.
+    "Automático": ("NORMAL", "NEUTRAL", False),
     "Mercado alcista": ("RIESGO_ON", "ALCISTA", False),
     "Mercado defensivo": ("RIESGO_OFF", "BAJISTA", False),
     "Pausa por noticia / dato": ("EVENTO_PROXIMO", "NEUTRAL", True),

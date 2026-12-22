@@ -1340,6 +1340,19 @@ export function BarraAjustes({ onGuardado }: Props) {
                   />
                 </Group>
               </Campo>
+              <Campo ayuda="Avisa en la cabecera cuando las posiciones abiertas del mismo sector y la misma dirección (p. ej. compras en NVDA, AMD y SMH) suman este % o más de tu riesgo abierto: se mueven casi a la vez, como una sola apuesta grande. Solo avisa. 0 = sin aviso.">
+                <NumberInput
+                  label="Aviso de riesgo concentrado en un sector (%; 0 = no)"
+                  min={0}
+                  max={100}
+                  step={5}
+                  allowDecimal={false}
+                  disabled={deshabRiesgo}
+                  value={num(compartidos.pct_riesgo_correlacionado, 60)}
+                  onChange={(v) => siNum(v, (n) => setC('pct_riesgo_correlacionado', n))}
+                  error={err('pct_riesgo_correlacionado')}
+                />
+              </Campo>
 
               <Divider label="🪜 Entrada escalonada" labelPosition="left" />
               <Campo ayuda="Si está activo, una probabilidad por debajo del 55 % o sin calibrar cuenta como motivo de cautela y empuja a entrar en 2 o 3 partes. Apagado, el plan de «Entrada» solo mira el gráfico: extensión, impulso, espacio, régimen y resultados.">
@@ -1348,6 +1361,16 @@ export function BarraAjustes({ onGuardado }: Props) {
                   disabled={deshabRiesgo}
                   checked={compartidos.escalonar_con_probabilidad !== false}
                   onChange={(e) => setC('escalonar_con_probabilidad', e.currentTarget.checked)}
+                />
+              </Campo>
+
+              <Divider label="🏁 Salida escalonada" labelPosition="left" />
+              <Campo ayuda="Sugiere cómo salir por partes: con objetivo de +1.5R o más, vender una parte en +1R y subir el Stop a breakeven (con +3R o más, otra parte en +2R). Se muestra en la columna «Salida», en «Cómo entrar» del modo básico y como aviso en 6️⃣ Posiciones y por ntfy al llegar a +1R.">
+                <Switch
+                  label="Salida escalonada"
+                  disabled={deshabRiesgo}
+                  checked={compartidos.salida_escalonada !== false}
+                  onChange={(e) => setC('salida_escalonada', e.currentTarget.checked)}
                 />
               </Campo>
             </Stack>

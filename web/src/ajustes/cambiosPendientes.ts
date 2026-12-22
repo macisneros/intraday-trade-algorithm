@@ -48,6 +48,8 @@ export const ETIQUETAS_AJUSTES: Record<string, string> = {
   "pausa_perdidas_seguidas": "Pausa tras pérdidas seguidas",
   "pausa_minutos": "Minutos de pausa",
   "escalonar_con_probabilidad": "Contar la probabilidad al escalonar",
+  "salida_escalonada": "Salida escalonada",
+  "pct_riesgo_correlacionado": "Aviso de riesgo concentrado (%)",
   "limite_perdida_incluir_flotante": "Incluir PnL flotante en el tope",
   "usar_umbral_personalizado": "Umbral personalizado",
   "umbral_confluencia_habilitado": "Umbral de confluencia",

@@ -139,6 +139,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
   const [pausaN, setPausaN] = useState(0);
   const [pausaMin, setPausaMin] = useState(30);
   const [escalonarConProb, setEscalonarConProb] = useState(true);
+  const [salidaEscalonada, setSalidaEscalonada] = useState(true);
   const [estiloActual, setEstiloActual] = useState<Estilo | 'Personalizado'>('Personalizado');
   // El estilo guardado es de la versión anterior (igual en todos los marcos): se avisa para actualizarlo.
   const [estiloAnterior, setEstiloAnterior] = useState(false);
@@ -177,6 +178,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
       setPausaN(Math.max(0, Number(comp.pausa_perdidas_seguidas) || 0));
       setPausaMin(Math.max(5, Number(comp.pausa_minutos) || 30));
       setEscalonarConProb(comp.escalonar_con_probabilidad !== false);
+      setSalidaEscalonada(comp.salida_escalonada !== false);
       setHorarioExtendido(comp.horario_extendido === true);
       const det = detectarEstilo(av.valores, marco);
       setEstiloActual(det.estilo);
@@ -394,6 +396,21 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
               'dinero',
               { compartidos: { escalonar_con_probabilidad: v } },
               v ? 'La probabilidad cuenta al decidir cómo entrar.' : 'La probabilidad ya no cuenta al decidir cómo entrar.',
+            );
+          }}
+        />
+        <Switch
+          label="Sugerirme cómo salir por partes"
+          description="Al llegar a +1R, vender una parte y subir el Stop a tu precio de entrada: así la operación ya no puede acabar en pérdida."
+          checked={salidaEscalonada}
+          disabled={guardando}
+          onChange={(e) => {
+            const v = e.currentTarget.checked;
+            setSalidaEscalonada(v);
+            void guardar(
+              'dinero',
+              { compartidos: { salida_escalonada: v } },
+              v ? 'Te sugeriré cómo salir por partes.' : 'Ya no te sugeriré salir por partes.',
             );
           }}
         />

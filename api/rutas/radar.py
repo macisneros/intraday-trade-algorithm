@@ -65,6 +65,7 @@ _COLUMNAS_FIJAS: dict[str, tuple[str, str | None]] = {
     "Impulso": ("Impulso", None),
     "Acciones": ("Acciones", None),
     "Entrada": ("Entrada", None),
+    "Salida": ("Salida", None),
     "Resultados": ("Resultados", None),
     "Inversion_$": ("Inversión $", None),
     "R": ("R", None),
@@ -99,6 +100,7 @@ COLUMNAS_BASICO = (
     "Espacio",
     "Acciones",
     "Entrada",
+    "Salida",
     "Entrada_Plan",
     "Resultados",
     "Inversion_$",
@@ -508,6 +510,11 @@ def _tableros_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dic
             return valor[0], valor[1], valor[2], "calculado"
         from nucleo.market_service import MarketDataService
 
+        from nucleo import macro_automatico
+
+        # 🤖 Contexto automático: el régimen se detecta aquí con las velas (recortadas en Replay) para que los
+        # procesos auxiliares usen el mismo.
+        params_m = macro_automatico.aplicar(params_m, datos_mtf)
         if replay_ts:
             # ⏪ Replay: repartir la evaluación entre varios núcleos (mismo resultado, más rápido).
             en_paralelo = _evaluar_replay_en_paralelo(paquete, params_m, estado_ui, marco, replay_ts)

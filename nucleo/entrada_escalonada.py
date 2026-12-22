@@ -59,8 +59,11 @@ def motivos_cautela(
     prob_pct: float | None = None,
     resultados: str = "",
     contar_probabilidad: bool = True,
+    mercado: str = "",
 ) -> list[str]:
-    """Motivos (en lenguaje sencillo) para no entrar con todo de una vez."""
+    """Motivos (en lenguaje sencillo) para no entrar con todo de una vez.
+
+    `mercado`: motivo del 🤖 Contexto Macro automático (volatilidad alta o señal contra el día), "" si no hay."""
     motivos: list[str] = []
     compra = direccion == "COMPRA"
     ext = _num(ext_atr)
@@ -77,6 +80,8 @@ def motivos_cautela(
         motivos.append("mercado en transición")
     if resultados:
         motivos.append(f"presenta resultados {resultados}")
+    if mercado:
+        motivos.append(str(mercado))
     if not contar_probabilidad:
         pass
     elif prob_pct is None:
@@ -143,6 +148,7 @@ def sugerir_entrada(
     prob_pct: float | None = None,
     resultados: str = "",
     contar_probabilidad: bool = True,
+    mercado: str = "",
     atr: float | None = None,
     vwap: float | None = None,
     ema9: float | None = None,
@@ -158,7 +164,7 @@ def sugerir_entrada(
     motivos = motivos_cautela(
         direccion=direccion, veredicto=veredicto, ext_atr=ext_atr, espacio=espacio,
         regimen=regimen, impulso=impulso, prob_pct=prob_pct, resultados=resultados,
-        contar_probabilidad=contar_probabilidad,
+        contar_probabilidad=contar_probabilidad, mercado=mercado,
     )
     partes = 1 if not motivos else (2 if len(motivos) == 1 else 3)
     # Sin acciones suficientes para repartir (sin fraccionadas) se reduce el número de partes.
@@ -230,6 +236,8 @@ AYUDA_ENTRADA = (
     "- **Obstáculo cerca** del objetivo (columna Espacio).\n"
     "- **Mercado lateral o en transición** (Régimen).\n"
     "- **Resultados (earnings)** hoy o el próximo día hábil.\n"
+    "- **Mercado** (solo con la escena «Automático» de 🌐 Contexto Macro): volatilidad alta, o señal en contra "
+    "de un día de tendencia de SPY/QQQ.\n"
     f"- **Probabilidad modesta** (< {PROB_MODESTA_PCT:.0f}%) o sin calibrar (se puede desactivar en "
     "💼 Gestión de Riesgo → «Contar la probabilidad al escalonar»).\n\n"
     "**0 motivos** → todo ahora · **1** → 2 partes (50 % ahora y 50 % si retrocede al nivel de mejora) · "

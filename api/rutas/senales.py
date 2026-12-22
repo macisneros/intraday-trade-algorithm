@@ -827,3 +827,102 @@ def obtener_calibracion(
             "config_mezcladas": bool(modelo.get("config_mezcladas")),
         }
     )
+
+
+class LaboratorioBody(BaseModel):
+    marco: str = "5m"
+    fuente: str = "combinado"
+    objetivo_r: float | None = Field(None, ge=0.5, le=10.0)
+    filtros: dict = Field(default_factory=dict)
+
+
+@router.post("/senales/laboratorio")
+def laboratorio_filtros(cuerpo: LaboratorioBody) -> dict:
+    """🧪 Laboratorio de filtros: «¿qué habría pasado si solo hubiera tomado estas señales?».
+
+    Usa la misma muestra que 🎯 Probabilidad Calibrada (historial grabado del marco con la configuración
+    actual de 1R y Ajustes Avanzados, más la muestra de velas si `fuente` lo pide). Solo lee: no guarda nada.
+    """
+    from advisor.calibracion_probabilidad import formatear_metodo_sl_corto, resolver_config_r_calibracion
+    from nucleo import laboratorio_filtros as lab
+    from signal_history import SignalHistoryManager
+
+    _silenciar_avisos_streamlit()
+    marco_norm = str(cuerpo.marco or "5m").strip()
+    if marco_norm not in config_escritura.MARCOS:
+        marco_norm = "5m"
+    fuente = str(cuerpo.fuente or "combinado").strip().lower()
+    if fuente not in lab.FUENTES:
+        fuente = "combinado"
+
+    foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
+    params_cfg = (
+        dict((foto or {}).get("params") or {})
+        if isinstance(foto, dict) and isinstance(foto.get("params"), dict)
+        else leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
+    )
+    estado_ui_cal: dict = {}
+    if isinstance(foto, dict) and params_cfg:
+        from api.rutas.radar import _params_de_marco
+
+        try:
+            pm = _params_de_marco(params_cfg, foto, marco_norm)
+        except Exception:
+            pm = None
+        if pm:
+            params_cfg, estado_ui_cal = pm
+    cfg_r = resolver_config_r_calibracion(params_cfg, objetivo_r_override=cuerpo.objetivo_r)
+
+    meta, paquete = leer_paquete_datos_vivo_seguro()
+    datos_mtf = None
+    datos_id = None
+    if isinstance(meta, dict) and isinstance(paquete, dict):
+        datos_mtf = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
+        datos_id = str(meta.get("id") or "")
+
+    partes: list[pd.DataFrame] = []
+    n_historial = 0
+    if fuente in ("combinado", "historial"):
+        df_hist = leer_con_reintento(SignalHistoryManager.cargar_historial, por_defecto=None)
+        if isinstance(df_hist, pd.DataFrame) and not df_hist.empty:
+            df_eval_hist, _ = _evaluado(df_hist)
+            df_hist_r = SignalHistoryManager.evaluar_historial_para_objetivo_r(
+                df_eval_hist,
+                datos_mtf,
+                objetivo_r=cfg_r["objetivo_r"],
+                sl_cfg=cfg_r["sl_cfg"],
+                params_ajustes=params_cfg,
+            )
+            if isinstance(df_hist_r, pd.DataFrame) and not df_hist_r.empty and "marco" in df_hist_r.columns:
+                df_hist_r = df_hist_r[df_hist_r["marco"].astype(str).str.strip() == marco_norm]
+            if isinstance(df_hist_r, pd.DataFrame) and not df_hist_r.empty:
+                n_historial = int(len(lab.preparar_muestra(df_hist_r)))
+                partes.append(df_hist_r)
+    n_velas = 0
+    if fuente in ("combinado", "velas") and isinstance(datos_mtf, dict) and datos_mtf:
+        try:
+            av_actual_txt = str(SignalHistoryManager.construir_snapshot_config(params_cfg, marco=marco_norm)[1] or "").strip()
+        except Exception:
+            av_actual_txt = ""
+        df_velas = muestra_velas_calibracion(
+            marco_norm, cfg_r, av_actual_txt, datos_id, datos_mtf, params_cfg, estado_ui_cal, foto, paquete
+        )
+        if isinstance(df_velas, pd.DataFrame) and not df_velas.empty:
+            n_velas = int(len(df_velas))
+            partes.append(df_velas)
+
+    df_muestra = pd.concat(partes, ignore_index=True) if partes else pd.DataFrame()
+    resultado = lab.analizar(df_muestra, cuerpo.filtros, cfg_r["objetivo_r"])
+    return sanear_json(
+        {
+            "marco": marco_norm,
+            "fuente": fuente,
+            "etiqueta_r": cfg_r["etiqueta_r"],
+            "metodo_sl_corto": formatear_metodo_sl_corto(cfg_r["metodo_sl"]),
+            "velas_disponibles": bool(datos_mtf),
+            "n_historial": n_historial,
+            "n_velas": n_velas,
+            "min_muestra_fiable": lab.MIN_MUESTRA_FIABLE,
+            **resultado,
+        }
+    )

@@ -35,6 +35,7 @@ import { estiloVeredicto, ordenarFilas, type DireccionOrden } from '../radar/for
 import { MenuTabla } from '../tablas/MenuTabla';
 import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
+import { LaboratorioFiltros } from './LaboratorioFiltros';
 import { PanelCalibracion } from './PanelCalibracion';
 import {
   AYUDA_NOTA,
@@ -608,6 +609,7 @@ export function SenalesCalibracion({
       ) : null}
 
       <PanelCalibracion version={versionAjustes + versionHistorial} onConfigCambiada={onConfigCambiada} />
+      <LaboratorioFiltros version={versionAjustes + versionHistorial} />
     </Stack>
   );
 }

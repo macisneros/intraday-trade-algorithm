@@ -273,6 +273,8 @@ def _valores_por_defecto() -> dict:
         "pausa_perdidas_seguidas": 0,
         "pausa_minutos": 30,
         "escalonar_con_probabilidad": True,
+        "salida_escalonada": True,
+        "pct_riesgo_correlacionado": 60,
         "limite_perdida_incluir_flotante": True,
         "usar_umbral_personalizado": False,
         "umbral_confluencia_habilitado": False,

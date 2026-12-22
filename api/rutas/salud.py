@@ -175,6 +175,22 @@ def _construir_estado_global() -> dict:
     else:
         replay_fict_out = bool(replay_fict_mem) if modo_replay else False
 
+    # 🤖 Contexto Macro automático: régimen detectado con las mismas velas (recortadas en Replay).
+    aviso_macro_auto = ""
+    try:
+        from nucleo import macro_automatico
+
+        if macro_automatico.es_automatica(params) and bool(params.get("contexto_macro_activo", True)):
+            reg_auto = macro_automatico.detectar(datos_mtf)
+            params = macro_automatico.aplicar(params, datos_mtf)
+            aviso_macro_auto = (
+                reg_auto["texto"]
+                if reg_auto
+                else "🤖 Contexto Macro automático: aún no hay velas suficientes de SPY; se evalúa como un día normal."
+            )
+    except Exception:
+        aviso_macro_auto = ""
+
     # Banner transversal de Contexto Macro / Pausa por Noticias (igual que Streamlit)
     aviso_macro = ""
     try:
@@ -367,6 +383,28 @@ def _construir_estado_global() -> dict:
                 f"💼 Riesgo abierto {etq_r} elevado: tus {n_ab} posiciones activas comprometen ${r_ab:,.2f} ({r_ab_pct:.2f}% de la cuenta)."
             )
 
+    # 🔗 Riesgo concentrado en un sector y dirección (mismas posiciones que el resumen: reales, o ficticias en Replay).
+    umbral_corr = float(params.get("pct_riesgo_correlacionado", 60) or 0)
+    if gestion_activa and umbral_corr > 0 and not (en_replay and not replay_fict_out):
+        try:
+            from nucleo import riesgo_correlacionado
+
+            evs_corr = [
+                ev
+                for ev in evaluaciones_pos
+                if isinstance(ev, dict) and bool(ev.get("ficticia", False)) == replay_fict_out
+            ]
+            if len(evs_corr) >= 2:
+                tks_corr = [str(ev.get("ticker", "")) for ev in evs_corr]
+                riesgo_correlacionado.pedir_sectores_en_fondo(tks_corr)
+                conc = riesgo_correlacionado.evaluar_concentracion(
+                    evs_corr, riesgo_correlacionado.sectores_conocidos(tks_corr), umbral_corr
+                )
+                if conc:
+                    avisos_riesgo.append(conc["texto"])
+        except Exception:
+            pass
+
     grabar_activo = bool(params.get("grabar_senales", False)) and not modo_replay
     grabar_retro_activo = grabar_retro_activo_mem
     grabar_resumen = ""
@@ -437,6 +475,7 @@ def _construir_estado_global() -> dict:
             ),
             "pos_ficticias_abiertas_n": len(pos_ficticias_abiertas),
             "aviso_macro": aviso_macro,
+            "aviso_macro_auto": aviso_macro_auto,
             "motor": {
                 "activo": bool(salud.get("activo", False)),
                 "sano": bool(salud.get("sano", False)),

@@ -229,6 +229,11 @@ export function EncabezadoGlobal({ versionAjustes, onRefrescado, onIrAPosiciones
         />
       )}
 
+      {estado.aviso_macro_auto ? (
+        <Alert color="blue" variant="light" py={6}>
+          {renderAyuda(estado.aviso_macro_auto)}
+        </Alert>
+      ) : null}
       {estado.aviso_macro ? (
         <Alert color="yellow" variant="light" py={6}>
           {renderAyuda(estado.aviso_macro)}

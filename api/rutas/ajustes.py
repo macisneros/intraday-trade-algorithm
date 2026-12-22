@@ -189,6 +189,23 @@ def leer_macro() -> dict:
 
     cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
     en_rep, rep_ts, _ = leer_estado_replay_memoria(cfg)
+    automatico = None
+    try:
+        # 🤖 Régimen que usaría la escena «Automático» con las velas publicadas (recortadas en Replay).
+        from api.lectura_segura import leer_paquete_datos_vivo_seguro
+        from api.rutas.radar import _unir_marcos
+        from api.rutas.replay import aplicar_replay_a_datos
+        from nucleo import macro_automatico
+
+        _meta, paquete = leer_paquete_datos_vivo_seguro()
+        if isinstance(paquete, dict):
+            datos_raw = _unir_marcos(
+                [t for t in ("SPY", "QQQ")], paquete.get("intra") or {}, paquete.get("diario") or {}
+            )
+            datos_mtf, *_ = aplicar_replay_a_datos(datos_raw, str(cfg.get("marco", "5m") or "5m"), cfg=cfg)
+            automatico = macro_automatico.detectar(datos_mtf)
+    except Exception:
+        automatico = None
     hora_ny_txt = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d %H:%M NY")
     if en_rep and rep_ts:
         try:
@@ -202,6 +219,7 @@ def leer_macro() -> dict:
         "etiquetas_sesgo": ETIQUETAS_SESGO_MACRO,
         "hora_ny": hora_ny_txt,
         "activos_disponibles": [str(t).strip().upper() for t in (cfg.get("tickers") or []) if str(t).strip()],
+        "automatico": automatico,
     }
 
 

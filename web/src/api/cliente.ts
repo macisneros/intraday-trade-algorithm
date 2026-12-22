@@ -26,6 +26,8 @@ import type {
   PresetsResponse,
   AplicarPresetsResponse,
   CalibracionResponse,
+  FiltrosLaboratorio,
+  LaboratorioResponse,
   RadarResponse,
   RespuestaAccionPos,
   ResultadoCambios,
@@ -616,6 +618,26 @@ export async function obtenerCalibracionSenales(
   if (params.objetivoR !== undefined) q.set('objetivo_r', String(params.objetivoR));
   if (params.ajustesObjetivo) q.set('ajustes_objetivo', params.ajustesObjetivo);
   return fetchJson<CalibracionResponse>(`/api/senales/calibracion?${q.toString()}`, signal);
+}
+
+/** 🧪 Laboratorio de filtros: solo lee (POST porque los filtros viajan en el cuerpo). */
+export async function analizarLaboratorioFiltros(
+  cuerpo: { marco: string; fuente: 'combinado' | 'historial' | 'velas'; objetivo_r?: number; filtros: FiltrosLaboratorio },
+  signal?: AbortSignal,
+): Promise<LaboratorioResponse> {
+  peticionInicio();
+  try {
+    const respuesta = await fetch('/api/senales/laboratorio', {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(cuerpo),
+      signal,
+    });
+    if (!respuesta.ok) throw new ErrorApi(`HTTP ${respuesta.status}`, respuesta.status);
+    return (await respuesta.json()) as LaboratorioResponse;
+  } finally {
+    peticionFin();
+  }
 }
 
 export async function guardarConfig1RCalibracionApi(payload: {

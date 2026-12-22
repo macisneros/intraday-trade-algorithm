@@ -85,12 +85,31 @@ interface TramoEntrada {
   cuando: string;
 }
 
+interface TramoSalida {
+  parte: number;
+  pct: number;
+  acciones: number;
+  r: number;
+  precio: number;
+  cuando: string;
+  stop_despues: number | null;
+  stop_despues_texto: string;
+}
+
+interface PlanSalida {
+  partes: number;
+  objetivo_r: number;
+  tramos: TramoSalida[];
+  asegurado_r_tras_1r: number;
+}
+
 interface PlanEntrada {
   partes: number;
   motivos: string[];
   tramos: TramoEntrada[];
   riesgo_max_usd: number;
   stop?: number;
+  salida?: PlanSalida | null;
 }
 
 function leerPlanEntrada(valor: unknown): PlanEntrada | null {
@@ -154,47 +173,106 @@ function ComoEntrar({ plan }: { plan: PlanEntrada }) {
             acciones y el mismo Stop.
           </Text>
         ) : null}
+        {plan.salida && plan.salida.tramos?.length ? <ComoSalir salida={plan.salida} /> : null}
       </Stack>
     </Card>
   );
 }
 
-function TarjetaSenal({
+/** «Cómo salir»: todo en el objetivo o por partes, subiendo el Stop a breakeven al llegar a +1R. */
+function ComoSalir({ salida }: { salida: PlanSalida }) {
+  const titulo =
+    salida.partes === 1 ? "todo en el objetivo" : `en ${salida.partes} partes`;
+  return (
+    <Stack gap={4} mt={4}>
+      <Tooltip
+        label="Regla orientativa: con un objetivo pequeño sales de golpe; si es de +1.5R o más, vendes una parte en +1R y subes el Stop a breakeven, así la operación ya no puede acabar en pérdida. Las cantidades son sobre el total de acciones."
+        multiline
+        w={300}
+        withArrow
+        openDelay={250}
+      >
+        <Text size="sm" fw={700} style={{ cursor: "help" }}>
+          🏁 Cómo salir: {titulo}
+        </Text>
+      </Tooltip>
+      {salida.tramos.map((t) => (
+        <Text size="sm" key={t.parte}>
+          {salida.partes > 1 ? `${t.parte}. ` : ""}
+          <b>{accionesTexto(t.acciones)} acciones</b> ({t.pct}%) · {t.cuando} en{" "}
+          <b>{dinero(t.precio)}</b>
+          {t.stop_despues != null ? (
+            <>
+              {" "}
+              → {t.stop_despues_texto}: <b>{dinero(t.stop_despues)}</b>
+            </>
+          ) : t.stop_despues_texto ? (
+            <> ({t.stop_despues_texto})</>
+          ) : null}
+        </Text>
+      ))}
+      {salida.partes > 1 ? (
+        <Text size="xs" c="dimmed">
+          Al cobrar la primera parte aseguras al menos +{salida.asegurado_r_tras_1r.toFixed(2)}R aunque el
+          resto vuelva al Stop.
+        </Text>
+      ) : null}
+    </Stack>
+  );
+}
+
+/** Contenido de una señal: en la tarjeta (resumen) o en «Ver detalles» (con «Cómo entrar» y «Cómo salir»). */
+function CuerpoSenal({
   t,
   conPlan,
-  onRegistrar,
+  detalle,
 }: {
   t: Tarjeta;
   conPlan: boolean;
-  onRegistrar: (ticker: string) => void;
+  detalle: boolean;
 }) {
   const f = t.fila;
   const espacio = String(f.Espacio ?? "");
   const obstaculoCerca = /cerca/i.test(espacio);
-  const planEntrada = conPlan ? leerPlanEntrada(f.Entrada_Plan) : null;
+  const planEntrada = conPlan && detalle ? leerPlanEntrada(f.Entrada_Plan) : null;
   const resultados = texto(f.Resultados);
+  const datoProb = (
+    <Dato
+      etiqueta="Probabilidad de llegar al objetivo"
+      valor={t.prob.pct != null ? `${Math.round(t.prob.pct)}%` : "—"}
+      ayuda="Con qué frecuencia señales parecidas llegaron al objetivo antes de tocar el Stop."
+    />
+  );
+  const datoStop = (
+    <Dato
+      etiqueta="Stop (salir si va mal)"
+      valor={dinero(f.SL)}
+      ayuda="Si el precio llega aquí, cierras con la pérdida prevista. No lo muevas en contra."
+    />
+  );
+  const datoObjetivo = (
+    <Dato
+      etiqueta="Objetivo (salir ganando)"
+      valor={dinero(f.TP)}
+      ayuda="Precio donde recoges la ganancia prevista."
+    />
+  );
+  const datoAcciones = (
+    <Dato
+      etiqueta="Acciones"
+      valor={texto(f.Acciones)}
+      ayuda="Cuántas acciones comprar o vender en total según tu capital y tu riesgo. Si toca entrar escalonado, repártelas como indica «Cómo entrar» en «Ver detalles»."
+    />
+  );
+  const datoPerdida = (
+    <Dato
+      etiqueta="Pérdida si toca el Stop"
+      valor={dinero(f["Riesgo_$"])}
+      ayuda="Lo máximo que perderías si el precio llega al Stop (según tu % de riesgo por operación)."
+    />
+  );
   return (
-    <Card
-      withBorder
-      radius="md"
-      padding="md"
-      style={{ borderColor: `var(--mantine-color-${COLOR_LUZ[t.luz]}-7)` }}
-    >
-      <Stack gap="xs">
-        <Group justify="space-between" align="center">
-          <Group gap="xs">
-            <Title order={4}>{t.ticker}</Title>
-            <Badge
-              color={t.direccion === "COMPRA" ? "teal" : "red"}
-              variant="filled"
-            >
-              {t.direccion === "COMPRA" ? "Comprar" : "Vender"}
-            </Badge>
-          </Group>
-          <Text fw={700} c={COLOR_LUZ[t.luz]}>
-            {TEXTO_LUZ[t.luz]}
-          </Text>
-        </Group>
+    <>
         <Text size="sm">{explicarLuz(t.prob, t.luz)}</Text>
         {t.desacelerando ? (
           <Text size="xs" c="orange">
@@ -214,76 +292,117 @@ function TarjetaSenal({
             llegar.
           </Text>
         ) : null}
-        <SimpleGrid cols={3} spacing="xs">
-          <Dato
-            etiqueta="Probabilidad de llegar al objetivo"
-            valor={t.prob.pct != null ? `${Math.round(t.prob.pct)}%` : "—"}
-            ayuda="Con qué frecuencia señales parecidas llegaron al objetivo antes de tocar el Stop."
-          />
-          <Dato
-            etiqueta="Fiabilidad"
-            valor={t.prob.fiabilidad ?? "—"}
-            ayuda="Cuántas señales parecidas hay detrás de esa probabilidad: con pocas, el dato es poco fiable."
-          />
-          <Dato
-            etiqueta="Fuerza de la señal"
-            valor={fuerzaSenal(f.Confluencia)}
-            ayuda="Cuántos indicadores y marcos coinciden en la misma dirección."
-          />
-        </SimpleGrid>
-        {conPlan ? (
+        {detalle ? (
+          <>
+            <SimpleGrid cols={3} spacing="xs">
+              {datoProb}
+              <Dato
+                etiqueta="Fiabilidad"
+                valor={t.prob.fiabilidad ?? "—"}
+                ayuda="Cuántas señales parecidas hay detrás de esa probabilidad: con pocas, el dato es poco fiable."
+              />
+              <Dato
+                etiqueta="Fuerza de la señal"
+                valor={fuerzaSenal(f.Confluencia)}
+                ayuda="Cuántos indicadores y marcos coinciden en la misma dirección."
+              />
+            </SimpleGrid>
+            {conPlan ? (
+              <SimpleGrid cols={3} spacing="xs">
+                <Dato
+                  etiqueta="Riesgo por acción"
+                  valor={dinero(f.R)}
+                  ayuda="Distancia en dólares entre la entrada y el Stop: lo que pierdes por cada acción si sale mal."
+                />
+                {datoStop}
+                {datoObjetivo}
+                {datoAcciones}
+                <Dato
+                  etiqueta="Dinero a invertir"
+                  valor={dinero(f["Inversion_$"])}
+                  ayuda="Acciones × precio de entrada."
+                />
+                {datoPerdida}
+              </SimpleGrid>
+            ) : null}
+          </>
+        ) : (
+          // Tarjeta: solo lo necesario para decidir; el resto está en «Ver detalles».
           <SimpleGrid cols={3} spacing="xs">
-            <Dato
-              etiqueta="Riesgo por acción"
-              valor={dinero(f.R)}
-              ayuda="Distancia en dólares entre la entrada y el Stop: lo que pierdes por cada acción si sale mal."
-            />
-            <Dato
-              etiqueta="Stop (salir si va mal)"
-              valor={dinero(f.SL)}
-              ayuda="Si el precio llega aquí, cierras con la pérdida prevista. No lo muevas en contra."
-            />
-            <Dato
-              etiqueta="Objetivo (salir ganando)"
-              valor={dinero(f.TP)}
-              ayuda="Precio donde recoges la ganancia prevista."
-            />
-            <Dato
-              etiqueta="Acciones"
-              valor={texto(f.Acciones)}
-              ayuda="Cuántas acciones comprar o vender en total según tu capital y tu riesgo. Si toca entrar escalonado, repártelas como indica «Cómo entrar»."
-            />
-            <Dato
-              etiqueta="Dinero a invertir"
-              valor={dinero(f["Inversion_$"])}
-              ayuda="Acciones × precio de entrada."
-            />
-            <Dato
-              etiqueta="Pérdida si toca el Stop"
-              valor={dinero(f["Riesgo_$"])}
-              ayuda="Lo máximo que perderías si el precio llega al Stop (según tu % de riesgo por operación)."
-            />
+            {datoProb}
+            {conPlan ? (
+              <>
+                {datoStop}
+                {datoObjetivo}
+                {datoAcciones}
+                {datoPerdida}
+              </>
+            ) : null}
           </SimpleGrid>
-        ) : null}
+        )}
         {planEntrada ? <ComoEntrar plan={planEntrada} /> : null}
-        {textoEv(t.prob.ev) ? (
+        {detalle && textoEv(t.prob.ev) ? (
           <Text size="xs" c="dimmed">
             {textoEv(t.prob.ev)}
           </Text>
         ) : null}
+    </>
+  );
+}
+
+function CabeceraSenal({ t }: { t: Tarjeta }) {
+  return (
+    <Group justify="space-between" align="center" wrap="nowrap" style={{ flex: 1 }}>
+      <Group gap="xs">
+        <Title order={4}>{t.ticker}</Title>
+        <Badge color={t.direccion === "COMPRA" ? "teal" : "red"} variant="filled">
+          {t.direccion === "COMPRA" ? "Comprar" : "Vender"}
+        </Badge>
+      </Group>
+      <Text fw={700} c={COLOR_LUZ[t.luz]}>
+        {TEXTO_LUZ[t.luz]}
+      </Text>
+    </Group>
+  );
+}
+
+function TarjetaSenal({
+  t,
+  conPlan,
+  onRegistrar,
+  onDetalles,
+}: {
+  t: Tarjeta;
+  conPlan: boolean;
+  onRegistrar: (ticker: string) => void;
+  onDetalles: (ticker: string) => void;
+}) {
+  return (
+    <Card
+      withBorder
+      radius="md"
+      padding="md"
+      style={{ borderColor: `var(--mantine-color-${COLOR_LUZ[t.luz]}-7)` }}
+    >
+      <Stack gap="xs">
+        <CabeceraSenal t={t} />
+        <CuerpoSenal t={t} conPlan={conPlan} detalle={false} />
         <Group justify="flex-end">
-          <Button
-            size="xs"
-            variant="subtle"
-            onClick={() => verEnGrafico(t.ticker)}
+          <Tooltip
+            label="Abre la señal completa, con «Cómo entrar» (todo de una vez o por partes) y «Cómo salir»."
+            multiline
+            w={260}
+            withArrow
+            openDelay={250}
           >
+            <Button size="xs" variant="subtle" onClick={() => onDetalles(t.ticker)}>
+              🔍 Ver detalles
+            </Button>
+          </Tooltip>
+          <Button size="xs" variant="subtle" onClick={() => verEnGrafico(t.ticker)}>
             📈 Ver en el gráfico
           </Button>
-          <Button
-            size="xs"
-            variant="light"
-            onClick={() => onRegistrar(t.ticker)}
-          >
+          <Button size="xs" variant="light" onClick={() => onRegistrar(t.ticker)}>
             📝 Registrar operación
           </Button>
         </Group>
@@ -308,6 +427,7 @@ export function QueHagoAhora({
   const [registrar, setRegistrar] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const [activando, setActivando] = useState(false);
+  const [detalle, setDetalle] = useState<string | null>(null);
 
   const cargar = useCallback(
     async (silencioso = false) => {
@@ -421,6 +541,8 @@ export function QueHagoAhora({
   }, [filasBase]);
 
   const sinSenal = filasBase.length - tarjetas.length;
+  // «Ver detalles» sigue la tarjeta actual: se actualiza con el auto-refresco y se cierra si la señal desaparece.
+  const tarjetaDetalle = detalle ? tarjetas.find((t) => t.ticker === detalle) ?? null : null;
   const conPlan = datos?.gestion_riesgo_activa !== false;
   const verdes = tarjetas.filter(
     (t) => t.luz === "verde" && !t.desacelerando,
@@ -531,6 +653,7 @@ export function QueHagoAhora({
             t={t}
             conPlan={conPlan}
             onRegistrar={setRegistrar}
+            onDetalles={setDetalle}
           />
         ))}
       </SimpleGrid>
@@ -540,6 +663,42 @@ export function QueHagoAhora({
         parecidas · 🔴 Mejor no: pierde a la larga (EV ≤ −0,10R). Análisis
         estadístico de señales pasadas; no es una recomendación de inversión.
       </Text>
+
+      <Modal
+        opened={detalle != null && tarjetaDetalle != null}
+        onClose={() => setDetalle(null)}
+        title={tarjetaDetalle ? <CabeceraSenal t={tarjetaDetalle} /> : null}
+        size="lg"
+        styles={{ title: { flex: 1, marginRight: 12 } }}
+      >
+        {tarjetaDetalle ? (
+          <Stack gap="xs">
+            <CuerpoSenal t={tarjetaDetalle} conPlan={conPlan} detalle />
+            <Group justify="flex-end">
+              <Button
+                size="xs"
+                variant="subtle"
+                onClick={() => {
+                  setDetalle(null);
+                  verEnGrafico(tarjetaDetalle.ticker);
+                }}
+              >
+                📈 Ver en el gráfico
+              </Button>
+              <Button
+                size="xs"
+                variant="light"
+                onClick={() => {
+                  setDetalle(null);
+                  setRegistrar(tarjetaDetalle.ticker);
+                }}
+              >
+                📝 Registrar operación
+              </Button>
+            </Group>
+          </Stack>
+        ) : null}
+      </Modal>
 
       <Modal
         opened={registrar != null}

@@ -261,6 +261,13 @@ def cargar_configuracion() -> dict:
                     pass
         if "escalonar_con_probabilidad" in mapa:
             cfg["escalonar_con_probabilidad"] = _parsear_bool(mapa["escalonar_con_probabilidad"], True)
+        if "salida_escalonada" in mapa:
+            cfg["salida_escalonada"] = _parsear_bool(mapa["salida_escalonada"], True)
+        if "pct_riesgo_correlacionado" in mapa:
+            try:
+                cfg["pct_riesgo_correlacionado"] = max(0, min(100, int(float(mapa["pct_riesgo_correlacionado"]))))
+            except (TypeError, ValueError):
+                pass
         if "limite_perdida_incluir_flotante" in mapa:
             cfg["limite_perdida_incluir_flotante"] = _parsear_bool(
                 mapa["limite_perdida_incluir_flotante"], True
@@ -1196,6 +1203,14 @@ def filas_configuracion(params: dict, efectos: bool = True, *, session_state=Non
         {
             "parametro": "escalonar_con_probabilidad",
             "valor": str(bool(params.get("escalonar_con_probabilidad", True))),
+        },
+        {
+            "parametro": "salida_escalonada",
+            "valor": str(bool(params.get("salida_escalonada", True))),
+        },
+        {
+            "parametro": "pct_riesgo_correlacionado",
+            "valor": str(int(params.get("pct_riesgo_correlacionado", 60) or 0)),
         },
         {
             "parametro": "limite_perdida_incluir_flotante",

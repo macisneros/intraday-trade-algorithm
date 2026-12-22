@@ -320,6 +320,10 @@ def main() -> int:
     from sync_scheduler import proximo_cierre_epoch
 
     preparar_entorno_sin_interfaz()
+    from nucleo import macro_automatico
+
+    # El motor es la app real: puede descargar el VIX diario para el Contexto Macro automático.
+    macro_automatico.habilitar_descarga()
 
     lat = motor_estado.leer_latido()
     if not args.una_vez and motor_estado.motor_activo() and lat and int(lat.get("pid", 0)) != os.getpid():

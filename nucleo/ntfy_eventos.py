@@ -724,7 +724,11 @@ class NtfyEventosMixin:
                         f"🛡️ +1R alcanzado · {tk} ({dir_txt})",
                         (
                             f"🛡️ Tu posición en {tk} ({dir_txt}) alcanzó +1R (actual {r_txt}, {p_act_txt}).\n"
-                            f"Considera mover SL a Breakeven (${float(ev.get('precio_entrada') or 0):,.2f})."
+                            + (
+                                str(ev.get("aviso_salida_escalonada"))
+                                if ev.get("aviso_salida_escalonada")
+                                else f"Considera mover SL a Breakeven (${float(ev.get('precio_entrada') or 0):,.2f})."
+                            )
                         ),
                         "default",
                         "shield",

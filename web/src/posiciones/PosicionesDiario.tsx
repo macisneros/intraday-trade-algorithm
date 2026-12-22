@@ -26,10 +26,12 @@ import {
   consultaDiario,
   eliminarPosicionesAbiertasApi,
   ignorarAlertaPosicion,
+  moverSlBreakevenApi,
   obtenerVistaPosiciones,
 } from '../api/cliente';
 import type {
   AlertaSalidaPos,
+  AvisoSalidaEscalonada,
   DetallePosAbierta,
   DetallePosCerrada,
   FilaPos,
@@ -114,6 +116,67 @@ function Metrica({ m }: { m: MetricaPos }) {
 }
 
 /** Tarjeta interactiva para una alerta de salida (cerrar con precio/motivo sugerido o ignorar toque/vela). */
+/** Salida escalonada: la posición llegó a +1R; vender la parte indicada y subir el Stop a breakeven. */
+function TarjetaSalidaEscalonada({
+  aviso,
+  ocupado,
+  onVenderYBreakeven,
+  onSoloBreakeven,
+}: {
+  aviso: AvisoSalidaEscalonada;
+  ocupado: boolean;
+  onVenderYBreakeven: (aviso: AvisoSalidaEscalonada, precio: number) => void;
+  onSoloBreakeven: (aviso: AvisoSalidaEscalonada) => void;
+}) {
+  const [precio, setPrecio] = useState<number>(aviso.precio_actual ?? aviso.precio_entrada);
+  useEffect(() => {
+    if (typeof aviso.precio_actual === 'number' && aviso.precio_actual > 0) setPrecio(aviso.precio_actual);
+  }, [aviso.id, aviso.precio_actual]);
+  const accTxt = Number.isInteger(aviso.acciones_vender) ? String(aviso.acciones_vender) : aviso.acciones_vender.toFixed(4);
+  const rTxt = typeof aviso.r_actual === 'number' ? ` (va ${aviso.r_actual >= 0 ? '+' : ''}${aviso.r_actual.toFixed(2)}R)` : '';
+  return (
+    <Stack gap={6}>
+      <Alert color="blue" variant="light">
+        🛡️ {aviso.ficticia ? '🧪 [Ficticia] ' : ''}
+        <b>
+          {aviso.ticker} ({aviso.direccion})
+        </b>{' '}
+        llegó a +1R{rTxt}. {aviso.texto}
+      </Alert>
+      <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="xs" style={{ alignItems: 'end' }}>
+        {aviso.acciones_vender > 0 ? (
+          <NumberInput
+            size="xs"
+            label={`Precio ${aviso.ficticia ? 'simulado' : 'real'} de la venta parcial (${aviso.ticker})`}
+            min={0.01}
+            step={0.05}
+            decimalScale={2}
+            value={precio}
+            onChange={(v) => {
+              if (typeof v === 'number' && Number.isFinite(v)) setPrecio(v);
+            }}
+          />
+        ) : null}
+        {aviso.acciones_vender > 0 ? (
+          <Tooltip
+            label="Registra la venta de esa parte en el Diario (cierre parcial) y mueve el Stop del resto a tu precio de entrada."
+            multiline
+            w={280}
+            withArrow
+          >
+            <Button size="xs" color="teal" loading={ocupado} onClick={() => onVenderYBreakeven(aviso, precio)}>
+              💰 Vender {accTxt} acc. y Stop a breakeven
+            </Button>
+          </Tooltip>
+        ) : null}
+        <Button size="xs" variant="light" loading={ocupado} onClick={() => onSoloBreakeven(aviso)}>
+          🛡️ Solo subir Stop a breakeven
+        </Button>
+      </SimpleGrid>
+    </Stack>
+  );
+}
+
 function TarjetaAlertaSalida({
   alerta,
   ocupado,
@@ -442,6 +505,37 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
     }
   };
 
+  const venderParteYBreakeven = async (a: AvisoSalidaEscalonada, precio: number) => {
+    setOcupadoAccion(true);
+    try {
+      await cerrarPosicionApi(a.id, {
+        precio_salida: precio,
+        motivo_cierre: 'Manual',
+        salida_ts: a.ultima_vela_ts || null,
+        nota: 'Salida escalonada: parte 1 en +1R',
+        cantidad_cerrar: a.acciones_vender,
+      });
+      const r = await moverSlBreakevenApi(a.id, a.ultima_vela_ts || null);
+      alExito(r.mensaje, 'success');
+    } catch (e) {
+      alError(e instanceof Error ? e.message : 'No se pudo aplicar la salida escalonada.');
+    } finally {
+      setOcupadoAccion(false);
+    }
+  };
+
+  const soloBreakeven = async (a: AvisoSalidaEscalonada) => {
+    setOcupadoAccion(true);
+    try {
+      const r = await moverSlBreakevenApi(a.id, a.ultima_vela_ts || null);
+      alExito(r.mensaje, 'success');
+    } catch (e) {
+      alError(e instanceof Error ? e.message : 'No se pudo mover el Stop a breakeven.');
+    } finally {
+      setOcupadoAccion(false);
+    }
+  };
+
   const ignorarDesdeAlerta = async (a: AlertaSalidaPos) => {
     setOcupadoAccion(true);
     try {
@@ -586,6 +680,22 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                   ocupado={ocupadoAccion}
                   onCerrar={(al, px) => void cerrarDesdeAlerta(al, px)}
                   onIgnorar={(al) => void ignorarDesdeAlerta(al)}
+                />
+              ))}
+              <Divider my={2} />
+            </Stack>
+          ) : null}
+
+          {datos.avisos_salida?.length ? (
+            <Stack gap="sm">
+              <Title order={5}>🏁 Salida escalonada: posiciones en +1R</Title>
+              {datos.avisos_salida.map((a) => (
+                <TarjetaSalidaEscalonada
+                  key={a.id}
+                  aviso={a}
+                  ocupado={ocupadoAccion}
+                  onVenderYBreakeven={(av, px) => void venderParteYBreakeven(av, px)}
+                  onSoloBreakeven={(av) => void soloBreakeven(av)}
                 />
               ))}
               <Divider my={2} />

@@ -64,7 +64,7 @@ export function SeccionMacro({ valores: v, meta, onCambio, errores }: Props) {
       <Ayuda texto="Si está desactivado, el contexto macro y las pausas no modifican ningún puntaje (multiplicador fijo en 1.00) y se deshabilita la vista Contexto.">
         <Switch label="Activar contexto macro" checked={activo} onChange={(e) => onCambio({ contexto_macro_activo: e.currentTarget.checked })} />
       </Ayuda>
-      <Ayuda texto="Elige una situación habitual o 'Personalizado' para ajustar entorno y dirección manualmente.">
+      <Ayuda texto="Elige una situación habitual, 'Automático' para que el entorno y la dirección salgan de SPY, QQQ y el VIX en cada evaluación, o 'Personalizado' para ajustarlos manualmente.">
         <Select
           label="Escena del mercado"
           data={Object.keys(meta.escenas)}
@@ -74,6 +74,26 @@ export function SeccionMacro({ valores: v, meta, onCambio, errores }: Props) {
           disabled={deshab}
         />
       </Ayuda>
+      {escena === 'Automático' ? (
+        <Paper withBorder p="xs" radius="sm">
+          <Stack gap={4}>
+            <Text size="xs">
+              🤖 <b>Modo automático:</b> en cada vela se mira SPY y QQQ (cierre frente a su media de 20 días, pendiente de
+              esa media y movimiento de hoy de más de ±0,4 %) y el VIX del cierre anterior. Resultado: <b>tendencia
+              alcista</b> (apetito de riesgo, favorece compras), <b>tendencia bajista</b> (defensivo, favorece ventas),{' '}
+              <b>rango</b> (día normal) o <b>volatilidad alta</b> (VIX ≥ 25 o rango de SPY ≥ 1,5× su ATR diario:
+              defensivo). Además, la volatilidad alta o una señal contra el día cuentan como motivo para entrar por
+              partes.
+            </Text>
+            <Text size="xs" c={meta.automatico ? undefined : 'dimmed'}>
+              {meta.automatico
+                ? <>Ahora: <b>{meta.automatico.titulo}</b> → {meta.etiquetas_modo[meta.automatico.modo_macro] ?? meta.automatico.modo_macro} /{' '}
+                    {meta.etiquetas_sesgo[meta.automatico.sesgo_macro] ?? meta.automatico.sesgo_macro}</>
+                : 'Aún no hay velas suficientes de SPY: mientras tanto se evalúa como un día normal.'}
+            </Text>
+          </Stack>
+        </Paper>
+      ) : null}
       {escena === 'Personalizado' ? (
         <>
           <Select

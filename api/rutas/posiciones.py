@@ -518,6 +518,45 @@ def vista_posiciones(
         if en_replay and bool(ev.get("ficticia", False)) and replay_ts_iso and al.get("nivel_ignorar") == "CONDICION":
             al["salida_ts_sugerido"] = replay_ts_iso
         alertas.append(al)
+    # Salida escalonada: al llegar a +1R, qué parte vender y subir el Stop a breakeven (mismo filtro de Replay).
+    avisos_salida: list[dict] = []
+    if bool(params.get("salida_escalonada", True)) and not (en_replay and not replay_fict):
+        from nucleo import salida_escalonada
+
+        for ev in evs:
+            if not ev.get("listo_breakeven") or (en_replay and not bool(ev.get("ficticia", False))):
+                continue
+            fracc_ev = permitir_fraccionadas or not float(ev.get("cantidad") or 0).is_integer()
+            plan_s = salida_escalonada.sugerir_salida(
+                direccion="COMPRA" if str(ev.get("direccion", "LONG")).upper() == "LONG" else "VENTA",
+                precio=ev.get("precio_entrada"),
+                sl=ev.get("sl_inicial") or ev.get("sl"),
+                acciones=ev.get("cantidad"),
+                tp=ev.get("tp"),
+                fraccionadas=fracc_ev,
+            )
+            if not plan_s:
+                continue
+            vender = float(plan_s["tramos"][0]["acciones"]) if plan_s["partes"] > 1 else 0.0
+            if vender >= float(ev.get("cantidad") or 0):
+                vender = 0.0
+            avisos_salida.append(
+                {
+                    "id": str(ev.get("id", "")),
+                    "ticker": str(ev.get("ticker", "")).upper(),
+                    "direccion": str(ev.get("direccion", "LONG")).upper(),
+                    "ficticia": bool(ev.get("ficticia", False)),
+                    "texto": salida_escalonada.texto_aviso_1r(ev, fraccionadas=fracc_ev),
+                    "r_actual": ev.get("r_actual"),
+                    "precio_actual": ev.get("precio_actual"),
+                    "precio_entrada": ev.get("precio_entrada"),
+                    "cantidad": ev.get("cantidad"),
+                    "acciones_vender": vender,
+                    "partes": plan_s["partes"],
+                    "ultima_vela_ts": str(ev.get("ultima_vela_ts") or ""),
+                }
+            )
+
     titulo_alertas = None
     if criticas:
         titulo_alertas = (
@@ -793,6 +832,7 @@ def vista_posiciones(
             "tickers_cache": list(tickers_cache),
             "titulo_alertas": titulo_alertas,
             "alertas": alertas,
+            "avisos_salida": avisos_salida,
             "kpis": kpis,
             "abiertas": abiertas,
             "aviso_eod": aviso_eod,

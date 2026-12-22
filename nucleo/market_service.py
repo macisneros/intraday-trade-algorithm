@@ -467,7 +467,7 @@ class MarketDataService:
         datos_mtf: dict,
         estado_ui: dict | None = None,
     ) -> tuple[MultiTimeframeIntradayAdvisor, pd.DataFrame, pd.DataFrame]:
-        advisor = cls.construir_advisor(params, estado_ui)
+        advisor = cls.construir_advisor(params, estado_ui, datos_mtf=datos_mtf)
         cuadro_ind, cuadro_est = advisor.generar_tableros(
             datos_mtf, params["tickers"], marco=params["marco"]
         )
@@ -479,8 +479,15 @@ class MarketDataService:
         cls,
         params: dict,
         estado_ui: dict | None = None,
+        datos_mtf: dict | None = None,
     ) -> MultiTimeframeIntradayAdvisor:
-        """Evaluador configurado con `params` y `estado_ui` (sin evaluar todavía ningún activo)."""
+        """Evaluador configurado con `params` y `estado_ui` (sin evaluar todavía ningún activo).
+
+        Con la escena «Automático» de Contexto Macro, el entorno y la dirección salen del régimen detectado en
+        `datos_mtf` (o del último detectado si no se pasan velas)."""
+        from nucleo import macro_automatico
+
+        params = macro_automatico.aplicar(params, datos_mtf)
         ss = {} if estado_ui is None else estado_ui
         ponderacion_activa = bool(
             ss.get(

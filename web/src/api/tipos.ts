@@ -274,6 +274,8 @@ export interface MacroResponse {
   etiquetas_sesgo: Record<string, string>;
   hora_ny: string;
   activos_disponibles: string[];
+  /** Régimen que fija la escena «Automático» (null sin velas de SPY suficientes). */
+  automatico?: { regimen: string; titulo: string; modo_macro: string; sesgo_macro: string; texto: string } | null;
 }
 
 /** 🔧 Ajustes Avanzados guardados de un marco. */
@@ -697,6 +699,7 @@ export interface VistaPosiciones {
   tickers_cache?: string[];
   titulo_alertas: string | null;
   alertas: AlertaSalidaPos[];
+  avisos_salida?: AvisoSalidaEscalonada[];
   kpis: MetricaPos[];
   abiertas: FilaPosAbierta[];
   aviso_eod: string | null;
@@ -939,6 +942,7 @@ export interface EstadoGlobalResponse {
   pos_reales_abiertas_tickers?: string[];
   pos_ficticias_abiertas_n?: number;
   aviso_macro?: string;
+  aviso_macro_auto?: string;
   motor: { activo: boolean; sano: boolean; motivo: string };
   descargado_en: number | null;
   tickers_sin_datos: string[];
@@ -1080,4 +1084,75 @@ export interface EstadisticasDiario {
     n_devueltas?: number;
     filas: ExcursionDiario[];
   };
+}
+
+/** 🧪 Laboratorio de filtros (pestaña 5️⃣). */
+export interface FiltrosLaboratorio {
+  direccion: 'AMBAS' | 'COMPRA' | 'VENTA';
+  conf_min: number;
+  prob_min: number;
+  activos: string[];
+  tramos: Record<string, string[]>;
+}
+
+export interface EstadisticasLaboratorio {
+  n: number;
+  ganadas: number;
+  perdidas: number;
+  pct_acierto: number | null;
+  ic_inf: number | null;
+  ic_sup: number | null;
+  exp_r: number | null;
+  total_r: number;
+  peor_racha: number;
+  max_caida_r: number;
+  factor_beneficio: number | null;
+}
+
+export interface TramoLaboratorio {
+  tramo: string;
+  nombre: string;
+  incluido: boolean;
+  n: number;
+  pct_acierto: number | null;
+  exp_r: number | null;
+  total_r: number;
+}
+
+export interface LaboratorioResponse {
+  marco: string;
+  fuente: 'combinado' | 'historial' | 'velas';
+  etiqueta_r: string;
+  metodo_sl_corto: string;
+  velas_disponibles: boolean;
+  n_historial: number;
+  n_velas: number;
+  min_muestra_fiable: number;
+  objetivo_r: number;
+  equilibrio_pct: number;
+  filtros: FiltrosLaboratorio;
+  hay_filtros: boolean;
+  todas: EstadisticasLaboratorio;
+  filtradas: EstadisticasLaboratorio;
+  conclusion: string;
+  desglose: Record<string, TramoLaboratorio[]>;
+  nombres_factor: Record<string, string>;
+  nombres_tramo: Record<string, Record<string, string>>;
+  activos: { ticker: string; n: number }[];
+}
+
+/** Salida escalonada: posición que llegó a +1R (6️⃣ Posiciones). */
+export interface AvisoSalidaEscalonada {
+  id: string;
+  ticker: string;
+  direccion: string;
+  ficticia: boolean;
+  texto: string;
+  r_actual: number | null;
+  precio_actual: number | null;
+  precio_entrada: number;
+  cantidad: number;
+  acciones_vender: number;
+  partes: number;
+  ultima_vela_ts: string;
 }
