@@ -58,6 +58,8 @@ const TIPOS: { value: string; label: string }[] = [
   { value: 'Ambas', label: 'Ambas' },
 ];
 
+type Seccion = 'activos' | 'dinero' | 'estilo' | 'avisos';
+
 function Bloque({ titulo, ayuda, children }: { titulo: string; ayuda: string; children: ReactNode }) {
   return (
     <Stack gap={6}>
@@ -75,7 +77,9 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
   const { cambiar: cambiarModo } = useModoInterfaz();
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [aviso, setAviso] = useState<string | null>(null);
+  // Resultado del último guardado, mostrado dentro de su sección (arriba del todo empujaría el contenido y
+  // movería lo que estás viendo al guardar algo de más abajo, como los avisos).
+  const [aviso, setAviso] = useState<{ seccion: Seccion; texto: string; error?: boolean } | null>(null);
   const [guardando, setGuardando] = useState(false);
 
   const [tickers, setTickers] = useState<string[]>([]);
@@ -134,7 +138,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
     return () => window.removeEventListener('warren:config-actualizada', onCfg);
   }, [cargar]);
 
-  const guardar = async (cambios: CambiosAjustes, ok: string, alGuardar?: () => void) => {
+  const guardar = async (seccion: Seccion, cambios: CambiosAjustes, ok: string, alGuardar?: () => void) => {
     setGuardando(true);
     setAviso(null);
     try {
@@ -142,15 +146,22 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
       // Lo guardado pasa a ser el valor «original» antes de recargar, para no tomarlo por un cambio pendiente.
       alGuardar?.();
       setError(null);
-      setAviso(ok);
+      setAviso({ seccion, texto: ok });
       onGuardado?.();
       window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'No se pudo guardar.');
+      setAviso({ seccion, texto: e instanceof Error ? e.message : 'No se pudo guardar.', error: true });
     } finally {
       setGuardando(false);
     }
   };
+
+  const mensaje = (seccion: Seccion) =>
+    aviso?.seccion === seccion ? (
+      <Alert color={aviso.error ? 'red' : 'teal'} variant="light" py={6} withCloseButton onClose={() => setAviso(null)}>
+        {aviso.texto}
+      </Alert>
+    ) : null;
 
   if (cargando) return <Loader size="sm" my="md" />;
 
@@ -177,11 +188,6 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
           {error}
         </Alert>
       ) : null}
-      {aviso ? (
-        <Alert color="teal" variant="light" withCloseButton onClose={() => setAviso(null)}>
-          {aviso}
-        </Alert>
-      ) : null}
 
       <Bloque titulo="1. Tus activos" ayuda="Las acciones que la app vigila. Escribe un ticker (p. ej. AAPL) y pulsa Enter. Es la misma lista que «📡 Activos en Radar» del modo avanzado: cambiarla aquí la cambia allí.">
         <TagsInput
@@ -198,7 +204,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
               size="xs"
               loading={guardando}
               disabled={tickers.length === 0}
-              onClick={() => void guardar({ compartidos: { tickers } }, 'Activos guardados.', () => setTickersOrig(tickers))}
+              onClick={() => void guardar('activos', { compartidos: { tickers } }, 'Activos guardados.', () => setTickersOrig(tickers))}
             >
               Guardar activos
             </Button>
@@ -207,6 +213,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
             </Button>
           </Group>
         ) : null}
+        {mensaje('activos')}
       </Bloque>
 
       <Divider />
@@ -221,7 +228,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
             <Button
               size="compact-xs"
               mt={6}
-              onClick={() => void guardar({ compartidos: { gestion_riesgo_activa: true } }, 'Cálculo de acciones activado.')}
+              onClick={() => void guardar('dinero', { compartidos: { gestion_riesgo_activa: true } }, 'Cálculo de acciones activado.')}
             >
               Activarlo
             </Button>
@@ -254,7 +261,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
               size="xs"
               loading={guardando}
               onClick={() =>
-                void guardar({ compartidos: { capital, riesgo_pct: riesgo } }, 'Capital y riesgo guardados.', () =>
+                void guardar('dinero', { compartidos: { capital, riesgo_pct: riesgo } }, 'Capital y riesgo guardados.', () =>
                   setDineroOrig([capital, riesgo]),
                 )
               }
@@ -273,6 +280,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
             </Button>
           </Group>
         ) : null}
+        {mensaje('dinero')}
       </Bloque>
 
       <Divider />
@@ -311,7 +319,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
             const e = v as Estilo;
             setEstiloActual(e);
             setEstiloAnterior(false);
-            void guardar(
+            void guardar('estilo',
               { avanzados: estiloParaMarco(e, marco), marco_avanzados: marco },
               `Estilo «${e}» aplicado en ${marco}.`,
             );
@@ -342,7 +350,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
                 onClick={() => {
                   const e = estiloActual;
                   setEstiloAnterior(false);
-                  void guardar(
+                  void guardar('estilo',
                     { avanzados: estiloParaMarco(e, marco), marco_avanzados: marco },
                     `Estilo «${e}» actualizado para ${marco}.`,
                   );
@@ -353,6 +361,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
             </Group>
           </Alert>
         ) : null}
+        {mensaje('estilo')}
       </Bloque>
 
       <Divider />
@@ -367,7 +376,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
           label={`Avisarme de señales en ${marco}`}
           onChange={(e) => {
             const on = e.currentTarget.checked;
-            void guardar(
+            void guardar('avisos',
               on
                 ? {
                     compartidos: {
@@ -391,7 +400,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
               value={TIPOS.some((t) => t.value === tipo) ? tipo : 'Ambas'}
               disabled={guardando}
               onChange={(v) =>
-                void guardar(
+                void guardar('avisos',
                   { notificaciones: { ntfy_tipo_senal: v }, marco_notificaciones: marco },
                   'Tipo de aviso guardado.',
                 )
@@ -410,7 +419,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
               label="También en el móvil (ntfy)"
               description={notif?.ntfy_tema_configurado ? undefined : 'Primero configura tu topic de ntfy en modo avanzado.'}
               onChange={(e) =>
-                void guardar(
+                void guardar('avisos',
                   { compartidos: { ntfy_movil_senales: e.currentTarget.checked } },
                   e.currentTarget.checked ? 'Avisos al móvil activados.' : 'Avisos al móvil apagados.',
                 )
@@ -418,6 +427,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
             />
           </>
         ) : null}
+        {mensaje('avisos')}
       </Bloque>
 
       <Divider />
