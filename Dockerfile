@@ -1,12 +1,22 @@
+# ── Etapa 1: compila la interfaz React (web/dist) ─────────────────────────────
+FROM node:22-slim AS web
+
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
+# ── Etapa 2: motor + API FastAPI que sirve la web compilada ──────────────────
 FROM python:3.12-slim
 
-# Evita archivos .pyc, fuerza salida inmediata y fija /app como raíz de importaciones
+# Evita archivos .pyc, fuerza salida inmediata y fija /app como raíz de importaciones.
+# WARREN_API_HOST=0.0.0.0 solo dentro del contenedor (si no, el puerto publicado no llegaría a la API).
+# docker-compose.yml publica el puerto únicamente en 127.0.0.1 del equipo: la app no queda expuesta a la red.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app \
-    STREAMLIT_SERVER_PORT=8502 \
-    STREAMLIT_SERVER_ADDRESS=0.0.0.0 \
-    STREAMLIT_SERVER_HEADLESS=true
+    WARREN_API_HOST=0.0.0.0
 
 # Datos persistentes (historial SQLite, posiciones, Chunckies, caché, ntfy y estado del motor)
 # en /app/datos, montado como volumen en docker-compose.yml
@@ -30,15 +40,16 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
-# Copia el código del proyecto
+# Copia el código del proyecto y la web compilada en la etapa 1
 COPY . .
+COPY --from=web /web/dist ./web/dist
 RUN mkdir -p /app/datos/.motor
 
-EXPOSE 8502
+EXPOSE 8600
 
-HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
-    CMD curl --fail http://localhost:8502/_stcore/health || exit 1
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
+    CMD curl --fail http://127.0.0.1:8600/api/salud || exit 1
 
-# Arranca el motor en segundo plano (motor.py) + la interfaz en el puerto 8502.
+# Arranca el motor en segundo plano (motor.py) + la API/React en el puerto 8600.
 # Para solo la interfaz: añade "--sin-motor" a los argumentos.
-CMD ["bash", "/app/iniciar.sh", "--server.port=8502", "--server.address=0.0.0.0"]
+CMD ["bash", "/app/iniciar.sh", "--sin-navegador", "--permitir-reposo"]

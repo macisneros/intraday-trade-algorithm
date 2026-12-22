@@ -23,3 +23,10 @@ user_presets.json
 .ntfy_alertas_precio_historial.json
 .ntfy_posiciones_historial.json
 .streamlit/secrets.toml
+.ntfy_*
+.notificaciones.db*
+user_positions.json.lock
+# La web se compila dentro de la imagen (etapa «web» del Dockerfile)
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo

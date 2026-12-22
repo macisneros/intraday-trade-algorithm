@@ -130,6 +130,9 @@ if [ "$CON_MOTOR" = "1" ]; then
   echo "Motor en segundo plano iniciado (pid $MOTOR_PID). Registro: $DIR_MOTOR/motor.log"
 fi
 
+# Dirección de escucha de la API: siempre 127.0.0.1 en local. Solo el contenedor Docker usa 0.0.0.0
+# (WARREN_API_HOST), y docker-compose publica el puerto únicamente en 127.0.0.1 del equipo anfitrión.
+HOST_API="${WARREN_API_HOST:-127.0.0.1}"
 URL_APP="http://127.0.0.1:${PUERTO}"
 echo "Iniciando Warren Strategy (React + FastAPI) en $URL_APP (docs: $URL_APP/docs)…"
 
@@ -143,9 +146,9 @@ for a in "${ARGS_API[@]+"${ARGS_API[@]}"}"; do
 done
 
 if [ "$TIENE_PUERTO" = "1" ]; then
-  "$PY" -m uvicorn api.main:app --host 127.0.0.1 "${ARGS_API[@]}" &
+  "$PY" -m uvicorn api.main:app --host "$HOST_API" "${ARGS_API[@]}" &
 else
-  "$PY" -m uvicorn api.main:app --host 127.0.0.1 --port "$PUERTO" "${ARGS_API[@]+"${ARGS_API[@]}"}" &
+  "$PY" -m uvicorn api.main:app --host "$HOST_API" --port "$PUERTO" "${ARGS_API[@]+"${ARGS_API[@]}"}" &
 fi
 API_PID=$!
 

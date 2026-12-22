@@ -44,7 +44,7 @@ intraday-trade-algorithm/
 ├── senales_historial.csv           # Copia exportada del historial en cada guardado (no versionado)
 ├── .motor/                         # Latido del motor, velas/Cuadro publicados, cola de trabajos y motor.log (no versionado)
 ├── requirements.txt                # Dependencias Python
-├── Dockerfile                      # Imagen Python 3.12-slim en puerto 8502
+├── Dockerfile                      # Imagen en 2 etapas: compila web/ (Node) + Python 3.12-slim con motor y API en 8600
 ├── docker-compose.yml              # Orquestación Docker: user_config.csv + volumen ./datos (historial, motor…)
 ├── nucleo/                         # Lógica de negocio sin interfaz, compartida por el motor y la API
 │   ├── motor_estado.py             # Latido del motor, configuración compartida con la UI y velas/Cuadro publicados
@@ -453,20 +453,19 @@ python main.py
 ```
 
 ### Opción 2: Ejecución con Docker Compose
-> ⚠️ **Desactualizado:** el `Dockerfile` y `docker-compose.yml` aún apuntan a la interfaz Streamlit retirada (puerto `8502`). Hay que adaptarlos a la API + web antes de usarlos.
-
 ```bash
 # 1. Crear archivo de configuración si no existe (para el montaje del volumen)
 touch user_config.csv
 
-# 2. Construir y levantar en el puerto 8502
+# 2. Construir (incluye compilar la web React) y levantar en el puerto 8600
 docker compose up -d --build
 ```
-* Abre **`http://localhost:8502`** en tu navegador.
-* El contenedor arranca con **`./iniciar.sh`**: motor en segundo plano + interfaz. `docker compose down` detiene ambos limpiamente.
+* Abre **`http://127.0.0.1:8600`** en tu navegador.
+* El puerto se publica **solo en `127.0.0.1`** del equipo: la API no tiene contraseña, así que no queda accesible desde la red. No lo cambies a `8600:8600`.
+* El contenedor arranca con **`./iniciar.sh`**: motor en segundo plano + API/React (dentro del contenedor la API escucha en `0.0.0.0` mediante `WARREN_API_HOST`; fuera de Docker siempre es `127.0.0.1`). `docker compose down` detiene ambos limpiamente.
 * **Datos persistentes en `./datos/`** (volumen): historial SQLite (`senales_historial.db` + CSV exportado), posiciones, Chunckies, caché de tickers, historiales `ntfy` y estado del motor (`./datos/.motor/`, con su registro `motor.log`). `user_config.csv` se sigue montando aparte.
 * El contenedor tiene su propio historial, separado del de la ejecución local. Para usar el mismo, copia tu `senales_historial.csv` (o `senales_historial.db`) a `./datos/` antes de levantarlo: el CSV se migra solo la primera vez.
-* Para levantar solo la interfaz, sin motor: `docker compose run --service-ports intraday-advisor bash /app/iniciar.sh --sin-motor --server.port=8502`.
+* Para levantar solo la interfaz, sin motor: `docker compose run --service-ports intraday-advisor bash /app/iniciar.sh --sin-motor --sin-navegador --permitir-reposo`.
 * Ver logs: `docker logs -f day-trading-advisor` · Detener: `docker compose down`.
 
 ### Persistencia (`user_config.csv` y `senales_historial.db`)

@@ -3,11 +3,12 @@ services:
     build: .
     container_name: day-trading-advisor
     ports:
-      - "8502:8502"
+      # Solo en 127.0.0.1 del equipo: la API no tiene contraseña y no debe quedar abierta a la red.
+      - "127.0.0.1:8600:8600"
     volumes:
       - ./user_config.csv:/app/user_config.csv
       # Historial de señales (SQLite), posiciones, Chunckies, caché de tickers, ntfy y motor
       - ./datos:/app/datos
-    # Tiempo para que el motor y la interfaz se detengan limpiamente con `docker compose down`
+    # Tiempo para que el motor y la API se detengan limpiamente con `docker compose down`
     stop_grace_period: 20s
     restart: unless-stopped
