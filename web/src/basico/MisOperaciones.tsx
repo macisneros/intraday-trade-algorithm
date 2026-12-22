@@ -35,15 +35,10 @@ const PERIODOS: { value: string; label: string }[] = [
   { value: 'Todo el historial', label: 'Todo' },
 ];
 
-// Por defecto solo las reales: las de prueba (ficticias) no deben sumar en tu ganancia.
-const TIPOS: { value: string; label: string }[] = [
-  { value: 'Solo reales', label: 'Reales' },
-  { value: 'Solo ficticias', label: '🧪 De prueba' },
-  { value: 'Todas', label: 'Todas' },
-];
-
-function filtros(periodo: string, tipo: string): FiltrosDiario {
-  return { periodo, desde: '', hasta: '', tickers: [], motivos: [], tipo, usarFavoritos: false };
+// El modo básico no tiene operaciones de prueba (ficticias): solo se muestran las reales. Las ficticias
+// registradas en el modo avanzado se ven allí (6️⃣ Posiciones y Diario).
+function filtros(periodo: string): FiltrosDiario {
+  return { periodo, desde: '', hasta: '', tickers: [], motivos: [], tipo: 'Solo reales', usarFavoritos: false };
 }
 
 const usd = (n: number | null | undefined) =>
@@ -156,7 +151,6 @@ export function CerrarModal({ pos, onCerrar, onHecho }: { pos: PosParaCerrar; on
 
 export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number }) {
   const [periodo, setPeriodo] = useState('Todo el historial');
-  const [tipo, setTipo] = useState('Solo reales');
   const [datos, setDatos] = useState<VistaPosiciones | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cerrando, setCerrando] = useState<DetallePosAbierta | null>(null);
@@ -167,7 +161,7 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     try {
-      const r = await obtenerVistaPosiciones(filtros(periodo, tipo), ctrl.signal);
+      const r = await obtenerVistaPosiciones(filtros(periodo), ctrl.signal);
       if (!ctrl.signal.aborted) {
         setDatos(r);
         setError(null);
@@ -175,7 +169,7 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
     } catch (e) {
       if (!ctrl.signal.aborted) setError(e instanceof Error ? e.message : 'No se pudieron cargar tus operaciones.');
     }
-  }, [periodo, tipo]);
+  }, [periodo]);
 
   useEffect(() => {
     void cargar();
@@ -190,7 +184,10 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
   useEventosWs({ onCuadroActualizado: () => void cargar() });
 
   const abiertas = useMemo(
-    () => (datos?.abiertas ?? []).map((a) => a.detalle).filter((x): x is DetallePosAbierta => Boolean(x)),
+    () =>
+      (datos?.abiertas ?? [])
+        .map((a) => a.detalle)
+        .filter((x): x is DetallePosAbierta => Boolean(x) && !x?.ficticia),
     [datos],
   );
   const cerradas = datos?.diario.filas ?? [];
@@ -233,11 +230,6 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
                     <Badge color={p.direccion === 'LONG' ? 'teal' : 'red'} variant="light">
                       {p.direccion === 'LONG' ? 'Compra' : 'Venta'}
                     </Badge>
-                    {p.ficticia ? (
-                      <Badge color="violet" variant="light">
-                        Ficticia
-                      </Badge>
-                    ) : null}
                   </Group>
                   <Text fw={700} c={(p.pnl_usd ?? 0) >= 0 ? 'teal' : 'red'}>
                     {conSigno(p.pnl_usd)}
@@ -268,17 +260,7 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
       <Stack gap="xs">
         <Group justify="space-between" align="center">
           <Title order={4}>Resultados</Title>
-          <Group gap="xs">
-            <Tooltip
-              label="Reales: solo las operaciones de verdad (las que cuentan en tu ganancia). De prueba: las ficticias que registras para practicar."
-              multiline
-              w={260}
-              withArrow
-            >
-              <SegmentedControl size="xs" value={tipo} onChange={setTipo} data={TIPOS} aria-label="Tipo de operaciones" />
-            </Tooltip>
-            <SegmentedControl size="xs" value={periodo} onChange={setPeriodo} data={PERIODOS} aria-label="Periodo" />
-          </Group>
+          <SegmentedControl size="xs" value={periodo} onChange={setPeriodo} data={PERIODOS} aria-label="Periodo" />
         </Group>
         <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
           <Cifra
@@ -303,18 +285,14 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
         {datos && datos.diario.curva.length >= 2 ? <CurvaGanancia puntos={datos.diario.curva} /> : null}
         {cerradas.length === 0 ? (
           <Text size="sm" c="dimmed">
-            {tipo === 'Solo reales'
-              ? 'No hay operaciones reales cerradas en este periodo.'
-              : tipo === 'Solo ficticias'
-                ? 'No hay operaciones de prueba cerradas en este periodo.'
-                : 'No hay operaciones cerradas en este periodo.'}
+            No hay operaciones cerradas en este periodo.
           </Text>
         ) : (
           <Table striped highlightOnHover withTableBorder>
             <Table.Thead>
               <Table.Tr>
                 <Th ayuda="Día y hora (Nueva York) en que cerraste la operación.">Fecha</Th>
-                <Th ayuda="La acción que operaste. 🧪 = operación de prueba (ficticia).">Activo</Th>
+                <Th ayuda="La acción que operaste.">Activo</Th>
                 <Th ayuda="Compra: ganas si sube. Venta: ganas si baja.">Tipo</Th>
                 <Th ayuda="Precio al que entraste.">Entrada</Th>
                 <Th ayuda="Precio al que saliste.">Salida</Th>
@@ -330,11 +308,6 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
                     <Table.Td>{String(f.fila['Salida NY'] ?? '')}</Table.Td>
                     <Table.Td fw={600}>
                       {String(f.fila.Ticker ?? '')}
-                      {String(f.fila.Tipo ?? '').includes('Ficticia') ? (
-                        <Tooltip label="Operación de prueba (ficticia)" withArrow>
-                          <span style={{ cursor: 'help' }}> 🧪</span>
-                        </Tooltip>
-                      ) : null}
                     </Table.Td>
                     <Table.Td>{f.fila['Dir.'] === 'SHORT' ? 'Venta' : 'Compra'}</Table.Td>
                     <Table.Td>{String(f.fila.Entrada ?? '')}</Table.Td>

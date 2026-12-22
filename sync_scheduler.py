@@ -156,12 +156,22 @@ def filtrar_velas_cerradas_intradia(
         return df, False
 
     ahora_ts = pd.Timestamp(asegurar_hora_ny(ahora_ny))
-    mask_cerradas = [
-        not vela_esta_en_formacion(
-            ts, marco, ahora_ny=ahora_ts, incluir_extendido=incluir_extendido
+    # Una vela cuyo inicio + duración ya pasó está cerrada seguro: `calcular_fin_vela_ny` solo puede
+    # adelantar el fin (cierre de sesión), nunca retrasarlo. Así solo se revisan una a una las últimas
+    # velas (antes se revisaban todas: con 60 días de 5m eran cientos de miles de comprobaciones).
+    try:
+        idx = df.index
+        idx_ny = idx.tz_localize(TZ_NY) if idx.tz is None else idx.tz_convert(TZ_NY)
+        cerrada_segura = (idx_ny + pd.Timedelta(minutes=DURACION_MARCO_MIN[str(marco)])) <= ahora_ts
+        dudosas = [i for i, ok in enumerate(cerrada_segura) if not ok]
+    except Exception:
+        cerrada_segura = None
+        dudosas = list(range(len(df.index)))
+    mask_cerradas = [True] * len(df.index) if cerrada_segura is not None else [False] * len(df.index)
+    for i in dudosas:
+        mask_cerradas[i] = not vela_esta_en_formacion(
+            df.index[i], marco, ahora_ny=ahora_ts, incluir_extendido=incluir_extendido
         )
-        for ts in df.index
-    ]
     if all(mask_cerradas):
         return df, False
 

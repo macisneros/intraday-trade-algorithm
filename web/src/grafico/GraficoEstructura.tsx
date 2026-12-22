@@ -199,6 +199,16 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   const radarMarco = radar && radar.marco === marco ? radar : null;
   // En Replay las señales son del pasado: no se guardan en el seguimiento ni se buscan en otros marcos.
   const enReplay = Boolean(radarMarco?.modo_replay);
+  // El modo básico no tiene operaciones de prueba: solo las reales, en el panel y en las líneas del gráfico
+  // (salvo en Replay, donde sí se practica con ficticias).
+  const posicionesBasico = useMemo(
+    () => (datos?.posiciones ?? []).filter((p) => enReplay || !p.ficticia),
+    [datos, enReplay],
+  );
+  const datosBasico = useMemo(
+    () => (datos && posicionesBasico.length !== (datos.posiciones ?? []).length ? { ...datos, posiciones: posicionesBasico } : null),
+    [datos, posicionesBasico],
+  );
   const todosMarco = useMemo(
     () => (radarMarco?.filas ?? []).map((f) => String(f.Ticker ?? '')).filter(Boolean),
     [radarMarco],
@@ -675,7 +685,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
               seg={seguimiento}
               precio={datos?.ultimo_cierre ?? null}
               swing={esSwing}
-              posiciones={datos?.posiciones ?? []}
+              posiciones={posicionesBasico}
               onCambio={() => {
                 // Tras cerrar una operación: sin caché del cliente para no volver a pintar la posición ya cerrada.
                 cacheGraficoRef.current.clear();
@@ -980,7 +990,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       {hayGrafico && datos ? (
         <>
           {basico ? (
-            <GraficoVelas datos={datos} capas={CAPAS_BASICO} inferior="volumen" nivelesHtf={false} perfil={false} basico senal={senalBasico} />
+            <GraficoVelas datos={datosBasico ?? datos} capas={CAPAS_BASICO} inferior="volumen" nivelesHtf={false} perfil={false} basico senal={senalBasico} />
           ) : (
             <GraficoVelas datos={datos} capas={prefs.capas} inferior={prefs.inferior} nivelesHtf={prefs.nivelesHtf} perfil={prefs.perfil} />
           )}

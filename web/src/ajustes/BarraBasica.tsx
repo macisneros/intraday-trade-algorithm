@@ -23,6 +23,7 @@ import type { CambiosAjustes, NotificacionesAjustesResponse } from '../api/tipos
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { useModoInterfaz } from '../modo/useModoInterfaz';
 import { leerCompartidos } from './campos';
+import { mercadoEnHorario } from './horarioMercado';
 import { DESCRIPCION_ESTILO, detectarEstilo, estiloParaMarco, resumenEstilo, type Estilo } from './estilos';
 
 /**
@@ -92,6 +93,9 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
   // El estilo guardado es de la versión anterior (igual en todos los marcos): se avisa para actualizarlo.
   const [estiloAnterior, setEstiloAnterior] = useState(false);
   const [notif, setNotif] = useState<NotificacionesAjustesResponse | null>(null);
+  const [horarioExtendido, setHorarioExtendido] = useState(false);
+  // Se vuelve a mirar el reloj cada 30 s para que el aviso de «mercado cerrado» aparezca o se quite solo.
+  const [reloj, setReloj] = useState(() => Date.now());
 
   // Lo que se está editando sin guardar: al recargar (tras guardar otra sección o cambiar de marco) no se pisa.
   const edicion = useRef({ tickers, tickersOrig, capital, riesgo, dineroOrig });
@@ -119,6 +123,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
       }
       setDineroOrig([cap, rp]);
       setGestionActiva(comp.gestion_riesgo_activa !== false);
+      setHorarioExtendido(comp.horario_extendido === true);
       const det = detectarEstilo(av.valores, marco);
       setEstiloActual(det.estilo);
       setEstiloAnterior(det.anterior);
@@ -130,6 +135,11 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
       if (id === lectura.current) setCargando(false);
     }
   }, [marco]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setReloj(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     void cargar();
@@ -392,6 +402,20 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
             );
           }}
         />
+        {avisosOn && !mercadoEnHorario(horarioExtendido, new Date(reloj)) ? (
+          <Alert color="blue" variant="light" py={6}>
+            🌙 El mercado está cerrado ahora: no llegará ningún aviso ni resumen hasta que abra, a las{' '}
+            {horarioExtendido ? '04:00 NY (horario extendido)' : '09:30 NY'}, de lunes a viernes. Entonces te llegará
+            primero un resumen con las señales vigentes (si las hay) y después cada señal nueva.
+            {horarioExtendido ? null : (
+              <>
+                {' '}
+                Si quieres avisos también antes y después de la sesión (04:00–20:05 NY), activa «🌙 Incluir Horario
+                Extendido» en ⚙️ Configuración del modo avanzado.
+              </>
+            )}
+          </Alert>
+        ) : null}
         {avisosOn ? (
           <>
             <SegmentedControl
