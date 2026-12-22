@@ -1,0 +1,226 @@
+"""🪜 Partes pendientes de una entrada escalonada, sin Streamlit.
+
+Al confirmar «✅ Entré» desde una tarjeta, la posición guarda el plan de entrada (`plan_entrada`): cuántas
+partes, cuántas acciones y en qué condición entra cada una. Aquí se mira, con las velas del marco de la
+posición, si ya toca la siguiente parte:
+
+- **retroceso** («si retrocede a $X»): lista en cuanto una vela posterior a la entrada toca ese precio.
+- **confirmación** («si la siguiente vela cierra a favor»): se mira la primera vela cerrada posterior a la
+  entrada; si cierra a favor queda lista y si cierra en contra caduca (esa parte ya no se hace).
+- Las partes hechas se deducen de las acciones compradas en total: una parte está hecha cuando llegas a sus
+  acciones acumuladas; si te quedas a medias, se propone lo que falta de ella (puedes entrar en más trozos que
+  los sugeridos) y el plan solo se completa al llegar al total.
+- Con «✋ No pondré más partes» la entrada se da por terminada con lo que llevas.
+
+La app no está conectada al broker: solo propone; el usuario confirma lo que de verdad hizo.
+"""
+from __future__ import annotations
+
+import pandas as pd
+
+_TZ_NY = "America/New_York"
+_MINUTOS_MARCO = {"5m": 5, "15m": 15, "1h": 60, "4h": 240, "1D": 1440, "1W": 10080}
+_TIPOS = ("ahora", "retroceso", "confirmacion")
+
+
+def _num(v) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f else None
+
+
+def plan_para_posicion(plan: dict | None, direccion: str) -> dict | None:
+    """Plan de entrada de la tarjeta → lo que se guarda en la posición (la parte 1 ya entró)."""
+    if not isinstance(plan, dict):
+        return None
+    tramos = []
+    for t in plan.get("tramos") or []:
+        if not isinstance(t, dict):
+            continue
+        parte, acciones, precio = _num(t.get("parte")), _num(t.get("acciones")), _num(t.get("precio"))
+        tipo = str(t.get("tipo") or "")
+        if not parte or not acciones or acciones <= 0 or tipo not in _TIPOS:
+            continue
+        tramos.append(
+            {
+                "parte": int(parte),
+                "tipo": tipo,
+                "pct": int(_num(t.get("pct")) or 0),
+                "acciones": float(acciones),
+                "precio": float(precio) if precio else None,
+                "cuando": str(t.get("cuando") or "")[:200],
+            }
+        )
+    if not tramos:
+        return None
+    return {
+        "partes": len(tramos),
+        "direccion": "VENTA" if str(direccion).upper() in ("VENTA", "SHORT") else "COMPRA",
+        "tramos": tramos,
+        "entradas": [1],
+        "descartadas": [],
+    }
+
+
+def _ts_ny(valor) -> pd.Timestamp | None:
+    try:
+        t = pd.Timestamp(valor)
+    except Exception:
+        return None
+    if pd.isna(t):
+        return None
+    return t.tz_localize(_TZ_NY) if t.tzinfo is None else t.tz_convert(_TZ_NY)
+
+
+def _velas_tras_entrada(df: pd.DataFrame | None, entrada_ts, marco: str) -> tuple[pd.DataFrame, bool]:
+    """(velas que empiezan en o después de la entrada, ¿la última está cerrada?)."""
+    if not isinstance(df, pd.DataFrame) or df.empty or not {"Open", "High", "Low", "Close"} <= set(df.columns):
+        return pd.DataFrame(), False
+    t0 = _ts_ny(entrada_ts)
+    if t0 is None:
+        return pd.DataFrame(), False
+    idx = df.index
+    try:
+        idx_ny = idx.tz_localize(_TZ_NY) if idx.tz is None else idx.tz_convert(_TZ_NY)
+    except Exception:
+        return pd.DataFrame(), False
+    tras = df[idx_ny >= t0]
+    if tras.empty:
+        return tras, False
+    ultima = _ts_ny(tras.index[-1])
+    fin = ultima + pd.Timedelta(minutes=_MINUTOS_MARCO.get(marco, 5)) if ultima is not None else None
+    cerrada = fin is not None and fin <= pd.Timestamp.now(tz=_TZ_NY)
+    return tras, cerrada
+
+
+def _fmt_acc(acc: float, fraccionadas: bool = False) -> str:
+    acc = float(acc or 0)
+    return f"{acc:.4f}".rstrip("0").rstrip(".") if fraccionadas or not acc.is_integer() else str(int(acc))
+
+
+def _estado_condicion(t: dict, compra: bool, tras: pd.DataFrame, ultima_cerrada: bool) -> str:
+    """«lista», «esperando» o «caducada» según la condición de la parte (retroceso / confirmación / ahora)."""
+    if t.get("tipo") == "ahora":
+        return "lista"
+    if tras.empty:
+        return "esperando"
+    if t.get("tipo") == "retroceso" and t.get("precio"):
+        nivel = float(t["precio"])
+        tocado = (tras["Low"] <= nivel).any() if compra else (tras["High"] >= nivel).any()
+        return "lista" if bool(tocado) else "esperando"
+    if t.get("tipo") == "confirmacion":
+        cerradas = tras if ultima_cerrada else tras.iloc[:-1]
+        if cerradas.empty:
+            return "esperando"
+        v = cerradas.iloc[0]
+        a_favor = float(v["Close"]) > float(v["Open"]) if compra else float(v["Close"]) < float(v["Open"])
+        return "lista" if a_favor else "caducada"
+    return "esperando"
+
+
+def estado_partes(pos: dict, df_marco: pd.DataFrame | None) -> dict | None:
+    """Estado de cada parte del plan guardado en la posición; None si la posición no tiene plan escalonado.
+
+    Mandan las acciones compradas en total: una parte está hecha solo cuando las acciones llegan a su acumulado;
+    si te quedas a medias en una parte, se propone lo que falta de ella (así puedes entrar en más trozos que los
+    sugeridos). Con «✋ No pondré más partes» (`terminada`) no se propone nada más.
+
+    Devuelve {partes, entradas, tramos: [... + estado], siguiente (parte lista), proxima (lista o en espera),
+    compradas, total, en_curso_texto}. Estados: "entrada", "descartada", "lista", "esperando", "caducada"."""
+    plan = pos.get("plan_entrada") if isinstance(pos, dict) else None
+    if not isinstance(plan, dict) or not plan.get("tramos"):
+        return None
+    compra = str(plan.get("direccion") or "").upper() != "VENTA"
+    compradas = _num(plan.get("acciones_compradas"))
+    terminada = bool(plan.get("terminada"))
+    entradas_expl = {int(x) for x in (plan.get("entradas") or [1]) if _num(x)}
+    descartadas = {int(x) for x in (plan.get("descartadas") or []) if _num(x)}
+    tras, ultima_cerrada = _velas_tras_entrada(df_marco, pos.get("entrada_ts"), str(pos.get("marco") or "5m"))
+    total = sum(float(_num(t.get("acciones")) or 0) for t in plan["tramos"])
+    tramos = []
+    acumulado = 0.0
+    for t in plan["tramos"]:
+        n = int(t.get("parte") or 0)
+        acc = float(_num(t.get("acciones")) or 0)
+        previo, acumulado = acumulado, acumulado + acc
+        if compradas is None:  # Planes sin acciones compradas registradas: partes confirmadas a mano.
+            hecha, parcial, falta = n in entradas_expl, False, acc
+        else:
+            hecha = compradas + 0.01 >= acumulado
+            parcial = not hecha and compradas > previo + 1e-9
+            falta = acumulado - compradas if parcial else acc
+        falta = round(falta, 4) if falta % 1 else float(round(falta))
+        if hecha:
+            estado = "entrada"
+        elif terminada or n in descartadas:
+            estado = "descartada"
+        else:
+            estado = _estado_condicion(t, compra, tras, ultima_cerrada)
+        tramos.append({**t, "acciones": falta, "parcial": parcial, "estado": estado})
+    hechas = sum(1 for t in tramos if t["estado"] == "entrada")
+    siguiente = next((t for t in tramos if t["estado"] == "lista"), None)
+    # Parte pendiente que se puede confirmar ya aunque su condición no se haya cumplido (entraste antes).
+    proxima = siguiente or next((t for t in tramos if t["estado"] == "esperando"), None)
+    if compradas is None:
+        if hechas >= len(tramos):
+            texto = "✅ En curso · entraste con todo"
+        elif proxima is None:
+            texto = f"✅ En curso · entrada terminada ({hechas} de {len(tramos)} partes)"
+        else:
+            texto = f"✅ En curso · parte {hechas} de {len(tramos)}"
+    elif compradas + 0.01 >= total:
+        texto = "✅ En curso · entraste con todo"
+    elif proxima is None:
+        texto = f"✅ En curso · entrada terminada ({_fmt_acc(compradas)} de {_fmt_acc(total)} acc.)"
+    else:
+        texto = f"✅ En curso · llevas {_fmt_acc(compradas)} de {_fmt_acc(total)} acc."
+    return {
+        "partes": len(tramos),
+        "entradas": hechas,
+        "tramos": tramos,
+        "siguiente": siguiente,
+        "proxima": proxima,
+        "compradas": compradas,
+        "total": total,
+        "en_curso_texto": texto,
+    }
+
+
+def precio_sugerido(siguiente: dict, df_marco: pd.DataFrame | None) -> float | None:
+    """Precio para rellenar «✅ Entré»: el nivel de mejora en un retroceso; el último cierre en una confirmación."""
+    if siguiente.get("tipo") == "retroceso" and siguiente.get("precio"):
+        return float(siguiente["precio"])
+    if isinstance(df_marco, pd.DataFrame) and not df_marco.empty and "Close" in df_marco.columns:
+        ultimo = _num(df_marco["Close"].iloc[-1])
+        if ultimo:
+            return round(ultimo, 2)
+    return float(siguiente["precio"]) if siguiente.get("precio") else None
+
+
+def _acc_parte(siguiente: dict, fraccionadas: bool) -> str:
+    acc = _fmt_acc(float(siguiente.get("acciones") or 0), fraccionadas)
+    return f"faltan {acc} acc." if siguiente.get("parcial") else f"{acc} acc."
+
+
+def texto_parte_pendiente(siguiente: dict, fraccionadas: bool = False) -> str:
+    """«Parte 2 pendiente: 22 acc. · si retrocede a $156.32» para una parte cuya condición aún no se cumple."""
+    cuando = str(siguiente.get("cuando") or "").strip()
+    cuando = (cuando[0].lower() + cuando[1:]) if cuando else ""
+    return (
+        f"Parte {int(siguiente.get('parte') or 0)} pendiente: {_acc_parte(siguiente, fraccionadas)}"
+        f"{' · ' + cuando if cuando else ''}"
+    )
+
+
+def texto_parte_lista(ticker: str, siguiente: dict, fraccionadas: bool = False) -> str:
+    """«Toca la parte 2 de CRM: 22 acc. a $156.32 (…)» para avisos y tarjetas."""
+    n = int(siguiente.get("parte") or 0)
+    tipo = siguiente.get("tipo")
+    if tipo == "ahora":
+        return f"Parte {n} de {ticker}: {_acc_parte(siguiente, fraccionadas)} Puedes completarla cuando quieras."
+    precio = siguiente.get("precio")
+    donde = f" a ${float(precio):,.2f}" if precio and tipo == "retroceso" else ""
+    motivo = "el precio llegó al nivel de mejora" if tipo == "retroceso" else "la vela siguiente cerró a favor"
+    return f"Toca la parte {n} de {ticker}: {_acc_parte(siguiente, fraccionadas).rstrip('.')}{donde} ({motivo})."

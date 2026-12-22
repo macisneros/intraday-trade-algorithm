@@ -16,8 +16,9 @@ import {
   Title,
   Tooltip,
 } from '@mantine/core';
-import { cerrarPosicionApi, obtenerVistaPosiciones } from '../api/cliente';
-import type { DetallePosAbierta, FiltrosDiario, VistaPosiciones } from '../api/tipos';
+import { aplicarTrailingSlApi, cerrarPosicionApi, moverSlBreakevenApi, obtenerVistaPosiciones } from '../api/cliente';
+import { avisarPosicionesCambiadas, EVENTO_POSICIONES_CAMBIADAS } from './recargaSenales';
+import type { AvisoSalidaEscalonada, DetallePosAbierta, FiltrosDiario, VistaPosiciones } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
 import { CurvaGanancia } from '../posiciones/PosicionesDiario';
 
@@ -46,7 +47,7 @@ const usd = (n: number | null | undefined) =>
     ? '—'
     : `${n < 0 ? '-' : ''}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-const acciones = (n: number) => `${n} ${n === 1 ? 'acción' : 'acciones'}`;
+const acciones = (n: number) => `${Number(n.toFixed(4))} ${n === 1 ? 'acción' : 'acciones'}`;
 
 const conSigno = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '—' : `${n > 0 ? '+' : ''}${usd(n)}`);
 
@@ -95,19 +96,125 @@ export interface PosParaCerrar {
   precio_actual?: number | null;
 }
 
-export function CerrarModal({ pos, onCerrar, onHecho }: { pos: PosParaCerrar; onCerrar: () => void; onHecho: () => void }) {
+const destinoStop = (a: AvisoSalidaEscalonada) => (a.nivel === '2R' ? '+1R' : 'breakeven');
+const precioStop = (a: AvisoSalidaEscalonada) => (a.nivel === '2R' ? a.nuevo_sl : a.precio_entrada);
+
+/** Sube el Stop al nivel del aviso de salida escalonada: breakeven al llegar a +1R, o +1R al llegar a +2R. */
+function subirStop(a: AvisoSalidaEscalonada) {
+  return a.nivel === '2R' && typeof a.nuevo_sl === 'number'
+    ? aplicarTrailingSlApi(a.id, {
+        nuevo_sl: a.nuevo_sl,
+        precio_actual_ref: a.precio_actual,
+        ts_referencia: a.ultima_vela_ts || null,
+      })
+    : moverSlBreakevenApi(a.id, a.ultima_vela_ts || null);
+}
+
+/** Aviso de +1R / +2R en la operación: cerrar la parte sugerida y subir el Stop, o solo subir el Stop. */
+function AvisoSalida({ aviso, onCerrarParte }: { aviso: AvisoSalidaEscalonada; onCerrarParte: () => void }) {
+  const [enviando, setEnviando] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const soloStop = async () => {
+    setEnviando(true);
+    setError(null);
+    try {
+      await subirStop(aviso);
+      avisarPosicionesCambiadas();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'No se pudo subir el Stop.');
+    } finally {
+      setEnviando(false);
+    }
+  };
+  return (
+    <Alert color="green" variant="light" p="xs" mt={6}>
+      <Stack gap={6}>
+        <Text size="sm">
+          🛡️ Llegó a {aviso.nivel === '2R' ? '+2R' : '+1R'}. {aviso.texto}
+        </Text>
+        <Group gap="xs">
+          {aviso.acciones_vender > 0 ? (
+            <Tooltip
+              label="Hazlo primero en tu broker. Aquí confirmas el precio y se registra todo junto: la parte cerrada y el nuevo Stop del resto."
+              multiline
+              w={260}
+              withArrow
+              openDelay={250}
+            >
+              <Button size="xs" color="teal" disabled={enviando} onClick={onCerrarParte}>
+                💰 Cerrar {Number(aviso.acciones_vender.toFixed(4))} acc. y Stop a {destinoStop(aviso)}
+              </Button>
+            </Tooltip>
+          ) : null}
+          <Tooltip
+            label="Mueve el Stop en tu broker y regístralo aquí con un clic, sin cerrar ninguna acción."
+            multiline
+            w={260}
+            withArrow
+            openDelay={250}
+          >
+            <Button size="xs" variant="light" color="teal" loading={enviando} onClick={() => void soloStop()}>
+              🛡️ Solo Stop a {destinoStop(aviso)}
+            </Button>
+          </Tooltip>
+        </Group>
+        {error ? (
+          <Text size="xs" c="red">
+            {error}
+          </Text>
+        ) : null}
+      </Stack>
+    </Alert>
+  );
+}
+
+/**
+ * Cierra la operación entera o solo una parte (las demás acciones siguen abiertas). Con `salida` viene
+ * rellenada la parte sugerida y, además, sube el Stop del resto.
+ */
+export function CerrarModal({
+  pos,
+  salida = null,
+  onCerrar,
+  onHecho,
+}: {
+  pos: PosParaCerrar;
+  salida?: AvisoSalidaEscalonada | null;
+  onCerrar: () => void;
+  onHecho: () => void;
+}) {
   const [precio, setPrecio] = useState<number>(pos.precio_actual ?? pos.precio_entrada);
+  const [cantidad, setCantidad] = useState<number>(salida?.acciones_vender || pos.cantidad);
+  // El Stop ya se subió en este intento (si falla el cierre y reintentas, no se repite).
+  const stopSubidoRef = useRef(false);
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const signo = pos.direccion === 'LONG' ? 1 : -1;
-  const resultado = (precio - pos.precio_entrada) * pos.cantidad * signo;
+  const resultado = (precio - pos.precio_entrada) * cantidad * signo;
+  const quedan = pos.cantidad - cantidad;
+  const parcial = quedan > 1e-6;
+  const cantidadValida = cantidad > 0 && quedan >= -1e-6;
+  // Mitad en acciones enteras si la posición es entera (y hay al menos 2).
+  const mitad = Number.isInteger(pos.cantidad) ? Math.floor(pos.cantidad / 2) : Number((pos.cantidad / 2).toFixed(4));
   const cerrar = async () => {
     setEnviando(true);
     setError(null);
     try {
-      await cerrarPosicionApi(pos.id, { precio_salida: precio, motivo_cierre: 'Manual' });
+      // Primero el Stop: si algo falla después, al reintentar no se cierra dos veces la misma parte.
+      if (salida && parcial && !stopSubidoRef.current) {
+        await subirStop(salida);
+        stopSubidoRef.current = true;
+      }
+      await cerrarPosicionApi(pos.id, {
+        precio_salida: precio,
+        motivo_cierre: 'Manual',
+        cantidad_cerrar: parcial ? cantidad : null,
+        nota: salida && parcial ? `Salida escalonada: parte ${salida.nivel === '2R' ? '2 en +2R' : '1 en +1R'}` : undefined,
+      });
+      avisarPosicionesCambiadas();
       onHecho();
     } catch (e) {
+      if (stopSubidoRef.current) avisarPosicionesCambiadas();
       setError(e instanceof Error ? e.message : 'No se pudo cerrar.');
     } finally {
       setEnviando(false);
@@ -119,6 +226,27 @@ export function CerrarModal({ pos, onCerrar, onHecho }: { pos: PosParaCerrar; on
         <Text size="sm">
           {pos.direccion === 'LONG' ? 'Compraste' : 'Vendiste'} {acciones(pos.cantidad)} a {usd(pos.precio_entrada)}.
         </Text>
+        <Group align="flex-end" gap="xs" wrap="nowrap">
+          <NumberInput
+            label="Acciones que cierras"
+            description={`Tienes ${acciones(pos.cantidad)}. Pon menos para cerrar solo una parte.`}
+            value={cantidad}
+            min={0}
+            max={pos.cantidad}
+            step={1}
+            decimalScale={4}
+            onChange={(v) => setCantidad(Number(v) || 0)}
+            style={{ flex: 1 }}
+          />
+          {mitad > 0 ? (
+            <Button variant="default" onClick={() => setCantidad(mitad)}>
+              Mitad
+            </Button>
+          ) : null}
+          <Button variant="default" onClick={() => setCantidad(pos.cantidad)}>
+            Todas
+          </Button>
+        </Group>
         <NumberInput
           label="Precio al que saliste"
           description="Por defecto, el último precio conocido."
@@ -131,6 +259,12 @@ export function CerrarModal({ pos, onCerrar, onHecho }: { pos: PosParaCerrar; on
         <Text size="sm" fw={600} c={resultado >= 0 ? 'teal' : 'red'}>
           Resultado: {conSigno(resultado)}
         </Text>
+        {parcial && cantidadValida ? (
+          <Text size="xs" c="dimmed">
+            Te quedan {acciones(quedan)} abiertas{' '}
+            {salida ? `y su Stop pasa a ${usd(precioStop(salida))} (${destinoStop(salida)}).` : 'con el mismo Stop y objetivo.'}
+          </Text>
+        ) : null}
         {error ? (
           <Alert color="red" variant="light">
             {error}
@@ -140,8 +274,8 @@ export function CerrarModal({ pos, onCerrar, onHecho }: { pos: PosParaCerrar; on
           <Button variant="subtle" onClick={onCerrar}>
             Cancelar
           </Button>
-          <Button color={resultado >= 0 ? 'teal' : 'red'} loading={enviando} disabled={precio <= 0} onClick={() => void cerrar()}>
-            Cerrar operación
+          <Button color={resultado >= 0 ? 'teal' : 'red'} loading={enviando} disabled={precio <= 0 || !cantidadValida} onClick={() => void cerrar()}>
+            {parcial && cantidadValida ? `Cerrar ${acciones(cantidad)}` : 'Cerrar operación'}
           </Button>
         </Group>
       </Stack>
@@ -153,7 +287,7 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
   const [periodo, setPeriodo] = useState('Todo el historial');
   const [datos, setDatos] = useState<VistaPosiciones | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [cerrando, setCerrando] = useState<DetallePosAbierta | null>(null);
+  const [cerrando, setCerrando] = useState<{ pos: DetallePosAbierta; salida: AvisoSalidaEscalonada | null } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const cargar = useCallback(async () => {
@@ -183,6 +317,13 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
 
   useEventosWs({ onCuadroActualizado: () => void cargar() });
 
+  // La pestaña sigue montada al cambiar de tab: se pone al día en cuanto abres, amplías o cierras una posición.
+  useEffect(() => {
+    const onPosiciones = () => void cargar();
+    window.addEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
+    return () => window.removeEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
+  }, [cargar]);
+
   const abiertas = useMemo(
     () =>
       (datos?.abiertas ?? [])
@@ -190,6 +331,7 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
         .filter((x): x is DetallePosAbierta => Boolean(x) && !x?.ficticia),
     [datos],
   );
+  const avisosSalida = useMemo(() => new Map((datos?.avisos_salida ?? []).map((a) => [a.id, a])), [datos]);
   const cerradas = datos?.diario.filas ?? [];
   const neta = metrica(datos, 'Ganancia Neta');
   const winRate = metrica(datos, 'Win Rate');
@@ -252,9 +394,15 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
                     ⚠️ Sin Stop: no sabes cuánto puedes perder. Ponlo en modo avanzado (6️⃣ Posiciones).
                   </Text>
                 ) : null}
-                <Group justify="flex-end" mt={6}>
-                  <Button size="xs" variant="light" onClick={() => setCerrando(p)}>
-                    Cerrar
+                {avisosSalida.has(p.id) ? (
+                  <AvisoSalida
+                    aviso={avisosSalida.get(p.id)!}
+                    onCerrarParte={() => setCerrando({ pos: p, salida: avisosSalida.get(p.id) ?? null })}
+                  />
+                ) : null}
+                <Group justify="flex-end" mt="auto" pt={6}>
+                  <Button size="xs" variant="light" onClick={() => setCerrando({ pos: p, salida: null })}>
+                    Cerrar todo o parte
                   </Button>
                 </Group>
               </Card>
@@ -335,12 +483,10 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
 
       {cerrando ? (
         <CerrarModal
-          pos={cerrando}
+          pos={cerrando.pos}
+          salida={cerrando.salida}
           onCerrar={() => setCerrando(null)}
-          onHecho={() => {
-            setCerrando(null);
-            void cargar();
-          }}
+          onHecho={() => setCerrando(null)}
         />
       ) : null}
     </Stack>

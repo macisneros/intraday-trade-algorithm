@@ -242,7 +242,7 @@ function TuOperacion({
           </Text>
           {p.id ? (
             <Button size="xs" variant="light" color="red" onClick={onCerrar}>
-              Cerrar operación
+              Cerrar todo o parte
             </Button>
           ) : null}
         </Group>
@@ -299,7 +299,6 @@ export function PanelSenalGrafico({
   swing,
   replay = false,
   posiciones,
-  onCambio,
   onCambiarMarco,
 }: {
   ticker: string;
@@ -311,7 +310,6 @@ export function PanelSenalGrafico({
   /** Modo Replay: no se usa ni se guarda el seguimiento de la señal. */
   replay?: boolean;
   posiciones: PosicionGrafico[];
-  onCambio: () => void;
   onCambiarMarco: (m: string) => void;
 }) {
   const [cerrando, setCerrando] = useState<PosicionGrafico | null>(null);
@@ -379,10 +377,7 @@ export function PanelSenalGrafico({
             precio_actual: precio,
           }}
           onCerrar={() => setCerrando(null)}
-          onHecho={() => {
-            setCerrando(null);
-            onCambio();
-          }}
+          onHecho={() => setCerrando(null)}
         />
       ) : null}
     </Stack>

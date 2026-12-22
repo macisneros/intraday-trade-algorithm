@@ -1363,16 +1363,6 @@ export function BarraAjustes({ onGuardado }: Props) {
                   onChange={(e) => setC('escalonar_con_probabilidad', e.currentTarget.checked)}
                 />
               </Campo>
-
-              <Divider label="🏁 Salida escalonada" labelPosition="left" />
-              <Campo ayuda="Sugiere cómo salir por partes: con objetivo de +1.5R o más, vender una parte en +1R y subir el Stop a breakeven (con +3R o más, otra parte en +2R). Se muestra en la columna «Salida», en «Cómo entrar» del modo básico y como aviso en 6️⃣ Posiciones y por ntfy al llegar a +1R.">
-                <Switch
-                  label="Salida escalonada"
-                  disabled={deshabRiesgo}
-                  checked={compartidos.salida_escalonada !== false}
-                  onChange={(e) => setC('salida_escalonada', e.currentTarget.checked)}
-                />
-              </Campo>
             </Stack>
           </Accordion.Panel>
         </Accordion.Item>

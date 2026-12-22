@@ -522,9 +522,10 @@ def _avisar_posiciones(notificador, params: dict, advisor, cuadro_est, marco: st
     from positions_manager import PositionManager
     from nucleo.market_service import MarketDataService
 
+    todas = PositionManager.cargar_posiciones()
     abiertas = [
         p
-        for p in PositionManager.cargar_posiciones()
+        for p in todas
         if str(p.get("estado", "")).upper() == "ABIERTA" and not p.get("ficticia")
     ]
     if not abiertas:
@@ -542,13 +543,14 @@ def _avisar_posiciones(notificador, params: dict, advisor, cuadro_est, marco: st
         ),
         tickers_radar=[str(t).strip().upper() for t in (params.get("tickers") or []) if str(t).strip()],
     )
-    if bool(params.get("salida_escalonada", True)):
-        from nucleo import salida_escalonada
+    from nucleo import salida_escalonada
 
-        fracc = bool(params.get("permitir_fraccionadas", False))
-        for ev in evaluaciones:
-            if isinstance(ev, dict) and ev.get("listo_breakeven"):
-                ev["aviso_salida_escalonada"] = salida_escalonada.texto_aviso_1r(ev, fraccionadas=fracc)
+    fracc = bool(params.get("permitir_fraccionadas", False))
+    for ev in evaluaciones:
+        if isinstance(ev, dict) and ev.get("listo_breakeven"):
+            ev["aviso_salida_escalonada"] = salida_escalonada.texto_aviso_1r(
+                ev, fraccionadas=fracc, parciales=salida_escalonada.parciales_de(todas, ev)
+            )
     # Se relee del disco: la interfaz pudo enviar avisos mientras el motor no estaba disponible.
     clave = "ntfy_posiciones_movil"
     notificador._sesion().pop(clave, None)

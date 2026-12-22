@@ -90,6 +90,15 @@ class NuevaPosicionRequest(BaseModel):
     permitir_fuera_mercado: bool = False
     permitir_duplicado: bool = False
     validar_ticker_mercado: bool = False
+    # 🪜 «✅ Entré» desde una tarjeta: plan de entrada escalonada (posición nueva) o parte confirmada (promediar).
+    plan_entrada: dict[str, Any] | None = None
+    parte_plan: int | None = Field(default=None, ge=1, le=10)
+
+
+class DescartarParteRequest(BaseModel):
+    parte: int | None = Field(default=None, ge=1, le=10)
+    # «✋ No pondré más partes»: da la entrada por terminada (descarta todas las partes pendientes).
+    todas: bool = False
 
 
 class CerrarPosicionRequest(BaseModel):
@@ -520,40 +529,88 @@ def vista_posiciones(
         alertas.append(al)
     # Salida escalonada: al llegar a +1R, qué parte vender y subir el Stop a breakeven (mismo filtro de Replay).
     avisos_salida: list[dict] = []
-    if bool(params.get("salida_escalonada", True)) and not (en_replay and not replay_fict):
+    if not (en_replay and not replay_fict):
         from nucleo import salida_escalonada
 
         for ev in evs:
-            if not ev.get("listo_breakeven") or (en_replay and not bool(ev.get("ficticia", False))):
+            if en_replay and not bool(ev.get("ficticia", False)):
                 continue
             fracc_ev = permitir_fraccionadas or not float(ev.get("cantidad") or 0).is_integer()
-            plan_s = salida_escalonada.sugerir_salida(
-                direccion="COMPRA" if str(ev.get("direccion", "LONG")).upper() == "LONG" else "VENTA",
-                precio=ev.get("precio_entrada"),
-                sl=ev.get("sl_inicial") or ev.get("sl"),
-                acciones=ev.get("cantidad"),
-                tp=ev.get("tp"),
-                fraccionadas=fracc_ev,
-            )
-            if not plan_s:
+            parc = salida_escalonada.parciales_de(todas, ev)
+            if not ev.get("listo_breakeven"):
+                # 🛡️ Segundo paso (+2R) de una salida en 3 partes: vender otra parte y Stop a +1R.
+                a2 = salida_escalonada.aviso_2r(ev, ev, fraccionadas=fracc_ev, parciales=parc)
+                if a2:
+                    avisos_salida.append(
+                        {
+                            "id": str(ev.get("id", "")),
+                            "ticker": str(ev.get("ticker", "")).upper(),
+                            "direccion": str(ev.get("direccion", "LONG")).upper(),
+                            "ficticia": bool(ev.get("ficticia", False)),
+                            "texto": a2["texto"],
+                            "r_actual": ev.get("r_actual"),
+                            "precio_actual": ev.get("precio_actual"),
+                            "precio_entrada": ev.get("precio_entrada"),
+                            "cantidad": ev.get("cantidad"),
+                            "acciones_vender": a2["acciones_vender"],
+                            "partes": 3,
+                            "nivel": "2R",
+                            "nuevo_sl": a2["nuevo_sl"],
+                            "ultima_vela_ts": str(ev.get("ultima_vela_ts") or ""),
+                        }
+                    )
                 continue
-            vender = float(plan_s["tramos"][0]["acciones"]) if plan_s["partes"] > 1 else 0.0
-            if vender >= float(ev.get("cantidad") or 0):
-                vender = 0.0
+            a1 = salida_escalonada.aviso_1r(ev, fraccionadas=fracc_ev, parciales=parc)
+            if not a1:
+                continue
             avisos_salida.append(
                 {
                     "id": str(ev.get("id", "")),
                     "ticker": str(ev.get("ticker", "")).upper(),
                     "direccion": str(ev.get("direccion", "LONG")).upper(),
                     "ficticia": bool(ev.get("ficticia", False)),
-                    "texto": salida_escalonada.texto_aviso_1r(ev, fraccionadas=fracc_ev),
+                    "texto": a1["texto"],
                     "r_actual": ev.get("r_actual"),
                     "precio_actual": ev.get("precio_actual"),
                     "precio_entrada": ev.get("precio_entrada"),
                     "cantidad": ev.get("cantidad"),
-                    "acciones_vender": vender,
-                    "partes": plan_s["partes"],
+                    "acciones_vender": a1["acciones_vender"],
+                    "partes": a1["partes"],
+                    "nivel": "1R",
                     "ultima_vela_ts": str(ev.get("ultima_vela_ts") or ""),
+                }
+            )
+
+    # 🪜 Entrada escalonada: partes del plan que ya tocan («✅ Entré» / «✕ No entraré»).
+    avisos_parte: list[dict] = []
+    if not (en_replay and not replay_fict):
+        from nucleo import partes_entrada
+
+        for pos in todas:
+            if str(pos.get("estado", "")).upper() != "ABIERTA" or not isinstance(pos.get("plan_entrada"), dict):
+                continue
+            fict = bool(pos.get("ficticia", False))
+            if en_replay and not fict:
+                continue
+            datos_p = datos_mtf_rep if (en_replay and fict) else datos_mtf_raw
+            tk_p = str(pos.get("ticker", "")).upper()
+            df_p = ((datos_p or {}).get(tk_p) or {}).get(str(pos.get("marco") or "5m"))
+            est = partes_entrada.estado_partes(pos, df_p)
+            sig = (est or {}).get("siguiente")
+            if not sig:
+                continue
+            fracc_p = permitir_fraccionadas or not float(sig.get("acciones") or 0).is_integer()
+            avisos_parte.append(
+                {
+                    "id": str(pos.get("id", "")),
+                    "ticker": tk_p,
+                    "direccion": str(pos.get("direccion", "LONG")).upper(),
+                    "ficticia": fict,
+                    "parte": int(sig.get("parte") or 0),
+                    "partes": int(est.get("partes") or 0),
+                    "acciones": float(sig.get("acciones") or 0),
+                    "precio": partes_entrada.precio_sugerido(sig, df_p),
+                    "texto": partes_entrada.texto_parte_lista(tk_p, sig, fraccionadas=fracc_p),
                 }
             )
 
@@ -833,6 +890,7 @@ def vista_posiciones(
             "titulo_alertas": titulo_alertas,
             "alertas": alertas,
             "avisos_salida": avisos_salida,
+            "avisos_parte": avisos_parte,
             "kpis": kpis,
             "abiertas": abiertas,
             "aviso_eod": aviso_eod,
@@ -1034,6 +1092,62 @@ def _velas_5m_publicadas():
     return velas_de
 
 
+def _plan_entrada_req(plan: dict | None, direccion: str) -> dict | None:
+    """Plan de entrada escalonada de la tarjeta, normalizado para guardarlo en la posición."""
+    if not plan:
+        return None
+    from nucleo import partes_entrada
+
+    return partes_entrada.plan_para_posicion(plan, direccion)
+
+
+def _marcar_senal_operada(ticker: str, marco: str, direccion: str) -> None:
+    """Marca como «Operada» la señal grabada de hoy más reciente de ese activo, marco y dirección (si hay)."""
+    try:
+        from signal_history import SignalHistoryManager
+
+        lado = "COMPRA" if direccion == "LONG" else "VENTA"
+        hoy = PositionManager.ahora_ny().strftime("%Y-%m-%d")
+        with SignalHistoryManager.bloqueo_historial():
+            df = SignalHistoryManager.cargar_historial(estricto=True)
+            if df.empty:
+                return
+            m = (
+                (df["ticker"].astype(str).str.upper() == ticker)
+                & (df["marco"].astype(str) == marco)
+                & (df["veredicto"].astype(str).str.upper().str.startswith(lado))
+                & (df["fecha_ny"].astype(str).str[:10] == hoy)
+                & (~df["operada"].astype(bool))
+            )
+            if not m.any():
+                return
+            cand = df[m].assign(_orden=df.loc[m, "fecha_ny"].astype(str) + " " + df.loc[m, "hora_ny"].astype(str))
+            idx = cand.sort_values("_orden").index[-1]
+            df.at[idx, "operada"] = True
+            SignalHistoryManager.guardar_historial(df)
+    except Exception:
+        pass
+
+
+@router.post("/posiciones/{pos_id}/descartar-parte", dependencies=[Depends(_exigir_origen_local)])
+def descartar_parte(pos_id: str, req: DescartarParteRequest, request: Request) -> dict:
+    """🪜 «✋ No pondré más partes»: la entrada se da por terminada y no se proponen más partes."""
+    _exigir_origen_local(request)
+    if not req.todas and not req.parte:
+        raise HTTPException(status_code=422, detail="Indica la parte a descartar o «todas».")
+    with PositionManager.bloqueo_posiciones():
+        upd = PositionManager.descartar_parte_plan(pos_id, req.parte, todas=req.todas)
+    if upd is None:
+        raise HTTPException(status_code=404, detail="Posición abierta con plan escalonado no encontrada.")
+    tk = upd.get("ticker", "")
+    mensaje = (
+        f"Entrada de {tk} terminada: no se propondrán más partes."
+        if req.todas
+        else f"Parte {req.parte} de {tk} descartada: ya no se propondrá."
+    )
+    return sanear_respuesta({"posicion": upd, "mensaje": mensaje})
+
+
 @router.post("/posiciones", status_code=201, dependencies=[Depends(_exigir_origen_local)])
 def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
     """Registra una posición nueva (real o ficticia) o promedia (scale-in) una abierta existente."""
@@ -1139,6 +1253,7 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                     params_riesgo=params_riesgo,
                     ignorar_limites_riesgo=bool(req.ignorar_limites_riesgo),
                     ts_referencia_iso=entrada_ts_eff,
+                    parte_plan=req.parte_plan,
                 )
                 if upd is None:
                     raise HTTPException(status_code=404, detail="Posición abierta a promediar no encontrada.")
@@ -1169,9 +1284,12 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                 permitir_fuera_mercado=bool(req.permitir_fuera_mercado),
                 ficticia=bool(req.ficticia),
                 contexto_entrada=contexto_entrada,
+                plan_entrada=_plan_entrada_req(req.plan_entrada, dir_norm),
             )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if str(req.origen or "") == "basico":
+        _marcar_senal_operada(tk, str(req.marco or "5m"), dir_norm)
 
     pref_tag = "🧪 Posición FICTICIA" if nueva.get("ficticia") else "📌 Posición"
     msg = (

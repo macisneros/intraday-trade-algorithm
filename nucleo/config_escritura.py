@@ -60,7 +60,6 @@ CAMPOS_COMPARTIDOS: dict[str, tuple] = {
     "pausa_perdidas_seguidas": ("int", 0, 20, 1),
     "pausa_minutos": ("int", 5, 240, 5),
     "escalonar_con_probabilidad": ("bool",),
-    "salida_escalonada": ("bool",),
     "pct_riesgo_correlacionado": ("int", 0, 100, 5),
     "limite_perdida_incluir_flotante": ("bool",),
     # 🎯 Alertas de precio (interruptores compartidos)

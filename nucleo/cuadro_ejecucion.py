@@ -744,8 +744,8 @@ def construir_tabla_ejecucion(
             )
         except Exception:
             planes_entrada[idx_fila] = None
-        # Salida escalonada (se puede desactivar en 💼 Gestión de Riesgo).
-        if planes_entrada.get(idx_fila) and bool(params.get("salida_escalonada", True)):
+        # Salida escalonada: siempre acompaña al plan de entrada.
+        if planes_entrada.get(idx_fila):
             try:
                 planes_entrada[idx_fila]["salida"] = se.sugerir_salida(
                     direccion=direccion_e,
@@ -762,8 +762,6 @@ def construir_tabla_ejecucion(
     ]
     df_ejecucion["Salida"] = [
         ((planes_entrada.get(idx_fila) or {}).get("salida") or {}).get("resumen", "-")
-        if bool(params.get("salida_escalonada", True))
-        else "-"
         for idx_fila in cuadro_est.index
     ]
     df_ejecucion["Entrada_Plan"] = [planes_entrada.get(idx_fila) for idx_fila in cuadro_est.index]

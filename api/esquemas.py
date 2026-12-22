@@ -170,6 +170,8 @@ class RadarResponse(BaseModel):
     resumen_filas: list[dict[str, Any]] = Field(default_factory=list)
     # Modo básico: mismas filas con columnas fijas para decidir (sin depender de 👁️ Vistas).
     basico_filas: list[dict[str, Any]] = Field(default_factory=list)
+    # 🪜 Modo básico: posiciones abiertas por activo con su plan escalonado (En curso / siguiente parte).
+    posiciones_basico: list[dict[str, Any]] = Field(default_factory=list)
     # Activos con alguna operación abierta (real o de prueba), para marcarlos en el modo básico.
     tickers_con_posicion: list[str] = Field(default_factory=list)
     favoritos: list[str] = Field(default_factory=list)

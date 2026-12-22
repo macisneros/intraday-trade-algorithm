@@ -1,0 +1,265 @@
+import { useEffect, useRef, useState } from "react";
+import { Alert, Badge, Button, Checkbox, Group, Modal, NumberInput, SimpleGrid, Stack, Text } from "@mantine/core";
+import { cerrarPosicionApi, registrarPosicion } from "../api/cliente";
+import type { PosicionBasico, RadarResponse } from "../api/tipos";
+import { avisarPosicionesCambiadas } from "./recargaSenales";
+import { dinero } from "./semaforo";
+
+/** Qué se confirma: la entrada (parte 1 o todo) de una señal, una parte más del plan o acciones añadidas a mano. */
+export type ObjetivoEntrada =
+  | {
+      tipo: "nueva";
+      ticker: string;
+      direccion: "COMPRA" | "VENTA";
+      acciones: number;
+      precio: number;
+      sl: number | null;
+      tp: number | null;
+      partes: number;
+      /** Acciones sugeridas de cada parte, en orden. */
+      accionesPartes: number[];
+      setup: string;
+      plan: unknown;
+      /** Posición abierta en la dirección contraria (al entrar en la señal opuesta se ofrece cerrarla). */
+      contraria?: PosicionBasico | null;
+    }
+  | {
+      tipo: "parte";
+      pos: PosicionBasico;
+      /** Parte del plan que se confirma; null = «+ Añadir acciones» tras haberlas reducido. */
+      parte: number | null;
+      partes: number;
+      acciones: number;
+      precio: number;
+    };
+
+function accTexto(n: number): string {
+  return Number.isInteger(n) ? String(n) : n.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
+}
+
+/** Lo que llevarás del plan tras confirmar (mandan las acciones, como en el servidor). */
+function textoPlan(compradas: number, total: number): string {
+  if (!(total > 0)) return "";
+  if (compradas + 0.01 >= total) return "Con estas acciones entras con todo: no te propondré más.";
+  return `Llevarás ${accTexto(compradas)} de ${accTexto(total)} acc. del plan: te iré proponiendo las que faltan (o pulsa «✋ No pondré más partes»).`;
+}
+
+/** «✅ Entré»: confirma con un clic lo que ya hiciste en tu broker (todo viene rellenado desde el plan). */
+export function ConfirmarEntrada({
+  objetivo,
+  datos,
+  marco,
+  onCerrar,
+  onHecho,
+}: {
+  objetivo: ObjetivoEntrada | null;
+  datos: RadarResponse | null;
+  marco: string;
+  onCerrar: () => void;
+  onHecho: (mensaje: string) => void;
+}) {
+  const [acciones, setAcciones] = useState(0);
+  const [precio, setPrecio] = useState(0);
+  const [aceptoLimite, setAceptoLimite] = useState(false);
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [cerrarContraria, setCerrarContraria] = useState(true);
+  // Contrarias ya cerradas en este intento (si el registro falla y reintentas, no se cierran dos veces).
+  const cerradasRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!objetivo) return;
+    setAcciones(objetivo.acciones);
+    setPrecio(objetivo.precio);
+    setAceptoLimite(false);
+    setError(null);
+    setCerrarContraria(true);
+    cerradasRef.current = new Set();
+  }, [objetivo]);
+
+  if (!objetivo) return null;
+  const ticker = objetivo.tipo === "nueva" ? objetivo.ticker : objetivo.pos.ticker;
+  const direccion = objetivo.tipo === "nueva" ? objetivo.direccion : objetivo.pos.direccion;
+  const verbo = direccion === "COMPRA" ? "Compraste" : "Vendiste en corto";
+  const fracc = datos?.permitir_fraccionadas ?? false;
+  const enReplay = datos?.modo_replay ?? false;
+  const ficticia = enReplay && (datos?.replay_operaciones_ficticias ?? false);
+  const bloqueadoReplay = enReplay && !ficticia;
+  const limite = objetivo.tipo === "nueva" && !ficticia && (datos?.limite_diario_alcanzado ?? false);
+  const contraria = objetivo.tipo === "nueva" ? objetivo.contraria ?? null : null;
+  const idsContraria = contraria ? contraria.ids ?? [contraria.id] : [];
+  const listo = !bloqueadoReplay && acciones > 0 && precio > 0 && (!limite || aceptoLimite);
+
+  const enviar = async (ignorarLimites: boolean) => {
+    setGuardando(true);
+    setError(null);
+    try {
+      if (contraria && cerrarContraria) {
+        for (const id of idsContraria) {
+          if (cerradasRef.current.has(id)) continue;
+          await cerrarPosicionApi(id, {
+            precio_salida: precio,
+            motivo_cierre: "Manual",
+            nota: "Cerrada al entrar en la señal contraria",
+          });
+          cerradasRef.current.add(id);
+        }
+      }
+      const comun = {
+        origen: "basico" as const,
+        ticker,
+        direccion: direccion === "COMPRA" ? ("LONG" as const) : ("SHORT" as const),
+        precio_entrada: precio,
+        cantidad: acciones,
+        marco,
+        entrada_ts: ficticia ? datos?.replay_ts_iso || null : null,
+        ficticia,
+        permitir_fuera_mercado: true,
+        ignorar_limites_riesgo: ignorarLimites,
+      };
+      const r =
+        objetivo.tipo === "nueva"
+          ? await registrarPosicion({
+              ...comun,
+              sl: objetivo.sl,
+              tp: objetivo.tp,
+              setup: objetivo.setup || "-",
+              plan_entrada: objetivo.plan,
+            })
+          : await registrarPosicion({ ...comun, promediar_pos_id: objetivo.pos.id, parte_plan: objetivo.parte });
+      avisarPosicionesCambiadas();
+      window.dispatchEvent(new CustomEvent("warren:config-actualizada"));
+      onHecho(r.mensaje || `✅ ${ticker} registrada.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudo registrar.");
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  const totalTras =
+    objetivo.tipo === "parte" ? Number(objetivo.pos.cantidad) + acciones : 0;
+  const medioTras =
+    objetivo.tipo === "parte" && totalTras > 0
+      ? (Number(objetivo.pos.cantidad) * Number(objetivo.pos.precio_entrada) + acciones * precio) / totalTras
+      : null;
+
+  return (
+    <Modal
+      opened
+      onClose={onCerrar}
+      title={
+        objetivo.tipo === "nueva"
+          ? `✅ Confirmar entrada en ${ticker}`
+          : objetivo.parte == null
+            ? `➕ Añadir acciones a ${ticker}`
+            : `✅ Confirmar parte ${objetivo.parte} de ${objetivo.partes} en ${ticker}`
+      }
+      size="md"
+    >
+      <Stack gap="sm">
+        {bloqueadoReplay ? (
+          <Alert color="violet" variant="light">
+            ⏪ Estás en Modo Replay sin operaciones ficticias: activa 🧪 Operaciones ficticias en Ajustes → Modo Replay
+            para practicar.
+          </Alert>
+        ) : null}
+        {ficticia ? (
+          <Badge color="grape" variant="light">
+            🧪 Ficticia (Replay)
+          </Badge>
+        ) : null}
+        {contraria ? (
+          <Alert color="orange" variant="light" p="xs">
+            <Checkbox
+              size="xs"
+              checked={cerrarContraria}
+              onChange={(e) => setCerrarContraria(e.currentTarget.checked)}
+              label={`Cerré mi ${contraria.direccion === "COMPRA" ? "compra" : "venta en corto"} de ${ticker} (${accTexto(
+                Number(contraria.cantidad),
+              )} acc.) a este mismo precio`}
+            />
+            <Text size="xs" c="dimmed" mt={4}>
+              Muchos brokers no dejan tener compra y venta a la vez: entrar al revés cierra la anterior. Desmárcalo si
+              la mantienes abierta.
+            </Text>
+          </Alert>
+        ) : null}
+        <Text size="sm">
+          {objetivo.tipo === "nueva"
+            ? `${verbo} ${ticker} en tu broker? Confírmalo con lo que te llenaron:`
+            : `Se suma a tu posición de ${ticker} con el mismo Stop.`}
+        </Text>
+        <SimpleGrid cols={2} spacing="xs">
+          <NumberInput
+            label="Acciones"
+            min={0}
+            decimalScale={fracc ? 4 : 0}
+            value={acciones}
+            onChange={(v) => setAcciones(typeof v === "number" ? v : 0)}
+            data-autofocus
+          />
+          <NumberInput
+            label="Precio"
+            min={0.01}
+            step={0.05}
+            decimalScale={2}
+            prefix="$"
+            value={precio}
+            onChange={(v) => setPrecio(typeof v === "number" ? v : 0)}
+          />
+        </SimpleGrid>
+        {objetivo.tipo === "nueva" ? (
+          <Text size="xs" c="dimmed">
+            Stop <b>{dinero(objetivo.sl)}</b> · Objetivo <b>{dinero(objetivo.tp)}</b>
+            {(() => {
+              const total = objetivo.accionesPartes.reduce((s, x) => s + x, 0);
+              return objetivo.partes > 1 || acciones < total ? ` · ${textoPlan(acciones, total)}` : "";
+            })()}
+          </Text>
+        ) : (
+          <Text size="xs" c="dimmed">
+            Quedarás con <b>{fracc ? totalTras.toFixed(4) : totalTras}</b> acciones a un precio medio de{" "}
+            <b>{dinero(medioTras)}</b>.
+            {objetivo.parte != null && typeof objetivo.pos.compradas === "number" && typeof objetivo.pos.total === "number"
+              ? ` ${textoPlan(objetivo.pos.compradas + acciones, objetivo.pos.total)}`
+              : ""}
+          </Text>
+        )}
+        {limite ? (
+          <Alert color="red" variant="light" p="xs">
+            <Stack gap={6}>
+              <Text size="xs">
+                🛑 Has llegado a tu límite de hoy: {(datos?.limite_diario_motivos ?? []).join(" · ")}.
+              </Text>
+              <Checkbox
+                size="xs"
+                label="Lo sé, registrar igualmente"
+                checked={aceptoLimite}
+                onChange={(e) => setAceptoLimite(e.currentTarget.checked)}
+              />
+            </Stack>
+          </Alert>
+        ) : null}
+        {error ? (
+          <Alert color="red" variant="light" p="xs">
+            <Stack gap={6}>
+              <Text size="xs">{error}</Text>
+              <Button size="compact-xs" variant="light" color="red" loading={guardando} onClick={() => void enviar(true)}>
+                Registrar de todos modos
+              </Button>
+            </Stack>
+          </Alert>
+        ) : null}
+        <Group justify="flex-end">
+          <Button variant="subtle" color="gray" onClick={onCerrar}>
+            Cancelar
+          </Button>
+          <Button color="teal" disabled={!listo} loading={guardando} onClick={() => void enviar(false)}>
+            ✅ Confirmar
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}

@@ -29,6 +29,7 @@ import { direccionDe } from '../basico/semaforo';
 import { EVENTO_VER_GRAFICO, guardarActivoGrafico, leerActivoGrafico } from '../basico/seleccionGrafico';
 import { PanelSenalGrafico } from '../basico/PanelSenalGrafico';
 import { CargaGrande } from '../basico/CargaGrande';
+import { EVENTO_POSICIONES_CAMBIADAS } from '../basico/recargaSenales';
 import { actualizarSeguimiento, leerSeguimiento, type Seguimiento } from '../basico/seguimientoSenal';
 import { type AvisoGrafico, type GraficoResponse, type RadarResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
@@ -466,6 +467,19 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     }, REFRESCO_MS);
     return () => window.clearInterval(id);
   }, [cargarGrafico, cargarRadar, autoRefresh]);
+  // Posición abierta, ampliada o cerrada (en cualquier pestaña): sin caché del cliente para no volver a pintar
+  // la posición anterior.
+  useEffect(() => {
+    const onPosiciones = () => {
+      cacheGraficoRef.current.clear();
+      abortRef.current?.abort();
+      enCursoRef.current = false;
+      void cargarGrafico(true);
+      void cargarRadar();
+    };
+    window.addEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
+    return () => window.removeEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
+  }, [cargarGrafico, cargarRadar]);
   const tieneCuentaAtras = Boolean(datos?.cierre_vela_ms);
   useEffect(() => {
     if (!tieneCuentaAtras) return;
@@ -688,14 +702,6 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
               precio={datos?.ultimo_cierre ?? null}
               swing={esSwing}
               posiciones={posicionesBasico}
-              onCambio={() => {
-                // Tras cerrar una operación: sin caché del cliente para no volver a pintar la posición ya cerrada.
-                cacheGraficoRef.current.clear();
-                abortRef.current?.abort();
-                enCursoRef.current = false;
-                void cargarGrafico(true);
-                void cargarRadar();
-              }}
               onCambiarMarco={cambiarMarcoGlobal}
             />
           ) : null}

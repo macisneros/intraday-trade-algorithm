@@ -74,7 +74,6 @@ SECCIONES_PRESET: dict[str, dict] = {
             "pausa_perdidas_seguidas",
             "pausa_minutos",
             "escalonar_con_probabilidad",
-            "salida_escalonada",
             "pct_riesgo_correlacionado",
             "limite_perdida_incluir_flotante",
         ),

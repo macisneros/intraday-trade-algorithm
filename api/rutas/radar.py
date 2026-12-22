@@ -102,6 +102,7 @@ COLUMNAS_BASICO = (
     "Entrada",
     "Salida",
     "Entrada_Plan",
+    "Setup",
     "Resultados",
     "Inversion_$",
     "Riesgo_$",
@@ -804,6 +805,88 @@ def _posiciones_en_radar(abiertas: list[dict], tickers_tabla: list[str]) -> str 
     return f"📌 Posiciones abiertas en este radar: {' · '.join(chips)}" if chips else None
 
 
+def _aviso_1r(salida_escalonada, pos: dict, ev: dict, fracc: bool, parciales: list) -> str | None:
+    """Instrucción de +1R de la salida escalonada si la posición ya está lista para breakeven."""
+    if not ev.get("listo_breakeven"):
+        return None
+    try:
+        return salida_escalonada.texto_aviso_1r(pos, fraccionadas=fracc, parciales=parciales) or None
+    except Exception:
+        return None
+
+
+def _aviso_2r(salida_escalonada, pos: dict, ev: dict, fracc: bool, parciales: list) -> str | None:
+    """Instrucción del segundo paso (+2R) de una salida en 3 partes, si ya toca."""
+    try:
+        a2 = salida_escalonada.aviso_2r(pos, ev, fraccionadas=fracc, parciales=parciales)
+    except Exception:
+        return None
+    return a2["texto"] if a2 else None
+
+
+def _posiciones_basico(posiciones: list, abiertas_pool: list, datos_mtf: dict, params: dict) -> list[dict]:
+    """Posiciones abiertas (mismo conjunto que el Radar) con el estado de su entrada escalonada."""
+    try:
+        from nucleo import partes_entrada, salida_escalonada
+
+        evs = {str(ev.get("id", "")): ev for ev in abiertas_pool if isinstance(ev, dict)}
+        ids = set(evs)
+        fracc = bool(params.get("permitir_fraccionadas", False))
+        salida = []
+        for pos in posiciones:
+            if not isinstance(pos, dict) or str(pos.get("id", "")) not in ids:
+                continue
+            tk = str(pos.get("ticker", "")).strip().upper()
+            df_p = ((datos_mtf or {}).get(tk) or {}).get(str(pos.get("marco") or "5m"))
+            est = partes_entrada.estado_partes(pos, df_p)
+            sig = (est or {}).get("proxima")
+            lista = bool(sig) and sig.get("estado") == "lista"
+            ev = evs.get(str(pos.get("id", ""))) or {}
+            parc = salida_escalonada.parciales_de(posiciones, pos)
+            salida.append(
+                sanear_json(
+                    {
+                        "id": str(pos.get("id", "")),
+                        "ticker": tk,
+                        "direccion": "COMPRA" if str(pos.get("direccion", "LONG")).upper() == "LONG" else "VENTA",
+                        "ficticia": bool(pos.get("ficticia", False)),
+                        "cantidad": pos.get("cantidad"),
+                        "precio_entrada": pos.get("precio_entrada"),
+                        "en_curso_texto": (est or {}).get("en_curso_texto") or "✅ En curso",
+                        "partes": int((est or {}).get("partes") or 1),
+                        "compradas": (est or {}).get("compradas"),
+                        "total": (est or {}).get("total"),
+                        "sl": pos.get("sl"),
+                        "tp": pos.get("tp"),
+                        "pnl_usd": ev.get("pnl_usd"),
+                        "precio_actual": ev.get("precio_actual"),
+                        "r_actual": ev.get("r_actual"),
+                        "aviso_1r": _aviso_1r(salida_escalonada, pos, ev, fracc, parc),
+                        "aviso_2r": _aviso_2r(salida_escalonada, pos, ev, fracc, parc),
+                        "salida": salida_escalonada.estado_salida(pos, parc, fraccionadas=fracc),
+                        "siguiente": (
+                            {
+                                **sig,
+                                "precio": partes_entrada.precio_sugerido(sig, df_p),
+                                "texto": (
+                                    partes_entrada.texto_parte_lista(
+                                        tk, sig, fraccionadas=fracc or not float(sig.get("acciones") or 0).is_integer()
+                                    )
+                                    if lista
+                                    else partes_entrada.texto_parte_pendiente(sig, fraccionadas=fracc)
+                                ),
+                            }
+                            if sig
+                            else None
+                        ),
+                    }
+                )
+            )
+        return salida
+    except Exception:
+        return []
+
+
 @router.get("/radar/{marco}", response_model=RadarResponse)
 def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
     """KPIs, Favoritos y Cuadro Detallado de Ejecución y Sizing del marco pedido (solo lectura)."""
@@ -944,6 +1027,9 @@ def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
             p for p in posiciones if isinstance(p, dict) and str(p.get("estado", "ABIERTA")).upper() == "ABIERTA"
         ]
     abiertas_pool = [ev for ev in abiertas if bool(ev.get("ficticia", False)) == replay_fict_activo]
+    posiciones_basico = _posiciones_basico(
+        posiciones, abiertas_pool, datos_mtf if replay_fict_activo else datos_mtf_raw, params_m
+    )
     modelo = _modelo_calibracion(
         params_m,
         marco_norm,
@@ -1136,6 +1222,7 @@ def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
         resumen_columnas=resumen_columnas,
         resumen_filas=resumen_filas,
         basico_filas=basico_filas,
+        posiciones_basico=posiciones_basico,
         tickers_con_posicion=sorted(
             {str(ev.get("ticker", "")).strip().upper() for ev in abiertas if str(ev.get("ticker", "")).strip()}
         ),

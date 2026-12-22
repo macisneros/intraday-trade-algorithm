@@ -13,6 +13,7 @@ import {
 } from '@mantine/core';
 import { calcularTamanoDesdeMonto, obtenerPlanRadar, registrarPosicion } from '../api/cliente';
 import type { FilaRadar } from '../api/tipos';
+import { avisarPosicionesCambiadas } from '../basico/recargaSenales';
 
 interface Props {
   filas: FilaRadar[];
@@ -205,6 +206,7 @@ export function PosicionRapida({
         texto: res.mensaje || `✅ Posición ${ticker} (${direccion}) registrada (@ $${entrada.toFixed(2)}).`,
       });
       window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
+      avisarPosicionesCambiadas();
       onRegistrada?.();
     } catch (e) {
       setFeedback({

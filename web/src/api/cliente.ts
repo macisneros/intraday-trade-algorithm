@@ -450,6 +450,13 @@ export async function registrarPosicion(payload: NuevaPosicionPayload): Promise<
   return enviarJson<RespuestaAccionPos>('/api/posiciones', 'POST', payload);
 }
 
+/** 🪜 «✋ No pondré más partes»: da la entrada escalonada por terminada (no se proponen más partes). */
+export async function terminarEntradaApi(posId: string): Promise<RespuestaAccionPos> {
+  return enviarJson<RespuestaAccionPos>(`/api/posiciones/${encodeURIComponent(posId)}/descartar-parte`, 'POST', {
+    todas: true,
+  });
+}
+
 export async function cerrarPosicionApi(
   posId: string,
   payload: {

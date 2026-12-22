@@ -62,8 +62,9 @@ export function lineasDePrecio(
 ): LineaPrecio[] {
   const lineas: LineaPrecio[] = [];
   // Modo básico: solo tus operaciones y el plan de la señal actual (sin ORB ni niveles técnicos).
+  // Con una o más posiciones abiertas en el activo mandan sus líneas: el plan de la señal no se dibuja.
   if (opciones.basico) {
-    const sn = opciones.senal;
+    const sn = d.posiciones.length > 0 ? null : opciones.senal;
     if (sn && valido(sn.sl)) {
       const quien = sn.direccion === 'COMPRA' ? 'compras' : 'vendes';
       lineas.push({ precio: sn.sl, color: '#ff8a80', estilo: ESTILO.punteada, ancho: 1, titulo: `Stop si ${quien} ${usd(sn.sl)}`, lineaVisible: true });

@@ -160,6 +160,7 @@ export interface RadarResponse {
   resumen_filas?: FilaRadar[];
   /** Modo básico: columnas fijas para «¿Qué hago ahora?». */
   basico_filas?: FilaRadar[];
+  posiciones_basico?: PosicionBasico[];
   /** Activos con alguna operación abierta (real o de prueba). */
   tickers_con_posicion?: string[];
   favoritos: string[];
@@ -700,6 +701,7 @@ export interface VistaPosiciones {
   titulo_alertas: string | null;
   alertas: AlertaSalidaPos[];
   avisos_salida?: AvisoSalidaEscalonada[];
+  avisos_parte?: AvisoParteEntrada[];
   kpis: MetricaPos[];
   abiertas: FilaPosAbierta[];
   aviso_eod: string | null;
@@ -754,7 +756,7 @@ export interface CalculoTamanoResponse {
 }
 
 export interface NuevaPosicionPayload {
-  origen?: 'radar' | 'manual';
+  origen?: 'radar' | 'manual' | 'basico';
   ticker: string;
   direccion: 'LONG' | 'SHORT';
   precio_entrada: number;
@@ -773,6 +775,10 @@ export interface NuevaPosicionPayload {
   permitir_fuera_mercado?: boolean;
   permitir_duplicado?: boolean;
   validar_ticker_mercado?: boolean;
+  /** 🪜 «✅ Entré» desde una tarjeta: plan de entrada escalonada (posición nueva). */
+  plan_entrada?: unknown;
+  /** 🪜 Parte del plan que se confirma al promediar. */
+  parte_plan?: number | null;
 }
 
 export interface EditarPosicionAbiertaPayload {
@@ -1154,5 +1160,80 @@ export interface AvisoSalidaEscalonada {
   cantidad: number;
   acciones_vender: number;
   partes: number;
+  /** Paso de la salida: «1R» (vender y Stop a breakeven) o «2R» (vender y Stop a +1R). */
+  nivel?: '1R' | '2R';
+  nuevo_sl?: number | null;
   ultima_vela_ts: string;
+}
+
+/** 🪜 Parte de una entrada escalonada guardada en la posición. */
+export interface ParteEntradaPos {
+  parte: number;
+  tipo: 'ahora' | 'retroceso' | 'confirmacion';
+  pct: number;
+  acciones: number;
+  precio: number | null;
+  cuando: string;
+  estado: 'entrada' | 'descartada' | 'lista' | 'esperando' | 'caducada';
+  texto?: string;
+}
+
+/** 🪜 Modo básico: posición abierta de un activo y su siguiente parte (si ya toca). */
+/** 🏁 Tramo del plan de salida de una posición abierta, con lo que ya se hizo. */
+export interface TramoSalidaPos {
+  parte: number;
+  r: number;
+  precio: number;
+  cuando: string;
+  /** Acciones que faltan por cerrar en este tramo. */
+  acciones: number;
+  /** Acciones ya cerradas en este tramo. */
+  cerradas: number;
+  /** «omitida»: subiste el Stop sin cerrar esa parte. */
+  estado: 'hecha' | 'omitida' | 'pendiente';
+  stop_despues: number | null;
+  stop_despues_texto: string;
+  stop_hecho: boolean;
+}
+
+export interface PosicionBasico {
+  id: string;
+  ticker: string;
+  direccion: 'COMPRA' | 'VENTA';
+  ficticia: boolean;
+  cantidad: number;
+  precio_entrada: number;
+  en_curso_texto: string;
+  partes: number;
+  /** Acciones compradas en total y total del plan de entrada (si lo tiene). */
+  compradas?: number | null;
+  total?: number | null;
+  sl?: number | null;
+  tp?: number | null;
+  pnl_usd?: number | null;
+  r_actual?: number | null;
+  precio_actual?: number | null;
+  /** Solo en la web: posiciones sumadas del mismo activo y dirección (ids y cuántas). */
+  ids?: string[];
+  grupo?: number;
+  /** 🛡️ Instrucción de +1R (vender parte y Stop a breakeven), si ya toca. */
+  aviso_1r?: string | null;
+  /** 🛡️ Segundo paso de una salida en 3 partes (+2R: vender otra parte y Stop a +1R), si ya toca. */
+  aviso_2r?: string | null;
+  /** 🏁 Plan de salida calculado con tu precio medio, tu Stop y tus acciones. */
+  salida?: { partes: number; tramos: TramoSalidaPos[] } | null;
+  siguiente: ParteEntradaPos | null;
+}
+
+/** 🪜 6️⃣ Posiciones: parte del plan de entrada que ya toca. */
+export interface AvisoParteEntrada {
+  id: string;
+  ticker: string;
+  direccion: string;
+  ficticia: boolean;
+  parte: number;
+  partes: number;
+  acciones: number;
+  precio: number | null;
+  texto: string;
 }

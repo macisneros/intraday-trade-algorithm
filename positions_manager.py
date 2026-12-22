@@ -230,6 +230,20 @@ def _formatear_ts_corto(ts: pd.Timestamp | None, solo_fecha: bool = False) -> st
         return str(ts)
 
 
+def _terminar_entrada_si_protegida(p: dict) -> None:
+    """🪜 Con el Stop en breakeven o mejor, las partes pendientes ya no tienen sentido (el Stop saltaría antes
+    de llegar al nivel de mejora): la entrada escalonada se da por terminada."""
+    plan = p.get("plan_entrada")
+    if not isinstance(plan, dict) or plan.get("terminada"):
+        return
+    sl, ent = _a_float_opt(p.get("sl")), _a_float_opt(p.get("precio_entrada"))
+    if sl is None or ent is None:
+        return
+    protegida = sl >= ent - 1e-4 if _normalizar_direccion(p.get("direccion")) == "LONG" else sl <= ent + 1e-4
+    if protegida or bool(p.get("en_breakeven")):
+        p["plan_entrada"] = {**plan, "terminada": True}
+
+
 class PositionManager:
     """Gestiona posiciones reales (abiertas/cerradas) y barrido completo de velas post-entrada."""
 
@@ -417,6 +431,13 @@ class PositionManager:
         # añadir nada a las posiciones antiguas.
         if isinstance(raw.get("contexto_entrada"), dict) and raw["contexto_entrada"]:
             reg["contexto_entrada"] = dict(raw["contexto_entrada"])
+        # 🪜 Plan de entrada escalonada confirmado desde una tarjeta (solo si existe).
+        if isinstance(raw.get("plan_entrada"), dict) and raw["plan_entrada"].get("tramos"):
+            reg["plan_entrada"] = dict(raw["plan_entrada"])
+        # Cierre parcial: de qué posición salió (salida escalonada, Diario y conteo de operaciones del día).
+        if raw.get("es_parcial") and raw.get("posicion_origen_id"):
+            reg["es_parcial"] = True
+            reg["posicion_origen_id"] = str(raw["posicion_origen_id"])
         return reg
 
     @staticmethod
@@ -1214,6 +1235,7 @@ class PositionManager:
         permitir_fuera_mercado: bool = False,
         ficticia: bool = False,
         contexto_entrada: dict | None = None,
+        plan_entrada: dict | None = None,
     ) -> dict:
         tk = str(ticker or "").strip().upper()
         p_ent = _a_float_opt(precio_entrada)
@@ -1335,6 +1357,9 @@ class PositionManager:
         }
         if isinstance(contexto_entrada, dict) and contexto_entrada:
             nueva["contexto_entrada"] = dict(contexto_entrada)
+        if isinstance(plan_entrada, dict) and plan_entrada.get("tramos"):
+            # Las partes hechas se deducen de las acciones compradas en total (no de las que quedan abiertas).
+            nueva["plan_entrada"] = {**plan_entrada, "acciones_compradas": float(qty)}
         posiciones.append(nueva)
         cls.guardar_posiciones(posiciones)
         return nueva
@@ -1456,6 +1481,7 @@ class PositionManager:
                 if cond_cand != normalizar_condiciones_cierre(p.get("condiciones_cierre")):
                     p["condicion_ignorada_ts"] = ""
                 p["condiciones_cierre"] = cond_cand
+            _terminar_entrada_si_protegida(p)
             actualizada = dict(p)
             break
 
@@ -1475,8 +1501,11 @@ class PositionManager:
         params_riesgo: dict | None = None,
         ignorar_limites_riesgo: bool = False,
         ts_referencia_iso: str | pd.Timestamp | None = None,
+        parte_plan: int | None = None,
     ) -> dict | None:
-        """Añade acciones (scale-in) a una posición abierta recalculando su precio promedio ponderado."""
+        """Añade acciones (scale-in) a una posición abierta recalculando su precio promedio ponderado.
+
+        `parte_plan`: número de la parte del plan de entrada escalonada que se está confirmando (si la hay)."""
         qty_add = _a_float_opt(cantidad_extra)
         px_add = _a_float_opt(precio_extra)
         if qty_add is None or qty_add <= 0.0:
@@ -1563,6 +1592,18 @@ class PositionManager:
                 }
             )
             p["historial_scale_in"] = hist_si
+            plan_e = p.get("plan_entrada")
+            if isinstance(plan_e, dict):
+                hechas = [int(x) for x in (plan_e.get("entradas") or [1])]
+                if parte_plan and int(parte_plan) not in hechas:
+                    hechas.append(int(parte_plan))
+                compradas = plan_e.get("acciones_compradas")
+                base = float(compradas) if isinstance(compradas, (int, float)) else float(qty_prev)
+                p["plan_entrada"] = {
+                    **plan_e,
+                    "entradas": sorted(hechas),
+                    "acciones_compradas": round(base + float(qty_add), 4),
+                }
             if nota_extra is not None and str(nota_extra).strip():
                 nota_prev = str(p.get("nota", "") or "").strip()
                 nota_add = str(nota_extra).strip()
@@ -1570,6 +1611,35 @@ class PositionManager:
             actualizada = dict(p)
             break
 
+        if actualizada is not None:
+            cls.guardar_posiciones(posiciones)
+        return actualizada
+
+    @classmethod
+    def descartar_parte_plan(cls, pos_id: str, parte: int | None = None, todas: bool = False) -> dict | None:
+        """Marca una parte del plan de entrada escalonada como descartada (no se volverá a proponer).
+
+        Con `todas`, da la entrada por terminada: descarta todas las partes que no hayas hecho."""
+        posiciones = cls.cargar_posiciones()
+        actualizada = None
+        for p in posiciones:
+            if p["id"] != pos_id or str(p.get("estado", "")).upper() != "ABIERTA":
+                continue
+            plan_e = p.get("plan_entrada")
+            if not isinstance(plan_e, dict):
+                return None
+            desc = [int(x) for x in (plan_e.get("descartadas") or [])]
+            if todas:
+                hechas = {int(x) for x in (plan_e.get("entradas") or [1])}
+                for t in plan_e.get("tramos") or []:
+                    n = int(t.get("parte") or 0)
+                    if n and n not in hechas and n not in desc:
+                        desc.append(n)
+            elif parte and int(parte) not in desc:
+                desc.append(int(parte))
+            p["plan_entrada"] = {**plan_e, "descartadas": sorted(desc), **({"terminada": True} if todas else {})}
+            actualizada = dict(p)
+            break
         if actualizada is not None:
             cls.guardar_posiciones(posiciones)
         return actualizada
@@ -1915,6 +1985,9 @@ class PositionManager:
             if es_parcial:
                 qty_restante = round(qty_total - qty_efectiva, 4)
                 p["cantidad"] = qty_restante
+                # 🪜 Tras vender una parte ya no se proponen más partes de la entrada escalonada.
+                if isinstance(p.get("plan_entrada"), dict):
+                    p["plan_entrada"] = {**p["plan_entrada"], "terminada": True}
                 nota_parc = (
                     str(nota).strip()
                     if nota is not None
