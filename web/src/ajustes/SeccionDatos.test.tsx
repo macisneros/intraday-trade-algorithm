@@ -5,16 +5,19 @@ import { SeccionDatos } from './SeccionDatos';
 
 const ANALISIS = {
   exportado: '2026-12-23 10:00 NY',
+  aviso: '',
+  capital: { actual: 10000, sumar: false },
   puede_deshacer: false,
   secciones: [
-    { id: 'diario', etiqueta: '📒 Diario de operaciones cerradas', detalle: '3 nuevas (de 3 en el archivo)', cambia: true },
-    { id: 'capital', etiqueta: '💰 Capital de la cuenta', detalle: 'Pasa de $10,000.00 a $31,000.00', cambia: true },
-    { id: 'senales', etiqueta: '📹 Señales grabadas', detalle: 'Ya lo tienes todo', cambia: false },
+    { id: 'diario', etiqueta: '📒 Diario de operaciones cerradas', detalle: '3 nuevas (de 3 en el archivo)', cambia: true, propuesta: true },
+    { id: 'capital', etiqueta: '💰 Capital de la cuenta', detalle: 'Pasa de $10,000.00 a $31,000.00', cambia: true, propuesta: true },
+    { id: 'senales', etiqueta: '📹 Señales grabadas', detalle: 'Ya lo tienes todo', cambia: false, propuesta: false },
     {
       id: 'activos',
       etiqueta: '📡 Activos en Radar y favoritos',
       detalle: 'Activos: salen 2',
       cambia: true,
+      propuesta: false,
       modos: {
         anadir: { detalle: 'Ya los tienes todos', cambia: false },
         reemplazar: { detalle: 'Activos: salen 2', cambia: true },
@@ -42,9 +45,9 @@ function montar(respuestas: Record<string, { status?: number; cuerpo: unknown }>
   return { llamadas, onImportado };
 }
 
-function elegirArchivo(texto = 'seccion,clave,valor') {
-  // jsdom no implementa File.text().
-  const archivo = Object.assign(new File([texto], 'warren.csv', { type: 'text/csv' }), { text: () => Promise.resolve(texto) });
+function elegirArchivo(bytes: Uint8Array = new TextEncoder().encode('seccion,clave,valor')) {
+  // jsdom no implementa File.arrayBuffer().
+  const archivo = Object.assign(new File([], 'warren.csv', { type: 'text/csv' }), { arrayBuffer: () => Promise.resolve(bytes.slice().buffer) });
   fireEvent.change(screen.getByLabelText('Archivo para importar'), { target: { files: [archivo] } });
 }
 
@@ -55,7 +58,7 @@ describe('SeccionDatos', () => {
     montar({
       '/api/datos/partes': {
         cuerpo: {
-          nombre: 'warren_2026-12-23',
+          nombre: 'warren_2026-12-23_14-58-42',
           secciones: [
             { id: 'diario', etiqueta: '📒 Diario de operaciones cerradas', detalle: '4 operaciones', bytes: 4096 },
             { id: 'ajustes', etiqueta: '⚙️ Ajustes', detalle: '', bytes: 500 },
@@ -72,10 +75,10 @@ describe('SeccionDatos', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /Señales/ }));
     const enlace = screen.getByRole('link', { name: 'Exportar (4 KB)' });
     const partes = '/api/datos/exportar?secciones=diario&secciones=ajustes';
-    expect(enlace).toHaveAttribute('href', `${partes}&nombre=warren_2026-12-23`);
+    expect(enlace).toHaveAttribute('href', `${partes}&nombre=warren_2026-12-23_14-58-42`);
     // El nombre propuesto se puede cambiar.
     const campo = screen.getByLabelText('Nombre del archivo');
-    expect(campo).toHaveValue('warren_2026-12-23');
+    expect(campo).toHaveValue('warren_2026-12-23_14-58-42');
     fireEvent.change(campo, { target: { value: 'mi cuenta' } });
     expect(enlace).toHaveAttribute('href', `${partes}&nombre=mi+cuenta`);
     // «Todo» marca y desmarca de una vez; sin nada elegido no hay descarga.
@@ -103,6 +106,7 @@ describe('SeccionDatos', () => {
       contenido: 'seccion,clave,valor',
       secciones: ['diario'],
       modo_activos: 'anadir',
+      sumar_capital: false,
     });
     expect(onImportado).toHaveBeenCalledTimes(1);
 
@@ -132,9 +136,57 @@ describe('SeccionDatos', () => {
     );
   });
 
+  it('al traer operaciones se elige si cambian tu capital', async () => {
+    const [diario, capital] = ANALISIS.secciones;
+    const cuerpo = {
+      ...ANALISIS,
+      capital: { actual: 25100, sumar: true },
+      secciones: [
+        { ...diario, id: 'operaciones', etiqueta: '💼 Posiciones abiertas', suma: -20 },
+        { ...diario, suma: 50 },
+        { ...capital, detalle: 'Pasa de $25,100.00 a $25,050.00', propuesta: false },
+      ],
+    };
+    const { llamadas } = montar({
+      '/api/datos/analizar': { cuerpo },
+      '/api/datos/importar': { cuerpo: { mensaje: 'ok', puede_deshacer: true, recargando_velas: false } },
+    });
+    elegirArchivo();
+    expect(await screen.findByText('Tu capital pasa de $25,100.00 a $25,130.00.')).toBeInTheDocument();
+    expect(screen.getAllByRole('radio')).toHaveLength(2);
+    // Solo cuentan las operaciones que se traen.
+    fireEvent.click(screen.getByRole('checkbox', { name: /Posiciones/ }));
+    expect(screen.getByText('Tu capital pasa de $25,100.00 a $25,150.00.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: 'No cambiar mi capital' }));
+    expect(screen.getByText('Tu capital se queda en $25,100.00.')).toBeInTheDocument();
+    // Sumar y usar el del archivo se excluyen.
+    fireEvent.click(screen.getByRole('checkbox', { name: /Capital/ }));
+    expect(screen.getByText('Tu capital será el del archivo.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: 'Sumar a mi capital' }));
+    expect(screen.getByRole('checkbox', { name: /Capital/ })).not.toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Importar' }));
+    await waitFor(() =>
+      expect(llamadas.find((l) => l.url === '/api/datos/importar')?.cuerpo).toMatchObject({
+        secciones: ['diario'],
+        sumar_capital: true,
+      }),
+    );
+  });
+
+  it.each([
+    ['UTF-8', [0xc3, 0xb3, 0xc3, 0xb1]],
+    ['Excel de Windows', [0xf3, 0xf1]],
+    ['Excel de Mac', [0x97, 0x96]],
+  ])('lee bien los acentos de un archivo guardado en %s', async (_, letras) => {
+    const { llamadas } = montar({ '/api/datos/analizar': { cuerpo: { ...ANALISIS, aviso: '⚠️ 2 datos dañados.' } } });
+    elegirArchivo(new Uint8Array([...new TextEncoder().encode('seccion,clave,valor: '), ...letras]));
+    expect(await screen.findByText('⚠️ 2 datos dañados.')).toBeInTheDocument();
+    expect(llamadas[0].cuerpo).toEqual({ contenido: 'seccion,clave,valor: óñ' });
+  });
+
   it('avisa si el archivo no sirve', async () => {
     montar({ '/api/datos/analizar': { status: 422, cuerpo: { detail: 'Este archivo no es una exportación de la app.' } } });
-    elegirArchivo('hola');
+    elegirArchivo(new TextEncoder().encode('hola'));
     expect(await screen.findByText('Este archivo no es una exportación de la app.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Importar' })).not.toBeInTheDocument();
   });

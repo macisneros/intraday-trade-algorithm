@@ -18,10 +18,26 @@ type Consulta =
   | { tipo: 'exportar'; partes: ParteExportable[] }
   | { tipo: 'importar'; nombre: string; contenido: string; analisis: AnalisisImportacion };
 
+const usd = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+
 function peso(bytes: number): string {
   if (bytes < 1024) return 'menos de 1 KB';
   const kb = bytes / 1024;
   return kb < 1024 ? `${Math.round(kb)} KB` : `${(kb / 1024).toFixed(1)} MB`;
+}
+
+/** El texto del archivo. La app lo exporta en UTF-8, pero Excel lo guarda a su manera (distinta en Windows y en Mac). */
+async function leerTexto(f: File): Promise<string> {
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    // La buena es la que deja más letras con acento bien escritas.
+    const [windows, mac] = ['windows-1252', 'macintosh'].map((c) => new TextDecoder(c).decode(bytes));
+    const acentos = (t: string) => t.match(/[áéíóúüñ¿¡]/gi)?.length ?? 0;
+    return acentos(mac) > acentos(windows) ? mac : windows;
+  }
 }
 
 /** 📦 Pasar información de la app a otra instancia con un CSV: al exportar y al importar se elige qué. */
@@ -31,6 +47,7 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
   const [elegidas, setElegidas] = useState<string[]>([]);
   const [nombre, setNombre] = useState('');
   const [modoActivos, setModoActivos] = useState<ModoActivos>('anadir');
+  const [sumarCapital, setSumarCapital] = useState(false);
   const [puedeDeshacer, setPuedeDeshacer] = useState(false);
   const [ocupado, setOcupado] = useState<'exportar' | 'importar' | 'deshacer' | null>(null);
   const [feedback, setFeedback] = useState<{ color: string; texto: string } | null>(null);
@@ -58,12 +75,13 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
   const abrirArchivo = (f: File | null) => {
     if (!f) return;
     void conEspera('importar', async () => {
-      const contenido = await f.text();
+      const contenido = await leerTexto(f);
       if (!contenido.trim()) throw new Error('El archivo está vacío.');
       const analisis = await analizarImportacion(contenido);
       // Los activos empiezan en «Añadir»: si no falta ninguno, no vienen marcados.
       setModoActivos('anadir');
-      setElegidas(analisis.secciones.filter((s) => s.modos?.anadir.cambia ?? s.cambia).map((s) => s.id));
+      setSumarCapital(analisis.capital.sumar);
+      setElegidas(analisis.secciones.filter((s) => s.propuesta).map((s) => s.id));
       setPuedeDeshacer(analisis.puede_deshacer);
       setConsulta({ tipo: 'importar', nombre: f.name, contenido, analisis });
     });
@@ -111,6 +129,21 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
     // Elegir cómo traerlos es querer traerlos.
     setElegidas((prev) => (prev.includes(id) ? prev : [...prev, id]));
   };
+  // El capital del archivo ya cuenta sus operaciones: o se pone ese o se suman las que entran, no las dos cosas.
+  const elegir = (ids: string[]) => {
+    if (ids.includes('capital') && !elegidas.includes('capital')) setSumarCapital(false);
+    setElegidas(ids);
+  };
+  const elegirCapital = (sumar: boolean) => {
+    setSumarCapital(sumar);
+    setElegidas((prev) => prev.filter((id) => id !== 'capital'));
+  };
+  const conCierres =
+    consulta?.tipo === 'importar'
+      ? consulta.analisis.secciones.filter((s) => s.suma !== undefined && elegidas.includes(s.id))
+      : [];
+  const capitalActual = consulta?.tipo === 'importar' ? consulta.analisis.capital.actual : 0;
+  const capitalFinal = capitalActual + conCierres.reduce((t, s) => t + (s.suma ?? 0), 0);
   const disponibles = opciones.filter((o) => o.disponible).map((o) => o.id);
   const total =
     consulta?.tipo === 'exportar'
@@ -178,6 +211,11 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
               {consulta.analisis.exportado ? ` · exportado el ${consulta.analisis.exportado}` : ''}
             </Text>
           )}
+          {consulta?.tipo === 'importar' && consulta.analisis.aviso && (
+            <Text size="xs" c="orange">
+              {consulta.analisis.aviso}
+            </Text>
+          )}
           {disponibles.length > 1 && (
             <Checkbox
               size="sm"
@@ -185,10 +223,10 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
               checked={elegidas.length === disponibles.length}
               indeterminate={elegidas.length > 0 && elegidas.length < disponibles.length}
               disabled={ocupado !== null}
-              onChange={() => setElegidas(elegidas.length === disponibles.length ? [] : disponibles)}
+              onChange={() => elegir(elegidas.length === disponibles.length ? [] : disponibles)}
             />
           )}
-          <Checkbox.Group value={elegidas} onChange={setElegidas}>
+          <Checkbox.Group value={elegidas} onChange={elegir}>
             <Stack gap={8}>
               {opciones.map((o) => (
                 <div key={o.id}>
@@ -214,12 +252,34 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
                       onChange={(v) => cambiarModoActivos(o.id, v as ModoActivos)}
                     />
                   )}
+                  {o.id === conCierres.at(-1)?.id && (
+                    <Stack gap={2} mt={6} ml={32} align="flex-start">
+                      <SegmentedControl
+                        size="xs"
+                        aria-label="Qué hacer con tu capital"
+                        data={[
+                          { value: 'sumar', label: 'Sumar a mi capital' },
+                          { value: 'no', label: 'No cambiar mi capital' },
+                        ]}
+                        value={elegidas.includes('capital') ? '' : sumarCapital ? 'sumar' : 'no'}
+                        disabled={ocupado !== null}
+                        onChange={(v) => elegirCapital(v === 'sumar')}
+                      />
+                      <Text size="xs" c="dimmed">
+                        {elegidas.includes('capital')
+                          ? 'Tu capital será el del archivo.'
+                          : sumarCapital
+                            ? `Tu capital pasa de ${usd(capitalActual)} a ${usd(capitalFinal)}.`
+                            : `Tu capital se queda en ${usd(capitalActual)}.`}
+                      </Text>
+                    </Stack>
+                  )}
                 </div>
               ))}
             </Stack>
           </Checkbox.Group>
           {consulta?.tipo === 'importar' && !disponibles.length && (
-            <Text size="sm">Aquí ya tienes todo lo de este archivo.</Text>
+            <Text size="sm">No hay nada nuevo que traer de este archivo.</Text>
           )}
           {exportando && (
             <TextInput
@@ -264,7 +324,7 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
                 loading={ocupado === 'importar'}
                 disabled={!elegidas.length || hayCapaBloqueo}
                 onClick={() =>
-                  void conEspera('importar', async () => terminar(await importarDatos(consulta.contenido, elegidas, modoActivos)))
+                  void conEspera('importar', async () => terminar(await importarDatos(consulta.contenido, elegidas, modoActivos, sumarCapital)))
                 }
               >
                 Importar

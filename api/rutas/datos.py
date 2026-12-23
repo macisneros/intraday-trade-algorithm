@@ -1,6 +1,7 @@
 """📦 Endpoints `/api/datos`: exportar la información de la app a un CSV e importarla en otra instancia."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import re
 from typing import Literal
@@ -12,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from api.lectura_segura import leer_paquete_datos_vivo_seguro
 from api.rutas.ajustes import _exigir_origen_local, _lanzar_recarga_velas_si_motor_detenido
-from nucleo import ajustes_alertas, exportar_importar
+from nucleo import ajustes_alertas, exportar_importar, vela_fantasma
 from positions_manager import TZ_NY
 
 router = APIRouter(prefix="/api/datos", tags=["datos"])
@@ -25,10 +26,12 @@ class ArchivoBody(BaseModel):
 class ImportarBody(ArchivoBody):
     secciones: list[str] = Field(..., min_length=1)
     modo_activos: Literal["anadir", "reemplazar"] = "anadir"
+    sumar_capital: bool = False
 
 
 def _nombre_propuesto() -> str:
-    return f"warren_{datetime.now(TZ_NY):%Y-%m-%d}"
+    """Con fecha y hora (NY) hasta el segundo, para que dos exportaciones no se llamen igual."""
+    return f"warren_{datetime.now(TZ_NY):%Y-%m-%d_%H-%M-%S}"
 
 
 def _nombre_archivo(nombre: str) -> str:
@@ -73,6 +76,25 @@ def analizar(cuerpo: ArchivoBody, request: Request) -> dict:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+def _precio_hoy(ticker: str) -> float | None:
+    """Último precio de hoy según Yahoo, para un activo que aquí aún no tiene velas."""
+    try:
+        velas = vela_fantasma.leer_hoy(ticker, True)[0]
+        return float(velas["Close"].iloc[-1]) if len(velas) else None
+    except Exception:
+        return None
+
+
+def _precios(tickers: list[str]) -> dict[str, float]:
+    _, paquete = leer_paquete_datos_vivo_seguro()
+    precios = {t: ajustes_alertas.obtener_ultimo_precio(paquete, t) for t in tickers}
+    faltan = [t for t, p in precios.items() if not p]
+    if faltan:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            precios.update(zip(faltan, pool.map(_precio_hoy, faltan)))
+    return {t: p for t, p in precios.items() if p}
+
+
 def _con_cambios(accion) -> dict:
     from api.rutas.radar import con_cambio_veredictos
 
@@ -88,13 +110,9 @@ def _con_cambios(accion) -> dict:
 def importar(cuerpo: ImportarBody, request: Request) -> dict:
     """Trae del archivo solo las partes elegidas."""
     _exigir_origen_local(request)
-    _, paquete = leer_paquete_datos_vivo_seguro()
     return _con_cambios(
         lambda: exportar_importar.importar(
-            cuerpo.contenido,
-            cuerpo.secciones,
-            lambda t: ajustes_alertas.obtener_ultimo_precio(paquete, t),
-            cuerpo.modo_activos,
+            cuerpo.contenido, cuerpo.secciones, _precios, cuerpo.modo_activos, cuerpo.sumar_capital
         )
     )
 

@@ -346,7 +346,8 @@ def las_que_faltan(filas: list[dict]) -> list[dict]:
     """De estas notificaciones de otra instancia, las que no están aquí (y son válidas)."""
 
     def clave(f: dict) -> tuple:
-        return round(float(f["creada"]), 3), f["titulo"], f["mensaje"]
+        # Solo letras sin acento y números: si el archivo se guardó con Excel, perdió los emojis.
+        return round(float(f["creada"]), 3), re.sub(r"[^A-Za-z0-9]", "", f"{f['titulo']}{f['mensaje']}")
 
     vistas = {clave(f) for f in exportar()}
     salida = []

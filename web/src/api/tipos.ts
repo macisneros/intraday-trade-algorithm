@@ -986,8 +986,12 @@ export interface ParteImportable {
   etiqueta: string;
   detalle: string;
   cambia: boolean;
+  /** Si viene marcada. */
+  propuesta: boolean;
   /** Solo activos y favoritos: qué pasaría al añadirlos a los de aquí y al reemplazarlos. */
   modos?: Record<ModoActivos, { detalle: string; cambia: boolean }>;
+  /** Solo operaciones: lo que ganaron o perdieron las cerradas que entran. */
+  suma?: number;
 }
 
 export type ModoActivos = 'anadir' | 'reemplazar';
@@ -1002,6 +1006,10 @@ export interface ParteExportable {
 
 export interface AnalisisImportacion {
   exportado: string;
+  /** Si trae datos dañados que no se pueden traer; vacío si no. */
+  aviso: string;
+  /** El de ahora y si se propone sumarle lo que ganaron o perdieron las operaciones que entran. */
+  capital: { actual: number; sumar: boolean };
   secciones: ParteImportable[];
   puede_deshacer: boolean;
 }

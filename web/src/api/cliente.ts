@@ -684,8 +684,14 @@ export async function importarDatos(
   contenido: string,
   secciones: string[],
   modoActivos: ModoActivos,
+  sumarCapital: boolean,
 ): Promise<ResultadoImportacion> {
-  return enviarJson<ResultadoImportacion>('/api/datos/importar', 'POST', { contenido, secciones, modo_activos: modoActivos });
+  return enviarJson<ResultadoImportacion>('/api/datos/importar', 'POST', {
+    contenido,
+    secciones,
+    modo_activos: modoActivos,
+    sumar_capital: sumarCapital,
+  });
 }
 
 export async function deshacerImportacion(): Promise<ResultadoImportacion> {
