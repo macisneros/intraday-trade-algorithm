@@ -95,8 +95,8 @@ describe('Barrido en las tablas del Radar', () => {
     expect(estiloPorProbabilidad('ESPERAR / NEUTRAL', 0.1).backgroundColor).toBe('#2f3542');
   });
 
-  it('en 1D no hay botón', () => {
-    montar('1D');
-    expect(screen.queryByRole('button', { name: /Barrer/ })).toBeNull();
+  it.each(['1D', '1W'])('en %s también hay botón', (marco) => {
+    montar(marco);
+    expect(screen.getAllByRole('button', { name: /Barrer/ }).length).toBeGreaterThan(0);
   });
 });

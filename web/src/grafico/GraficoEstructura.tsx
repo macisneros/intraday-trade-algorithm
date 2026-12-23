@@ -37,7 +37,7 @@ import { useEventosWs } from '../api/useEventosWs';
 import { BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache } from '../cache/useTickerCache';
 import { TablaRadar } from '../radar/TablaRadar';
-import { MARCOS_FANTASMA, cuentaAtras, filaConEspacio, type GraficoInferior, type SenalGrafico, type VelaSupuesta } from './formato';
+import { cuentaAtras, esMarcoDias, filaConEspacio, type GraficoInferior, type SenalGrafico, type VelaSupuesta } from './formato';
 import { GraficoVelas, type CapasGrafico } from './GraficoVelas';
 import { PanelVelaFantasma, type ResultadoFantasma } from './PanelVelaFantasma';
 import { EVENTO_VER_BARRIDO, tomarPeticionBarrido } from './pedirBarrido';
@@ -574,7 +574,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   // «Precio en vivo» (en básico, siempre puesto): la vela en curso del activo a la vista; el Radar y los avisos siguen con velas cerradas.
   const cajaRef = useRef<HTMLDivElement | null>(null);
   const puedeEnVivo =
-    !enReplay && !hastaFecha && datosCoincide && datos?.marco === marco && Boolean(datos?.disponible) && MARCOS_FANTASMA.includes(marco);
+    !enReplay && !hastaFecha && datosCoincide && datos?.marco === marco && Boolean(datos?.disponible);
   const { vivo: enVivo, aviso: avisoVivo, fallo: falloVivo } = usePrecioEnVivo(
     puedeEnVivo && (basico || prefs.enVivo),
     ticker,
@@ -646,8 +646,9 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   const restante = cuentaAtras(datos?.cierre_vela_ms ?? null, ahora);
   const esSwing = datos?.es_swing ?? ['4h', '1D', '1W'].includes(marco);
   // Con «Hasta sesión» la última vela a la vista no es la actual: no hay dónde dibujarla.
-  const puedeFantasma = !basico && hayGrafico && !hastaFecha && MARCOS_FANTASMA.includes(marco);
-  const fantasmaVisible = puedeFantasma && fantasma && ultimaVela && fantasma.time > ultimaVela.time ? fantasma : null;
+  const puedeFantasma = !basico && hayGrafico && !hastaFecha;
+  const cabeFantasma = fantasma && ultimaVela && (esMarcoDias(marco) ? fantasma.time >= ultimaVela.time : fantasma.time > ultimaVela.time);
+  const fantasmaVisible = puedeFantasma && cabeFantasma ? fantasma : null;
   // Con la vela fantasma abierta, la tabla lleva dos filas para comparar: la de ahora y la suya.
   const filasTabla = useMemo(() => {
     if (!resFantasma || !filaResumen.length) return filaResumen;
@@ -1103,7 +1104,9 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
           ) : null}
           {velaViva ? (
             <Tooltip
-              label="La última vela se mueve con el precio de Yahoo cada 13 segundos. La señal se decide cuando la vela cierra."
+              label={`La última vela se mueve con el precio de Yahoo cada 13 segundos. ${
+                esMarcoDias(marco) ? 'La señal se revisa cada 30 minutos y puede cambiar hasta que cierre.' : 'La señal se decide cuando la vela cierra.'
+              }`}
               multiline
               w={260}
               withArrow

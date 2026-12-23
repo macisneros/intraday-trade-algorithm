@@ -48,7 +48,7 @@ export function usePrecioEnVivo(
   if (fallo) return { vivo: null, aviso: 'No se pudo leer el precio en vivo; se reintenta solo.', fallo: true };
   if (!res || res.ticker !== ticker || res.marco !== marco) return { vivo: null, aviso: 'Leyendo el precio en vivo…', fallo: false };
   if (!res.disponible) return { vivo: null, aviso: res.motivo, fallo: false };
-  if (!res.en_vivo) return { vivo: null, aviso: 'Yahoo aún no trae la vela en curso.', fallo: false };
+  if (!res.en_vivo) return { vivo: null, aviso: res.motivo || 'Yahoo aún no trae la vela en curso.', fallo: false };
   if ((res.antiguedad_seg ?? 0) > MAX_ANTIGUEDAD_S) return { vivo: null, aviso: 'Yahoo no responde: se ve la última vela cerrada.', fallo: true };
   return { vivo: res, aviso: '', fallo: false };
 }

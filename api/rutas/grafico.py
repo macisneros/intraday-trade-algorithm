@@ -549,8 +549,6 @@ def _preparar_comun(marco: str) -> SimpleNamespace:
     def _no(motivo: str) -> SimpleNamespace:
         return SimpleNamespace(motivo=motivo, marco=marco_norm)
 
-    if marco_norm not in vf.MARCOS:
-        return _no("La vela fantasma funciona en 5m, 15m, 1h y 4h.")
     _, paquete = leer_paquete_datos_vivo_seguro()
     foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
     if not isinstance(paquete, dict) or not isinstance(foto, dict) or not isinstance(foto.get("params"), dict):
@@ -566,7 +564,9 @@ def _preparar_comun(marco: str) -> SimpleNamespace:
     cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
     return SimpleNamespace(
         motivo="", marco=marco_norm, paquete=paquete, foto=foto, datos_mtf=datos_mtf, en_replay=en_replay, replay_ts=replay_ts,
-        params_radar=params_m, params_marco=sel[0], estado_ui=estado_ui, extendido=bool(cfg.get("horario_extendido", False)),
+        params_radar=params_m, params_marco=sel[0], estado_ui=estado_ui,
+        # Las velas de 1D y 1W de Yahoo son siempre de la sesión regular.
+        extendido=bool(cfg.get("horario_extendido", False)) and marco_norm not in vf.MARCOS_DIAS,
         # El régimen del día sale de las velas de todo el mercado, como en el veredicto real.
         params_m=macro_automatico.aplicar(params_m, datos_mtf),
         ahora=None if en_replay else datetime.now(vf.TZ_NY),
@@ -594,24 +594,35 @@ def _preparar_activo(comun: SimpleNamespace, tk: str, leidas: tuple[pd.DataFrame
     inicio, motivo = vf.inicio_vela(df.index[-1], marco, ahora, extendido)
     if inicio is None:
         return _no(motivo)
-    fin = vf.calcular_fin_vela_ny(inicio, marco, incluir_extendido=extendido)
+    fin = vf.fin_vela(inicio, marco, extendido)
 
     ultimo = float(df["Close"].iloc[-1])
-    viva = None
-    if ahora is not None:
+    viva = lleva = None
+    en_dias = marco in vf.MARCOS_DIAS
+    if en_dias and ahora is not None:
+        try:
+            leidas = leidas or vf.leer_hoy(tk, extendido)
+        except Exception:
+            leidas = None
+        de_hoy = leidas[0] if leidas else None
+        lleva = vf.en_curso_dias(datos_tk, marco, inicio, ahora, de_hoy)
+        # «En vivo» solo con la bolsa abierta y velas de hoy; si no, lo último publicado.
+        if lleva and vf.abierta(ahora) and de_hoy is not None and len(de_hoy) and de_hoy.index[-1] >= pd.Timestamp(ahora).normalize():
+            viva = {**lleva, "antiguedad_seg": leidas[1]}
+    elif ahora is not None:
         try:
             viva = vf.vela_en_vivo(tk, inicio, fin, extendido, leidas)
         except Exception:
             viva = None
-    real = viva or {"open": ultimo, "high": ultimo, "low": ultimo, "close": ultimo, "volume": 0.0}
+    real = viva or lleva or {"open": ultimo, "high": ultimo, "low": ultimo, "close": ultimo, "volume": 0.0}
     # Copia aparte: `datos_mtf` se usa después para el veredicto real, que se guarda en la caché del Radar.
     referencia: dict = {}
     if tk != "SPY" and "SPY" in datos_mtf:
         spy = vf.solo_cerradas(datos_mtf["SPY"], ahora, extendido) if ahora is not None else datos_mtf["SPY"]
-        referencia = {"SPY": vf.referencia_al_dia(spy, marco, inicio)}
+        referencia = {"SPY": vf.referencia_al_dia(spy, marco, inicio, ahora)}
     # Las velas de 5m reales que lleva la vela, leídas una vez.
     hoy = None
-    if viva is not None and marco != "5m" and isinstance(datos_tk.get("5m"), pd.DataFrame):
+    if viva is not None and marco != "5m" and not en_dias and isinstance(datos_tk.get("5m"), pd.DataFrame):
         hoy = leidas[0] if leidas else vf.velas_de_hoy(tk, extendido)
     return SimpleNamespace(
         **{**vars(comun), "motivo": ""}, tk=tk, datos_tk=datos_tk, df=df, inicio=inicio, fin=fin, ultimo=ultimo, viva=viva, real=real,
@@ -696,10 +707,12 @@ def obtener_vela_fantasma(
         actual = {}
     return VelaFantasmaResponse(
         disponible=True,
+        # En 1W, fuera de sesión, la vela sigue abierta pero el precio no se mueve.
+        motivo="La bolsa está cerrada: la vela sigue abierta, con el último cierre." if marco_norm == "1W" and not en_replay and not vf.abierta(ctx.ahora) else "",
         ticker=tk,
         marco=marco_norm,
         time=_segundos_ny(ctx.inicio),
-        horario=f"{ctx.inicio:%H:%M}–{ctx.fin:%H:%M}",
+        horario=vf.texto_horario(ctx.inicio, ctx.fin, ctx.marco),
         en_vivo=viva is not None,
         antiguedad_seg=round(viva["antiguedad_seg"], 1) if viva else None,
         abajo=sanear_json(abajo),
@@ -792,7 +805,7 @@ def obtener_barrido(
         ticker=ctx.tk,
         marco=ctx.marco,
         time=_segundos_ny(ctx.inicio),
-        horario=f"{ctx.inicio:%H:%M}–{ctx.fin:%H:%M}",
+        horario=vf.texto_horario(ctx.inicio, ctx.fin, ctx.marco),
         precio_actual=base.precio,
         prob_fuera=fuera,
         paso=paso,

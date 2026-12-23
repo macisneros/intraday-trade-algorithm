@@ -147,8 +147,8 @@ export function BarridoFantasma({ ticker, marco, sugerido, vela, precio, onElegi
           </Group>
           {!vieja && typeof res!.prob_fuera === 'number' && typeof res!.precio_actual === 'number' ? (
             <Text size="xs" c="dimmed">
-              🎲 Probabilidad de que la vela cierre ahí desde {usd(res!.precio_actual)}, según lo que se movieron tus activos a esa hora. No adivina la
-              dirección ni si la operación ganará.
+              🎲 Probabilidad de que la vela cierre ahí desde {usd(res!.precio_actual)}, según lo que se suelen mover tus activos en el tiempo que le queda. No
+              adivina la dirección ni si la operación ganará.
             </Text>
           ) : null}
           <div style={{ position: 'relative', display: 'flex', gap: puntos.length > 80 ? 0 : 1, height: ALTO, opacity: vieja ? 0.45 : 1 }}>

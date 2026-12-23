@@ -1,7 +1,10 @@
 """🎲 Probabilidad de que la vela en curso cierre entre dos precios (📏 Barrido de 4️⃣ Gráfico).
 
 Mira cuánto se movieron todos los activos publicados a esa misma hora y con ese tiempo por delante, medido en
-ATR de 5m, y supone que hoy será parecido. No opina sobre la dirección: subir y bajar pesan lo mismo."""
+ATR de 5m, y supone que hoy será parecido. No opina sobre la dirección: subir y bajar pesan lo mismo.
+
+Para los días enteros que le falten a la vela (1W, o 1D en Replay) mira los cierres diarios, que incluyen los saltos con
+la bolsa cerrada, medidos en ATR diario, y les suma lo que quede de hoy."""
 from __future__ import annotations
 
 import numpy as np
@@ -64,6 +67,52 @@ def recorrido(muestra: list[tuple[np.ndarray, ...]], desde: pd.Timestamp, hasta:
         return None
     # A mitad de una vela de 5m queda menos recorrido: crece con la raíz del tiempo.
     return z, float(np.sqrt(quedan / n))
+
+
+def preparar_dias(datos_mtf: dict, antes_de: pd.Timestamp) -> list[tuple[np.ndarray, ...]]:
+    """(número de semana, cierre, ATR) de las velas diarias de cada activo anteriores a ese día."""
+    salida = []
+    for marcos in (datos_mtf or {}).values():
+        df = marcos.get("1D") if isinstance(marcos, dict) else None
+        if not isinstance(df, pd.DataFrame) or "ATR" not in df.columns:
+            continue
+        df = df[df.index < antes_de]
+        # El 1970-01-05 fue lunes.
+        dias = (df.index.tz_localize(None).normalize() - pd.Timestamp("1970-01-05")).days
+        salida.append(((dias // 7).to_numpy(), df["Close"].to_numpy(dtype=float), df["ATR"].to_numpy(dtype=float)))
+    return salida
+
+
+def movimientos_dias(muestra: list[tuple[np.ndarray, ...]], n: int, desde_otra_semana: bool | None) -> np.ndarray | None:
+    """Lo que se movió el cierre (en ATR diario) en `n` sesiones, y su espejo.
+
+    `desde_otra_semana`: True, contando desde el último cierre de la semana anterior; False, dentro de la misma semana
+    (sin fin de semana por medio); None, desde cualquier día."""
+    trozos = []
+    for semana, cierre, atr in muestra:
+        i = np.arange(max(0, len(cierre) - n))
+        ok = atr[i] > 0
+        if desde_otra_semana is True:
+            ok &= semana[i] != semana[i + 1]
+        elif desde_otra_semana is False:
+            ok &= semana[i] == semana[i + n]
+        i = i[ok]
+        trozos.append((cierre[i + n] - cierre[i]) / atr[i])
+    z = np.concatenate(trozos) if trozos else np.empty(0)
+    z = z[np.isfinite(z)]
+    return np.sort(np.concatenate([z, -z])) if len(z) >= MIN_MUESTRA else None
+
+
+def sumar(rec_hoy: tuple[np.ndarray, float] | None, razon_atr: float, dias: np.ndarray | None) -> tuple[np.ndarray, float]:
+    """Lo que queda de hoy (`rec_hoy`, en ATR de 5m; `razon_atr` = ATR de 5m / ATR diario) más los días enteros que
+    siguen, en ATR diario."""
+    if rec_hoy is None:
+        return dias, 1.0
+    if dias is None:
+        return rec_hoy[0], rec_hoy[1] * razon_atr
+    # Todas las combinaciones de un movimiento de hoy con uno de los días siguientes.
+    hoy, resto = (np.quantile(z, (np.arange(k) + 0.5) / k) for z, k in ((rec_hoy[0], 201), (dias, 1001)))
+    return np.sort(np.add.outer(hoy * rec_hoy[1] * razon_atr, resto).ravel()), 1.0
 
 
 def alcance(rec: tuple[np.ndarray, float] | None, atr: float | None, fuera: float = 0.01) -> float | None:

@@ -3,8 +3,21 @@ import type { FilaRadar, GraficoResponse, InferiorVela, PerfilVolumen, PuntoSeri
 /** Estilos de línea de lightweight-charts (LineStyle): 0 sólida, 1 punteada, 2 guiones, 3 guiones largos. */
 export const ESTILO = { solida: 0, punteada: 1, guiones: 2, guionesLargos: 3 } as const;
 
-/** Marcos con 👻 vela fantasma (`nucleo/vela_fantasma.py`). */
-export const MARCOS_FANTASMA = ['5m', '15m', '1h', '4h'];
+/** Marcos cuya vela en curso ya viene publicada a medias: la de en vivo y la 👻 fantasma ocupan su sitio. */
+export const esMarcoDias = (marco: string) => marco === '1D' || marco === '1W';
+
+/** El gráfico sin las velas desde esa hora ni lo que se dibuja con ellas: ahí va la que aún no cierra. */
+export function sinVelasDesde(d: GraficoResponse, desde: number): GraficoResponse {
+  const antes = <T extends { time: number }>(xs: T[]) => xs.filter((x) => x.time < desde);
+  return {
+    ...d,
+    velas: antes(d.velas),
+    series: Object.fromEntries(Object.entries(d.series).map(([k, v]) => [k, v ? antes(v) : v])) as GraficoResponse['series'],
+    squeeze_on: d.squeeze_on ? antes(d.squeeze_on) : d.squeeze_on,
+    votos: d.votos ? antes(d.votos) : d.votos,
+    confluencia: d.confluencia ? { ...d.confluencia, puntos: antes(d.confluencia.puntos ?? []) } : d.confluencia,
+  };
+}
 
 export const COLORES = {
   alcista: '#089981',

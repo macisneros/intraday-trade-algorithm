@@ -1,7 +1,6 @@
 import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
 import { Button, Group, Pagination, Select, Table, Text, Tooltip, UnstyledButton } from '@mantine/core';
 import type { ColumnaRadar, FilaRadar } from '../api/tipos';
-import { MARCOS_FANTASMA } from '../grafico/formato';
 import { renderAyuda } from './AyudaMarkdown';
 import { senalMasProbable } from './barridoTabla';
 import { CeldaBarrido } from './CeldaBarrido';
@@ -91,7 +90,7 @@ export const TablaRadar = memo(function TablaRadar({
   const paginaSegura = Math.min(pagina, totalPaginas);
   const visibles = paginar ? ordenadas.slice((paginaSegura - 1) * porPagina, paginaSegura * porPagina) : ordenadas;
 
-  const conBarrido = Boolean(barrido && MARCOS_FANTASMA.includes(barrido.marco));
+  const conBarrido = Boolean(barrido);
   const bar = useBarridoTabla(barrido?.marco ?? '', barrido?.clave ?? '');
   const [ordenBarrido, setOrdenBarrido] = useState<DireccionOrden | null>(null);
   const verColumna = conBarrido && bar.hay;

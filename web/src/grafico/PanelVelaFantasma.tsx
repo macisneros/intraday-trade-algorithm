@@ -3,7 +3,7 @@ import { ActionIcon, Badge, Button, Group, Loader, NumberInput, Paper, Slider, S
 import { obtenerVelaFantasma } from '../api/cliente';
 import type { VelaFantasmaResponse } from '../api/tipos';
 import { BarridoFantasma } from './BarridoFantasma';
-import type { VelaSupuesta } from './formato';
+import { esMarcoDias, type VelaSupuesta } from './formato';
 
 const SEGUIR_MS = 10_000;
 
@@ -237,7 +237,7 @@ export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, on
           <Text size="xs" c="dimmed" style={{ opacity: listo ? 1 : 0.45 }}>
             {[
               res!.sl !== null && res!.tp !== null ? `Si cierra ahí: Stop $${res!.sl.toFixed(2)} · Objetivo $${res!.tp.toFixed(2)}` : '',
-              verOficial && res!.veredicto_actual ? `Con la última vela cerrada: ${res!.veredicto_actual}${conf(res!.confluencia_actual)}` : '',
+              verOficial && res!.veredicto_actual ? `${esMarcoDias(marco) ? 'En el Radar ahora' : 'Con la última vela cerrada'}: ${res!.veredicto_actual}${conf(res!.confluencia_actual)}` : '',
             ]
               .filter(Boolean)
               .join('  ·  ')}

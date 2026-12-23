@@ -15,6 +15,8 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from datetime import datetime
 from types import SimpleNamespace
 
+import pandas as pd
+
 from api import replay_paralelo
 from api.esquemas import BarridoActivo, TramoBarrido
 from nucleo import prob_cierre, vela_fantasma as vf
@@ -48,12 +50,50 @@ def precios_de(centro: float, mitad: float) -> tuple[list[float], float]:
 def base(ctx: SimpleNamespace, desde, atr: float | None, muestras: dict | None = None) -> SimpleNamespace:
     """Precio actual, recorrido posible y precios automáticos del activo. `muestras`: caché entre activos."""
     muestras = {} if muestras is None else muestras
+    if ctx.marco in vf.MARCOS_DIAS:
+        rec, atr = _recorrido_dias(ctx, atr, muestras)
+        return _precios_auto(ctx, rec, atr)
     # La muestra es de todos los activos: se prepara una vez por vela y no una por activo.
     if ctx.inicio not in muestras:
         muestras[ctx.inicio] = prob_cierre.preparar(ctx.datos_mtf, antes_de=ctx.inicio)
     if (desde, ctx.fin) not in muestras:
         muestras[(desde, ctx.fin)] = prob_cierre.recorrido(muestras[ctx.inicio], desde, ctx.fin)
-    rec, precio = muestras[(desde, ctx.fin)], float(ctx.real["close"])
+    return _precios_auto(ctx, muestras[(desde, ctx.fin)], atr)
+
+
+def _recorrido_dias(ctx: SimpleNamespace, atr_5m: float | None, muestras: dict) -> tuple[tuple | None, float | None]:
+    """(recorrido posible, ATR diario) de una vela de 1D o 1W: lo que queda de hoy más las sesiones que falten."""
+    hoy = pd.Timestamp(ctx.ahora).tz_convert(vf.TZ_NY).normalize() if ctx.ahora is not None else ctx.inicio
+    diarias = ctx.datos_tk.get("1D")
+    diarias = diarias[diarias.index < hoy] if isinstance(diarias, pd.DataFrame) and "ATR" in diarias.columns else None
+    atr = float(diarias["ATR"].iloc[-1]) if diarias is not None and len(diarias) else 0.0
+    if not atr > 0:
+        return None, None
+    cierra_hoy, n = vf.por_delante(ctx.marco, ctx.inicio, ctx.ahora)
+    rec_hoy = dias = None
+    if cierra_hoy is not None:
+        if (hoy, "hoy") not in muestras:
+            muestras[(hoy, "hoy")] = prob_cierre.recorrido(
+                prob_cierre.preparar(ctx.datos_mtf, antes_de=hoy), pd.Timestamp(ctx.ahora).tz_convert(vf.TZ_NY), cierra_hoy
+            )
+        rec_hoy = muestras[(hoy, "hoy")]
+        if rec_hoy is None or not atr_5m:
+            return None, atr
+    if n:
+        if (hoy, n) not in muestras:
+            # En Replay se cuenta desde el cierre anterior: en 1W, el de la otra semana; en 1D, el de cualquier día.
+            desde_otra = False if ctx.ahora is not None else (True if ctx.marco == "1W" else None)
+            muestras[(hoy, n)] = prob_cierre.movimientos_dias(prob_cierre.preparar_dias(ctx.datos_mtf, hoy), n, desde_otra)
+        dias = muestras[(hoy, n)]
+        if dias is None:
+            return None, atr
+    if rec_hoy is None and dias is None:
+        return None, atr
+    return prob_cierre.sumar(rec_hoy, (atr_5m or 0.0) / atr, dias), atr
+
+
+def _precios_auto(ctx: SimpleNamespace, rec: tuple | None, atr: float | None) -> SimpleNamespace:
+    precio = float(ctx.real["close"])
     mitad = prob_cierre.alcance(rec, atr) or 2 * (atr or precio * 0.002)
     precios, paso = precios_de(precio, min(mitad, precio * 0.4))
     return SimpleNamespace(rec=rec, atr=atr, precio=precio, precios=precios, paso=paso)
@@ -207,7 +247,7 @@ def barrer(comun: SimpleNamespace, tickers: list[str], preparar_activo, desde_ah
         partes, fuera = tramos(b, b.precios, *res)
         resultado[ctx.tk] = BarridoActivo(
             ticker=ctx.tk,
-            horario=f"{ctx.inicio:%H:%M}–{ctx.fin:%H:%M}",
+            horario=vf.texto_horario(ctx.inicio, ctx.fin, ctx.marco),
             cierra_en=ctx.fin.timestamp(),
             en_vivo=ctx.viva is not None,
             precio_actual=b.precio,

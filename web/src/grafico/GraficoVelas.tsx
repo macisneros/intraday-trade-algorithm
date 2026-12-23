@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CandlestickSeries,
   ColorType,
@@ -20,8 +20,10 @@ import {
   capasExtra,
   coloresPerfil,
   confluenciaExtra,
+  esMarcoDias,
   lineasDePrecio,
   puntosSqueeze,
+  sinVelasDesde,
   type GraficoInferior,
   type SenalGrafico,
   type VelaSupuesta,
@@ -221,7 +223,10 @@ function aplicarRangoVisible(chart: IChartApi, datos: GraficoResponse, velasVisi
   }
 }
 
-export function GraficoVelas({ datos, capas, inferior, nivelesHtf, perfil, basico = false, senal = null, fantasma = null, vivo = null, velasVisibles = 120 }: Props) {
+export function GraficoVelas({ datos: publicados, capas, inferior, nivelesHtf, perfil, basico = false, senal = null, fantasma = null, vivo = null, velasVisibles = 120 }: Props) {
+  // En 1D y 1W la vela en curso ya está publicada a medias: se quita y en su sitio va la de en vivo o la fantasma.
+  const enCurso = esMarcoDias(publicados.marco) ? (vivo?.time ?? fantasma?.time ?? null) : null;
+  const datos = useMemo(() => (enCurso === null ? publicados : sinVelasDesde(publicados, enCurso)), [publicados, enCurso]);
   const senalSl = senal?.sl ?? null;
   const senalTp = senal?.tp ?? null;
   const senalDir = senal?.direccion ?? null;

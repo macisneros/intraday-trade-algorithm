@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { GraficoResponse } from '../api/tipos';
-import { barrasSqueeze, barrasVolumen, cuentaAtras, lineasDePrecio, puntosSqueeze } from './formato';
+import { barrasSqueeze, barrasVolumen, cuentaAtras, lineasDePrecio, puntosSqueeze, sinVelasDesde } from './formato';
 
 function datos(extra: Partial<GraficoResponse> = {}): GraficoResponse {
   return {
@@ -62,5 +62,14 @@ describe('gráfico', () => {
     expect(cuentaAtras(3_725_000, 0)).toBe('1:02:05');
     expect(cuentaAtras(1000, 5000)).toBeNull();
     expect(cuentaAtras(null, 0)).toBeNull();
+  });
+
+  it('en 1D y 1W quita la vela publicada a medias, con lo suyo, para poner la que aún no cierra', () => {
+    const vela = (time: number) => ({ time, open: 1, high: 2, low: 0, close: 1, volume: 5 });
+    const d = sinVelasDesde(
+      datos({ velas: [vela(1), vela(2)], series: { ema9: [{ time: 1, value: 1 }, { time: 2, value: 2 }] }, squeeze_on: [{ time: 2, on: true }] }),
+      2,
+    );
+    expect([d.velas.length, d.series.ema9?.length, d.squeeze_on.length]).toEqual([1, 1, 0]);
   });
 });

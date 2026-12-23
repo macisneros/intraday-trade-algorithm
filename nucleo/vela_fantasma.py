@@ -2,6 +2,9 @@
 
 Añade una vela supuesta detrás de las cerradas que publicó el motor, recalcula los indicadores de ese activo y lo
 evalúa a él solo. Todo en memoria: no toca las velas publicadas, el Radar, los avisos ni las señales grabadas.
+
+En 1D y 1W la vela del día o de la semana ya está publicada a medias: la fantasma ocupa su sitio. Lo que lleva sale de
+las velas diarias publicadas y de las de 5m de hoy, siempre en horario regular (como las diarias de Yahoo).
 """
 from __future__ import annotations
 
@@ -17,7 +20,10 @@ from nucleo import sesion_bolsa
 from nucleo.market_service import MarketDataService
 from sync_scheduler import TZ_NY, calcular_fin_vela_ny, filtrar_velas_cerradas_intradia
 
-MARCOS = ("5m", "15m", "1h", "4h")
+MARCOS_DIAS = ("1D", "1W")
+_INTRADIA = ("5m", "15m", "1h", "4h")
+# Ventana de RVOL y si el VWAP se reinicia cada día (1D y 1W, como en `descargar_diario_semanal`).
+_INDICADORES = {**MarketDataService.CONFIG_INDICADORES_MARCO, "1D": (20, False), "1W": (12, False)}
 _MINUTOS = {"5m": 5, "15m": 15, "1h": 60, "4h": 240}
 _OHLCV = ["Open", "High", "Low", "Close", "Volume"]
 # Tras cerrar una vela, el motor tarda unos segundos en publicarla: mientras, la fantasma sigue siendo esa.
@@ -31,7 +37,7 @@ _LOCK_HOY = threading.Lock()
 def solo_cerradas(datos_tk: dict, ahora: datetime, extendido: bool) -> dict:
     """Velas del activo sin las que aún se están formando (por si se evalúa también la vela abierta)."""
     salida = dict(datos_tk)
-    for m in MARCOS:
+    for m in _INTRADIA:
         df = salida.get(m)
         if isinstance(df, pd.DataFrame) and not df.empty:
             salida[m] = filtrar_velas_cerradas_intradia(df, marco=m, ahora_ny=ahora, incluir_extendido=extendido)[0]
@@ -49,8 +55,89 @@ def _sesion(dia: pd.Timestamp, extendido: bool) -> tuple[pd.Timestamp, pd.Timest
     )
 
 
+def _abre(dia: pd.Timestamp) -> bool:
+    return dia.weekday() < 5 and not sesion_bolsa.festivo(dia)
+
+
+def _lunes(dia: pd.Timestamp) -> pd.Timestamp:
+    return dia.normalize() - pd.DateOffset(days=dia.weekday())
+
+
+def _sesiones(inicio: pd.Timestamp, marco: str) -> list[pd.Timestamp]:
+    """Días de bolsa de esa vela: el suyo en 1D, los de su semana en 1W."""
+    if marco == "1D":
+        return [inicio.normalize()]
+    return [d for d in (_lunes(inicio) + pd.DateOffset(days=i) for i in range(5)) if _abre(d)]
+
+
+def _inicio_dias(ultima: pd.Timestamp, marco: str, ahora: datetime | None) -> tuple[pd.Timestamp | None, str]:
+    if ahora is None:
+        if marco == "1W":
+            return _lunes(ultima) + pd.DateOffset(days=7), ""
+        d = ultima.normalize() + pd.DateOffset(days=1)
+        while not _abre(d):
+            d += pd.DateOffset(days=1)
+        return d, ""
+    t = pd.Timestamp(ahora).tz_convert(TZ_NY)
+    if marco == "1D":
+        abre, cierra = _sesion(t, False)
+        if _abre(t) and abre <= t < cierra:
+            return t.normalize(), ""
+        return None, "La bolsa está cerrada: no hay ninguna vela en curso."
+    dias = _sesiones(t, marco)
+    if dias and _sesion(dias[0], False)[0] <= t < _sesion(dias[-1], False)[1]:
+        return _lunes(t), ""
+    return None, "La semana ya cerró: la siguiente vela empieza cuando abra la bolsa."
+
+
+def fin_vela(inicio: pd.Timestamp, marco: str, extendido: bool) -> pd.Timestamp:
+    """Cuándo cierra esa vela, en cualquier marco."""
+    if marco in MARCOS_DIAS:
+        return _sesion(_sesiones(inicio, marco)[-1], False)[1]
+    return calcular_fin_vela_ny(inicio, marco, incluir_extendido=extendido)
+
+
+def texto_horario(inicio: pd.Timestamp, fin: pd.Timestamp, marco: str) -> str:
+    """«10:00–10:05», «del 23/12» o «del 21/12 al 24/12»."""
+    if marco == "1D":
+        return f"del {inicio:%d/%m}"
+    return f"del {inicio:%d/%m} al {fin:%d/%m}" if marco == "1W" else f"{inicio:%H:%M}–{fin:%H:%M}"
+
+
+def abierta(ahora: datetime | None) -> bool:
+    """¿Está la sesión regular en marcha?"""
+    if ahora is None:
+        return False
+    t = pd.Timestamp(ahora).tz_convert(TZ_NY)
+    abre, cierra = _sesion(t, False)
+    return _abre(t) and abre <= t < cierra
+
+
+def por_delante(marco: str, inicio: pd.Timestamp, ahora: datetime | None) -> tuple[pd.Timestamp | None, int]:
+    """Lo que le falta a una vela de 1D o 1W: (cierre de hoy si la bolsa está abierta, sesiones enteras después)."""
+    dias = _sesiones(inicio, marco)
+    if ahora is None:
+        return None, len(dias)
+    t = pd.Timestamp(ahora).tz_convert(TZ_NY)
+    if abierta(t):
+        return _sesion(t, False)[1], sum(d > t for d in dias)
+    return None, sum(_sesion(d, False)[0] > t for d in dias)
+
+
+def parte_que_queda(marco: str, inicio: pd.Timestamp, ahora: datetime | None) -> float:
+    """Qué parte del tiempo de bolsa de esa vela de 1D o 1W queda por delante (1 = entera)."""
+    if ahora is None:
+        return 1.0
+    t = pd.Timestamp(ahora)
+    tramos = [_sesion(d, False) for d in _sesiones(inicio, marco)]
+    total = sum((c - a).total_seconds() for a, c in tramos)
+    return sum(max(0.0, (c - max(a, t)).total_seconds()) for a, c in tramos) / total
+
+
 def inicio_vela(ultima: pd.Timestamp, marco: str, ahora: datetime | None, extendido: bool) -> tuple[pd.Timestamp | None, str]:
     """(inicio de la vela en curso, motivo si no hay). `ahora=None` (Replay): la siguiente a la última visible."""
+    if marco in MARCOS_DIAS:
+        return _inicio_dias(pd.Timestamp(ultima).tz_convert(TZ_NY), marco, ahora)
     dur = pd.Timedelta(minutes=_MINUTOS[marco])
     ultima = pd.Timestamp(ultima).tz_convert(TZ_NY)
     if ahora is None:
@@ -115,6 +202,39 @@ def vela_en_vivo(ticker: str, inicio: pd.Timestamp, fin: pd.Timestamp, extendido
     }
 
 
+def _juntar(velas: pd.DataFrame) -> dict:
+    return {
+        "open": float(velas["Open"].iloc[0]),
+        "high": float(velas["High"].max()),
+        "low": float(velas["Low"].min()),
+        "close": float(velas["Close"].iloc[-1]),
+        "volume": float(velas["Volume"].sum()),
+    }
+
+
+def en_curso_dias(datos_tk: dict, marco: str, inicio: pd.Timestamp, ahora: datetime, hoy5: pd.DataFrame | None) -> dict | None:
+    """Lo que lleva la vela de 1D o 1W: sus días ya publicados y, en el de hoy, lo que añadan las velas de 5m (`hoy5`)."""
+    hoy = pd.Timestamp(ahora).tz_convert(TZ_NY).normalize()
+    d1 = datos_tk.get("1D")
+    if isinstance(d1, pd.DataFrame) and not d1.empty:
+        dias = d1.loc[(d1.index >= inicio) & (d1.index <= hoy), _OHLCV].astype(float).dropna()
+    else:
+        dias = pd.DataFrame(columns=_OHLCV, index=pd.DatetimeIndex([], tz=TZ_NY), dtype=float)
+    if isinstance(hoy5, pd.DataFrame) and not hoy5.empty and hoy >= inicio:
+        abre, cierra = _sesion(hoy, False)
+        de_hoy = hoy5.loc[(hoy5.index >= abre) & (hoy5.index < cierra), _OHLCV].astype(float).dropna()
+        if not de_hoy.empty:
+            v = _juntar(de_hoy)
+            if len(dias) and dias.index[-1] >= hoy:
+                pub = dias.iloc[-1]
+                # Cerrada la bolsa manda el cierre oficial, que es el de la vela diaria.
+                cierre = v["close"] if abierta(ahora) else float(pub["Close"])
+                v = {"open": float(pub["Open"]), "high": max(v["high"], float(pub["High"])), "low": min(v["low"], float(pub["Low"])),
+                     "close": cierre, "volume": max(v["volume"], float(pub["Volume"]))}
+            dias = pd.concat([dias[dias.index < hoy], pd.DataFrame([list(v.values())], columns=_OHLCV, index=pd.DatetimeIndex([hoy]))])
+    return _juntar(dias) if len(dias) else None
+
+
 def velas_de_hoy(ticker: str, extendido: bool) -> pd.DataFrame:
     """Velas de 5m de hoy del activo según Yahoo (las últimas leídas, si son de hace unos segundos)."""
     return leer_hoy(ticker, extendido)[0]
@@ -156,9 +276,28 @@ def volumen_habitual(df: pd.DataFrame, inicio: pd.Timestamp, marco: str) -> floa
 
 
 def _anexar(df: pd.DataFrame, filas: pd.DataFrame, marco: str) -> pd.DataFrame:
-    ventana, reinicia = MarketDataService.CONFIG_INDICADORES_MARCO[marco]
+    ventana, reinicia = _INDICADORES[marco]
     nuevo = pd.concat([df[_OHLCV], filas[_OHLCV]]).astype(float)
     return _Velas._calcular_indicadores(nuevo, ventana_rvol=ventana, reiniciar_vwap_diario=reinicia)
+
+
+def _fila(vela: dict, inicio: pd.Timestamp) -> pd.DataFrame:
+    return pd.DataFrame(
+        [[vela["open"], vela["high"], vela["low"], vela["close"], vela["volume"]]],
+        columns=_OHLCV, index=pd.DatetimeIndex([inicio]),
+    )
+
+
+def _con_vela_dias(datos_tk: dict, marco: str, inicio: pd.Timestamp, vela: dict) -> dict:
+    """La vela de 1D o 1W en el sitio de la publicada; la del día, también dentro de su semana."""
+    fila, df = _fila(vela, inicio), datos_tk[marco]
+    salida = {**datos_tk, marco: _anexar(df[df.index < inicio], fila, marco)}
+    semanal = datos_tk.get("1W")
+    if marco == "1D" and isinstance(semanal, pd.DataFrame) and not semanal.empty:
+        lunes = _lunes(inicio)
+        semana = _juntar(pd.concat([df.loc[(df.index >= lunes) & (df.index < inicio), _OHLCV], fila]))
+        salida["1W"] = _anexar(semanal[semanal.index < lunes], _fila(semana, lunes), "1W")
+    return salida
 
 
 def con_vela(datos_tk: dict, marco: str, inicio: pd.Timestamp, vela: dict, extendido: bool = False,
@@ -167,11 +306,10 @@ def con_vela(datos_tk: dict, marco: str, inicio: pd.Timestamp, vela: dict, exten
 
     `reales_5m`: las de 5m que lleva esa vela en Yahoo. Sin ellas (Replay, Yahoo caído) se supone una al final.
     """
+    if marco in MARCOS_DIAS:
+        return _con_vela_dias(datos_tk, marco, inicio, vela)
     fin = calcular_fin_vela_ny(inicio, marco, incluir_extendido=extendido)
-    fila = pd.DataFrame(
-        [[vela["open"], vela["high"], vela["low"], vela["close"], vela["volume"]]],
-        columns=_OHLCV, index=pd.DatetimeIndex([inicio]),
-    )
+    fila = _fila(vela, inicio)
     salida = dict(datos_tk)
     df_m = datos_tk[marco]
     salida[marco] = _anexar(df_m[df_m.index < inicio], fila, marco)
@@ -225,12 +363,17 @@ def velas_con_cierre(ctx, precio: float) -> tuple[dict, dict]:
     """(la vela en curso cerrando en `precio`, las velas del activo con ella puesta).
 
     `ctx`: lo que prepara `api.rutas.grafico._preparar_activo`."""
+    if ctx.marco in MARCOS_DIAS:
+        lleva = ctx.real["volume"]
+        volumen = lleva + ctx.habitual * parte_que_queda(ctx.marco, ctx.inicio, ctx.ahora) if lleva > 0 else ctx.habitual
+    else:
+        volumen = volumen_al_cierre(ctx.real["volume"], ctx.habitual, ctx.inicio, ctx.fin, ctx.ahora)
     vela = {
         "open": ctx.real["open"],
         "high": max(ctx.real["high"], precio),
         "low": min(ctx.real["low"], precio),
         "close": precio,
-        "volume": volumen_al_cierre(ctx.real["volume"], ctx.habitual, ctx.inicio, ctx.fin, ctx.ahora),
+        "volume": volumen,
     }
     reales = None
     if ctx.hoy is not None:
@@ -238,19 +381,18 @@ def velas_con_cierre(ctx, precio: float) -> tuple[dict, dict]:
     return vela, con_vela(ctx.datos_tk, ctx.marco, ctx.inicio, vela, ctx.extendido, reales)
 
 
-def referencia_al_dia(datos_spy: dict, marco: str, inicio: pd.Timestamp) -> dict:
+def referencia_al_dia(datos_spy: dict, marco: str, inicio: pd.Timestamp, ahora: datetime | None = None) -> dict:
     """SPY con su vela en curso (lo que llevan sus velas de 5m): la fuerza del activo se compara en el mismo tramo."""
     df, df5 = (datos_spy or {}).get(marco), (datos_spy or {}).get("5m")
     if marco == "5m" or not isinstance(df, pd.DataFrame) or df.empty or not isinstance(df5, pd.DataFrame):
         return datos_spy
+    if marco in MARCOS_DIAS:
+        vela = en_curso_dias(datos_spy, marco, inicio, ahora, df5) if ahora is not None else None
+        return datos_spy if vela is None else {**datos_spy, marco: _anexar(df[df.index < inicio], _fila(vela, inicio), marco)}
     dentro = df5[df5.index >= inicio]
     if dentro.empty or df.index[-1] >= inicio:
         return datos_spy
-    fila = pd.DataFrame(
-        [[dentro["Open"].iloc[0], dentro["High"].max(), dentro["Low"].min(), dentro["Close"].iloc[-1], dentro["Volume"].sum()]],
-        columns=_OHLCV, index=pd.DatetimeIndex([inicio]),
-    )
-    return {**datos_spy, marco: _anexar(df, fila, marco)}
+    return {**datos_spy, marco: _anexar(df, _fila(_juntar(dentro), inicio), marco)}
 
 
 def tablero(params_m: dict, estado_ui: dict, datos_mtf: dict, ticker: str, datos_tk: dict) -> tuple:
