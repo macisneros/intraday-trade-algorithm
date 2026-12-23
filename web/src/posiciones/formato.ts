@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import type { AvisoSalidaEscalonada, CondicionesCierre, FiltrosDiario } from '../api/tipos';
+import { COL_SECTOR } from '../sectores/useSectorEnMenu';
 import { aplicarFiltrosYOrden, type EstadoMenuTabla } from '../tablas/motorFiltros';
 
 export const PERIODOS_DIARIO = ['Todo el historial', 'Hoy', 'Últimos 2 días', 'Últimos 7 días', 'Últimos 30 días', 'Rango personalizado'];
@@ -139,6 +140,7 @@ export const FILTROS_DIARIO_DEFECTO: FiltrosDiario = {
   hasta: '',
   tickers: [],
   motivos: [],
+  sectores: [],
   tipo: 'Todas',
   usarFavoritos: false,
 };
@@ -221,11 +223,17 @@ function valorOrdenDiario(f: FilaDiario, col: string): unknown {
 }
 
 /** Filtros y orden del menú «🎛️ Filtros y orden» en las operaciones cerradas del Diario. */
-export function vistaDiario<T extends FilaDiario>(filas: readonly T[], menu: EstadoMenuTabla): T[] {
+export function vistaDiario<T extends FilaDiario>(
+  filas: readonly T[],
+  menu: EstadoMenuTabla,
+  sectorDeTicker: (ticker: unknown) => string = () => '',
+): T[] {
+  const conSector = (valor: (f: T, col: string) => unknown) => (f: T, col: string) =>
+    col === COL_SECTOR ? sectorDeTicker(f.fila.Ticker) : valor(f, col);
   return aplicarFiltrosYOrden(
-    aplicarFiltrosYOrden(filas, { flt: menu.flt, ord: [] }, (f, col) => f.fila[col]),
+    aplicarFiltrosYOrden(filas, { flt: menu.flt, ord: [] }, conSector((f, col) => f.fila[col])),
     { flt: [], ord: menu.ord },
-    valorOrdenDiario,
+    conSector(valorOrdenDiario),
   );
 }
 

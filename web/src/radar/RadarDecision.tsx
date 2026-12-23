@@ -18,6 +18,7 @@ import { useEventosWs } from '../api/useEventosWs';
 import { BarraGuardarCache, BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache, useTickerCache } from '../cache/useTickerCache';
 import { MenuTabla } from '../tablas/MenuTabla';
+import { COL_SECTOR, useSectorEnMenu } from '../sectores/useSectorEnMenu';
 import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
 import { MapasCalor } from './MapasCalor';
@@ -232,12 +233,15 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
   // El registro rápido elige entre todos los activos: sigue con los últimos completos mientras se calculan.
   const filasCompletasRef = useRef<FilaRadar[]>([]);
   if (datos && !parcial) filasCompletasRef.current = datos.filas;
+  const sector = useSectorEnMenu(datos?.filas, (f) => f.Ticker);
+  const valorCuadro = useCallback((f: FilaRadar, col: string) => (col === COL_SECTOR ? sector.de(f.Ticker) : f[col]), [sector]);
   const filasFiltradas = useMemo(() => {
     if (!datos) return [];
     // Mientras se calcula la Prob. Éxito, sin sus filtros ni su orden: dejarían la tabla vacía.
     const conDato = <R extends { col: string }>(reglas: R[]) => (datos.prob_pendiente ? reglas.filter((r) => !COLS_CON_PROB.includes(r.col)) : reglas);
-    return aplicarFiltrosYOrden(datos.filas, { ord: conDato(menuCuadro.ord), flt: conDato(menuCuadro.flt) }, (f, col) => f[col]);
-  }, [datos, menuCuadro]);
+    const { ord, flt } = sector.reglas(menuCuadro);
+    return aplicarFiltrosYOrden(datos.filas, { ord: conDato(ord), flt: conDato(flt) }, valorCuadro);
+  }, [datos, menuCuadro, sector, valorCuadro]);
   const filasFav = datos
     ? favoritosActivos
         .map((tk) => datos.filas.find((f) => String(f.Ticker).toUpperCase() === tk))
@@ -384,9 +388,9 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
             <>
               <MenuTabla
                 tablaKey="tab1_ejecucion"
-                columnas={datos.columnas}
+                columnas={sector.columnas(datos.columnas)}
                 filas={datos.filas}
-                obtenerValor={(f, col) => f[col]}
+                obtenerValor={valorCuadro}
                 estado={menuCuadro}
                 onChange={setMenuCuadro}
                 tickersCacheFallback={tickersCacheFallback}

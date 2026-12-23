@@ -43,7 +43,7 @@ describe('SeccionPreMarket', () => {
       await user.keyboard('{Escape}');
       return textos;
     };
-    expect(await opciones('Columna de filtro (premarket_scan)')).toEqual(['Ticker', 'Lectura']);
-    expect(await opciones('Columna de orden (premarket_scan)')).toEqual(['Ticker', 'Gap %', 'Vol. Pre', 'Lectura']);
+    expect(await opciones('Columna de filtro (premarket_scan)')).toEqual(['Ticker', 'Sector', 'Lectura']);
+    expect(await opciones('Columna de orden (premarket_scan)')).toEqual(['Ticker', 'Sector', 'Gap %', 'Vol. Pre', 'Lectura']);
   });
 });

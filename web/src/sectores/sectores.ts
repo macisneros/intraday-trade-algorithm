@@ -12,9 +12,11 @@ const MAX_REINTENTOS = 10;
 let guardado: MapaSectores | null = null;
 
 /** Sectores de los activos del Radar (null hasta la primera respuesta). Solo se piden con `activo`; si el servidor
- * aún está descargando alguno, se vuelve a mirar en unos segundos. */
-export function useSectores(activo: boolean): MapaSectores | null {
+ * aún está descargando alguno, se vuelve a mirar en unos segundos. Con `tickers` (los activos de una tabla, que pueden
+ * no estar ya en el Radar), se piden además esos, y nada si ya se conocen todos. */
+export function useSectores(activo: boolean, tickers?: readonly string[]): MapaSectores | null {
   const [mapa, setMapa] = useState<MapaSectores | null>(guardado);
+  const clave = tickers?.join(',') ?? null;
 
   useEffect(() => {
     if (!activo) return;
@@ -23,10 +25,15 @@ export function useSectores(activo: boolean): MapaSectores | null {
     let intentos = 0;
     const leer = async () => {
       window.clearTimeout(espera);
+      const faltan = clave ? clave.split(',').filter((t) => (guardado?.[t] ?? SIN_SECTOR) === SIN_SECTOR) : [];
+      if (clave && guardado && !faltan.length) {
+        setMapa(guardado);
+        return;
+      }
       let repetir = true;
       try {
-        const r = await obtenerSectores(ctrl.signal);
-        guardado = r.sectores ?? {};
+        const r = await obtenerSectores(ctrl.signal, faltan);
+        guardado = { ...guardado, ...r.sectores };
         setMapa(guardado);
         repetir = Boolean(r.descargando);
       } catch {
@@ -48,7 +55,7 @@ export function useSectores(activo: boolean): MapaSectores | null {
       window.clearTimeout(espera);
       window.removeEventListener('warren:config-actualizada', onCfg);
     };
-  }, [activo]);
+  }, [activo, clave]);
 
   return mapa;
 }

@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Divider, Group, Loader, Pagination, Select, Stack, Text, Title } from '@mantine/core';
 import { obtenerVolumen } from '../api/cliente';
-import { type VolumenResponse } from '../api/tipos';
+import { type FilaRadar, type VolumenResponse } from '../api/tipos';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { useEventosWs } from '../api/useEventosWs';
 import { BarraGuardarCache } from '../cache/TickerCache';
 import { ordenarFilas, type DireccionOrden } from '../radar/formato';
 import { TablaRadar } from '../radar/TablaRadar';
 import { MenuTabla } from '../tablas/MenuTabla';
+import { COL_SECTOR, useSectorEnMenu } from '../sectores/useSectorEnMenu';
 import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
 
@@ -115,10 +116,12 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
   }, [datos]);
 
   // Un solo filtro, orden y paginación para las dos tablas (mismos activos y mismo orden, como en Streamlit).
+  const sector = useSectorEnMenu(datos?.filas, (f) => f.Ticker);
+  const valorVol = useCallback((f: FilaRadar, col: string) => (col === COL_SECTOR ? sector.de(f.Ticker) : f[col]), [sector]);
   const vista = useMemo(() => {
-    const trasMenu = aplicarFiltrosYOrden(datos?.filas ?? [], menuVol, (f, col) => f[col]);
+    const trasMenu = aplicarFiltrosYOrden(datos?.filas ?? [], sector.reglas(menuVol), valorVol);
     return orden.col ? ordenarFilas(trasMenu, orden.col, orden.dir) : trasMenu;
-  }, [datos, menuVol, orden]);
+  }, [datos, menuVol, orden, sector, valorVol]);
   const porPagina = prefs.tamano === 'Todos' ? Math.max(1, vista.length) : Number(prefs.tamano);
   const totalPaginas = Math.max(1, Math.ceil(vista.length / porPagina));
   const paginaSegura = Math.min(pagina, totalPaginas);
@@ -169,9 +172,9 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
         <>
           <MenuTabla
             tablaKey="tab2_vol_diag"
-            columnas={colsMenuVol}
+            columnas={sector.columnas(colsMenuVol)}
             filas={datos.filas}
-            obtenerValor={(f, col) => f[col]}
+            obtenerValor={valorVol}
             estado={menuVol}
             onChange={(nuevo) => {
               setMenuVol(nuevo);

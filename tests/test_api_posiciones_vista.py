@@ -107,6 +107,20 @@ class TestApiPosicionesVista(unittest.TestCase):
         self.assertEqual(g(motivos=["SL"])["n_filtradas"], 1)
         self.assertEqual(g(tickers=["nvda"])["n_filtradas"], 2)
         self.assertEqual(g(usar_favoritos=True)["n_filtradas"], 1)
+        # Por sector: con lo demás se combina, y los que no lo tienen son una opción más.
+        self.assertEqual(g()["opciones_sectores"], ["Sin sector"])
+        Path(os.environ["TRADING_TICKER_CACHE_JSON"]).write_text(
+            json.dumps({"tickers": [], "sectores": {"NVDA": {"sector": "Tecnología", "t": 1}}}), encoding="utf-8")
+        sec = g(sectores=["Tecnología"])
+        self.assertEqual((sec["n_filtradas"], sec["total"], sec["opciones_sectores"]), (2, 3, ["Tecnología", "Sin sector"]))
+        self.assertEqual((sec["metricas"][0]["valor"], sec["curva"][-1]["acumulado"]), ("+$2.00", 2.0))
+        self.assertEqual([s["fila"]["Ops"] for s in sec["setups"]], [1, 1])
+        self.assertEqual([f["fila"]["Ticker"] for f in g(sectores=["Sin sector"])["filas"]], ["MSFT"])
+        self.assertEqual(g(sectores=["Sin sector", "Tecnología"])["n_filtradas"], 3)
+        self.assertEqual(g(sectores=["Tecnología"], tipo="Solo reales", motivos=["SL"])["n_filtradas"], 1)
+        self.assertEqual(g(sectores=["Tecnología"], usar_favoritos=True)["n_filtradas"], 0)
+        csv = self.client.get("/api/posiciones/diario.csv", params={"sectores": "Tecnología"}).text
+        self.assertEqual((len(csv.strip().splitlines()), "MSFT" in csv), (3, False))
         r = g(periodo="Rango personalizado", desde="2026-12-17", hasta="2026-12-15")
         self.assertTrue(r["rango_invertido"])
         self.assertEqual(r["rango_txt"], "2026-12-15 → 2026-12-17")

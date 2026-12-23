@@ -32,7 +32,7 @@ export type TipoColumna = 'numerico' | 'categorico' | 'texto';
 
 const RE_NUM =
   /^\s*([+-]?)\s*\$?\s*([+-]?)\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:%|R|ATR|x)?(?:\s*\([^)]*\))?(?:\s*·\s*EV\s*[+-]?\d+(?:\.\d+)?R)?\s*$/i;
-const VACIOS = new Set(['', '-', '—', 'n/a', 'na', 'none', 'nan', 'sin calibrar', 'reciente']);
+const VACIOS = new Set(['', '-', '—', 'n/a', 'na', 'none', 'nan', 'sin calibrar', 'reciente', 'sin sector']);
 
 export function extraerValorNumerico(val: unknown): number | null {
   if (val === null || val === undefined || typeof val === 'boolean') return null;
@@ -53,7 +53,7 @@ export function detectarTipoColumna<T>(
   obtenerValor: (fila: T, col: string) => unknown,
   col: string,
 ): TipoColumna {
-  if (col.toLowerCase() === 'ticker') return 'categorico';
+  if (['ticker', 'sector'].includes(col.toLowerCase())) return 'categorico';
   let noVacios = 0;
   let numericos = 0;
   const unicos = new Set<string>();

@@ -244,9 +244,9 @@ export async function obtenerPortafolio(p: ParametrosPortafolio, signal?: AbortS
   return fetchJson<PortafolioResponse>(`/api/portafolio?${q.toString()}`, signal);
 }
 
-/** 🏷️ Sector de cada activo, para los selectores «Por sector». */
-export async function obtenerSectores(signal?: AbortSignal): Promise<SectoresResponse> {
-  return fetchJson<SectoresResponse>('/api/sectores', signal);
+/** 🏷️ Sector de los activos del Radar, Favoritos y posiciones abiertas, y de los `tickers` que se añadan. */
+export async function obtenerSectores(signal?: AbortSignal, tickers: string[] = []): Promise<SectoresResponse> {
+  return fetchJson<SectoresResponse>(`/api/sectores${tickers.length ? `?tickers=${encodeURIComponent(tickers.join(','))}` : ''}`, signal);
 }
 
 /** Vela en curso con el veredicto y el resumen del activo si cerrara a `cierre` (👻) o, sin él, al último precio de Yahoo. */
@@ -509,6 +509,7 @@ export function consultaDiario(f: FiltrosDiario): string {
   if (f.usarFavoritos) q.set('usar_favoritos', 'true');
   else for (const t of f.tickers) q.append('tickers', t);
   for (const m of f.motivos) q.append('motivos', m);
+  for (const s of f.sectores) q.append('sectores', s);
   return q.toString();
 }
 

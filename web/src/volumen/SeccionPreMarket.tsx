@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   Accordion,
   Alert,
@@ -21,6 +21,7 @@ import type { FilaRadar, PreMarketResponse } from '../api/tipos';
 import { BarraGuardarCache, BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache } from '../cache/useTickerCache';
 import { MenuTabla } from '../tablas/MenuTabla';
+import { COL_SECTOR, useSectorEnMenu } from '../sectores/useSectorEnMenu';
 import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { renderAyuda } from '../radar/AyudaMarkdown';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
@@ -121,9 +122,11 @@ export function SeccionPreMarket({ onRadarCambiado }: { onRadarCambiado?: () => 
     });
   }, [datos, dirGap, gapMin, volMin, soloRec]);
 
+  const sector = useSectorEnMenu(datos?.filas, (f) => f.Ticker);
+  const valorPre = useCallback((f: FilaRadar, col: string) => (col === COL_SECTOR ? sector.de(f.Ticker) : f[col]), [sector]);
   const vista = useMemo(
-    () => aplicarFiltrosYOrden(filtradasBase, menuPre, (f, col) => f[col]),
-    [filtradasBase, menuPre],
+    () => aplicarFiltrosYOrden(filtradasBase, sector.reglas(menuPre), valorPre),
+    [filtradasBase, menuPre, sector, valorPre],
   );
   const porPag = tamano === 'Todos' ? Math.max(1, vista.length) : Number(tamano);
   const totalPag = Math.max(1, Math.ceil(vista.length / porPag));
@@ -291,9 +294,9 @@ export function SeccionPreMarket({ onRadarCambiado }: { onRadarCambiado?: () => 
               <>
                 <MenuTabla
                   tablaKey="premarket_scan"
-                  columnas={colsMenu}
+                  columnas={sector.columnas(colsMenu)}
                   filas={filtradasBase}
-                  obtenerValor={(f, col) => f[col]}
+                  obtenerValor={valorPre}
                   estado={menuPre}
                   sinFiltro={FILTROS_DE_ARRIBA}
                   onChange={setMenuPre}

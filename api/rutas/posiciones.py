@@ -35,6 +35,7 @@ from nucleo.posiciones_logica import (
     calcular_cantidad_desde_monto,
 )
 from nucleo.diario_metricas import pct_ganancias_y_perdidas, pnl_pct_invertido
+from nucleo.portafolio_sectores import SIN_SECTOR
 from nucleo.posiciones_vista import (
     EVENTOS_ALERTA,
     detalle_alerta_salida,
@@ -530,6 +531,22 @@ def listar_posiciones(
     )
 
 
+def _sectores_de(cerradas: list[dict]) -> dict[str, str]:
+    """🏷️ Sector de cada activo del Diario («Sin sector» si no se conoce); los que falten se piden en segundo plano."""
+    from nucleo import riesgo_correlacionado as rc
+
+    tks = sorted({str(p.get("ticker", "")).strip().upper() for p in cerradas} - {""})
+    rc.pedir_sectores_en_fondo(tks)
+    return rc.sectores_conocidos(tks)
+
+
+def _solo_sectores(cerradas: list[dict], sectores: list[str], mapa: dict[str, str]) -> list[dict]:
+    elegidos = {s.strip() for s in sectores if s.strip()}
+    if not elegidos:
+        return cerradas
+    return [p for p in cerradas if mapa.get(str(p.get("ticker", "")).strip().upper()) in elegidos]
+
+
 @router.get("/posiciones/vista")
 def vista_posiciones(
     periodo: str = Query(default="Todo el historial"),
@@ -537,6 +554,7 @@ def vista_posiciones(
     hasta: str | None = Query(default=None),
     tickers: list[str] = Query(default=[]),
     motivos: list[str] = Query(default=[]),
+    sectores: list[str] = Query(default=[]),
     tipo: str = Query(default="Todas"),
     usar_favoritos: bool = Query(default=False),
 ) -> dict:
@@ -814,6 +832,8 @@ def vista_posiciones(
     filtradas = PositionManager.filtrar_cerradas(
         cerradas, fecha_desde=d_desde, fecha_hasta=d_hasta, tickers=tks, motivos=list(motivos), tipo_operacion=tipo
     )
+    mapa_sectores = _sectores_de(cerradas)
+    filtradas = _solo_sectores(filtradas, sectores, mapa_sectores)
     rd = PositionManager.resumir_portafolio([], filtradas, capital_cuenta=capital)
     if d_desde is not None and d_hasta is not None:
         rango_txt = d_desde.isoformat() if d_desde == d_hasta else f"{d_desde.isoformat()} → {d_hasta.isoformat()}"
@@ -908,7 +928,7 @@ def vista_posiciones(
             capital,
             hasta_hoy=d_hasta is None or d_hasta >= hoy,
         )
-        if crec and not tks and not motivos and len(crec["puntos"]) == len(con_pnl):
+        if crec and not tks and not motivos and not sectores and len(crec["puntos"]) == len(con_pnl):
             curva = _curva_capital(crec)
     df_set = PositionManager.resumen_cerradas_por_setup(filtradas)
     setups = []
@@ -1019,7 +1039,8 @@ def vista_posiciones(
                 "opciones_tickers": sorted(
                     {str(p.get("ticker", "")).strip().upper() for p in cerradas if str(p.get("ticker", "")).strip()}
                 ),
-                "opciones_motivos": sorted(
+                "opciones_sectores": sorted(set(mapa_sectores.values()), key=lambda s: (s == SIN_SECTOR, s)),
+            "opciones_motivos": sorted(
                     {str(p.get("motivo_cierre", "")).strip() for p in cerradas if str(p.get("motivo_cierre", "")).strip()}
                 ),
                 "favoritos": favoritos,
@@ -1120,6 +1141,7 @@ def diario_csv(
     hasta: str | None = Query(default=None),
     tickers: list[str] = Query(default=[]),
     motivos: list[str] = Query(default=[]),
+    sectores: list[str] = Query(default=[]),
     tipo: str = Query(default="Todas"),
     usar_favoritos: bool = Query(default=False),
 ):
@@ -1140,6 +1162,8 @@ def diario_csv(
         motivos=list(motivos),
         tipo_operacion=tipo,
     )
+    if sectores:
+        filtradas = _solo_sectores(filtradas, sectores, _sectores_de(cerradas))
     ordenadas = sorted(filtradas, key=lambda p: str(p.get("salida_ts") or p.get("entrada_ts") or ""), reverse=True)
     filas = [
         {**p, "ficticia": bool(p.get("ficticia", False)), "capital_cierre": (p.get("capital_cierre") or {}).get("antes")}

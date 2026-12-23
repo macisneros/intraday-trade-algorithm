@@ -51,6 +51,7 @@ import { BarraGuardarCache, BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache, useTickerCache } from '../cache/useTickerCache';
 import { renderAyuda } from '../radar/AyudaMarkdown';
 import { MenuTabla } from '../tablas/MenuTabla';
+import { COL_SECTOR, useSectorEnMenu } from '../sectores/useSectorEnMenu';
 import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
 import { AnalisisDiario } from './AnalisisDiario';
@@ -101,6 +102,7 @@ function filtrosIniciales(): FiltrosDiario {
       tipo: TIPOS_DIARIO.includes(String(p.tipo)) ? String(p.tipo) : 'Todas',
       tickers: Array.isArray(p.tickers) ? p.tickers.map(String) : [],
       motivos: Array.isArray(p.motivos) ? p.motivos.map(String) : [],
+      sectores: Array.isArray(p.sectores) ? p.sectores.map(String) : [],
     };
   } catch {
     return FILTROS_DIARIO_DEFECTO;
@@ -283,8 +285,8 @@ function TarjetaAlertaSalida({
   );
 }
 
-/** Ya se filtran arriba del Diario (periodo, ticker, tipo y motivo), que además cambia tarjetas, curva y CSV. */
-const FILTROS_DE_ARRIBA = ['Salida NY', 'Ticker', 'Tipo', 'Motivo'];
+/** Ya se filtran arriba del Diario (periodo, ticker, tipo, sector y motivo), que además cambia tarjetas, curva y CSV. */
+const FILTROS_DE_ARRIBA = ['Salida NY', 'Ticker', 'Tipo', COL_SECTOR, 'Motivo'];
 
 const columnasMenu = (filas: { fila: Record<string, unknown> }[] | undefined) =>
   Object.keys(filas?.[0]?.fila ?? {}).map((c) => ({ id: c, etiqueta: c }));
@@ -760,7 +762,15 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
 
   const d = datos?.diario;
   const porPag = Number(tamCerr);
-  const cerradasVista = useMemo(() => vistaDiario(d?.filas ?? [], menuCerradas), [d, menuCerradas]);
+  const sectorCerradas = useSectorEnMenu(d?.filas, (f) => f.fila.Ticker);
+  const cerradasVista = useMemo(
+    () => vistaDiario(d?.filas ?? [], sectorCerradas.reglas(menuCerradas), sectorCerradas.de),
+    [d, menuCerradas, sectorCerradas],
+  );
+  const valorCerrada = useCallback(
+    (f: FilaPos, col: string) => (col === COL_SECTOR ? sectorCerradas.de(f.fila.Ticker) : f.fila[col]),
+    [sectorCerradas],
+  );
   const colsCerradas = useMemo(() => columnasMenu(d?.filas), [d]);
   const totalPag = Math.max(1, Math.ceil(cerradasVista.length / porPag));
   const pagSegura = Math.min(pagCerr, totalPag);
@@ -784,10 +794,14 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
     () => (datos?.abiertas.length ? Object.keys(datos.abiertas[0].fila).map((k) => ({ id: k, etiqueta: k })) : []),
     [datos],
   );
-  const obtenerValorPos = useCallback((f: FilaPos, col: string) => f.fila[col], []);
+  const sectorAbiertas = useSectorEnMenu(datos?.abiertas, (f) => f.fila.Ticker);
+  const valorAbierta = useCallback(
+    (f: FilaPos, col: string) => (col === COL_SECTOR ? sectorAbiertas.de(f.fila.Ticker) : f.fila[col]),
+    [sectorAbiertas],
+  );
   const abiertasVista = useMemo(
-    () => aplicarFiltrosYOrden(datos?.abiertas ?? [], menuAbiertas, obtenerValorPos),
-    [datos, menuAbiertas, obtenerValorPos],
+    () => aplicarFiltrosYOrden(datos?.abiertas ?? [], sectorAbiertas.reglas(menuAbiertas), valorAbierta),
+    [datos, menuAbiertas, sectorAbiertas, valorAbierta],
   );
   const idsAbVisibles = useMemo(() => {
     const vis = new Set(abiertasVista.map((a) => a.id));
@@ -905,9 +919,9 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
             <Stack gap="sm">
               <MenuTabla
                 tablaKey="pos_abiertas"
-                columnas={colsMenuAbiertas}
+                columnas={sectorAbiertas.columnas(colsMenuAbiertas)}
                 filas={datos.abiertas}
-                obtenerValor={obtenerValorPos}
+                obtenerValor={valorAbierta}
                 estado={menuAbiertas}
                 onChange={setMenuAbiertas}
                 tickersCacheFallback={datos.tickers_cache}
@@ -1151,6 +1165,14 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                   </Group>
                 )}
                 <MultiSelect
+                  label="Filtrar por Sector (vacío = todos):"
+                  data={[...new Set([...(d.opciones_sectores ?? []), ...filtros.sectores])]}
+                  value={filtros.sectores}
+                  onChange={(v) => cambiar({ sectores: v })}
+                  clearable
+                  w={300}
+                />
+                <MultiSelect
                   label="Filtrar por Motivo de cierre (vacío = todos):"
                   data={d.opciones_motivos}
                   value={filtros.motivos}
@@ -1170,7 +1192,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
               </Text>
               {!d.n_filtradas ? (
                 <Alert variant="light">
-                  No hay operaciones cerradas que coincidan con el filtro (<b>{d.rango_txt}</b>). Ajusta fechas, ticker o motivo.
+                  No hay operaciones cerradas que coincidan con el filtro (<b>{d.rango_txt}</b>). Ajusta fechas, ticker, sector o motivo.
                 </Alert>
               ) : (
                 <>
@@ -1186,9 +1208,9 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                   <CurvaGanancia puntos={d.curva} />
                   <MenuTabla
                     tablaKey="pos_cerradas"
-                    columnas={colsCerradas}
+                    columnas={sectorCerradas.columnas(colsCerradas)}
                     filas={d.filas}
-                    obtenerValor={obtenerValorPos}
+                    obtenerValor={valorCerrada}
                     estado={menuCerradas}
                     sinFiltro={FILTROS_DE_ARRIBA}
                     onChange={(m) => {

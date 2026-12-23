@@ -8,8 +8,10 @@ Este módulo NO importa ui/ ni streamlit.
 """
 from __future__ import annotations
 
+import re
+
 import pandas as pd
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from api.esquemas import PortafolioResponse, SectoresResponse
 from api.lectura_segura import leer_con_reintento, leer_paquete_datos_vivo_seguro
@@ -21,11 +23,17 @@ from nucleo import portafolio_sectores as ps
 router = APIRouter(prefix="/api", tags=["portafolio"])
 
 MARCOS = ("5m", "15m", "1h", "4h", "1D", "1W")
+_RE_TICKER = re.compile(r"[A-Z0-9][A-Z0-9.^=-]{0,14}")
+_MAX_SECTORES_EXTRA = 500
 
 
 @router.get("/sectores", response_model=SectoresResponse)
-def obtener_sectores_activos() -> SectoresResponse:
-    """🏷️ Para los selectores «Por sector». No espera a Yahoo: los que falten se piden en segundo plano."""
+def obtener_sectores_activos(
+    request: Request,
+    tickers: str = Query("", description="Otros activos, separados por comas (los de una tabla que ya no estén en el Radar)."),
+) -> SectoresResponse:
+    """🏷️ Para los selectores «Por sector» y los menús de las tablas. No espera a Yahoo: los que falten se piden en
+    segundo plano (los de `tickers`, solo si los pide la propia app)."""
     from nucleo import config_persistencia, riesgo_correlacionado as rc
     from positions_manager import PositionManager
 
@@ -34,10 +42,13 @@ def obtener_sectores_activos() -> SectoresResponse:
         abiertas = list(PositionManager.obtener_tickers_abiertos(PositionManager.cargar_posiciones()))
     except Exception:
         abiertas = []
-    tickers = [*(cfg.get("tickers") or []), *(cfg.get("favoritos_ejecucion") or []), *abiertas]
-    rc.pedir_sectores_en_fondo(tickers)
-    pendiente = rc.descargando(tickers)  # antes de leer: si acaba entre medias, se vuelve a mirar
-    return SectoresResponse(sectores=rc.sectores_conocidos(tickers), descargando=pendiente)
+    propios = [*(cfg.get("tickers") or []), *(cfg.get("favoritos_ejecucion") or []), *abiertas]
+    extra = [t for t in dict.fromkeys(tickers.upper().split(",")) if _RE_TICKER.fullmatch(t)][:_MAX_SECTORES_EXTRA]
+    todos = [*propios, *extra]
+    rc.pedir_sectores_en_fondo(propios if request.headers.get("sec-fetch-site") == "cross-site" else todos)
+    pendiente = rc.descargando(todos)  # antes de leer: si acaba entre medias, se vuelve a mirar
+    return SectoresResponse(sectores=rc.sectores_conocidos(todos), descargando=pendiente)
+
 
 GLOBAL = "global"
 COLS_FILA = ("Ticker", "Sector", "Veredicto", "Confluencia", "Precio", "Acciones", "Inversión $", "SL", "TP",

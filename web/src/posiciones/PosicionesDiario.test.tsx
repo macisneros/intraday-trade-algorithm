@@ -203,6 +203,7 @@ const VISTA = {
     setups: [],
     opciones_tickers: ['SKYD'],
     opciones_motivos: ['Manual'],
+    opciones_sectores: ['Energía', 'Tecnología'],
     favoritos: ['AAPL'],
   },
 };
@@ -250,6 +251,14 @@ describe('tablas del Diario', () => {
     expect(ids({ flt: [], ord: [{ col: 'Salida NY', asc: true }] })).toEqual(['NOV', 'DIC', 'ENE']);
     expect(ids({ flt: [{ col: 'Salida NY', op: 'contiene', val: '22/12' }], ord: [] })).toEqual(['DIC']);
     expect(ids({ flt: [{ col: 'PnL $', op: '>', val: 0 }], ord: [{ col: 'PnL $', asc: false }] })).toEqual(['NOV', 'ENE']);
+  });
+
+  it('filtra y ordena por sector, con los que no lo tienen al final', () => {
+    const sector = (t: unknown) => ({ ENE: 'Tecnología', DIC: 'Energía' })[String(t)] ?? 'Sin sector';
+    const ids = (m: Parameters<typeof vistaDiario>[1]) => vistaDiario(filas, m, sector).map((f) => f.id);
+    expect(ids({ flt: [{ col: 'Sector', op: 'es', val: ['Energía', 'Sin sector'] }], ord: [] })).toEqual(['DIC', 'NOV']);
+    expect(ids({ flt: [], ord: [{ col: 'Sector', asc: true }] })).toEqual(['DIC', 'ENE', 'NOV']);
+    expect(ids({ flt: [], ord: [{ col: 'Sector', asc: false }] })).toEqual(['ENE', 'DIC', 'NOV']);
   });
 
   it('explica todas las columnas que envía la API', () => {
@@ -595,6 +604,12 @@ describe('PosicionesDiario', () => {
       expect(body.tp).toBeNull();
       expect(body.sl).toBe(336.5);
     });
+
+    // Filtro por sector del Diario: lo aplica la API y se recuerda.
+    await user.click(screen.getByRole('textbox', { name: 'Filtrar por Sector (vacío = todos):' }));
+    await user.click(await screen.findByRole('option', { name: 'Energía' }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('sectores=Energ%C3%ADa'))).toBe(true));
+    expect(JSON.parse(window.localStorage.getItem('warren.posiciones') ?? '{}').sectores).toEqual(['Energía']);
 
     // Filtro ⭐ Favoritos en Diario
     await user.click(screen.getByLabelText('⭐ Filtrar por Favoritos'));

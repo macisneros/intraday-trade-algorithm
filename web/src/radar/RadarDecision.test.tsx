@@ -135,7 +135,7 @@ describe('RadarDecision', () => {
         const body = JSON.parse(String(init.body)) as { marco: string };
         return jsonResponse({ ok: true, marco: body.marco, cambiado: true, motor_avisado: true });
       }
-      if (url === '/api/sectores') return jsonResponse({ sectores: { NVDA: 'Tecnología', AAPL: 'Salud' }, descargando: false });
+      if (url.split('?')[0] === '/api/sectores') return jsonResponse({ sectores: { NVDA: 'Tecnología', AAPL: 'Salud' }, descargando: false });
       if (url === '/api/config') {
         return jsonResponse({ marco_activo: '5m', marcos_validos: [], ntfy_tema_configurado: false, config: { marco: '5m' } });
       }
@@ -165,6 +165,32 @@ describe('RadarDecision', () => {
     const celdaCompra = screen.getAllByText('COMPRA')[0];
     expect(celdaCompra).toHaveStyle({ backgroundColor: '#00c853' });
     expect(fetchMock).toHaveBeenCalledWith('/api/radar/5m?prob_despues=true&primeros=25', expect.anything());
+  });
+
+  it('el menú del Cuadro filtra y ordena por sector', async () => {
+    const user = userEvent.setup();
+    renderRadar();
+    const filas = () =>
+      within(screen.getByRole('table', { name: 'Cuadro Detallado de Ejecución y Sizing' }))
+        .getAllByRole('row')
+        .map((r) => /NVDA|AAPL/.exec(r.textContent ?? '')?.[0])
+        .filter(Boolean);
+    await screen.findByRole('table', { name: 'Cuadro Detallado de Ejecución y Sizing' });
+    await user.click(screen.getByRole('button', { name: 'Filtros y ordenamiento (tab1_ejecucion)' }));
+    // De la A a la Z: Salud (AAPL) antes que Tecnología (NVDA); al revés al cambiar el sentido.
+    await user.click(screen.getByRole('textbox', { name: 'Columna de orden (tab1_ejecucion)' }));
+    await user.click(await screen.findByRole('option', { name: 'Sector' }));
+    await user.click(screen.getByRole('button', { name: 'Agregar orden (tab1_ejecucion)' }));
+    await waitFor(() => expect(filas()).toEqual(['NVDA', 'AAPL']));
+    await user.click(screen.getByText('↓ Sector'));
+    await waitFor(() => expect(filas()).toEqual(['AAPL', 'NVDA']));
+    await user.click(screen.getByRole('textbox', { name: 'Columna de filtro (tab1_ejecucion)' }));
+    await user.click((await screen.findAllByRole('option', { name: 'Sector' })).at(-1)!);
+    await user.click(screen.getByRole('textbox', { name: 'Valores filtro (tab1_ejecucion)' }));
+    await user.click(await screen.findByRole('option', { name: 'Tecnología' }));
+    await user.click(screen.getByRole('button', { name: 'Agregar filtro (tab1_ejecucion)' }));
+    await waitFor(() => expect(filas()).toEqual(['NVDA']));
+    expect(screen.getByText('🔎 Sector es Tecnología')).toBeInTheDocument();
   });
 
   it('no muestra filtros de búsqueda ni de veredicto que Streamlit no tenía', async () => {

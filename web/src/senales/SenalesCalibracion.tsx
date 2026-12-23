@@ -32,6 +32,7 @@ import { BarraGuardarCache } from '../cache/TickerCache';
 import { renderAyuda } from '../radar/AyudaMarkdown';
 import { estiloVeredicto } from '../radar/formato';
 import { MenuTabla } from '../tablas/MenuTabla';
+import { COL_SECTOR, useSectorEnMenu } from '../sectores/useSectorEnMenu';
 import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
 import { LaboratorioFiltros } from './LaboratorioFiltros';
@@ -271,13 +272,14 @@ export function SenalesCalibracion({
     ],
     [],
   );
+  const sector = useSectorEnMenu(filas, (s) => s.ticker);
   const obtenerValorSenal = useCallback(
-    (s: SenalHistorial, col: string) => (s as unknown as Record<string, unknown>)[col],
-    [],
+    (s: SenalHistorial, col: string) => (col === COL_SECTOR ? sector.de(s.ticker) : (s as unknown as Record<string, unknown>)[col]),
+    [sector],
   );
   const vista = useMemo(
-    () => aplicarFiltrosYOrden(filas, menuTabla, obtenerValorSenal),
-    [filas, menuTabla, obtenerValorSenal],
+    () => aplicarFiltrosYOrden(filas, sector.reglas(menuTabla), obtenerValorSenal),
+    [filas, menuTabla, sector, obtenerValorSenal],
   );
   const kpis = useMemo(() => kpisSenales(vista), [vista]);
   const resumen = useMemo(() => resumenPorSetup(vista), [vista]);
@@ -413,7 +415,7 @@ export function SenalesCalibracion({
           <Group align="center" gap="xs">
             <MenuTabla
               tablaKey="hist_senales"
-              columnas={colsMenu}
+              columnas={sector.columnas(colsMenu)}
               filas={filas}
               obtenerValor={obtenerValorSenal}
               estado={menuTabla}

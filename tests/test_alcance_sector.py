@@ -132,6 +132,16 @@ class TestAlcanceSector(unittest.TestCase):
         cliente = TestClient(app)
         self.assertEqual(cliente.get("/api/sectores").json(),
                          {"sectores": {"NVDA": "Tecnología", "XOM": "Energía", "MSFT": "Tecnología"}, "descargando": False})
+        # Activos de una tabla que ya no están en el Radar; lo que no parece un ticker se ignora.
+        self._sectores(NVDA="Tecnología", MSFT="Tecnología", XOM="Energía", PFE="Salud")
+        with patch("nucleo.riesgo_correlacionado.pedir_sectores_en_fondo") as pedir:
+            r = cliente.get("/api/sectores", params={"tickers": "pfe,<malo>,,BRK-B,NVDA"}).json()["sectores"]
+            self.assertEqual({t: r.get(t) for t in ("PFE", "BRK-B")}, {"PFE": "Salud", "BRK-B": "Sin sector"})
+            self.assertEqual(set(r), {"NVDA", "XOM", "MSFT", "PFE", "BRK-B"})
+            self.assertIn("BRK-B", pedir.call_args.args[0])
+            # Otra página web no puede hacer que se descarguen activos ajenos.
+            cliente.get("/api/sectores", params={"tickers": "ZZZ"}, headers={"Sec-Fetch-Site": "cross-site"})
+            self.assertNotIn("ZZZ", pedir.call_args.args[0])
         comp = {"ntfy_pos_alcance": "Por sector", "ntfy_pos_sectores": ["Energía"], "grabar_vivo_alcance": "Por sector",
                 "grabar_vivo_sectores": ["Energía", "Tecnología"], "filtro_filas_modo": "Por sector", "filtro_filas_sectores": ["Salud"]}
         propias = {f"ntfy_{a}{k}": v for a in ("", "desac_", "diverg_", "mov_") for k, v in (("alcance", "Por sector"), ("sectores", ["Servicios públicos"]))}

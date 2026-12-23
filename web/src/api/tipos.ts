@@ -777,6 +777,7 @@ export interface FiltrosDiario {
   hasta: string;
   tickers: string[];
   motivos: string[];
+  sectores: string[];
   tipo: string;
   usarFavoritos: boolean;
 }
@@ -867,6 +868,7 @@ export interface VistaPosiciones {
     estadisticas?: EstadisticasDiario | null;
     opciones_tickers: string[];
     opciones_motivos: string[];
+    opciones_sectores?: string[];
     favoritos: string[];
   };
 }
