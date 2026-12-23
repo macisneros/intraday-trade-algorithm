@@ -18,7 +18,6 @@ import {
   TextInput,
   Title,
   Tooltip,
-  UnstyledButton,
 } from '@mantine/core';
 import {
   cerrarMasivoEodApi,
@@ -71,8 +70,6 @@ import {
   cssAObjeto,
   nivelAviso,
   notaSalida,
-  ordenarPor,
-  valorFiltroDiario,
   vistaDiario,
   sinEscapes,
 } from './formato';
@@ -287,31 +284,30 @@ function TarjetaAlertaSalida({
   );
 }
 
+/** Ya se filtran arriba del Diario (periodo, ticker, tipo y motivo), que además cambia tarjetas, curva y CSV. */
+const FILTROS_DE_ARRIBA = ['Salida NY', 'Ticker', 'Tipo', 'Motivo'];
+
 const columnasMenu = (filas: { fila: Record<string, unknown> }[] | undefined) =>
   Object.keys(filas?.[0]?.fila ?? {}).map((c) => ({ id: c, etiqueta: c }));
 
-/** Tabla con celdas ya formateadas por la API y sus colores; soporta orden y selección múltiple opcional. */
+/** Tabla con celdas ya formateadas por la API y sus colores, con selección múltiple opcional (el orden va por su menú). */
 function TablaPos({
   filas,
   ayudas = {},
   etiqueta,
-  ordenable = true,
   seleccionadas,
   onCambiarSeleccion,
 }: {
   filas: { fila: Record<string, unknown>; estilos: Record<string, string>; id?: string }[];
   ayudas?: Record<string, string>;
   etiqueta: string;
-  ordenable?: boolean;
   seleccionadas?: string[];
   onCambiarSeleccion?: (ids: string[]) => void;
 }) {
-  const [orden, setOrden] = useState<{ col: string | null; dir: 'asc' | 'desc' }>({ col: null, dir: 'desc' });
   const columnas = filas.length ? Object.keys(filas[0].fila) : [];
-  const vista = useMemo(() => ordenarPor(filas, orden.col, orden.dir), [filas, orden]);
   const seleccionable = Boolean(seleccionadas && onCambiarSeleccion);
   const setSel = useMemo(() => new Set(seleccionadas ?? []), [seleccionadas]);
-  const idsVista = useMemo(() => vista.map((f) => f.id).filter((id): id is string => Boolean(id)), [vista]);
+  const idsVista = useMemo(() => filas.map((f) => f.id).filter((id): id is string => Boolean(id)), [filas]);
   const todasSel = seleccionable && idsVista.length > 0 && idsVista.every((id) => setSel.has(id));
   const algunaSel = seleccionable && idsVista.some((id) => setSel.has(id)) && !todasSel;
 
@@ -332,19 +328,7 @@ function TablaPos({
               </Table.Th>
             ) : null}
             {columnas.map((c) => {
-              const titulo = ordenable ? (
-                <UnstyledButton
-                  className="th-orden"
-                  onClick={() =>
-                    setOrden((o) => (o.col !== c ? { col: c, dir: 'desc' } : o.dir === 'desc' ? { col: c, dir: 'asc' } : { col: null, dir: 'desc' }))
-                  }
-                >
-                  {c}
-                  {orden.col === c ? (orden.dir === 'desc' ? ' ↓' : ' ↑') : ''}
-                </UnstyledButton>
-              ) : (
-                <span>{c}</span>
-              );
+              const titulo = <span>{c}</span>;
               return (
                 <Table.Th key={c}>
                   {ayudas[c] ? (
@@ -360,7 +344,7 @@ function TablaPos({
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
-          {vista.map((f, i) => {
+          {filas.map((f, i) => {
             const idFila = f.id;
             return (
               <Table.Tr key={idFila ?? i}>
@@ -486,7 +470,7 @@ export function CurvaGanancia({ puntos }: { puntos: VistaPosiciones['diario']['c
                 {enCapital ? `Capital: ${usd2(ys[i])}` : `Acumulado: ${p.acumulado < 0 ? '' : '+'}${usd2(p.acumulado)}`}
               </Text>
               {enCapital && i > 0 ? (
-                <Text size="xs">{`Ganado hasta aquí: ${p.acumulado < 0 ? '' : '+'}${usd2(p.acumulado)}`}</Text>
+                <Text size="xs">{`Ganado hasta aquí: ${p.acumulado < 0 ? '' : '+'}${usd2(p.acumulado)}${p.acumulado_pct ? ` (${p.acumulado_pct} de la cuenta)` : ''}`}</Text>
               ) : null}
               {p.detalle.split(' · ').map((l) => (
                 <Text key={l} size="xs">
@@ -528,7 +512,6 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   const [confirmarBorrarAb, setConfirmarBorrarAb] = useState(false);
   const [menuAbiertas, setMenuAbiertas] = useEstadoMenuTabla('pos_abiertas');
   const [menuCerradas, setMenuCerradas] = useEstadoMenuTabla('pos_cerradas');
-  const [menuSetups, setMenuSetups] = useEstadoMenuTabla('pos_setups');
 
   // Estado Flat EOD
   const [motivoEod, setMotivoEod] = useState('Cierre EOD');
@@ -779,9 +762,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   const d = datos?.diario;
   const porPag = Number(tamCerr);
   const cerradasVista = useMemo(() => vistaDiario(d?.filas ?? [], menuCerradas), [d, menuCerradas]);
-  const setupsVista = useMemo(() => vistaDiario(d?.setups ?? [], menuSetups), [d, menuSetups]);
   const colsCerradas = useMemo(() => columnasMenu(d?.filas), [d]);
-  const colsSetups = useMemo(() => columnasMenu(d?.setups), [d]);
   const totalPag = Math.max(1, Math.ceil(cerradasVista.length / porPag));
   const pagSegura = Math.min(pagCerr, totalPag);
   const filasPag: FilaPos[] = cerradasVista.slice((pagSegura - 1) * porPag, pagSegura * porPag);
@@ -1208,8 +1189,9 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                     tablaKey="pos_cerradas"
                     columnas={colsCerradas}
                     filas={d.filas}
-                    obtenerValor={valorFiltroDiario}
+                    obtenerValor={obtenerValorPos}
                     estado={menuCerradas}
+                    sinFiltro={FILTROS_DE_ARRIBA}
                     onChange={(m) => {
                       setMenuCerradas(m);
                       setPagCerr(1);
@@ -1217,7 +1199,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                     tickersCacheFallback={datos.tickers_cache}
                   />
                   {filasPag.length ? (
-                    <TablaPos filas={filasPag} ayudas={AYUDAS_CERRADAS} etiqueta="Operaciones cerradas" ordenable={false} />
+                    <TablaPos filas={filasPag} ayudas={AYUDAS_CERRADAS} etiqueta="Operaciones cerradas" />
                   ) : (
                     <Alert variant="light">Ninguna operación cerrada cumple los filtros de columna actuales.</Alert>
                   )}
@@ -1262,19 +1244,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                       <Text fw={700} size="sm">
                         Resumen por Setup
                       </Text>
-                      <MenuTabla
-                        tablaKey="pos_setups"
-                        columnas={colsSetups}
-                        filas={d.setups}
-                        obtenerValor={valorFiltroDiario}
-                        estado={menuSetups}
-                        onChange={setMenuSetups}
-                      />
-                      {setupsVista.length ? (
-                        <TablaPos filas={setupsVista} ayudas={AYUDAS_SETUPS} etiqueta="Resumen por Setup del diario" ordenable={false} />
-                      ) : (
-                        <Alert variant="light">Ningún setup cumple los filtros de columna actuales.</Alert>
-                      )}
+                      <TablaPos filas={d.setups} ayudas={AYUDAS_SETUPS} etiqueta="Resumen por Setup del diario" />
                     </>
                   ) : null}
 

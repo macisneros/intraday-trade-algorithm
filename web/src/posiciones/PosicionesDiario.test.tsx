@@ -7,13 +7,11 @@ import {
   CONDICIONES_CIERRE_DEFECTO,
   advertenciasCondicionesCierre,
   cssAObjeto,
-  ordenarPor,
   AYUDAS_CERRADAS,
   AYUDAS_SETUPS,
   vistaDiario,
   sinEscapes,
   validarCondicionesCierre,
-  valorOrden,
 } from './formato';
 
 vi.mock('../api/useEventosWs', () => ({ useEventosWs: () => 'conectado' }));
@@ -210,12 +208,9 @@ const VISTA = {
 };
 
 describe('formato de posiciones', () => {
-  it('convierte estilos, quita escapes, ordena y valida condiciones de cierre', () => {
+  it('convierte estilos, quita escapes y valida condiciones de cierre', () => {
     expect(cssAObjeto('background-color: #7a1c1c; font-weight: 700;')).toEqual({ backgroundColor: '#7a1c1c', fontWeight: '700' });
     expect(sinEscapes('SL (\\$336.50)')).toBe('SL ($336.50)');
-    expect(valorOrden('-$1,200.00')).toBe(-1200);
-    expect(valorOrden('+1.33R')).toBe(1.33);
-    expect(ordenarPor(VISTA.abiertas, 'PnL $', 'asc').map((f) => f.id)).toEqual(['t2', 't1']);
 
     const errY = validarCondicionesCierre({
       ...CONDICIONES_CIERRE_DEFECTO,
@@ -255,13 +250,6 @@ describe('tablas del Diario', () => {
     expect(ids({ flt: [], ord: [{ col: 'Salida NY', asc: true }] })).toEqual(['NOV', 'DIC', 'ENE']);
     expect(ids({ flt: [{ col: 'Salida NY', op: 'contiene', val: '22/12' }], ord: [] })).toEqual(['DIC']);
     expect(ids({ flt: [{ col: 'PnL $', op: '>', val: 0 }], ord: [{ col: 'PnL $', asc: false }] })).toEqual(['NOV', 'ENE']);
-  });
-
-  it('trata ∞ como el Profit Factor más alto', () => {
-    const setups = ['1.50', '∞', '-'].map((pf) => ({ fila: { Setup: pf, 'Profit Factor': pf } }));
-    const pf = (m: Parameters<typeof vistaDiario>[1]) => vistaDiario(setups, m).map((f) => f.fila.Setup);
-    expect(pf({ flt: [], ord: [{ col: 'Profit Factor', asc: false }] })).toEqual(['∞', '1.50', '-']);
-    expect(pf({ flt: [{ col: 'Profit Factor', op: '>=', val: 2 }], ord: [] })).toEqual(['∞']);
   });
 
   it('explica todas las columnas que envía la API', () => {
@@ -375,7 +363,7 @@ describe('PosicionesDiario', () => {
         ...VISTA.diario,
         curva: [
           { etiqueta: 'Inicio', acumulado: 0, capital: 20000, detalle: 'Inicio' },
-          { etiqueta: '#1 SKYD', acumulado: 10, capital: 20010, detalle: '#1 SKYD' },
+          { etiqueta: '#1 SKYD', acumulado: 10, acumulado_pct: '+0.05%', capital: 20010, detalle: '#1 SKYD' },
         ],
         capital: {
           valor: '$20,010.00',
@@ -402,6 +390,7 @@ describe('PosicionesDiario', () => {
     expect(await screen.findByRole('img', { name: 'Capital de la cuenta' })).toBeInTheDocument();
     await user.hover(screen.getAllByTestId('punto-curva')[1]);
     expect(await screen.findByText('Capital: $20,010.00')).toBeInTheDocument();
+    expect(screen.getByText('Ganado hasta aquí: +$10.00 (+0.05% de la cuenta)')).toBeInTheDocument();
     expect(screen.getByText(/ya cuentan el resultado de/)).toHaveTextContent('$20,010.00');
     await user.click(screen.getByRole('button', { name: 'No, súmalo' }));
     await waitFor(() => expect(cuerpo('/api/posiciones/cerradas/rellenar-capital')).toEqual({ incluye_ultimo: false }));
@@ -420,7 +409,7 @@ describe('PosicionesDiario', () => {
     const user = userEvent.setup();
     window.localStorage.setItem(
       'warren.tc.pos_cerradas',
-      JSON.stringify({ ord: [], flt: [{ col: 'Ticker', op: 'es', val: ['OTRO'] }] }),
+      JSON.stringify({ ord: [], flt: [{ col: 'Marco', op: 'es', val: ['OTRO'] }] }),
     );
     render(
       <MantineProvider forceColorScheme="dark">
@@ -433,6 +422,18 @@ describe('PosicionesDiario', () => {
     const tabla = await screen.findByRole('table', { name: 'Operaciones cerradas' });
     expect(tabla).toHaveTextContent('SKYD');
     expect(within(tabla).queryByRole('button')).not.toBeInTheDocument();
+    const abiertas = screen.getByRole('table', { name: 'Posiciones abiertas' });
+    expect(within(abiertas).queryByRole('button')).not.toBeInTheDocument();
+    // Lo que ya se filtra arriba del Diario solo se puede ordenar desde el menú.
+    await user.click(screen.getByRole('button', { name: 'Filtros y ordenamiento (pos_cerradas)' }));
+    const opciones = async (nombre: string) => {
+      await user.click(screen.getByRole('textbox', { name: nombre }));
+      const textos = (await screen.findAllByRole('option')).map((o) => o.textContent);
+      await user.keyboard('{Escape}');
+      return textos;
+    };
+    expect(await opciones('Columna de filtro (pos_cerradas)')).not.toContain('Ticker');
+    expect(await opciones('Columna de orden (pos_cerradas)')).toContain('Ticker');
   });
 
   it('permite borrar abiertas seleccionadas con confirmación y ejecutar cierre masivo Flat EOD', async () => {

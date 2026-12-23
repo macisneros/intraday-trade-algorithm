@@ -16,7 +16,6 @@ import {
   TextInput,
   Title,
   Tooltip,
-  UnstyledButton,
 } from '@mantine/core';
 import {
   cambiarSenal,
@@ -26,12 +25,12 @@ import {
   obtenerSenales,
   vaciarSenalesApi,
 } from '../api/cliente';
-import { type DetalleSenal, type FilaRadar, type SenalHistorial, type SenalesResponse } from '../api/tipos';
+import { type DetalleSenal, type SenalHistorial, type SenalesResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { BarraGuardarCache } from '../cache/TickerCache';
 import { renderAyuda } from '../radar/AyudaMarkdown';
-import { estiloVeredicto, ordenarFilas, type DireccionOrden } from '../radar/formato';
+import { estiloVeredicto } from '../radar/formato';
 import { MenuTabla } from '../tablas/MenuTabla';
 import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
@@ -212,7 +211,6 @@ export function SenalesCalibracion({
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
-  const [orden, setOrden] = useState<{ col: string | null; dir: DireccionOrden }>({ col: null, dir: 'desc' });
   const [menuTabla, setMenuTabla] = useEstadoMenuTabla('hist_senales');
   const [pagina, setPagina] = useState(1);
   const [tamano, setTamano] = useState(leerTamanoSenales);
@@ -277,21 +275,16 @@ export function SenalesCalibracion({
     (s: SenalHistorial, col: string) => (s as unknown as Record<string, unknown>)[col],
     [],
   );
-  const vista = useMemo(() => {
-    const conMenu = aplicarFiltrosYOrden(filas, menuTabla, obtenerValorSenal);
-    return orden.col ? (ordenarFilas(conMenu as unknown as FilaRadar[], orden.col, orden.dir) as unknown as SenalHistorial[]) : conMenu;
-  }, [filas, menuTabla, obtenerValorSenal, orden]);
+  const vista = useMemo(
+    () => aplicarFiltrosYOrden(filas, menuTabla, obtenerValorSenal),
+    [filas, menuTabla, obtenerValorSenal],
+  );
   const kpis = useMemo(() => kpisSenales(vista), [vista]);
   const resumen = useMemo(() => resumenPorSetup(vista), [vista]);
   const porPagina = Number(tamano);
   const totalPaginas = Math.max(1, Math.ceil(vista.length / porPagina));
   const paginaSegura = Math.min(pagina, totalPaginas);
   const pag = vista.slice((paginaSegura - 1) * porPagina, paginaSegura * porPagina);
-
-  const alternarOrden = (col: string) => {
-    setOrden((o) => (o.col !== col ? { col, dir: 'desc' } : o.dir === 'desc' ? { col, dir: 'asc' } : { col: null, dir: 'desc' }));
-    setPagina(1);
-  };
 
   // Guarda Operada/Nota y actualiza la fila en pantalla sin esperar a recargar todo.
   const guardar = async (senal: SenalHistorial, cambio: { operada?: boolean; nota?: string }) => {
@@ -442,10 +435,7 @@ export function SenalesCalibracion({
                     {COLUMNAS_SENALES.map((c) => (
                       <Table.Th key={c.id} className={c.id === 'fecha_ny' ? 'col-fija' : undefined}>
                         <Tooltip label={renderAyuda(c.ayuda)} multiline w={320} withArrow openDelay={250}>
-                          <UnstyledButton onClick={() => alternarOrden(c.id)} className="th-orden">
-                            {c.etiqueta}
-                            {orden.col === c.id ? (orden.dir === 'desc' ? ' ↓' : ' ↑') : ''}
-                          </UnstyledButton>
+                          <span>{c.etiqueta}</span>
                         </Tooltip>
                       </Table.Th>
                     ))}

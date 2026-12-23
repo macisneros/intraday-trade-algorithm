@@ -161,28 +161,6 @@ export function sinEscapes(texto: string): string {
   return texto.replace(/\\\$/g, '$');
 }
 
-/** Valor para ordenar celdas ya formateadas: número si se puede leer ("+$1,234.50", "-2.10%", "+1.33R"), si no, texto. */
-export function valorOrden(v: unknown): number | string {
-  const txt = String(v ?? '').trim();
-  if (txt === '' || txt === '-') return '';
-  const limpio = txt.replace(/[$,%R\s]/g, '').replace(/^\+/, '');
-  const n = Number(limpio);
-  return Number.isFinite(n) && /\d/.test(limpio) ? n : txt.toLowerCase();
-}
-
-export function ordenarPor<T extends { fila: Record<string, unknown> }>(filas: T[], col: string | null, dir: 'asc' | 'desc'): T[] {
-  if (!col) return filas;
-  const signo = dir === 'asc' ? 1 : -1;
-  return [...filas].sort((a, b) => {
-    const va = valorOrden(a.fila[col]);
-    const vb = valorOrden(b.fila[col]);
-    if (va === '' && vb !== '') return 1;
-    if (vb === '' && va !== '') return -1;
-    if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * signo;
-    return String(va).localeCompare(String(vb)) * signo;
-  });
-}
-
 /** Ayudas de las columnas de «📌 Posiciones Abiertas» (las mismas de Streamlit). */
 export const AYUDAS_ABIERTAS: Record<string, string> = {
   Ticker: 'Símbolo bursátil del activo de esta posición abierta.',
@@ -237,21 +215,15 @@ export const AYUDAS_SETUPS: Record<string, string> = {
 
 type FilaDiario = { fila: Record<string, unknown>; detalle?: { salida_ts?: string } };
 
-/** Valor de una celda del Diario para filtrar: lo que se ve, con «∞» como el número más alto. */
-export function valorFiltroDiario(f: FilaDiario, col: string): unknown {
-  const v = f.fila[col];
-  return v === '∞' ? 1e12 : v;
-}
-
 /** Valor para ordenar: la salida va por su fecha completa (lo que se ve, «22/12», no lleva el año). */
-export function valorOrdenDiario(f: FilaDiario, col: string): unknown {
-  return col === 'Salida NY' && f.detalle?.salida_ts ? f.detalle.salida_ts : valorFiltroDiario(f, col);
+function valorOrdenDiario(f: FilaDiario, col: string): unknown {
+  return col === 'Salida NY' && f.detalle?.salida_ts ? f.detalle.salida_ts : f.fila[col];
 }
 
-/** Filtros y orden del menú «🎛️ Filtros y orden» en las tablas del Diario. */
+/** Filtros y orden del menú «🎛️ Filtros y orden» en las operaciones cerradas del Diario. */
 export function vistaDiario<T extends FilaDiario>(filas: readonly T[], menu: EstadoMenuTabla): T[] {
   return aplicarFiltrosYOrden(
-    aplicarFiltrosYOrden(filas, { flt: menu.flt, ord: [] }, valorFiltroDiario),
+    aplicarFiltrosYOrden(filas, { flt: menu.flt, ord: [] }, (f, col) => f.fila[col]),
     { flt: [], ord: menu.ord },
     valorOrdenDiario,
   );

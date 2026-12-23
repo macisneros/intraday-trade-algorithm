@@ -11,7 +11,6 @@ const TABLAS_CONFIG_VALIDAS = new Set([
   'hist_senales',
   'pos_abiertas',
   'pos_cerradas',
-  'pos_setups',
   'portafolio',
 ]);
 

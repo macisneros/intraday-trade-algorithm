@@ -72,13 +72,6 @@ TABLAS_CON_MENU: dict[str, dict] = {
         "nombre_corto": "Operaciones Cerradas",
         "permitir_tickers_extra": True,
     },
-    "pos_setups": {
-        "sec_id": "tabla_pos_setups",
-        "clave_cfg": "tc_pos_setups",
-        "etiqueta_chunckie": "📒 Filtros/Orden: Resumen por Setup",
-        "nombre_corto": "Resumen por Setup",
-        "permitir_tickers_extra": False,
-    },
     "portafolio": {
         "sec_id": "tabla_portafolio",
         "clave_cfg": "tc_portafolio",

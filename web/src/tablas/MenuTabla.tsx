@@ -37,6 +37,8 @@ interface Props<T> {
   /** Con «Tickers precargados (caché)», agrega automáticamente regla Ticker contiene <caché>. */
   autofiltroCache?: boolean;
   tickersCacheFallback?: readonly string[];
+  /** Columnas que solo se ordenan, porque la pantalla ya tiene su propio filtro para ellas. */
+  sinFiltro?: readonly string[];
 }
 
 export function MenuTabla<T>({
@@ -48,6 +50,7 @@ export function MenuTabla<T>({
   onChange,
   autofiltroCache = false,
   tickersCacheFallback,
+  sinFiltro,
 }: Props<T>) {
   const [abierto, setAbierto] = useState(false);
   const [colOrd, setColOrd] = useState<string>(columnas[0]?.id ?? '');
@@ -65,7 +68,8 @@ export function MenuTabla<T>({
   }, [columnas]);
 
   const colOrdSegura = mapaEtiquetas.has(colOrd) ? colOrd : (columnas[0]?.id ?? '');
-  const colFltSegura = mapaEtiquetas.has(colFlt) ? colFlt : (columnas[0]?.id ?? '');
+  const colsFiltro = columnas.filter((c) => !sinFiltro?.includes(c.id));
+  const colFltSegura = colsFiltro.some((c) => c.id === colFlt) ? colFlt : (colsFiltro[0]?.id ?? '');
   const tipoFlt = useMemo(
     () => (colFltSegura ? detectarTipoColumna(filas, obtenerValor, colFltSegura) : 'texto'),
     [filas, obtenerValor, colFltSegura],
@@ -227,7 +231,7 @@ export function MenuTabla<T>({
                   size="xs"
                   w={170}
                   aria-label={`Columna de filtro (${tablaKey})`}
-                  data={opcionesCols}
+                  data={colsFiltro.map((c) => ({ value: c.id, label: c.etiqueta }))}
                   value={colFltSegura}
                   onChange={(v) => v && setColFlt(v)}
                   searchable

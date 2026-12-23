@@ -33,7 +33,6 @@ CLAVES_IGNORAR_EVAL = frozenset({
     "tc_hist_senales",
     "tc_pos_abiertas",
     "tc_pos_cerradas",
-    "tc_pos_setups",
     "auto_refresh",
     "auto_guardar_config",
     "sync_buffer_seg",

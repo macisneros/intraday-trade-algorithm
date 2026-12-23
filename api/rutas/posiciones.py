@@ -896,7 +896,7 @@ def vista_posiciones(
                 "etiqueta": f"#{i} {tk}",
                 "acumulado": acum,
                 "detalle": f"#{i} {tk} ({str(p.get('direccion', '')).upper()}){' (Parcial)' if p.get('es_parcial') else ''} · "
-                f"Salida: {ts_corto} NY · Motivo: {p.get('motivo_cierre', '-')} · PnL: {_fmt_signed_usd(pnl)}",
+                f"Salida: {ts_corto} NY · Motivo: {p.get('motivo_cierre', '-')} · PnL: {_pnl_con_pct(p)}",
             }
         )
     # 💰 Capital de la cuenta: solo depende del periodo (con otros filtros faltarían cierres de por medio).
@@ -1175,23 +1175,38 @@ def _capital_diario(cerradas: list[dict], periodo: list[dict], capital: float, *
     }, crec
 
 
+def _pnl_con_pct(p: dict) -> str:
+    """«+$203.76 (+1.84%)»: el resultado del cierre, con el mismo % que la columna «PnL %» de la tabla."""
+    usd = _fmt_signed_usd(p.get("pnl_usd_realizado") or 0.0)
+    pct = p.get("pnl_pct_realizado")
+    return f"{usd} ({_fmt_signed_pct(pct)})" if pct is not None else usd
+
+
 def _curva_capital(crec: dict) -> list[dict]:
     """Curva del Diario con el capital que dejó cada cierre, empezando por el que tenías."""
     curva = [{"etiqueta": "Inicio", "acumulado": 0.0, "capital": crec["inicio"], "detalle": "Inicio del periodo"}]
-    acum = 0.0
+    acum, factor = 0.0, 1.0
     for i, (p, movido) in enumerate(crec["puntos"], start=1):
         pnl = float(p.get("pnl_usd_realizado") or 0.0)
         acum = round(acum + pnl, 2)
+        # Lo que creció la cuenta hasta este cierre: en el último, el % de la tarjeta «Capital».
+        factor *= 1.0 + pnl / p[capital_cuenta.CLAVE]["antes"]
         tk = str(p.get("ticker", "-")).upper()
         ts = str(p.get("salida_ts") or "")
         detalle = (
             f"#{i} {tk} ({str(p.get('direccion', '')).upper()}){' (Parcial)' if p.get('es_parcial') else ''} · "
-            f"Salida: {ts[5:16].replace('T', ' ')} NY · Motivo: {p.get('motivo_cierre', '-')} · PnL: {_fmt_signed_usd(pnl)}"
+            f"Salida: {ts[5:16].replace('T', ' ')} NY · Motivo: {p.get('motivo_cierre', '-')} · PnL: {_pnl_con_pct(p)}"
         )
         if abs(movido) >= capital_cuenta.CENTAVO:
             detalle += f" · Antes {'metiste' if movido > 0 else 'sacaste'} o ajustaste {_fmt_signed_usd(movido)}"
         curva.append(
-            {"etiqueta": f"#{i} {tk}", "acumulado": acum, "capital": capital_cuenta.despues(p), "detalle": detalle}
+            {
+                "etiqueta": f"#{i} {tk}",
+                "acumulado": acum,
+                "acumulado_pct": _fmt_signed_pct((factor - 1.0) * 100.0),
+                "capital": capital_cuenta.despues(p),
+                "detalle": detalle,
+            }
         )
     return curva
 

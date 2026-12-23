@@ -73,6 +73,8 @@ describe('SenalesCalibracion', () => {
     );
     const tabla = await screen.findByRole('table', { name: 'Señales registradas' });
     expect(screen.getByText('1/2 (50%)')).toBeInTheDocument();
+    // El orden va solo por el menú: las cabeceras no son botones.
+    expect(within(within(tabla).getAllByRole('row')[0]).queryByRole('button')).not.toBeInTheDocument();
     expect(screen.getByText(/Grabación en vivo activa/)).toBeInTheDocument();
     expect(within(tabla).getByText('📼 Retrospectiva')).toBeInTheDocument();
     await user.click(screen.getByLabelText('Operada AAPL 2026-12-18 10:00'));

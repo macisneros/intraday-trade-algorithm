@@ -175,10 +175,14 @@ class TestApiCapitalCuenta(unittest.TestCase):
         self.assertEqual(d["capital"]["pct"], "+2.01%")
         self.assertIn("empezaste con $20,000.00 · +$19,800.00 que metiste o ajustaste", d["capital"]["detalle"])
         self.assertIn("Antes metiste o ajustaste +$19,800.00", d["curva"][2]["detalle"])
+        # El globo de cada punto: % del cierre (sobre lo invertido) y % de la cuenta, que acaba en el de la tarjeta.
+        self.assertIn("PnL: +$200.00 (+20.00%)", d["curva"][1]["detalle"])
+        self.assertEqual([p.get("acumulado_pct") for p in d["curva"]], [None, "+1.00%", "+2.01%"])
         # Con filtro de activo la tarjeta sigue siendo la de la cuenta; la curva, la de esas operaciones.
         f = self._diario(tickers="MSFT")
         self.assertEqual(f["capital"]["pct"], "+2.01%")
         self.assertNotIn("capital", f["curva"][0])
+        self.assertIn("PnL: +$400.00 (+40.00%)", f["curva"][1]["detalle"])
 
     def test_rellenar_cierres_anteriores(self):
         viejas = (

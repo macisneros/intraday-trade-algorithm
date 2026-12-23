@@ -60,13 +60,19 @@ function formatearCeldaPre(col: string, val: unknown): string {
   return String(val);
 }
 
+/** Ya se filtran encima de la tabla, que además acota la lista de «Enviar gappers al Radar». */
+const FILTROS_DE_ARRIBA = ['Gap_%', 'Vol_Pre'];
+const esDireccionGap = (v: unknown): v is string => (DIRECCIONES_GAP as readonly unknown[]).includes(v);
+const esMinimo = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+
 export function SeccionPreMarket({ onRadarCambiado }: { onRadarCambiado?: () => void } = {}) {
   const [abierto, setAbierto] = usePersistente<string | null>('warren.premarket.abierto', null, esTextoONulo);
   const [universo, setUniverso] = useState<string>(UNIVERSOS[0]);
   const [extras, setExtras] = useState<string>('');
-  const [dirGap, setDirGap] = useState<string>('Todos');
-  const [gapMin, setGapMin] = useState<number>(0);
-  const [volMin, setVolMin] = useState<number>(0);
+  // Se recuerdan al recargar, como los filtros del menú de la tabla.
+  const [dirGap, setDirGap] = usePersistente<string>('warren.premarket.dir_gap', 'Todos', esDireccionGap);
+  const [gapMin, setGapMin] = usePersistente<number>('warren.premarket.gap_min', 0, esMinimo);
+  const [volMin, setVolMin] = usePersistente<number>('warren.premarket.vol_min', 0, esMinimo);
   const [soloRec, setSoloRec] = useState<boolean>(false);
   const [datos, setDatos] = useState<PreMarketResponse | null>(null);
   const [cargando, setCargando] = useState(false);
@@ -289,6 +295,7 @@ export function SeccionPreMarket({ onRadarCambiado }: { onRadarCambiado?: () => 
                   filas={filtradasBase}
                   obtenerValor={(f, col) => f[col]}
                   estado={menuPre}
+                  sinFiltro={FILTROS_DE_ARRIBA}
                   onChange={setMenuPre}
                   autofiltroCache
                 />

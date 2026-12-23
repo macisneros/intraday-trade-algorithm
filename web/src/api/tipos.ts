@@ -838,8 +838,8 @@ export interface VistaPosiciones {
     perdida_bruta: string;
     ganancia_neta: string;
     metricas: MetricaPos[];
-    /** Con `capital`, cada punto es el capital que dejó ese cierre. */
-    curva: { etiqueta: string; acumulado: number; capital?: number; detalle: string }[];
+    /** Con `capital`, cada punto es el capital que dejó ese cierre y `acumulado_pct`, lo que creció la cuenta hasta él. */
+    curva: { etiqueta: string; acumulado: number; acumulado_pct?: string; capital?: number; detalle: string }[];
     /** 💰 Capital de la cuenta en el periodo; null al ver solo ficticias. */
     capital?: CapitalDiario | null;
     filas: FilaPosCerrada[];
