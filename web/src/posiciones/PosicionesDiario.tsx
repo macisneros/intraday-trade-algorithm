@@ -425,7 +425,7 @@ function PreguntaCapital({
 }
 
 /** Curva del Diario: capital de la cuenta o ganancia neta acumulada (verde si se ganó operando, roja si no). */
-export function CurvaGanancia({ puntos }: { puntos: VistaPosiciones['diario']['curva'] }) {
+export function CurvaGanancia({ puntos, parcial = false }: { puntos: VistaPosiciones['diario']['curva']; parcial?: boolean }) {
   if (puntos.length < 2) return null;
   const W = 900;
   const H = 220;
@@ -468,7 +468,7 @@ export function CurvaGanancia({ puntos }: { puntos: VistaPosiciones['diario']['c
           label={
             <>
               <Text size="sm" fw={700}>
-                {enCapital ? `Capital: ${usd2(ys[i])}` : `Acumulado: ${p.acumulado < 0 ? '' : '+'}${usd2(p.acumulado)}`}
+                {enCapital ? `${parcial && i > 0 ? 'Capital solo con estas operaciones' : 'Capital'}: ${usd2(ys[i])}` : `Acumulado: ${p.acumulado < 0 ? '' : '+'}${usd2(p.acumulado)}`}
               </Text>
               {enCapital && i > 0 ? (
                 <Text size="xs">{`Ganado hasta aquí: ${p.acumulado < 0 ? '' : '+'}${usd2(p.acumulado)}${p.acumulado_pct ? ` (${p.acumulado_pct} de la cuenta)` : ''}`}</Text>
@@ -1205,7 +1205,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                     ))}
                   </SimpleGrid>
                   <AnalisisDiario est={d.estadisticas} capital={d.capital} />
-                  <CurvaGanancia puntos={d.curva} />
+                  <CurvaGanancia puntos={d.curva} parcial={d.capital?.parcial} />
                   <MenuTabla
                     tablaKey="pos_cerradas"
                     columnas={sectorCerradas.columnas(colsCerradas)}

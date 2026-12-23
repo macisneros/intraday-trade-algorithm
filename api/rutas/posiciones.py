@@ -919,16 +919,17 @@ def vista_posiciones(
                 f"Salida: {ts_corto} NY · Motivo: {p.get('motivo_cierre', '-')} · PnL: {_pnl_con_pct(p)}",
             }
         )
-    # 💰 Capital de la cuenta: solo depende del periodo (con otros filtros faltarían cierres de por medio).
+    # 💰 Capital de la cuenta. Con filtros de activo, sector o motivo, el crecimiento y la curva son los de esas operaciones.
     capital_diario, crec = (None, None)
     if "fictic" not in str(tipo or "").lower():
         capital_diario, crec = _capital_diario(
             cerradas,
             PositionManager.filtrar_cerradas_por_fechas(cerradas, fecha_desde=d_desde, fecha_hasta=d_hasta),
+            filtradas,
             capital,
             hasta_hoy=d_hasta is None or d_hasta >= hoy,
         )
-        if crec and not tks and not motivos and not sectores and len(crec["puntos"]) == len(con_pnl):
+        if crec and len(crec["puntos"]) == len(con_pnl):
             curva = _curva_capital(crec)
     df_set = PositionManager.resumen_cerradas_por_setup(filtradas)
     setups = []
@@ -1181,8 +1182,10 @@ def diario_csv(
 # ---------------------------------------------------------------------------
 
 
-def _capital_diario(cerradas: list[dict], periodo: list[dict], capital: float, *, hasta_hoy: bool) -> tuple:
-    """💰 (tarjeta «Capital» del Diario, crecimiento del periodo o None si ningún cierre guarda su capital)."""
+def _capital_diario(
+    cerradas: list[dict], periodo: list[dict], filtradas: list[dict], capital: float, *, hasta_hoy: bool
+) -> tuple:
+    """💰 (tarjeta «Capital» del Diario, crecimiento con las operaciones a la vista o None si ninguna guarda su capital)."""
     crec = capital_cuenta.crecimiento(cerradas, periodo, capital if hasta_hoy else None)
     detalle = "cada cierre real lo suma o lo resta"
     if crec:
@@ -1190,8 +1193,17 @@ def _capital_diario(cerradas: list[dict], periodo: list[dict], capital: float, *
         mov = crec["movimientos"]
         if abs(mov) >= capital_cuenta.CENTAVO:
             detalle += f" · {_fmt_signed_usd(mov)} que {'metiste' if mov > 0 else 'sacaste'} o ajustaste"
+    valor = f"${crec['fin'] if crec else float(capital):,.2f}"
+    ids = {p["id"] for p in filtradas}
+    parcial = bool(crec) and any(p["id"] not in ids for p, _ in crec["puntos"])
+    if parcial:
+        cuenta = f"toda la cuenta: {_fmt_signed_pct(crec['pct'])}"
+        crec = capital_cuenta.crecimiento(cerradas, filtradas)
+        suma = sum(float(p["pnl_usd_realizado"]) for p, _ in crec["puntos"]) if crec else 0.0
+        detalle = f"{_fmt_signed_usd(suma)} con estas operaciones · {cuenta}"
     return {
-        "valor": f"${crec['fin'] if crec else float(capital):,.2f}",
+        "valor": valor,
+        "parcial": parcial,
         "pct": _fmt_signed_pct(crec["pct"]) if crec else None,
         "crece": round(crec["pct"], 4) if crec else None,
         "detalle": detalle,
@@ -1207,12 +1219,15 @@ def _pnl_con_pct(p: dict) -> str:
 
 
 def _curva_capital(crec: dict) -> list[dict]:
-    """Curva del Diario con el capital que dejó cada cierre, empezando por el que tenías."""
+    """Curva del Diario en capital: el que tenías más lo que dejó cada cierre (y lo que metiste o sacaste entre ellos).
+
+    Con todos los cierres es el capital que quedó en cada uno; con filtros, el que habría solo con los que se ven."""
     curva = [{"etiqueta": "Inicio", "acumulado": 0.0, "capital": crec["inicio"], "detalle": "Inicio del periodo"}]
-    acum, factor = 0.0, 1.0
+    acum, factor, metido = 0.0, 1.0, 0.0
     for i, (p, movido) in enumerate(crec["puntos"], start=1):
         pnl = float(p.get("pnl_usd_realizado") or 0.0)
         acum = round(acum + pnl, 2)
+        metido += movido
         # Lo que creció la cuenta hasta este cierre: en el último, el % de la tarjeta «Capital».
         factor *= 1.0 + pnl / p[capital_cuenta.CLAVE]["antes"]
         tk = str(p.get("ticker", "-")).upper()
@@ -1228,7 +1243,7 @@ def _curva_capital(crec: dict) -> list[dict]:
                 "etiqueta": f"#{i} {tk}",
                 "acumulado": acum,
                 "acumulado_pct": _fmt_signed_pct((factor - 1.0) * 100.0),
-                "capital": capital_cuenta.despues(p),
+                "capital": round(crec["inicio"] + metido + acum, 2),
                 "detalle": detalle,
             }
         )

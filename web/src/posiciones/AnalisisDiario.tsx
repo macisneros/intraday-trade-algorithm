@@ -246,7 +246,7 @@ export function AnalisisDiario({ est, capital }: { est: EstadisticasDiario | nul
             valor={capital.pct ? `${capital.valor} (${capital.pct})` : capital.valor}
             detalle={capital.detalle}
             c={color(capital.crece)}
-            ayuda="Tu capital de 💼 Gestión de Riesgo: cada cierre real le suma o le resta su resultado. El % es lo que creció tu cuenta operando en el periodo (sin contar lo que metas o saques), sin mirar los filtros de ticker y motivo."
+            ayuda="Tu capital de 💼 Gestión de Riesgo: cada cierre real le suma o le resta su resultado. El % es lo que creció tu cuenta operando en el periodo (sin contar lo que metas o saques). Si filtras por ticker, sector o motivo, es lo que la hicieron crecer solo esas operaciones."
           />
         ) : (
         <Tarjeta

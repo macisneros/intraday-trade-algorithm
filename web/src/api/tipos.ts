@@ -1216,6 +1216,8 @@ export interface CapitalDiario {
   valor: string;
   pct: string | null;
   crece: number | null;
+  /** Los filtros dejan fuera cierres reales del periodo: el % y la curva son solo los de las operaciones a la vista. */
+  parcial?: boolean;
   detalle: string;
   /** Cierres anteriores a que la app guardara el capital: se pregunta una sola vez. */
   pendiente: { n: number; capital: number; ticker: string; pnl: number } | null;

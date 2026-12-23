@@ -178,11 +178,36 @@ class TestApiCapitalCuenta(unittest.TestCase):
         # El globo de cada punto: % del cierre (sobre lo invertido) y % de la cuenta, que acaba en el de la tarjeta.
         self.assertIn("PnL: +$200.00 (+20.00%)", d["curva"][1]["detalle"])
         self.assertEqual([p.get("acumulado_pct") for p in d["curva"]], [None, "+1.00%", "+2.01%"])
-        # Con filtro de activo la tarjeta sigue siendo la de la cuenta; la curva, la de esas operaciones.
+        self.assertFalse(d["capital"]["parcial"])
+        # Con filtro de activo, el % y la curva son los de esas operaciones, sobre el capital que había.
         f = self._diario(tickers="MSFT")
-        self.assertEqual(f["capital"]["pct"], "+2.01%")
-        self.assertNotIn("capital", f["curva"][0])
+        self.assertEqual((f["capital"]["valor"], f["capital"]["pct"], f["capital"]["parcial"]), ("$40,400.00", "+1.00%", True))
+        self.assertEqual(f["capital"]["detalle"], "+$400.00 con estas operaciones · toda la cuenta: +2.01%")
+        self.assertEqual([p["capital"] for p in f["curva"]], [40000.0, 40400.0])
         self.assertIn("PnL: +$400.00 (+40.00%)", f["curva"][1]["detalle"])
+
+    def test_filtros_que_dejan_cierres_fuera(self):
+        self._guardar(_abierta("a"), _abierta("b", "MSFT"), _abierta("c"), _abierta("f", "NVDA", ficticia=True))
+        self._cerrar("a", 120.0)  # +200 → 20.200
+        self.client.put("/api/ajustes", json={"compartidos": {"capital": 25200}})  # metes 5.000
+        self._cerrar("b", 90.0)  # −100 → 25.100
+        self._cerrar("c", 105.0)  # +50 → 25.150
+        self._cerrar("f", 150.0)
+        todo = self._diario(tipo="Solo reales")
+        self.assertEqual([p["capital"] for p in todo["curva"]], [20000.0, 20200.0, 25100.0, 25150.0])
+        # Un filtro que las incluye todas no cambia nada.
+        igual = self._diario(tipo="Solo reales", tickers=["AAPL", "MSFT"])
+        self.assertEqual((igual["curva"], igual["capital"]), (todo["curva"], todo["capital"]))
+        # Sin MSFT: su pérdida no baja la curva y lo que metiste antes de ella no se pierde.
+        f = self._diario(tickers="AAPL")
+        self.assertEqual([p["capital"] for p in f["curva"]], [20000.0, 20200.0, 25250.0])
+        self.assertIn("Antes metiste o ajustaste +$5,000.00", f["curva"][2]["detalle"])
+        self.assertEqual(f["curva"][2]["acumulado_pct"], f["capital"]["pct"])
+        self.assertIn("+$250.00 con estas operaciones", f["capital"]["detalle"])
+        # Solo una ficticia: el capital es el de ahora y no se le atribuye nada.
+        n = self._diario(tickers="NVDA")
+        self.assertEqual((n["capital"]["valor"], n["capital"]["pct"]), ("$25,150.00", None))
+        self.assertNotIn("capital", n["curva"][0])
 
     def test_rellenar_cierres_anteriores(self):
         viejas = (

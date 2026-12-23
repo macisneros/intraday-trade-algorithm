@@ -1,8 +1,8 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PosicionesDiario } from './PosicionesDiario';
+import { CurvaGanancia, PosicionesDiario } from './PosicionesDiario';
 import {
   CONDICIONES_CIERRE_DEFECTO,
   advertenciasCondicionesCierre,
@@ -401,6 +401,7 @@ describe('PosicionesDiario', () => {
     expect(await screen.findByText('Capital: $20,010.00')).toBeInTheDocument();
     expect(screen.getByText('Ganado hasta aquí: +$10.00 (+0.05% de la cuenta)')).toBeInTheDocument();
     expect(screen.getByText(/ya cuentan el resultado de/)).toHaveTextContent('$20,010.00');
+    expect(screen.getByText('Capital: $20,010.00')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'No, súmalo' }));
     await waitFor(() => expect(cuerpo('/api/posiciones/cerradas/rellenar-capital')).toEqual({ incluye_ultimo: false }));
 
@@ -412,6 +413,16 @@ describe('PosicionesDiario', () => {
     await user.click(screen.getByRole('button', { name: /Guardar cambios/ }));
     await waitFor(() => expect(cuerpo('/api/posiciones/cerradas/c1')).toMatchObject({ capital_cierre: 21000 }));
     expect(cuerpo('/api/posiciones/cerradas/c1')).not.toHaveProperty('precio_salida');
+
+    // Con un filtro que deja cierres fuera, el globo dice que el capital es solo con esas operaciones.
+    cleanup();
+    render(
+      <MantineProvider forceColorScheme="dark">
+        <CurvaGanancia puntos={vista.diario.curva} parcial />
+      </MantineProvider>,
+    );
+    await user.hover(screen.getAllByTestId('punto-curva')[1]);
+    expect(await screen.findByText('Capital solo con estas operaciones: $20,010.00')).toBeInTheDocument();
   });
 
   it('filtra las cerradas con su menú y no ordena al pulsar la cabecera', async () => {

@@ -178,13 +178,16 @@ def crecimiento(ops: list[dict] | None, periodo: list[dict] | None, capital_actu
     """Cómo creció la cuenta con los cierres de `periodo` (parte de `ops`); None si ninguno guarda su capital.
 
     {inicio, fin, pct, movimientos, puntos}: `movimientos` es el dinero que metiste, sacaste o ajustaste, y `puntos`, cada
-    cierre con lo que moviste justo antes. `capital_actual`: el de ahora, si el periodo llega hasta hoy."""
+    cierre con lo que moviste desde el anterior de la lista. `capital_actual`: el de ahora, si el periodo llega hasta hoy."""
     ids = {p["id"] for p in periodo or []}
-    puntos, factor, previo = [], 1.0, None
+    puntos, factor, previo, movido = [], 1.0, None, 0.0
     for p in anotados(ops):
         antes = p[CLAVE]["antes"]
+        if puntos:
+            movido += antes - previo
         if p["id"] in ids:
-            puntos.append((p, round(antes - previo, 2) if puntos else 0.0))
+            puntos.append((p, round(movido, 2)))
+            movido = 0.0
             factor *= 1.0 + _pnl(p) / antes
         previo = despues(p)
     if not puntos:
