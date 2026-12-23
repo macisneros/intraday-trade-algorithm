@@ -230,7 +230,8 @@ function AppContenido({
   return (
     <TickerCacheProvider versionAjustes={versionAjustes}>
       <MarcoGlobalProvider versionAjustes={versionAjustes} onCambiado={marcarAjustesCambiados}>
-        <Container size="xl" py="lg">
+        {/* Avanzado: todo el ancho (tablas y gráfico), dejando sitio a las pestañas de los bordes. */}
+        <Container size="xl" fluid={!basico} px={basico ? undefined : { base: 'md', lg: 56 }} py="lg">
           <Stack gap="md">
             <Group justify="space-between" align="center">
               <Group gap="sm" align="center">
