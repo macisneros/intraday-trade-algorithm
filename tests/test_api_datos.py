@@ -10,6 +10,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import unquote
 
 import pandas as pd
 from fastapi.testclient import TestClient
@@ -201,6 +202,15 @@ class TestApiDatos(unittest.TestCase):
             self.assertLess(abs(len(entero.encode()) - sum(p["bytes"] for p in partes.values())), 120)
             r = self.client.get("/api/datos/exportar", params={"secciones": ["operaciones", "capital"]})
             self.assertEqual(self.client.get("/api/datos/exportar", params={"secciones": "x"}).status_code, 422)
+            propuesto = self.client.get("/api/datos/partes").json()["nombre"]
+            for escrito, sale in (
+                ("mi cuenta 25k", "mi cuenta 25k.csv"),
+                ("año.CSV", "año.csv"),
+                ('../a/b:"c"\r\nX: 1', "abcX 1.csv"),
+                ("  ", f"{propuesto}.csv"),
+            ):
+                cab = self.client.get("/api/datos/exportar", params={"secciones": "capital", "nombre": escrito}).headers
+                self.assertEqual(unquote(cab["content-disposition"].split("UTF-8''")[1]), sale)
         with self.en("b"):
             self._preparar_b()
             self.assertEqual(list(self._analizar(r.content.decode("utf-8"))), ["operaciones", "capital"])

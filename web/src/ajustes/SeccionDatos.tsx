@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Button, Checkbox, FileButton, Group, Modal, SegmentedControl, Stack, Text } from '@mantine/core';
+import { Alert, Button, Checkbox, FileButton, Group, Modal, SegmentedControl, Stack, Text, TextInput } from '@mantine/core';
 import {
   analizarImportacion,
   deshacerImportacion,
@@ -29,6 +29,7 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
   const hayCapaBloqueo = useHayCapaBloqueo();
   const [consulta, setConsulta] = useState<Consulta | null>(null);
   const [elegidas, setElegidas] = useState<string[]>([]);
+  const [nombre, setNombre] = useState('');
   const [modoActivos, setModoActivos] = useState<ModoActivos>('anadir');
   const [puedeDeshacer, setPuedeDeshacer] = useState(false);
   const [ocupado, setOcupado] = useState<'exportar' | 'importar' | 'deshacer' | null>(null);
@@ -48,7 +49,8 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
 
   const preguntarExportar = () =>
     void conEspera('exportar', async () => {
-      const partes = await obtenerPartesExportables();
+      const { nombre: propuesto, secciones: partes } = await obtenerPartesExportables();
+      setNombre(propuesto);
       setElegidas(partes.map((p) => p.id));
       setConsulta({ tipo: 'exportar', partes });
     });
@@ -219,6 +221,22 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
           {consulta?.tipo === 'importar' && !disponibles.length && (
             <Text size="sm">Aquí ya tienes todo lo de este archivo.</Text>
           )}
+          {exportando && (
+            <TextInput
+              size="xs"
+              label="Nombre del archivo"
+              value={nombre}
+              maxLength={120}
+              rightSection={
+                <Text size="xs" c="dimmed">
+                  .csv
+                </Text>
+              }
+              rightSectionWidth={42}
+              rightSectionPointerEvents="none"
+              onChange={(e) => setNombre(e.currentTarget.value)}
+            />
+          )}
           {aviso}
           <Group justify="flex-end" gap="xs">
             <Button size="xs" variant="default" disabled={ocupado !== null} onClick={cerrar}>
@@ -229,7 +247,7 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
                 <Button
                   size="xs"
                   component="a"
-                  href={`/api/datos/exportar?${new URLSearchParams(elegidas.map((s) => ['secciones', s])).toString()}`}
+                  href={`/api/datos/exportar?${new URLSearchParams([...elegidas.map((s) => ['secciones', s]), ['nombre', nombre.trim()]]).toString()}`}
                   download
                   onClick={cerrar}
                 >

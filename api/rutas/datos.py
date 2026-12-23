@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
 from typing import Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -25,25 +27,39 @@ class ImportarBody(ArchivoBody):
     modo_activos: Literal["anadir", "reemplazar"] = "anadir"
 
 
+def _nombre_propuesto() -> str:
+    return f"warren_{datetime.now(TZ_NY):%Y-%m-%d}"
+
+
+def _nombre_archivo(nombre: str) -> str:
+    """El nombre escrito, sin lo que un archivo no admite (en Windows o macOS) y con una sola extensión .csv."""
+    limpio = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]', "", nombre).strip()
+    limpio = re.sub(r"(\.csv)+$", "", limpio, flags=re.IGNORECASE).strip(" .")
+    return f"{limpio or _nombre_propuesto()}.csv"
+
+
 @router.get("/partes")
 def partes() -> dict:
-    """Qué se puede exportar: cuánto hay de cada cosa y cuánto ocuparía en el archivo."""
-    return {"secciones": exportar_importar.partes_exportables()}
+    """Qué se puede exportar (cuánto hay de cada cosa y cuánto ocuparía) y el nombre propuesto para el archivo."""
+    return {"nombre": _nombre_propuesto(), "secciones": exportar_importar.partes_exportables()}
 
 
 @router.get("/exportar")
-def exportar(secciones: list[str] | None = Query(default=None)) -> Response:
+def exportar(
+    secciones: list[str] | None = Query(default=None),
+    nombre: str = Query(default="", max_length=150),
+) -> Response:
     """CSV con las partes elegidas de la información de la app, o con todas (nunca el tema de ntfy)."""
     try:
         contenido = exportar_importar.exportar(secciones)
     except exportar_importar.ErrorImportacion as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    nombre = f"warren_{datetime.now(TZ_NY):%Y-%m-%d}.csv"
+    archivo = quote(_nombre_archivo(nombre))
     return Response(
         # Con BOM para que Excel muestre bien los acentos.
         content=contenido.encode("utf-8-sig"),
         media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="{nombre}"', "Cache-Control": "no-store"},
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{archivo}", "Cache-Control": "no-store"},
     )
 
 

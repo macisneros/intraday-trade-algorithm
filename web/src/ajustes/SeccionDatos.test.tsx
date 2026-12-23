@@ -55,6 +55,7 @@ describe('SeccionDatos', () => {
     montar({
       '/api/datos/partes': {
         cuerpo: {
+          nombre: 'warren_2026-12-23',
           secciones: [
             { id: 'diario', etiqueta: '📒 Diario de operaciones cerradas', detalle: '4 operaciones', bytes: 4096 },
             { id: 'ajustes', etiqueta: '⚙️ Ajustes', detalle: '', bytes: 500 },
@@ -70,7 +71,13 @@ describe('SeccionDatos', () => {
     expect(screen.getByText('menos de 1 KB')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('checkbox', { name: /Señales/ }));
     const enlace = screen.getByRole('link', { name: 'Exportar (4 KB)' });
-    expect(enlace).toHaveAttribute('href', '/api/datos/exportar?secciones=diario&secciones=ajustes');
+    const partes = '/api/datos/exportar?secciones=diario&secciones=ajustes';
+    expect(enlace).toHaveAttribute('href', `${partes}&nombre=warren_2026-12-23`);
+    // El nombre propuesto se puede cambiar.
+    const campo = screen.getByLabelText('Nombre del archivo');
+    expect(campo).toHaveValue('warren_2026-12-23');
+    fireEvent.change(campo, { target: { value: 'mi cuenta' } });
+    expect(enlace).toHaveAttribute('href', `${partes}&nombre=mi+cuenta`);
     // «Todo» marca y desmarca de una vez; sin nada elegido no hay descarga.
     fireEvent.click(screen.getByRole('checkbox', { name: 'Todo' }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Todo' }));

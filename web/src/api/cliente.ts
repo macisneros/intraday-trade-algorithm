@@ -670,9 +670,9 @@ export async function eliminarPresetApi(nombre: string): Promise<{ ok: boolean; 
   return (await res.json()) as { ok: boolean; nombre: string; total: number };
 }
 
-/** 📦 Qué se puede exportar y cuánto pesa cada parte. */
-export async function obtenerPartesExportables(): Promise<ParteExportable[]> {
-  return (await fetchJson<{ secciones: ParteExportable[] }>('/api/datos/partes')).secciones;
+/** 📦 Qué se puede exportar, cuánto pesa cada parte y el nombre propuesto para el archivo. */
+export async function obtenerPartesExportables(): Promise<{ nombre: string; secciones: ParteExportable[] }> {
+  return fetchJson<{ nombre: string; secciones: ParteExportable[] }>('/api/datos/partes');
 }
 
 /** 📦 Qué trae un archivo exportado y qué cambiaría aquí, sin tocar nada. */
