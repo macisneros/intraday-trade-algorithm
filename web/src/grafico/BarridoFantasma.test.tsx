@@ -45,6 +45,7 @@ describe('BarridoFantasma', () => {
     await user.click(screen.getByRole('button', { name: 'Barrer' }));
     await waitFor(() => expect(urls()).toEqual(['/api/grafico/AAPL/5m/barrido', '/api/grafico/AAPL/5m/barrido']));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Barrer' })).toBeEnabled());
+    expect(screen.queryByRole('button', { name: '↻ Automático' })).not.toBeInTheDocument();
 
     const desde = screen.getByLabelText('Desde (barrido)');
     await user.clear(desde);
@@ -67,6 +68,15 @@ describe('BarridoFantasma', () => {
     expect(screen.getByText(/cierre ahí desde \$100.20/)).toBeInTheDocument();
     await user.click(screen.getByLabelText('Poner la vela fantasma en $101.00'));
     expect(onElegir).toHaveBeenCalledWith(101);
+
+    // Con un rango propio (aunque no sea válido) se puede volver al automático, y «Barrer» lo sigue usando.
+    await user.clear(paso);
+    await user.click(screen.getByRole('button', { name: '↻ Automático' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '↻ Automático' })).not.toBeInTheDocument());
+    expect(desde).toHaveValue('$99');
+    expect(paso).toHaveValue('$1');
+    await user.click(screen.getByRole('button', { name: 'Barrer' }));
+    await waitFor(() => expect(urls().slice(3)).toEqual(['/api/grafico/AAPL/5m/barrido', '/api/grafico/AAPL/5m/barrido']));
 
     rerender(pinta(1600));
     await waitFor(() => expect(screen.getByText(/ya cerró: vuelve a barrer/)).toBeInTheDocument());

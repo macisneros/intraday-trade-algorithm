@@ -27,7 +27,7 @@ interface Props {
 
 /** 📏 Prueba de una vez todos los cierres de un rango y enseña dónde cambian el veredicto y la confluencia.
  * Barre al abrirse, con el mismo rango automático que las tablas del Radar (centrado en el precio actual y casi sin
- * dejar nada fuera), y lo sigue usando en cada «Barrer» hasta que escribas tú algún número. */
+ * dejar nada fuera), y lo sigue usando en cada «Barrer» hasta que escribas tú algún número; «↻ Automático» vuelve a él. */
 export function BarridoFantasma({ ticker, marco, sugerido, vela, precio, onElegir, onRango }: Props) {
   const [desde, setDesde] = useState<number | string>(sugerido.desde);
   const [hasta, setHasta] = useState<number | string>(sugerido.hasta);
@@ -59,8 +59,7 @@ export function BarridoFantasma({ ticker, marco, sugerido, vela, precio, onElegi
   }, [valido, desde, hasta, onRango]);
   useEffect(() => () => onRango(null), [onRango]);
 
-  const barrer = async () => {
-    const automatico = !aMano;
+  const barrer = async (automatico = !aMano) => {
     if (!automatico && (!numeros || problema)) return;
     ctrlRef.current?.abort();
     const ctrl = new AbortController();
@@ -73,6 +72,7 @@ export function BarridoFantasma({ ticker, marco, sugerido, vela, precio, onElegi
         setDesde(r.puntos[0].precio);
         setHasta(r.puntos[r.puntos.length - 1].precio);
         if (r.paso !== null) setPaso(r.paso);
+        setAMano(false);
       }
       setRes({ ...r, hora: new Date().toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) });
     } catch (e) {
@@ -122,6 +122,13 @@ export function BarridoFantasma({ ticker, marco, sugerido, vela, precio, onElegi
         <Button size="xs" color="violet" loading={cargando} disabled={Boolean(problema)} onClick={() => void barrer()}>
           Barrer
         </Button>
+        {aMano ? (
+          <Tooltip label="Pone el rango según el precio de ahora y barre" withArrow>
+            <Button size="xs" variant="light" color="violet" disabled={cargando} onClick={() => void barrer(true)}>
+              ↻ Automático
+            </Button>
+          </Tooltip>
+        ) : null}
         <Text size="xs" c={problema ? 'orange' : 'dimmed'} pb={7}>
           {problema ?? `${cuantos} precios · unos ${Math.max(1, Math.round(cuantos * SEG_POR_PRECIO))} s`}
         </Text>
