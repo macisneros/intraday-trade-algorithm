@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Accordion, Alert, Paper, SegmentedControl, SimpleGrid, Stack, Table, Text, Tooltip } from '@mantine/core';
-import type { EstadisticasDiario, ExcursionDiario, GrupoDiario } from '../api/tipos';
+import type { CapitalDiario, EstadisticasDiario, ExcursionDiario, GrupoDiario } from '../api/tipos';
 import { renderAyuda } from '../radar/AyudaMarkdown';
 
 /**
@@ -180,7 +180,7 @@ function TablaExcursion({ filas }: { filas: ExcursionDiario[] }) {
   );
 }
 
-export function AnalisisDiario({ est }: { est: EstadisticasDiario | null | undefined }) {
+export function AnalisisDiario({ est, capital }: { est: EstadisticasDiario | null | undefined; capital?: CapitalDiario | null }) {
   const [vista, setVista] = useState<Vista>('hora');
   if (!est) return null;
   const t = est.totales;
@@ -240,6 +240,15 @@ export function AnalisisDiario({ est }: { est: EstadisticasDiario | null | undef
   return (
     <Stack gap="sm">
       <SimpleGrid cols={{ base: 2, md: 3 }}>
+        {capital ? (
+          <Tarjeta
+            titulo="Capital"
+            valor={capital.pct ? `${capital.valor} (${capital.pct})` : capital.valor}
+            detalle={capital.detalle}
+            c={color(capital.crece)}
+            ayuda="Tu capital de 💼 Gestión de Riesgo: cada cierre real le suma o le resta su resultado. El % es lo que creció tu cuenta operando en el periodo (sin contar lo que metas o saques), sin mirar los filtros de ticker y motivo."
+          />
+        ) : (
         <Tarjeta
           titulo="Expectativa por operación"
           valor={conPct(usd(t.expectativa_usd), t.expectativa_pct)}
@@ -247,6 +256,7 @@ export function AnalisisDiario({ est }: { est: EstadisticasDiario | null | undef
           c={color(t.expectativa_usd)}
           ayuda="Lo que ganas de media cada vez que operas (PnL total ÷ operaciones). Positiva = tu forma de operar gana a la larga. Es la cifra más importante del diario. El % es sobre el dinero invertido en las operaciones."
         />
+        )}
         <Tarjeta
           titulo="Ganancia media / Pérdida media"
           valor={`${conPct(usd(t.ganancia_media), t.ganancia_media_pct)} / ${conPct(usd(t.perdida_media), t.perdida_media_pct)}`}
@@ -258,7 +268,7 @@ export function AnalisisDiario({ est }: { est: EstadisticasDiario | null | undef
           valor={
             t.drawdown.usd > 0
               ? conPct(`-$${t.drawdown.usd.toLocaleString('en-US', { minimumFractionDigits: 2 })}`, t.drawdown.pct != null ? -t.drawdown.pct : null)
-              : conPct('$0.00', t.n ? 0 : null)
+              : '$0.00'
           }
           detalle={t.drawdown.usd > 0 ? t.drawdown.fecha : 'sin caídas'}
           c={t.drawdown.usd > 0 ? 'red' : undefined}

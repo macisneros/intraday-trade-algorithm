@@ -143,11 +143,9 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
       setTickersOrig(tks);
       const cap = Number(comp.capital) || 25000;
       const rp = Number(comp.riesgo_pct) || 0.5;
-      const dineroSinGuardar = ed.capital !== ed.dineroOrig[0] || ed.riesgo !== ed.dineroOrig[1];
-      if (!dineroSinGuardar) {
-        setCapital(cap);
-        setRiesgo(rp);
-      }
+      // Por separado: un cierre cambia el capital aunque estés editando el riesgo.
+      if (ed.capital === ed.dineroOrig[0]) setCapital(cap);
+      if (ed.riesgo === ed.dineroOrig[1]) setRiesgo(rp);
       setDineroOrig([cap, rp]);
       setGestionActiva(comp.gestion_riesgo_activa !== false);
       setHorarioExtendido(comp.horario_extendido === true);
@@ -227,6 +225,11 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
   const alcance = String(mv.ntfy_alcance ?? 'General');
   const tickersCambiados = JSON.stringify(tickers) !== JSON.stringify(tickersOrig);
   const dineroCambiado = capital !== dineroOrig[0] || riesgo !== dineroOrig[1];
+  // Solo lo que cambiaste: el capital también lo mueven los cierres.
+  const dineroEditado = {
+    ...(capital !== dineroOrig[0] ? { capital } : {}),
+    ...(riesgo !== dineroOrig[1] ? { riesgo_pct: riesgo } : {}),
+  };
   const tipoTrading: TipoTrading = MARCOS_TIPO.swing.some((m) => m.value === marco) ? 'swing' : 'day';
 
   return (
@@ -314,7 +317,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
               size="xs"
               loading={guardando}
               onClick={() =>
-                void guardar('dinero', { compartidos: { capital, riesgo_pct: riesgo } }, 'Capital y riesgo guardados.', () =>
+                void guardar('dinero', { compartidos: dineroEditado }, 'Capital y riesgo guardados.', () =>
                   setDineroOrig([capital, riesgo]),
                 )
               }

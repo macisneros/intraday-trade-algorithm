@@ -292,6 +292,9 @@ def deshacer_ultimo_preset() -> dict:
         actual = config_persistencia.cargar_configuracion()
         if actual.get("ntfy_tema"):
             cfg_prev["ntfy_tema"] = actual["ntfy_tema"]
+        # Pudo cerrarse una operación desde entonces: el capital es el de ahora.
+        if actual.get("capital"):
+            cfg_prev["capital"] = actual["capital"]
         config_persistencia.guardar_configuracion(cfg_prev)
         foto = motor_estado.leer_foto_config()
         motor_avisado = False

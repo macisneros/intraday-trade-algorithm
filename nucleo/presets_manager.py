@@ -49,8 +49,8 @@ SECCIONES_PRESET: dict[str, dict] = {
     "riesgo": {
         "etiqueta": "💼 Gestión de Riesgo y Stop Loss",
         "claves": (
+            # Sin el capital: es el saldo de tu cuenta y lo mueven los cierres (nucleo/capital_cuenta.py).
             "gestion_riesgo_activa",
-            "capital",
             "riesgo_pct",
             "ratio_rr",
             "exposicion_max_pct",

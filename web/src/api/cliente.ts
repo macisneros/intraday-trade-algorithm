@@ -563,9 +563,16 @@ export async function eliminarPosicionesAbiertasApi(ids: string[], confirmar: bo
 
 export async function editarPosicionCerradaApi(
   posId: string,
-  payload: { motivo_cierre?: string; nota?: string; precio_salida?: number },
+  payload: { motivo_cierre?: string; nota?: string; precio_salida?: number; capital_cierre?: number },
 ): Promise<RespuestaAccionPos> {
   return enviarJson<RespuestaAccionPos>(`/api/posiciones/cerradas/${encodeURIComponent(posId)}`, 'PATCH', payload);
+}
+
+/** 💰 Deduce el capital de los cierres anteriores a que la app lo guardara. */
+export async function rellenarCapitalApi(incluyeUltimo: boolean): Promise<RespuestaAccionPos> {
+  return enviarJson<RespuestaAccionPos>('/api/posiciones/cerradas/rellenar-capital', 'POST', {
+    incluye_ultimo: incluyeUltimo,
+  });
 }
 
 export async function eliminarPosicionesCerradasApi(ids: string[], confirmar: boolean): Promise<RespuestaAccionPos> {

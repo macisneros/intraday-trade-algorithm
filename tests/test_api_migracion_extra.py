@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from api.main import crear_app
 from api.rutas import replay as rutas_replay
 from nucleo import config_persistencia, grafico_calculos, premarket_datos, ticker_cache_disco
+from nucleo.presets_manager import PresetManager
 from signal_history import SignalHistoryManager
 
 
@@ -75,18 +76,24 @@ class TestApiMigracionExtra(unittest.TestCase):
         self.assertNotIn("secreto-super-privado", gl.text)
         self.assertEqual(gl.json()["total"], 1)
 
-        # Cambia capital en config y vuelve a aplicar el Chunckie
+        # Cambia riesgo y capital en config y vuelve a aplicar el Chunckie, que trae un capital de antes
+        cat = PresetManager.cargar_presets()
+        self.assertNotIn("capital", cat["RiesgoBase"]["datos"])
+        cat["RiesgoBase"]["datos"]["capital"] = 11111.0
         cfg = config_persistencia.cargar_configuracion()
+        cfg["riesgo_pct"] = 2.0
         cfg["capital"] = 99000.0
         config_persistencia.guardar_configuracion(cfg)
 
-        ra = self.client.post(
-            "/api/presets/aplicar",
-            json={"nombres": ["RiesgoBase"], "marco": "5m", "activar_secciones": True},
-        )
+        with mock.patch.object(PresetManager, "cargar_presets", return_value=cat):
+            ra = self.client.post(
+                "/api/presets/aplicar",
+                json={"nombres": ["RiesgoBase"], "marco": "5m", "activar_secciones": True},
+            )
         self.assertEqual(ra.status_code, 200, ra.text)
         cfg_despues = config_persistencia.cargar_configuracion()
-        self.assertEqual(float(cfg_despues["capital"]), 30000.0)
+        self.assertEqual(float(cfg_despues["riesgo_pct"]), 0.75)
+        self.assertEqual(float(cfg_despues["capital"]), 99000.0)
         # El secreto original sigue intacto
         self.assertEqual(cfg_despues["ntfy_tema"], "secreto-super-privado")
 
@@ -269,6 +276,7 @@ class TestApiMigracionExtra(unittest.TestCase):
             json={"nombre": "CapaUndo", "secciones": ["riesgo"], "marco": "5m"},
         )
         cfg = config_persistencia.cargar_configuracion()
+        cfg["riesgo_pct"] = 2.0
         cfg["capital"] = 77777.0
         config_persistencia.guardar_configuracion(cfg)
 
@@ -277,12 +285,18 @@ class TestApiMigracionExtra(unittest.TestCase):
             json={"nombres": ["CapaUndo"], "marco": "5m", "activar_secciones": True},
         )
         self.assertEqual(ra.status_code, 200, ra.text)
-        self.assertEqual(float(config_persistencia.cargar_configuracion()["capital"]), 30000.0)
+        cfg = config_persistencia.cargar_configuracion()
+        self.assertEqual(float(cfg["riesgo_pct"]), 0.75)
+        self.assertEqual(float(cfg["capital"]), 77777.0)
+        # Un cierre entre aplicar y deshacer cambia el capital: deshacer no lo devuelve atrás.
+        cfg["capital"] = 78000.0
+        config_persistencia.guardar_configuracion(cfg)
 
         ru = self.client.post("/api/presets/deshacer")
         self.assertEqual(ru.status_code, 200, ru.text)
         cfg_undo = config_persistencia.cargar_configuracion()
-        self.assertEqual(float(cfg_undo["capital"]), 77777.0)
+        self.assertEqual(float(cfg_undo["riesgo_pct"]), 2.0)
+        self.assertEqual(float(cfg_undo["capital"]), 78000.0)
         self.assertEqual(cfg_undo["ntfy_tema"], "secreto-super-privado")
 
         # Restablecer sin confirmar -> 422

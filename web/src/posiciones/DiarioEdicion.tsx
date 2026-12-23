@@ -33,6 +33,7 @@ export function DiarioEdicion({
   const [motivo, setMotivo] = useState<string>('Manual');
   const [nota, setNota] = useState<string>('');
   const [precioSalida, setPrecioSalida] = useState<number>(0);
+  const [capital, setCapital] = useState<number | ''>('');
   const [confirmarUna, setConfirmarUna] = useState<boolean>(false);
 
   const [bulkSel, setBulkSel] = useState<string[]>([]);
@@ -50,12 +51,13 @@ export function DiarioEdicion({
     setBulkSel((prev) => prev.filter((id) => idsValidos.has(id)));
   }, [detalles, selId]);
 
-  const sigSel = sel ? `${sel.id}|${sel.motivo_cierre ?? ''}|${sel.nota ?? ''}|${sel.precio_salida ?? ''}` : '';
+  const sigSel = sel ? `${sel.id}|${sel.motivo_cierre ?? ''}|${sel.nota ?? ''}|${sel.precio_salida ?? ''}|${sel.capital_cierre ?? ''}` : '';
   useEffect(() => {
     if (!sel) return;
     setMotivo(sel.motivo_cierre || 'Manual');
     setNota(sel.nota || '');
     setPrecioSalida(sel.precio_salida ?? 0);
+    setCapital(sel.capital_cierre ?? '');
     setConfirmarUna(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sigSel]);
@@ -116,6 +118,18 @@ export function DiarioEdicion({
                   onChange={(v) => setPrecioSalida(Number(v) || 0)}
                   size="xs"
                 />
+                {sel.ficticia ? null : (
+                  <NumberInput
+                    label="Capital al cerrar ($)"
+                    description="El de tu cuenta justo antes de este cierre. Si lo corriges, también se corrigen los siguientes."
+                    value={capital}
+                    min={1}
+                    decimalScale={2}
+                    thousandSeparator=","
+                    onChange={(v) => setCapital(v === '' ? '' : Number(v) || '')}
+                    size="xs"
+                  />
+                )}
                 <TextInput
                   label="Nota"
                   value={nota}
@@ -133,6 +147,7 @@ export function DiarioEdicion({
                           nota,
                           // Solo si lo cambiaste: con otro precio se recalcula la ganancia.
                           ...(precioSalida > 0 && precioSalida !== sel.precio_salida ? { precio_salida: precioSalida } : {}),
+                          ...(!sel.ficticia && capital !== '' && capital !== (sel.capital_cierre ?? '') ? { capital_cierre: capital } : {}),
                         }),
                       )
                     }

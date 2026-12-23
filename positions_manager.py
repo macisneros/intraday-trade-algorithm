@@ -450,6 +450,13 @@ class PositionManager:
             compras = [dict(h) for h in raw["historial_scale_in"] if isinstance(h, dict)]
             if compras:
                 reg["historial_scale_in"] = compras
+        # 💰 Capital de la cuenta al cerrar (nucleo/capital_cuenta.py), solo si se anotó.
+        cap_cierre = raw.get("capital_cierre")
+        if estado == "CERRADA" and isinstance(cap_cierre, dict):
+            antes = _a_float_opt(cap_cierre.get("antes"))
+            if antes is not None and antes > 0.0:
+                ts_cap = str(cap_cierre.get("ts") or "").strip() or reg["salida_ts"]
+                reg["capital_cierre"] = {"antes": antes, "ts": ts_cap}
         # Cierre parcial: de qué posición salió (salida escalonada, Diario y conteo de operaciones del día).
         if raw.get("es_parcial") and raw.get("posicion_origen_id"):
             reg["es_parcial"] = True
@@ -3064,7 +3071,15 @@ class PositionManager:
 
         tipo_norm = "$" if str(tipo_limite or "%").strip() == "$" else "%"
         val_lim = max(0.0, float(valor_limite or 0.0))
-        cap = max(0.0, float(capital_cuenta or 0.0))
+        # El capital ya suma los cierres de hoy: el límite se mide con el que tenías al empezar el día.
+        sumado_hoy = sum(
+            float(p.get("pnl_usd_realizado") or 0.0)
+            for p in (posiciones_cerradas or [])
+            if isinstance(p, dict)
+            and p.get("capital_cierre")
+            and cls._normalizar_fecha_ny(p["capital_cierre"].get("ts")) == hoy
+        )
+        cap = max(0.0, float(capital_cuenta or 0.0) - sumado_hoy)
         limite_usd = round(val_lim if tipo_norm == "$" else (cap * (val_lim / 100.0)), 2)
 
         pct_consumido = (

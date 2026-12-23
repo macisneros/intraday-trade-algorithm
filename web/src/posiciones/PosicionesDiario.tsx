@@ -23,6 +23,7 @@ import {
 import {
   cerrarMasivoEodApi,
   cerrarPosicionApi,
+  rellenarCapitalApi,
   consultaDiario,
   eliminarPosicionesAbiertasApi,
   ignorarAlertaPosicion,
@@ -37,6 +38,7 @@ import type {
   AlertaSalidaPos,
   AvisoParteEntrada,
   AvisoSalidaEscalonada,
+  CapitalDiario,
   DetallePosAbierta,
   DetallePosCerrada,
   FilaPos,
@@ -389,25 +391,75 @@ function TablaPos({
 }
 
 /** Curva de ganancia neta acumulada (verde si termina en positivo, roja si no), como la de Streamlit. */
+/** 💰 Una sola vez: con la respuesta se deduce el capital de los cierres anteriores a que la app lo guardara. */
+function PreguntaCapital({
+  pendiente: { n, capital, ticker, pnl },
+  onExito,
+  onError,
+}: {
+  pendiente: NonNullable<CapitalDiario['pendiente']>;
+  onExito: (mensaje: string) => void;
+  onError: (mensaje: string) => void;
+}) {
+  const [ocupado, setOcupado] = useState(false);
+  const usd = (v: number) => `$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const responder = async (incluye: boolean) => {
+    setOcupado(true);
+    try {
+      onExito((await rellenarCapitalApi(incluye)).mensaje);
+    } catch (e) {
+      onError(e instanceof Error ? e.message : 'No se pudo guardar el capital.');
+    } finally {
+      setOcupado(false);
+    }
+  };
+  return (
+    <Alert color="blue" variant="light" py={6}>
+      <Group justify="space-between" align="center" gap="xs">
+        <Text size="sm">
+          💰 Para ver cómo crece tu capital con {n === 1 ? 'tu cierre anterior' : `tus ${n} cierres anteriores`}: ¿los <b>{usd(capital)}</b>{' '}
+          ya cuentan el resultado de <b>{ticker}</b> ({pnl < 0 ? '-' : '+'}
+          {usd(pnl)})?
+        </Text>
+        <Group gap="xs">
+          <Button size="compact-xs" loading={ocupado} onClick={() => void responder(true)}>
+            Sí
+          </Button>
+          <Button size="compact-xs" variant="light" loading={ocupado} onClick={() => void responder(false)}>
+            {pnl < 0 ? 'No, réstalo' : 'No, súmalo'}
+          </Button>
+        </Group>
+      </Group>
+    </Alert>
+  );
+}
+
 export function CurvaGanancia({ puntos }: { puntos: VistaPosiciones['diario']['curva'] }) {
   if (puntos.length < 2) return null;
   const W = 900;
   const H = 220;
   const pad = { l: 64, r: 12, t: 12, b: 28 };
-  const ys = puntos.map((p) => p.acumulado);
-  const yMin = Math.min(0, ...ys);
-  const yMax = Math.max(0, ...ys);
+  // 💰 Si cada cierre guarda su capital, la curva va en capital y parte del que tenías; si no, desde $0.
+  const enCapital = puntos.every((p) => p.capital != null);
+  const ys = puntos.map((p) => (enCapital ? (p.capital as number) : p.acumulado));
+  const base = enCapital ? ys[0] : 0;
+  const yMin = Math.min(base, ...ys);
+  const yMax = Math.max(base, ...ys);
   const rango = yMax - yMin || 1;
   const x = (i: number) => pad.l + (i * (W - pad.l - pad.r)) / (puntos.length - 1);
   const y = (v: number) => pad.t + ((yMax - v) * (H - pad.t - pad.b)) / rango;
-  const positivo = ys[ys.length - 1] >= 0;
+  // El color lo da lo ganado operando (lo que metas o saques de la cuenta no cuenta).
+  const positivo = puntos[puntos.length - 1].acumulado >= 0;
   const color = positivo ? '#00c853' : '#ff1744';
-  const linea = puntos.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.acumulado).toFixed(1)}`).join(' ');
-  const area = `${linea} L${x(puntos.length - 1).toFixed(1)},${y(0).toFixed(1)} L${x(0).toFixed(1)},${y(0).toFixed(1)} Z`;
+  const linea = ys.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+  const area = `${linea} L${x(puntos.length - 1).toFixed(1)},${y(base).toFixed(1)} L${x(0).toFixed(1)},${y(base).toFixed(1)} Z`;
   const fmt = (v: number) => `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
+  const usd2 = (v: number) =>
+    `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const radioHover = Math.max(4, Math.min(18, (x(1) - x(0)) / 2));
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="Ganancia neta acumulada">
-      <line x1={pad.l} x2={W - pad.r} y1={y(0)} y2={y(0)} stroke="rgba(160,170,185,0.5)" strokeDasharray="3 4" />
+    <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label={enCapital ? 'Capital de la cuenta' : 'Ganancia neta acumulada'}>
+      <line x1={pad.l} x2={W - pad.r} y1={y(base)} y2={y(base)} stroke="rgba(160,170,185,0.5)" strokeDasharray="3 4" />
       <text x={pad.l - 6} y={y(yMax) + 4} textAnchor="end" fontSize="11" fill="#9aa0a6">
         {fmt(yMax)}
       </text>
@@ -417,9 +469,33 @@ export function CurvaGanancia({ puntos }: { puntos: VistaPosiciones['diario']['c
       <path d={area} fill={positivo ? 'rgba(0,200,83,0.14)' : 'rgba(255,23,68,0.14)'} />
       <path d={linea} fill="none" stroke={color} strokeWidth={2.4} />
       {puntos.map((p, i) => (
-        <circle key={i} cx={x(i)} cy={y(p.acumulado)} r={3.5} fill={color}>
-          <title>{`${p.detalle}\nAcumulado: ${p.acumulado >= 0 ? '+' : '-'}$${Math.abs(p.acumulado).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</title>
-        </circle>
+        <Tooltip
+          key={i}
+          multiline
+          withArrow
+          events={{ hover: true, focus: true, touch: true }}
+          label={
+            <>
+              <Text size="sm" fw={700}>
+                {enCapital ? `Capital: ${usd2(ys[i])}` : `Acumulado: ${p.acumulado < 0 ? '' : '+'}${usd2(p.acumulado)}`}
+              </Text>
+              {enCapital && i > 0 ? (
+                <Text size="xs">{`Ganado hasta aquí: ${p.acumulado < 0 ? '' : '+'}${usd2(p.acumulado)}`}</Text>
+              ) : null}
+              {p.detalle.split(' · ').map((l) => (
+                <Text key={l} size="xs">
+                  {l}
+                </Text>
+              ))}
+            </>
+          }
+        >
+          <g style={{ cursor: 'pointer' }} data-testid="punto-curva">
+            {/* Zona amplia e invisible: no hace falta acertar justo en el punto. */}
+            <circle cx={x(i)} cy={y(ys[i])} r={radioHover} fill="transparent" />
+            <circle cx={x(i)} cy={y(ys[i])} r={4} fill={color} />
+          </g>
+        </Tooltip>
       ))}
       {puntos.length <= 12
         ? puntos.map((p, i) => (
@@ -1106,12 +1182,15 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                 </Alert>
               ) : (
                 <>
+                  {d.capital?.pendiente ? (
+                    <PreguntaCapital pendiente={d.capital.pendiente} onExito={(msg) => alExito(msg, 'success')} onError={alError} />
+                  ) : null}
                   <SimpleGrid cols={{ base: 2, md: 3 }}>
                     {d.metricas.map((m) => (
                       <Metrica key={m.titulo} m={m} />
                     ))}
                   </SimpleGrid>
-                  <AnalisisDiario est={d.estadisticas} />
+                  <AnalisisDiario est={d.estadisticas} capital={d.capital} />
                   <CurvaGanancia puntos={d.curva} />
                   <TablaPos filas={filasPag} ayudas={AYUDAS_CERRADAS} etiqueta="Operaciones cerradas" />
                   <BarraGuardarCache

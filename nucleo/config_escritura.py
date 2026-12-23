@@ -632,6 +632,19 @@ def _cargar_marco_en_cfg(cfg: dict, nuevo: str) -> None:
     cfg["marco"] = nuevo
 
 
+def sumar_al_capital(delta: float) -> tuple[float, float]:
+    """💰 Suma (o resta) el resultado de un cierre al capital de 💼 Gestión de Riesgo. Devuelve (antes, después).
+
+    No pasa por los límites del control: una pérdida puede dejarlo por debajo del mínimo que se puede escribir."""
+    with _LOCK:
+        antes = float(config_persistencia.cargar_configuracion().get("capital") or 0.0)
+        despues = max(1.0, round(antes + float(delta), 2))
+        config_persistencia.guardar_claves({"capital": despues})
+        _actualizar_foto_motor({"capital": despues}, None, {})
+        motor_estado.marcar_config_externa("api")
+    return antes, despues
+
+
 def foto_desde_config(cfg: dict, foto: dict) -> dict:
     """Foto del motor para una configuración completa del archivo (restablecer o deshacer un Chunckie).
 
@@ -661,7 +674,7 @@ def foto_desde_config(cfg: dict, foto: dict) -> dict:
 
 
 def restablecer_valores_por_defecto(*, conservar_tickers: bool = True) -> dict:
-    """Restablece la configuración a valores por defecto conservando siempre `ntfy_tema` (y opcionalmente tickers)."""
+    """Restablece la configuración a valores por defecto conservando siempre `ntfy_tema` y el capital (y opcionalmente tickers)."""
     from nucleo import config_schema
 
     with _LOCK:
@@ -669,6 +682,9 @@ def restablecer_valores_por_defecto(*, conservar_tickers: bool = True) -> dict:
         defecto = copy.deepcopy(config_schema._valores_por_defecto())
         if actual.get("ntfy_tema"):
             defecto["ntfy_tema"] = actual["ntfy_tema"]
+        # El capital es el saldo de tu cuenta (lo mueven los cierres), no un ajuste.
+        if actual.get("capital"):
+            defecto["capital"] = actual["capital"]
         # Las fechas que agregó la app no son un ajuste tuyo: se quedan.
         from nucleo.eventos_macro import conservar_automaticos
 

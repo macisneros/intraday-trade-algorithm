@@ -327,6 +327,57 @@ describe('PosicionesDiario', () => {
     );
   });
 
+  it('muestra la curva en capital, pregunta una vez por los cierres antiguos y corrige el capital de un cierre', async () => {
+    const user = userEvent.setup();
+    const base = fetchMock.getMockImplementation() as (u: RequestInfo | URL, o?: RequestInit) => Promise<Response>;
+    const fila = VISTA.diario.filas[0];
+    const vista = {
+      ...VISTA,
+      diario: {
+        ...VISTA.diario,
+        curva: [
+          { etiqueta: 'Inicio', acumulado: 0, capital: 20000, detalle: 'Inicio' },
+          { etiqueta: '#1 SKYD', acumulado: 10, capital: 20010, detalle: '#1 SKYD' },
+        ],
+        capital: {
+          valor: '$20,010.00',
+          pct: '+0.05%',
+          crece: 0.05,
+          detalle: 'empezaste con $20,000.00',
+          pendiente: { n: 3, capital: 20010, ticker: 'ORCL', pnl: 96.14 },
+        },
+        filas: [{ ...fila, detalle: { ...fila.detalle, precio_salida: 11, capital_cierre: 20000 } }],
+      },
+    };
+    fetchMock.mockImplementation(async (u: RequestInfo | URL, o?: RequestInit) =>
+      String(u).startsWith('/api/posiciones/vista') ? new Response(JSON.stringify(vista), { status: 200 }) : base(u, o),
+    );
+    const cuerpo = (ruta: string) => {
+      const c = fetchMock.mock.calls.find(([u]) => String(u) === ruta);
+      return c ? JSON.parse(String(c[1]?.body)) : null;
+    };
+    render(
+      <MantineProvider forceColorScheme="dark">
+        <PosicionesDiario />
+      </MantineProvider>,
+    );
+    expect(await screen.findByRole('img', { name: 'Capital de la cuenta' })).toBeInTheDocument();
+    await user.hover(screen.getAllByTestId('punto-curva')[1]);
+    expect(await screen.findByText('Capital: $20,010.00')).toBeInTheDocument();
+    expect(screen.getByText(/ya cuentan el resultado de/)).toHaveTextContent('$20,010.00');
+    await user.click(screen.getByRole('button', { name: 'No, súmalo' }));
+    await waitFor(() => expect(cuerpo('/api/posiciones/cerradas/rellenar-capital')).toEqual({ incluye_ultimo: false }));
+
+    await user.click(screen.getByRole('button', { name: /Editar o limpiar operaciones cerradas/ }));
+    const campo = await screen.findByLabelText('Capital al cerrar ($)');
+    expect(campo).toHaveValue('20,000');
+    await user.clear(campo);
+    await user.type(campo, '21000');
+    await user.click(screen.getByRole('button', { name: /Guardar cambios/ }));
+    await waitFor(() => expect(cuerpo('/api/posiciones/cerradas/c1')).toMatchObject({ capital_cierre: 21000 }));
+    expect(cuerpo('/api/posiciones/cerradas/c1')).not.toHaveProperty('precio_salida');
+  });
+
   it('permite borrar abiertas seleccionadas con confirmación y ejecutar cierre masivo Flat EOD', async () => {
     const user = userEvent.setup();
     render(

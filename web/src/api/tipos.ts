@@ -727,6 +727,8 @@ export interface DetallePosCerrada {
   salida_ts: string;
   pnl_usd_realizado: number | null;
   precio_salida?: number | null;
+  /** 💰 Capital de la cuenta que había al cerrar (solo reales). */
+  capital_cierre?: number | null;
   etiqueta_selector: string;
 }
 
@@ -836,7 +838,10 @@ export interface VistaPosiciones {
     perdida_bruta: string;
     ganancia_neta: string;
     metricas: MetricaPos[];
-    curva: { etiqueta: string; acumulado: number; detalle: string }[];
+    /** Con `capital`, cada punto es el capital que dejó ese cierre. */
+    curva: { etiqueta: string; acumulado: number; capital?: number; detalle: string }[];
+    /** 💰 Capital de la cuenta en el periodo; null al ver solo ficticias. */
+    capital?: CapitalDiario | null;
     filas: FilaPosCerrada[];
     setups: { fila: Record<string, string | number | null>; estilos: Record<string, string> }[];
     /** 📊 Análisis del diario (nucleo/diario_metricas.py); null si no se pudo calcular. */
@@ -1183,6 +1188,15 @@ export interface ExcursionDiario {
   resultado_r: number | null;
   dejado_usd: number | null;
   pnl_usd: number | null;
+}
+
+export interface CapitalDiario {
+  valor: string;
+  pct: string | null;
+  crece: number | null;
+  detalle: string;
+  /** Cierres anteriores a que la app guardara el capital: se pregunta una sola vez. */
+  pendiente: { n: number; capital: number; ticker: string; pnl: number } | null;
 }
 
 export interface EstadisticasDiario {

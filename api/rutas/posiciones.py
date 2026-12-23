@@ -21,7 +21,7 @@ from api.esquemas import PosicionesResponse
 from api.lectura_segura import leer_con_reintento
 from api.rutas.ajustes import _exigir_origen_local
 from api.seguridad import sanear_respuesta
-from nucleo import config_persistencia, config_schema, eventos_macro, motor_estado, sesion_bolsa
+from nucleo import capital_cuenta, config_persistencia, config_schema, eventos_macro, motor_estado, sesion_bolsa
 from nucleo.market_service import MarketDataService, _REGEX_TICKER_VALIDO
 from nucleo.posiciones_logica import (
     _estilo_estado_col,
@@ -155,6 +155,11 @@ class EditarPosicionCerradaRequest(BaseModel):
     motivo_cierre: str | None = None
     nota: str | None = None
     precio_salida: float | None = None
+    capital_cierre: float | None = None
+
+
+class RellenarCapitalRequest(BaseModel):
+    incluye_ultimo: bool
 
 
 # ---------------------------------------------------------------------------
@@ -829,10 +834,13 @@ def vista_posiciones(
     def _con_pct(m: dict, pct: float | None) -> dict:
         return {**m, "pct": _fmt_signed_pct(pct) if pct is not None else None}
 
+    delta_neta = f"{n_c} ops ({n_g}G / {n_p}P)"
+    if n_c:
+        delta_neta += f" · {_fmt_signed_usd(gan_n / n_c)} por operación"
     metricas_diario = [
-        _con_pct(_metrica("Ganancia Neta", _fmt_signed_usd(gan_n), f"{n_c} ops ({n_g}G / {n_p}P)"), pnl_pct_invertido(filtradas)),
-        _con_pct(_metrica("Ganancias", _fmt_signed_usd(gan_b) if gan_b > 0 else "$0.00", f"{n_g} ganadora(s)"), pct_g),
-        _con_pct(_metrica("Pérdidas", f"-${per_b:,.2f}" if per_b > 0 else "$0.00", f"{n_p} perdedora(s)"), pct_p),
+        _con_pct(_metrica("Ganancia Neta", _fmt_signed_usd(gan_n), delta_neta), pnl_pct_invertido(filtradas)),
+        _con_pct(_metrica("Ganancias", _fmt_signed_usd(gan_b) if gan_b > 0 else "$0.00", f"{n_g} ganadora(s)"), pct_g if gan_b > 0 else None),
+        _con_pct(_metrica("Pérdidas", f"-${per_b:,.2f}" if per_b > 0 else "$0.00", f"{n_p} perdedora(s)"), pct_p if per_b > 0 else None),
         _metrica("Win Rate", f"{wr:.1f}%" if np.isfinite(wr) else "-"),
         _metrica(
             "R Neto",
@@ -865,6 +873,7 @@ def vista_posiciones(
                     "salida_ts": str(p.get("salida_ts", "") or ""),
                     "pnl_usd_realizado": p.get("pnl_usd_realizado"),
                     "precio_salida": p.get("precio_salida"),
+                    "capital_cierre": (p.get("capital_cierre") or {}).get("antes"),
                     "etiqueta_selector": mapa_etq_cerr.get(p["id"], p["ticker"]),
                 },
             }
@@ -890,6 +899,17 @@ def vista_posiciones(
                 f"Salida: {ts_corto} NY · Motivo: {p.get('motivo_cierre', '-')} · PnL: {_fmt_signed_usd(pnl)}",
             }
         )
+    # 💰 Capital de la cuenta: solo depende del periodo (con otros filtros faltarían cierres de por medio).
+    capital_diario, crec = (None, None)
+    if "fictic" not in str(tipo or "").lower():
+        capital_diario, crec = _capital_diario(
+            cerradas,
+            PositionManager.filtrar_cerradas_por_fechas(cerradas, fecha_desde=d_desde, fecha_hasta=d_hasta),
+            capital,
+            hasta_hoy=d_hasta is None or d_hasta >= hoy,
+        )
+        if crec and not tks and not motivos and len(crec["puntos"]) == len(con_pnl):
+            curva = _curva_capital(crec)
     df_set = PositionManager.resumen_cerradas_por_setup(filtradas)
     setups = []
     if not df_set.empty:
@@ -993,7 +1013,9 @@ def vista_posiciones(
                 "curva": curva,
                 "filas": filas_cerr,
                 "setups": setups,
-                "estadisticas": _estadisticas_diario(filtradas, capital),
+                "capital": capital_diario,
+                # El drawdown en % se mide sobre el capital con el que empezaste (el actual ya suma lo ganado).
+                "estadisticas": _estadisticas_diario(filtradas, crec["inicio"] if crec else capital),
                 "opciones_tickers": sorted(
                     {str(p.get("ticker", "")).strip().upper() for p in cerradas if str(p.get("ticker", "")).strip()}
                 ),
@@ -1119,7 +1141,10 @@ def diario_csv(
         tipo_operacion=tipo,
     )
     ordenadas = sorted(filtradas, key=lambda p: str(p.get("salida_ts") or p.get("entrada_ts") or ""), reverse=True)
-    filas = [{**p, "ficticia": bool(p.get("ficticia", False))} for p in ordenadas]
+    filas = [
+        {**p, "ficticia": bool(p.get("ficticia", False)), "capital_cierre": (p.get("capital_cierre") or {}).get("antes")}
+        for p in ordenadas
+    ]
     return Response(
         content=pd.DataFrame(filas).to_csv(index=False).encode("utf-8"),
         media_type="text/csv",
@@ -1130,6 +1155,55 @@ def diario_csv(
 # ---------------------------------------------------------------------------
 # Endpoints de escritura (origen local + JSON + bloqueo y escritura atómica)
 # ---------------------------------------------------------------------------
+
+
+def _capital_diario(cerradas: list[dict], periodo: list[dict], capital: float, *, hasta_hoy: bool) -> tuple:
+    """💰 (tarjeta «Capital» del Diario, crecimiento del periodo o None si ningún cierre guarda su capital)."""
+    crec = capital_cuenta.crecimiento(cerradas, periodo, capital if hasta_hoy else None)
+    detalle = "cada cierre real lo suma o lo resta"
+    if crec:
+        detalle = f"empezaste con ${crec['inicio']:,.2f}"
+        mov = crec["movimientos"]
+        if abs(mov) >= capital_cuenta.CENTAVO:
+            detalle += f" · {_fmt_signed_usd(mov)} que {'metiste' if mov > 0 else 'sacaste'} o ajustaste"
+    return {
+        "valor": f"${crec['fin'] if crec else float(capital):,.2f}",
+        "pct": _fmt_signed_pct(crec["pct"]) if crec else None,
+        "crece": round(crec["pct"], 4) if crec else None,
+        "detalle": detalle,
+        "pendiente": capital_cuenta.pendiente_de_rellenar(cerradas, capital),
+    }, crec
+
+
+def _curva_capital(crec: dict) -> list[dict]:
+    """Curva del Diario con el capital que dejó cada cierre, empezando por el que tenías."""
+    curva = [{"etiqueta": "Inicio", "acumulado": 0.0, "capital": crec["inicio"], "detalle": "Inicio del periodo"}]
+    acum = 0.0
+    for i, (p, movido) in enumerate(crec["puntos"], start=1):
+        pnl = float(p.get("pnl_usd_realizado") or 0.0)
+        acum = round(acum + pnl, 2)
+        tk = str(p.get("ticker", "-")).upper()
+        ts = str(p.get("salida_ts") or "")
+        detalle = (
+            f"#{i} {tk} ({str(p.get('direccion', '')).upper()}){' (Parcial)' if p.get('es_parcial') else ''} · "
+            f"Salida: {ts[5:16].replace('T', ' ')} NY · Motivo: {p.get('motivo_cierre', '-')} · PnL: {_fmt_signed_usd(pnl)}"
+        )
+        if abs(movido) >= capital_cuenta.CENTAVO:
+            detalle += f" · Antes {'metiste' if movido > 0 else 'sacaste'} o ajustaste {_fmt_signed_usd(movido)}"
+        curva.append(
+            {"etiqueta": f"#{i} {tk}", "acumulado": acum, "capital": capital_cuenta.despues(p), "detalle": detalle}
+        )
+    return curva
+
+
+def _sumar_al_capital(cerradas: list[dict]) -> str:
+    """💰 Pasa el resultado de esos cierres al capital. Devuelve el texto para el mensaje («» si no lo mueven)."""
+    try:
+        nuevo = capital_cuenta.al_cerrar(cerradas)
+    except Exception:
+        # La operación ya quedó cerrada: un fallo aquí no debe parecer que no se cerró.
+        return " ⚠️ No se pudo actualizar tu capital: revísalo en Gestión de Riesgo."
+    return f" · 💰 Tu capital: ${nuevo:,.2f}" if nuevo is not None else ""
 
 
 def _fila_radar(ticker: str, marco: str) -> dict | None:
@@ -1447,6 +1521,7 @@ def cerrar_masivo_eod(req: CerrarEodRequest, request: Request) -> dict:
             solo_con_precio_mercado=True,
             solo_ficticias=solo_fict_eff,
         )
+        txt_capital = _sumar_al_capital(res.get("cerradas") or [])
     n_c = int(res.get("n_cerradas", 0))
     n_o = int(res.get("n_omitidas", 0))
     pnl_c = float(res.get("pnl_total_usd", 0.0))
@@ -1456,7 +1531,7 @@ def cerrar_masivo_eod(req: CerrarEodRequest, request: Request) -> dict:
         )
         msg = (
             f"🧹 Cierre masivo ({motivo}): cerradas {n_c} posición(es) · "
-            f"PnL neto realizado: {_fmt_signed_usd(pnl_c)}{suf_om}."
+            f"PnL neto realizado: {_fmt_signed_usd(pnl_c)}{suf_om}{txt_capital}."
         )
     else:
         msg = "⚠️ No se pudo cerrar ninguna posición abierta por falta de precio de mercado actual."
@@ -1499,34 +1574,58 @@ def eliminar_cerradas_lote(req: EliminarLoteRequest, request: Request) -> dict:
 
 @router.patch("/posiciones/cerradas/{pos_id}", dependencies=[Depends(_exigir_origen_local)])
 def editar_posicion_cerrada(pos_id: str, req: EditarPosicionCerradaRequest, request: Request) -> dict:
-    """Edita motivo de cierre, nota y/o precio de salida de una operación cerrada en el Diario."""
+    """Edita motivo de cierre, nota, precio de salida y/o capital al cerrar de una operación cerrada en el Diario."""
     _exigir_origen_local(request)
-    if req.motivo_cierre is None and req.nota is None and req.precio_salida is None:
+    if req.motivo_cierre is None and req.nota is None and req.precio_salida is None and req.capital_cierre is None:
         raise HTTPException(status_code=422, detail="Nada que actualizar.")
     _exigir_valores_razonables(nota=req.nota)
+    capital_nuevo = None
     with PositionManager.bloqueo_posiciones():
+        obj = next((p for p in PositionManager.cargar_posiciones() if p["id"] == pos_id), None)
+        if obj is None or str(obj.get("estado", "")).upper() != "CERRADA":
+            raise HTTPException(status_code=404, detail="Operación cerrada no encontrada.")
         if req.precio_salida is not None:
-            obj = next((p for p in PositionManager.cargar_posiciones() if p["id"] == pos_id), None)
-            error = _error_precio_salida(obj, req.precio_salida, obj.get("salida_ts")) if obj else ""
+            error = _error_precio_salida(obj, req.precio_salida, obj.get("salida_ts"))
             if error:
                 raise HTTPException(status_code=422, detail=error)
         try:
+            if req.capital_cierre is not None:
+                capital_nuevo = capital_cuenta.corregir_capital(pos_id, req.capital_cierre)
             upd = PositionManager.actualizar_posicion_cerrada(
                 pos_id,
                 motivo_cierre=req.motivo_cierre,
                 nota=req.nota,
                 precio_salida=req.precio_salida,
             )
+            if req.precio_salida is not None:
+                tras_precio = capital_cuenta.al_corregir_resultado(pos_id, obj.get("pnl_usd_realizado"))
+                capital_nuevo = capital_nuevo if tras_precio is None else tras_precio
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     if upd is None:
         raise HTTPException(status_code=404, detail="Operación cerrada no encontrada.")
+    txt_capital = f" 💰 Tu capital: ${capital_nuevo:,.2f}." if capital_nuevo is not None else ""
     return sanear_respuesta(
         {
             "posicion": upd,
-            "mensaje": f"💾 Registro cerrado de {upd['ticker']} actualizado ({upd.get('motivo_cierre', '-')}).",
+            "mensaje": f"💾 Registro cerrado de {upd['ticker']} actualizado ({upd.get('motivo_cierre', '-')}).{txt_capital}",
         }
     )
+
+
+@router.post("/posiciones/cerradas/rellenar-capital", dependencies=[Depends(_exigir_origen_local)])
+def rellenar_capital(req: RellenarCapitalRequest, request: Request) -> dict:
+    """💰 Una sola vez: deduce el capital de los cierres anteriores a que la app lo guardara."""
+    _exigir_origen_local(request)
+    try:
+        n, capital = capital_cuenta.rellenar(req.incluye_ultimo)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {
+        "rellenadas": n,
+        "capital": capital,
+        "mensaje": f"💰 Listo: {n} cierre(s) con su capital. Tu capital: ${capital:,.2f}.",
+    }
 
 
 @router.patch("/posiciones/{pos_id}", dependencies=[Depends(_exigir_origen_local)])
@@ -1635,6 +1734,7 @@ def cerrar_posicion(pos_id: str, req: CerrarPosicionRequest, request: Request) -
                 nota=req.nota,
                 cantidad_cerrar=req.cantidad_cerrar,
             )
+            txt_capital = _sumar_al_capital([cerr]) if cerr is not None else ""
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if cerr is None:
@@ -1645,13 +1745,13 @@ def cerrar_posicion(pos_id: str, req: CerrarPosicionRequest, request: Request) -
             f"✂️ {pref_f}Cierre parcial en {cerr['ticker']}: cerradas {_fmt_qty(cerr.get('cantidad'))} acc "
             f"a {_fmt_precio(req.precio_salida)} ({cerr.get('motivo_cierre')}) · "
             f"PnL parcial: {_fmt_signed_usd(cerr.get('pnl_usd_realizado'))} ({_fmt_r(cerr.get('r_realizado'))}) · "
-            f"Quedan {_fmt_qty(cerr.get('cantidad_restante'))} acc abiertas."
+            f"Quedan {_fmt_qty(cerr.get('cantidad_restante'))} acc abiertas{txt_capital}."
         )
     else:
         msg = (
             f"✅ {pref_f}Posición {cerr['ticker']} cerrada por {cerr.get('motivo_cierre')} a "
             f"{_fmt_precio(req.precio_salida)} "
-            f"(PnL: {_fmt_signed_usd(cerr.get('pnl_usd_realizado'))} · {_fmt_r(cerr.get('r_realizado'))})."
+            f"(PnL: {_fmt_signed_usd(cerr.get('pnl_usd_realizado'))} · {_fmt_r(cerr.get('r_realizado'))}){txt_capital}."
         )
     return sanear_respuesta({"cerrada": cerr, "mensaje": msg})
 

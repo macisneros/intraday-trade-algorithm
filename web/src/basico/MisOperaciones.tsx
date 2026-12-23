@@ -262,6 +262,8 @@ export function CerrarModal({
         nota: salida && parcial ? notaSalida(salida) : undefined,
       });
       avisarPosicionesCambiadas();
+      // El cierre cambió tu capital: que Ajustes lo vuelva a leer.
+      window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
       onHecho();
     } catch (e) {
       if (stopSubidoRef.current) avisarPosicionesCambiadas();
