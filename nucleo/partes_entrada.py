@@ -23,6 +23,7 @@ from __future__ import annotations
 import pandas as pd
 
 from nucleo import sesion_bolsa
+from sync_scheduler import calcular_fin_vela_ny
 
 _TZ_NY = "America/New_York"
 _MINUTOS_MARCO = {"5m": 5, "15m": 15, "1h": 60, "4h": 240, "1D": 1440, "1W": 10080}
@@ -99,7 +100,10 @@ def _velas_tras_entrada(df: pd.DataFrame | None, entrada_ts, marco: str) -> tupl
     if tras.empty:
         return tras, False
     ultima = _ts_ny(tras.index[-1])
-    fin = ultima + pd.Timedelta(minutes=_MINUTOS_MARCO.get(marco, 5)) if ultima is not None else None
+    # 1h y 4h: la última de la sesión acaba con el cierre de la bolsa.
+    fin = calcular_fin_vela_ny(ultima, marco) if ultima is not None else None
+    if fin is None and ultima is not None:
+        fin = ultima + pd.Timedelta(minutes=_MINUTOS_MARCO.get(marco, 5))
     cerrada = fin is not None and fin <= pd.Timestamp.now(tz=_TZ_NY)
     return tras, cerrada
 

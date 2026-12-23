@@ -10,6 +10,7 @@ Funciones puras sobre las posiciones cerradas ya filtradas (mismos filtros del D
 - MFE/MAE: cuánto fue a favor y en contra cada operación mientras estuvo abierta, con las velas de 5m
   que publica el motor (solo operaciones dentro de las velas disponibles, unos 60 días).
 
+Una posición vendida en varias partes cuenta como una sola operación (`unir_parciales`).
 Ganadora = PnL > 0; perdedora = PnL < 0 (las de PnL 0 no cuentan como ninguna de las dos).
 """
 
@@ -80,6 +81,56 @@ def _r_de(p: dict) -> float | None:
         return None
     signo = 1.0 if str(p.get("direccion", "LONG")).upper() == "LONG" else -1.0
     return (sal - ent) * signo / abs(ent - sl)
+
+
+# Los cierres parciales de posiciones abiertas antes de esta fecha pueden no decir de qué posición salieron.
+_PARCIALES_SIN_ORIGEN_HASTA = "2026-12-23"
+
+
+def unir_parciales(ops: list[dict] | None) -> list[dict]:
+    """Una operación por posición: junta los cierres por partes de cada una (los que no tienen partes quedan igual).
+
+    La operación unida lleva las acciones y la ganancia sumadas, los precios medios, la R media según las acciones de
+    cada parte, y la hora, el motivo y la nota del último cierre."""
+
+    def clave(p: dict) -> tuple:
+        entrada = str(p.get("entrada_ts") or "")
+        if entrada and entrada[:10] < _PARCIALES_SIN_ORIGEN_HASTA:
+            return (str(p.get("ticker") or "").upper(), str(p.get("direccion") or "").upper(), entrada, bool(p.get("ficticia")))
+        return (str(p.get("posicion_origen_id") or p.get("id") or id(p)),)
+
+    juntas: dict[tuple, list[dict]] = {}
+    for p in ops or []:
+        juntas.setdefault(clave(p), []).append(p)
+    salida = []
+    for partes in juntas.values():
+        if len(partes) == 1:
+            salida.append(partes[0])
+            continue
+        ultima = _ordenadas(partes)[-1]
+        cants = [_num(p.get("cantidad")) or 0.0 for p in partes]
+        total = sum(cants)
+
+        def media(valores: list[float | None], partes_cant: list[float] = cants) -> float | None:
+            pares = [(v, c) for v, c in zip(valores, partes_cant) if v is not None and c > 0]
+            peso = sum(c for _, c in pares)
+            return sum(v * c for v, c in pares) / peso if peso > 0 else None
+
+        pnls = [x for x in (_num(p.get("pnl_usd_realizado")) for p in partes) if x is not None]
+        r = media([_r_de(p) for p in partes])
+        entrada, salida_px = (media([_num(p.get(k)) for p in partes]) for k in ("precio_entrada", "precio_salida"))
+        pct = media([_num(p.get("pnl_pct_realizado")) for p in partes])
+        unida = {
+            **ultima,
+            "cantidad": round(total, 4),
+            "precio_entrada": entrada if entrada is not None else ultima.get("precio_entrada"),
+            "precio_salida": salida_px if salida_px is not None else ultima.get("precio_salida"),
+            "pnl_usd_realizado": round(sum(pnls), 2) if pnls else None,
+            "pnl_pct_realizado": round(pct, 2) if pct is not None else None,
+            "r_realizado": round(r, 2) if r is not None else None,
+        }
+        salida.append(unida)
+    return salida
 
 
 def _tramo_hora(t: pd.Timestamp | None) -> str:
@@ -314,12 +365,18 @@ def excursion(p: dict, velas: pd.DataFrame | None) -> dict | None:
         return None
     # Velas de 5m que se solapan con [entrada, salida].
     inicio = a.floor("5min")
-    sel = velas[(idx >= inicio) & (idx <= b)]
+    dentro = (idx >= inicio) & (idx <= b)
+    sel = velas[dentro]
     if sel.empty:
         return None
     alto, bajo = float(sel["High"].max()), float(sel["Low"].min())
     largo = str(p.get("direccion", "LONG")).upper() == "LONG"
-    mfe = (alto - ent) if largo else (ent - bajo)
+    # Lo mejor a favor, desde la última compra: antes de promediar, el precio medio era otro.
+    compras = [t for t in (_ts(h.get("ts")) for h in (p.get("historial_scale_in") or []) if isinstance(h, dict)) if t]
+    favor = velas[dentro & (idx >= max(compras).floor("5min"))] if compras else sel
+    mfe = 0.0
+    if not favor.empty:
+        mfe = (float(favor["High"].max()) - ent) if largo else (ent - float(favor["Low"].min()))
     mae = (ent - bajo) if largo else (alto - ent)
     mfe, mae = max(mfe, 0.0), max(mae, 0.0)
     if sal is not None:
@@ -385,9 +442,11 @@ def estadisticas(
     velas_de: Callable[[str], pd.DataFrame | None] | None = None,
 ) -> dict:
     """Todo el bloque `diario.estadisticas` de la API."""
-    cerradas = [p for p in ops if _num(p.get("pnl_usd_realizado")) is not None]
+    cierres = [p for p in ops if _num(p.get("pnl_usd_realizado")) is not None]
+    cerradas = unir_parciales(cierres)
     return {
-        "totales": totales(cerradas, capital),
+        # La caída máxima sigue la curva del Diario, que avanza con cada cierre (también los parciales).
+        "totales": {**totales(cerradas, capital), "drawdown": _drawdown(cierres, capital)},
         "grupos": grupos(cerradas),
         "senal": senal_vs_resultado(cerradas),
         "mfe_mae": mfe_mae(cerradas, velas_de) if velas_de else {"n_con_velas": 0, "n_sin_velas": len(cerradas), "filas": []},

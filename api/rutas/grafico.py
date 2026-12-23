@@ -34,6 +34,7 @@ from api.rutas.radar import (
 )
 from api.seguridad import sanear_json
 from nucleo import grafico_calculos, motor_estado, ticker_cache_disco
+from sync_scheduler import calcular_fin_vela_ny
 
 router = APIRouter(prefix="/api", tags=["grafico"])
 
@@ -68,6 +69,12 @@ _DURACION = {
     "1W": pd.Timedelta(days=7),
 }
 _PERIODO_SEG = {"5m": 300, "15m": 900, "1h": 3600, "4h": 14400}
+
+
+def _cierre_vela_ms(inicio, marco: str, extendido: bool) -> int | None:
+    """Hora a la que cierra la vela (ms), también si la sesión acaba antes que ella."""
+    fin = calcular_fin_vela_ny(inicio, marco, incluir_extendido=extendido)
+    return int(fin.timestamp() * 1000) if fin is not None else None
 
 
 def _num(v) -> float | None:
@@ -514,19 +521,7 @@ def obtener_grafico(
         ultimo_cierre=_num(ult["Close"]),
         ultima_alcista=bool(_num(ult["Close"]) is not None and _num(ult["Close"]) >= (_num(ult["Open"]) or 0.0)),
         cierre_vela_ms=(
-            int(
-                (
-                    (
-                        pd.Timestamp(df.index[-1]).tz_localize("America/New_York")
-                        if pd.Timestamp(df.index[-1]).tzinfo is None
-                        else pd.Timestamp(df.index[-1])
-                    ).timestamp()
-                    + periodo
-                )
-                * 1000
-            )
-            if periodo
-            else None
+            _cierre_vela_ms(df.index[-1], marco_norm, bool(params_cfg.get("horario_extendido", False))) if periodo else None
         ),
         votos=sanear_json(votos_out),
         confluencia=sanear_json(confluencia_out) if confluencia_out is not None else None,

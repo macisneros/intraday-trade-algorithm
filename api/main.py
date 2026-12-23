@@ -15,8 +15,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 try:
@@ -42,6 +44,7 @@ if _RAIZ not in sys.path:
     sys.path.insert(0, _RAIZ)
 
 from api import replay_precalculo  # noqa: E402
+from api.seguridad import sanear_respuesta  # noqa: E402
 from api.rutas import ajustes as rutas_ajustes  # noqa: E402
 from api.rutas import config as rutas_config  # noqa: E402
 from api.rutas import grafico as rutas_grafico  # noqa: E402
@@ -121,6 +124,15 @@ def crear_app(precalcular_en_fondo: bool = False) -> FastAPI:
     aplicacion.add_middleware(GZipMiddleware, minimum_size=1024)
     # Cuenta las peticiones en curso: el precálculo del Modo Replay solo trabaja cuando la interfaz no espera nada.
     aplicacion.add_middleware(replay_precalculo.ContadorPeticiones)
+    # Solo se atiende a quien abre la app por su dirección local: una web ajena no puede leer los datos apuntando su
+    # propio dominio a 127.0.0.1. («testserver» es el cliente de pruebas.)
+    aplicacion.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+
+    @aplicacion.exception_handler(RequestValidationError)
+    async def _datos_invalidos(_request, exc: RequestValidationError) -> JSONResponse:
+        # Como el de FastAPI, pero sin fallar cuando el dato rechazado es NaN o infinito.
+        detalle = [{k: v for k, v in e.items() if k not in ("ctx", "input")} for e in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": sanear_respuesta(detalle)})
 
     aplicacion.include_router(rutas_salud.router)
     aplicacion.include_router(rutas_config.router)

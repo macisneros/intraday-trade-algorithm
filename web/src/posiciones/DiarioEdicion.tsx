@@ -6,6 +6,7 @@ import {
   Checkbox,
   Group,
   MultiSelect,
+  NumberInput,
   Paper,
   Select,
   SimpleGrid,
@@ -31,6 +32,7 @@ export function DiarioEdicion({
   const [selId, setSelId] = useState<string>(detalles[0]?.id ?? '');
   const [motivo, setMotivo] = useState<string>('Manual');
   const [nota, setNota] = useState<string>('');
+  const [precioSalida, setPrecioSalida] = useState<number>(0);
   const [confirmarUna, setConfirmarUna] = useState<boolean>(false);
 
   const [bulkSel, setBulkSel] = useState<string[]>([]);
@@ -48,11 +50,12 @@ export function DiarioEdicion({
     setBulkSel((prev) => prev.filter((id) => idsValidos.has(id)));
   }, [detalles, selId]);
 
-  const sigSel = sel ? `${sel.id}|${sel.motivo_cierre ?? ''}|${sel.nota ?? ''}` : '';
+  const sigSel = sel ? `${sel.id}|${sel.motivo_cierre ?? ''}|${sel.nota ?? ''}|${sel.precio_salida ?? ''}` : '';
   useEffect(() => {
     if (!sel) return;
     setMotivo(sel.motivo_cierre || 'Manual');
     setNota(sel.nota || '');
+    setPrecioSalida(sel.precio_salida ?? 0);
     setConfirmarUna(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sigSel]);
@@ -80,7 +83,7 @@ export function DiarioEdicion({
   return (
     <Accordion variant="contained">
       <Accordion.Item value="editar-diario">
-        <Accordion.Control>🛠️ Editar nota/motivo o limpiar operaciones cerradas</Accordion.Control>
+        <Accordion.Control>🛠️ Editar o limpiar operaciones cerradas</Accordion.Control>
         <Accordion.Panel>
           <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
             <Paper withBorder p="sm" radius="md">
@@ -104,6 +107,15 @@ export function DiarioEdicion({
                   allowDeselect={false}
                   size="xs"
                 />
+                <NumberInput
+                  label="Precio de salida ($)"
+                  value={precioSalida}
+                  min={0.01}
+                  step={0.01}
+                  decimalScale={4}
+                  onChange={(v) => setPrecioSalida(Number(v) || 0)}
+                  size="xs"
+                />
                 <TextInput
                   label="Nota"
                   value={nota}
@@ -119,6 +131,8 @@ export function DiarioEdicion({
                         editarPosicionCerradaApi(sel.id, {
                           motivo_cierre: motivo,
                           nota,
+                          // Solo si lo cambiaste: con otro precio se recalcula la ganancia.
+                          ...(precioSalida > 0 && precioSalida !== sel.precio_salida ? { precio_salida: precioSalida } : {}),
                         }),
                       )
                     }

@@ -110,7 +110,7 @@ def calcular_fin_vela_ny(
     marco: str,
     incluir_extendido: bool = False,
 ) -> pd.Timestamp | None:
-    """Calcula la hora de cierre de una vela intradía en horario NY."""
+    """Calcula la hora de cierre de una vela intradía en horario NY (la sesión acaba antes en los cierres tempranos)."""
     dur_min = DURACION_MARCO_MIN.get(str(marco))
     if dur_min is None:
         return None
@@ -120,9 +120,11 @@ def calcular_fin_vela_ny(
 
     fin = ts_ny + pd.Timedelta(minutes=dur_min)
     if str(marco) in ("1h", "4h"):
-        cierre_hora = 20 if incluir_extendido else 16
+        from nucleo import sesion_bolsa
+
+        cierre = (sesion_bolsa.hora_cierre_extendido if incluir_extendido else sesion_bolsa.hora_cierre)(ts_ny)
         cierre_sesion = ts_ny.replace(
-            hour=cierre_hora, minute=0, second=0, microsecond=0
+            hour=cierre.hour, minute=cierre.minute, second=0, microsecond=0
         )
         if ts_ny < cierre_sesion < fin:
             fin = cierre_sesion

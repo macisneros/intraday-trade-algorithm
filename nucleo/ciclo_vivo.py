@@ -93,14 +93,22 @@ def _tickers_con_posicion() -> list[str]:
 
 
 def tickers_requeridos(params: dict, foto: dict | None = None) -> list[str]:
-    """Activos que se descargan: los de la lista + posiciones abiertas + SPY.
+    """Activos que se descargan: los de la lista + posiciones abiertas + alertas de precio activas + SPY.
 
-    Los de posiciones abiertas van siempre, aunque los quites del Radar: sin velas no se vigilarían su Stop ni sus
+    Los de posiciones y alertas van siempre, aunque los quites del Radar: sin velas no se vigilarían su Stop ni sus
     avisos. No aparecen en el Cuadro ni generan señales (eso solo mira la lista)."""
     # Mismo orden que ui/market_service.py (activos ordenados + extras + SPY): el Cuadro sale idéntico.
     tickers = sorted({str(t).strip().upper() for t in (params.get("tickers") or []) if str(t).strip()})
     extras = [str(t).strip().upper() for t in ((foto or {}).get("extra_tickers") or []) if str(t).strip()]
-    return list(dict.fromkeys(tickers + extras + _tickers_con_posicion() + ["SPY"]))
+    alertas = sorted(
+        {
+            str(a.get("ticker") or "").strip().upper()
+            for a in (params.get("alertas_precio_activas") or [])
+            if isinstance(a, dict)
+        }
+        - {""}
+    )
+    return list(dict.fromkeys(tickers + extras + _tickers_con_posicion() + alertas + ["SPY"]))
 
 
 # Respaldo de velas intradía: cuánto pueden ir por detrás de los demás activos (6 velas de 5m = 30 min).

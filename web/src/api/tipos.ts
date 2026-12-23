@@ -724,6 +724,7 @@ export interface DetallePosCerrada {
   nota: string;
   salida_ts: string;
   pnl_usd_realizado: number | null;
+  precio_salida?: number | null;
   etiqueta_selector: string;
 }
 

@@ -152,11 +152,52 @@ class EliminarLoteRequest(BaseModel):
 class EditarPosicionCerradaRequest(BaseModel):
     motivo_cierre: str | None = None
     nota: str | None = None
+    precio_salida: float | None = None
 
 
 # ---------------------------------------------------------------------------
 # Auxiliares internos
 # ---------------------------------------------------------------------------
+
+
+_MAX_ACCIONES = 10_000_000
+_MAX_NOTA = 2000
+
+
+def _exigir_valores_razonables(cantidad: float | None = None, nota: str | None = None) -> None:
+    if cantidad is not None and not float(cantidad) <= _MAX_ACCIONES:
+        raise HTTPException(status_code=422, detail=f"La cantidad de acciones no puede pasar de {_MAX_ACCIONES:,}.")
+    if nota is not None and len(nota) > _MAX_NOTA:
+        raise HTTPException(status_code=422, detail=f"La nota es demasiado larga (máx. {_MAX_NOTA} caracteres).")
+
+
+def _error_precio_salida(pos: dict, precio: float, salida_ts) -> str:
+    """Motivo si el precio de salida no puede ser real (más de un 50 % lejos del mercado ese día), o ""."""
+    try:
+        from api.lectura_segura import leer_paquete_datos_vivo_seguro
+        from api.rutas.radar import _unir_marcos
+
+        _, paq = leer_paquete_datos_vivo_seguro()
+        datos = _unir_marcos(paq.get("tickers"), paq.get("intra") or {}, paq.get("diario") or {}) if isinstance(paq, dict) else {}
+        tk = str(pos.get("ticker", "")).upper()
+        # Solo con las velas publicadas: cerrar no debe esperar a una descarga.
+        ref = MarketDataService.obtener_referencia_precio_fecha(
+            tk, salida_ts or PositionManager.ahora_ny(), datos_mtf_raw=datos, verificar_yf_fn=lambda _t: False
+        )
+        if not isinstance(ref, dict) or not ref.get("precio_ref"):
+            return ""
+        errores, _ = PositionManager.validar_coherencia_precio_mercado(
+            precio_entrada=precio,
+            precio_ref=float(ref["precio_ref"]),
+            low_dia=ref.get("low"),
+            high_dia=ref.get("high"),
+            ticker=tk,
+            fecha_txt=str(ref.get("fecha", "") or ""),
+            operacion="salida",
+        )
+        return errores[0] if errores else ""
+    except Exception:
+        return ""
 
 
 def _metrica(titulo: str, valor: str, delta: str | None = None, delta_mala: bool = False) -> dict:
@@ -816,6 +857,7 @@ def vista_posiciones(
                     "nota": str(p.get("nota", "") or ""),
                     "salida_ts": str(p.get("salida_ts", "") or ""),
                     "pnl_usd_realizado": p.get("pnl_usd_realizado"),
+                    "precio_salida": p.get("precio_salida"),
                     "etiqueta_selector": mapa_etq_cerr.get(p["id"], p["ticker"]),
                 },
             }
@@ -1232,8 +1274,11 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
         if conv["error"]:
             raise HTTPException(status_code=422, detail=str(conv["error"]))
         cantidad_eff = float(conv["cantidad"])
-    if cantidad_eff is None or float(cantidad_eff) <= 0.0:
+    if cantidad_eff is None or not float(cantidad_eff) > 0.0:
         raise HTTPException(status_code=422, detail="La cantidad de acciones debe ser mayor a 0.")
+    _exigir_valores_razonables(cantidad_eff, req.nota)
+    if (str(req.marco or "").strip() or "5m") not in config_schema.MARCOS_VALIDOS:
+        raise HTTPException(status_code=422, detail=f"Marco no válido (usa {', '.join(config_schema.MARCOS_VALIDOS)}).")
 
     if req.validar_ticker_mercado:
         from api.lectura_segura import leer_paquete_datos_vivo_seguro
@@ -1304,6 +1349,13 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
     try:
         with PositionManager.bloqueo_posiciones():
             if req.promediar_pos_id:
+                destino = next((p for p in PositionManager.cargar_posiciones() if p["id"] == req.promediar_pos_id), None)
+                if destino is not None and (destino["ticker"], destino["direccion"]) != (tk, dir_norm):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"No se puede promediar: la posición elegida es {destino['ticker']} "
+                        f"({destino['direccion']}), no {tk} ({dir_norm}).",
+                    )
                 upd = PositionManager.anadir_a_posicion(
                     req.promediar_pos_id,
                     cantidad_extra=float(cantidad_eff),
@@ -1344,6 +1396,9 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                 ficticia=bool(req.ficticia),
                 contexto_entrada=contexto_entrada,
                 plan_entrada=_plan_entrada_req(req.plan_entrada, dir_norm),
+                contar_vela_de_entrada=bool(
+                    str(req.origen or "") == "manual" and req.entrada_ts and not req.ficticia
+                ),
             )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1437,18 +1492,26 @@ def eliminar_cerradas_lote(req: EliminarLoteRequest, request: Request) -> dict:
 
 @router.patch("/posiciones/cerradas/{pos_id}", dependencies=[Depends(_exigir_origen_local)])
 def editar_posicion_cerrada(pos_id: str, req: EditarPosicionCerradaRequest, request: Request) -> dict:
-    """Edita motivo de cierre y/o nota de una operación cerrada en el Diario."""
+    """Edita motivo de cierre, nota y/o precio de salida de una operación cerrada en el Diario."""
     _exigir_origen_local(request)
-    if req.motivo_cierre is None and req.nota is None:
+    if req.motivo_cierre is None and req.nota is None and req.precio_salida is None:
         raise HTTPException(status_code=422, detail="Nada que actualizar.")
-    if req.nota is not None and len(req.nota) > 2000:
-        raise HTTPException(status_code=422, detail="La nota es demasiado larga (máx. 2000 caracteres).")
+    _exigir_valores_razonables(nota=req.nota)
     with PositionManager.bloqueo_posiciones():
-        upd = PositionManager.actualizar_posicion_cerrada(
-            pos_id,
-            motivo_cierre=req.motivo_cierre,
-            nota=req.nota,
-        )
+        if req.precio_salida is not None:
+            obj = next((p for p in PositionManager.cargar_posiciones() if p["id"] == pos_id), None)
+            error = _error_precio_salida(obj, req.precio_salida, obj.get("salida_ts")) if obj else ""
+            if error:
+                raise HTTPException(status_code=422, detail=error)
+        try:
+            upd = PositionManager.actualizar_posicion_cerrada(
+                pos_id,
+                motivo_cierre=req.motivo_cierre,
+                nota=req.nota,
+                precio_salida=req.precio_salida,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     if upd is None:
         raise HTTPException(status_code=404, detail="Operación cerrada no encontrada.")
     return sanear_respuesta(
@@ -1466,6 +1529,7 @@ def editar_posicion_abierta(pos_id: str, req: EditarPosicionAbiertaRequest, requ
     campos = req.model_fields_set
     if not campos:
         raise HTTPException(status_code=422, detail="Nada que actualizar.")
+    _exigir_valores_razonables(req.cantidad, req.nota)
     params, _ = _cargar_params_y_foto()
     sl_cfg = _riesgo_desde_params(params)
     params_riesgo = {**params, **sl_cfg}
@@ -1539,6 +1603,7 @@ def editar_posicion_abierta(pos_id: str, req: EditarPosicionAbiertaRequest, requ
 def cerrar_posicion(pos_id: str, req: CerrarPosicionRequest, request: Request) -> dict:
     """Cierra total o parcialmente una posición abierta (desde una alerta o desde el panel Gestionar)."""
     _exigir_origen_local(request)
+    _exigir_valores_razonables(nota=req.nota)
     try:
         with PositionManager.bloqueo_posiciones():
             existentes = PositionManager.cargar_posiciones()
@@ -1552,6 +1617,9 @@ def cerrar_posicion(pos_id: str, req: CerrarPosicionRequest, request: Request) -
                 en_rep_c, rep_ts_c, _ = leer_estado_replay_memoria()
                 if en_rep_c and rep_ts_c:
                     salida_ts_cierre = rep_ts_c
+            error = _error_precio_salida(obj, req.precio_salida, salida_ts_cierre)
+            if error:
+                raise ValueError(error)
             cerr = PositionManager.cerrar_posicion(
                 pos_id,
                 precio_salida=float(req.precio_salida),

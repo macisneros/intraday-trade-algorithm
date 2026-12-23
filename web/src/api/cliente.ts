@@ -563,7 +563,7 @@ export async function eliminarPosicionesAbiertasApi(ids: string[], confirmar: bo
 
 export async function editarPosicionCerradaApi(
   posId: string,
-  payload: { motivo_cierre?: string; nota?: string },
+  payload: { motivo_cierre?: string; nota?: string; precio_salida?: number },
 ): Promise<RespuestaAccionPos> {
   return enviarJson<RespuestaAccionPos>(`/api/posiciones/cerradas/${encodeURIComponent(posId)}`, 'PATCH', payload);
 }

@@ -25,6 +25,7 @@ import pandas as pd
 import config
 from advisor.desaceleracion import VEREDICTOS_NEUTRALES
 from nucleo import sesion_bolsa
+from nucleo.diario_metricas import unir_parciales
 
 
 def _bloquear_archivo_pos(fh) -> None:
@@ -229,6 +230,14 @@ def _formatear_ts_corto(ts: pd.Timestamp | None, solo_fecha: bool = False) -> st
         return t_ny.strftime("%Y-%m-%d") if solo_fecha else t_ny.strftime("%Y-%m-%d %H:%M NY")
     except Exception:
         return str(ts)
+
+
+def ultima_compra_ts(pos: dict) -> pd.Timestamp | None:
+    """Hora de la última vez que se promedió la posición; None si nunca se promedió.
+
+    Al promediar cambian el precio medio y el 1R: lo recorrido antes ya no se puede medir con ellos."""
+    tiempos = [_normalizar_ts_ny(h.get("ts")) for h in (pos.get("historial_scale_in") or []) if isinstance(h, dict)]
+    return max((t for t in tiempos if t is not None), default=None)
 
 
 def _terminar_entrada_si_protegida(p: dict) -> None:
@@ -436,6 +445,11 @@ class PositionManager:
         # 🪜 Plan de entrada escalonada confirmado desde una tarjeta (solo si existe).
         if isinstance(raw.get("plan_entrada"), dict) and raw["plan_entrada"].get("tramos"):
             reg["plan_entrada"] = dict(raw["plan_entrada"])
+        # Compras añadidas a la posición (promediar): hora, acciones, precio y promedio que quedó.
+        if isinstance(raw.get("historial_scale_in"), list):
+            compras = [dict(h) for h in raw["historial_scale_in"] if isinstance(h, dict)]
+            if compras:
+                reg["historial_scale_in"] = compras
         # Cierre parcial: de qué posición salió (salida escalonada, Diario y conteo de operaciones del día).
         if raw.get("es_parcial") and raw.get("posicion_origen_id"):
             reg["es_parcial"] = True
@@ -890,9 +904,10 @@ class PositionManager:
         fecha_txt: str = "",
         max_desv_bloqueo: float = 0.50,
         max_desv_aviso: float = 0.20,
+        operacion: str = "entrada",
     ) -> tuple[list[str], list[str]]:
         """
-        Compara el precio de entrada contra el precio real de mercado en la fecha indicada.
+        Compara el precio de entrada (o de salida, según `operacion`) contra el precio real de mercado en la fecha indicada.
         - Desviación > 50% -> error bloqueante (previene precios irreales/typos como $132,442,400 o $5,000 en un activo de $180).
         - Desviación entre 20% y 50% -> aviso no bloqueante.
         """
@@ -914,9 +929,9 @@ class PositionManager:
         if desv > float(max_desv_bloqueo):
             return (
                 [
-                    f"Precio de entrada irreal (${p_ent:,.2f}){tk_txt}{f_txt}: "
+                    f"Precio de {operacion} irreal (${p_ent:,.2f}){tk_txt}{f_txt}: "
                     f"difiere un {desv_pct:,.0f}% del precio real de mercado (${p_ref:,.2f}{rango_txt}). "
-                    "Verifica y corrige el precio antes de registrar."
+                    f"Verifica y corrige el precio antes de {'cerrar' if operacion == 'salida' else 'registrar'}."
                 ],
                 [],
             )
@@ -924,7 +939,7 @@ class PositionManager:
             return (
                 [],
                 [
-                    f"El precio de entrada (${p_ent:,.2f}) está alejado ({desv_pct:.0f}%) del precio "
+                    f"El precio de {operacion} (${p_ent:,.2f}) está alejado ({desv_pct:.0f}%) del precio "
                     f"de referencia{tk_txt}{f_txt} (${p_ref:,.2f}{rango_txt})."
                 ],
             )
@@ -1247,7 +1262,12 @@ class PositionManager:
         ficticia: bool = False,
         contexto_entrada: dict | None = None,
         plan_entrada: dict | None = None,
+        contar_vela_de_entrada: bool = False,
     ) -> dict:
+        """Abre una posición.
+
+        `contar_vela_de_entrada`: la hora la escribió el usuario (no es la de la última vela cerrada, como desde el
+        Radar o en Replay), así que la vela de 5m que empieza justo a esa hora ya vigila el Stop y el objetivo."""
         tk = str(ticker or "").strip().upper()
         p_ent = _a_float_opt(precio_entrada)
         qty = _a_float_opt(cantidad)
@@ -1301,6 +1321,7 @@ class PositionManager:
                     f"Horario permitido: {rango_h}."
                 )
         ts_iso = ts_obj.isoformat()
+        vigilar_desde = (ts_obj - pd.Timedelta(seconds=1)).isoformat() if contar_vela_de_entrada else ts_iso
 
         posiciones = cls.cargar_posiciones()
         if (
@@ -1357,8 +1378,8 @@ class PositionManager:
             "sl": sl_f,
             "tp": tp_f,
             "entrada_ts": ts_iso,
-            "sl_vigilado_desde": ts_iso,
-            "tp_vigilado_desde": ts_iso,
+            "sl_vigilado_desde": vigilar_desde,
+            "tp_vigilado_desde": vigilar_desde,
             "sl_ignorado_ts": "",
             "tp_ignorado_ts": "",
             "condiciones_cierre": cond_norm,
@@ -1978,6 +1999,10 @@ class PositionManager:
 
         posiciones = cls.cargar_posiciones()
         ts_obj = _normalizar_ts_ny(salida_ts)
+        if ts_obj is None and salida_ts is not None and str(salida_ts).strip():
+            raise ValueError("La fecha y hora de salida no son válidas.")
+        if ts_obj is not None and ts_obj > pd.Timestamp(cls.ahora_ny()) + pd.Timedelta(minutes=2):
+            raise ValueError("La fecha y hora de salida no pueden estar en el futuro.")
         ts_str = (
             ts_obj.isoformat()
             if ts_obj is not None
@@ -1988,12 +2013,18 @@ class PositionManager:
         cerrada = None
         nueva_parcial = None
         for p in posiciones:
-            if p["id"] != pos_id:
+            if p["id"] != pos_id or str(p.get("estado", "")).upper() != "ABIERTA":
                 continue
+            ts_ent = _normalizar_ts_ny(p.get("entrada_ts"))
+            if ts_obj is not None and ts_ent is not None and ts_obj < ts_ent:
+                # Los avisos mandan la hora de la última vela cerrada, que puede ser algo anterior a tu entrada.
+                if ts_ent - ts_obj > pd.Timedelta(days=5):
+                    raise ValueError("La fecha y hora de salida no pueden ser anteriores a la entrada.")
+                ts_str = ts_ent.isoformat()
             p_ent = float(p["precio_entrada"])
             qty_total = float(p["cantidad"])
             qty_c = qty_total if cantidad_cerrar is None else _a_float_opt(cantidad_cerrar)
-            if qty_c is None or qty_c <= 0.0:
+            if qty_c is None or round(float(qty_c), 4) <= 0.0:
                 raise ValueError("La cantidad a cerrar debe ser mayor a 0.")
             if qty_c > qty_total + 1e-6:
                 raise ValueError(
@@ -2183,8 +2214,16 @@ class PositionManager:
         *,
         motivo_cierre: str | None = None,
         nota: str | None = None,
+        precio_salida: float | None = None,
     ) -> dict | None:
-        """Permite corregir el motivo de cierre y/o nota de una operación ya cerrada en el diario."""
+        """Permite corregir el motivo de cierre, la nota y el precio de salida de una operación ya cerrada.
+
+        Con otro precio de salida se recalculan su ganancia o pérdida y su R."""
+        p_sal = None
+        if precio_salida is not None:
+            p_sal = _a_float_opt(precio_salida)
+            if p_sal is None or p_sal <= 0.0:
+                raise ValueError("El precio de salida debe ser mayor a 0.")
         posiciones = cls.cargar_posiciones()
         actualizada = None
         for p in posiciones:
@@ -2194,6 +2233,14 @@ class PositionManager:
                 p["motivo_cierre"] = str(motivo_cierre).strip()
             if nota is not None:
                 p["nota"] = str(nota).strip()
+            if p_sal is not None:
+                p_ent = float(p["precio_entrada"])
+                diff = (p_sal - p_ent) if _normalizar_direccion(p.get("direccion")) == "LONG" else (p_ent - p_sal)
+                r_unit = cls.calcular_riesgo_unitario_inicial(p)
+                p["precio_salida"] = round(p_sal, 4)
+                p["pnl_usd_realizado"] = round(diff * float(p["cantidad"]), 2)
+                p["pnl_pct_realizado"] = round(diff / p_ent * 100.0, 2)
+                p["r_realizado"] = round(diff / r_unit, 2) if r_unit else None
             actualizada = dict(p)
             break
         if actualizada is not None:
@@ -2329,6 +2376,26 @@ class PositionManager:
 
         return pd.DataFrame(), ""
 
+    @staticmethod
+    def _pnl_del_dia(pos: dict, serie: pd.DataFrame, precio_actual: float, pnl_total: float) -> float:
+        """Lo que ganó o perdió la posición el día de la última vela (sin lo que traía de días anteriores)."""
+        dia = serie.index[-1].date()
+        ts_entrada = _normalizar_ts_ny(pos.get("entrada_ts"))
+        previas = serie.loc[serie.index < serie.index[-1].normalize()]
+        if ts_entrada is None or ts_entrada.date() >= dia or previas.empty:
+            return pnl_total
+        signo = 1.0 if _normalizar_direccion(pos.get("direccion")) == "LONG" else -1.0
+        cierre_previo = float(previas["Close"].iloc[-1])
+        # Lo comprado ese mismo día cuenta desde su precio, no desde el cierre anterior.
+        quedan, base = float(pos["cantidad"]), 0.0
+        for h in pos.get("historial_scale_in") or []:
+            t, n, px = _normalizar_ts_ny(h.get("ts")), _a_float_opt(h.get("cantidad")), _a_float_opt(h.get("precio"))
+            if t is not None and t.date() == dia and n and px:
+                n = min(n, quedan)
+                quedan, base = quedan - n, base + n * px
+        base += quedan * cierre_previo
+        return _limpiar_cero(round(signo * (precio_actual * float(pos["cantidad"]) - base), 2))
+
     @classmethod
     def evaluar_posicion_con_velas(
         cls,
@@ -2384,6 +2451,7 @@ class PositionManager:
         precio_actual: float | None = None
         ultima_vela_ts: pd.Timestamp | None = None
         pnl_usd: float | None = None
+        pnl_hoy_usd: float | None = None
         pnl_pct: float | None = None
         r_actual: float | None = None
         dist_sl_pct: float | None = None
@@ -2412,6 +2480,7 @@ class PositionManager:
 
             diff_act = (precio_actual - p_entrada) if direccion == "LONG" else (p_entrada - precio_actual)
             pnl_usd = _limpiar_cero(round(diff_act * cantidad, 2))
+            pnl_hoy_usd = cls._pnl_del_dia(pos, serie_velas, precio_actual, pnl_usd)
             pnl_pct = _limpiar_cero(round((diff_act / p_entrada) * 100.0, 2)) if p_entrada > 0.0 else 0.0
             if r_unit_ini is not None and r_unit_ini > 0.0:
                 r_actual = _limpiar_cero(round(diff_act / r_unit_ini, 2))
@@ -2423,7 +2492,8 @@ class PositionManager:
                 dist_tp = (tp - precio_actual) if direccion == "LONG" else (precio_actual - tp)
                 dist_tp_pct = round((dist_tp / precio_actual) * 100.0, 2)
 
-            # MFE / MAE sobre todas las velas posteriores a la entrada
+            # MFE / MAE sobre todas las velas posteriores a la entrada. Lo mejor a favor (que decide el +1R) solo cuenta
+            # desde la última compra: con el precio medio nuevo, lo de antes daría un +1R que nunca ocurrió.
             velas_post_entrada = (
                 serie_velas.loc[serie_velas.index > ts_entrada]
                 if ts_entrada is not None
@@ -2433,12 +2503,21 @@ class PositionManager:
             if not velas_post_entrada.empty:
                 max_h = float(velas_post_entrada["High"].max())
                 min_l = float(velas_post_entrada["Low"].min())
-                if direccion == "LONG":
-                    fav_abs = max(0.0, max_h - p_entrada)
-                    adv_abs = max(0.0, p_entrada - min_l)
-                else:
-                    fav_abs = max(0.0, p_entrada - min_l)
-                    adv_abs = max(0.0, max_h - p_entrada)
+                adv_abs = max(0.0, (p_entrada - min_l) if direccion == "LONG" else (max_h - p_entrada))
+                ts_compra = ultima_compra_ts(pos)
+                velas_fav = (
+                    velas_post_entrada.loc[velas_post_entrada.index > ts_compra]
+                    if ts_compra is not None
+                    else velas_post_entrada
+                )
+                fav_abs = 0.0
+                if not velas_fav.empty:
+                    fav_abs = max(
+                        0.0,
+                        (float(velas_fav["High"].max()) - p_entrada)
+                        if direccion == "LONG"
+                        else (p_entrada - float(velas_fav["Low"].min())),
+                    )
                 mfe_pct = round((fav_abs / p_entrada) * 100.0, 2) if p_entrada > 0.0 else 0.0
                 mae_pct = round((adv_abs / p_entrada) * 100.0, 2) if p_entrada > 0.0 else 0.0
                 if r_unit_ini is not None and r_unit_ini > 0.0:
@@ -2692,6 +2771,7 @@ class PositionManager:
             "inversion_usd": round(inversion_usd, 2),
             "riesgo_abierto_usd": riesgo_abierto_usd,
             "pnl_usd": pnl_usd,
+            "pnl_hoy_usd": pnl_hoy_usd,
             "pnl_pct": pnl_pct,
             "r_actual": r_actual,
             "dist_sl_pct": dist_sl_pct,
@@ -2867,6 +2947,8 @@ class PositionManager:
             if e.get("evento_critico") == "CONDICION_CIERRE"
         )
 
+        # Una posición vendida en varias partes es una sola operación.
+        posiciones_cerradas = unir_parciales(posiciones_cerradas)
         n_cerr = len(posiciones_cerradas)
         pnls = [
             float(p["pnl_usd_realizado"])
@@ -2939,6 +3021,7 @@ class PositionManager:
         Evalúa si se alcanzó el límite diario de pérdida (en $ o % de cuenta)
         o la racha máxima de operaciones perdedoras consecutivas del día (hora NY).
         Los cierres parciales de una misma posición se agrupan para no duplicar la racha.
+        De las posiciones abiertas solo cuenta lo que ganaron o perdieron hoy, no lo que traían de días anteriores.
 
         Aparte (no dependen de `activo`): `max_operaciones_dia` > 0 cierra el día al llegar a ese número de
         operaciones reales abiertas hoy, y `pausa_perdidas_seguidas` > 0 sugiere una pausa de `pausa_minutos`
@@ -2965,8 +3048,17 @@ class PositionManager:
             ),
             2,
         )
+        pnl_flotante_hoy = 0.0
+        for ev in evaluaciones_abiertas or []:
+            if not isinstance(ev, dict) or bool(ev.get("ficticia", False)) or ev.get("pnl_usd") is None:
+                continue
+            if ev.get("pnl_hoy_usd") is None:
+                pnl_flotante_hoy += float(ev["pnl_usd"])
+            elif cls._normalizar_fecha_ny(ev.get("ultima_vela_ts")) == hoy:
+                pnl_flotante_hoy += float(ev["pnl_hoy_usd"])
+        pnl_flotante_hoy = round(pnl_flotante_hoy, 2)
         pnl_efectivo_hoy = round(
-            pnl_realizado_hoy + (pnl_flotante_abiertas if incluir_flotante else 0.0), 2
+            pnl_realizado_hoy + (pnl_flotante_hoy if incluir_flotante else 0.0), 2
         )
         perdida_hoy_usd = max(0.0, round(-pnl_efectivo_hoy, 2))
 
@@ -3074,6 +3166,7 @@ class PositionManager:
             "fecha_ny": hoy.isoformat(),
             "pnl_realizado_hoy": pnl_realizado_hoy,
             "pnl_flotante_abiertas": pnl_flotante_abiertas,
+            "pnl_flotante_hoy": pnl_flotante_hoy,
             "pnl_efectivo_hoy": pnl_efectivo_hoy,
             "perdida_hoy_usd": perdida_hoy_usd,
             "limite_usd": limite_usd,
@@ -3096,7 +3189,7 @@ class PositionManager:
     def resumen_cerradas_por_setup(cls, posiciones_cerradas: list[dict]) -> pd.DataFrame:
         if not posiciones_cerradas:
             return pd.DataFrame()
-        df = pd.DataFrame(posiciones_cerradas)
+        df = pd.DataFrame(unir_parciales(posiciones_cerradas))
         df["setup"] = df.get("setup", "-").fillna("-").astype(str).replace("", "-")
         filas = []
         for setup_val, grp in df.groupby("setup", dropna=False):

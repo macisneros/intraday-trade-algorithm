@@ -400,8 +400,8 @@ describe('PosicionesDiario', () => {
         <PosicionesDiario />
       </MantineProvider>,
     );
-    await screen.findByText('🛠️ Editar nota/motivo o limpiar operaciones cerradas');
-    await user.click(screen.getByText('🛠️ Editar nota/motivo o limpiar operaciones cerradas'));
+    await screen.findByText('🛠️ Editar o limpiar operaciones cerradas');
+    await user.click(screen.getByText('🛠️ Editar o limpiar operaciones cerradas'));
 
     const inputNota = screen.getByLabelText('Nota');
     await user.clear(inputNota);
