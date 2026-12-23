@@ -571,12 +571,12 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     }
     setSeguimiento(actualizarSeguimiento(marco, ticker, filaBasico, ultimaVela.time, ultimaVela.close));
   }, [basico, ticker, marco, radarMarco, enReplay, filaBasico, ultimaVela, datos?.marco]);
-  // «Precio en vivo»: la vela en curso del activo a la vista; el Radar y los avisos siguen con velas cerradas.
+  // «Precio en vivo» (en básico, siempre puesto): la vela en curso del activo a la vista; el Radar y los avisos siguen con velas cerradas.
   const cajaRef = useRef<HTMLDivElement | null>(null);
   const puedeEnVivo =
-    !basico && !enReplay && !hastaFecha && datosCoincide && datos?.marco === marco && Boolean(datos?.disponible) && MARCOS_FANTASMA.includes(marco);
-  const { vivo: enVivo, aviso: avisoVivo } = usePrecioEnVivo(
-    puedeEnVivo && prefs.enVivo,
+    !enReplay && !hastaFecha && datosCoincide && datos?.marco === marco && Boolean(datos?.disponible) && MARCOS_FANTASMA.includes(marco);
+  const { vivo: enVivo, aviso: avisoVivo, fallo: falloVivo } = usePrecioEnVivo(
+    puedeEnVivo && (basico || prefs.enVivo),
     ticker,
     marco,
     `${datos?.datos_id ?? ''}|${ultimaVela?.time ?? ''}|${versionAjustes}`,
@@ -782,7 +782,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
               marco={marco}
               fila={filaBasico}
               seg={seguimiento}
-              precio={datos?.ultimo_cierre ?? null}
+              precio={velaViva?.close ?? datos?.ultimo_cierre ?? null}
               swing={esSwing}
               posiciones={posicionesBasico}
               gestion={radarMarco.gestion_riesgo_activa !== false}
@@ -1057,7 +1057,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
           etiqueta="Resumen del activo"
         />
       ) : null}
-      {puedeEnVivo && prefs.enVivo ? (
+      {!basico && puedeEnVivo && prefs.enVivo ? (
         <Text size="xs" c={velaViva ? 'teal' : 'dimmed'}>
           {velaViva && enVivo ? `● En vivo con la vela ${enVivo.horario}, que aún no cierra: el veredicto puede cambiar.` : avisoVivo}
         </Text>
@@ -1101,6 +1101,22 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
               Cierra en {restante}
             </Badge>
           ) : null}
+          {velaViva ? (
+            <Tooltip
+              label="La última vela se mueve con el precio de Yahoo cada 13 segundos. La señal se decide cuando la vela cierra."
+              multiline
+              w={260}
+              withArrow
+            >
+              <Badge variant="light" color="teal" style={{ cursor: 'help' }}>
+                ● En vivo
+              </Badge>
+            </Tooltip>
+          ) : falloVivo ? (
+            <Text size="xs" c="dimmed">
+              {avisoVivo}
+            </Text>
+          ) : null}
         </Group>
       ) : null}
 
@@ -1128,7 +1144,10 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
               style={{
                 display: 'flex',
                 alignItems: 'center',
+                justifyContent: 'space-between',
                 gap: 8,
+                // Los que caben en cada línea se reparten todo el ancho.
+                flex: '1 1 auto',
                 maxWidth: '100%',
                 opacity: yaNoSeMarca(av) ? 0.7 : 1,
                 fontSize: '0.82rem',
@@ -1156,7 +1175,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       {hayGrafico && datos && !(basico && cargandoGraficoBasico) ? (
         <>
           {basico ? (
-            <GraficoVelas datos={datosBasico ?? datos} capas={CAPAS_BASICO} inferior="volumen" nivelesHtf={false} perfil={false} basico senal={senalBasico} />
+            <GraficoVelas datos={datosBasico ?? datos} capas={CAPAS_BASICO} inferior="volumen" nivelesHtf={false} perfil={false} basico senal={senalBasico} vivo={velaViva} />
           ) : (
             <GraficoVelas datos={datos} capas={prefs.capas} inferior={prefs.inferior} nivelesHtf={prefs.nivelesHtf} perfil={prefs.perfil} fantasma={fantasmaVisible} vivo={velaViva} />
           )}

@@ -7,7 +7,7 @@ const REFRESCO_MS = 13_000;
 // Con Yahoo caído, la API repite su último dato: pasado este tiempo ya no es «en vivo».
 const MAX_ANTIGUEDAD_S = 60;
 
-/** Vela en curso del activo a la vista, cada 13 s (solo con la casilla marcada y la pestaña visible). */
+/** Vela en curso del activo a la vista, cada 13 s (en avanzado, solo con la casilla marcada; en básico, siempre) y con la pestaña visible. */
 export function usePrecioEnVivo(
   activo: boolean,
   ticker: string,
@@ -15,7 +15,7 @@ export function usePrecioEnVivo(
   /** Cambia con cada publicación de velas o cambio de ajustes. */
   version: string,
   caja: RefObject<HTMLElement | null>,
-): { vivo: VelaFantasmaResponse | null; aviso: string } {
+): { vivo: VelaFantasmaResponse | null; aviso: string; /** No se pudo leer: no es solo que la bolsa esté cerrada. */ fallo: boolean } {
   const [res, setRes] = useState<VelaFantasmaResponse | null>(null);
   const [fallo, setFallo] = useState(false);
 
@@ -44,11 +44,11 @@ export function usePrecioEnVivo(
     };
   }, [activo, ticker, marco, version, caja]);
 
-  if (!activo) return { vivo: null, aviso: '' };
-  if (fallo) return { vivo: null, aviso: 'No se pudo leer el precio en vivo; se reintenta solo.' };
-  if (!res || res.ticker !== ticker || res.marco !== marco) return { vivo: null, aviso: 'Leyendo el precio en vivo…' };
-  if (!res.disponible) return { vivo: null, aviso: res.motivo };
-  if (!res.en_vivo) return { vivo: null, aviso: 'Yahoo aún no trae la vela en curso.' };
-  if ((res.antiguedad_seg ?? 0) > MAX_ANTIGUEDAD_S) return { vivo: null, aviso: 'Yahoo no responde: se ve la última vela cerrada.' };
-  return { vivo: res, aviso: '' };
+  if (!activo) return { vivo: null, aviso: '', fallo: false };
+  if (fallo) return { vivo: null, aviso: 'No se pudo leer el precio en vivo; se reintenta solo.', fallo: true };
+  if (!res || res.ticker !== ticker || res.marco !== marco) return { vivo: null, aviso: 'Leyendo el precio en vivo…', fallo: false };
+  if (!res.disponible) return { vivo: null, aviso: res.motivo, fallo: false };
+  if (!res.en_vivo) return { vivo: null, aviso: 'Yahoo aún no trae la vela en curso.', fallo: false };
+  if ((res.antiguedad_seg ?? 0) > MAX_ANTIGUEDAD_S) return { vivo: null, aviso: 'Yahoo no responde: se ve la última vela cerrada.', fallo: true };
+  return { vivo: res, aviso: '', fallo: false };
 }

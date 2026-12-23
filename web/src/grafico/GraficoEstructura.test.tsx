@@ -5,11 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { GraficoEstructura } from './GraficoEstructura';
 import { verBarridoEnGrafico } from './pedirBarrido';
+import { ModoInterfazProvider } from '../modo/ModoInterfaz';
 
 vi.mock('../api/useEventosWs', () => ({ useEventosWs: () => 'conectado' }));
 // El gráfico real necesita un lienzo (canvas) que el entorno de pruebas no tiene.
 vi.mock('./GraficoVelas', () => ({
-  GraficoVelas: ({ datos }: { datos: { ticker: string; marco: string } }) => <div data-testid="grafico">{`${datos.ticker} ${datos.marco}`}</div>,
+  GraficoVelas: ({ datos, vivo }: { datos: { ticker: string; marco: string }; vivo?: { close: number } | null }) => (
+    <div data-testid="grafico">{`${datos.ticker} ${datos.marco}${vivo ? ` en vivo ${vivo.close}` : ''}`}</div>
+  ),
 }));
 
 const RADAR = {
@@ -133,5 +136,33 @@ describe('GraficoEstructura', () => {
     await user.click(screen.getByLabelText('📊 Perfil de volumen'));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('perfil_volumen=true'))).toBe(true));
     expect(JSON.parse(window.localStorage.getItem('warren.grafico') ?? '{}').perfil).toBe(true);
+  });
+
+  it('en el modo básico el precio en vivo está siempre puesto, sin casilla', async () => {
+    // El entorno de pruebas no calcula posiciones: sin esto, el gráfico cuenta como oculto y no pide el precio.
+    const visible = vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockReturnValue(document.body);
+    window.localStorage.setItem('warren.modo', 'Básico');
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/config')) return json({ config: { modo_interfaz: 'Básico' } });
+      if (url.startsWith('/api/radar/')) return json({ ...RADAR, basico_filas: RADAR.filas });
+      if (url.includes('/fantasma'))
+        return json({
+          disponible: true, motivo: '', ticker: 'AAPL', marco: '5m', time: 600, horario: '10:05–10:10', en_vivo: true, antiguedad_seg: 1,
+          open: 10, high: 12, low: 9, close: 11.5, abajo: null, resumen_fila: {},
+        });
+      if (url.startsWith('/api/grafico/AAPL/5m')) return json({ ...grafico('AAPL', '5m'), velas: [{ time: 300, open: 9, high: 10, low: 8, close: 10, volume: 1 }] });
+      return json({});
+    });
+    render(
+      <MantineProvider forceColorScheme="dark">
+        <ModoInterfazProvider>
+          <GraficoEstructura />
+        </ModoInterfazProvider>
+      </MantineProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('grafico')).toHaveTextContent('AAPL 5m en vivo 11.5'));
+    expect(screen.getByText('● En vivo')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Precio en vivo')).not.toBeInTheDocument();
+    visible.mockRestore();
   });
 });
