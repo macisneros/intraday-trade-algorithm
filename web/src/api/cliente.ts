@@ -249,9 +249,12 @@ export async function obtenerVelaFantasma(
   marco: string,
   cierre: number | null,
   signal?: AbortSignal,
+  /** Trae también el rango automático del 📏 barrido (sin barrer). */
+  conRango = false,
 ): Promise<VelaFantasmaResponse> {
+  const qs = [cierre === null ? '' : `cierre=${cierre}`, conRango ? 'con_rango=true' : ''].filter(Boolean).join('&');
   return fetchJson<VelaFantasmaResponse>(
-    `/api/grafico/${encodeURIComponent(ticker)}/${encodeURIComponent(marco)}/fantasma${cierre === null ? '' : `?cierre=${cierre}`}`,
+    `/api/grafico/${encodeURIComponent(ticker)}/${encodeURIComponent(marco)}/fantasma${qs ? `?${qs}` : ''}`,
     signal,
   );
 }

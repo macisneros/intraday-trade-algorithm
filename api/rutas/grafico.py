@@ -21,7 +21,7 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
-from api.esquemas import BarridoActivosResponse, BarridoResponse, GraficoResponse, PuntoBarrido, VelaFantasmaResponse
+from api.esquemas import BarridoActivosResponse, BarridoResponse, GraficoResponse, PuntoBarrido, RangoBarrido, VelaFantasmaResponse
 from api.lectura_segura import leer_con_reintento, leer_paquete_datos_vivo_seguro, normalizar_marco_o_404
 from api.rutas.ajustes import _exigir_origen_local
 from api.rutas.radar import (
@@ -647,6 +647,7 @@ def obtener_vela_fantasma(
     ticker: str,
     marco: str,
     cierre: float | None = Query(None, gt=0, description="Precio al que cerraría; sin él, el último de Yahoo."),
+    con_rango: bool = Query(False, description="Añade el rango automático del 📏 barrido, sin barrer."),
 ) -> VelaFantasmaResponse:
     """👻 Veredicto del activo si la vela en curso cerrara a ese precio; la apertura, el máximo, el mínimo y el volumen
     son los que lleva la vela en Yahoo. No guarda nada ni cambia el veredicto real."""
@@ -731,6 +732,7 @@ def obtener_vela_fantasma(
         veredicto_actual=str(actual.get("Veredicto") or ""),
         confluencia_actual=_num(actual.get("Score_Total")),
         resumen_fila=resumen_fila,
+        rango_barrido=_rango_automatico(ctx) if con_rango else None,
         espacio_usd=_num(fila.get("Espacio_USD")),
         r_espacio=_num(fila.get("R_Espacio")),
     )
@@ -748,6 +750,17 @@ def _desde_ahora(ctx: SimpleNamespace) -> pd.Timestamp:
 def _atr_5m(ctx: SimpleNamespace) -> float | None:
     df5 = ctx.datos_tk.get("5m")
     return _num(df5["ATR"].iloc[-1]) if isinstance(df5, pd.DataFrame) and len(df5) and "ATR" in df5.columns else None
+
+
+def _rango_automatico(ctx: SimpleNamespace) -> RangoBarrido | None:
+    """El rango con el que barrería ahora mismo `obtener_barrido` sin rango escrito."""
+    from api import barrido_activos as ba
+
+    try:
+        base = ba.base(ctx, _desde_ahora(ctx), _atr_5m(ctx))
+        return RangoBarrido(desde=base.precios[0], hasta=base.precios[-1], paso=base.paso)
+    except Exception:
+        return None
 
 
 @router.get("/grafico/{ticker}/{marco}/barrido", response_model=BarridoResponse)

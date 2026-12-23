@@ -276,6 +276,12 @@ export interface EventoMacro {
 }
 
 /** 👻 Vela fantasma de 4️⃣ Gráfico: la vela en curso y el veredicto si cerrara así. */
+export interface RangoBarrido {
+  desde: number;
+  hasta: number;
+  paso: number;
+}
+
 export interface VelaFantasmaResponse {
   disponible: boolean;
   motivo: string;
@@ -304,6 +310,8 @@ export interface VelaFantasmaResponse {
   antiguedad_seg: number | null;
   /** Fila del resumen del activo con esa vela. */
   resumen_fila: FilaRadar;
+  /** Rango automático del 📏 barrido con el precio de ahora (solo si se pide). */
+  rango_barrido?: RangoBarrido | null;
   espacio_usd: number | null;
   r_espacio: number | null;
 }

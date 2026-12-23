@@ -245,6 +245,14 @@ class PortafolioResponse(BaseModel):
     replay_ts_iso: str = ""
 
 
+class RangoBarrido(BaseModel):
+    """📏 Rango automático del barrido con el precio de ahora."""
+
+    desde: float
+    hasta: float
+    paso: float
+
+
 class VelaFantasmaResponse(BaseModel):
     """👻 Vela fantasma de 4️⃣ Gráfico: la vela en curso y el veredicto si cerrara a `cierre`."""
 
@@ -277,6 +285,8 @@ class VelaFantasmaResponse(BaseModel):
     antiguedad_seg: float | None = None
     # Fila del resumen del activo con esa vela, con las mismas columnas que la del Radar.
     resumen_fila: dict[str, Any] = Field(default_factory=dict)
+    # Solo si se pide (`con_rango`).
+    rango_barrido: RangoBarrido | None = None
     espacio_usd: float | None = None
     r_espacio: float | None = None
 

@@ -45,6 +45,8 @@ export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, on
   const [error, setError] = useState<string | null>(null);
   const [barridoAMano, setBarridoAMano] = useState(false);
   const barrido = barridoAMano || barridoAuto > 0;
+  const barridoRef = useRef(barrido);
+  barridoRef.current = barrido;
   // Con el barrido abierto, el slider tiene sus mismos límites.
   const [rango, setRango] = useState<{ desde: number; hasta: number } | null>(null);
   const caja = useRef<HTMLDivElement | null>(null);
@@ -65,10 +67,10 @@ export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, on
       ctrlRef.current = ctrl;
       setCargando(!callado);
       try {
-        let r = await obtenerVelaFantasma(ticker, marco, cierreRef.current, ctrl.signal);
+        let r = await obtenerVelaFantasma(ticker, marco, cierreRef.current, ctrl.signal, barridoRef.current);
         if (r.disponible && velaRef.current !== null && r.time !== velaRef.current && cierreRef.current !== null) {
           fijarCierre(null); // la vela real ya cerró: tu precio era para esa, empieza la siguiente
-          r = await obtenerVelaFantasma(ticker, marco, null, ctrl.signal);
+          r = await obtenerVelaFantasma(ticker, marco, null, ctrl.signal, barridoRef.current);
         }
         velaRef.current = r.disponible ? r.time : null;
         setRes(r);
@@ -254,6 +256,7 @@ export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, on
             ticker={ticker}
             marco={marco}
             sugerido={{ desde: redondo(precio! - margen), hasta: redondo(precio! + margen), paso: Math.max(0.01, redondo(margen / 10)) }}
+            automatico={res!.rango_barrido ?? null}
             vela={res!.time}
             precio={precio!}
             onElegir={mover}

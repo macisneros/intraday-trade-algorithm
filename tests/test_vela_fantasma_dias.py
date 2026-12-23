@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from api import barrido_activos as ba
+from api.rutas import grafico
 from nucleo import prob_cierre, sesion_bolsa, vela_fantasma as vf
 
 NY = "America/New_York"
@@ -124,6 +125,10 @@ class TestProbabilidad(_ConCalendario):
         b = ba.base(ctx, ctx.inicio, None)
         # Quedan dos sesiones: el 99 % cabe en ±2.58·√2 ATR.
         self.assertAlmostEqual(b.precios[-1] - 500.0, 3.65, delta=0.4)
+        # Los campos del barrido se ponen al día con ese mismo rango, sin barrer.
+        ctx.viva, ctx.df = None, mercado["T0"]["1D"]
+        r = grafico._rango_automatico(SimpleNamespace(**{**vars(ctx), "datos_tk": {**ctx.datos_tk, "5m": None}}))
+        self.assertEqual((r.desde, r.hasta, r.paso), (b.precios[0], b.precios[-1], b.paso))
         partes, fuera = ba.tramos(b, b.precios, ["ESPERAR"] * len(b.precios), {})
         self.assertAlmostEqual(partes[0].prob + fuera, 1.0)
         self.assertLess(fuera, 0.02)

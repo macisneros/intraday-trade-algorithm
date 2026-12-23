@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, Group, NumberInput, Stack, Text, Tooltip, UnstyledButton } from '@mantine/core';
 import { obtenerBarrido } from '../api/cliente';
-import type { BarridoResponse } from '../api/tipos';
+import type { BarridoResponse, RangoBarrido } from '../api/tipos';
 import { estiloPorProbabilidad, estiloVeredicto } from '../radar/formato';
 import { pctProb } from './formato';
 
@@ -15,7 +15,9 @@ interface Props {
   ticker: string;
   marco: string;
   /** Lo que se ve en los campos hasta que llega el rango automático. */
-  sugerido: { desde: number; hasta: number; paso: number };
+  sugerido: RangoBarrido;
+  /** Rango automático con el precio de ahora: los campos lo siguen (sin barrer) mientras no los toques. */
+  automatico: RangoBarrido | null;
   /** Vela en curso ahora: un barrido de otra vela ya no vale. */
   vela: number | null;
   /** Precio que tiene puesto la vela fantasma. */
@@ -27,12 +29,20 @@ interface Props {
 
 /** 📏 Prueba de una vez todos los cierres de un rango y enseña dónde cambian el veredicto y la confluencia.
  * Barre al abrirse, con el mismo rango automático que las tablas del Radar (centrado en el precio actual y casi sin
- * dejar nada fuera), y lo sigue usando en cada «Barrer» hasta que escribas tú algún número; «↻ Automático» vuelve a él. */
-export function BarridoFantasma({ ticker, marco, sugerido, vela, precio, onElegir, onRango }: Props) {
+ * dejar nada fuera), y lo sigue usando en cada «Barrer» hasta que escribas tú algún número; «↻ Automático» vuelve a él. Mientras tanto los campos se ponen al día solos con el
+ * precio, pero solo se barre al pulsar. */
+export function BarridoFantasma({ ticker, marco, sugerido, automatico, vela, precio, onElegir, onRango }: Props) {
   const [desde, setDesde] = useState<number | string>(sugerido.desde);
   const [hasta, setHasta] = useState<number | string>(sugerido.hasta);
   const [paso, setPaso] = useState<number | string>(sugerido.paso);
   const [aMano, setAMano] = useState(false);
+  const aManoRef = useRef(false);
+  const marcarAMano = (si: boolean) => {
+    aManoRef.current = si;
+    setAMano(si);
+  };
+  // Con el cursor en un campo no se cambia: estás a punto de escribir.
+  const [enCampo, setEnCampo] = useState(false);
   const [res, setRes] = useState<(BarridoResponse & { hora: string }) | null>(null);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -59,20 +69,21 @@ export function BarridoFantasma({ ticker, marco, sugerido, vela, precio, onElegi
   }, [valido, desde, hasta, onRango]);
   useEffect(() => () => onRango(null), [onRango]);
 
-  const barrer = async (automatico = !aMano) => {
-    if (!automatico && (!numeros || problema)) return;
+  const barrer = async (auto = !aMano) => {
+    if (!auto && (!numeros || problema)) return;
+    if (auto) marcarAMano(false);
     ctrlRef.current?.abort();
     const ctrl = new AbortController();
     ctrlRef.current = ctrl;
     setCargando(true);
     setError(null);
     try {
-      const r = await obtenerBarrido(ticker, marco, automatico ? null : numeros, ctrl.signal);
-      if (automatico && r.puntos.length) {
+      const r = await obtenerBarrido(ticker, marco, auto ? null : numeros, ctrl.signal);
+      // Si escribiste algo mientras barría, se respeta.
+      if (auto && !aManoRef.current && r.puntos.length) {
         setDesde(r.puntos[0].precio);
         setHasta(r.puntos[r.puntos.length - 1].precio);
         if (r.paso !== null) setPaso(r.paso);
-        setAMano(false);
       }
       setRes({ ...r, hora: new Date().toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) });
     } catch (e) {
@@ -86,6 +97,15 @@ export function BarridoFantasma({ ticker, marco, sugerido, vela, precio, onElegi
     void barrer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!automatico || aMano || enCampo || cargando) return;
+    setDesde(automatico.desde);
+    setHasta(automatico.hasta);
+    setPaso(automatico.paso);
+    // Al cambiar el rango o al soltar el campo; al terminar de barrer se queda el recién barrido.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [automatico?.desde, automatico?.hasta, automatico?.paso, aMano, enCampo]);
 
   const puntos = res?.disponible ? res.puntos : [];
   const vieja = puntos.length > 0 && res!.time !== vela;
@@ -104,9 +124,11 @@ export function BarridoFantasma({ ticker, marco, sugerido, vela, precio, onElegi
       value={valor}
       onChange={(v) => {
         if (v === valor) return;
-        setAMano(true);
+        marcarAMano(true);
         poner(v);
       }}
+      onFocus={() => setEnCampo(true)}
+      onBlur={() => setEnCampo(false)}
       onKeyDown={(e) => {
         if (e.key === 'Enter') void barrer();
       }}
@@ -119,7 +141,7 @@ export function BarridoFantasma({ ticker, marco, sugerido, vela, precio, onElegi
         {campo('Desde', desde, setDesde)}
         {campo('Hasta', hasta, setHasta)}
         {campo('Paso', paso, setPaso)}
-        <Button size="xs" color="violet" loading={cargando} disabled={Boolean(problema)} onClick={() => void barrer()}>
+        <Button size="xs" color="violet" loading={cargando} disabled={aMano && Boolean(problema)} onClick={() => void barrer()}>
           Barrer
         </Button>
         {aMano ? (

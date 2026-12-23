@@ -31,9 +31,9 @@ describe('BarridoFantasma', () => {
     vi.stubGlobal('fetch', fetchMock);
     const onElegir = vi.fn();
     const onRango = vi.fn();
-    const pinta = (vela: number) => (
+    const pinta = (vela: number, automatico: { desde: number; hasta: number; paso: number } | null = null) => (
       <MantineProvider>
-        <BarridoFantasma ticker="AAPL" marco="5m" sugerido={{ desde: 98, hasta: 102, paso: 0.5 }} vela={vela} precio={100} onElegir={onElegir} onRango={onRango} />
+        <BarridoFantasma ticker="AAPL" marco="5m" sugerido={{ desde: 98, hasta: 102, paso: 0.5 }} automatico={automatico} vela={vela} precio={100} onElegir={onElegir} onRango={onRango} />
       </MantineProvider>
     );
     const user = userEvent.setup();
@@ -77,6 +77,25 @@ describe('BarridoFantasma', () => {
     expect(paso).toHaveValue('$1');
     await user.click(screen.getByRole('button', { name: 'Barrer' }));
     await waitFor(() => expect(urls().slice(3)).toEqual(['/api/grafico/AAPL/5m/barrido', '/api/grafico/AAPL/5m/barrido']));
+
+    // Sin tocarlos, los campos siguen al precio sin barrer; con el cursor dentro o un número tuyo, no cambian.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Barrer' })).toBeEnabled());
+    rerender(pinta(1300, { desde: 99.5, hasta: 102.5, paso: 0.25 }));
+    await waitFor(() => expect(desde).toHaveValue('$99.5'));
+    expect(paso).toHaveValue('$0.25');
+    expect(onRango).toHaveBeenLastCalledWith({ desde: 99.5, hasta: 102.5 });
+    await user.click(desde);
+    rerender(pinta(1300, { desde: 100, hasta: 103, paso: 0.25 }));
+    expect(desde).toHaveValue('$99.5');
+    await user.click(document.body);
+    await waitFor(() => expect(desde).toHaveValue('$100'));
+    await user.clear(desde);
+    await user.type(desde, '97');
+    await user.click(document.body);
+    rerender(pinta(1300, { desde: 101, hasta: 104, paso: 0.25 }));
+    expect(desde).toHaveValue('$97');
+    expect(screen.getByRole('button', { name: '↻ Automático' })).toBeInTheDocument();
+    expect(urls()).toHaveLength(5);
 
     rerender(pinta(1600));
     await waitFor(() => expect(screen.getByText(/ya cerró: vuelve a barrer/)).toBeInTheDocument());
