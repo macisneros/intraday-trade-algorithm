@@ -151,6 +151,11 @@ class EliminarLoteRequest(BaseModel):
     confirmar: bool = False
 
 
+class EliminarCerradasRequest(EliminarLoteRequest):
+    # 💰 Restar de tu capital lo que ganaron o perdieron.
+    restar_capital: bool = False
+
+
 class EditarPosicionCerradaRequest(BaseModel):
     motivo_cierre: str | None = None
     nota: str | None = None
@@ -1567,7 +1572,7 @@ def eliminar_abiertas_lote(req: EliminarLoteRequest, request: Request) -> dict:
 
 
 @router.post("/posiciones/cerradas/eliminar", dependencies=[Depends(_exigir_origen_local)])
-def eliminar_cerradas_lote(req: EliminarLoteRequest, request: Request) -> dict:
+def eliminar_cerradas_lote(req: EliminarCerradasRequest, request: Request) -> dict:
     """Elimina en lote operaciones cerradas del Diario (requiere confirmación)."""
     _exigir_origen_local(request)
     if not req.confirmar:
@@ -1575,11 +1580,14 @@ def eliminar_cerradas_lote(req: EliminarLoteRequest, request: Request) -> dict:
     ids = [str(i).strip() for i in req.ids if str(i).strip()]
     if not ids:
         raise HTTPException(status_code=422, detail="Selecciona al menos una operación cerrada.")
-    with PositionManager.bloqueo_posiciones():
-        n_del = PositionManager.eliminar_posiciones_cerradas(ids)
+    try:
+        n_del, capital = capital_cuenta.eliminar_cerradas(ids, restar=req.restar_capital)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {
         "eliminadas": n_del,
-        "mensaje": f"🧹 Se eliminaron {n_del} operación(es) cerrada(s) del diario.",
+        "mensaje": f"🧹 Se eliminaron {n_del} operación(es) cerrada(s) del diario."
+        + (f" 💰 Tu capital: ${capital:,.2f}." if capital is not None else ""),
     }
 
 

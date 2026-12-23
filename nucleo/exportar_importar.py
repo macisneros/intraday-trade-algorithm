@@ -361,7 +361,7 @@ def _huella(grupo: dict[str, dict]) -> tuple:
     )  # fmt: skip
 
 
-def _plan_operaciones(datos: dict, actuales: list[dict]) -> dict[str, dict]:
+def _plan_operaciones(datos: dict, actuales: list[dict], capital: float) -> dict[str, dict]:
     validas = [p for p in (_posicion_valida(o) for _, o in _objetos(datos, "posicion")) if p]
     mias = _por_operacion(actuales)
     planes = {
@@ -391,6 +391,19 @@ def _plan_operaciones(datos: dict, actuales: list[dict]) -> dict[str, dict]:
     for plan in planes.values():
         for r, g in {**plan["nuevas"], **plan["al_dia"]}.items():
             plan["cierres"] += capital_cuenta.cierres_que_entran(g, mias.get(r) or {})
+    # Una operación que borraste del Diario sigue contada en tu capital: si vuelve, no se suma otra vez.
+    entran = [p for s in ("operaciones", "diario") for p in planes[s]["cierres"]]
+    suyo = _plan_capital(datos, {"capital": ""})
+    # Las que borraste con esta versión se recuerdan; las demás se reconocen por cómo encajan.
+    planes["recordadas"] = capital_cuenta.recordadas(entran)
+    sabidas = {t["id"] for t in planes["recordadas"]}
+    otras = [p for p in entran if p["id"] not in sabidas]
+    base, con_ellas = capital_cuenta.con_las_recordadas(actuales, entran, planes["recordadas"], capital)
+    planes["contados"] = capital_cuenta.ya_contados(
+        base, otras, validas, con_ellas, misma_cuenta=suyo is not None and abs(suyo - capital) < capital_cuenta.CENTAVO
+    )
+    planes["quiza"] = capital_cuenta.quiza_contados(actuales, otras, validas) - set(planes["contados"])
+    planes["contados"].update({t["id"]: None for t in planes["recordadas"] if not t["restada"]})
     # Si aquí hay cierres que el archivo no conoce, su capital no los cuenta.
     reales = [p for p in actuales if capital_cuenta._cuenta(p)]
     planes["cierres_solo_aqui"] = sum(conocidas.get(p["id"]) != capital_cuenta._usd(p) for p in reales)
@@ -628,7 +641,7 @@ def _planes(datos: dict, precios_de: PreciosDe | None = None, secciones: set[str
     mapa = _mapa_config(cfg)
     planes: dict = {"cfg": cfg, "mapa": mapa}
     if pide("operaciones") or pide("diario"):
-        planes.update(_plan_operaciones(datos, PositionManager.cargar_posiciones()))
+        planes.update(_plan_operaciones(datos, PositionManager.cargar_posiciones(), float(planes["cfg"].get("capital") or 0.0)))
     if pide("capital"):
         planes["capital"] = _plan_capital(datos, mapa)
     if pide("activos"):
@@ -654,6 +667,12 @@ def _planes(datos: dict, precios_de: PreciosDe | None = None, secciones: set[str
     return planes
 
 
+def _cierres_que_suman(planes: dict, secciones) -> list[dict]:
+    """Los que entran con esas partes y tu capital aún no cuenta."""
+    entran = [p for s in ("operaciones", "diario") if s in secciones for p in planes[s]["cierres"]]
+    return [p for p in entran if p["id"] not in planes["contados"]]
+
+
 def _resultado(cierres: list[dict]) -> float:
     return round(sum(capital_cuenta._usd(p) for p in cierres), 2)
 
@@ -662,7 +681,7 @@ def _propone_capital_del_archivo(planes: dict) -> bool:
     """Solo si va por delante: trae cierres nuevos y cuenta todos los de aquí. Uno más antiguo te rebajaría el capital."""
     if planes["cierres_solo_aqui"]:
         return False
-    return not planes["cierres_aqui"] or any(planes[s]["cierres"] for s in ("operaciones", "diario"))
+    return not planes["cierres_aqui"] or bool(_cierres_que_suman(planes, ("operaciones", "diario")))
 
 
 def _resumen(planes: dict, datos: dict) -> list[dict]:
@@ -677,11 +696,16 @@ def _resumen(planes: dict, datos: dict) -> list[dict]:
         unicos = list(dict.fromkeys(nombres))
         return ", ".join(unicos[:3]) + (f" y {len(unicos) - 3} más" if len(unicos) > 3 else "")
 
-    def suma(sec: str, total: int, nuevas: int, extra: str = "", distintas=(), repetidas=()) -> None:
+    def suma(sec: str, total: int, nuevas: int, extra: str = "", distintas=(), repetidas=(), contadas: int = 0, quiza: int = 0) -> None:
         if not total:
             return
         g = "o" if sec in ("chunckies", "eventos") else "a"
         notas = []
+        if contadas:
+            notas.append("tu capital ya cuenta " + (str(contadas) if contadas < nuevas else "esta" if contadas == 1 else "estas"))
+        if quiza:
+            cuales_son = f"cuente {quiza}" if quiza < nuevas else "la cuente" if quiza == 1 else "las cuente"
+            notas.append(f"puede que tu capital ya {cuales_son}")
         if repetidas:
             notas.append(f"{_plural(len(repetidas), 'ya está apuntada', 'ya están apuntadas')} aquí ({cuales(repetidas)})")
         if distintas:
@@ -697,11 +721,13 @@ def _resumen(planes: dict, datos: dict) -> list[dict]:
 
     for sec in ("operaciones", "diario"):
         p = planes[sec]
-        n = len(p["al_dia"])
+        n, suman = len(p["al_dia"]), _cierres_que_suman(planes, (sec,))
         extra = _plural(n, "se pone al día", "se ponen al día") if n else ""
-        suma(sec, p["total"], len(p["nuevas"]), extra, p["distintas"], p["repetidas"])
-        if p["cierres"]:
-            filas[-1]["suma"] = _resultado(p["cierres"])
+        quiza = sum(x["id"] in planes["quiza"] for x in suman)
+        contadas = len(p["cierres"]) - len(suman)
+        suma(sec, p["total"], len(p["nuevas"]), extra, p["distintas"], p["repetidas"], contadas, quiza)
+        if suman:
+            filas[-1]["suma"] = _resultado(suman)
     if planes["capital"] is not None:
         mio, suyo, n = float(planes["cfg"].get("capital") or 0.0), planes["capital"], planes["cierres_solo_aqui"]
         cambia = abs(mio - suyo) >= capital_cuenta.CENTAVO
@@ -736,7 +762,7 @@ def analizar(texto: str) -> dict:
     datos = _leer(texto)
     planes, n = _planes(datos), _datos_danados(datos)
     capital = float(planes["cfg"].get("capital") or 0.0)
-    suma = _resultado([p for s in ("operaciones", "diario") for p in planes[s]["cierres"]])
+    suma = _resultado(_cierres_que_suman(planes, ("operaciones", "diario")))
     del_archivo = planes["capital"] is not None and _propone_capital_del_archivo(planes)
     aviso = _plural(n, "dato del archivo está dañado y no se traerá", "datos del archivo están dañados y no se traerán")
     return {
@@ -744,7 +770,7 @@ def analizar(texto: str) -> dict:
         "aviso": f"⚠️ {aviso}." if n else "",
         "secciones": _resumen(planes, datos),
         # Si lo que ganaron o perdieron las operaciones se suma al capital de aquí (lo propuesto).
-        "capital": {"actual": capital, "sumar": not del_archivo and capital + suma >= 1.0},
+        "capital": {"actual": capital, "sumar": not del_archivo and not planes["quiza"] and capital + suma >= 1.0},
     }
 
 
@@ -776,7 +802,7 @@ def importar(
         hecho: dict = {"operaciones": {}, "senales": [], "notificaciones": [], "chunckies": {}, "config": {}, "listas": {}}
         reemplaza_capital = planes.get("capital") is not None
         sumar = sumar_capital and not reemplaza_capital
-        llegan = [p for s in elegidas & {"operaciones", "diario"} for p in planes[s]["cierres"]]
+        llegan = _cierres_que_suman(planes, elegidas) if sumar else []
         if sumar and float(planes["cfg"].get("capital") or 0.0) + _resultado(llegan) < 1.0:
             raise ErrorImportacion(
                 f"Esas operaciones perdieron ${-_resultado(llegan):,.2f}, más que tu capital: elige «No cambiar mi capital»"
@@ -809,7 +835,6 @@ def importar(
                 "vuelve": vuelve,
                 "queda": capital,
                 "desde": datetime.now(TZ_NY).isoformat(),
-                "sumar": sumar,
                 "descuadre": capital_cuenta.descuadre(PositionManager.cargar_posiciones()),
             }
 
@@ -831,7 +856,8 @@ def _importar_operaciones(datos: dict, elegidas: set[str], hecho: dict, *, sumar
     with PositionManager.bloqueo_posiciones():
         actuales = PositionManager.cargar_posiciones()
         # Se mira otra vez con el archivo bloqueado: el motor pudo cerrar algo entre medias.
-        planes = _plan_operaciones(datos, actuales)
+        planes = _plan_operaciones(datos, actuales, float(config_persistencia.cargar_configuracion().get("capital") or 0.0))
+        contados = planes["contados"]
         grupos: dict[str, dict[str, dict]] = {}
         for sec in elegidas & set(planes):
             grupos.update({**planes[sec]["nuevas"], **planes[sec]["al_dia"]})
@@ -849,16 +875,29 @@ def _importar_operaciones(datos: dict, elegidas: set[str], hecho: dict, *, sumar
         quedan = [p for p in actuales if _raiz(p) not in grupos]
         orden = {pid: i for i, (pid, _) in enumerate(datos["posicion"])}
         llegan = sorted((p for g in grupos.values() for p in g.values()), key=lambda p: orden.get(p["id"], 0))
-        encajan = sumar is not None and capital_cuenta.encajar_importados([*quedan, *llegan], entran, sumar=sumar)
+        encajan: set[str] = set()
+        if sumar is None:
+            capital_cuenta.olvidar_borradas()
+        else:
+            apuntes = [t for t in planes["recordadas"] if t["id"] in entran]
+            encajan = capital_cuenta.encajar_importados(
+                [*quedan, *llegan], entran, sumar=sumar, contados=contados, apuntes=apuntes
+            )
         PositionManager.guardar_posiciones([*quedan, *llegan])
         final = _por_operacion(PositionManager.cargar_posiciones())
+        recordadas = {t["id"] for t in planes["recordadas"]}
         hecho["operaciones"] = {}
         for r in grupos:
-            suyos = [p for i, p in final[r].items() if i in entran]
+            suyos = [p for i, p in final[r].items() if i in entran and i not in contados]
+            vuelven = [p for i, p in final[r].items() if i in encajan and (i not in contados or i in recordadas)]
             hecho["operaciones"][r] = {
                 "antes": antes.get(r, {}),
                 "despues": copy.deepcopy(final[r]),
-                "cierres": [((p.get(capital_cuenta.CLAVE) or {}).get("ts") or p["salida_ts"], capital_cuenta._usd(p)) for p in suyos] if encajan else [],
+                # (id, cuándo, resultado, si se sumó a tu capital)
+                "cierres": [
+                    (p["id"], capital_cuenta._hora_cierre(p).isoformat(), capital_cuenta._usd(p), bool(sumar) and p["id"] not in contados)
+                    for p in vuelven
+                ],
                 "sumado": sum(capital_cuenta._usd(p) for p in suyos) if sumar else 0.0,
             }
 
@@ -941,13 +980,18 @@ def _deshacer_operaciones(d: dict) -> bool:
         vuelven = {r: x["antes"] for r, x in d["operaciones"].items() if _sin_capital(grupos.get(r)) == _sin_capital(x["despues"])}
         quedan = [p for p in actuales if _raiz(p) not in vuelven]
         # Una que borraste del Diario después también deja de contar en el capital.
-        fuera = [x for r, x in d["operaciones"].items() if r in vuelven or r not in grupos]
+        fuera = [d["operaciones"][r] for r in vuelven]
+        cierres = [c[1:] for x in fuera for c in x["cierres"]]
+        a_mano = bool(capital) and capital_cuenta.cambiado_a_mano(actuales, capital)
+        despues, sumado = capital_cuenta.deshacer_borradas(
+            [c for r, x in d["operaciones"].items() if r not in grupos for c in x["cierres"]]
+        )
         movido = not capital or capital_cuenta.al_deshacer_importacion(
             quedan,
-            [c for x in fuera for c in x["cierres"]],
-            sum(x["sumado"] for x in fuera),
+            [*cierres, *despues],
+            sum(x["sumado"] for x in fuera) + sumado,
             capital,
-            a_mano=capital["descuadre"] is None or capital_cuenta.descuadre(actuales) != capital["descuadre"],
+            a_mano=a_mano,
         )
         PositionManager.guardar_posiciones([*quedan, *(p for g in vuelven.values() for p in g.values())])
         return not movido

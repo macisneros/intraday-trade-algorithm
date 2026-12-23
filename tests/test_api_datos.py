@@ -730,6 +730,90 @@ class TestApiDatos(unittest.TestCase):
                 )
                 self.assertEqual((r["pnl_realizado_hoy"], r["alcanzado"]), (-600.0, True))
 
+    def test_restaurar_una_borrada_no_mueve_la_curva_ni_se_suma_otra_vez(self):
+        """Borrar del Diario no baja el capital: al recuperarla del archivo todo queda como estaba."""
+        ops = [self._cierre("a", 1, 10000.0), self._cierre("b", 2, 10550.0, -30.0), self._cierre("c", 3, 10520.0, 20.0), self._cierre("d", 4, 10540.0)]
+        with self.en("b"):
+            self._preparar_b()
+            self._cfg(capital=10590.0)
+            PositionManager.guardar_posiciones(ops)
+            antes, curva = self._estado(), self._curva()
+            textos = [(self._exportar("diario", *mas), sumar) for mas in ((), ("capital",)) for sumar in (True, False)]
+            for borradas in ("a", "b", "c", "d", "cd", "bc", "ab", "bcd", "abcd"):
+                for texto, sumar in textos:
+                    with self.subTest(borradas=borradas, sumar=sumar):
+                        quedan = [p for p in antes["pos"] if p["id"] not in borradas]
+                        PositionManager.guardar_posiciones(quedan)
+                        parte = self._analizar(texto)["diario"]
+                        self.assertNotIn("suma", parte)
+                        self.assertIn("tu capital ya cuenta " + ("esta" if len(borradas) == 1 else "estas"), parte["detalle"])
+                        self._importar(texto, ["diario"], sumar=sumar)
+                        self.assertEqual(self._curva(), curva)
+                        self._deshacer()
+                        self.assertEqual(PositionManager.cargar_posiciones(), quedan)
+                        self.assertEqual(config_persistencia.cargar_configuracion()["capital"], 10590.0)
+
+            # Si después metiste dinero, se reconoce porque el archivo trae el capital de aquí.
+            PositionManager.guardar_posiciones(ops)
+            self._cfg(capital=10690.0)
+            texto, curva_mas = self._exportar("diario", "capital"), self._curva()
+            PositionManager.guardar_posiciones(ops[:3])
+            self._importar(texto, ["diario"], sumar=True)
+            self.assertEqual(self._curva(), curva_mas)
+            self._cfg(capital=10590.0)
+
+        # Restaurada junto con una que aquí nunca estuvo: solo suma la nueva.
+        with self.en("a"):
+            PositionManager.guardar_posiciones([ops[3], self._cierre("x", 5, 33000.0, 7.0)])
+            otro = self._exportar("diario")
+        with self.en("b"):
+            PositionManager.guardar_posiciones(ops[:3])
+            parte = self._analizar(otro)["diario"]
+            self.assertEqual((parte["suma"], "tu capital ya cuenta 1" in parte["detalle"]), (7.0, True))
+            self._importar(otro, ["diario"], sumar=True)
+            self.assertEqual(self._curva(), ([*curva[0], ("x", 10590.0)], 500.0, 10597.0))
+
+    def test_restaurar_una_borrada_con_la_curva_corrida_no_propone_sumarla(self):
+        ops = [self._cierre("a", 1, 10000.0), self._cierre("b", 2, 10050.0), self._cierre("c", 3, 10100.0)]
+        with self.en("b"):
+            self._preparar_b()
+            PositionManager.guardar_posiciones(ops)
+            texto = self._exportar("diario")
+            # Los capitales de aquí ya no son los del archivo, y el de hoy se cambió a mano.
+            PositionManager.guardar_posiciones([self._cierre("b", 2, 9850.0), self._cierre("c", 3, 9900.0)])
+            self._cfg(capital=9700.0)
+            parte = self._analizar(texto)["diario"]
+            self.assertEqual((parte["suma"], self.propuesto["sumar"]), (50.0, False))
+            self.assertIn("puede que tu capital ya la cuente", parte["detalle"])
+            self._importar(texto, ["diario"])
+            self.assertEqual(self._curva(), ([("a", 9800.0), ("b", 9850.0), ("c", 9900.0)], -250.0, 9700.0))
+
+    def test_importar_recuerda_si_al_borrar_se_resto_del_capital(self):
+        """Lo que se restó se propone sumar y lo que no, no; con ingresos por medio todo vuelve a su sitio."""
+        ops = [self._cierre("a", 1, 10000.0), self._cierre("b", 2, 10550.0, -30.0), self._cierre("c", 3, 10520.0, 20.0), self._cierre("d", 4, 10640.0)]
+        with self.en("b"):
+            self._preparar_b()
+            self._cfg(capital=10900.0)
+            PositionManager.guardar_posiciones(ops)
+            curva, texto = self._curva(), self._exportar("diario")
+            for restadas, quedan in (("d", ""), ("", "d"), ("a", "d"), ("ab", "cd"), ("d", "abc"), ("abcd", ""), ("", "abcd")):
+                with self.subTest(restadas=restadas, quedan=quedan):
+                    PositionManager.guardar_posiciones(ops)
+                    self._cfg(capital=10900.0)
+                    capital_cuenta.eliminar_cerradas(list(restadas), restar=True)
+                    capital_cuenta.eliminar_cerradas(list(quedan), restar=False)
+                    antes = self._estado()
+                    suma = sum(p["pnl_usd_realizado"] for p in ops if p["id"] in restadas)
+                    self.assertAlmostEqual(antes["cfg"]["capital"], 10900.0 - suma)
+                    parte = self._analizar(texto)["diario"]
+                    self.assertEqual(parte.get("suma"), suma or None)
+                    self.assertTrue(self.propuesto["sumar"])
+                    self.assertEqual("tu capital ya cuenta" in parte["detalle"], bool(quedan))
+                    self._importar(texto, ["diario"], sumar=True)
+                    self.assertEqual(self._curva(), curva)
+                    self._deshacer()
+                    self.assertEqual(self._estado(), antes)
+
     def test_dos_importaciones_y_deshacer_la_ultima(self):
         textos = []
         for pid, dia, pnl in (("a1", 2, 50.0), ("a2", 4, -30.0)):

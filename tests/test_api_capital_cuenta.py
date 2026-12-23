@@ -11,7 +11,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from api.main import app
-from nucleo import capital_cuenta, ciclo_vivo, config_persistencia, motor_estado
+from nucleo import capital_cuenta, ciclo_vivo, config_escritura, config_persistencia, motor_estado
 from positions_manager import PositionManager
 
 
@@ -159,10 +159,38 @@ class TestApiCapitalCuenta(unittest.TestCase):
         r = self.client.patch("/api/posiciones/cerradas/a", json={"capital_cierre": 0, "precio_salida": 150.0})
         self.assertEqual(r.status_code, 422, r.text)
         self.assertEqual(self._pos("a")["precio_salida"], 112.0)
-        # La nota sola y borrar no mueven el capital.
+        # La nota sola y borrar sin pedirlo no mueven el capital.
         self.client.patch("/api/posiciones/cerradas/a", json={"nota": "x"})
         self.client.post("/api/posiciones/cerradas/eliminar", json={"ids": ["a"], "confirmar": True})
         self.assertEqual(self._capital(), 30170.0)
+
+    def test_al_borrar_se_elige_si_se_resta_del_capital(self):
+        def borrar(*ids, **mas):
+            return self.client.post("/api/posiciones/cerradas/eliminar", json={"ids": list(ids), "confirmar": True, **mas})
+
+        self._guardar(*(_abierta(i) for i in "abcdf"), {**_abierta("g"), "ficticia": True})
+        for i, precio in zip("abcdg", (120.0, 90.0, 130.0, 110.0, 150.0)):  # +200, -100, +300, +100
+            self._cerrar(i, precio)
+        self.assertEqual(self._capital(), 20500.0)
+
+        # Restar: sale del capital y del que guardan los siguientes.
+        r = borrar("b", restar_capital=True)
+        self.assertIn("Tu capital: $20,600.00", r.json()["mensaje"])
+        self.assertEqual([self._pos(i)["capital_cierre"]["antes"] for i in "acd"], [20000.0, 20200.0, 20500.0])
+        # Sin restar, el de hoy se queda y sube el del principio: la curva sigue sin saltos.
+        r = borrar("d")
+        self.assertNotIn("capital", r.json()["mensaje"])
+        self.assertEqual([self._pos(i)["capital_cierre"]["antes"] for i in "ac"], [20100.0, 20300.0])
+        self.assertEqual((self._capital(), self._diario()["capital"]["detalle"]), (20600.0, "empezaste con $20,100.00"))
+        # Las ficticias no lo tocan, aunque se pida restar.
+        self.assertEqual(borrar("g", restar_capital=True).json()["eliminadas"], 1)
+        self.assertEqual(self._capital(), 20600.0)
+        # Restar más de lo que hay se rechaza sin borrar nada.
+        config_escritura.sumar_al_capital(-20500.0)
+        r = borrar("c", restar_capital=True)
+        self.assertEqual(r.status_code, 422, r.text)
+        self.assertIn("No cambiar mi capital", r.json()["detail"])
+        self.assertEqual((self._capital(), self._pos("c")["pnl_usd_realizado"]), (100.0, 300.0))
 
     def test_lo_que_metes_o_sacas_no_cuenta_como_ganancia(self):
         self._guardar(_abierta("a"), _abierta("b", "MSFT"))

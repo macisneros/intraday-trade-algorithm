@@ -8,6 +8,7 @@ import {
   MultiSelect,
   NumberInput,
   Paper,
+  SegmentedControl,
   Select,
   SimpleGrid,
   Stack,
@@ -18,13 +19,52 @@ import { editarPosicionCerradaApi, eliminarPosicionesCerradasApi } from '../api/
 import type { DetallePosCerrada } from '../api/tipos';
 import { MOTIVOS_CIERRE_DEFECTO } from './formato';
 
+const usd = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+
+/** Si al borrar esas operaciones su resultado sale también de tu capital. Las ficticias no lo tocan: no se pregunta. */
+function PreguntaCapital({
+  borrar,
+  capital,
+  restar,
+  onChange,
+}: {
+  borrar: DetallePosCerrada[];
+  capital: number | undefined;
+  restar: boolean;
+  onChange: (restar: boolean) => void;
+}) {
+  const reales = borrar.filter((d) => !d.ficticia && d.pnl_usd_realizado);
+  if (!reales.length || capital === undefined) return null;
+  const suma = reales.reduce((t, d) => t + (d.pnl_usd_realizado ?? 0), 0);
+  return (
+    <Stack gap={2} align="flex-start">
+      <SegmentedControl
+        size="xs"
+        aria-label="Qué hacer con tu capital"
+        data={[
+          { value: 'no', label: 'No cambiar mi capital' },
+          { value: 'restar', label: 'Restar de mi capital' },
+        ]}
+        value={restar ? 'restar' : 'no'}
+        onChange={(v) => onChange(v === 'restar')}
+      />
+      <Text size="xs" c="dimmed">
+        {restar ? `Tu capital pasa de ${usd(capital)} a ${usd(capital - suma)}.` : `Tu capital se queda en ${usd(capital)}.`}
+      </Text>
+    </Stack>
+  );
+}
+
 export function DiarioEdicion({
   detalles,
+  capitalCuenta,
   motivosValidos = MOTIVOS_CIERRE_DEFECTO,
   onExito,
   onError,
 }: {
   detalles: DetallePosCerrada[];
+  /** El de 💼 Gestión de Riesgo. */
+  capitalCuenta?: number;
   motivosValidos?: string[];
   onExito: (mensaje: string) => void;
   onError: (mensaje: string) => void;
@@ -35,6 +75,9 @@ export function DiarioEdicion({
   const [precioSalida, setPrecioSalida] = useState<number>(0);
   const [capital, setCapital] = useState<number | ''>('');
   const [confirmarUna, setConfirmarUna] = useState<boolean>(false);
+
+  const [restarUna, setRestarUna] = useState<boolean>(false);
+  const [restarLote, setRestarLote] = useState<boolean>(false);
 
   const [bulkSel, setBulkSel] = useState<string[]>([]);
   const [bulkAll, setBulkAll] = useState<boolean>(false);
@@ -59,6 +102,7 @@ export function DiarioEdicion({
     setPrecioSalida(sel.precio_salida ?? 0);
     setCapital(sel.capital_cierre ?? '');
     setConfirmarUna(false);
+    setRestarUna(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sigSel]);
 
@@ -166,6 +210,7 @@ export function DiarioEdicion({
                 </Group>
                 {confirmarUna ? (
                   <Alert color="red" variant="light" py={6}>
+                    <PreguntaCapital borrar={[sel]} capital={capitalCuenta} restar={restarUna} onChange={setRestarUna} />
                     <Group justify="space-between" align="center" gap="xs">
                       <Text size="xs">¿Eliminar permanentemente esta operación cerrada de {sel.ticker}?</Text>
                       <Group gap="xs">
@@ -178,7 +223,7 @@ export function DiarioEdicion({
                           loading={ocupado}
                           onClick={() =>
                             void ejecutar(async () => {
-                              const r = await eliminarPosicionesCerradasApi([sel.id], true);
+                              const r = await eliminarPosicionesCerradasApi([sel.id], true, restarUna);
                               setConfirmarUna(false);
                               return r;
                             })
@@ -220,6 +265,12 @@ export function DiarioEdicion({
                     setBulkConfirm(false);
                   }}
                 />
+                <PreguntaCapital
+                  borrar={detalles.filter((d) => idsBorrar.includes(d.id))}
+                  capital={capitalCuenta}
+                  restar={restarLote}
+                  onChange={setRestarLote}
+                />
                 {idsBorrar.length > 0 ? (
                   <Checkbox
                     size="xs"
@@ -236,10 +287,11 @@ export function DiarioEdicion({
                   disabled={!idsBorrar.length || !bulkConfirm}
                   onClick={() =>
                     void ejecutar(async () => {
-                      const r = await eliminarPosicionesCerradasApi(idsBorrar, true);
+                      const r = await eliminarPosicionesCerradasApi(idsBorrar, true, restarLote);
                       setBulkSel([]);
                       setBulkAll(false);
                       setBulkConfirm(false);
+                      setRestarLote(false);
                       return r;
                     })
                   }

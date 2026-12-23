@@ -629,8 +629,16 @@ export async function rellenarCapitalApi(incluyeUltimo: boolean): Promise<Respue
   });
 }
 
-export async function eliminarPosicionesCerradasApi(ids: string[], confirmar: boolean): Promise<RespuestaAccionPos> {
-  return enviarJson<RespuestaAccionPos>('/api/posiciones/cerradas/eliminar', 'POST', { ids, confirmar });
+export async function eliminarPosicionesCerradasApi(
+  ids: string[],
+  confirmar: boolean,
+  restarCapital: boolean,
+): Promise<RespuestaAccionPos> {
+  return enviarJson<RespuestaAccionPos>('/api/posiciones/cerradas/eliminar', 'POST', {
+    ids,
+    confirmar,
+    restar_capital: restarCapital,
+  });
 }
 
 export async function obtenerPresets(signal?: AbortSignal): Promise<PresetsResponse> {

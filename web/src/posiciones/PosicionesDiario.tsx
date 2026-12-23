@@ -1285,6 +1285,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
 
                   <DiarioEdicion
                     detalles={detallesCerradas}
+                    capitalCuenta={datos.params_riesgo?.capital}
                     motivosValidos={motivosValidos}
                     onExito={(msg) => alExito(msg, 'success')}
                     onError={alError}

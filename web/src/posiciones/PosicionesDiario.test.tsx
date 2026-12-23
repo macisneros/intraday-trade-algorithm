@@ -581,12 +581,14 @@ describe('PosicionesDiario', () => {
 
     // Borrar cerrada con confirmación
     await user.click(screen.getByRole('button', { name: '🗑️ Borrar cerrada' }));
+    expect(screen.getByText('Tu capital se queda en $25,000.00.')).toBeInTheDocument();
+    await user.click(screen.getByRole('radio', { name: 'Restar de mi capital' }));
+    expect(screen.getByText('Tu capital pasa de $25,000.00 a $24,990.00.')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Confirmar borrado' }));
-    await waitFor(() =>
-      expect(
-        fetchMock.mock.calls.some(([u, o]) => String(u) === '/api/posiciones/cerradas/eliminar' && o?.method === 'POST'),
-      ).toBe(true),
-    );
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([u, o]) => String(u) === '/api/posiciones/cerradas/eliminar' && o?.method === 'POST');
+      expect(JSON.parse(String(call?.[1]?.body ?? '{}'))).toEqual({ ids: ['c1'], confirmar: true, restar_capital: true });
+    });
   });
 
   it('permite editar SL/TP y condiciones de cierre en Gestionar Posición Abierta', async () => {
