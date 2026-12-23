@@ -73,6 +73,24 @@ class TestApiPosicionesVista(unittest.TestCase):
         self.assertEqual(di["opciones_motivos"], ["SL", "TP"])
         self.assertEqual(di["favoritos"], ["MSFT"])
         self.assertNotIn("secreto", json.dumps(d))
+        # PnL % total: lo ganado entre lo invertido (3 operaciones de $100), y sigue a los filtros.
+        self.assertEqual((di["metricas"][0]["valor"], di["metricas"][0]["pct"]), ("+$4.00", "+1.33%"))
+        solo = self.client.get("/api/posiciones/vista", params={"motivos": "SL"}).json()["diario"]["metricas"][0]
+        self.assertEqual((solo["valor"], solo["pct"]), ("-$1.00", "-1.00%"))
+        nada = self.client.get("/api/posiciones/vista", params={"tickers": "ZZZ"}).json()["diario"]["metricas"][0]
+        self.assertIsNone(nada["pct"])
+
+    def test_pnl_pct_total_pesa_por_dinero_invertido(self):
+        from nucleo.diario_metricas import pnl_pct_invertido
+
+        def op(precio, cant, pnl):
+            return {"precio_entrada": precio, "cantidad": cant, "pnl_usd_realizado": pnl}
+
+        # Las partes de una venta escalonada suman igual que juntas; la que no tiene datos no cuenta.
+        ops = [op(116.82, 192.29, 96.14), op(26.07, 424.5, 203.76), op(26.07, 423, 164.97)]
+        self.assertAlmostEqual(pnl_pct_invertido(ops), 1.0433, places=3)
+        self.assertAlmostEqual(pnl_pct_invertido([*ops, op(None, 10, 50), op(10, 5, None)]), 1.0433, places=3)
+        self.assertIsNone(pnl_pct_invertido([]))
 
     def test_filtros_del_diario(self):
         g = lambda **q: self.client.get("/api/posiciones/vista", params=q).json()["diario"]  # noqa: E731

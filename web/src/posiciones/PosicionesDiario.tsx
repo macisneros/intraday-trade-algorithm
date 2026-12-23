@@ -113,6 +113,16 @@ function Metrica({ m }: { m: MetricaPos }) {
       </Text>
       <Text fw={700} size="xl">
         {m.valor}
+        {m.pct ? (
+          <Tooltip
+            label="Ganancia neta entre el dinero que invertiste en estas operaciones (precio de entrada × acciones). No es lo que creció tu cuenta."
+            multiline
+            w={280}
+            withArrow
+          >
+            <span> ({m.pct})</span>
+          </Tooltip>
+        ) : null}
       </Text>
       {m.delta ? (
         <Text size="xs" c={m.delta_mala ? 'red' : 'dimmed'}>

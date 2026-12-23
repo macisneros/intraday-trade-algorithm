@@ -627,6 +627,8 @@ export interface DetalleSenal {
 export interface MetricaPos {
   titulo: string;
   valor: string;
+  /** Solo en «Ganancia Neta» del Diario: PnL % sobre el dinero invertido. */
+  pct?: string | null;
   delta: string | null;
   delta_mala: boolean;
 }

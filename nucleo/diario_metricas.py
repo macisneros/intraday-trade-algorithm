@@ -133,6 +133,18 @@ def unir_parciales(ops: list[dict] | None) -> list[dict]:
     return salida
 
 
+def pnl_pct_invertido(ops: list[dict] | None) -> float | None:
+    """Ganancia de esas operaciones entre el dinero invertido en ellas (precio de entrada × acciones), en %."""
+    ganado = invertido = 0.0
+    for p in ops or []:
+        pnl, precio, cant = (_num(p.get(k)) for k in ("pnl_usd_realizado", "precio_entrada", "cantidad"))
+        if pnl is None or not precio or not cant:
+            continue
+        ganado += pnl
+        invertido += abs(precio * cant)
+    return ganado / invertido * 100.0 if invertido > 0 else None
+
+
 def _tramo_hora(t: pd.Timestamp | None) -> str:
     if t is None:
         return "Sin hora"
