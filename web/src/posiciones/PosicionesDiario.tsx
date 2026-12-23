@@ -1139,8 +1139,6 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                   allowDeselect={false}
                   w={170}
                 />
-              </Group>
-              <Group align="flex-end" gap="sm" wrap="wrap">
                 <Select
                   label="Activos:"
                   data={[...ALCANCES_DIARIO]}
