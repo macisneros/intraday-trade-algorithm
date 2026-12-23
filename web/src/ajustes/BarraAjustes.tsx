@@ -46,6 +46,7 @@ import { SeccionNotificaciones } from './SeccionNotificaciones';
 import { SeccionAlertas } from './SeccionAlertas';
 import { SeccionGrabacion } from './SeccionGrabacion';
 import { SeccionReplayRetro } from './SeccionReplayRetro';
+import { SeccionDatos } from './SeccionDatos';
 import { SeccionPresets } from './SeccionPresets';
 import {
   MARCOS,
@@ -1513,6 +1514,21 @@ export function BarraAjustes({ onGuardado }: Props) {
                   ...(marcoNtfy === marcoVigente ? valoresNtfyMarco : {}),
                 }}
                 onAplicado={() => {
+                  void cargar();
+                  avisarConfigActualizada();
+                  onGuardado?.();
+                }}
+              />
+            ) : null}
+          </Accordion.Panel>
+        </Accordion.Item>
+
+        <Accordion.Item value="datos">
+          <Accordion.Control>📦 Exportar e importar</Accordion.Control>
+          <Accordion.Panel>
+            {abiertos.includes('datos') ? (
+              <SeccionDatos
+                onImportado={() => {
                   void cargar();
                   avisarConfigActualizada();
                   onGuardado?.();

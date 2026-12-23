@@ -47,6 +47,7 @@ from api import replay_precalculo  # noqa: E402
 from api.seguridad import sanear_respuesta  # noqa: E402
 from api.rutas import ajustes as rutas_ajustes  # noqa: E402
 from api.rutas import config as rutas_config  # noqa: E402
+from api.rutas import datos as rutas_datos  # noqa: E402
 from api.rutas import grafico as rutas_grafico  # noqa: E402
 from api.rutas import mercado as rutas_mercado  # noqa: E402
 from api.rutas import notificaciones as rutas_notificaciones  # noqa: E402
@@ -147,6 +148,7 @@ def crear_app(precalcular_en_fondo: bool = False) -> FastAPI:
     aplicacion.include_router(rutas_replay.router)
     aplicacion.include_router(rutas_senales.router)
     aplicacion.include_router(rutas_ajustes.router)
+    aplicacion.include_router(rutas_datos.router)
     aplicacion.include_router(rutas_ws.router)
 
     _SIN_CACHE = {"Cache-Control": "no-cache, no-store, must-revalidate"}

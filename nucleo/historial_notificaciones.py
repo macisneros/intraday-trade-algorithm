@@ -261,13 +261,15 @@ def listar_desde(id_minimo: int, limite: int = 500) -> list[dict]:
 
 
 def enviadas_movil_hoy(ahora: float | None = None) -> int:
-    """Notificaciones enviadas al móvil hoy (día de NY): para saber si se acerca el límite diario de ntfy."""
+    """Notificaciones enviadas al móvil hoy (día de NY): para saber si se acerca el límite diario de ntfy.
+
+    Sin las importadas de otra instancia (ids negativos): esas no las envió esta."""
     ahora = time.time() if ahora is None else float(ahora)
     inicio = datetime.fromtimestamp(ahora, _TZ_NY).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     try:
         with closing(_conectar()) as con:
             fila = con.execute(
-                "SELECT COUNT(*) FROM notificaciones WHERE creada >= ? AND (',' || canales || ',') LIKE '%,movil,%'",
+                "SELECT COUNT(*) FROM notificaciones WHERE id > 0 AND creada >= ? AND (',' || canales || ',') LIKE '%,movil,%'",
                 (inicio,),
             ).fetchone()
             return int(fila[0] or 0)
@@ -328,6 +330,58 @@ def marcar_vistas() -> None:
         "SELECT 'visto', MAX(COALESCE((SELECT MAX(id) FROM notificaciones), 0), "
         "COALESCE((SELECT valor FROM estado WHERE clave = 'visto'), 0))"
     )
+
+
+def exportar() -> list[dict]:
+    """Todas, de más vieja a más nueva, tal como están guardadas (sin el id, que es de cada instancia)."""
+    try:
+        with closing(_conectar()) as con:
+            filas = con.execute("SELECT creada, titulo, mensaje, canales FROM notificaciones ORDER BY creada, id")
+            return [dict(f) for f in filas]
+    except (sqlite3.Error, OSError):
+        return []
+
+
+def las_que_faltan(filas: list[dict]) -> list[dict]:
+    """De estas notificaciones de otra instancia, las que no están aquí (y son válidas)."""
+
+    def clave(f: dict) -> tuple:
+        return round(float(f["creada"]), 3), f["titulo"], f["mensaje"]
+
+    vistas = {clave(f) for f in exportar()}
+    salida = []
+    for f in filas:
+        try:
+            limpia = {k: str(f.get(k) or "").strip() for k in ("titulo", "mensaje", "canales")}
+            limpia["creada"] = float(f["creada"])
+            datetime.fromtimestamp(limpia["creada"], _TZ_NY)
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            continue
+        if limpia["titulo"] and clave(limpia) not in vistas:
+            vistas.add(clave(limpia))
+            salida.append(limpia)
+    return salida
+
+
+def importar(filas: list[dict]) -> list[int]:
+    """Añade notificaciones de otra instancia y devuelve sus ids.
+
+    Llevan ids negativos: quedan detrás de las de aquí y ya vistas, así que no suenan ni salen como nuevas."""
+    if not filas:
+        return []
+    try:
+        with closing(_conectar()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            total, menor = con.execute("SELECT COUNT(*), COALESCE(MIN(id), 0) FROM notificaciones").fetchone()
+            caben = sorted(filas, key=lambda f: f["creada"], reverse=True)[: max(0, MAX_ENTRADAS - int(total))]
+            ids = [min(0, int(menor)) - n for n in range(1, len(caben) + 1)]
+            con.executemany(
+                "INSERT INTO notificaciones (id, creada, titulo, mensaje, canales) VALUES (?, ?, ?, ?, ?)",
+                [(i, f["creada"], f["titulo"], f["mensaje"], f["canales"]) for i, f in zip(ids, caben)],
+            )
+            return ids
+    except (sqlite3.Error, OSError):
+        return []
 
 
 def borrar(*ids: int) -> None:

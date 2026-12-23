@@ -980,6 +980,26 @@ export interface AplicarPresetsResponse {
   mensaje: string;
 }
 
+/** Una parte del archivo exportado (operaciones, ajustes, señales…) y qué cambiaría aquí al importarla. */
+export interface ParteImportable {
+  id: string;
+  etiqueta: string;
+  detalle: string;
+  cambia: boolean;
+}
+
+export interface AnalisisImportacion {
+  exportado: string;
+  secciones: ParteImportable[];
+  puede_deshacer: boolean;
+}
+
+export interface ResultadoImportacion {
+  mensaje: string;
+  puede_deshacer: boolean;
+  recargando_velas: boolean;
+}
+
 export interface BinCalibracion {
   rango: string;
   lo: number;

@@ -25,6 +25,8 @@ import type {
   PreMarketResponse,
   PresetsResponse,
   AplicarPresetsResponse,
+  AnalisisImportacion,
+  ResultadoImportacion,
   CalibracionResponse,
   FiltrosLaboratorio,
   LaboratorioResponse,
@@ -664,6 +666,19 @@ export async function eliminarPresetApi(nombre: string): Promise<{ ok: boolean; 
     throw new ErrorApi(detail, res.status);
   }
   return (await res.json()) as { ok: boolean; nombre: string; total: number };
+}
+
+/** 📦 Qué trae un archivo exportado y qué cambiaría aquí, sin tocar nada. */
+export async function analizarImportacion(contenido: string): Promise<AnalisisImportacion> {
+  return enviarJson<AnalisisImportacion>('/api/datos/analizar', 'POST', { contenido });
+}
+
+export async function importarDatos(contenido: string, secciones: string[]): Promise<ResultadoImportacion> {
+  return enviarJson<ResultadoImportacion>('/api/datos/importar', 'POST', { contenido, secciones });
+}
+
+export async function deshacerImportacion(): Promise<ResultadoImportacion> {
+  return enviarJson<ResultadoImportacion>('/api/datos/deshacer', 'POST');
 }
 
 export async function deshacerPresetApi(): Promise<{ ok: boolean; motor_avisado: boolean; mensaje: string }> {

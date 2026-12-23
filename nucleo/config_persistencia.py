@@ -70,6 +70,613 @@ _CFG_CACHE_LOCK = threading.Lock()
 _CFG_CACHE: dict[str, object] = {"clave": None, "cfg": None}
 
 
+def configuracion_desde_mapa(mapa: dict[str, str]) -> dict:
+    """Configuración completa a partir de los textos `{parametro: valor}` del archivo. Lanza un error si algún valor no se entiende."""
+    cfg = _valores_por_defecto()
+    if "config_por_marco" in mapa:
+        try:
+                            cfg["config_por_marco"] = config_por_marco.normalizar(json.loads(mapa["config_por_marco"]))
+        except (ValueError, TypeError):
+            pass
+    if "eval_por_marco" in mapa:
+        try:
+                            cfg["eval_por_marco"] = config_por_marco.normalizar_eval(json.loads(mapa["eval_por_marco"]))
+        except (ValueError, TypeError):
+            pass
+    if "ntfy_por_marco" in mapa:
+        try:
+                            cfg["ntfy_por_marco"] = config_por_marco.normalizar_ntfy(json.loads(mapa["ntfy_por_marco"]))
+        except (ValueError, TypeError):
+            pass
+    if "ntfy_marcos_vigilados" in mapa:
+        cfg["ntfy_marcos_vigilados"] = [
+            m for m in (x.strip() for x in str(mapa["ntfy_marcos_vigilados"]).split(",")) if m in MARCOS_VALIDOS
+        ]
+    if "marco" in mapa and mapa["marco"] in MARCOS_VALIDOS:
+        cfg["marco"] = mapa["marco"]
+    if "auto_refresh" in mapa:
+        cfg["auto_refresh"] = _parsear_bool(mapa["auto_refresh"], cfg["auto_refresh"])
+    if "auto_guardar_config" in mapa:
+        cfg["auto_guardar_config"] = _parsear_bool(
+            mapa["auto_guardar_config"], cfg["auto_guardar_config"]
+        )
+    for clave_perfil in ("perfil_avanzado", "perfil_basico"):
+        if mapa.get(clave_perfil):
+            try:
+                perfil = json.loads(mapa[clave_perfil])
+                if isinstance(perfil, dict):
+                    cfg[clave_perfil] = perfil
+            except (ValueError, TypeError):
+                pass
+    if "basico_marcos_avanzado" in mapa:
+        cfg["basico_marcos_avanzado"] = [
+            m for m in (x.strip() for x in str(mapa["basico_marcos_avanzado"]).split(",")) if m in MARCOS_VALIDOS
+        ]
+    if "modo_interfaz" in mapa and str(mapa["modo_interfaz"]).strip() in ("Avanzado", "Básico"):
+        cfg["modo_interfaz"] = str(mapa["modo_interfaz"]).strip()
+    if "cache_precargada" in mapa:
+        cfg["cache_precargada"] = _parsear_bool(
+            mapa["cache_precargada"], cfg["cache_precargada"]
+        )
+    if "solo_velas_cerradas" in mapa:
+        cfg["solo_velas_cerradas"] = _parsear_bool(
+            mapa["solo_velas_cerradas"], cfg["solo_velas_cerradas"]
+        )
+    if "sync_buffer_seg" in mapa and mapa["sync_buffer_seg"]:
+        try:
+            cfg["sync_buffer_seg"] = int(
+                np.clip(int(float(mapa["sync_buffer_seg"])), 5, 60)
+            )
+        except (TypeError, ValueError):
+            pass
+    if "horario_extendido" in mapa:
+        cfg["horario_extendido"] = _parsear_bool(mapa["horario_extendido"], cfg["horario_extendido"])
+    if "tickers" in mapa:
+        cfg["tickers"] = _parsear_lista_tickers(mapa["tickers"])
+    if "favoritos_ejecucion" in mapa:
+        cfg["favoritos_ejecucion"] = _parsear_lista_tickers(mapa["favoritos_ejecucion"])
+    elif "favoritos" in mapa:
+        cfg["favoritos_ejecucion"] = _parsear_lista_tickers(mapa["favoritos"])
+    if "filtro_filas_modo" in mapa and mapa["filtro_filas_modo"] in MODOS_FILTRO_FILAS_VALIDOS:
+        cfg["filtro_filas_modo"] = mapa["filtro_filas_modo"]
+    if "filtro_filas_especificos" in mapa:
+        cfg["filtro_filas_especificos"] = _parsear_lista_tickers(mapa["filtro_filas_especificos"])
+    # Sectores elegidos en cada alcance «Por sector».
+    for _k_sec in alcance_sector.CLAVES_CFG:
+        if _k_sec in mapa:
+            cfg[_k_sec] = alcance_sector.normalizar(mapa[_k_sec])
+    if "hm_filtro_estados_activo" in mapa:
+        cfg["hm_filtro_estados_activo"] = _parsear_bool(
+            mapa["hm_filtro_estados_activo"], cfg["hm_filtro_estados_activo"]
+        )
+    if "hm_chk_long_alcista" in mapa:
+        cfg["hm_chk_long_alcista"] = _parsear_bool(
+            mapa["hm_chk_long_alcista"], cfg["hm_chk_long_alcista"]
+        )
+    if "hm_chk_neutral" in mapa:
+        cfg["hm_chk_neutral"] = _parsear_bool(
+            mapa["hm_chk_neutral"], cfg["hm_chk_neutral"]
+        )
+    if "hm_chk_short_bajista" in mapa:
+        cfg["hm_chk_short_bajista"] = _parsear_bool(
+            mapa["hm_chk_short_bajista"], cfg["hm_chk_short_bajista"]
+        )
+    if "hm_subconjuntos_estados" in mapa:
+        cfg["hm_subconjuntos_estados"] = normalizar_subconjuntos_hm(
+            mapa["hm_subconjuntos_estados"]
+        )
+    if "hm_orden_metricas" in mapa and str(mapa["hm_orden_metricas"]).strip() in OPCIONES_ORDEN_HEATMAPS:
+        cfg["hm_orden_metricas"] = str(mapa["hm_orden_metricas"]).strip()
+    for _meta_tc in TABLAS_CON_MENU.values():
+        _k_tc = _meta_tc["clave_cfg"]
+        if _k_tc in mapa:
+            cfg[_k_tc] = normalizar_estado_menu_tabla(mapa[_k_tc])
+    if "vistas" in mapa and mapa["vistas"]:
+        parsed_vistas = json.loads(mapa["vistas"])
+        if isinstance(parsed_vistas, dict):
+            cfg["vistas"] = {**cfg["vistas"], **parsed_vistas}
+    if "ocultar_favoritos" in mapa:
+        cfg["vistas"]["ocultar_favoritos"] = _parsear_bool(
+            mapa["ocultar_favoritos"], cfg["vistas"].get("ocultar_favoritos", False)
+        )
+    if "gestion_riesgo_activa" in mapa:
+        cfg["gestion_riesgo_activa"] = _parsear_bool(
+            mapa["gestion_riesgo_activa"], cfg["gestion_riesgo_activa"]
+        )
+    if "capital" in mapa and mapa["capital"]:
+        cfg["capital"] = float(mapa["capital"])
+    if "riesgo_pct" in mapa and mapa["riesgo_pct"]:
+        cfg["riesgo_pct"] = _a_porcentaje_riesgo_ui(mapa["riesgo_pct"], cfg["riesgo_pct"])
+    if "ratio_rr" in mapa and mapa["ratio_rr"]:
+        rr_raw = float(np.clip(float(mapa["ratio_rr"]), 0.5, 10.0))
+        cfg["ratio_rr"] = round(round(rr_raw * 2.0) / 2.0, 1)
+    if "exposicion_max_pct" in mapa and mapa["exposicion_max_pct"]:
+        cfg["exposicion_max_pct"] = float(
+            np.clip(float(mapa["exposicion_max_pct"]), 10.0, 100.0)
+        )
+    if "permitir_fraccionadas" in mapa:
+        cfg["permitir_fraccionadas"] = _parsear_bool(
+            mapa["permitir_fraccionadas"], cfg["permitir_fraccionadas"]
+        )
+    if "metodo_sl" in mapa and mapa["metodo_sl"]:
+        cfg["metodo_sl"] = normalizar_metodo_sl(mapa["metodo_sl"])
+    if "mult_atr_sl" in mapa and mapa["mult_atr_sl"]:
+        cfg["mult_atr_sl"] = float(mapa["mult_atr_sl"])
+    if "piso_sl_pct" in mapa and mapa["piso_sl_pct"]:
+        cfg["piso_sl_pct"] = float(mapa["piso_sl_pct"])
+        cfg["piso_sl_valor"] = cfg["piso_sl_pct"]
+    if "piso_sl_valor" in mapa and mapa["piso_sl_valor"]:
+        cfg["piso_sl_valor"] = float(mapa["piso_sl_valor"])
+        cfg["piso_sl_pct"] = cfg["piso_sl_valor"]
+    if "tipo_piso_sl" in mapa and mapa["tipo_piso_sl"] in ("%", "$"):
+        cfg["tipo_piso_sl"] = mapa["tipo_piso_sl"]
+    if "sl_pct_fijo" in mapa and mapa["sl_pct_fijo"]:
+        cfg["sl_pct_fijo"] = float(mapa["sl_pct_fijo"])
+    if "lookback_estructura_sl" in mapa and mapa["lookback_estructura_sl"]:
+        cfg["lookback_estructura_sl"] = int(float(mapa["lookback_estructura_sl"]))
+    if "mult_rango_sl" in mapa and mapa["mult_rango_sl"]:
+        cfg["mult_rango_sl"] = float(mapa["mult_rango_sl"])
+    if "delta_sl_pct" in mapa and mapa["delta_sl_pct"]:
+        cfg["delta_sl_pct"] = float(mapa["delta_sl_pct"])
+        cfg["delta_sl_valor"] = cfg["delta_sl_pct"]
+    if "delta_sl_valor" in mapa and mapa["delta_sl_valor"]:
+        cfg["delta_sl_valor"] = float(mapa["delta_sl_valor"])
+    if "tipo_delta_sl" in mapa and mapa["tipo_delta_sl"] in ("%", "$"):
+        cfg["tipo_delta_sl"] = mapa["tipo_delta_sl"]
+    if "limite_perdida_diaria_activo" in mapa:
+        cfg["limite_perdida_diaria_activo"] = _parsear_bool(
+            mapa["limite_perdida_diaria_activo"], False
+        )
+    if "limite_perdida_diaria_tipo" in mapa and mapa["limite_perdida_diaria_tipo"] in ("%", "$"):
+        cfg["limite_perdida_diaria_tipo"] = mapa["limite_perdida_diaria_tipo"]
+    if "limite_perdida_diaria_valor" in mapa and mapa["limite_perdida_diaria_valor"]:
+        cfg["limite_perdida_diaria_valor"] = max(
+            0.1, float(mapa["limite_perdida_diaria_valor"])
+        )
+    if "limite_perdidas_seguidas" in mapa and mapa["limite_perdidas_seguidas"]:
+        cfg["limite_perdidas_seguidas"] = max(
+            0, int(float(mapa["limite_perdidas_seguidas"]))
+        )
+    for clave_int, minimo_int in (
+        ("limite_operaciones_dia", 0),
+        ("pausa_perdidas_seguidas", 0),
+        ("pausa_minutos", 1),
+    ):
+        if clave_int in mapa and mapa[clave_int]:
+            try:
+                cfg[clave_int] = max(minimo_int, int(float(mapa[clave_int])))
+            except (TypeError, ValueError):
+                pass
+    if "escalonar_con_probabilidad" in mapa:
+        cfg["escalonar_con_probabilidad"] = _parsear_bool(mapa["escalonar_con_probabilidad"], True)
+    if "pct_riesgo_correlacionado" in mapa:
+        try:
+            cfg["pct_riesgo_correlacionado"] = max(0, min(100, int(float(mapa["pct_riesgo_correlacionado"]))))
+        except (TypeError, ValueError):
+            pass
+    if "limite_perdida_incluir_flotante" in mapa:
+        cfg["limite_perdida_incluir_flotante"] = _parsear_bool(
+            mapa["limite_perdida_incluir_flotante"], True
+        )
+    if "usar_umbral_personalizado" in mapa:
+        umbral_hab = _parsear_bool(
+            mapa["usar_umbral_personalizado"], cfg["usar_umbral_personalizado"]
+        )
+        cfg["usar_umbral_personalizado"] = umbral_hab
+        cfg["umbral_confluencia_habilitado"] = umbral_hab
+    elif "umbral_confluencia_habilitado" in mapa:
+        umbral_hab = _parsear_bool(
+            mapa["umbral_confluencia_habilitado"], cfg["umbral_confluencia_habilitado"]
+        )
+        cfg["usar_umbral_personalizado"] = umbral_hab
+        cfg["umbral_confluencia_habilitado"] = umbral_hab
+    if "umbral_veredicto" in mapa and mapa["umbral_veredicto"]:
+        cfg["umbral_veredicto"] = float(mapa["umbral_veredicto"])
+    if "periodo" in mapa and mapa["periodo"] in ("5d", "10d", "1mo", "60d"):
+        cfg["periodo"] = mapa["periodo"]
+    if "filtros_combustible_activos" in mapa:
+        cfg["filtros_combustible_activos"] = _parsear_bool(
+            mapa["filtros_combustible_activos"], cfg["filtros_combustible_activos"]
+        )
+    if "rvol_min_senal" in mapa and mapa["rvol_min_senal"]:
+        cfg["rvol_min_senal"] = float(mapa["rvol_min_senal"])
+    if "rvol_min_ruptura" in mapa and mapa["rvol_min_ruptura"]:
+        cfg["rvol_min_ruptura"] = float(mapa["rvol_min_ruptura"])
+    if "rango_orb_min_pct" in mapa and mapa["rango_orb_min_pct"]:
+        cfg["rango_orb_min_pct"] = float(mapa["rango_orb_min_pct"])
+    if "filtro_anti_chasing" in mapa:
+        cfg["filtro_anti_chasing"] = _parsear_bool(
+            mapa["filtro_anti_chasing"], cfg["filtro_anti_chasing"]
+        )
+    if "max_ext_vwap_atr" in mapa and mapa["max_ext_vwap_atr"]:
+        cfg["max_ext_vwap_atr"] = float(
+            np.clip(float(mapa["max_ext_vwap_atr"]), 1.0, 5.0)
+        )
+    if "filtro_regimen_chop" in mapa:
+        cfg["filtro_regimen_chop"] = _parsear_bool(
+            mapa["filtro_regimen_chop"], cfg["filtro_regimen_chop"]
+        )
+    if "chasing_chop_activo" in mapa:
+        cfg["chasing_chop_activo"] = _parsear_bool(
+            mapa["chasing_chop_activo"], cfg["chasing_chop_activo"]
+        )
+    else:
+        cfg["chasing_chop_activo"] = bool(
+            cfg["filtro_anti_chasing"] or cfg["filtro_regimen_chop"]
+        )
+    if "mult_estructura_activo" in mapa:
+        mult_est_leg = _parsear_bool(
+            mapa["mult_estructura_activo"], cfg["mult_estructura_activo"]
+        )
+        cfg["mult_estructura_activo"] = mult_est_leg
+        if "mod_confluencia_regimen" not in mapa:
+            cfg["mod_confluencia_regimen"] = mult_est_leg
+        if "mod_confluencia_setup" not in mapa:
+            cfg["mod_confluencia_setup"] = mult_est_leg
+    if "mod_confluencia_regimen" in mapa:
+        cfg["mod_confluencia_regimen"] = _parsear_bool(
+            mapa["mod_confluencia_regimen"], cfg["mod_confluencia_regimen"]
+        )
+    if "mod_confluencia_setup" in mapa:
+        cfg["mod_confluencia_setup"] = _parsear_bool(
+            mapa["mod_confluencia_setup"], cfg["mod_confluencia_setup"]
+        )
+    if "mod_confluencia_rvol" in mapa:
+        cfg["mod_confluencia_rvol"] = _parsear_bool(
+            mapa["mod_confluencia_rvol"], cfg["mod_confluencia_rvol"]
+        )
+    if "mod_confluencia_ext_espacio" in mapa:
+        cfg["mod_confluencia_ext_espacio"] = _parsear_bool(
+            mapa["mod_confluencia_ext_espacio"], cfg["mod_confluencia_ext_espacio"]
+        )
+    if "moduladores_confluencia_activos" in mapa:
+        cfg["moduladores_confluencia_activos"] = _parsear_bool(
+            mapa["moduladores_confluencia_activos"],
+            cfg["moduladores_confluencia_activos"],
+        )
+    else:
+        cfg["moduladores_confluencia_activos"] = bool(
+            cfg["mod_confluencia_regimen"]
+            or cfg["mod_confluencia_setup"]
+            or cfg["mod_confluencia_rvol"]
+            or cfg["mod_confluencia_ext_espacio"]
+        )
+    cfg["mult_estructura_activo"] = bool(
+        cfg["moduladores_confluencia_activos"]
+        and (cfg["mod_confluencia_regimen"] or cfg["mod_confluencia_setup"])
+    )
+    if "filtro_calidad_vela" in mapa:
+        cfg["filtro_calidad_vela"] = _parsear_bool(
+            mapa["filtro_calidad_vela"], cfg["filtro_calidad_vela"]
+        )
+    if "filtro_espacio_niveles" in mapa:
+        cfg["filtro_espacio_niveles"] = _parsear_bool(
+            mapa["filtro_espacio_niveles"], cfg["filtro_espacio_niveles"]
+        )
+    if "espacio_min_tp_pct" in mapa and mapa["espacio_min_tp_pct"]:
+        cfg["espacio_min_tp_pct"] = float(
+            np.clip(float(mapa["espacio_min_tp_pct"]), 20.0, 95.0)
+        )
+    if "espacio_min_atr" in mapa and mapa["espacio_min_atr"]:
+        cfg["espacio_min_atr"] = float(
+            np.clip(float(mapa["espacio_min_atr"]), 0.50, 3.00)
+        )
+    if "objetivo_r_calibracion" in mapa and mapa["objetivo_r_calibracion"]:
+        _obj_r_raw = float(
+            np.clip(float(mapa["objetivo_r_calibracion"]), 0.5, 10.0)
+        )
+        cfg["objetivo_r_calibracion"] = round(round(_obj_r_raw * 2.0) / 2.0, 1)
+    if "prob_ajuste_factores" in mapa:
+        cfg["prob_ajuste_factores"] = _parsear_bool(
+            mapa["prob_ajuste_factores"], cfg.get("prob_ajuste_factores", True)
+        )
+    if "sl_cfg_calibracion" in mapa and mapa["sl_cfg_calibracion"]:
+        try:
+            _parsed_sl_cal = json.loads(str(mapa["sl_cfg_calibracion"]))
+            if isinstance(_parsed_sl_cal, dict):
+                cfg["sl_cfg_calibracion"] = _parsed_sl_cal
+        except (TypeError, ValueError):
+            pass
+    if "espacio_solo_con_veredicto" in mapa:
+        cfg["espacio_solo_con_veredicto"] = _parsear_bool(
+            mapa["espacio_solo_con_veredicto"], cfg["espacio_solo_con_veredicto"]
+        )
+    if "espacio_incluir_orb" in mapa:
+        cfg["espacio_incluir_orb"] = _parsear_bool(
+            mapa["espacio_incluir_orb"], cfg["espacio_incluir_orb"]
+        )
+    if "espacio_niveles_activo" in mapa:
+        cfg["espacio_niveles_activo"] = _parsear_bool(
+            mapa["espacio_niveles_activo"], cfg["espacio_niveles_activo"]
+        )
+    else:
+        cfg["espacio_niveles_activo"] = bool(
+            cfg["filtro_calidad_vela"]
+            or cfg["filtro_espacio_niveles"]
+            or cfg["espacio_solo_con_veredicto"]
+        )
+    if "ponderacion_personalizada_activa" in mapa:
+        cfg["ponderacion_personalizada_activa"] = _parsear_bool(
+            mapa["ponderacion_personalizada_activa"], cfg["ponderacion_personalizada_activa"]
+        )
+    if "peso_estrategias" in mapa and mapa["peso_estrategias"]:
+        cfg["peso_estrategias"] = float(mapa["peso_estrategias"])
+    if "peso_indicadores" in mapa and mapa["peso_indicadores"]:
+        cfg["peso_indicadores"] = float(mapa["peso_indicadores"])
+    if "peso_flujo" in mapa and mapa["peso_flujo"]:
+        cfg["peso_flujo"] = float(mapa["peso_flujo"])
+    if "exigir_alineacion_mtf" in mapa:
+        cfg["exigir_alineacion_mtf"] = _parsear_bool(
+            mapa["exigir_alineacion_mtf"], cfg["exigir_alineacion_mtf"]
+        )
+    if "mtf_modo_seleccion" in mapa and mapa["mtf_modo_seleccion"] in ("Automático", "Manual"):
+        cfg["mtf_modo_seleccion"] = mapa["mtf_modo_seleccion"]
+    if "marcos_consenso_mtf" in mapa:
+        cfg["marcos_consenso_mtf"] = _parsear_marcos_consenso(mapa["marcos_consenso_mtf"])
+    if "consenso_mtf_estricto" in mapa:
+        cfg["consenso_mtf_estricto"] = _parsear_bool(
+            mapa["consenso_mtf_estricto"], cfg["consenso_mtf_estricto"]
+        )
+    if "ntfy_activo" in mapa:
+        cfg["ntfy_activo"] = _parsear_bool(mapa["ntfy_activo"], cfg["ntfy_activo"])
+    if "ntfy_alertar_resumen" in mapa:
+        cfg["ntfy_alertar_resumen"] = _parsear_bool(
+            mapa["ntfy_alertar_resumen"],
+            cfg.get("ntfy_alertar_resumen", True),
+        )
+    if "ntfy_alertar_desaceleracion" in mapa:
+        cfg["ntfy_alertar_desaceleracion"] = _parsear_bool(
+            mapa["ntfy_alertar_desaceleracion"],
+            cfg["ntfy_alertar_desaceleracion"],
+        )
+    for clave_aviso in ("ntfy_aviso_divergencia", "ntfy_alertar_senales"):
+        if clave_aviso in mapa:
+            cfg[clave_aviso] = _parsear_bool(mapa[clave_aviso], cfg.get(clave_aviso, False))
+    if "ntfy_alertar_posiciones" in mapa:
+        cfg["ntfy_alertar_posiciones"] = _parsear_bool(
+            mapa["ntfy_alertar_posiciones"],
+            cfg["ntfy_alertar_posiciones"],
+        )
+    if "ntfy_alertas_precio" in mapa:
+        cfg["ntfy_alertas_precio"] = _parsear_bool(
+            mapa["ntfy_alertas_precio"], cfg["ntfy_alertas_precio"]
+        )
+    for _k_bn in (
+        "ntfy_movil_senales",
+        "ntfy_movil_alertas",
+        "browser_notif_senales",
+        "browser_sonido_senales",
+        "browser_notif_alertas",
+        "browser_sonido_alertas",
+    ):
+        if _k_bn in mapa:
+            cfg[_k_bn] = _parsear_bool(mapa[_k_bn], cfg[_k_bn])
+    if "ntfy_tema" in mapa:
+        cfg["ntfy_tema"] = mapa["ntfy_tema"]
+    if "ntfy_alcance" in mapa and mapa["ntfy_alcance"] in ALCANCES_NTFY_VALIDOS:
+        cfg["ntfy_alcance"] = mapa["ntfy_alcance"]
+    if "ntfy_solo_favoritos" in mapa:
+        cfg["ntfy_solo_favoritos"] = _parsear_bool(
+            mapa["ntfy_solo_favoritos"], cfg["ntfy_solo_favoritos"]
+        )
+    if "ntfy_tipo_senal" in mapa and mapa["ntfy_tipo_senal"] in TIPOS_SENAL_NTFY_VALIDOS:
+        cfg["ntfy_tipo_senal"] = mapa["ntfy_tipo_senal"]
+    if "ntfy_tickers_especificos" in mapa:
+        cfg["ntfy_tickers_especificos"] = _parsear_lista_tickers(
+            mapa["ntfy_tickers_especificos"]
+        )
+    if "ntfy_reglas_tickers" in mapa:
+        cfg["ntfy_reglas_tickers"] = _parsear_reglas_ntfy_tickers(
+            mapa["ntfy_reglas_tickers"]
+        )
+    # Un CSV anterior no trae estas claves: heredan lo elegido para las señales (ya leído en cfg).
+    cfg.update(
+        alcances_avisos.normalizar_config(
+            {
+                **{k: v for k, v in cfg.items() if k not in alcances_avisos.CLAVES_CFG},
+                **{k: mapa[k] for k in alcances_avisos.CLAVES_CFG if k in mapa},
+            }
+        )
+    )
+    cfg.update(
+        movimientos_fuertes.normalizar_config(
+            {k: mapa[k] for k in movimientos_fuertes.CLAVES_CFG if k in mapa}
+        )
+    )
+    if "condiciones_cierre_default" in mapa:
+        cfg["condiciones_cierre_default"] = _parsear_condiciones_cierre_default(
+            mapa["condiciones_cierre_default"]
+        )
+    if (
+        "premarket_universo_modo" in mapa
+        and mapa["premarket_universo_modo"] in PREMARKET_UNIVERSOS_VALIDOS
+    ):
+        cfg["premarket_universo_modo"] = mapa["premarket_universo_modo"]
+    if "premarket_tickers_extra" in mapa:
+        cfg["premarket_tickers_extra"] = str(mapa["premarket_tickers_extra"]).strip()
+    if (
+        "premarket_filtro_dir" in mapa
+        and mapa["premarket_filtro_dir"] in PREMARKET_DIRS_VALIDAS
+    ):
+        cfg["premarket_filtro_dir"] = mapa["premarket_filtro_dir"]
+    if "premarket_filtro_gap_min" in mapa:
+        cfg["premarket_filtro_gap_min"] = float(
+            np.clip(
+                _parsear_float(mapa["premarket_filtro_gap_min"], 0.0),
+                0.0,
+                50.0,
+            )
+        )
+    if "premarket_filtro_vol_min" in mapa:
+        cfg["premarket_filtro_vol_min"] = int(
+            np.clip(
+                _parsear_int(mapa["premarket_filtro_vol_min"], 0),
+                0,
+                50_000_000,
+            )
+        )
+    if "premarket_solo_recomendados" in mapa:
+        cfg["premarket_solo_recomendados"] = _parsear_bool(
+            mapa["premarket_solo_recomendados"], False
+        )
+    if "alertas_precio_activas" in mapa:
+        cfg["alertas_precio_activas"] = _parsear_lista_alertas(
+            mapa["alertas_precio_activas"]
+        )
+    if "alertas_precio_disparadas" in mapa:
+        cfg["alertas_precio_disparadas"] = _parsear_lista_alertas(
+            mapa["alertas_precio_disparadas"]
+        )
+    if "grabar_senales" in mapa:
+        cfg["grabar_senales"] = _parsear_bool(
+            mapa["grabar_senales"], cfg["grabar_senales"]
+        )
+    for _k_alc in ("grabar_vivo_alcance", "grabar_retro_alcance"):
+        if _k_alc in mapa and str(mapa[_k_alc]).strip() in (
+            "Todos los activos",
+            "Favoritos",
+            "Activos específicos",
+            alcance_sector.POR_SECTOR,
+        ):
+            cfg[_k_alc] = str(mapa[_k_alc]).strip()
+    if "grabar_direccion" in mapa and str(mapa["grabar_direccion"]).strip() in (
+        "Ambos",
+        "Compras",
+        "Ventas",
+    ):
+        cfg["grabar_direccion"] = str(mapa["grabar_direccion"]).strip()
+    for _k_tks in ("grabar_vivo_tickers", "grabar_retro_tickers"):
+        if _k_tks in mapa:
+            cfg[_k_tks] = _parsear_lista_tickers(mapa[_k_tks])
+    # El Modo Replay nunca se restaura al iniciar: la app arranca siempre en vivo. Cualquier
+    # pestaña puede haber guardado `modo_replay=True` (el autoguardado escribe la config completa)
+    # y eso dejaba la app en Replay tras reiniciarla. Se conserva el último instante
+    # guardado (`replay_ts_iso`) para que, al activar Replay a mano, vuelva a ese punto.
+    cfg["modo_replay"] = False
+    if "replay_ts_iso" in mapa:
+        cfg["replay_ts_iso"] = str(mapa["replay_ts_iso"]).strip()
+    if "replay_operaciones_ficticias" in mapa:
+        cfg["replay_operaciones_ficticias"] = _parsear_bool(
+            mapa["replay_operaciones_ficticias"],
+            cfg["replay_operaciones_ficticias"],
+        )
+    if "contexto_macro_activo" in mapa:
+        cfg["contexto_macro_activo"] = _parsear_bool(
+            mapa["contexto_macro_activo"], cfg["contexto_macro_activo"]
+        )
+    if "escena_macro" in mapa and mapa["escena_macro"]:
+        cfg["escena_macro"] = mapa["escena_macro"]
+    if "modo_macro" in mapa and mapa["modo_macro"].upper() in ("NORMAL", "EVENTO_PROXIMO", "RIESGO_ON", "RIESGO_OFF"):
+        cfg["modo_macro"] = mapa["modo_macro"].upper()
+    if "sesgo_macro" in mapa and mapa["sesgo_macro"].upper() in ("NEUTRAL", "ALCISTA", "BAJISTA"):
+        cfg["sesgo_macro"] = mapa["sesgo_macro"].upper()
+    if "pausa_inmediata_noticia" in mapa:
+        cfg["pausa_inmediata_noticia"] = _parsear_bool(
+            mapa["pausa_inmediata_noticia"], cfg["pausa_inmediata_noticia"]
+        )
+    if "alcance_pausa_noticia" in mapa:
+        alcance_csv = str(mapa["alcance_pausa_noticia"]).strip()
+        if alcance_csv == "Todos los activos":
+            cfg["alcance_pausa_noticia"] = "Todos los activos"
+        elif alcance_csv in ("Solo activos indicados", "Tickers específicos"):
+            cfg["alcance_pausa_noticia"] = "Solo activos indicados"
+    if "tickers_pausa_noticia" in mapa:
+        cfg["tickers_pausa_noticia"] = mapa["tickers_pausa_noticia"]
+    if "bloquear_evento_macro" in mapa:
+        cfg["bloquear_evento_macro"] = _parsear_bool(
+            mapa["bloquear_evento_macro"], cfg["bloquear_evento_macro"]
+        )
+    if "ventana_macro_min" in mapa and mapa["ventana_macro_min"]:
+        cfg["ventana_macro_min"] = int(float(mapa["ventana_macro_min"]))
+    if "mult_evento_macro" in mapa and mapa["mult_evento_macro"]:
+        cfg["mult_evento_macro"] = float(mapa["mult_evento_macro"])
+    if "busqueda_direccional_1d" in mapa:
+        cfg["busqueda_direccional_1d"] = (
+            str(mapa["busqueda_direccional_1d"]).strip().lower() == "true"
+        )
+    if "modo_busqueda_1d" in mapa:
+        modo_csv = str(mapa["modo_busqueda_1d"]).strip()
+        if modo_csv in ("Solo compras", "Solo ventas", "A favor de 1D"):
+            cfg["modo_busqueda_1d"] = modo_csv
+    for _k_agot in (
+        "deteccion_agotamiento_activa",
+        "deteccion_desaceleracion_activa",
+        "deteccion_divergencia_activa",
+    ):
+        if _k_agot in mapa:
+            cfg[_k_agot] = _parsear_bool(mapa[_k_agot], cfg[_k_agot])
+    if "sensibilidad_desaceleracion" in mapa:
+        sens_csv = str(mapa["sensibilidad_desaceleracion"]).strip()
+        if sens_csv in SENSIBILIDADES_DESACELERACION_VALIDAS:
+            cfg["sensibilidad_desaceleracion"] = sens_csv
+    for _k_abs in ("absorcion_impulso_activa", "absorcion_en_ventas", "pausa_sana_impulso_activa"):
+        if _k_abs in mapa:
+            cfg[_k_abs] = _parsear_bool(mapa[_k_abs], cfg[_k_abs])
+    if "desac_al_bajar_umbral" in mapa:
+        cfg["desac_al_bajar_umbral"] = _parsear_bool(
+            mapa["desac_al_bajar_umbral"],
+            cfg["desac_al_bajar_umbral"],
+        )
+    if "desac_umbral_bajar" in mapa and mapa["desac_umbral_bajar"]:
+        cfg["desac_umbral_bajar"] = float(
+            np.clip(float(mapa["desac_umbral_bajar"]), 2.0, 9.5)
+        )
+    for _k_conf in ("confirmacion_entrada_activa", "confirmacion_quiebre_activa", "etiqueta_neutral_lateral", "histeresis_activa"):
+        if _k_conf in mapa:
+            cfg[_k_conf] = _parsear_bool(mapa[_k_conf], cfg[_k_conf])
+    if "histeresis_umbral_mantener" in mapa and str(mapa["histeresis_umbral_mantener"]).strip():
+        try:
+            cfg["histeresis_umbral_mantener"] = float(
+                np.clip(float(mapa["histeresis_umbral_mantener"]), 1.0, 9.5)
+            )
+        except (TypeError, ValueError):
+            pass
+    if "confirmacion_senales_activa" in mapa:
+        cfg["confirmacion_senales_activa"] = _parsear_bool(
+            mapa["confirmacion_senales_activa"], cfg["confirmacion_senales_activa"]
+        )
+    else:
+        cfg["confirmacion_senales_activa"] = bool(
+            cfg["confirmacion_entrada_activa"]
+            or cfg["confirmacion_quiebre_activa"]
+            or cfg["histeresis_activa"]
+        )
+    for _k_conf in ("confirmacion_entrada_velas", "confirmacion_quiebre_velas"):
+        if _k_conf in mapa and str(mapa[_k_conf]).strip():
+            try:
+                cfg[_k_conf] = int(np.clip(int(float(mapa[_k_conf])), 2, 5))
+            except (TypeError, ValueError):
+                pass
+    if "desac_salida_personalizada_activa" in mapa:
+        cfg["desac_salida_personalizada_activa"] = _parsear_bool(
+            mapa["desac_salida_personalizada_activa"],
+            cfg["desac_salida_personalizada_activa"],
+        )
+    if "desac_salida_por_confluencia" in mapa:
+        cfg["desac_salida_por_confluencia"] = _parsear_bool(
+            mapa["desac_salida_por_confluencia"],
+            cfg["desac_salida_por_confluencia"],
+        )
+    if "desac_umbral_confluencia_salida" in mapa and mapa["desac_umbral_confluencia_salida"]:
+        cfg["desac_umbral_confluencia_salida"] = float(
+            np.clip(float(mapa["desac_umbral_confluencia_salida"]), 0.0, 10.0)
+        )
+    if "desac_salida_por_impulso" in mapa:
+        cfg["desac_salida_por_impulso"] = _parsear_bool(
+            mapa["desac_salida_por_impulso"],
+            cfg["desac_salida_por_impulso"],
+        )
+    if "desac_umbral_impulso_salida" in mapa and mapa["desac_umbral_impulso_salida"]:
+        cfg["desac_umbral_impulso_salida"] = float(
+            np.clip(float(mapa["desac_umbral_impulso_salida"]), 0.0, 100.0)
+        )
+    if "eventos_macro" in mapa and mapa["eventos_macro"]:
+        parsed_ev = json.loads(mapa["eventos_macro"])
+        if isinstance(parsed_ev, list):
+            cfg["eventos_macro"] = parsed_ev
+    return cfg
+
+
 def cargar_configuracion() -> dict:
     archivo_csv = ruta_csv()
     try:
@@ -93,607 +700,7 @@ def cargar_configuracion() -> dict:
             if str(k).strip()
         }
 
-        if "config_por_marco" in mapa:
-            try:
-                                cfg["config_por_marco"] = config_por_marco.normalizar(json.loads(mapa["config_por_marco"]))
-            except (ValueError, TypeError):
-                pass
-        if "eval_por_marco" in mapa:
-            try:
-                                cfg["eval_por_marco"] = config_por_marco.normalizar_eval(json.loads(mapa["eval_por_marco"]))
-            except (ValueError, TypeError):
-                pass
-        if "ntfy_por_marco" in mapa:
-            try:
-                                cfg["ntfy_por_marco"] = config_por_marco.normalizar_ntfy(json.loads(mapa["ntfy_por_marco"]))
-            except (ValueError, TypeError):
-                pass
-        if "ntfy_marcos_vigilados" in mapa:
-            cfg["ntfy_marcos_vigilados"] = [
-                m for m in (x.strip() for x in str(mapa["ntfy_marcos_vigilados"]).split(",")) if m in MARCOS_VALIDOS
-            ]
-        if "marco" in mapa and mapa["marco"] in MARCOS_VALIDOS:
-            cfg["marco"] = mapa["marco"]
-        if "auto_refresh" in mapa:
-            cfg["auto_refresh"] = _parsear_bool(mapa["auto_refresh"], cfg["auto_refresh"])
-        if "auto_guardar_config" in mapa:
-            cfg["auto_guardar_config"] = _parsear_bool(
-                mapa["auto_guardar_config"], cfg["auto_guardar_config"]
-            )
-        for clave_perfil in ("perfil_avanzado", "perfil_basico"):
-            if mapa.get(clave_perfil):
-                try:
-                    perfil = json.loads(mapa[clave_perfil])
-                    if isinstance(perfil, dict):
-                        cfg[clave_perfil] = perfil
-                except (ValueError, TypeError):
-                    pass
-        if "basico_marcos_avanzado" in mapa:
-            cfg["basico_marcos_avanzado"] = [
-                m for m in (x.strip() for x in str(mapa["basico_marcos_avanzado"]).split(",")) if m in MARCOS_VALIDOS
-            ]
-        if "modo_interfaz" in mapa and str(mapa["modo_interfaz"]).strip() in ("Avanzado", "Básico"):
-            cfg["modo_interfaz"] = str(mapa["modo_interfaz"]).strip()
-        if "cache_precargada" in mapa:
-            cfg["cache_precargada"] = _parsear_bool(
-                mapa["cache_precargada"], cfg["cache_precargada"]
-            )
-        if "solo_velas_cerradas" in mapa:
-            cfg["solo_velas_cerradas"] = _parsear_bool(
-                mapa["solo_velas_cerradas"], cfg["solo_velas_cerradas"]
-            )
-        if "sync_buffer_seg" in mapa and mapa["sync_buffer_seg"]:
-            try:
-                cfg["sync_buffer_seg"] = int(
-                    np.clip(int(float(mapa["sync_buffer_seg"])), 5, 60)
-                )
-            except (TypeError, ValueError):
-                pass
-        if "horario_extendido" in mapa:
-            cfg["horario_extendido"] = _parsear_bool(mapa["horario_extendido"], cfg["horario_extendido"])
-        if "tickers" in mapa:
-            cfg["tickers"] = _parsear_lista_tickers(mapa["tickers"])
-        if "favoritos_ejecucion" in mapa:
-            cfg["favoritos_ejecucion"] = _parsear_lista_tickers(mapa["favoritos_ejecucion"])
-        elif "favoritos" in mapa:
-            cfg["favoritos_ejecucion"] = _parsear_lista_tickers(mapa["favoritos"])
-        if "filtro_filas_modo" in mapa and mapa["filtro_filas_modo"] in MODOS_FILTRO_FILAS_VALIDOS:
-            cfg["filtro_filas_modo"] = mapa["filtro_filas_modo"]
-        if "filtro_filas_especificos" in mapa:
-            cfg["filtro_filas_especificos"] = _parsear_lista_tickers(mapa["filtro_filas_especificos"])
-        # Sectores elegidos en cada alcance «Por sector».
-        for _k_sec in alcance_sector.CLAVES_CFG:
-            if _k_sec in mapa:
-                cfg[_k_sec] = alcance_sector.normalizar(mapa[_k_sec])
-        if "hm_filtro_estados_activo" in mapa:
-            cfg["hm_filtro_estados_activo"] = _parsear_bool(
-                mapa["hm_filtro_estados_activo"], cfg["hm_filtro_estados_activo"]
-            )
-        if "hm_chk_long_alcista" in mapa:
-            cfg["hm_chk_long_alcista"] = _parsear_bool(
-                mapa["hm_chk_long_alcista"], cfg["hm_chk_long_alcista"]
-            )
-        if "hm_chk_neutral" in mapa:
-            cfg["hm_chk_neutral"] = _parsear_bool(
-                mapa["hm_chk_neutral"], cfg["hm_chk_neutral"]
-            )
-        if "hm_chk_short_bajista" in mapa:
-            cfg["hm_chk_short_bajista"] = _parsear_bool(
-                mapa["hm_chk_short_bajista"], cfg["hm_chk_short_bajista"]
-            )
-        if "hm_subconjuntos_estados" in mapa:
-            cfg["hm_subconjuntos_estados"] = normalizar_subconjuntos_hm(
-                mapa["hm_subconjuntos_estados"]
-            )
-        if "hm_orden_metricas" in mapa and str(mapa["hm_orden_metricas"]).strip() in OPCIONES_ORDEN_HEATMAPS:
-            cfg["hm_orden_metricas"] = str(mapa["hm_orden_metricas"]).strip()
-        for _meta_tc in TABLAS_CON_MENU.values():
-            _k_tc = _meta_tc["clave_cfg"]
-            if _k_tc in mapa:
-                cfg[_k_tc] = normalizar_estado_menu_tabla(mapa[_k_tc])
-        if "vistas" in mapa and mapa["vistas"]:
-            parsed_vistas = json.loads(mapa["vistas"])
-            if isinstance(parsed_vistas, dict):
-                cfg["vistas"] = {**cfg["vistas"], **parsed_vistas}
-        if "ocultar_favoritos" in mapa:
-            cfg["vistas"]["ocultar_favoritos"] = _parsear_bool(
-                mapa["ocultar_favoritos"], cfg["vistas"].get("ocultar_favoritos", False)
-            )
-        if "gestion_riesgo_activa" in mapa:
-            cfg["gestion_riesgo_activa"] = _parsear_bool(
-                mapa["gestion_riesgo_activa"], cfg["gestion_riesgo_activa"]
-            )
-        if "capital" in mapa and mapa["capital"]:
-            cfg["capital"] = float(mapa["capital"])
-        if "riesgo_pct" in mapa and mapa["riesgo_pct"]:
-            cfg["riesgo_pct"] = _a_porcentaje_riesgo_ui(mapa["riesgo_pct"], cfg["riesgo_pct"])
-        if "ratio_rr" in mapa and mapa["ratio_rr"]:
-            rr_raw = float(np.clip(float(mapa["ratio_rr"]), 0.5, 10.0))
-            cfg["ratio_rr"] = round(round(rr_raw * 2.0) / 2.0, 1)
-        if "exposicion_max_pct" in mapa and mapa["exposicion_max_pct"]:
-            cfg["exposicion_max_pct"] = float(
-                np.clip(float(mapa["exposicion_max_pct"]), 10.0, 100.0)
-            )
-        if "permitir_fraccionadas" in mapa:
-            cfg["permitir_fraccionadas"] = _parsear_bool(
-                mapa["permitir_fraccionadas"], cfg["permitir_fraccionadas"]
-            )
-        if "metodo_sl" in mapa and mapa["metodo_sl"]:
-            cfg["metodo_sl"] = normalizar_metodo_sl(mapa["metodo_sl"])
-        if "mult_atr_sl" in mapa and mapa["mult_atr_sl"]:
-            cfg["mult_atr_sl"] = float(mapa["mult_atr_sl"])
-        if "piso_sl_pct" in mapa and mapa["piso_sl_pct"]:
-            cfg["piso_sl_pct"] = float(mapa["piso_sl_pct"])
-            cfg["piso_sl_valor"] = cfg["piso_sl_pct"]
-        if "piso_sl_valor" in mapa and mapa["piso_sl_valor"]:
-            cfg["piso_sl_valor"] = float(mapa["piso_sl_valor"])
-            cfg["piso_sl_pct"] = cfg["piso_sl_valor"]
-        if "tipo_piso_sl" in mapa and mapa["tipo_piso_sl"] in ("%", "$"):
-            cfg["tipo_piso_sl"] = mapa["tipo_piso_sl"]
-        if "sl_pct_fijo" in mapa and mapa["sl_pct_fijo"]:
-            cfg["sl_pct_fijo"] = float(mapa["sl_pct_fijo"])
-        if "lookback_estructura_sl" in mapa and mapa["lookback_estructura_sl"]:
-            cfg["lookback_estructura_sl"] = int(float(mapa["lookback_estructura_sl"]))
-        if "mult_rango_sl" in mapa and mapa["mult_rango_sl"]:
-            cfg["mult_rango_sl"] = float(mapa["mult_rango_sl"])
-        if "delta_sl_pct" in mapa and mapa["delta_sl_pct"]:
-            cfg["delta_sl_pct"] = float(mapa["delta_sl_pct"])
-            cfg["delta_sl_valor"] = cfg["delta_sl_pct"]
-        if "delta_sl_valor" in mapa and mapa["delta_sl_valor"]:
-            cfg["delta_sl_valor"] = float(mapa["delta_sl_valor"])
-        if "tipo_delta_sl" in mapa and mapa["tipo_delta_sl"] in ("%", "$"):
-            cfg["tipo_delta_sl"] = mapa["tipo_delta_sl"]
-        if "limite_perdida_diaria_activo" in mapa:
-            cfg["limite_perdida_diaria_activo"] = _parsear_bool(
-                mapa["limite_perdida_diaria_activo"], False
-            )
-        if "limite_perdida_diaria_tipo" in mapa and mapa["limite_perdida_diaria_tipo"] in ("%", "$"):
-            cfg["limite_perdida_diaria_tipo"] = mapa["limite_perdida_diaria_tipo"]
-        if "limite_perdida_diaria_valor" in mapa and mapa["limite_perdida_diaria_valor"]:
-            cfg["limite_perdida_diaria_valor"] = max(
-                0.1, float(mapa["limite_perdida_diaria_valor"])
-            )
-        if "limite_perdidas_seguidas" in mapa and mapa["limite_perdidas_seguidas"]:
-            cfg["limite_perdidas_seguidas"] = max(
-                0, int(float(mapa["limite_perdidas_seguidas"]))
-            )
-        for clave_int, minimo_int in (
-            ("limite_operaciones_dia", 0),
-            ("pausa_perdidas_seguidas", 0),
-            ("pausa_minutos", 1),
-        ):
-            if clave_int in mapa and mapa[clave_int]:
-                try:
-                    cfg[clave_int] = max(minimo_int, int(float(mapa[clave_int])))
-                except (TypeError, ValueError):
-                    pass
-        if "escalonar_con_probabilidad" in mapa:
-            cfg["escalonar_con_probabilidad"] = _parsear_bool(mapa["escalonar_con_probabilidad"], True)
-        if "pct_riesgo_correlacionado" in mapa:
-            try:
-                cfg["pct_riesgo_correlacionado"] = max(0, min(100, int(float(mapa["pct_riesgo_correlacionado"]))))
-            except (TypeError, ValueError):
-                pass
-        if "limite_perdida_incluir_flotante" in mapa:
-            cfg["limite_perdida_incluir_flotante"] = _parsear_bool(
-                mapa["limite_perdida_incluir_flotante"], True
-            )
-        if "usar_umbral_personalizado" in mapa:
-            umbral_hab = _parsear_bool(
-                mapa["usar_umbral_personalizado"], cfg["usar_umbral_personalizado"]
-            )
-            cfg["usar_umbral_personalizado"] = umbral_hab
-            cfg["umbral_confluencia_habilitado"] = umbral_hab
-        elif "umbral_confluencia_habilitado" in mapa:
-            umbral_hab = _parsear_bool(
-                mapa["umbral_confluencia_habilitado"], cfg["umbral_confluencia_habilitado"]
-            )
-            cfg["usar_umbral_personalizado"] = umbral_hab
-            cfg["umbral_confluencia_habilitado"] = umbral_hab
-        if "umbral_veredicto" in mapa and mapa["umbral_veredicto"]:
-            cfg["umbral_veredicto"] = float(mapa["umbral_veredicto"])
-        if "periodo" in mapa and mapa["periodo"] in ("5d", "10d", "1mo", "60d"):
-            cfg["periodo"] = mapa["periodo"]
-        if "filtros_combustible_activos" in mapa:
-            cfg["filtros_combustible_activos"] = _parsear_bool(
-                mapa["filtros_combustible_activos"], cfg["filtros_combustible_activos"]
-            )
-        if "rvol_min_senal" in mapa and mapa["rvol_min_senal"]:
-            cfg["rvol_min_senal"] = float(mapa["rvol_min_senal"])
-        if "rvol_min_ruptura" in mapa and mapa["rvol_min_ruptura"]:
-            cfg["rvol_min_ruptura"] = float(mapa["rvol_min_ruptura"])
-        if "rango_orb_min_pct" in mapa and mapa["rango_orb_min_pct"]:
-            cfg["rango_orb_min_pct"] = float(mapa["rango_orb_min_pct"])
-        if "filtro_anti_chasing" in mapa:
-            cfg["filtro_anti_chasing"] = _parsear_bool(
-                mapa["filtro_anti_chasing"], cfg["filtro_anti_chasing"]
-            )
-        if "max_ext_vwap_atr" in mapa and mapa["max_ext_vwap_atr"]:
-            cfg["max_ext_vwap_atr"] = float(
-                np.clip(float(mapa["max_ext_vwap_atr"]), 1.0, 5.0)
-            )
-        if "filtro_regimen_chop" in mapa:
-            cfg["filtro_regimen_chop"] = _parsear_bool(
-                mapa["filtro_regimen_chop"], cfg["filtro_regimen_chop"]
-            )
-        if "chasing_chop_activo" in mapa:
-            cfg["chasing_chop_activo"] = _parsear_bool(
-                mapa["chasing_chop_activo"], cfg["chasing_chop_activo"]
-            )
-        else:
-            cfg["chasing_chop_activo"] = bool(
-                cfg["filtro_anti_chasing"] or cfg["filtro_regimen_chop"]
-            )
-        if "mult_estructura_activo" in mapa:
-            mult_est_leg = _parsear_bool(
-                mapa["mult_estructura_activo"], cfg["mult_estructura_activo"]
-            )
-            cfg["mult_estructura_activo"] = mult_est_leg
-            if "mod_confluencia_regimen" not in mapa:
-                cfg["mod_confluencia_regimen"] = mult_est_leg
-            if "mod_confluencia_setup" not in mapa:
-                cfg["mod_confluencia_setup"] = mult_est_leg
-        if "mod_confluencia_regimen" in mapa:
-            cfg["mod_confluencia_regimen"] = _parsear_bool(
-                mapa["mod_confluencia_regimen"], cfg["mod_confluencia_regimen"]
-            )
-        if "mod_confluencia_setup" in mapa:
-            cfg["mod_confluencia_setup"] = _parsear_bool(
-                mapa["mod_confluencia_setup"], cfg["mod_confluencia_setup"]
-            )
-        if "mod_confluencia_rvol" in mapa:
-            cfg["mod_confluencia_rvol"] = _parsear_bool(
-                mapa["mod_confluencia_rvol"], cfg["mod_confluencia_rvol"]
-            )
-        if "mod_confluencia_ext_espacio" in mapa:
-            cfg["mod_confluencia_ext_espacio"] = _parsear_bool(
-                mapa["mod_confluencia_ext_espacio"], cfg["mod_confluencia_ext_espacio"]
-            )
-        if "moduladores_confluencia_activos" in mapa:
-            cfg["moduladores_confluencia_activos"] = _parsear_bool(
-                mapa["moduladores_confluencia_activos"],
-                cfg["moduladores_confluencia_activos"],
-            )
-        else:
-            cfg["moduladores_confluencia_activos"] = bool(
-                cfg["mod_confluencia_regimen"]
-                or cfg["mod_confluencia_setup"]
-                or cfg["mod_confluencia_rvol"]
-                or cfg["mod_confluencia_ext_espacio"]
-            )
-        cfg["mult_estructura_activo"] = bool(
-            cfg["moduladores_confluencia_activos"]
-            and (cfg["mod_confluencia_regimen"] or cfg["mod_confluencia_setup"])
-        )
-        if "filtro_calidad_vela" in mapa:
-            cfg["filtro_calidad_vela"] = _parsear_bool(
-                mapa["filtro_calidad_vela"], cfg["filtro_calidad_vela"]
-            )
-        if "filtro_espacio_niveles" in mapa:
-            cfg["filtro_espacio_niveles"] = _parsear_bool(
-                mapa["filtro_espacio_niveles"], cfg["filtro_espacio_niveles"]
-            )
-        if "espacio_min_tp_pct" in mapa and mapa["espacio_min_tp_pct"]:
-            cfg["espacio_min_tp_pct"] = float(
-                np.clip(float(mapa["espacio_min_tp_pct"]), 20.0, 95.0)
-            )
-        if "espacio_min_atr" in mapa and mapa["espacio_min_atr"]:
-            cfg["espacio_min_atr"] = float(
-                np.clip(float(mapa["espacio_min_atr"]), 0.50, 3.00)
-            )
-        if "objetivo_r_calibracion" in mapa and mapa["objetivo_r_calibracion"]:
-            _obj_r_raw = float(
-                np.clip(float(mapa["objetivo_r_calibracion"]), 0.5, 10.0)
-            )
-            cfg["objetivo_r_calibracion"] = round(round(_obj_r_raw * 2.0) / 2.0, 1)
-        if "prob_ajuste_factores" in mapa:
-            cfg["prob_ajuste_factores"] = _parsear_bool(
-                mapa["prob_ajuste_factores"], cfg.get("prob_ajuste_factores", True)
-            )
-        if "sl_cfg_calibracion" in mapa and mapa["sl_cfg_calibracion"]:
-            try:
-                _parsed_sl_cal = json.loads(str(mapa["sl_cfg_calibracion"]))
-                if isinstance(_parsed_sl_cal, dict):
-                    cfg["sl_cfg_calibracion"] = _parsed_sl_cal
-            except (TypeError, ValueError):
-                pass
-        if "espacio_solo_con_veredicto" in mapa:
-            cfg["espacio_solo_con_veredicto"] = _parsear_bool(
-                mapa["espacio_solo_con_veredicto"], cfg["espacio_solo_con_veredicto"]
-            )
-        if "espacio_incluir_orb" in mapa:
-            cfg["espacio_incluir_orb"] = _parsear_bool(
-                mapa["espacio_incluir_orb"], cfg["espacio_incluir_orb"]
-            )
-        if "espacio_niveles_activo" in mapa:
-            cfg["espacio_niveles_activo"] = _parsear_bool(
-                mapa["espacio_niveles_activo"], cfg["espacio_niveles_activo"]
-            )
-        else:
-            cfg["espacio_niveles_activo"] = bool(
-                cfg["filtro_calidad_vela"]
-                or cfg["filtro_espacio_niveles"]
-                or cfg["espacio_solo_con_veredicto"]
-            )
-        if "ponderacion_personalizada_activa" in mapa:
-            cfg["ponderacion_personalizada_activa"] = _parsear_bool(
-                mapa["ponderacion_personalizada_activa"], cfg["ponderacion_personalizada_activa"]
-            )
-        if "peso_estrategias" in mapa and mapa["peso_estrategias"]:
-            cfg["peso_estrategias"] = float(mapa["peso_estrategias"])
-        if "peso_indicadores" in mapa and mapa["peso_indicadores"]:
-            cfg["peso_indicadores"] = float(mapa["peso_indicadores"])
-        if "peso_flujo" in mapa and mapa["peso_flujo"]:
-            cfg["peso_flujo"] = float(mapa["peso_flujo"])
-        if "exigir_alineacion_mtf" in mapa:
-            cfg["exigir_alineacion_mtf"] = _parsear_bool(
-                mapa["exigir_alineacion_mtf"], cfg["exigir_alineacion_mtf"]
-            )
-        if "mtf_modo_seleccion" in mapa and mapa["mtf_modo_seleccion"] in ("Automático", "Manual"):
-            cfg["mtf_modo_seleccion"] = mapa["mtf_modo_seleccion"]
-        if "marcos_consenso_mtf" in mapa:
-            cfg["marcos_consenso_mtf"] = _parsear_marcos_consenso(mapa["marcos_consenso_mtf"])
-        if "consenso_mtf_estricto" in mapa:
-            cfg["consenso_mtf_estricto"] = _parsear_bool(
-                mapa["consenso_mtf_estricto"], cfg["consenso_mtf_estricto"]
-            )
-        if "ntfy_activo" in mapa:
-            cfg["ntfy_activo"] = _parsear_bool(mapa["ntfy_activo"], cfg["ntfy_activo"])
-        if "ntfy_alertar_resumen" in mapa:
-            cfg["ntfy_alertar_resumen"] = _parsear_bool(
-                mapa["ntfy_alertar_resumen"],
-                cfg.get("ntfy_alertar_resumen", True),
-            )
-        if "ntfy_alertar_desaceleracion" in mapa:
-            cfg["ntfy_alertar_desaceleracion"] = _parsear_bool(
-                mapa["ntfy_alertar_desaceleracion"],
-                cfg["ntfy_alertar_desaceleracion"],
-            )
-        for clave_aviso in ("ntfy_aviso_divergencia", "ntfy_alertar_senales"):
-            if clave_aviso in mapa:
-                cfg[clave_aviso] = _parsear_bool(mapa[clave_aviso], cfg.get(clave_aviso, False))
-        if "ntfy_alertar_posiciones" in mapa:
-            cfg["ntfy_alertar_posiciones"] = _parsear_bool(
-                mapa["ntfy_alertar_posiciones"],
-                cfg["ntfy_alertar_posiciones"],
-            )
-        if "ntfy_alertas_precio" in mapa:
-            cfg["ntfy_alertas_precio"] = _parsear_bool(
-                mapa["ntfy_alertas_precio"], cfg["ntfy_alertas_precio"]
-            )
-        for _k_bn in (
-            "ntfy_movil_senales",
-            "ntfy_movil_alertas",
-            "browser_notif_senales",
-            "browser_sonido_senales",
-            "browser_notif_alertas",
-            "browser_sonido_alertas",
-        ):
-            if _k_bn in mapa:
-                cfg[_k_bn] = _parsear_bool(mapa[_k_bn], cfg[_k_bn])
-        if "ntfy_tema" in mapa:
-            cfg["ntfy_tema"] = mapa["ntfy_tema"]
-        if "ntfy_alcance" in mapa and mapa["ntfy_alcance"] in ALCANCES_NTFY_VALIDOS:
-            cfg["ntfy_alcance"] = mapa["ntfy_alcance"]
-        if "ntfy_solo_favoritos" in mapa:
-            cfg["ntfy_solo_favoritos"] = _parsear_bool(
-                mapa["ntfy_solo_favoritos"], cfg["ntfy_solo_favoritos"]
-            )
-        if "ntfy_tipo_senal" in mapa and mapa["ntfy_tipo_senal"] in TIPOS_SENAL_NTFY_VALIDOS:
-            cfg["ntfy_tipo_senal"] = mapa["ntfy_tipo_senal"]
-        if "ntfy_tickers_especificos" in mapa:
-            cfg["ntfy_tickers_especificos"] = _parsear_lista_tickers(
-                mapa["ntfy_tickers_especificos"]
-            )
-        if "ntfy_reglas_tickers" in mapa:
-            cfg["ntfy_reglas_tickers"] = _parsear_reglas_ntfy_tickers(
-                mapa["ntfy_reglas_tickers"]
-            )
-        # Un CSV anterior no trae estas claves: heredan lo elegido para las señales (ya leído en cfg).
-        cfg.update(
-            alcances_avisos.normalizar_config(
-                {
-                    **{k: v for k, v in cfg.items() if k not in alcances_avisos.CLAVES_CFG},
-                    **{k: mapa[k] for k in alcances_avisos.CLAVES_CFG if k in mapa},
-                }
-            )
-        )
-        cfg.update(
-            movimientos_fuertes.normalizar_config(
-                {k: mapa[k] for k in movimientos_fuertes.CLAVES_CFG if k in mapa}
-            )
-        )
-        if "condiciones_cierre_default" in mapa:
-            cfg["condiciones_cierre_default"] = _parsear_condiciones_cierre_default(
-                mapa["condiciones_cierre_default"]
-            )
-        if (
-            "premarket_universo_modo" in mapa
-            and mapa["premarket_universo_modo"] in PREMARKET_UNIVERSOS_VALIDOS
-        ):
-            cfg["premarket_universo_modo"] = mapa["premarket_universo_modo"]
-        if "premarket_tickers_extra" in mapa:
-            cfg["premarket_tickers_extra"] = str(mapa["premarket_tickers_extra"]).strip()
-        if (
-            "premarket_filtro_dir" in mapa
-            and mapa["premarket_filtro_dir"] in PREMARKET_DIRS_VALIDAS
-        ):
-            cfg["premarket_filtro_dir"] = mapa["premarket_filtro_dir"]
-        if "premarket_filtro_gap_min" in mapa:
-            cfg["premarket_filtro_gap_min"] = float(
-                np.clip(
-                    _parsear_float(mapa["premarket_filtro_gap_min"], 0.0),
-                    0.0,
-                    50.0,
-                )
-            )
-        if "premarket_filtro_vol_min" in mapa:
-            cfg["premarket_filtro_vol_min"] = int(
-                np.clip(
-                    _parsear_int(mapa["premarket_filtro_vol_min"], 0),
-                    0,
-                    50_000_000,
-                )
-            )
-        if "premarket_solo_recomendados" in mapa:
-            cfg["premarket_solo_recomendados"] = _parsear_bool(
-                mapa["premarket_solo_recomendados"], False
-            )
-        if "alertas_precio_activas" in mapa:
-            cfg["alertas_precio_activas"] = _parsear_lista_alertas(
-                mapa["alertas_precio_activas"]
-            )
-        if "alertas_precio_disparadas" in mapa:
-            cfg["alertas_precio_disparadas"] = _parsear_lista_alertas(
-                mapa["alertas_precio_disparadas"]
-            )
-        if "grabar_senales" in mapa:
-            cfg["grabar_senales"] = _parsear_bool(
-                mapa["grabar_senales"], cfg["grabar_senales"]
-            )
-        for _k_alc in ("grabar_vivo_alcance", "grabar_retro_alcance"):
-            if _k_alc in mapa and str(mapa[_k_alc]).strip() in (
-                "Todos los activos",
-                "Favoritos",
-                "Activos específicos",
-                alcance_sector.POR_SECTOR,
-            ):
-                cfg[_k_alc] = str(mapa[_k_alc]).strip()
-        if "grabar_direccion" in mapa and str(mapa["grabar_direccion"]).strip() in (
-            "Ambos",
-            "Compras",
-            "Ventas",
-        ):
-            cfg["grabar_direccion"] = str(mapa["grabar_direccion"]).strip()
-        for _k_tks in ("grabar_vivo_tickers", "grabar_retro_tickers"):
-            if _k_tks in mapa:
-                cfg[_k_tks] = _parsear_lista_tickers(mapa[_k_tks])
-        # El Modo Replay nunca se restaura al iniciar: la app arranca siempre en vivo. Cualquier
-        # pestaña puede haber guardado `modo_replay=True` (el autoguardado escribe la config completa)
-        # y eso dejaba la app en Replay tras reiniciarla. Se conserva el último instante
-        # guardado (`replay_ts_iso`) para que, al activar Replay a mano, vuelva a ese punto.
-        cfg["modo_replay"] = False
-        if "replay_ts_iso" in mapa:
-            cfg["replay_ts_iso"] = str(mapa["replay_ts_iso"]).strip()
-        if "replay_operaciones_ficticias" in mapa:
-            cfg["replay_operaciones_ficticias"] = _parsear_bool(
-                mapa["replay_operaciones_ficticias"],
-                cfg["replay_operaciones_ficticias"],
-            )
-        if "contexto_macro_activo" in mapa:
-            cfg["contexto_macro_activo"] = _parsear_bool(
-                mapa["contexto_macro_activo"], cfg["contexto_macro_activo"]
-            )
-        if "escena_macro" in mapa and mapa["escena_macro"]:
-            cfg["escena_macro"] = mapa["escena_macro"]
-        if "modo_macro" in mapa and mapa["modo_macro"].upper() in ("NORMAL", "EVENTO_PROXIMO", "RIESGO_ON", "RIESGO_OFF"):
-            cfg["modo_macro"] = mapa["modo_macro"].upper()
-        if "sesgo_macro" in mapa and mapa["sesgo_macro"].upper() in ("NEUTRAL", "ALCISTA", "BAJISTA"):
-            cfg["sesgo_macro"] = mapa["sesgo_macro"].upper()
-        if "pausa_inmediata_noticia" in mapa:
-            cfg["pausa_inmediata_noticia"] = _parsear_bool(
-                mapa["pausa_inmediata_noticia"], cfg["pausa_inmediata_noticia"]
-            )
-        if "alcance_pausa_noticia" in mapa:
-            alcance_csv = str(mapa["alcance_pausa_noticia"]).strip()
-            if alcance_csv == "Todos los activos":
-                cfg["alcance_pausa_noticia"] = "Todos los activos"
-            elif alcance_csv in ("Solo activos indicados", "Tickers específicos"):
-                cfg["alcance_pausa_noticia"] = "Solo activos indicados"
-        if "tickers_pausa_noticia" in mapa:
-            cfg["tickers_pausa_noticia"] = mapa["tickers_pausa_noticia"]
-        if "bloquear_evento_macro" in mapa:
-            cfg["bloquear_evento_macro"] = _parsear_bool(
-                mapa["bloquear_evento_macro"], cfg["bloquear_evento_macro"]
-            )
-        if "ventana_macro_min" in mapa and mapa["ventana_macro_min"]:
-            cfg["ventana_macro_min"] = int(float(mapa["ventana_macro_min"]))
-        if "mult_evento_macro" in mapa and mapa["mult_evento_macro"]:
-            cfg["mult_evento_macro"] = float(mapa["mult_evento_macro"])
-        if "busqueda_direccional_1d" in mapa:
-            cfg["busqueda_direccional_1d"] = (
-                str(mapa["busqueda_direccional_1d"]).strip().lower() == "true"
-            )
-        if "modo_busqueda_1d" in mapa:
-            modo_csv = str(mapa["modo_busqueda_1d"]).strip()
-            if modo_csv in ("Solo compras", "Solo ventas", "A favor de 1D"):
-                cfg["modo_busqueda_1d"] = modo_csv
-        for _k_agot in (
-            "deteccion_agotamiento_activa",
-            "deteccion_desaceleracion_activa",
-            "deteccion_divergencia_activa",
-        ):
-            if _k_agot in mapa:
-                cfg[_k_agot] = _parsear_bool(mapa[_k_agot], cfg[_k_agot])
-        if "sensibilidad_desaceleracion" in mapa:
-            sens_csv = str(mapa["sensibilidad_desaceleracion"]).strip()
-            if sens_csv in SENSIBILIDADES_DESACELERACION_VALIDAS:
-                cfg["sensibilidad_desaceleracion"] = sens_csv
-        for _k_abs in ("absorcion_impulso_activa", "absorcion_en_ventas", "pausa_sana_impulso_activa"):
-            if _k_abs in mapa:
-                cfg[_k_abs] = _parsear_bool(mapa[_k_abs], cfg[_k_abs])
-        if "desac_al_bajar_umbral" in mapa:
-            cfg["desac_al_bajar_umbral"] = _parsear_bool(
-                mapa["desac_al_bajar_umbral"],
-                cfg["desac_al_bajar_umbral"],
-            )
-        if "desac_umbral_bajar" in mapa and mapa["desac_umbral_bajar"]:
-            cfg["desac_umbral_bajar"] = float(
-                np.clip(float(mapa["desac_umbral_bajar"]), 2.0, 9.5)
-            )
-        for _k_conf in ("confirmacion_entrada_activa", "confirmacion_quiebre_activa", "etiqueta_neutral_lateral", "histeresis_activa"):
-            if _k_conf in mapa:
-                cfg[_k_conf] = _parsear_bool(mapa[_k_conf], cfg[_k_conf])
-        if "histeresis_umbral_mantener" in mapa and str(mapa["histeresis_umbral_mantener"]).strip():
-            try:
-                cfg["histeresis_umbral_mantener"] = float(
-                    np.clip(float(mapa["histeresis_umbral_mantener"]), 1.0, 9.5)
-                )
-            except (TypeError, ValueError):
-                pass
-        if "confirmacion_senales_activa" in mapa:
-            cfg["confirmacion_senales_activa"] = _parsear_bool(
-                mapa["confirmacion_senales_activa"], cfg["confirmacion_senales_activa"]
-            )
-        else:
-            cfg["confirmacion_senales_activa"] = bool(
-                cfg["confirmacion_entrada_activa"]
-                or cfg["confirmacion_quiebre_activa"]
-                or cfg["histeresis_activa"]
-            )
-        for _k_conf in ("confirmacion_entrada_velas", "confirmacion_quiebre_velas"):
-            if _k_conf in mapa and str(mapa[_k_conf]).strip():
-                try:
-                    cfg[_k_conf] = int(np.clip(int(float(mapa[_k_conf])), 2, 5))
-                except (TypeError, ValueError):
-                    pass
-        if "desac_salida_personalizada_activa" in mapa:
-            cfg["desac_salida_personalizada_activa"] = _parsear_bool(
-                mapa["desac_salida_personalizada_activa"],
-                cfg["desac_salida_personalizada_activa"],
-            )
-        if "desac_salida_por_confluencia" in mapa:
-            cfg["desac_salida_por_confluencia"] = _parsear_bool(
-                mapa["desac_salida_por_confluencia"],
-                cfg["desac_salida_por_confluencia"],
-            )
-        if "desac_umbral_confluencia_salida" in mapa and mapa["desac_umbral_confluencia_salida"]:
-            cfg["desac_umbral_confluencia_salida"] = float(
-                np.clip(float(mapa["desac_umbral_confluencia_salida"]), 0.0, 10.0)
-            )
-        if "desac_salida_por_impulso" in mapa:
-            cfg["desac_salida_por_impulso"] = _parsear_bool(
-                mapa["desac_salida_por_impulso"],
-                cfg["desac_salida_por_impulso"],
-            )
-        if "desac_umbral_impulso_salida" in mapa and mapa["desac_umbral_impulso_salida"]:
-            cfg["desac_umbral_impulso_salida"] = float(
-                np.clip(float(mapa["desac_umbral_impulso_salida"]), 0.0, 100.0)
-            )
-        if "eventos_macro" in mapa and mapa["eventos_macro"]:
-            parsed_ev = json.loads(mapa["eventos_macro"])
-            if isinstance(parsed_ev, list):
-                cfg["eventos_macro"] = parsed_ev
+        cfg = configuracion_desde_mapa(mapa)
     except Exception:
         return _valores_por_defecto()
 
