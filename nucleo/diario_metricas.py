@@ -133,16 +133,31 @@ def unir_parciales(ops: list[dict] | None) -> list[dict]:
     return salida
 
 
-def pnl_pct_invertido(ops: list[dict] | None) -> float | None:
-    """Ganancia de esas operaciones entre el dinero invertido en ellas (precio de entrada × acciones), en %."""
-    ganado = invertido = 0.0
-    for p in ops or []:
-        pnl, precio, cant = (_num(p.get(k)) for k in ("pnl_usd_realizado", "precio_entrada", "cantidad"))
-        if pnl is None or not precio or not cant:
-            continue
-        ganado += pnl
-        invertido += abs(precio * cant)
-    return ganado / invertido * 100.0 if invertido > 0 else None
+def pnl_pct_invertido(ops: list[dict] | None, sobre: list[dict] | None = None) -> float | None:
+    """Ganancia de esas operaciones entre el dinero invertido en ellas (precio de entrada × acciones), en %.
+
+    `sobre`: operaciones cuyo dinero invertido se usa de base, si no son las mismas."""
+
+    def suma(lista: list[dict] | None) -> tuple[float, float]:
+        ganado = invertido = 0.0
+        for p in lista or []:
+            pnl, precio, cant = (_num(p.get(k)) for k in ("pnl_usd_realizado", "precio_entrada", "cantidad"))
+            if pnl is None or not precio or not cant:
+                continue
+            ganado += pnl
+            invertido += abs(precio * cant)
+        return ganado, invertido
+
+    base = suma(ops if sobre is None else sobre)[1]
+    return suma(ops)[0] / base * 100.0 if base > 0 else None
+
+
+def pct_ganancias_y_perdidas(ops: list[dict] | None) -> tuple[float | None, float | None]:
+    """% de lo ganado y de lo perdido sobre el dinero invertido en todas: su suma es el % de la Ganancia Neta."""
+    unidas = unir_parciales(ops)
+    ganadoras = [p for p in unidas if (_num(p.get("pnl_usd_realizado")) or 0.0) > 0]
+    perdedoras = [p for p in unidas if (_num(p.get("pnl_usd_realizado")) or 0.0) < 0]
+    return pnl_pct_invertido(ganadoras, unidas), pnl_pct_invertido(perdedoras, unidas)
 
 
 def _tramo_hora(t: pd.Timestamp | None) -> str:
@@ -252,6 +267,10 @@ def totales(ops: list[dict], capital: float | None = None) -> dict:
         "n": n,
         "pocas_operaciones": n < MIN_OPERACIONES_FIABLES,
         "expectativa_usd": round(sum(pnls) / n, 2) if n else None,
+        # % sobre el dinero invertido: de todas, de las ganadoras y de las perdedoras.
+        "expectativa_pct": pnl_pct_invertido(ops),
+        "ganancia_media_pct": pnl_pct_invertido([p for p, x in zip(ops, pnls) if x > 0]),
+        "perdida_media_pct": pnl_pct_invertido([p for p, x in zip(ops, pnls) if x < 0]),
         "expectativa_r": _media(rs),
         "n_con_r": len(rs),
         "ganancia_media": g_media,

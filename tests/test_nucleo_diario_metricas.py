@@ -45,6 +45,10 @@ class TestTotales(unittest.TestCase):
         self.assertAlmostEqual(t["ganancia_media"], 25.0)
         self.assertAlmostEqual(t["perdida_media"], -10.0)
         self.assertAlmostEqual(t["payoff"], 2.5)
+        # Cada una invierte $1,000: +7.5 $ de media es +0.75 %, las ganadoras +2.5 % y las perdedoras −1 %.
+        self.assertAlmostEqual(t["expectativa_pct"], 0.75)
+        self.assertAlmostEqual(t["ganancia_media_pct"], 2.5)
+        self.assertAlmostEqual(t["perdida_media_pct"], -1.0)
         self.assertEqual(t["rachas"], {"ganadoras": 1, "perdedoras": 2})
         # R con Stop a 1 $: +2R, -1R, -1R, +3R → media 0.75R.
         self.assertAlmostEqual(t["expectativa_r"], 0.75)

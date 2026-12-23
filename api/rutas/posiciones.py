@@ -34,7 +34,7 @@ from nucleo.posiciones_logica import (
     _fmt_signed_usd,
     calcular_cantidad_desde_monto,
 )
-from nucleo.diario_metricas import pnl_pct_invertido
+from nucleo.diario_metricas import pct_ganancias_y_perdidas, pnl_pct_invertido
 from nucleo.posiciones_vista import (
     EVENTOS_ALERTA,
     detalle_alerta_salida,
@@ -824,14 +824,15 @@ def vista_posiciones(
     r_tot = rd.get("r_total", np.nan)
     r_prom = rd.get("r_promedio", np.nan)
     pf = rd.get("profit_factor", np.nan)
-    pct_n = pnl_pct_invertido(filtradas)
+    pct_g, pct_p = pct_ganancias_y_perdidas(filtradas)
+
+    def _con_pct(m: dict, pct: float | None) -> dict:
+        return {**m, "pct": _fmt_signed_pct(pct) if pct is not None else None}
+
     metricas_diario = [
-        {
-            **_metrica("Ganancia Neta", _fmt_signed_usd(gan_n), f"{n_c} ops ({n_g}G / {n_p}P)"),
-            "pct": _fmt_signed_pct(pct_n) if pct_n is not None else None,
-        },
-        _metrica("Ganancias", _fmt_signed_usd(gan_b) if gan_b > 0 else "$0.00", f"{n_g} ganadora(s)"),
-        _metrica("Pérdidas", f"-${per_b:,.2f}" if per_b > 0 else "$0.00", f"{n_p} perdedora(s)"),
+        _con_pct(_metrica("Ganancia Neta", _fmt_signed_usd(gan_n), f"{n_c} ops ({n_g}G / {n_p}P)"), pnl_pct_invertido(filtradas)),
+        _con_pct(_metrica("Ganancias", _fmt_signed_usd(gan_b) if gan_b > 0 else "$0.00", f"{n_g} ganadora(s)"), pct_g),
+        _con_pct(_metrica("Pérdidas", f"-${per_b:,.2f}" if per_b > 0 else "$0.00", f"{n_p} perdedora(s)"), pct_p),
         _metrica("Win Rate", f"{wr:.1f}%" if np.isfinite(wr) else "-"),
         _metrica(
             "R Neto",

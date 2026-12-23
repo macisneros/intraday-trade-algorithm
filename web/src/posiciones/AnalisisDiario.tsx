@@ -96,6 +96,13 @@ function Tarjeta({ titulo, valor, detalle, ayuda, c }: { titulo: string; valor: 
   );
 }
 
+/** «+$232.44 (+1.04%)»; sin porcentaje si no se puede calcular. */
+function conPct(texto: string, x: number | null | undefined): string {
+  if (x == null) return texto;
+  const redondo = Number(x.toFixed(2));
+  return `${texto} (${redondo > 0 ? '+' : ''}${redondo === 0 ? '0.00' : redondo.toFixed(2)}%)`;
+}
+
 function TablaGrupos({ filas, titulo, senal = false }: { filas: GrupoDiario[]; titulo: string; senal?: boolean }) {
   if (!filas.length) {
     return (
@@ -235,21 +242,25 @@ export function AnalisisDiario({ est }: { est: EstadisticasDiario | null | undef
       <SimpleGrid cols={{ base: 2, md: 3 }}>
         <Tarjeta
           titulo="Expectativa por operación"
-          valor={usd(t.expectativa_usd)}
+          valor={conPct(usd(t.expectativa_usd), t.expectativa_pct)}
           detalle={t.n_con_r ? `${r(t.expectativa_r)} (${t.n_con_r} con Stop)` : 'R: sin operaciones con Stop'}
           c={color(t.expectativa_usd)}
-          ayuda="Lo que ganas de media cada vez que operas (PnL total ÷ operaciones). Positiva = tu forma de operar gana a la larga. Es la cifra más importante del diario."
+          ayuda="Lo que ganas de media cada vez que operas (PnL total ÷ operaciones). Positiva = tu forma de operar gana a la larga. Es la cifra más importante del diario. El % es sobre el dinero invertido en las operaciones."
         />
         <Tarjeta
           titulo="Ganancia media / Pérdida media"
-          valor={`${usd(t.ganancia_media)} / ${usd(t.perdida_media)}`}
+          valor={`${conPct(usd(t.ganancia_media), t.ganancia_media_pct)} / ${conPct(usd(t.perdida_media), t.perdida_media_pct)}`}
           detalle={t.payoff != null ? `Payoff ${t.payoff.toFixed(2)} (gana ${t.payoff.toFixed(2)}× lo que pierde)` : 'Payoff: faltan ganadoras y perdedoras'}
-          ayuda="Media de las operaciones ganadoras y de las perdedoras. **Payoff** = ganancia media ÷ |pérdida media|: con payoff 2 basta acertar más de 1 de cada 3 para ganar dinero."
+          ayuda="Media de las operaciones ganadoras y de las perdedoras. **Payoff** = ganancia media ÷ |pérdida media|: con payoff 2 basta acertar más de 1 de cada 3 para ganar dinero. El % es sobre el dinero invertido en las ganadoras y en las perdedoras."
         />
         <Tarjeta
           titulo="Máximo drawdown"
-          valor={t.drawdown.usd > 0 ? `-$${t.drawdown.usd.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : '$0.00'}
-          detalle={t.drawdown.usd > 0 ? `${t.drawdown.pct != null ? `${t.drawdown.pct.toFixed(2)}% · ` : ''}${t.drawdown.fecha}` : 'sin caídas'}
+          valor={
+            t.drawdown.usd > 0
+              ? conPct(`-$${t.drawdown.usd.toLocaleString('en-US', { minimumFractionDigits: 2 })}`, t.drawdown.pct != null ? -t.drawdown.pct : null)
+              : conPct('$0.00', t.n ? 0 : null)
+          }
+          detalle={t.drawdown.usd > 0 ? t.drawdown.fecha : 'sin caídas'}
           c={t.drawdown.usd > 0 ? 'red' : undefined}
           ayuda="La mayor caída de tu curva de ganancia desde un máximo anterior, en $ y en % de (capital + ese máximo). Indica cuánto aguantaste perdiendo antes de recuperar."
         />

@@ -627,7 +627,7 @@ export interface DetalleSenal {
 export interface MetricaPos {
   titulo: string;
   valor: string;
-  /** Solo en «Ganancia Neta» del Diario: PnL % sobre el dinero invertido. */
+  /** Ganancia Neta, Ganancias y Pérdidas del Diario: % sobre el dinero invertido en todas las operaciones. */
   pct?: string | null;
   delta: string | null;
   delta_mala: boolean;
@@ -1191,6 +1191,10 @@ export interface EstadisticasDiario {
     n: number;
     pocas_operaciones: boolean;
     expectativa_usd: number | null;
+    /** % sobre el dinero invertido (de todas, de las ganadoras y de las perdedoras). */
+    expectativa_pct?: number | null;
+    ganancia_media_pct?: number | null;
+    perdida_media_pct?: number | null;
     expectativa_r: number | null;
     n_con_r: number;
     ganancia_media: number | null;

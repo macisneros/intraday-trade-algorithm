@@ -75,13 +75,14 @@ class TestApiPosicionesVista(unittest.TestCase):
         self.assertNotIn("secreto", json.dumps(d))
         # PnL % total: lo ganado entre lo invertido (3 operaciones de $100), y sigue a los filtros.
         self.assertEqual((di["metricas"][0]["valor"], di["metricas"][0]["pct"]), ("+$4.00", "+1.33%"))
+        self.assertEqual([m.get("pct") for m in di["metricas"]], ["+1.33%", "+1.67%", "-0.33%", None, None, None])
         solo = self.client.get("/api/posiciones/vista", params={"motivos": "SL"}).json()["diario"]["metricas"][0]
         self.assertEqual((solo["valor"], solo["pct"]), ("-$1.00", "-1.00%"))
         nada = self.client.get("/api/posiciones/vista", params={"tickers": "ZZZ"}).json()["diario"]["metricas"][0]
         self.assertIsNone(nada["pct"])
 
     def test_pnl_pct_total_pesa_por_dinero_invertido(self):
-        from nucleo.diario_metricas import pnl_pct_invertido
+        from nucleo.diario_metricas import pct_ganancias_y_perdidas, pnl_pct_invertido
 
         def op(precio, cant, pnl):
             return {"precio_entrada": precio, "cantidad": cant, "pnl_usd_realizado": pnl}
@@ -91,6 +92,13 @@ class TestApiPosicionesVista(unittest.TestCase):
         self.assertAlmostEqual(pnl_pct_invertido(ops), 1.0433, places=3)
         self.assertAlmostEqual(pnl_pct_invertido([*ops, op(None, 10, 50), op(10, 5, None)]), 1.0433, places=3)
         self.assertIsNone(pnl_pct_invertido([]))
+        # Ganancias y Pérdidas usan la misma base: suman el % de la Ganancia Neta.
+        mezcla = [{**o, "id": str(i)} for i, o in enumerate([*ops, op(50, 10, -30)])]
+        gan, per = pct_ganancias_y_perdidas(mezcla)
+        self.assertGreater(gan, 0)
+        self.assertLess(per, 0)
+        self.assertAlmostEqual(gan + per, pnl_pct_invertido(mezcla))
+        self.assertEqual(pct_ganancias_y_perdidas([]), (None, None))
 
     def test_filtros_del_diario(self):
         g = lambda **q: self.client.get("/api/posiciones/vista", params=q).json()["diario"]  # noqa: E731

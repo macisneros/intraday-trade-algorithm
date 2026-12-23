@@ -115,7 +115,7 @@ function Metrica({ m }: { m: MetricaPos }) {
         {m.valor}
         {m.pct ? (
           <Tooltip
-            label="Ganancia neta entre el dinero que invertiste en estas operaciones (precio de entrada × acciones). No es lo que creció tu cuenta."
+            label="% sobre el dinero que invertiste en todas estas operaciones (precio de entrada × acciones). No es lo que creció tu cuenta."
             multiline
             w={280}
             withArrow
