@@ -84,6 +84,17 @@ export function fuerzaSenal(confluencia: unknown): string {
   return 'baja';
 }
 
+const ORDEN_LUZ: Record<Luz, number> = { verde: 0, amarillo: 1, rojo: 2 };
+
+/** Las que desaceleran al final; después, por color y, en el mismo color, primero la señal más fuerte. */
+export function ordenarSenales<T extends { fila: FilaRadar; desacelerando: boolean; luz: Luz }>(lista: T[]): T[] {
+  const fuerza = (t: T) => Math.abs(Number(t.fila.Confluencia)) || 0;
+  return [...lista].sort(
+    (a, b) =>
+      Number(a.desacelerando) - Number(b.desacelerando) || ORDEN_LUZ[a.luz] - ORDEN_LUZ[b.luz] || fuerza(b) - fuerza(a),
+  );
+}
+
 export function direccionDe(fila: FilaRadar): 'COMPRA' | 'VENTA' | null {
   const v = String(fila.Veredicto ?? '').toUpperCase();
   if (v.startsWith('COMPRA')) return 'COMPRA';

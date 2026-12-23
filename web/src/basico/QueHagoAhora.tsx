@@ -32,6 +32,7 @@ import {
   fuerzaSenal,
   leerProbExito,
   luzDeSenal,
+  ordenarSenales,
   dinero,
   texto,
   textoEv,
@@ -40,7 +41,8 @@ import {
 } from "./semaforo";
 
 const REFRESCO_MS = 60_000;
-const ORDEN_LUZ: Record<Luz, number> = { verde: 0, amarillo: 1, rojo: 2 };
+/** Señales sin operación que se ven sin desplegar el resto. */
+const SENALES_A_LA_VISTA = 6;
 const COLOR_LUZ: Record<Luz, string> = {
   verde: "teal",
   amarillo: "yellow",
@@ -844,6 +846,7 @@ export function QueHagoAhora({
   const abortRef = useRef<AbortController | null>(null);
   const [activando, setActivando] = useState(false);
   const [detalle, setDetalle] = useState<string | null>(null);
+  const [verTodas, setVerTodas] = useState(false);
   const [confirmar, setConfirmar] = useState<ObjetivoEntrada | null>(null);
   const [aviso, setAviso] = useState<{ color: string; texto: string } | null>(null);
 
@@ -957,12 +960,7 @@ export function QueHagoAhora({
         prob,
       });
     }
-    return lista.sort(
-      (a, b) =>
-        Number(a.desacelerando) - Number(b.desacelerando) ||
-        ORDEN_LUZ[a.luz] - ORDEN_LUZ[b.luz] ||
-        (b.prob.ev ?? -9) - (a.prob.ev ?? -9),
-    );
+    return ordenarSenales(lista);
   }, [filasBase]);
 
   const sinSenal = filasBase.length - tarjetas.length;
@@ -1003,9 +1001,18 @@ export function QueHagoAhora({
   // «Ver detalles» sigue la tarjeta actual: se actualiza con el auto-refresco y se cierra si la señal desaparece.
   const tarjetaDetalle = detalle ? tarjetas.find((t) => t.ticker === detalle) ?? null : null;
   const conPlan = datos?.gestion_riesgo_activa !== false;
-  const verdes = tarjetas.filter(
-    (t) => t.luz === "verde" && !t.desacelerando,
-  ).length;
+  // Primero tus operaciones; después, las señales que no has tomado.
+  const conOperacion = tarjetas.filter((t) => posicionesBasico.some((p) => p.ticker === t.ticker));
+  const enContra = conOperacion.filter((t) => posicionesSinSenal.some((p) => p.ticker === t.ticker));
+  const aFavor = conOperacion.filter((t) => !enContra.includes(t));
+  const libres = tarjetas.filter((t) => !conOperacion.includes(t));
+  const ocultas = Math.max(0, libres.length - SENALES_A_LA_VISTA);
+  const aLaVista = verTodas ? libres : libres.slice(0, SENALES_A_LA_VISTA);
+  const hayOperaciones = posicionesBasico.length > 0;
+  const verdes = libres.filter((t) => t.luz === "verde" && !t.desacelerando).length;
+  const tarjetaSenal = (t: Tarjeta) => (
+    <TarjetaSenal key={t.ticker} t={t} conPlan={conPlan} onDetalles={setDetalle} acciones={accionesDe(t)} />
+  );
 
   // Primera carga o cambio de marco: no enseñar tarjetas viejas (de otro marco) mientras llegan las nuevas.
   if (cargando) {
@@ -1101,25 +1108,34 @@ export function QueHagoAhora({
           <Text size="sm">
             Hay <b>{verdes}</b>{" "}
             {verdes === 1 ? "buena oportunidad" : "buenas oportunidades"} ahora
-            mismo. Empieza por las de arriba.
+            mismo.{" "}
+            {hayOperaciones
+              ? "Las tienes justo después de tus operaciones."
+              : "Empieza por las de arriba."}
           </Text>
         ) : (
           <Text size="sm" c="dimmed">
-            Ahora mismo no hay ninguna oportunidad clara (🟢). Esperar también
+            Ahora mismo no hay ninguna oportunidad{hayOperaciones ? " nueva" : ""} clara (🟢). Esperar también
             es una decisión.
           </Text>
         )
       ) : null}
       <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
-        {/* Operaciones sin ninguna señal en su activo, arriba; con señal contraria, justo antes de esa señal. */}
-        {posicionesSinSenal.filter((p) => !tarjetas.some((t) => t.ticker === p.ticker)).map(tarjetaPosicion)}
-        {tarjetas.map((t) => (
+        {/* Primero las operaciones con la señal en contra, cada una con esa señal a su lado (una pareja por fila). */}
+        {enContra.map((t) => (
           <Fragment key={t.ticker}>
             {posicionesSinSenal.filter((p) => p.ticker === t.ticker).map(tarjetaPosicion)}
-            <TarjetaSenal t={t} conPlan={conPlan} onDetalles={setDetalle} acciones={accionesDe(t)} />
+            {tarjetaSenal(t)}
           </Fragment>
         ))}
+        {posicionesSinSenal.filter((p) => !tarjetas.some((t) => t.ticker === p.ticker)).map(tarjetaPosicion)}
+        {[...aFavor, ...aLaVista].map(tarjetaSenal)}
       </SimpleGrid>
+      {ocultas > 0 ? (
+        <Button variant="subtle" size="sm" aria-expanded={verTodas} onClick={() => setVerTodas((v) => !v)}>
+          {verTodas ? "Ver menos" : ocultas === 1 ? "Ver la otra señal" : `Ver las otras ${ocultas} señales`}
+        </Button>
+      ) : null}
       <Text size="xs" c="dimmed">
         🟢 Buena oportunidad: gana a la larga (EV ≥ +0,10R) con fiabilidad media
         o mejor · 🟡 Dudosa: casi ni gana ni pierde, o hay pocas señales
