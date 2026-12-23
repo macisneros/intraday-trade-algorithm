@@ -256,6 +256,52 @@ def regresion_isotonica_pava(
 _MINUTOS_MARCO: dict[str, int] = {"5m": 5, "15m": 15, "1h": 60, "4h": 240, "1D": 1440, "1W": 10080}
 
 
+class _SenalesEntreno:
+    """Señales para entrenar ya convertidas, para que cada sub-modelo solo tenga que elegir las suyas."""
+
+    def __init__(self, df: pd.DataFrame | None, marco: str | None):
+        self._df = df if isinstance(df, pd.DataFrame) and not df.empty else None
+        self.direccion = self.ajustes = self._tickers = self._tramos = None
+        self.y = self.abs_s = np.empty(0)
+        self._valida = np.zeros(0, dtype=bool)
+        if self._df is None:
+            return
+        if "veredicto" in df.columns:
+            self.direccion = np.array([normalizar_direccion_veredicto(v) for v in df["veredicto"]], dtype=object)
+        if "ticker" in df.columns:
+            self._tickers = df["ticker"].astype(str).str.strip().str.upper().to_numpy(dtype=object)
+        self._valida = np.zeros(len(df), dtype=bool)
+        if "exito_1r" not in df.columns or "confluencia" not in df.columns:
+            return
+        self.y = pd.to_numeric(df["exito_1r"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+        self.abs_s = np.abs(pd.to_numeric(df["confluencia"], errors="coerce").to_numpy(dtype=float, na_value=np.nan))
+        self._valida = np.isin(self.y, [0.0, 1.0]) & ~np.isnan(self.abs_s)
+        if marco and "marco" in df.columns:
+            self._valida &= (df["marco"].astype(str).str.strip() == str(marco).strip()).to_numpy(dtype=bool)
+        if "ajustes_avanzados" in df.columns:
+            self.ajustes = df["ajustes_avanzados"].to_numpy(dtype=object)
+
+    def validas(self, elegidas: np.ndarray | None) -> np.ndarray:
+        """Posiciones de las señales resueltas y con confluencia entre las `elegidas` (None = todas)."""
+        return np.flatnonzero(self._valida if elegidas is None else (self._valida & elegidas))
+
+    def por_ticker(self, elegidas: np.ndarray | None):
+        """(activo, máscara de sus señales) de cada activo con alguna señal entre las `elegidas`."""
+        if self._tickers is None:
+            return
+        tks = self._tickers if elegidas is None else self._tickers[elegidas]
+        for tk in sorted({t for t in tks if t}):
+            de_tk = self._tickers == tk
+            yield tk, (de_tk if elegidas is None else (de_tk & elegidas))
+
+    def tramos(self) -> dict[str, np.ndarray]:
+        """Tramo de cada factor en cada señal (se calculan la primera vez que hacen falta)."""
+        if self._tramos is None:
+            tr = fp._tramos_df(self._df)
+            self._tramos = {f: tr[f"t_{f}"].to_numpy(dtype=object) for f in fp.FACTORES}
+        return self._tramos
+
+
 class CalibradorProbabilidad:
     """
     Convierte el score de Confluencia en una probabilidad empírica calibrada de alcanzar +1R
@@ -281,155 +327,85 @@ class CalibradorProbabilidad:
         por_direccion: bool = True,
         ajuste_factores: bool = True,
     ) -> dict:
-        if por_activo and por_direccion:
-            # Además del modelo combinado (Ambos), un modelo por dirección del veredicto (COMPRA / VENTA),
-            # cada uno con sus sub-modelos por activo.
-            modelo_amb = cls.entrenar_desde_df(
-                df_senales,
-                marco=marco,
-                min_muestras=min_muestras,
-                fuente=fuente,
-                objetivo_r=objetivo_r,
-                metodo_sl=metodo_sl,
-                por_activo=True,
-                por_direccion=False,
-                ajuste_factores=ajuste_factores,
-            )
-            por_dir: dict[str, dict] = {}
-            if isinstance(df_senales, pd.DataFrame) and not df_senales.empty and "veredicto" in df_senales.columns:
-                dir_col = df_senales["veredicto"].apply(normalizar_direccion_veredicto)
-                for d in ("COMPRA", "VENTA"):
-                    m_d = cls.entrenar_desde_df(
-                        df_senales[dir_col == d],
-                        marco=marco,
-                        min_muestras=min_muestras,
-                        fuente=fuente,
-                        objetivo_r=objetivo_r,
-                        metodo_sl=metodo_sl,
-                        por_activo=True,
-                        por_direccion=False,
-                        ajuste_factores=ajuste_factores,
-                    )
-                    m_d["direccion"] = d
-                    por_dir[d] = m_d
-            modelo_amb["por_direccion"] = por_dir
-            # Fases 2 y 3: ajuste combinado por factores sobre la probabilidad base de cada activo y dirección.
-            ajuste = cls._entrenar_ajuste_factores(df_senales, modelo_amb, marco=marco)
-            modelo_amb["ajuste_factores_info"] = ajuste
-            if ajuste_factores:
-                modelo_amb["ajuste_factores"] = ajuste
-                for m_d in por_dir.values():
-                    m_d["ajuste_factores"] = ajuste
-                    for m_tk in (m_d.get("por_ticker") or {}).values():
-                        m_tk["ajuste_factores"] = ajuste
-            return modelo_amb
-        if por_activo:
-            # Modelo global + un sub-modelo por activo (4º criterio: +R, método de R, Ajustes Avanzados y Activo).
-            modelo_g = cls.entrenar_desde_df(
-                df_senales,
-                marco=marco,
-                min_muestras=min_muestras,
-                fuente=fuente,
-                objetivo_r=objetivo_r,
-                metodo_sl=metodo_sl,
-                por_activo=False,
-                ajuste_factores=ajuste_factores,
-            )
+        """Modelo de Prob. Éxito. Con `por_activo`, además un sub-modelo por activo (+R, método de R, Ajustes
+        Avanzados y Activo) y, con `por_direccion`, otro por dirección del veredicto (COMPRA / VENTA), cada uno con
+        sus sub-modelos por activo. Las señales se preparan una sola vez y cada sub-modelo toma las suyas."""
+        base = _SenalesEntreno(df_senales, marco)
+        fijo = {
+            "marco": marco or "Todos",
+            "fuente": fuente,
+            "objetivo_r": normalizar_multiplo_r(objetivo_r, default=1.0),
+            "metodo_sl": str(metodo_sl),
+            "min_muestras": int(min_muestras),
+        }
+
+        def con_activos(elegidas: np.ndarray | None = None) -> dict:
+            modelo_g = cls._modelo_base(base, elegidas, fijo)
             por_ticker: dict[str, dict] = {}
-            if isinstance(df_senales, pd.DataFrame) and not df_senales.empty and "ticker" in df_senales.columns:
-                tks_col = df_senales["ticker"].astype(str).str.strip().str.upper()
-                for tk in sorted(t for t in tks_col.unique() if t):
-                    m_tk = cls.entrenar_desde_df(
-                        df_senales[tks_col == tk],
-                        marco=marco,
-                        min_muestras=min_muestras,
-                        fuente=fuente,
-                        objetivo_r=objetivo_r,
-                        metodo_sl=metodo_sl,
-                        por_activo=False,
-                        ajuste_factores=ajuste_factores,
-                    )
-                    m_tk["activo"] = tk
-                    por_ticker[tk] = m_tk
+            for tk, de_tk in base.por_ticker(elegidas):
+                m_tk = cls._modelo_base(base, de_tk, fijo)
+                m_tk["activo"] = tk
+                por_ticker[tk] = m_tk
             modelo_g["por_ticker"] = por_ticker
             return modelo_g
 
-        obj_r_norm = normalizar_multiplo_r(objetivo_r, default=1.0)
-        if not isinstance(df_senales, pd.DataFrame) or df_senales.empty:
-            return {
-                "suficiente": False,
-                "n_total": 0,
-                "exitos_total": 0,
-                "tasa_base_pct": None,
-                "marco": marco or "Todos",
-                "fuente": fuente,
-                "objetivo_r": obj_r_norm,
-                "metodo_sl": str(metodo_sl),
-                "config_mezcladas": False,
-                "min_muestras": int(min_muestras),
-                "bins": [],
-            }
+        if not por_activo:
+            return cls._modelo_base(base, None, fijo)
+        modelo_amb = con_activos()
+        if not por_direccion:
+            return modelo_amb
+        por_dir: dict[str, dict] = {}
+        if base.direccion is not None:
+            for d in ("COMPRA", "VENTA"):
+                m_d = con_activos(base.direccion == d)
+                m_d["direccion"] = d
+                por_dir[d] = m_d
+        modelo_amb["por_direccion"] = por_dir
+        # Fases 2 y 3: ajuste combinado por factores sobre la probabilidad base de cada activo y dirección.
+        ajuste = cls._entrenar_ajuste_factores(df_senales, modelo_amb, marco=marco)
+        modelo_amb["ajuste_factores_info"] = ajuste
+        if ajuste_factores:
+            modelo_amb["ajuste_factores"] = ajuste
+            for m_d in por_dir.values():
+                m_d["ajuste_factores"] = ajuste
+                for m_tk in (m_d.get("por_ticker") or {}).values():
+                    m_tk["ajuste_factores"] = ajuste
+        return modelo_amb
 
-        df = df_senales.copy()
-        if marco and "marco" in df.columns:
-            df = df[df["marco"].astype(str).str.strip() == str(marco).strip()]
-
-        if "exito_1r" not in df.columns or "confluencia" not in df.columns:
-            return {
-                "suficiente": False,
-                "n_total": 0,
-                "exitos_total": 0,
-                "tasa_base_pct": None,
-                "marco": marco or "Todos",
-                "fuente": fuente,
-                "objetivo_r": obj_r_norm,
-                "metodo_sl": str(metodo_sl),
-                "config_mezcladas": False,
-                "min_muestras": int(min_muestras),
-                "bins": [],
-            }
-
-        df["_y"] = pd.to_numeric(df["exito_1r"], errors="coerce")
-        df["_abs_s"] = pd.to_numeric(df["confluencia"], errors="coerce").abs()
-        df = df[df["_y"].isin([0.0, 1.0]) & df["_abs_s"].notna()].copy()
-
-        n_total = int(len(df))
+    @classmethod
+    def _modelo_base(cls, base: "_SenalesEntreno", elegidas: np.ndarray | None, fijo: dict) -> dict:
+        """Modelo de las señales `elegidas` (máscara sobre todas las filas; None = todas), sin sub-modelos."""
+        idx = base.validas(elegidas)
+        n_total = int(len(idx))
         if n_total == 0:
             return {
                 "suficiente": False,
                 "n_total": 0,
                 "exitos_total": 0,
                 "tasa_base_pct": None,
-                "marco": marco or "Todos",
-                "fuente": fuente,
-                "objetivo_r": obj_r_norm,
-                "metodo_sl": str(metodo_sl),
+                "marco": fijo["marco"],
+                "fuente": fijo["fuente"],
+                "objetivo_r": fijo["objetivo_r"],
+                "metodo_sl": fijo["metodo_sl"],
                 "config_mezcladas": False,
-                "min_muestras": int(min_muestras),
+                "min_muestras": fijo["min_muestras"],
                 "bins": [],
             }
 
-        exitos_total = int(df["_y"].sum())
+        y, abs_s = base.y[idx], base.abs_s[idx]
+        exitos_total = int(y.sum())
         tasa_base = exitos_total / float(n_total)
-        tasa_base_pct = round(tasa_base * 100.0, 1)
-
         configs_distintas = 0
-        if "ajustes_avanzados" in df.columns:
-            vals_cfg = [
-                str(v).strip()
-                for v in df["ajustes_avanzados"].dropna().unique()
-                if str(v).strip()
-            ]
-            configs_distintas = len(vals_cfg)
+        if base.ajustes is not None:
+            configs_distintas = sum(1 for v in pd.unique(base.ajustes[idx]) if pd.notna(v) and str(v).strip())
 
         bins_raw: list[dict] = []
         for lo, hi, etq in BINS_CONFLUENCIA_DEFAULT:
-            sub = df[(df["_abs_s"] >= lo) & (df["_abs_s"] < hi)]
-            n_b = int(len(sub))
+            m = (abs_s >= lo) & (abs_s < hi)
+            n_b = int(m.sum())
             if n_b == 0:
                 continue
-            k_b = int(sub["_y"].sum())
-            score_medio = float(sub["_abs_s"].mean())
+            k_b = int(y[m].sum())
             prob_emp = k_b / float(n_b)
             # Suavizado Beta-Binomial hacia la tasa base global para evitar extremos con pocos datos
             prob_suav = (k_b + cls.ALPHA_PRIOR * tasa_base) / (n_b + cls.ALPHA_PRIOR)
@@ -439,7 +415,7 @@ class CalibradorProbabilidad:
                     "rango": etq,
                     "lo": float(lo),
                     "hi": float(hi),
-                    "score_medio": round(score_medio, 2),
+                    "score_medio": round(float(abs_s[m].mean()), 2),
                     "n": n_b,
                     "exitos": k_b,
                     "prob_emp_pct": round(prob_emp * 100.0, 1),
@@ -459,20 +435,22 @@ class CalibradorProbabilidad:
                 b.pop("prob_suav_raw", None)
 
         return {
-            "suficiente": bool(n_total >= int(min_muestras) and len(bins_raw) > 0),
+            "suficiente": bool(n_total >= fijo["min_muestras"] and len(bins_raw) > 0),
             "n_total": n_total,
             "exitos_total": exitos_total,
-            "tasa_base_pct": tasa_base_pct,
-            "marco": marco or "Todos",
-            "fuente": fuente,
-            "objetivo_r": obj_r_norm,
-            "metodo_sl": str(metodo_sl),
+            "tasa_base_pct": round(tasa_base * 100.0, 1),
+            "marco": fijo["marco"],
+            "fuente": fijo["fuente"],
+            "objetivo_r": fijo["objetivo_r"],
+            "metodo_sl": fijo["metodo_sl"],
             "config_mezcladas": bool(configs_distintas > 1),
-            "min_muestras": int(min_muestras),
+            "min_muestras": fijo["min_muestras"],
             "bins": bins_raw,
             # Fase 1: acierto real frente a la base por factor y tramo (tabla de 5️⃣ Calibración).
             "diagnostico_factores": (
-                fp.diagnostico_factores(df, _prob_desde_bins(bins_raw, df["_abs_s"].to_numpy(dtype=float)))
+                fp.diagnostico_de_tramos(
+                    {f: col[idx] for f, col in base.tramos().items()}, y, _prob_desde_bins(bins_raw, abs_s)
+                )
                 if bins_raw
                 else {}
             ),
@@ -693,10 +671,15 @@ class CalibradorProbabilidad:
         mult_atr_sl: float = 1.50,
         objetivo_r: float = 1.0,
         sl_cfg: dict | None = None,
+        solo_activo: str | None = None,
+        preparadas: dict | None = None,
     ) -> pd.DataFrame:
         """
         Genera una muestra histórica de señales resueltas (+kR antes de -1R) sobre las velas
         descargadas usando el motor vectorizado real y el método de SL configurado para 1R.
+        Con `solo_activo`, solo las de ese activo (cada uno es independiente: solo comparten SPY).
+        `preparadas` guarda las velas con sus indicadores entre llamadas con las mismas velas (no dependen de los
+        ajustes); quien la pasa la vacía al cambiar las velas.
         """
         if advisor is None or not isinstance(datos_mtf, dict) or not datos_mtf:
             return pd.DataFrame(columns=["ticker", "marco", "confluencia", "exito_1r", "mfe_r_final", "mae_r_final"])
@@ -723,7 +706,7 @@ class CalibradorProbabilidad:
         errores: dict[str, str] = {}
         asegurar = getattr(advisor, "_asegurar_indicadores", None)
         for tk, info in datos_mtf.items():
-            if not isinstance(info, dict):
+            if not isinstance(info, dict) or (solo_activo is not None and tk != solo_activo):
                 continue
             df_raw = info.get(marco)
             if not isinstance(df_raw, pd.DataFrame) or len(df_raw) < 40:
@@ -731,14 +714,17 @@ class CalibradorProbabilidad:
             try:
                 # Igual que en vivo: el motor necesita las columnas de indicadores (ST_Dir, ATR, RVOL...)
                 if callable(asegurar):
-                    df_m = asegurar(df_raw)
                     dfs_prep = {}
                     for m_k, df_k in info.items():
-                        if isinstance(df_k, pd.DataFrame) and not df_k.empty:
+                        if not isinstance(df_k, pd.DataFrame) or df_k.empty:
+                            dfs_prep[m_k] = None
+                        elif preparadas is None:
                             dfs_prep[m_k] = asegurar(df_k)
                         else:
-                            dfs_prep[m_k] = None
-                    dfs_prep[marco] = df_m
+                            if (tk, m_k) not in preparadas:
+                                preparadas[(tk, m_k)] = asegurar(df_k)
+                            dfs_prep[m_k] = preparadas[(tk, m_k)]
+                    df_m = dfs_prep[marco]
                 else:
                     df_m = df_raw
                     dfs_prep = info

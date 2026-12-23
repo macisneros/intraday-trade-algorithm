@@ -214,12 +214,24 @@ def evaluar(
 _W: dict[str, Any] = {"clave": None, "datos": None, "recortes": OrderedDict()}
 
 
+def _w_terminar_con_la_app() -> None:
+    import multiprocessing
+
+    principal = multiprocessing.parent_process()
+    if principal is not None:
+        principal.join()
+        os._exit(0)
+
+
 def _w_inicio() -> None:
     """Prioridad algo más baja: si el procesador está lleno, la interfaz (proceso principal) va primero.
 
     Además ignora Ctrl+C: al detener la app lo recibe todo el grupo de procesos, y el proceso
     principal ya se encarga de cerrar los auxiliares (así no se llena la terminal de trazas).
+
+    Y si la app se cierra de golpe, este proceso termina con ella en vez de quedarse ocupando memoria.
     """
+    threading.Thread(target=_w_terminar_con_la_app, daemon=True, name="vigia-app").start()
     try:
         import signal
 

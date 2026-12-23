@@ -23,6 +23,7 @@ import {
   obtenerGrafico,
   obtenerListaGraficoApi,
   obtenerRadar,
+  obtenerRadarPorPasos,
 } from '../api/cliente';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { useModoInterfaz } from '../modo/useModoInterfaz';
@@ -198,17 +199,22 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   );
 
   // Activos del radar en este marco (sin heatmaps para reducir tamaño de payload y tiempo de parseo).
-  const cargarRadar = useCallback(async () => {
+  // `porPasos`: el resumen sale con el veredicto y su Prob. Éxito llega un momento después. En el modo
+  // básico no: la probabilidad decide el color y el plan de la señal.
+  const cargarRadar = useCallback(async (porPasos = false) => {
     abortRadarRef.current?.abort();
     const ctrl = new AbortController();
     abortRadarRef.current = ctrl;
-    try {
-      const r = await obtenerRadar(marco, ctrl.signal, { sinHeatmaps: true });
+    const recibir = (r: RadarResponse) => {
       if (!ctrl.signal.aborted) setRadar(r);
+    };
+    try {
+      if (porPasos && !basico) await obtenerRadarPorPasos(marco, ctrl.signal, recibir, { sinHeatmaps: true });
+      else recibir(await obtenerRadar(marco, ctrl.signal, { sinHeatmaps: true }));
     } catch (e) {
       if ((e as Error).name !== 'AbortError' && !ctrl.signal.aborted) setRadar(null);
     }
-  }, [marco]);
+  }, [marco, basico]);
 
   const todos = useMemo(() => (radar?.filas ?? []).map((f) => String(f.Ticker ?? '')).filter(Boolean), [radar]);
   const opciones = useMemo(() => {
@@ -381,7 +387,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
         desdeHora: !esMarcoSwing && desdeHora ? desdeHora : undefined,
         hastaFecha: !esMarcoSwing && hastaFecha ? hastaFecha : undefined,
         hastaHora: !esMarcoSwing && hastaHora ? hastaHora : undefined,
-      })
+      }, undefined, true)
         .then((r) => guardarEnCacheGrafico(clave, r))
         .catch(() => {})
         .finally(() => prefetchEnVueloRef.current.delete(clave));
@@ -497,7 +503,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   }, []);
 
   useEffect(() => {
-    void cargarRadar();
+    void cargarRadar(true);
     return () => abortRadarRef.current?.abort();
   }, [cargarRadar]);
   useEffect(() => {
@@ -538,7 +544,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   // El gráfico ya se recarga solo: `versionAjustes` forma parte de su clave, así que cambia `cargarGrafico`.
   useEffect(() => {
     if (!versionAjustes) return;
-    void cargarRadar();
+    void cargarRadar(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [versionAjustes]);
 

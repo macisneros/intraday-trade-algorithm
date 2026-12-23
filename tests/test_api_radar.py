@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ import pandas as pd
 
 from api.lectura_segura import limpiar_cache_paquete
 from api.main import app
+from api.rutas import radar
 from api.rutas.radar import limpiar_cache_radar
 from nucleo import motor_estado
 from nucleo.cuadro_ejecucion import AYUDA_COLUMNAS_TABLA
@@ -198,6 +200,102 @@ class TestApiRadar(unittest.TestCase):
         self.assertTrue(d["disponible"], d["motivo"])
         self.assertIsNotNone(d["aviso_capital"])
         self.assertIn("capital", d["aviso_capital"]["texto"].lower())
+
+    def test_la_tabla_sale_antes_que_la_prob_exito(self):
+        self._publicar()
+        completo = self.client.get("/api/radar/5m").json()
+        self.assertFalse(completo["prob_pendiente"])
+        limpiar_cache_radar()
+        seguir, veces, original = threading.Event(), [], radar._modelo_calibracion
+
+        def lento(*a, **k):
+            veces.append(1)
+            seguir.wait(10)
+            return original(*a, **k)
+
+        def sin_prob(filas):
+            return [{k: v for k, v in f.items() if k not in ("Prob_1R", "Entrada")} for f in filas]
+
+        with (
+            patch.object(radar, "_modelo_calibracion", side_effect=lento),
+            patch.object(radar, "_ESPERA_PROB_SEG", 0.01),
+            patch.object(radar, "_precalentar_marcos_en_fondo"),
+        ):
+            d = self.client.get("/api/radar/5m?prob_despues=true").json()
+            self.assertTrue(d["prob_pendiente"])
+            self.assertEqual({f["Prob_1R"] for f in d["resumen_filas"]}, {radar.PROB_PENDIENTE})
+            self.assertEqual({f["Entrada_Plan"] for f in d["basico_filas"]}, {None})
+            self.assertEqual(sin_prob(d["filas"]), sin_prob(completo["filas"]))
+            # La segunda petición espera a ese mismo cálculo (no lo repite) y trae la tabla entera.
+            threading.Timer(0.05, seguir.set).start()
+            final = self.client.get("/api/radar/5m").json()
+            self.assertEqual((final["prob_pendiente"], final["filas"], len(veces)), (False, completo["filas"], 1))
+            self.assertFalse(self.client.get("/api/radar/5m?prob_despues=true").json()["prob_pendiente"])
+
+    def test_primero_los_activos_a_la_vista(self):
+        from intraday_advisor import MultiTimeframeIntradayAdvisor
+        from nucleo.config_persistencia import cargar_configuracion
+
+        self._publicar()
+        lista = ["TSLA", "NVDA", "SPY", "AAPL", "MSFT", "AMD", "META"]
+        paquete = motor_estado.leer_datos_vivo("paq-1")
+        paquete.update(tickers=lista, intra={t: {"5m": _df_velas()} for t in lista}, diario={}, cuadros=None)
+        motor_estado.publicar_datos_vivo(paquete)
+        foto = motor_estado.leer_foto_config()
+        foto["params"] = {**cargar_configuracion(), **foto["params"], "tickers": lista, "favoritos_ejecucion": ["AMD"], "grabar_senales": True}
+        motor_estado.guardar_foto_config(foto)
+        limpiar_cache_paquete()
+
+        evaluados, original = [], MultiTimeframeIntradayAdvisor.generar_tableros
+
+        def espia(advisor, datos, tickers=None, marco="5m"):
+            evaluados.append(list(tickers))
+            return original(advisor, datos, tickers, marco=marco)
+
+        with (
+            patch.object(MultiTimeframeIntradayAdvisor, "generar_tableros", espia),
+            patch("signal_history.SignalHistoryManager.registrar_senales_desde_cuadro") as grabar,
+            patch.object(radar, "_precalentar_marcos_en_fondo"),
+        ):
+            p = self.client.get("/api/radar/5m?prob_despues=true&visibles=aapl,nvda,otro").json()
+            self.assertEqual((p["disponible"], p["parcial"], p["prob_pendiente"], p["kpis"]), (True, True, True, None), p["motivo"])
+            # Solo lo que se ve y los favoritos, y nada que no sea pintar la pantalla.
+            self.assertEqual(evaluados, [["NVDA", "AAPL", "AMD"]])
+            grabar.assert_not_called()
+            self.assertEqual((p["heatmap_estrategias"], p["favoritos"]), ([], ["AMD"]))
+            # Todas las filas, en el orden de 📡 Activos en Radar.
+            self.assertEqual([f["Ticker"] for f in p["filas"]], lista)
+            self.assertEqual({f["Ticker"] for f in p["filas"] if f["Veredicto"] == radar.PROB_PENDIENTE}, set(lista) - {"NVDA", "AAPL", "AMD"})
+
+            d = self.client.get("/api/radar/5m?prob_despues=true").json()
+            self.assertEqual((d["parcial"], len(evaluados), len(evaluados[-1])), (False, 2, len(lista)))
+            self.assertIsNotNone(d["kpis"])
+            grabar.assert_called()
+            hechas = {f["Ticker"]: f for f in p["filas"]}
+            for f in d["filas"]:
+                if f["Ticker"] in ("NVDA", "AAPL", "AMD"):
+                    quita = ("Prob_1R", "Entrada")
+                    self.assertEqual({k: v for k, v in f.items() if k not in quita}, {k: v for k, v in hechas[f["Ticker"]].items() if k not in quita})
+            # Con los 51 ya calculados no hay adelanto: se usan.
+            self.assertFalse(self.client.get("/api/radar/5m?prob_despues=true&primeros=2").json()["parcial"])
+            self.assertEqual(len(evaluados), 2)
+
+            limpiar_cache_radar()
+            self.assertTrue(self.client.get("/api/radar/5m?prob_despues=true&primeros=2").json()["parcial"])
+            self.assertEqual(evaluados[-1], ["TSLA", "NVDA", "AMD"])
+            # Con la columna Ticker oculta en 👁️ Vistas, las filas calculadas también llevan sus datos.
+            foto["params"]["vistas"] = {**(foto["params"].get("vistas") or {}), "ticker": False}
+            motor_estado.guardar_foto_config(foto)
+            limpiar_cache_radar()
+            o = self.client.get("/api/radar/5m?prob_despues=true&visibles=NVDA").json()
+            self.assertEqual((o["parcial"], [c["id"] for c in o["columnas"] if c["id"] == "Ticker"]), (True, []))
+            self.assertEqual([f["Veredicto"] != radar.PROB_PENDIENTE for f in o["filas"]], [t in ("NVDA", "AMD") for t in lista])
+            limpiar_cache_radar()
+            self.assertTrue(self.client.get("/api/radar/5m?prob_despues=true&primeros=3").json()["parcial"])  # 4 de 7
+            limpiar_cache_radar()
+            self.assertFalse(self.client.get("/api/radar/5m?prob_despues=true&primeros=4").json()["parcial"])  # 5 de 7
+            # Quien no lo pide (el modo básico, los planes de entrada…) recibe siempre todo.
+            self.assertFalse(self.client.get("/api/radar/5m?visibles=AAPL").json()["parcial"])
 
     def test_no_escribe_en_archivos_de_datos(self):
         self._publicar()

@@ -40,7 +40,7 @@ import type {
   BarridoActivosResponse,
   BarridoResponse,
 } from './tipos';
-import { peticionFin, peticionInicio } from '../replay/cargaReplay';
+import { peticionInicio } from '../replay/cargaReplay';
 import { iniciarBloqueoUi, terminarAlCalmarse } from '../util/bloqueoUi';
 
 export class ErrorApi extends Error {
@@ -57,12 +57,12 @@ export class ErrorApi extends Error {
 }
 
 async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  // Cuenta las lecturas en curso: el aviso de «cargando vela» del Replay espera a que terminen.
-  peticionInicio();
+  // Cuenta las lecturas en curso: las capas de carga esperan a las que pintan la pestaña a la vista.
+  const fin = peticionInicio(url);
   try {
     return await fetchJsonSinContar<T>(url, signal);
   } finally {
-    peticionFin();
+    fin();
   }
 }
 
@@ -128,8 +128,9 @@ export async function obtenerSaludMotor(signal?: AbortSignal): Promise<SaludMoto
   return fetchJson<SaludMotorResponse>('/api/salud', signal);
 }
 
-export async function obtenerEstadoGlobal(signal?: AbortSignal): Promise<EstadoGlobalResponse> {
-  return fetchJson<EstadoGlobalResponse>('/api/estado-global', signal);
+/** Necesita el Cuadro entero: solo con `esperar` (en ⏪ Replay) la esperan las capas de carga de las pestañas. */
+export async function obtenerEstadoGlobal(signal?: AbortSignal, esperar = false): Promise<EstadoGlobalResponse> {
+  return (esperar ? fetchJson : fetchJsonSinContar)<EstadoGlobalResponse>('/api/estado-global', signal);
 }
 
 export async function refrescarDatosAhoraApi(): Promise<{ ok: boolean; mensaje: string; n_tickers?: number }> {
@@ -164,10 +165,48 @@ export async function borrarNotificaciones(payload: {
 export async function obtenerRadar(
   marco: string,
   signal?: AbortSignal,
-  opciones?: { sinHeatmaps?: boolean },
+  /** `enSegundoPlano`: no es lo que pinta la pestaña (p. ej. otro marco) y no la espera ninguna capa de carga. */
+  opciones?: { sinHeatmaps?: boolean; enSegundoPlano?: boolean },
 ): Promise<RadarResponse> {
-  const qs = opciones?.sinHeatmaps ? '?sin_heatmaps=true' : '';
-  return fetchJson<RadarResponse>(`/api/radar/${encodeURIComponent(marco)}${qs}`, signal);
+  return (opciones?.enSegundoPlano ? fetchJsonSinContar : fetchJson)<RadarResponse>(urlRadar(marco, opciones), signal);
+}
+
+/** Activos que se ven ahora en la tabla o, si aún no hay tabla, cuántos caben en su primera página. */
+export interface AlaVista {
+  tickers: string[];
+  primeros: number;
+}
+
+function urlRadar(marco: string, opciones?: { sinHeatmaps?: boolean; probDespues?: boolean; aLaVista?: AlaVista }): string {
+  const qs = new URLSearchParams();
+  if (opciones?.sinHeatmaps) qs.set('sin_heatmaps', 'true');
+  if (opciones?.probDespues) qs.set('prob_despues', 'true');
+  if (opciones?.aLaVista?.tickers.length) qs.set('visibles', opciones.aLaVista.tickers.join(','));
+  else if (opciones?.aLaVista?.primeros) qs.set('primeros', String(opciones.aLaVista.primeros));
+  const txt = qs.toString();
+  return `/api/radar/${encodeURIComponent(marco)}${txt ? `?${txt}` : ''}`;
+}
+
+/**
+ * Radar por pasos, para cuando hay alguien esperando. `alRecibir` recibe, según lo que falte por calcular: las
+ * filas a la vista (solo con `aLaVista`), todos los veredictos y, al final, la tabla entera con su Prob. Éxito.
+ * Solo la primera lectura cuenta como «en curso»: las capas de carga se quitan con ella.
+ */
+export async function obtenerRadarPorPasos(
+  marco: string,
+  signal: AbortSignal,
+  alRecibir: (r: RadarResponse) => void,
+  opciones?: { sinHeatmaps?: boolean; aLaVista?: AlaVista },
+): Promise<void> {
+  let r = await fetchJson<RadarResponse>(urlRadar(marco, { ...opciones, probDespues: true }), signal);
+  alRecibir(r);
+  if (r.parcial && !signal.aborted) {
+    r = await fetchJsonSinContar<RadarResponse>(urlRadar(marco, { sinHeatmaps: opciones?.sinHeatmaps, probDespues: true }), signal);
+    alRecibir(r);
+  }
+  if (r.prob_pendiente && !signal.aborted) {
+    alRecibir(await fetchJsonSinContar<RadarResponse>(urlRadar(marco, { sinHeatmaps: opciones?.sinHeatmaps }), signal));
+  }
 }
 
 export async function obtenerCacheTickers(
@@ -251,6 +290,7 @@ export async function obtenerGrafico(
     hastaHora?: string;
   },
   signal?: AbortSignal,
+  enSegundoPlano = false,
 ): Promise<GraficoResponse> {
   const q = new URLSearchParams({
     niveles_htf: String(opciones.nivelesHtf),
@@ -266,7 +306,7 @@ export async function obtenerGrafico(
   if (opciones.desdeHora) q.set('desde_hora', opciones.desdeHora);
   if (opciones.hastaFecha) q.set('hasta_fecha', opciones.hastaFecha);
   if (opciones.hastaHora) q.set('hasta_hora', opciones.hastaHora);
-  return fetchJson<GraficoResponse>(
+  return (enSegundoPlano ? fetchJsonSinContar : fetchJson)<GraficoResponse>(
     `/api/grafico/${encodeURIComponent(ticker)}/${encodeURIComponent(marco)}?${q.toString()}`,
     signal,
   );
@@ -683,19 +723,14 @@ export async function analizarLaboratorioFiltros(
   cuerpo: { marco: string; fuente: 'combinado' | 'historial' | 'velas'; objetivo_r?: number; filtros: FiltrosLaboratorio },
   signal?: AbortSignal,
 ): Promise<LaboratorioResponse> {
-  peticionInicio();
-  try {
-    const respuesta = await fetch('/api/senales/laboratorio', {
-      method: 'POST',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify(cuerpo),
-      signal,
-    });
-    if (!respuesta.ok) throw new ErrorApi(`HTTP ${respuesta.status}`, respuesta.status);
-    return (await respuesta.json()) as LaboratorioResponse;
-  } finally {
-    peticionFin();
-  }
+  const respuesta = await fetch('/api/senales/laboratorio', {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(cuerpo),
+    signal,
+  });
+  if (!respuesta.ok) throw new ErrorApi(`HTTP ${respuesta.status}`, respuesta.status);
+  return (await respuesta.json()) as LaboratorioResponse;
 }
 
 export async function guardarConfig1RCalibracionApi(payload: {

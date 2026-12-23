@@ -48,7 +48,7 @@ function useSenalEnOtroMarco(ticker: string, marco: string, activo: boolean): { 
     void (async () => {
       for (const c of candidatos) {
         try {
-          const r = await obtenerRadar(c.marco, ctrl.signal, { sinHeatmaps: true });
+          const r = await obtenerRadar(c.marco, ctrl.signal, { sinHeatmaps: true, enSegundoPlano: true });
           const f = (r.basico_filas ?? []).find((x) => String(x.Ticker ?? '') === ticker) ?? null;
           const dir = f ? direccionDe(f) : null;
           if (ctrl.signal.aborted) return;
@@ -329,7 +329,7 @@ export function PanelSenalGrafico({
     if (!claveOtros) return;
     const ctrl = new AbortController();
     for (const m of claveOtros.split(',')) {
-      obtenerRadar(m, ctrl.signal, { sinHeatmaps: true })
+      obtenerRadar(m, ctrl.signal, { sinHeatmaps: true, enSegundoPlano: true })
         .then((r) => {
           const f = (r.basico_filas ?? []).find((x) => String(x.Ticker ?? '') === ticker) ?? null;
           setFilasPorMarco((prev) => ({ ...prev, [`${m}|${ticker}`]: f }));

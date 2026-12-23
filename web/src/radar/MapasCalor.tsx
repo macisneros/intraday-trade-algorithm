@@ -25,6 +25,8 @@ interface Props {
   filasInd: FilaRadar[];
   favoritos: string[];
   tickersCacheFallback?: string[];
+  /** Aún faltan activos por calcular: sus filtros y su orden necesitan todos. */
+  calculando?: boolean;
 }
 
 const MODOS_FILAS = ['Todos los activos', 'Solo favoritos', 'Activos en específico'] as const;
@@ -116,7 +118,7 @@ function TablaHeatmap({ titulo, cols, filas }: { titulo: string; cols: string[];
   );
 }
 
-export const MapasCalor = memo(function MapasCalor({ colsEst, filasEst, colsInd, filasInd, favoritos, tickersCacheFallback }: Props) {
+export const MapasCalor = memo(function MapasCalor({ colsEst, filasEst, colsInd, filasInd, favoritos, tickersCacheFallback, calculando = false }: Props) {
   const [modo, setModo] = useState<string>('Todos los activos');
   const [especificos, setEspecificos] = useState<string[]>([]);
   const [orden, setOrden] = useState<string>('Sin ordenamiento');
@@ -197,7 +199,7 @@ export const MapasCalor = memo(function MapasCalor({ colsEst, filasEst, colsInd,
 
   usePrecargarCache('tab1_heatmaps_esp', {
     opciones: disponibles,
-    disabled: modo !== 'Activos en específico',
+    disabled: calculando || modo !== 'Activos en específico',
     onAplicar: (tks) => {
       setEspecificos(tks);
       setPagina(1);
@@ -286,8 +288,9 @@ export const MapasCalor = memo(function MapasCalor({ colsEst, filasEst, colsInd,
   const paginaSegura = Math.min(pagina, totalPaginas);
   const visibles = paresFiltrados.slice((paginaSegura - 1) * porPagina, paginaSegura * porPagina);
 
-  const aviso =
-    modo === 'Solo favoritos' && favoritos.length === 0
+  const aviso = calculando
+    ? '⏳ Calculando…'
+    : modo === 'Solo favoritos' && favoritos.length === 0
       ? 'Todavía no hay favoritos marcados para mostrar en los mapas de calor.'
       : modo === 'Activos en específico' && especificos.length === 0
         ? 'Selecciona al menos un activo en el filtro de los mapas de calor.'

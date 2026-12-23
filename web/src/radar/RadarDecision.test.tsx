@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RadarResponse } from '../api/tipos';
+import { estadoPeticiones } from '../replay/cargaReplay';
 import { RadarDecision } from './RadarDecision';
 import { MarcoGlobalProvider, SelectorMarcoGlobal } from '../marco/MarcoGlobal';
 
@@ -87,12 +88,14 @@ function jsonResponse(cuerpo: unknown): Response {
   });
 }
 
+const arbol = (versionAjustes = 0) => (
+  <MantineProvider defaultColorScheme="dark" forceColorScheme="dark">
+    <RadarDecision versionAjustes={versionAjustes} />
+  </MantineProvider>
+);
+
 function renderRadar() {
-  return render(
-    <MantineProvider defaultColorScheme="dark" forceColorScheme="dark">
-      <RadarDecision />
-    </MantineProvider>,
-  );
+  return render(arbol());
 }
 
 describe('RadarDecision', () => {
@@ -138,7 +141,7 @@ describe('RadarDecision', () => {
       if (url === '/api/posiciones' && init?.method === 'POST') {
         return jsonResponse({ mensaje: '✅ Posición AAPL (SHORT) registrada.' });
       }
-      const marco = decodeURIComponent(String(url).split('/').pop() ?? '5m');
+      const marco = decodeURIComponent(String(url).split('?')[0].split('/').pop() ?? '5m');
       return jsonResponse(respuesta({ marco, kpis: { ...respuesta().kpis!, marco } }));
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -160,7 +163,7 @@ describe('RadarDecision', () => {
     expect(tabla).toHaveTextContent('$3.46');
     const celdaCompra = screen.getAllByText('COMPRA')[0];
     expect(celdaCompra).toHaveStyle({ backgroundColor: '#00c853' });
-    expect(fetchMock).toHaveBeenCalledWith('/api/radar/5m', expect.anything());
+    expect(fetchMock).toHaveBeenCalledWith('/api/radar/5m?prob_despues=true&primeros=25', expect.anything());
   });
 
   it('no muestra filtros de búsqueda ni de veredicto que Streamlit no tenía', async () => {
@@ -184,10 +187,107 @@ describe('RadarDecision', () => {
     await screen.findByText('Cuadro Detallado de Ejecución y Sizing');
     expect(screen.queryByLabelText('Marco temporal')).not.toBeInTheDocument();
     await user.click(within(screen.getByLabelText('Marco Temporal Global')).getByText('1h'));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/radar/1h', expect.anything()));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/radar/1h?prob_despues=true&visibles=NVDA%2CAAPL', expect.anything()));
     const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/ajustes/marco' && i?.method === 'PUT');
     expect(JSON.parse(String(put![1].body))).toEqual({ marco: '1h' });
     expect(window.localStorage.getItem('warren.marco')).toBe('1h');
+  });
+
+  const conProb = (prob: string, pendiente: boolean) => {
+    const r = respuesta();
+    return respuesta({
+      prob_pendiente: pendiente,
+      columnas: [...r.columnas, { id: 'Prob_1R', etiqueta: 'Prob. Éxito', ayuda: '', formato: null }],
+      filas: r.filas.map((f) => ({ ...f, Prob_1R: prob })),
+    });
+  };
+
+  it('enseña los veredictos sin esperar a la Prob. Éxito, que llega después', async () => {
+    let llegar: () => void = () => {};
+    const segunda = new Promise<void>((ok) => (llegar = ok));
+    fetchMock.mockImplementation(async (url: string) => {
+      if (String(url).includes('prob_despues')) return jsonResponse(conProb('⏳ Calculando…', true));
+      if (String(url).startsWith('/api/radar/5m')) await segunda;
+      return jsonResponse(conProb('61% (N=22)', false));
+    });
+    renderRadar();
+    const tabla = await screen.findByRole('table', { name: 'Cuadro Detallado de Ejecución y Sizing' });
+    // Sin filtros ni orden, las filas van como en 📡 Activos en Radar.
+    expect(within(tabla).getAllByRole('row').slice(1).map((f) => f.textContent?.slice(0, 4))).toEqual(['NVDA', 'AAPL']);
+    expect(within(tabla).getAllByText('⏳ Calculando…')).toHaveLength(2);
+    // Lo que tapa la pantalla mientras se carga ya no espera por la segunda lectura.
+    expect(estadoPeticiones().enCurso).toBe(0);
+    llegar();
+    await waitFor(() => expect(within(tabla).getAllByText('61% (N=22)')).toHaveLength(2));
+    expect(within(tabla).queryByText('⏳ Calculando…')).not.toBeInTheDocument();
+  });
+
+  it('calcula primero lo que se ve: tarjetas en «-» y mapa de calor en espera', async () => {
+    let llegar: () => void = () => {};
+    const todos = new Promise<void>((ok) => (llegar = ok));
+    const parcial = respuesta({
+      parcial: true,
+      prob_pendiente: true,
+      kpis: null,
+      filas: [
+        { Ticker: 'NVDA', Veredicto: 'COMPRA', ATR: 3.456 },
+        { Ticker: 'AAPL', Veredicto: '⏳ Calculando…', ATR: null },
+      ],
+      heatmap_estrategias: [],
+      heatmap_indicadores: [],
+    });
+    fetchMock.mockImplementation(async (url: string) => {
+      if (String(url).includes('primeros=')) return jsonResponse(parcial);
+      if (String(url).startsWith('/api/radar/5m')) {
+        await todos;
+        return jsonResponse(respuesta());
+      }
+      return jsonResponse({ config: {} });
+    });
+    renderRadar();
+    const tabla = await screen.findByRole('table', { name: 'Cuadro Detallado de Ejecución y Sizing' });
+    expect(within(tabla).getByText('COMPRA')).toBeInTheDocument();
+    expect(within(tabla).getByText('⏳ Calculando…')).toBeInTheDocument();
+    for (const t of ['🟢 Compras', '🔴 Ventas', 'Líder RVOL', 'Riesgo / op.']) {
+      expect(screen.getByText(t).nextElementSibling ?? screen.getByText(t).parentElement).toHaveTextContent('-');
+    }
+    expect(screen.getByText('🗺️ Matriz de votos y salud (mapas de calor)')).toBeInTheDocument();
+    expect(screen.queryByRole('table', { name: 'Matriz de Votos de Estrategias' })).not.toBeInTheDocument();
+    expect(estadoPeticiones().enCurso).toBe(0);
+    llegar();
+    expect(await screen.findByText('NVDA 2.1x')).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: 'Matriz de Votos de Estrategias' })).toBeInTheDocument();
+    expect(within(tabla).getByText('VENTA')).toBeInTheDocument();
+  });
+
+  it('si falla a medias vuelve lo último completo en vez de quedarse en «Calculando…»', async () => {
+    const { rerender } = renderRadar();
+    expect(await screen.findByText('NVDA 2.1x')).toBeInTheDocument();
+    fetchMock.mockImplementation(async (url: string) => {
+      if (String(url).includes('prob_despues')) return jsonResponse({ ...conProb('⏳ Calculando…', true), kpis: null });
+      if (String(url).startsWith('/api/radar/5m')) throw new Error('Sin conexión');
+      return jsonResponse({ config: {} });
+    });
+    rerender(arbol(1));
+    expect(await screen.findByText('Sin conexión')).toBeInTheDocument();
+    expect(screen.queryByText('⏳ Calculando…')).not.toBeInTheDocument();
+    expect(screen.getByText('NVDA 2.1x')).toBeInTheDocument();
+  });
+
+  it('si la tabla ya está filtrada u ordenada, espera a tener todos los activos', async () => {
+    window.localStorage.setItem('warren.tc.tab1_ejecucion', JSON.stringify({ ord: [{ col: 'ATR', dir: 'desc' }], flt: [] }));
+    renderRadar();
+    await screen.findByRole('table', { name: 'Cuadro Detallado de Ejecución y Sizing' });
+    const pedidas = fetchMock.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith('/api/radar/5m'));
+    expect(pedidas).toEqual(['/api/radar/5m?prob_despues=true']);
+  });
+
+  it('si la tabla se ordena por Prob. Éxito espera a tenerla', async () => {
+    window.localStorage.setItem('warren.tc.tab1_ejecucion', JSON.stringify({ ord: [{ col: 'Prob_1R', dir: 'desc' }], flt: [] }));
+    fetchMock.mockImplementation(async () => jsonResponse(conProb('61% (N=22)', false)));
+    renderRadar();
+    await screen.findByRole('table', { name: 'Cuadro Detallado de Ejecución y Sizing' });
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('prob_despues'))).toBe(false);
   });
 
   it('explica cuando el marco no está disponible', async () => {

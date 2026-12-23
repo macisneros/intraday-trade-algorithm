@@ -351,12 +351,19 @@ def diagnostico_factores(df: pd.DataFrame, pred_base: np.ndarray) -> dict:
     if not isinstance(df, pd.DataFrame) or df.empty or "_y" not in df.columns:
         return {}
     tr = _tramos_df(df)
-    y = df["_y"].to_numpy(dtype=float)
-    pred = np.asarray(pred_base, dtype=float)
+    return diagnostico_de_tramos(
+        {f: tr[f"t_{f}"].to_numpy(dtype=object) for f in FACTORES},
+        df["_y"].to_numpy(dtype=float),
+        np.asarray(pred_base, dtype=float),
+    )
+
+
+def diagnostico_de_tramos(tramos: dict[str, np.ndarray], y: np.ndarray, pred: np.ndarray) -> dict:
+    """Lo mismo que `diagnostico_factores` con el tramo de cada señal ya calculado."""
     out: dict[str, list[dict]] = {}
     for f in FACTORES:
         filas: list[dict] = []
-        col = tr[f"t_{f}"].to_numpy(dtype=object)
+        col = tramos[f]
         for t in TRAMOS[f]:
             m = col == t
             n_t = int(m.sum())
@@ -364,7 +371,9 @@ def diagnostico_factores(df: pd.DataFrame, pred_base: np.ndarray) -> dict:
                 continue
             k_t = int(y[m].sum())
             tasa = k_t / float(n_t)
-            p_m = float(np.nanmean(pred[m])) if np.isfinite(pred[m]).any() else float("nan")
+            p_t = pred[m]
+            finitas = np.isfinite(p_t)
+            p_m = float(p_t.mean()) if finitas.all() else (float(np.nanmean(p_t)) if finitas.any() else float("nan"))
             ic_lo, ic_hi = _wilson(k_t, n_t)
             filas.append(
                 {

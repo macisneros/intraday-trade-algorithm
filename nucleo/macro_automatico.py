@@ -156,6 +156,14 @@ def _fecha_ny(ts) -> str:
     return t.date().isoformat()
 
 
+def _dias_ny(df: pd.DataFrame) -> pd.DatetimeIndex:
+    """Día en Nueva York de cada vela (como `_fecha_ny`, de una vez para todas)."""
+    idx = pd.DatetimeIndex(df.index)
+    if idx.tz is not None:
+        idx = idx.tz_convert(_TZ_NY).tz_localize(None)
+    return idx.normalize()
+
+
 def _medir_indice(datos_mtf: dict, ticker: str) -> dict | None:
     """Puntos de tendencia y medidas de hoy de un índice; None sin velas suficientes."""
     d5 = _marco(datos_mtf, ticker, "5m")
@@ -163,14 +171,13 @@ def _medir_indice(datos_mtf: dict, ticker: str) -> dict | None:
     if d5 is None or d1 is None:
         return None
     fecha_ref = _fecha_ny(d5.index[-1])
-    fechas_d1 = [_fecha_ny(i) for i in d1.index]
-    previas = d1[[f < fecha_ref for f in fechas_d1]]
+    previas = d1[_dias_ny(d1) < pd.Timestamp(fecha_ref)]
     if len(previas) < 25:
         return None
     cierres = previas["Close"].astype(float)
     ema20 = cierres.ewm(span=20, adjust=False).mean()
     cierre_ayer = float(cierres.iloc[-1])
-    hoy = d5[[_fecha_ny(i) == fecha_ref for i in d5.index]]
+    hoy = d5[_dias_ny(d5) == pd.Timestamp(fecha_ref)]
     precio = float(d5["Close"].iloc[-1])
     cambio_pct = (precio / cierre_ayer - 1.0) * 100.0 if cierre_ayer > 0 else 0.0
     puntos = 0

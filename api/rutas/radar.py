@@ -15,6 +15,7 @@ import logging
 import os
 import threading
 from collections import OrderedDict
+from concurrent.futures import Future, TimeoutError as TiempoAgotado
 from datetime import datetime
 
 import pandas as pd
@@ -32,7 +33,7 @@ from api.seguridad import sanear_json
 from nucleo import calendario_resultados, config_por_marco, motor_estado, ticker_cache_disco
 from nucleo import cuadro_ejecucion as ce
 from nucleo import eventos_macro
-from nucleo.firmas_eval import CLAVES_IGNORAR_EVAL
+from nucleo.firmas_eval import CLAVES_IGNORAR_EVAL, firma_muestra
 from sync_scheduler import TZ_NY
 
 router = APIRouter(prefix="/api", tags=["radar"])
@@ -480,8 +481,8 @@ def _firma(params_m: dict, estado_ui: dict) -> str:
     )
 
 
-def _tableros_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dict, datos_mtf: dict, marco: str):
-    """(advisor, cuadro_ind, cuadro_est, origen). Reutiliza los del motor si coinciden; si no, los evalúa con las velas publicadas."""
+def _tableros_hechos(paquete: dict, foto: dict, params_m: dict, estado_ui: dict, marco: str):
+    """((advisor, cuadro_ind, cuadro_est, origen) ya calculados por el motor o aquí, o None; clave con que se guardan)."""
     replay_ts = str(params_m.get("replay_ts_iso") or "").strip() if bool(params_m.get("modo_replay")) else ""
     tiene_evento_horario = _tiene_evento_macro_horario(params_m)
     cuadros = paquete.get("cuadros")
@@ -497,13 +498,20 @@ def _tableros_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dic
         and dict(paquete.get("estado_ui") or {}) == dict(foto.get("estado_ui") or {})
     ):
         ind = cuadros[1] if isinstance(cuadros[1], pd.DataFrame) else None
-        return cuadros[0], ind, cuadros[2], "motor"
+        return (cuadros[0], ind, cuadros[2], "motor"), None
 
     minuto_ev = datetime.now(TZ_NY).strftime("%Y-%m-%d %H:%M") if (tiene_evento_horario and not replay_ts) else ""
     clave = (str(paquete.get("id")), marco, replay_ts, minuto_ev, _firma(params_m, estado_ui))
     hit, valor = _cache_get(_CACHE_EVAL, clave)
-    if hit:
-        return valor[0], valor[1], valor[2], "calculado"
+    return ((valor[0], valor[1], valor[2], "calculado") if hit else None), clave
+
+
+def _tableros_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dict, datos_mtf: dict, marco: str):
+    """(advisor, cuadro_ind, cuadro_est, origen). Reutiliza los del motor si coinciden; si no, los evalúa con las velas publicadas."""
+    hechos, clave = _tableros_hechos(paquete, foto, params_m, estado_ui, marco)
+    if hechos is not None:
+        return hechos
+    replay_ts = clave[2]
     with _CALCULO_LOCK:
         hit, valor = _cache_get(_CACHE_EVAL, clave)
         if hit:
@@ -521,11 +529,57 @@ def _tableros_de_marco(paquete: dict, foto: dict, params_m: dict, estado_ui: dic
             if en_paralelo is not None:
                 _cache_put(_CACHE_EVAL, clave, en_paralelo)
                 return en_paralelo[0], en_paralelo[1], en_paralelo[2], "calculado"
+        else:
+            from api import evaluacion_paralela
+
+            advisor = MarketDataService.construir_advisor(params_m, copy.deepcopy(estado_ui), datos_mtf=datos_mtf)
+            repartidos = evaluacion_paralela.evaluar(advisor, datos_mtf, params_m["tickers"], params_m["marco"])
+            if repartidos is not None:
+                _cache_put(_CACHE_EVAL, clave, (advisor, *repartidos))
+                return advisor, *repartidos, "calculado"
         advisor, cuadro_ind, cuadro_est = MarketDataService.construir_advisor_y_tableros(
             params=params_m, datos_mtf=datos_mtf, estado_ui=copy.deepcopy(estado_ui)
         )
         _cache_put(_CACHE_EVAL, clave, (advisor, cuadro_ind, cuadro_est))
         return advisor, cuadro_ind, cuadro_est, "calculado"
+
+
+def _cuadro_de_visibles(
+    paquete: dict, foto: dict, params_m: dict, estado_ui: dict, datos_mtf: dict, marco: str, visibles: str, primeros: int
+):
+    """(cuadro_ind, cuadro_est) solo de los activos a la vista y los favoritos, en el orden del Radar.
+
+    None si el Cuadro entero ya está calculado o si no compensa adelantar una parte."""
+    lista = list(params_m.get("tickers") or [])
+    pedidos = {t.strip().upper() for t in visibles.split(",") if t.strip()}
+    pedidos &= {str(t).upper() for t in lista}
+    if not pedidos:
+        pedidos = {str(t).upper() for t in lista[: max(0, primeros)]}
+    if not pedidos:
+        return None
+    pedidos |= {str(t).strip().upper() for t in _favoritos(params_m, foto)}
+    elegidos = [t for t in lista if str(t).upper() in pedidos]
+    # Hasta dos tercios: una página de 25 y algún favorito de otra página entran con 51 activos en el Radar.
+    if len(elegidos) * 3 > len(lista) * 2 or _tableros_hechos(paquete, foto, params_m, estado_ui, marco)[0] is not None:
+        return None
+    from api import evaluacion_paralela
+    from nucleo import macro_automatico
+    from nucleo.market_service import MarketDataService
+
+    p = macro_automatico.aplicar(params_m, datos_mtf)
+    advisor = MarketDataService.construir_advisor(p, copy.deepcopy(estado_ui), datos_mtf=datos_mtf)
+    cuadros = evaluacion_paralela.evaluar(advisor, datos_mtf, elegidos, p["marco"]) or advisor.generar_tableros(
+        datos_mtf, elegidos, marco=p["marco"]
+    )
+    # Si mientras tanto otra petición terminó el Cuadro entero, mejor ese.
+    if cuadros[1].empty or _tableros_hechos(paquete, foto, params_m, estado_ui, marco)[0] is not None:
+        return None
+    return cuadros
+
+
+def _favoritos(params_m: dict, foto: dict) -> list:
+    favs = params_m.get("favoritos_ejecucion")
+    return list((foto.get("favoritos_ntfy") if favs is None else favs) or [])
 
 
 def _evaluar_replay_en_paralelo(paquete: dict, params_m: dict, estado_ui: dict, marco: str, replay_ts: str):
@@ -606,7 +660,7 @@ _VELAS_EN_CURSO_LOCK = threading.Lock()
 def _velas_calibradas(
     marco: str,
     firma_r: str,
-    firma_av: str,
+    firma_m: tuple[str, str],
     datos_id: str | None,
     contexto: dict | None = None,
 ):
@@ -621,7 +675,8 @@ def _velas_calibradas(
     try:
         from api.rutas import senales as _senales
 
-        df_v, exacta = _senales.velas_calibracion_en_cache(marco, firma_r, firma_av, datos_id)
+        # En Replay el contexto macro es el de ese momento: sirve la muestra que haya con los mismos ajustes.
+        df_v, exacta = _senales.velas_calibracion_en_cache(marco, firma_r, firma_m, datos_id, otro_macro=not contexto)
         if exacta or not contexto:
             return df_v
 
@@ -629,7 +684,6 @@ def _velas_calibradas(
             return _senales.muestra_velas_calibracion(
                 str(marco),
                 contexto["cfg_r"],
-                str(firma_av),
                 str(datos_id),
                 contexto["datos_mtf"],
                 contexto["params"],
@@ -642,7 +696,7 @@ def _velas_calibradas(
         if df_v is None:
             df_n = _calcular(False)
             return df_n if isinstance(df_n, pd.DataFrame) and not df_n.empty else None
-        clave = (str(marco), firma_r, str(firma_av), str(datos_id))
+        clave = (str(marco), firma_r, firma_m, str(datos_id))
         with _VELAS_EN_CURSO_LOCK:
             lanzar = clave not in _VELAS_EN_CURSO
             if lanzar:
@@ -687,7 +741,8 @@ def _modelo_calibracion(
         ctx_v = None
         if contexto and not replay_ts_iso:
             ctx_v = dict(contexto, cfg_r=cfg_r, params=params_m)
-        df_velas = _velas_calibradas(marco, cfg_r["firma"], firma_av, datos_id, ctx_v)
+        firma_m = firma_muestra(params_m, (contexto or {}).get("estado_ui"), ctx_v["datos_mtf"] if ctx_v else datos_mtf)
+        df_velas = _velas_calibradas(marco, cfg_r["firma"], firma_m, datos_id, ctx_v)
         if not existe_db and df_velas is None:
             return None
         df_hist = leer_con_reintento(SignalHistoryManager.cargar_historial, por_defecto=None) if existe_db else None
@@ -698,10 +753,11 @@ def _modelo_calibracion(
             str(marco),
             cfg_r["firma"],
             firma_av,
+            firma_m,
             _stat_sig(ruta_db) if existe_db else None,
             int(len(df_hist)) if hay_hist else 0,
             str(df_hist["id"].iloc[-1]) if hay_hist and "id" in df_hist.columns else "",
-            int(len(df_velas)) if df_velas is not None else 0,
+            (int(len(df_velas)), id(df_velas)) if df_velas is not None else 0,
             str(datos_id or ""),
             str(replay_ts_iso or ""),
             bool(params_m.get("prob_ajuste_factores", True)),
@@ -888,9 +944,47 @@ def _posiciones_basico(posiciones: list, abiertas_pool: list, datos_mtf: dict, p
         return []
 
 
+# Con `prob_despues`, lo que se espera a la Prob. Éxito antes de responder sin ella (ya calculada tarda menos).
+_ESPERA_PROB_SEG = 0.25
+PROB_PENDIENTE = "⏳ Calculando…"
+_MODELOS_EN_CURSO: dict[tuple, Future] = {}
+_MODELOS_LOCK = threading.Lock()
+
+
+def _modelo_en_curso(clave: tuple, calcular) -> Future:
+    """Cálculo del modelo de Prob. Éxito en un hilo, compartido por las peticiones con la misma `clave`."""
+    with _MODELOS_LOCK:
+        fut = _MODELOS_EN_CURSO.get(clave)
+        if fut is not None:
+            return fut
+        fut = _MODELOS_EN_CURSO[clave] = Future()
+
+    def _worker() -> None:
+        try:
+            fut.set_result(calcular())
+        except Exception:
+            fut.set_result(None)
+        finally:
+            with _MODELOS_LOCK:
+                _MODELOS_EN_CURSO.pop(clave, None)
+
+    threading.Thread(target=_worker, daemon=True, name="api-prob-exito").start()
+    return fut
+
+
 @router.get("/radar/{marco}", response_model=RadarResponse)
-def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
-    """KPIs, Favoritos y Cuadro Detallado de Ejecución y Sizing del marco pedido (solo lectura)."""
+def obtener_radar(
+    marco: str, sin_heatmaps: bool = False, prob_despues: bool = False, visibles: str = "", primeros: int = 0
+) -> RadarResponse:
+    """KPIs, Favoritos y Cuadro Detallado de Ejecución y Sizing del marco pedido (solo lectura).
+
+    Con `prob_despues`, si la Prob. Éxito todavía no está calculada responde ya con los veredictos y
+    `prob_pendiente`; otra petición sin `prob_despues` espera a ese mismo cálculo y trae la tabla completa.
+
+    Si además se dicen los activos a la vista (`visibles`, separados por comas, o los `primeros` N del Radar) y el
+    Cuadro aún no está calculado, responde solo con ellos y `parcial`: es únicamente para pintar la pantalla antes
+    (no se guarda en caché ni graba señales).
+    """
     import config
     from nucleo import config_persistencia
     from positions_manager import PositionManager
@@ -974,7 +1068,16 @@ def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
         }
 
     try:
-        cuadro_ind, cuadro_est, origen = _cuadros_de_marco(paquete, foto, params_m, estado_ui, datos_mtf, marco_norm)
+        adelanto = (
+            _cuadro_de_visibles(paquete, foto, params_m, estado_ui, datos_mtf, marco_norm, visibles, primeros)
+            if prob_despues and not en_replay
+            else None
+        )
+        parcial = adelanto is not None
+        if parcial:
+            cuadro_ind, cuadro_est, origen = *adelanto, "calculado"
+        else:
+            cuadro_ind, cuadro_est, origen = _cuadros_de_marco(paquete, foto, params_m, estado_ui, datos_mtf, marco_norm)
     except Exception as exc:  # una evaluación fallida no debe dar un error 500
         return _no_disponible(marco_norm, f"No se pudo evaluar el marco {marco_norm}: {exc}", **base)
     if not isinstance(cuadro_est, pd.DataFrame) or cuadro_est.empty:
@@ -984,6 +1087,7 @@ def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
     # fuera de Replay, registra al instante las señales accionables del marco vigente (deduplicadas).
     if (
         not en_replay
+        and not parcial
         and bool(params_m.get("grabar_senales", False))
         and marco_norm == str(params.get("marco", marco_norm) or marco_norm)
     ):
@@ -1038,14 +1142,29 @@ def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
     posiciones_basico = _posiciones_basico(
         posiciones, abiertas_pool, datos_mtf if replay_fict_activo else datos_mtf_raw, params_m
     )
-    modelo = _modelo_calibracion(
-        params_m,
-        marco_norm,
-        datos_mtf,
-        base.get("datos_id"),
-        replay_ts_iso if en_replay else "",
-        contexto={"datos_mtf": datos_mtf_raw, "estado_ui": estado_ui, "foto": foto, "paquete": paquete},
-    )
+
+    def _calcular_modelo() -> dict | None:
+        return _modelo_calibracion(
+            params_m,
+            marco_norm,
+            datos_mtf,
+            base.get("datos_id"),
+            replay_ts_iso if en_replay else "",
+            contexto={"datos_mtf": datos_mtf_raw, "estado_ui": estado_ui, "foto": foto, "paquete": paquete},
+        )
+
+    prob_pendiente = parcial
+    if parcial:
+        modelo = None
+    elif en_replay or not base["datos_id"]:
+        modelo = _calcular_modelo()
+    else:
+        # La clave de la respuesta sin mapas de calor ni minuto: mismas velas, ajustes e historial.
+        en_curso = _modelo_en_curso(clave_resp[:-2], _calcular_modelo)
+        try:
+            modelo = en_curso.result(timeout=_ESPERA_PROB_SEG if prob_despues else None)
+        except TiempoAgotado:
+            modelo, prob_pendiente = None, True
     try:
         resultados_prox = (
             None
@@ -1064,37 +1183,46 @@ def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
     )
     df_ej = tabla["df_ejecucion"]
     gestion = bool(tabla["gestion_riesgo_activa"])
+    if prob_pendiente:
+        df_ej["Prob_1R"] = PROB_PENDIENTE
+        # La sugerencia de entrada cuenta la probabilidad: no se enseña una que luego podría cambiar.
+        df_ej["Entrada"] = [v if v == "-" else PROB_PENDIENTE for v in df_ej["Entrada"]]
+        df_ej["Entrada_Plan"] = None
 
     # KPIs (mismo cálculo que la fila superior de la app)
-    scanner_df = obtener_ranking_actividad_cacheado(
-        datos_mtf, tickers_vis, base.get("datos_id"), replay_ts_iso if en_replay else "", marco_norm if en_replay else ""
-    )
-    resumen = PositionManager.resumir_portafolio(
-        abiertas_pool,
-        [],
-        capital_cuenta=float(params_m.get("capital", 25000.0)),
-    )
-    k = ce.calcular_kpis(params_m, marco_norm, cuadro_est, scanner_df, resumen, datos_mtf)
-    riesgo_delta = None
-    if k["gestion_riesgo_activa"] and k["n_activas"] > 0:
-        riesgo_delta = (
-            "Sin capital disponible"
-            if (k["cap_disp_kpi"] is not None and k["n_activas_con_capital"] == 0)
-            else f"{k['n_activas_con_capital']} act · ${k['riesgo_total']:,.0f} ({k['pct_cta']:.1f}%)"
+    def _kpis() -> KpisRadar:
+        scanner_df = obtener_ranking_actividad_cacheado(
+            datos_mtf, tickers_vis, base.get("datos_id"), replay_ts_iso if en_replay else "", marco_norm if en_replay else ""
         )
-    kpis = KpisRadar(
-        marco=marco_norm,
-        compras=k["compras"],
-        ventas=k["ventas"],
-        compras_desacelerando=k["compras_desacelerando"],
-        ventas_desacelerando=k["ventas_desacelerando"],
-        lider_rvol=str(k["lider_rvol"]),
-        rvol_top=float(k["rvol_top"] or 0.0),
-        gestion_riesgo_activa=bool(k["gestion_riesgo_activa"]),
-        riesgo_por_op=float(k["riesgo_por_op"]),
-        riesgo_delta=riesgo_delta,
-        riesgo_alto=bool(k["pct_cta"] > 2.0),
-    )
+        resumen = PositionManager.resumir_portafolio(
+            abiertas_pool,
+            [],
+            capital_cuenta=float(params_m.get("capital", 25000.0)),
+        )
+        k = ce.calcular_kpis(params_m, marco_norm, cuadro_est, scanner_df, resumen, datos_mtf)
+        riesgo_delta = None
+        if k["gestion_riesgo_activa"] and k["n_activas"] > 0:
+            riesgo_delta = (
+                "Sin capital disponible"
+                if (k["cap_disp_kpi"] is not None and k["n_activas_con_capital"] == 0)
+                else f"{k['n_activas_con_capital']} act · ${k['riesgo_total']:,.0f} ({k['pct_cta']:.1f}%)"
+            )
+        return KpisRadar(
+            marco=marco_norm,
+            compras=k["compras"],
+            ventas=k["ventas"],
+            compras_desacelerando=k["compras_desacelerando"],
+            ventas_desacelerando=k["ventas_desacelerando"],
+            lider_rvol=str(k["lider_rvol"]),
+            rvol_top=float(k["rvol_top"] or 0.0),
+            gestion_riesgo_activa=bool(k["gestion_riesgo_activa"]),
+            riesgo_por_op=float(k["riesgo_por_op"]),
+            riesgo_delta=riesgo_delta,
+            riesgo_alto=bool(k["pct_cta"] > 2.0),
+        )
+
+    # Las tarjetas cuentan todos los activos: con solo los visibles no se dan cifras a medias.
+    kpis = None if parcial else _kpis()
 
     # Columnas, títulos y ayudas
     cols_vis, vistas = _columnas_visibles(params_m, marco_norm, gestion)
@@ -1154,9 +1282,13 @@ def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
                 f["Veredicto"] = veredictos_puros[tk_b]
             basico_filas.append(sanear_json(f))
     disponibles = [str(t) for t in df_ej["Ticker"].tolist()]
-    favs_fuente = params_m.get("favoritos_ejecucion")
-    if favs_fuente is None:
-        favs_fuente = foto.get("favoritos_ntfy") or []
+    if parcial:
+        # Los demás activos van en su sitio, sin datos: así la tabla ya tiene sus páginas y su orden.
+        disponibles = [str(t) for t in params_m["tickers"] if t in datos_mtf]
+        hechas = dict(zip(df_ej["Ticker"].astype(str), filas))
+        sin_datos = {**dict.fromkeys(ids), **({"Veredicto": PROB_PENDIENTE} if "Veredicto" in ids else {})}
+        filas = [hechas.get(t) or {**sin_datos, "Ticker": t} for t in disponibles] if ids else []
+    favs_fuente = _favoritos(params_m, foto)
     favoritos = list(
         dict.fromkeys(
             str(t).strip().upper()
@@ -1170,7 +1302,7 @@ def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
     hm_est_rows: list[dict] = []
     cols_hm_ind: list[str] = []
     hm_ind_rows: list[dict] = []
-    if not sin_heatmaps:
+    if not sin_heatmaps and not parcial:
         cols_hm_est = [c for c in _COLS_HM_EST if c in cuadro_est.columns]
         if not cols_hm_est:
             cols_hm_est = [c for c in cuadro_est.columns if c.startswith("E") and len(c) > 1 and c[1].isdigit()]
@@ -1224,6 +1356,8 @@ def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
         disponible=True,
         marco=marco_norm,
         origen=origen,
+        prob_pendiente=prob_pendiente,
+        parcial=parcial,
         kpis=kpis,
         columnas=columnas,
         filas=filas,
@@ -1262,9 +1396,9 @@ def obtener_radar(marco: str, sin_heatmaps: bool = False) -> RadarResponse:
         replay_operaciones_ficticias=replay_fict_activo,
         **base,
     )
-    if base["datos_id"]:
+    if base["datos_id"] and not prob_pendiente:
         _cache_put(_CACHE_RESP_RADAR, clave_resp, respuesta)
-    if not en_replay:
+    if not en_replay and not parcial:
         _precalentar_marcos_en_fondo(base["datos_id"], paquete, foto, marco_norm)
     return respuesta
 

@@ -12,8 +12,8 @@ import {
   Text,
   Title,
 } from '@mantine/core';
-import { guardarAjustes, obtenerRadar } from '../api/cliente';
-import { type RadarResponse } from '../api/tipos';
+import { guardarAjustes, obtenerRadar, obtenerRadarPorPasos } from '../api/cliente';
+import { type FilaRadar, type RadarResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
 import { BarraGuardarCache, BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache, useTickerCache } from '../cache/useTickerCache';
@@ -22,12 +22,16 @@ import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
 import { MapasCalor } from './MapasCalor';
 import { PosicionRapida } from './PosicionRapida';
+import { filasPorPagina } from './paginacion';
 import { TablaRadar } from './TablaRadar';
 import { SeccionPreMarket } from '../volumen/SeccionPreMarket';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { esListaTextos, usePersistente } from '../util/usePersistente';
 
 const REFRESCO_MS = 60_000;
+/** Columnas que llegan un momento después que los veredictos. */
+const COLS_CON_PROB = ['Prob_1R', 'Entrada'];
+const CUADRO = 'Cuadro Detallado de Ejecución y Sizing';
 
 function formatearUsd(valor: number): string {
   return valor.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -81,6 +85,18 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
   const abortRef = useRef<AbortController | null>(null);
   // Petición en curso: una recarga automática no la corta (en Replay, un instante nuevo tarda unos segundos).
   const enCursoRef = useRef(false);
+  const completosRef = useRef<RadarResponse | null>(null);
+  // Si la tabla se filtra u ordena por la Prob. Éxito se espera a tenerla: si no, las filas saltarían al llegar.
+  const esperarProbRef = useRef(false);
+  esperarProbRef.current = [...menuCuadro.flt, ...menuCuadro.ord].some((r) => COLS_CON_PROB.includes(r.col));
+  // Activos a la vista en el Cuadro: se calculan los primeros. Con filtros u orden hacen falta todos para saberlos.
+  const visiblesRef = useRef<string[]>([]);
+  const guardarVisibles = useCallback((tks: string[]) => {
+    visiblesRef.current = tks;
+  }, []);
+  const conReglas = menuCuadro.flt.length + menuCuadro.ord.length > 0;
+  const conReglasRef = useRef(false);
+  conReglasRef.current = conReglas;
   const { sincronizar: sincronizarCache } = useTickerCache();
   // Favoritos guardándose y versión del último cambio: una recarga pedida antes de guardarlos no debe
   // devolver en pantalla los favoritos viejos.
@@ -96,18 +112,30 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
       abortRef.current = ctrl;
       enCursoRef.current = true;
       if (!silencioso) setCargando(true);
+      const recibir = (r: RadarResponse) => {
+        if (ctrl.signal.aborted) return;
+        if (!r.parcial && !r.prob_pendiente) completosRef.current = r;
+        setDatos(r);
+        if (favPendientesRef.current === 0 && favVersionRef.current === favVersion) setFavoritosLocal(r.favoritos);
+        const cacheResp = r.tickers_cache ?? [];
+        setTickersCacheFallback(cacheResp);
+        sincronizarCache(cacheResp);
+        setError(null);
+        setCargando(false);
+      };
       try {
-        const r = await obtenerRadar(marco, ctrl.signal);
-        if (!ctrl.signal.aborted) {
-          setDatos(r);
-          if (favPendientesRef.current === 0 && favVersionRef.current === favVersion) setFavoritosLocal(r.favoritos);
-          const cacheResp = r.tickers_cache ?? [];
-          setTickersCacheFallback(cacheResp);
-          sincronizarCache(cacheResp);
-          setError(null);
+        // Las recargas automáticas dejan la tabla anterior hasta tener la nueva entera.
+        if (silencioso || esperarProbRef.current) recibir(await obtenerRadar(marco, ctrl.signal));
+        else {
+          const aLaVista = conReglasRef.current ? undefined : { tickers: visiblesRef.current, primeros: filasPorPagina(CUADRO) };
+          await obtenerRadarPorPasos(marco, ctrl.signal, recibir, { aLaVista });
         }
       } catch (e) {
-        if (!ctrl.signal.aborted) setError(e instanceof Error ? e.message : 'Error al cargar el radar.');
+        if (!ctrl.signal.aborted) {
+          setError(e instanceof Error ? e.message : 'Error al cargar el radar.');
+          // Si falló a medias, vuelve lo último completo: no se quedan filas en «Calculando…».
+          setDatos((d) => (d?.parcial || d?.prob_pendiente ? completosRef.current : d));
+        }
       } finally {
         if (abortRef.current === ctrl) enCursoRef.current = false;
         if (!ctrl.signal.aborted) setCargando(false);
@@ -200,9 +228,15 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
   };
 
   const k = datos?.kpis;
+  const parcial = Boolean(datos?.parcial);
+  // El registro rápido elige entre todos los activos: sigue con los últimos completos mientras se calculan.
+  const filasCompletasRef = useRef<FilaRadar[]>([]);
+  if (datos && !parcial) filasCompletasRef.current = datos.filas;
   const filasFiltradas = useMemo(() => {
     if (!datos) return [];
-    return aplicarFiltrosYOrden(datos.filas, menuCuadro, (f, col) => f[col]);
+    // Mientras se calcula la Prob. Éxito, sin sus filtros ni su orden: dejarían la tabla vacía.
+    const conDato = <R extends { col: string }>(reglas: R[]) => (datos.prob_pendiente ? reglas.filter((r) => !COLS_CON_PROB.includes(r.col)) : reglas);
+    return aplicarFiltrosYOrden(datos.filas, { ord: conDato(menuCuadro.ord), flt: conDato(menuCuadro.flt) }, (f, col) => f[col]);
   }, [datos, menuCuadro]);
   const filasFav = datos
     ? favoritosActivos
@@ -217,8 +251,7 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
   const sinColumnas = Boolean(datos?.disponible && datos.columnas.length === 0);
   const hayHeatmaps = Boolean(
     datos?.disponible &&
-      (datos.heatmap_estrategias?.length ?? 0) > 0 &&
-      (datos.heatmap_indicadores?.length ?? 0) > 0,
+      (parcial || ((datos.heatmap_estrategias?.length ?? 0) > 0 && (datos.heatmap_indicadores?.length ?? 0) > 0)),
   );
 
   return (
@@ -235,6 +268,14 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
         </Alert>
       )}
 
+      {parcial && (
+        <SimpleGrid cols={{ base: 2, sm: 5 }} spacing="xs" aria-busy="true">
+          <Kpi titulo="Marco" valor={datos?.marco ?? marco} />
+          {['🟢 Compras', '🔴 Ventas', 'Líder RVOL', 'Riesgo / op.'].map((t) => (
+            <Kpi key={t} titulo={t} valor="-" />
+          ))}
+        </SimpleGrid>
+      )}
       {k && (
         <SimpleGrid cols={{ base: 2, sm: 5 }} spacing="xs">
           <Kpi titulo="Marco" valor={k.marco} />
@@ -350,13 +391,18 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
                 onChange={setMenuCuadro}
                 tickersCacheFallback={tickersCacheFallback}
               />
-              {filasFiltradas.length === 0 ? (
+              {parcial && conReglas ? (
+                <Alert color="blue" variant="light">
+                  ⏳ Calculando los {datos.filas.length} activos para filtrar y ordenar…
+                </Alert>
+              ) : filasFiltradas.length === 0 ? (
                 <Alert color="blue" variant="light">
                   Ningún activo cumple los filtros actuales en el cuadro de ejecución.
                 </Alert>
               ) : (
                 <TablaRadar
-                  etiqueta="Cuadro Detallado de Ejecución y Sizing"
+                  etiqueta={CUADRO}
+                  onVisibles={guardarVisibles}
                   columnas={datos.columnas}
                   filas={filasFiltradas}
                   umbralEspacioPct={datos.umbral_espacio_pct}
@@ -384,9 +430,9 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
           <Accordion.Item value="pos_rapida">
             <Accordion.Control>📌 Registrar posición rápida desde el tablero</Accordion.Control>
             <Accordion.Panel>
-              {seccionesAbiertas.includes('pos_rapida') && (
+              {seccionesAbiertas.includes('pos_rapida') && filasCompletasRef.current.length > 0 && (
                 <PosicionRapida
-                  filas={datos.filas}
+                  filas={filasCompletasRef.current}
                   gestionRiesgoActiva={datos.gestion_riesgo_activa ?? true}
                   permitirFraccionadas={datos.permitir_fraccionadas ?? false}
                   capitalCuenta={datos.capital_cuenta ?? 25000}
@@ -419,6 +465,7 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
                     filasInd={datos.heatmap_indicadores ?? []}
                     favoritos={favoritosActivos}
                     tickersCacheFallback={tickersCacheFallback}
+                    calculando={parcial}
                   />
                 )}
               </Accordion.Panel>

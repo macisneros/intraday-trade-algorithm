@@ -158,6 +158,10 @@ export interface RadarResponse {
   /** Resumen del activo de 4️⃣ Gráfico: columnas fijas, sin depender de 👁️ Vistas. */
   resumen_columnas?: ColumnaRadar[];
   resumen_filas?: FilaRadar[];
+  /** La Prob. Éxito y la «Entrada» aún se calculan (solo si se pidió con `probDespues`). */
+  prob_pendiente?: boolean;
+  /** Solo están calculados los activos a la vista: los demás van sin datos, y sin KPIs ni mapas de calor. */
+  parcial?: boolean;
   /** Modo básico: columnas fijas para «¿Qué hago ahora?». */
   basico_filas?: FilaRadar[];
   posiciones_basico?: PosicionBasico[];

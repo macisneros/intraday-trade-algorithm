@@ -9,6 +9,7 @@ Eliminar señales y vaciar el historial siguen en Streamlit, porque allí se evi
 """
 from __future__ import annotations
 
+import copy
 import json
 import threading
 import time
@@ -24,6 +25,7 @@ from api.rutas.ajustes import _exigir_origen_local
 from api.rutas.radar import _silenciar_avisos_streamlit, _unir_marcos
 from api.seguridad import sanear_json
 from nucleo import config_escritura, config_persistencia, motor_estado
+from nucleo.firmas_eval import firma_muestra
 from nucleo.senales_detalle import texto_ajustes_avanzados, texto_contexto_macro
 
 router = APIRouter(prefix="/api", tags=["senales"])
@@ -57,6 +59,8 @@ COLUMNAS = [
 
 _CACHE: "OrderedDict[tuple, pd.DataFrame]" = OrderedDict()
 _CACHE_VELAS_CAL: "OrderedDict[tuple, pd.DataFrame]" = OrderedDict()
+# Los 6 marcos y algunos ajustes anteriores, para que deshacer un cambio no recalcule nada.
+_MAX_VELAS_CAL = 18
 _LOCK = threading.Lock()
 
 
@@ -110,25 +114,30 @@ def limpiar_cache_senales() -> None:
 _LOCK_CALC_VELAS = threading.Lock()
 
 
-def velas_calibracion_en_cache(marco: str, firma_r: str, firma_av: str, datos_id: str | None):
+def velas_calibracion_en_cache(
+    marco: str, firma_r: str, firma_m: tuple[str, str], datos_id: str | None, otro_macro: bool = False
+):
     """Muestra de velas ya calculada para esta descarga o, si no, la más reciente del mismo marco, 1R y ajustes
-    (sirve mientras se recalcula con la vela nueva). Devuelve (df | None, es_de_esta_descarga)."""
-    clave = (str(marco), firma_r, str(firma_av), str(datos_id))
+    (sirve mientras se recalcula con la vela nueva). `firma_m`: `firmas_eval.firma_muestra`; con `otro_macro` vale
+    también la de otro contexto macro. Devuelve (df | None, es_de_esta_descarga)."""
+    clave = (str(marco), firma_r, firma_m, str(datos_id))
     with _LOCK:
         df_v = _CACHE_VELAS_CAL.get(clave)
         if isinstance(df_v, pd.DataFrame):
             return (df_v if not df_v.empty else None), True
-        for k in reversed(list(_CACHE_VELAS_CAL.keys())):
-            if k[:3] == clave[:3]:
-                df_o = _CACHE_VELAS_CAL[k]
-                return (df_o if isinstance(df_o, pd.DataFrame) and not df_o.empty else None), False
+        previas = list(reversed(_CACHE_VELAS_CAL))
+        iguales = [k for k in previas if k[:3] == clave[:3]]
+        if not iguales and otro_macro:
+            iguales = [k for k in previas if k[:2] == clave[:2] and k[2][0] == firma_m[0]]
+        if iguales:
+            df_o = _CACHE_VELAS_CAL[iguales[0]]
+            return (df_o if isinstance(df_o, pd.DataFrame) and not df_o.empty else None), False
     return None, False
 
 
 def muestra_velas_calibracion(
     marco_norm: str,
     cfg_r: dict,
-    av_actual_txt: str,
     datos_id,
     datos_mtf: dict,
     params_cfg: dict,
@@ -140,11 +149,12 @@ def muestra_velas_calibracion(
 ):
     """Muestra histórica de velas actuales para calibrar (cacheada por marco, 1R, ajustes y descarga).
 
-    La usan 5️⃣ Calibración y el Radar, para que la Prob. Éxito no dependa de haber abierto antes 5️⃣."""
+    La usan 5️⃣ Calibración y el Radar, para que la Prob. Éxito no dependa de haber abierto antes 5️⃣. Solo se
+    recalcula con velas nuevas o con un ajuste que la cambie (`firmas_eval.firma_muestra`)."""
     from advisor.calibracion_probabilidad import CalibradorProbabilidad
     from intraday_advisor import MultiTimeframeIntradayAdvisor
 
-    clave_v = (marco_norm, cfg_r["firma"], av_actual_txt, datos_id)
+    clave_v = (marco_norm, cfg_r["firma"], firma_muestra(params_cfg, estado_ui_cal, datos_mtf), str(datos_id))
     with _LOCK:
         df_velas = None if recalibrar else _CACHE_VELAS_CAL.get(clave_v)
     if df_velas is not None:
@@ -176,18 +186,28 @@ def muestra_velas_calibracion(
             if params_cfg.get("umbral_veredicto") is not None:
                 adv_kwargs["umbral_veredicto"] = float(params_cfg["umbral_veredicto"])
             advisor = MultiTimeframeIntradayAdvisor(**adv_kwargs)
-        df_velas = CalibradorProbabilidad.generar_muestra_historica_desde_mtf(
-            advisor=advisor,
-            datos_mtf=datos_mtf,
-            marco=marco_norm,
-            max_velas=180,
-            mult_atr_sl=float(cfg_r["sl_cfg"].get("mult_atr_sl", 1.50)),
-            objetivo_r=cfg_r["objetivo_r"],
-            sl_cfg=cfg_r["sl_cfg"],
-        )
+        # La pausa por noticia es de ahora: las velas pasadas no se juzgan con ella (dejaría la muestra vacía).
+        advisor = copy.copy(advisor)
+        advisor.pausa_inmediata_noticia = False
+        opciones = {
+            "marco": marco_norm,
+            "max_velas": 180,
+            "mult_atr_sl": float(cfg_r["sl_cfg"].get("mult_atr_sl", 1.50)),
+            "objetivo_r": cfg_r["objetivo_r"],
+            "sl_cfg": cfg_r["sl_cfg"],
+        }
+        df_velas = None
+        if not params_cfg.get("modo_replay"):
+            from api import evaluacion_paralela
+
+            df_velas = evaluacion_paralela.muestra_historica(advisor, datos_mtf, **opciones)
+        if df_velas is None:
+            df_velas = CalibradorProbabilidad.generar_muestra_historica_desde_mtf(
+                advisor=advisor, datos_mtf=datos_mtf, **opciones
+            )
         with _LOCK:
             _CACHE_VELAS_CAL[clave_v] = df_velas
-            while len(_CACHE_VELAS_CAL) > 6:
+            while len(_CACHE_VELAS_CAL) > _MAX_VELAS_CAL:
                 _CACHE_VELAS_CAL.popitem(last=False)
         if invalidar_radar:
             _invalidar_cache_cal_radar()
@@ -713,7 +733,6 @@ def obtener_calibracion(
         df_velas = muestra_velas_calibracion(
             marco_norm,
             cfg_r,
-            av_actual_txt,
             datos_id,
             datos_mtf,
             params_cfg,
@@ -900,12 +919,8 @@ def laboratorio_filtros(cuerpo: LaboratorioBody) -> dict:
                 partes.append(df_hist_r)
     n_velas = 0
     if fuente in ("combinado", "velas") and isinstance(datos_mtf, dict) and datos_mtf:
-        try:
-            av_actual_txt = str(SignalHistoryManager.construir_snapshot_config(params_cfg, marco=marco_norm)[1] or "").strip()
-        except Exception:
-            av_actual_txt = ""
         df_velas = muestra_velas_calibracion(
-            marco_norm, cfg_r, av_actual_txt, datos_id, datos_mtf, params_cfg, estado_ui_cal, foto, paquete
+            marco_norm, cfg_r, datos_id, datos_mtf, params_cfg, estado_ui_cal, foto, paquete
         )
         if isinstance(df_velas, pd.DataFrame) and not df_velas.empty:
             n_velas = int(len(df_velas))

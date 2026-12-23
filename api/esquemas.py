@@ -168,6 +168,11 @@ class RadarResponse(BaseModel):
     # Resumen del activo de 4️⃣ Gráfico (columnas fijas, sin depender de 👁️ Vistas).
     resumen_columnas: list[ColumnaRadar] = Field(default_factory=list)
     resumen_filas: list[dict[str, Any]] = Field(default_factory=list)
+    # La Prob. Éxito (y la «Entrada», que depende de ella) aún se calcula: solo si se pidió con `prob_despues`.
+    prob_pendiente: bool = False
+    # Solo están calculados los activos a la vista (si se pidió con `visibles` o `primeros`): los demás van sin
+    # datos, sin KPIs ni mapas de calor.
+    parcial: bool = False
     # Modo básico: mismas filas con columnas fijas para decidir (sin depender de 👁️ Vistas).
     basico_filas: list[dict[str, Any]] = Field(default_factory=list)
     # 🪜 Modo básico: posiciones abiertas por activo con su plan escalonado (En curso / siguiente parte).

@@ -29,14 +29,15 @@ export function iniciarBloqueoUi(texto: string): () => void {
 }
 
 /**
- * Llama a `fin` cuando terminan las lecturas a la API que lanzaron las pestañas (tras un breve margen sin
- * peticiones), o a los `maxMs` como mucho. Para cambios que recargan varias pantallas (p. ej. el estilo).
+ * Llama a `fin` cuando terminan las lecturas a la API que pintan una pestaña (tras un breve margen sin
+ * peticiones), o a los `maxMs` como mucho. Sin `pestana`, la que se esté viendo: lo que recargan las demás o lo
+ * de fondo no retiene la pantalla.
  */
-export function terminarAlCalmarse(fin: () => void, maxMs = 30_000): void {
+export function terminarAlCalmarse(fin: () => void, pestana?: string, maxMs = 30_000): void {
   const inicio = Date.now();
   const id = window.setInterval(() => {
     const ahora = Date.now();
-    const { enCurso, ultimoCambio } = estadoPeticiones();
+    const { enCurso, ultimoCambio } = estadoPeticiones(pestana);
     if ((enCurso === 0 && ahora - Math.max(ultimoCambio, inicio) >= 150) || ahora - inicio >= maxMs) {
       window.clearInterval(id);
       fin();

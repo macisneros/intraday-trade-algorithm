@@ -4,6 +4,7 @@ Este módulo NO importa streamlit.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from nucleo import alcances_avisos
 from replay_engine import recortar_datos_mtf_en_instante
@@ -92,6 +93,92 @@ CLAVES_IGNORAR_EVAL = frozenset({
     "pct_riesgo_correlacionado",
     "limite_perdida_incluir_flotante",
 })
+
+
+# Ajustes de evaluación que no cambian la muestra de velas de la Prob. Éxito: esa muestra solo mira la Confluencia de
+# cada vela y cómo acabó, y estos deciden el veredicto de ahora (filtros, confirmaciones, desaceleración, pausa por
+# noticia), el tamaño de la posición o la pantalla. Un ajuste que no esté aquí la recalcula.
+CLAVES_IGNORAR_MUESTRA = frozenset({
+    "absorcion_en_ventas",
+    "absorcion_impulso_activa",
+    "alcance_pausa_noticia",
+    "busqueda_direccional_1d",
+    "busqueda_direccional_1d_cb",
+    "cache_precargada",
+    "capital",
+    "chasing_chop_activo",
+    "confirmacion_entrada_activa",
+    "confirmacion_entrada_velas",
+    "confirmacion_quiebre_activa",
+    "confirmacion_quiebre_velas",
+    "confirmacion_senales_activa",
+    "desac_al_bajar_umbral",
+    "desac_salida_personalizada_activa",
+    "desac_salida_por_confluencia",
+    "desac_salida_por_impulso",
+    "desac_umbral_bajar",
+    "desac_umbral_confluencia_salida",
+    "desac_umbral_impulso_salida",
+    "deteccion_agotamiento_activa",
+    "deteccion_desaceleracion_activa",
+    "escena_macro",  # el entorno y la dirección que fija sí cuentan
+    "espacio_niveles_activo",
+    "espacio_solo_con_veredicto",
+    "estilo_marco",
+    "etiqueta_neutral_lateral",
+    "exposicion_max_pct",
+    "filtro_anti_chasing",
+    "filtro_espacio_niveles",
+    "filtro_regimen_chop",
+    "histeresis_activa",
+    "histeresis_umbral_mantener",
+    "marco",  # ya va aparte
+    "modo_busqueda_1d",
+    "modo_busqueda_1d_radio",
+    "modo_interfaz",
+    "modo_replay",
+    "ntfy_solo_favoritos",
+    "pausa_inmediata_noticia",
+    "pausa_sana_impulso_activa",
+    "perfil_avanzado",
+    "perfil_basico",
+    "permitir_fraccionadas",
+    "premarket_filtro_dir",
+    "premarket_filtro_gap_min",
+    "premarket_filtro_vol_min",
+    "premarket_solo_recomendados",
+    "premarket_tickers_extra",
+    "premarket_universo_modo",
+    "prob_ajuste_factores",  # se aplica después, al entrenar
+    "replay_ts_iso",
+    "riesgo_pct",
+    "riesgo_pct_ui",
+    "sensibilidad_desaceleracion",
+    "tc_portafolio",
+    "tickers",
+    "tickers_pausa_noticia",
+})
+_CLAVES_MACRO_MUESTRA = (
+    "modo_macro", "sesgo_macro", "eventos_macro", "ventana_macro_min", "mult_evento_macro", "bloquear_evento_macro",
+)
+
+
+def firma_muestra(params: dict, estado_ui: dict | None = None, datos_mtf: dict | None = None) -> tuple[str, str]:
+    """(ajustes, contexto macro) de los que depende la muestra de velas de la Prob. Éxito."""
+    from nucleo import eventos_macro, macro_automatico
+
+    p = eventos_macro.para_firma(macro_automatico.aplicar(params, datos_mtf))
+    macro = {k: p.get(k) for k in _CLAVES_MACRO_MUESTRA} if p.get("contexto_macro_activo", True) else None
+    ajustes = {
+        k: v
+        for k, v in {**p, **{f"ui:{k}": v for k, v in (estado_ui or {}).items()}}.items()
+        if not k.startswith(("_", "ui:_"))
+        and not k.endswith("_guardado")
+        and k.removeprefix("ui:") not in CLAVES_IGNORAR_MUESTRA
+        and k not in CLAVES_IGNORAR_EVAL
+        and k not in _CLAVES_MACRO_MUESTRA
+    }
+    return tuple(json.dumps(x, sort_keys=True, default=str, ensure_ascii=False) for x in (ajustes, macro))
 
 
 def es_marco_swing(marco: str) -> bool:

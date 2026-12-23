@@ -1,10 +1,11 @@
-import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Button, Group, Pagination, Select, Table, Text, Tooltip, UnstyledButton } from '@mantine/core';
 import type { ColumnaRadar, FilaRadar } from '../api/tipos';
 import { renderAyuda } from './AyudaMarkdown';
 import { senalMasProbable } from './barridoTabla';
 import { CeldaBarrido } from './CeldaBarrido';
 import { estiloCelda, formatearCelda, ordenarFilas, type DireccionOrden } from './formato';
+import { clavePaginacion, leerTamanoGuardado, TAMANOS_PAGINA } from './paginacion';
 import { useBarridoTabla } from './useBarridoTabla';
 
 interface Props {
@@ -25,6 +26,8 @@ interface Props {
   barrido?: { marco: string; clave: string };
   /** Pie opcional que recibe las filas visibles en la página actual y todas las filas ordenadas. */
   pieTabla?: (visibles: FilaRadar[], ordenadas: FilaRadar[]) => ReactNode;
+  /** Avisa de los activos de la página a la vista cada vez que cambian. */
+  onVisibles?: (tickers: string[]) => void;
 }
 
 const AYUDA_BARRIDO =
@@ -34,22 +37,6 @@ const AYUDA_BARRIDO =
   '4️⃣ Gráfico, y esta cabecera para ordenar las filas a la vista. Se atenúa cuando la vela cierra.';
 // Yahoo tarda unos 5 s aunque sean pocos activos; después, el cálculo repartido entre procesos.
 const segundosBarrido = (n: number) => Math.round(5 + n * 0.3);
-
-const TAMANOS_PAGINA = ['10', '25', '50', 'Todos'];
-
-function clavePaginacion(etiqueta: string): string {
-  return `warren.pag.${etiqueta.trim().toLowerCase()}`;
-}
-
-function leerTamanoGuardado(etiqueta: string): string {
-  try {
-    const v = window.localStorage.getItem(clavePaginacion(etiqueta));
-    if (v && TAMANOS_PAGINA.includes(v)) return v;
-  } catch {
-    // Entornos sin almacenamiento local.
-  }
-  return '25';
-}
 
 export const TablaRadar = memo(function TablaRadar({
   columnas,
@@ -64,6 +51,7 @@ export const TablaRadar = memo(function TablaRadar({
   atenuarFila,
   barrido,
   pieTabla,
+  onVisibles,
 }: Props) {
   const [ordenInterno, setOrdenInterno] = useState<{ col: string | null; dir: DireccionOrden }>({ col: null, dir: 'desc' });
   const orden = ordenExterno ?? ordenInterno;
@@ -89,6 +77,11 @@ export const TablaRadar = memo(function TablaRadar({
   const totalPaginas = paginar ? Math.max(1, Math.ceil(ordenadas.length / porPagina)) : 1;
   const paginaSegura = Math.min(pagina, totalPaginas);
   const visibles = paginar ? ordenadas.slice((paginaSegura - 1) * porPagina, paginaSegura * porPagina) : ordenadas;
+
+  const claveVisibles = visibles.map((f) => String(f.Ticker ?? '').toUpperCase()).join(',');
+  useEffect(() => {
+    onVisibles?.(claveVisibles ? claveVisibles.split(',') : []);
+  }, [claveVisibles, onVisibles]);
 
   const conBarrido = Boolean(barrido);
   const bar = useBarridoTabla(barrido?.marco ?? '', barrido?.clave ?? '');

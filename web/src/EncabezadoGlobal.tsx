@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Badge, Button, Group, Stack, Text } from '@mantine/core';
 import { obtenerEstadoGlobal, refrescarDatosAhoraApi } from './api/cliente';
 import type { EstadoGlobalResponse } from './api/tipos';
@@ -62,9 +62,12 @@ export function EncabezadoGlobal({ versionAjustes, onRefrescado, onIrAPosiciones
   const [refrescando, setRefrescando] = useState(false);
   const [msgRefresco, setMsgRefresco] = useState<string | null>(null);
 
+  // Solo en Replay las tablas esperan a esta barra (necesita el Cuadro entero).
+  const enReplayRef = useRef(false);
   const cargar = useCallback(async (signal?: AbortSignal) => {
     try {
-      const r = await obtenerEstadoGlobal(signal);
+      const r = await obtenerEstadoGlobal(signal, enReplayRef.current);
+      enReplayRef.current = Boolean(r.modo_replay);
       if (!signal?.aborted) setEstado(r);
     } catch {
       // No bloquea la pantalla si el backend aún está arrancando.
