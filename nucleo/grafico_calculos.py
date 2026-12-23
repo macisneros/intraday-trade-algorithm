@@ -28,6 +28,45 @@ _AVISOS_DIVERGENCIA_MEM: dict[str, dict] = {}
 _LOCK_AVISOS = threading.Lock()
 
 
+class _AvisosReplay:
+    """⏪ Avisos de Replay, aparte de los de vivo: lo cerrado se olvida al volver a una vela anterior, así
+    que el aviso reaparece al repetirla. Solo en memoria; al salir a vivo se vacía."""
+
+    def __init__(self) -> None:
+        self.limpiar()
+
+    def limpiar(self) -> None:
+        self.divergencias: dict[str, dict] = {}  # como `_AVISOS_DIVERGENCIA_MEM`
+        self.cerrados: dict[str, dict[str, str]] = {"quiebre": {}, "desaceleracion": {}, "nivel_htf": {}}  # clave -> vela
+        self.diverg_cerradas: dict[str, str] = {}  # base -> última vela en que seguía marcada
+        self.diverg_desde: dict[str, str] = {}  # base -> vela en que se cerró
+
+    def cerrar(self, tipo: str, clave: str, valor: str) -> None:
+        if tipo == "divergencia":
+            self.diverg_cerradas[clave] = self.diverg_desde[clave] = valor
+        else:
+            self.cerrados[tipo][clave] = valor or clave.rsplit("|", 1)[-1]
+
+    def olvidar_posteriores(self, datos_mtf: dict | None, marco: str) -> None:
+        def posterior(clave: str, vela: str) -> bool:
+            try:
+                return _posterior_a_ultima_vela(((datos_mtf or {}).get(clave.split("|", 1)[0]) or {}).get(marco), pd.Timestamp(vela))
+            except (TypeError, ValueError):
+                return False
+
+        for cerrados in self.cerrados.values():
+            for clave in [k for k, vela in cerrados.items() if posterior(k, vela)]:
+                del cerrados[clave]
+        for base, desde in list(self.diverg_desde.items()):
+            if posterior(base, desde):
+                del self.diverg_desde[base], self.diverg_cerradas[base]
+            elif posterior(base, self.diverg_cerradas[base]):
+                self.diverg_cerradas[base] = desde
+
+
+_REPLAY = _AvisosReplay()
+
+
 def _segundos_ny(ts) -> int:
     t = pd.Timestamp(ts)
     if t.tzinfo is not None:
@@ -217,6 +256,7 @@ def construir_avisos_grafico(
     *,
     es_swing: bool = False,
     niveles_htf_activo: bool = True,
+    en_replay: bool = False,
 ) -> list[dict]:
     """Genera los avisos cerrables (quiebre, divergencia, desaceleración, niveles HTF) para los activos visibles."""
     from advisor.niveles_htf import NIVELES_HTF_MARCOS, niveles_htf_cercanos
@@ -231,10 +271,20 @@ def construir_avisos_grafico(
     solo_horario_reg = (not es_swing) and (not bool(p.get("horario_extendido", False)))
 
     with _LOCK_AVISOS:
-        quiebres_cerr = ticker_cache_disco.cargar_quiebres_cerrados_disco()
-        diverg_cerr = ticker_cache_disco.cargar_divergencias_cerradas_disco()
-        desac_cerr = ticker_cache_disco.cargar_desaceleraciones_cerradas_disco()
-        htf_cerr = set(_NIVELES_HTF_CERRADOS)
+        if en_replay:
+            _REPLAY.olvidar_posteriores(datos_mtf, marco)
+            quiebres_cerr = set(_REPLAY.cerrados["quiebre"])
+            diverg_cerr = _REPLAY.diverg_cerradas
+            desac_cerr = set(_REPLAY.cerrados["desaceleracion"])
+            htf_cerr = set(_REPLAY.cerrados["nivel_htf"])
+            divergencias = _REPLAY.divergencias
+        else:
+            _REPLAY.limpiar()
+            quiebres_cerr = ticker_cache_disco.cargar_quiebres_cerrados_disco()
+            diverg_cerr = ticker_cache_disco.cargar_divergencias_cerradas_disco()
+            desac_cerr = ticker_cache_disco.cargar_desaceleraciones_cerradas_disco()
+            htf_cerr = set(_NIVELES_HTF_CERRADOS)
+            divergencias = _AVISOS_DIVERGENCIA_MEM
     diverg_cerr_mutado = False
 
     # 1) Quiebres de impulso
@@ -291,7 +341,7 @@ def construir_avisos_grafico(
     # 2) Posible divergencia (solo 5m; acumulativa durante la sesión hasta 30 velas, igual que Streamlit)
     if not diverg_on:
         with _LOCK_AVISOS:
-            _AVISOS_DIVERGENCIA_MEM.clear()
+            divergencias.clear()
     elif str(marco) in tuple(getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",))):
         with _LOCK_AVISOS:
             if (
@@ -326,7 +376,7 @@ def construir_avisos_grafico(
                             continue
                     abierto = next(
                         (
-                            k for k, av in _AVISOS_DIVERGENCIA_MEM.items()
+                            k for k, av in divergencias.items()
                             if k.startswith(base + "|")
                             and not _posterior_a_ultima_vela(df_tk, av["ts"])
                             and (_velas_desde(df_tk, av["ultimo"]) or 0) <= _DIV_VELAS_CONTINUIDAD
@@ -334,12 +384,12 @@ def construir_avisos_grafico(
                         None,
                     )
                     if abierto is not None:
-                        _AVISOS_DIVERGENCIA_MEM[abierto]["ultimo"] = ts_ahora
+                        divergencias[abierto]["ultimo"] = ts_ahora
                         if nivel is not None:
-                            _AVISOS_DIVERGENCIA_MEM[abierto]["nivel"] = nivel
-                        _AVISOS_DIVERGENCIA_MEM[abierto]["texto"] = texto
+                            divergencias[abierto]["nivel"] = nivel
+                        divergencias[abierto]["texto"] = texto
                         continue
-                    _AVISOS_DIVERGENCIA_MEM[f"{base}|{ts_txt}"] = {
+                    divergencias[f"{base}|{ts_txt}"] = {
                         "ticker": tk,
                         "marco": marco,
                         "dir": direccion,
@@ -351,16 +401,16 @@ def construir_avisos_grafico(
                     }
 
             filas_div: list[tuple[dict, int | None, bool, str]] = []
-            for clave, av in list(_AVISOS_DIVERGENCIA_MEM.items()):
+            for clave, av in list(divergencias.items()):
                 if solo_horario_reg and _fuera_horario_regular(av["ts"]):
                     continue
                 df_av = ((datos_mtf or {}).get(av["ticker"]) or {}).get(av["marco"])
                 va = _velas_desde(df_av, av["ts"])
                 if va is not None and va >= _QUIEBRES_VENTANA_VELAS:
-                    _AVISOS_DIVERGENCIA_MEM.pop(clave, None)
+                    divergencias.pop(clave, None)
                     continue
                 if _posterior_a_ultima_vela(df_av, av["ts"]):
-                    _AVISOS_DIVERGENCIA_MEM.pop(clave, None)
+                    divergencias.pop(clave, None)
                     continue
                 if av["marco"] != marco or av["ticker"] not in vis_set:
                     continue
@@ -394,7 +444,7 @@ def construir_avisos_grafico(
                 }
             )
 
-    if diverg_cerr_mutado:
+    if diverg_cerr_mutado and not en_replay:
         with _LOCK_AVISOS:
             ticker_cache_disco.guardar_divergencias_cerradas_disco(diverg_cerr)
 
@@ -507,6 +557,9 @@ def construir_avisos_grafico(
                 continue
             for nv in cercanos:
                 clave = f"{tk}|{'+'.join(nv['marcos'])}|{nv['nivel']:.4f}|{nv['fecha']}"
+                df_tk = (datos_mtf.get(tk) or {}).get(marco) if en_replay else None
+                # En Replay viaja la vela a la vista, para olvidar el cierre al volver a una anterior.
+                vela = str(df_tk.index[-1]) if isinstance(df_tk, pd.DataFrame) and len(df_tk) else ""
                 if clave in htf_cerr:
                     continue
                 es_res = nv["tipo"] == "Resistencia"
@@ -522,7 +575,7 @@ def construir_avisos_grafico(
                         "id": f"nivel_htf|{clave}",
                         "tipo": "nivel_htf",
                         "clave": clave,
-                        "valor": "",
+                        "valor": vela,
                         "ticker": tk,
                         "marco": marco,
                         "color": "#ef5350" if es_res else "#26a69a",
@@ -533,32 +586,37 @@ def construir_avisos_grafico(
     return avisos
 
 
-def cerrar_aviso_grafico(tipo: str, clave: str, valor: str = "") -> dict:
-    """Persiste el cierre de un aviso del gráfico en `.ticker_cache.json` (o en memoria para niveles HTF)."""
+def cerrar_aviso_grafico(tipo: str, clave: str, valor: str = "", *, en_replay: bool = False) -> dict:
+    """Persiste el cierre de un aviso en `.ticker_cache.json` (en memoria, los niveles HTF y todo lo cerrado en Replay)."""
     t = str(tipo or "").strip().lower()
     cl = str(clave or "").strip()
     if not cl:
         raise ValueError("La clave del aviso no puede estar vacía.")
+    if t not in ("quiebre", "divergencia", "desaceleracion", "nivel_htf"):
+        raise ValueError(f"Tipo de aviso desconocido: {t}")
+    valor_div = str(valor or "").strip() or pd.Timestamp.now("America/New_York").strftime("%Y-%m-%d %H:%M")
 
     with _LOCK_AVISOS:
-        if t == "quiebre":
+        divergencias = _REPLAY.divergencias if en_replay else _AVISOS_DIVERGENCIA_MEM
+        if t == "divergencia":
+            for k in list(divergencias.keys()):
+                if k == cl or k.startswith(cl + "|"):
+                    divergencias.pop(k, None)
+        if en_replay:
+            _REPLAY.cerrar(t, cl, valor_div if t == "divergencia" else str(valor or "").strip())
+        elif t == "quiebre":
             s = ticker_cache_disco.cargar_quiebres_cerrados_disco()
             s.add(cl)
             ticker_cache_disco.guardar_quiebres_cerrados_disco(s)
         elif t == "divergencia":
             d = ticker_cache_disco.cargar_divergencias_cerradas_disco()
-            d[cl] = str(valor or "").strip() or pd.Timestamp.now("America/New_York").strftime("%Y-%m-%d %H:%M")
+            d[cl] = valor_div
             ticker_cache_disco.guardar_divergencias_cerradas_disco(d)
-            for k in list(_AVISOS_DIVERGENCIA_MEM.keys()):
-                if k == cl or k.startswith(cl + "|"):
-                    _AVISOS_DIVERGENCIA_MEM.pop(k, None)
         elif t == "desaceleracion":
             s = ticker_cache_disco.cargar_desaceleraciones_cerradas_disco()
             s.add(cl)
             ticker_cache_disco.guardar_desaceleraciones_cerradas_disco(s)
-        elif t == "nivel_htf":
-            _NIVELES_HTF_CERRADOS.add(cl)
         else:
-            raise ValueError(f"Tipo de aviso desconocido: {t}")
+            _NIVELES_HTF_CERRADOS.add(cl)
 
     return {"ok": True, "tipo": t, "clave": cl}

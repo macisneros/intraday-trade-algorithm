@@ -182,10 +182,14 @@ class CerrarAvisoBody(BaseModel):
 
 @router.post("/grafico/avisos/cerrar")
 def cerrar_aviso(cuerpo: CerrarAvisoBody, request: Request) -> dict:
-    """Cierra y persiste un aviso de la pestaña 4 en `.ticker_cache.json`."""
+    """Cierra y persiste un aviso de la pestaña 4 en `.ticker_cache.json` (en Replay, solo en memoria)."""
     _exigir_origen_local(request)
+    from api.rutas.replay import leer_estado_replay_memoria
+
     try:
-        return grafico_calculos.cerrar_aviso_grafico(cuerpo.tipo, cuerpo.clave, cuerpo.valor)
+        return grafico_calculos.cerrar_aviso_grafico(
+            cuerpo.tipo, cuerpo.clave, cuerpo.valor, en_replay=leer_estado_replay_memoria({})[0]
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -481,6 +485,7 @@ def obtener_grafico(
         params=params_eff,
         es_swing=es_swing,
         niveles_htf_activo=niveles_htf,
+        en_replay=en_replay,
     )
 
     espacio_usd: float | None = None

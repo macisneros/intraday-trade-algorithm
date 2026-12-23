@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from api.main import crear_app
 from api.rutas import replay as rutas_replay
-from nucleo import config_persistencia, premarket_datos, ticker_cache_disco
+from nucleo import config_persistencia, grafico_calculos, premarket_datos, ticker_cache_disco
 from signal_history import SignalHistoryManager
 
 
@@ -112,6 +112,45 @@ class TestApiMigracionExtra(unittest.TestCase):
             ticker_cache_disco.cargar_divergencias_cerradas_disco().get("AAPL|5m|↓"),
             "2026-12-18 11:00",
         )
+
+    def test_avisos_cerrados_en_replay_reaparecen_al_repetir_la_vela(self):
+        idx = pd.date_range("2026-12-22 09:30", periods=12, freq="5min", tz="America/New_York")
+        velas = pd.DataFrame({c: 100.0 for c in ("Open", "High", "Low", "Close")}, index=idx)
+        nivel = {"marcos": ["1D"], "nivel": 101.0, "fecha": "2026-12-22", "tipo": "Resistencia", "nombres": ["máx. de ayer"],
+                 "distancia": 1.0, "distancia_pct": 1.0, "distancia_atr": 1.0}
+
+        def avisos(n, en_replay=True):
+            # Quiebre a las 10:00, desaceleración a las 10:05 y divergencia marcada solo a las 10:10 (vela 9).
+            fila = {"Ticker": "NVDA", "Quiebres_Impulso": "2026-12-22 10:00|VENTA",
+                    "Desac_Impulso": "2026-12-22 10:05|2026-12-22 10:05|VENTA DESACELERANDO|100|0|0",
+                    "Divergencia": "Posible Giro ↑ en $99.00" if n == 9 else ""}
+            with mock.patch("advisor.niveles_htf.niveles_htf_cercanos", return_value=[nivel] if n >= 9 else []):
+                return grafico_calculos.construir_avisos_grafico(
+                    pd.DataFrame([fila]), "5m", {"NVDA": {"5m": velas.iloc[:n]}}, ["NVDA"],
+                    {"deteccion_desaceleracion_activa": True}, en_replay=en_replay,
+                )
+
+        def tipos(lista):
+            return {a["tipo"] for a in lista}
+
+        todos = {"quiebre", "desaceleracion", "divergencia", "nivel_htf"}
+        self.assertEqual(tipos(avisos(9, en_replay=False)), todos)
+        with rutas_replay._REPLAY_LOCK:
+            rutas_replay._ESTADO_REPLAY_MEM["activo"] = True
+        vistos = avisos(9)
+        self.assertEqual(tipos(vistos), todos)
+        for a in vistos:
+            r = self.client.post("/api/grafico/avisos/cerrar", json={k: a[k] for k in ("tipo", "clave", "valor")})
+            self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(avisos(9), [])
+        self.assertEqual(avisos(10), [])
+        # Al volver antes de ellos y repetir las velas, salen otra vez.
+        self.assertEqual(tipos(avisos(6)), set())
+        self.assertEqual(tipos(avisos(8)), {"quiebre", "desaceleracion"})
+        self.assertEqual(tipos(avisos(9)), todos)
+        # Nada de lo de Replay toca lo de vivo: ni los cierres ni la divergencia que ya estaba apuntada.
+        self.assertEqual(ticker_cache_disco.cargar_quiebres_cerrados_disco(), set())
+        self.assertEqual(tipos(avisos(10, en_replay=False)), todos)
 
     def test_senales_eliminar_vaciar_y_calibracion(self):
         # Crea 2 señales sintéticas en la BD aislada
