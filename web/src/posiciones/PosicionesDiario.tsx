@@ -147,11 +147,14 @@ function TarjetaSalidaEscalonada({
   onVenderYBreakeven: (aviso: AvisoSalidaEscalonada, precio: number, acciones: number) => void;
   onSoloBreakeven: (aviso: AvisoSalidaEscalonada) => void;
 }) {
-  const [precio, setPrecio] = useState<number>(aviso.precio_actual ?? aviso.precio_entrada);
+  // Lo que se ve en el campo: si se borra queda vacío y cuenta como 0, no como el último número escrito.
+  const [precioCampo, setPrecio] = useState<number | string>(aviso.precio_actual ?? aviso.precio_entrada);
+  const precio = Number(precioCampo) || 0;
   useEffect(() => {
     if (typeof aviso.precio_actual === 'number' && aviso.precio_actual > 0) setPrecio(aviso.precio_actual);
   }, [aviso.id, aviso.precio_actual]);
-  const [acciones, setAcciones] = useState<number>(aviso.acciones_vender);
+  const [accionesCampo, setAcciones] = useState<number | string>(aviso.acciones_vender);
+  const acciones = Number(accionesCampo) || 0;
   useEffect(() => setAcciones(aviso.acciones_vender), [aviso.id, aviso.nivel, aviso.acciones_vender]);
   const accTxt = Number(acciones.toFixed(4)).toString();
   const cierraTodo = acciones >= aviso.cantidad - 1e-6;
@@ -176,10 +179,8 @@ function TarjetaSalidaEscalonada({
             min={0}
             max={aviso.cantidad}
             decimalScale={4}
-            value={acciones}
-            onChange={(v) => {
-              if (typeof v === 'number' && Number.isFinite(v)) setAcciones(Math.min(aviso.cantidad, v));
-            }}
+            value={accionesCampo}
+            onChange={(v) => setAcciones(Number(v) > aviso.cantidad ? aviso.cantidad : v)}
           />
         ) : null}
         {aviso.acciones_vender > 0 ? (
@@ -189,10 +190,8 @@ function TarjetaSalidaEscalonada({
             min={0.01}
             step={0.05}
             decimalScale={2}
-            value={precio}
-            onChange={(v) => {
-              if (typeof v === 'number' && Number.isFinite(v)) setPrecio(v);
-            }}
+            value={precioCampo}
+            onChange={setPrecio}
           />
         ) : null}
         {aviso.acciones_vender > 0 ? (
@@ -237,7 +236,9 @@ function TarjetaAlertaSalida({
   onCerrar: (alerta: AlertaSalidaPos, precio: number) => void;
   onIgnorar: (alerta: AlertaSalidaPos) => void;
 }) {
-  const [precio, setPrecio] = useState<number>(alerta.precio_sugerido ?? 0.01);
+  // Lo que se ve en el campo: si se borra queda vacío y cuenta como 0, no como el último número escrito.
+  const [precioCampo, setPrecio] = useState<number | string>(alerta.precio_sugerido ?? 0.01);
+  const precio = Number(precioCampo) || 0;
 
   useEffect(() => {
     if (typeof alerta.precio_sugerido === 'number' && alerta.precio_sugerido > 0) {
@@ -260,10 +261,8 @@ function TarjetaAlertaSalida({
             min={0.01}
             step={0.05}
             decimalScale={2}
-            value={precio}
-            onChange={(v) => {
-              if (typeof v === 'number' && Number.isFinite(v)) setPrecio(v);
-            }}
+            value={precioCampo}
+            onChange={setPrecio}
           />
           <Button
             size="xs"

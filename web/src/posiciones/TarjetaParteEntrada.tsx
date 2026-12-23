@@ -18,8 +18,11 @@ export function TarjetaParteEntrada({
   onEntre: (aviso: AvisoParteEntrada, acciones: number, precio: number) => Promise<string | null>;
   onDescartar: (aviso: AvisoParteEntrada) => void;
 }) {
-  const [precio, setPrecio] = useState<number>(aviso.precio ?? 0);
-  const [acciones, setAcciones] = useState<number>(aviso.acciones);
+  // Lo que se ve en el campo: si se borra queda vacío y cuenta como 0, no como el último número escrito.
+  const [precioCampo, setPrecio] = useState<number | string>(aviso.precio ?? 0);
+  const precio = Number(precioCampo) || 0;
+  const [accionesCampo, setAcciones] = useState<number | string>(aviso.acciones);
+  const acciones = Number(accionesCampo) || 0;
   const [error, setError] = useState<string | null>(null);
   const [forzarLimite, setForzarLimite] = useState(false);
   const bloqueadoLimite = Boolean(limiteDiario) && !aviso.ficticia;
@@ -56,10 +59,8 @@ export function TarjetaParteEntrada({
           label="Acciones"
           min={0}
           decimalScale={4}
-          value={acciones}
-          onChange={(v) => {
-            if (typeof v === 'number' && Number.isFinite(v)) setAcciones(v);
-          }}
+          value={accionesCampo}
+          onChange={setAcciones}
         />
         <NumberInput
           size="xs"
@@ -67,12 +68,10 @@ export function TarjetaParteEntrada({
           min={0.01}
           step={0.05}
           decimalScale={2}
-          value={precio}
+          value={precioCampo}
           onChange={(v) => {
-            if (typeof v === 'number' && Number.isFinite(v)) {
-              setPrecio(v);
-              precioTocadoRef.current = true;
-            }
+            setPrecio(v);
+            precioTocadoRef.current = true;
           }}
         />
         <Button size="xs" color="teal" loading={ocupado} disabled={!(acciones > 0 && precio > 0) || (bloqueadoLimite && !forzarLimite)}

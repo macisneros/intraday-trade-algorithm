@@ -82,11 +82,17 @@ export function RegistrarPosicion({
   const [tickerRadar, setTickerRadar] = useState<string>(tickersRadar[0]?.ticker ?? '');
   const [tickerManual, setTickerManual] = useState<string>('');
   const [direccion, setDireccion] = useState<'LONG' | 'SHORT'>('LONG');
-  const [precioEntrada, setPrecioEntrada] = useState<number>(100);
-  const [cantidad, setCantidad] = useState<number>(10);
-  const [montoUsd, setMontoUsd] = useState<number>(1000);
-  const [sl, setSl] = useState<number>(0);
-  const [tp, setTp] = useState<number>(0);
+  // Lo que se ve en el campo: si se borra queda vacío y cuenta como 0, no como el último número escrito.
+  const [precioEntradaCampo, setPrecioEntrada] = useState<number | string>(100);
+  const precioEntrada = Number(precioEntradaCampo) || 0;
+  const [cantidadCampo, setCantidad] = useState<number | string>(10);
+  const cantidad = Number(cantidadCampo) || 0;
+  const [montoUsdCampo, setMontoUsd] = useState<number | string>(1000);
+  const montoUsd = Number(montoUsdCampo) || 0;
+  const [slCampo, setSl] = useState<number | string>(0);
+  const sl = Number(slCampo) || 0;
+  const [tpCampo, setTp] = useState<number | string>(0);
+  const tp = Number(tpCampo) || 0;
   const [marco, setMarco] = useState<string>('5m');
   const [setup, setSetup] = useState<string>('-');
   const [fechaNy, setFechaNy] = useState<string>(horarioMercado?.fecha_default ?? '');
@@ -481,10 +487,8 @@ export function RegistrarPosicion({
                 min={0.01}
                 step={0.05}
                 decimalScale={2}
-                value={precioEntrada}
-                onChange={(v) => {
-                  if (typeof v === 'number' && Number.isFinite(v)) setPrecioEntrada(v);
-                }}
+                value={precioEntradaCampo}
+                onChange={setPrecioEntrada}
                 size="xs"
               />
 
@@ -494,10 +498,8 @@ export function RegistrarPosicion({
                   min={1}
                   step={50}
                   decimalScale={2}
-                  value={montoUsd}
-                  onChange={(v) => {
-                    if (typeof v === 'number' && Number.isFinite(v)) setMontoUsd(v);
-                  }}
+                  value={montoUsdCampo}
+                  onChange={setMontoUsd}
                   size="xs"
                 />
               ) : (
@@ -506,10 +508,8 @@ export function RegistrarPosicion({
                   min={0.0001}
                   step={1}
                   decimalScale={2}
-                  value={cantidad}
-                  onChange={(v) => {
-                    if (typeof v === 'number' && Number.isFinite(v)) setCantidad(v);
-                  }}
+                  value={cantidadCampo}
+                  onChange={setCantidad}
                   size="xs"
                 />
               )}
@@ -519,10 +519,8 @@ export function RegistrarPosicion({
                 min={0}
                 step={0.05}
                 decimalScale={2}
-                value={sl}
-                onChange={(v) => {
-                  if (typeof v === 'number' && Number.isFinite(v)) setSl(v);
-                }}
+                value={slCampo}
+                onChange={setSl}
                 size="xs"
               />
               <NumberInput
@@ -530,10 +528,8 @@ export function RegistrarPosicion({
                 min={0}
                 step={0.05}
                 decimalScale={2}
-                value={tp}
-                onChange={(v) => {
-                  if (typeof v === 'number' && Number.isFinite(v)) setTp(v);
-                }}
+                value={tpCampo}
+                onChange={setTp}
                 size="xs"
               />
             </SimpleGrid>

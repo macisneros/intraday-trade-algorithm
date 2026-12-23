@@ -502,6 +502,39 @@ describe('PosicionesDiario', () => {
     });
   });
 
+  it('un SL o TP borrado cuenta como «sin SL/TP», no como lo último que se escribió', async () => {
+    const user = userEvent.setup();
+    render(
+      <MantineProvider forceColorScheme="dark">
+        <PosicionesDiario />
+      </MantineProvider>,
+    );
+    await user.click(await screen.findByText('➕ Registrar Nueva Posición'));
+    await user.click(screen.getByLabelText('Entrada manual (ticker y fecha/hora)'));
+    await user.click(screen.getByLabelText(/Marcar como posición Ficticia/));
+    await user.type(screen.getByLabelText('Ticker'), 'PLTR');
+    for (const campo of ['SL ($ · 0=sin SL)', 'TP ($ · 0=sin TP)']) {
+      const input = screen.getByLabelText(campo);
+      await user.clear(input);
+      await user.type(input, '27.05');
+      expect(input).toHaveValue('27.05');
+      await user.type(input, '{Backspace}'.repeat(5));
+      expect(input).toHaveValue('');
+    }
+    // Sin cantidad no se puede registrar; al escribirla vuelve a poderse.
+    const cantidad = screen.getByLabelText('Cantidad', { selector: 'input' });
+    await user.type(cantidad, '{Backspace}'.repeat(6));
+    const boton = screen.getByRole('button', { name: /Registrar posición manual FICTICIA/ });
+    expect(boton).toBeDisabled();
+    await user.type(cantidad, '5');
+    await user.click(boton);
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([u, o]) => String(u) === '/api/posiciones' && o?.method === 'POST');
+      expect(call).toBeDefined();
+      expect(JSON.parse(String(call?.[1]?.body ?? '{}'))).toMatchObject({ sl: null, tp: null, cantidad: 5 });
+    });
+  });
+
   it('permite editar nota/motivo y borrar operaciones cerradas en el Diario con confirmación', async () => {
     const user = userEvent.setup();
     render(
@@ -549,12 +582,18 @@ describe('PosicionesDiario', () => {
     // Activar condiciones de cierre y guardar con Actualizar
     const cbCond = screen.getAllByLabelText(/Activar cierre por condiciones del motor Warren/)[0];
     await user.click(cbCond);
+    // Un TP borrado tecla a tecla se quita; antes se guardaba el último número que quedó a medias.
+    const tpEdit = screen.getByLabelText('TP ($ · 0=sin)');
+    await user.type(tpEdit, '{Backspace}'.repeat(8));
+    expect(tpEdit).toHaveValue('');
     await user.click(screen.getByRole('button', { name: '💾 Actualizar' }));
     await waitFor(() => {
       const call = fetchMock.mock.calls.find(([u, o]) => String(u) === '/api/posiciones/t1' && o?.method === 'PATCH');
       expect(call).toBeDefined();
       const body = JSON.parse(String(call?.[1]?.body ?? '{}'));
       expect(body.condiciones_cierre.activa).toBe(true);
+      expect(body.tp).toBeNull();
+      expect(body.sl).toBe(336.5);
     });
 
     // Filtro ⭐ Favoritos en Diario

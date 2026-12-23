@@ -69,19 +69,26 @@ export function GestionPosicionAbierta({
   const pos = useMemo(() => detalles.find((d) => d.id === selId) ?? null, [detalles, selId]);
 
   // Estado de cierre
-  const [precioSalida, setPrecioSalida] = useState<number>(0);
+  // Lo que se ve en el campo: si se borra queda vacío y cuenta como 0, no como el último número escrito.
+  const [precioSalidaCampo, setPrecioSalida] = useState<number | string>(0);
+  const precioSalida = Number(precioSalidaCampo) || 0;
   // true si el usuario escribió el precio de salida: entonces deja de seguir al precio actual.
   const precioTocadoRef = useRef(false);
-  const [qtyCerrar, setQtyCerrar] = useState<number>(1);
+  const [qtyCerrarCampo, setQtyCerrar] = useState<number | string>(1);
+  const qtyCerrar = Number(qtyCerrarCampo) || 0;
   const [motivoCerrar, setMotivoCerrar] = useState<string>('Manual');
   const [notaCerrar, setNotaCerrar] = useState<string>('');
   const [confirmAtipico, setConfirmAtipico] = useState<boolean>(false);
 
   // Estado de edición
-  const [pxEdit, setPxEdit] = useState<number>(0);
-  const [slEdit, setSlEdit] = useState<number>(0);
-  const [tpEdit, setTpEdit] = useState<number>(0);
-  const [qtyEdit, setQtyEdit] = useState<number>(1);
+  const [pxEditCampo, setPxEdit] = useState<number | string>(0);
+  const pxEdit = Number(pxEditCampo) || 0;
+  const [slEditCampo, setSlEdit] = useState<number | string>(0);
+  const slEdit = Number(slEditCampo) || 0;
+  const [tpEditCampo, setTpEdit] = useState<number | string>(0);
+  const tpEdit = Number(tpEditCampo) || 0;
+  const [qtyEditCampo, setQtyEdit] = useState<number | string>(1);
+  const qtyEdit = Number(qtyEditCampo) || 0;
   const [notaEdit, setNotaEdit] = useState<string>('');
   const [condEdit, setCondEdit] = useState<CondicionesCierre>(CONDICIONES_CIERRE_DEFECTO);
   const [forzarRiesgo, setForzarRiesgo] = useState<boolean>(false);
@@ -182,12 +189,12 @@ export function GestionPosicionAbierta({
   if (!detalles.length) return null;
 
   const qtyTotal = pos ? Number(pos.cantidad.toFixed(4)) : 0;
-  const esParcial = pos ? qtyCerrar < qtyTotal - 1e-6 : false;
+  const esParcial = pos ? qtyCerrar > 0 && qtyCerrar < qtyTotal - 1e-6 : false;
   const pnlParcialEst = pos
     ? (pos.direccion === 'LONG' ? precioSalida - pos.precio_entrada : pos.precio_entrada - precioSalida) * qtyCerrar
     : 0;
   const cierreAtipico = Boolean(
-    pos && pos.precio_actual && pos.precio_actual > 0 && Math.abs(precioSalida - pos.precio_actual) / pos.precio_actual > 0.25,
+    pos && precioSalida > 0 && pos.precio_actual && pos.precio_actual > 0 && Math.abs(precioSalida - pos.precio_actual) / pos.precio_actual > 0.25,
   );
   const desvAtipPct =
     pos && pos.precio_actual && pos.precio_actual > 0
@@ -288,13 +295,11 @@ export function GestionPosicionAbierta({
                     min={0.01}
                     step={0.05}
                     decimalScale={2}
-                    value={precioSalida}
+                    value={precioSalidaCampo}
                     onChange={(v) => {
-                      if (typeof v === 'number' && Number.isFinite(v)) {
-                        setPrecioSalida(v);
-                        precioTocadoRef.current = true;
-                        setConfirmAtipico(false);
-                      }
+                      setPrecioSalida(v);
+                      precioTocadoRef.current = true;
+                      setConfirmAtipico(false);
                     }}
                     size="xs"
                   />
@@ -304,10 +309,8 @@ export function GestionPosicionAbierta({
                     max={qtyTotal}
                     step={qtyTotal >= 2 ? 1 : 0.1}
                     decimalScale={2}
-                    value={qtyCerrar}
-                    onChange={(v) => {
-                      if (typeof v === 'number' && Number.isFinite(v)) setQtyCerrar(Math.min(qtyTotal, v));
-                    }}
+                    value={qtyCerrarCampo}
+                    onChange={(v) => setQtyCerrar(Number(v) > qtyTotal ? qtyTotal : v)}
                     size="xs"
                   />
                   <Select
@@ -406,10 +409,8 @@ export function GestionPosicionAbierta({
                     min={0.01}
                     step={0.05}
                     decimalScale={2}
-                    value={pxEdit}
-                    onChange={(v) => {
-                      if (typeof v === 'number' && Number.isFinite(v)) setPxEdit(v);
-                    }}
+                    value={pxEditCampo}
+                    onChange={setPxEdit}
                     size="xs"
                   />
                   <NumberInput
@@ -417,10 +418,8 @@ export function GestionPosicionAbierta({
                     min={0}
                     step={0.05}
                     decimalScale={2}
-                    value={slEdit}
-                    onChange={(v) => {
-                      if (typeof v === 'number' && Number.isFinite(v)) setSlEdit(v);
-                    }}
+                    value={slEditCampo}
+                    onChange={setSlEdit}
                     size="xs"
                   />
                   <NumberInput
@@ -428,10 +427,8 @@ export function GestionPosicionAbierta({
                     min={0}
                     step={0.05}
                     decimalScale={2}
-                    value={tpEdit}
-                    onChange={(v) => {
-                      if (typeof v === 'number' && Number.isFinite(v)) setTpEdit(v);
-                    }}
+                    value={tpEditCampo}
+                    onChange={setTpEdit}
                     size="xs"
                   />
                   <NumberInput
@@ -439,10 +436,8 @@ export function GestionPosicionAbierta({
                     min={0.0001}
                     step={1}
                     decimalScale={2}
-                    value={qtyEdit}
-                    onChange={(v) => {
-                      if (typeof v === 'number' && Number.isFinite(v)) setQtyEdit(v);
-                    }}
+                    value={qtyEditCampo}
+                    onChange={setQtyEdit}
                     size="xs"
                   />
                 </SimpleGrid>
