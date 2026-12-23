@@ -63,6 +63,35 @@ describe('motorFiltros y MenuTabla', () => {
     });
   });
 
+  it('la precarga no repite un filtro ya puesto: al recargar no te saca de tu página', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ tickers: ['NVDA', 'TSLA'], cache_precargada: true }), { status: 200 })),
+    );
+    const alAbrir = async (val: string[]) => {
+      const onChange = vi.fn();
+      const { unmount } = render(
+        <MantineProvider>
+          <TickerCacheProvider>
+            <MenuTabla
+              tablaKey="prueba"
+              columnas={COLUMNAS}
+              filas={FILAS}
+              obtenerValor={(f, c) => f[c as keyof FilaEjemplo]}
+              estado={{ ord: [], flt: [{ col: 'Ticker', op: 'contiene', val }] }}
+              onChange={onChange}
+              autofiltroCache
+            />
+          </TickerCacheProvider>
+        </MantineProvider>,
+      );
+      await new Promise((r) => setTimeout(r, 60));
+      unmount();
+      return onChange.mock.calls.length;
+    };
+    expect(await alAbrir(['AAPL'])).toBe(1);
+    expect(await alAbrir(['NVDA', 'TSLA'])).toBe(0);
+  });
+
   it('extrae valores numéricos desde strings con formato de moneda o porcentaje', () => {
     expect(extraerValorNumerico('$210.50')).toBeCloseTo(210.5);
     expect(extraerValorNumerico('+3.25%')).toBeCloseTo(3.25);

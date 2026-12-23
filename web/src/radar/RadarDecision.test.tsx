@@ -401,4 +401,37 @@ describe('RadarDecision', () => {
     // La cantidad de filas por página queda persistida en localStorage
     expect(window.localStorage.getItem('warren.pag.cuadro detallado de ejecución y sizing')).toBe('10');
   });
+
+  it('al recargar sigue en la misma página del Cuadro y adelanta sus activos', async () => {
+    window.localStorage.setItem('warren.pag.cuadro detallado de ejecución y sizing', '10');
+    let n = 25;
+    fetchMock.mockImplementation(async () =>
+      jsonResponse(
+        respuesta({
+          filas: Array.from({ length: n }, (_, i) => ({ Ticker: `TK${String(i + 1).padStart(2, '0')}`, Veredicto: 'COMPRA', ATR: 1 })),
+          favoritos: [],
+        }),
+      ),
+    );
+    const cuadro = () => screen.getByRole('table', { name: 'Cuadro Detallado de Ejecución y Sizing' });
+    const user = userEvent.setup();
+    const primera = renderRadar();
+    await screen.findAllByText('TK01');
+    await user.click(screen.getByRole('button', { name: '3' }));
+    expect(cuadro()).toHaveTextContent('TK21');
+    primera.unmount();
+
+    fetchMock.mockClear();
+    const segunda = renderRadar();
+    await waitFor(() => expect(cuadro()).toHaveTextContent('TK21'));
+    expect(cuadro()).not.toHaveTextContent('TK01');
+    const pedida = String(fetchMock.mock.calls.find(([u]) => String(u).startsWith('/api/radar/5m'))![0]);
+    expect(decodeURIComponent(pedida)).toContain('visibles=TK21,TK22,TK23,TK24,TK25');
+    segunda.unmount();
+
+    // Con menos páginas se ve la última, no una vacía.
+    n = 15;
+    renderRadar();
+    await waitFor(() => expect(cuadro()).toHaveTextContent('TK11'));
+  });
 });

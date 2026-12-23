@@ -72,6 +72,16 @@ function AvisoSinVistas({ onEncender, cargando }: { onEncender: () => void; carg
   );
 }
 
+const CLAVE_VISIBLES = 'warren.visibles.cuadro';
+
+function leerVisibles(): string[] {
+  try {
+    return (window.sessionStorage.getItem(CLAVE_VISIBLES) ?? '').split(',').filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number }) {
   const { marco, autoRefresh } = useMarcoGlobal();
   const [datos, setDatos] = useState<RadarResponse | null>(null);
@@ -91,9 +101,16 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
   const esperarProbRef = useRef(false);
   esperarProbRef.current = [...menuCuadro.flt, ...menuCuadro.ord].some((r) => COLS_CON_PROB.includes(r.col));
   // Activos a la vista en el Cuadro: se calculan los primeros. Con filtros u orden hacen falta todos para saberlos.
-  const visiblesRef = useRef<string[]>([]);
+  // Se recuerdan con la página de la tabla: al recargar en la 3 se adelantan los de la 3, no los de la 1.
+  const [visiblesIniciales] = useState(leerVisibles);
+  const visiblesRef = useRef<string[]>(visiblesIniciales);
   const guardarVisibles = useCallback((tks: string[]) => {
     visiblesRef.current = tks;
+    try {
+      window.sessionStorage.setItem(CLAVE_VISIBLES, tks.join(','));
+    } catch {
+      // Sin almacenamiento: al recargar se adelantan los primeros.
+    }
   }, []);
   const conReglas = menuCuadro.flt.length + menuCuadro.ord.length > 0;
   const conReglasRef = useRef(false);

@@ -19,6 +19,7 @@ import { BarraGuardarCache, BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache } from '../cache/useTickerCache';
 import { SelectorSectores } from '../sectores/SelectorSectores';
 import { filtrarPorSector, POR_SECTOR, useSectores } from '../sectores/sectores';
+import { usePagina } from '../util/usePagina';
 
 interface Props {
   colsEst: string[];
@@ -128,7 +129,7 @@ export const MapasCalor = memo(function MapasCalor({ colsEst, filasEst, colsInd,
   const [orden, setOrden] = useState<string>('Sin ordenamiento');
   const [borrador, setBorrador] = useState<string[]>([]);
   const [subconjuntos, setSubconjuntos] = useState<string[][]>([]);
-  const [pagina, setPagina] = useState(1);
+  const [pagina, setPagina] = usePagina('mapas_calor');
   const [tamano, setTamano] = useState<string>(leerTamanoHm);
   const cargadoCfgRef = useRef(false);
 
@@ -210,6 +211,8 @@ export const MapasCalor = memo(function MapasCalor({ colsEst, filasEst, colsInd,
     opciones: disponibles,
     disabled: calculando || modo !== 'Activos en específico',
     onAplicar: (tks) => {
+      // Si ya estaban puestos (al recargar), no es un cambio de filtro: sigues en tu página.
+      if (tks.join() === especificos.join()) return;
       setEspecificos(tks);
       setPagina(1);
       persistirFiltros({ especificos: tks });

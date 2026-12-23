@@ -7,6 +7,7 @@ import { CeldaBarrido } from './CeldaBarrido';
 import { estiloCelda, formatearCelda, ordenarFilas, type DireccionOrden } from './formato';
 import { clavePaginacion, leerTamanoGuardado, TAMANOS_PAGINA } from './paginacion';
 import { useBarridoTabla } from './useBarridoTabla';
+import { usePagina } from '../util/usePagina';
 
 interface Props {
   columnas: ColumnaRadar[];
@@ -55,7 +56,7 @@ export const TablaRadar = memo(function TablaRadar({
 }: Props) {
   const [ordenInterno, setOrdenInterno] = useState<{ col: string | null; dir: DireccionOrden }>({ col: null, dir: 'desc' });
   const orden = ordenExterno ?? ordenInterno;
-  const [pagina, setPagina] = useState(1);
+  const [pagina, setPagina] = usePagina(etiqueta);
   const [tamano, setTamano] = useState<string>(() => leerTamanoGuardado(etiqueta));
 
   const cambiarTamano = (nuevo: string) => {

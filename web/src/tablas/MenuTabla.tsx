@@ -99,6 +99,9 @@ export function MenuTabla<T>({
       const sinTickerIncl = estado.flt.filter(
         (r) => !(r.col === colTicker && (r.op === 'es' || r.op === 'contiene')),
       );
+      // Ya puesto (al recargar): no es un cambio de filtro, y no debe volver a la página 1.
+      const mismo = estado.flt.some((r) => r.col === colTicker && r.op === 'contiene' && String(r.val) === String(tks));
+      if (mismo && sinTickerIncl.length === estado.flt.length - 1) return;
       onChange({
         ...estado,
         flt: [...sinTickerIncl, { col: colTicker, op: 'contiene', val: tks }],

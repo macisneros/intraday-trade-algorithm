@@ -77,6 +77,7 @@ import {
   vistaDiario,
   sinEscapes,
 } from './formato';
+import { usePagina } from '../util/usePagina';
 
 const CLAVE_PREFS = 'warren.posiciones';
 const CLAVE_TAM_CERRADAS = 'warren.pag.diario_cerradas';
@@ -523,7 +524,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   const [notaEod, setNotaEod] = useState('');
   const [confirmarEod, setConfirmarEod] = useState(false);
 
-  const [pagCerr, setPagCerr] = useState(1);
+  const [pagCerr, setPagCerr] = usePagina('diario_cerradas');
   const [tamCerr, setTamCerr] = useState(leerTamanoCerradas);
   const [syncCondToken, setSyncCondToken] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
@@ -787,7 +788,10 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   usePrecargarCache('tab6_diario_tickers', {
     opciones: opcionesTickers,
     disabled: filtros.alcance !== 'Activos específicos' || opcionesTickers.length === 0,
-    onAplicar: (tks) => cambiar({ tickers: tks }),
+    // Si ya estaban puestos (al recargar), no es un cambio de filtro: sigues en tu página.
+    onAplicar: (tks) => {
+      if (tks.join() !== filtros.tickers.join()) cambiar({ tickers: tks });
+    },
   });
 
   const detallesAbiertas: DetallePosAbierta[] = useMemo(

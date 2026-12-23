@@ -47,6 +47,7 @@ import {
   resumenPorSetup,
   type FilaResumenSetup,
 } from './formato';
+import { usePagina } from '../util/usePagina';
 
 const REFRESCO_MS = 60_000;
 const TAMANOS = ['10', '25', '50', '100'];
@@ -213,7 +214,7 @@ export function SenalesCalibracion({
   const [error, setError] = useState<string | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
   const [menuTabla, setMenuTabla] = useEstadoMenuTabla('hist_senales');
-  const [pagina, setPagina] = useState(1);
+  const [pagina, setPagina] = usePagina('senales');
   const [tamano, setTamano] = useState(leerTamanoSenales);
   const [descargando, setDescargando] = useState(false);
   const [idsBorrar, setIdsBorrar] = useState<string[]>([]);

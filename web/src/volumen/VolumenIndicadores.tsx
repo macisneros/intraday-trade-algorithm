@@ -11,6 +11,7 @@ import { MenuTabla } from '../tablas/MenuTabla';
 import { COL_SECTOR, useSectorEnMenu } from '../sectores/useSectorEnMenu';
 import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
+import { usePagina } from '../util/usePagina';
 
 const CLAVE_PREFS = 'warren.volumen';
 const REFRESCO_MS = 60_000;
@@ -39,7 +40,7 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
   const [error, setError] = useState<string | null>(null);
   const [orden, setOrden] = useState<{ col: string | null; dir: DireccionOrden }>({ col: null, dir: 'desc' });
   const [menuVol, setMenuVol] = useEstadoMenuTabla('tab2_vol_diag');
-  const [pagina, setPagina] = useState(1);
+  const [pagina, setPagina] = usePagina('volumen');
   const abortRef = useRef<AbortController | null>(null);
   // Petición en curso: una recarga automática no la corta (en Replay, un instante nuevo tarda unos segundos).
   const enCursoRef = useRef(false);

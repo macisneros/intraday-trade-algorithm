@@ -1,4 +1,8 @@
 import '@testing-library/jest-dom/vitest';
+import { beforeEach } from 'vitest';
+
+// La página de cada tabla se recuerda en la sesión: cada prueba empieza por la primera.
+beforeEach(() => window.sessionStorage.clear());
 
 if (!window.matchMedia) {
   Object.defineProperty(window, 'matchMedia', {
