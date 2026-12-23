@@ -1,4 +1,4 @@
-import { ActionIcon, Container, Drawer, Group, Loader, Stack, Tabs, Text, Title, Tooltip } from '@mantine/core';
+import { Container, Drawer, Group, Loader, Stack, Tabs, Text, Title } from '@mantine/core';
 import { Suspense, lazy, useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { TickerCacheProvider } from './cache/TickerCache';
 import { EncabezadoGlobal } from './EncabezadoGlobal';
@@ -211,9 +211,9 @@ function AppContenido({
     };
   }, []);
 
-  const abrirAjustes = () => {
+  const alternarAjustes = () => {
     setAjustesMontados(true);
-    setAjustesAbiertos(true);
+    setAjustesAbiertos((x) => !x);
   };
 
   const marcarAjustesCambiados = useCallback(() => setVersionAjustes((v) => v + 1), [setVersionAjustes]);
@@ -246,11 +246,6 @@ function AppContenido({
                   <SelectorMarcoGlobal />
                 </Group>
               )}
-              <Tooltip label="Ajustes" position="bottom" withArrow>
-                <ActionIcon size="md" radius="md" variant="default" aria-label="Ajustes" onClick={abrirAjustes} fz="md">
-                  ⚙️
-                </ActionIcon>
-              </Tooltip>
             </Group>
 
             <EncabezadoGlobal
@@ -265,6 +260,7 @@ function AppContenido({
               title={basico ? '⚙️ Ajustes (básico)' : '⚙️ Ajustes'}
               position="left"
               size="md"
+              withCloseButton={false}
               keepMounted
               trapFocus={false}
               lockScroll={false}
@@ -369,6 +365,17 @@ function AppContenido({
           </Stack>
         </Container>
 
+        {/* Pestaña vertical «Ajustes» en el borde izquierdo, por donde sale su cajón. */}
+        <button
+          type="button"
+          className={`notif-pestana-borde ajustes-pestana-borde${ajustesAbiertos ? ' ajustes-abierta' : ''}`}
+          aria-label={ajustesAbiertos ? 'Cerrar ajustes' : 'Ajustes'}
+          title={ajustesAbiertos ? 'Cerrar' : 'Ajustes'}
+          aria-expanded={ajustesAbiertos}
+          onClick={alternarAjustes}
+        >
+          {ajustesAbiertos ? '✕' : '⚙️'}
+        </button>
         {basico ? null : <SidebarEventos onGuardado={marcarAjustesCambiados} />}
         <SidebarNotificaciones />
       </MarcoGlobalProvider>

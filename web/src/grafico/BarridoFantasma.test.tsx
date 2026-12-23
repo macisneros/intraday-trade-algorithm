@@ -20,7 +20,7 @@ const TRAMOS = [
 describe('BarridoFantasma', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('barre el rango escrito, muestra dónde cambia el veredicto y lleva la vela al precio elegido', async () => {
+  it('se abre con el rango automático, barre el que escribas, muestra dónde cambia el veredicto y lleva la vela al precio elegido', async () => {
     const fetchMock = vi.fn(
       async () =>
         new Response(JSON.stringify({ disponible: true, motivo: '', ticker: 'AAPL', marco: '5m', time: 1300, horario: '14:55–15:00', precio_actual: 100.2, prob_fuera: 0.06, paso: 1, tramos: TRAMOS, puntos: PUNTOS }), {
@@ -38,8 +38,17 @@ describe('BarridoFantasma', () => {
     );
     const user = userEvent.setup();
     const { rerender, unmount } = render(pinta(1300));
-    expect(screen.getByText('9 precios · unos 1 s')).toBeInTheDocument();
+    const urls = () => fetchMock.mock.calls.map((c) => String((c as unknown[])[0]));
+    // Al abrirse, y en cada «Barrer» sin haber escrito nada, el rango lo pone el servidor.
+    await waitFor(() => expect(screen.getByLabelText('Desde (barrido)')).toHaveValue('$99'));
+    expect(screen.getByText('4 precios · unos 1 s')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Barrer' }));
+    await waitFor(() => expect(urls()).toEqual(['/api/grafico/AAPL/5m/barrido', '/api/grafico/AAPL/5m/barrido']));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Barrer' })).toBeEnabled());
 
+    const desde = screen.getByLabelText('Desde (barrido)');
+    await user.clear(desde);
+    await user.type(desde, '98');
     const paso = screen.getByLabelText('Paso (barrido)');
     await user.clear(paso);
     await user.type(paso, '0.01');
@@ -47,14 +56,11 @@ describe('BarridoFantasma', () => {
     expect(screen.getByRole('button', { name: 'Barrer' })).toBeDisabled();
     await user.clear(paso);
     await user.type(paso, '1');
-    const desde = screen.getByLabelText('Desde (barrido)');
-    await user.clear(desde);
-    await user.type(desde, '99');
-    expect(onRango).toHaveBeenLastCalledWith({ desde: 99, hasta: 102 });
+    expect(onRango).toHaveBeenLastCalledWith({ desde: 98, hasta: 102 });
     await user.click(screen.getByRole('button', { name: 'Barrer' }));
 
     const tramos = within(await screen.findByLabelText('Tramos del barrido'));
-    expect(fetchMock.mock.calls[0]).toEqual(expect.arrayContaining(['/api/grafico/AAPL/5m/barrido?desde=99&hasta=102&paso=1']));
+    await waitFor(() => expect(urls()[2]).toBe('/api/grafico/AAPL/5m/barrido?desde=98&hasta=102&paso=1'));
     expect(tramos.getByText('🎲 12% · VENTA · $99.00 a $99.40 · conf. -8.5')).toBeInTheDocument();
     expect(tramos.getByText('🎲 27% · COMPRA · $100.71 a $102.00 · conf. 7.5 a 9.0')).toBeInTheDocument();
     expect(tramos.getByText('🎲 6% · fuera del rango')).toBeInTheDocument();

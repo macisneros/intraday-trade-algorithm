@@ -251,7 +251,6 @@ export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, on
         {disponible && barrido ? (
           <BarridoFantasma
             key={barridoAuto}
-            auto={barridoAuto > 0}
             ticker={ticker}
             marco={marco}
             sugerido={{ desde: redondo(precio! - margen), hasta: redondo(precio! + margen), paso: Math.max(0.01, redondo(margen / 10)) }}

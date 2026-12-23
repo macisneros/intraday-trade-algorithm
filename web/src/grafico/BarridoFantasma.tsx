@@ -14,10 +14,8 @@ const puntaje = (n: number | null) => (n === null ? '—' : n.toFixed(1));
 interface Props {
   ticker: string;
   marco: string;
-  /** Rango con el que se abre; después mandan los números que escribas. */
+  /** Lo que se ve en los campos hasta que llega el rango automático. */
   sugerido: { desde: number; hasta: number; paso: number };
-  /** Viene de las tablas del Radar: barre nada más abrir, con el mismo rango automático que ellas. */
-  auto?: boolean;
   /** Vela en curso ahora: un barrido de otra vela ya no vale. */
   vela: number | null;
   /** Precio que tiene puesto la vela fantasma. */
@@ -27,11 +25,14 @@ interface Props {
   onRango: (rango: { desde: number; hasta: number } | null) => void;
 }
 
-/** 📏 Prueba de una vez todos los cierres de un rango y enseña dónde cambian el veredicto y la confluencia. */
-export function BarridoFantasma({ ticker, marco, sugerido, auto = false, vela, precio, onElegir, onRango }: Props) {
+/** 📏 Prueba de una vez todos los cierres de un rango y enseña dónde cambian el veredicto y la confluencia.
+ * Barre al abrirse, con el mismo rango automático que las tablas del Radar (centrado en el precio actual y casi sin
+ * dejar nada fuera), y lo sigue usando en cada «Barrer» hasta que escribas tú algún número. */
+export function BarridoFantasma({ ticker, marco, sugerido, vela, precio, onElegir, onRango }: Props) {
   const [desde, setDesde] = useState<number | string>(sugerido.desde);
   const [hasta, setHasta] = useState<number | string>(sugerido.hasta);
   const [paso, setPaso] = useState<number | string>(sugerido.paso);
+  const [aMano, setAMano] = useState(false);
   const [res, setRes] = useState<(BarridoResponse & { hora: string }) | null>(null);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,7 +59,8 @@ export function BarridoFantasma({ ticker, marco, sugerido, auto = false, vela, p
   }, [valido, desde, hasta, onRango]);
   useEffect(() => () => onRango(null), [onRango]);
 
-  const barrer = async (automatico = false) => {
+  const barrer = async () => {
+    const automatico = !aMano;
     if (!automatico && (!numeros || problema)) return;
     ctrlRef.current?.abort();
     const ctrl = new AbortController();
@@ -81,7 +83,7 @@ export function BarridoFantasma({ ticker, marco, sugerido, auto = false, vela, p
   };
 
   useEffect(() => {
-    if (auto) void barrer(true);
+    void barrer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -100,7 +102,11 @@ export function BarridoFantasma({ ticker, marco, sugerido, auto = false, vela, p
       label={etiqueta}
       aria-label={`${etiqueta} (barrido)`}
       value={valor}
-      onChange={poner}
+      onChange={(v) => {
+        if (v === valor) return;
+        setAMano(true);
+        poner(v);
+      }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') void barrer();
       }}
