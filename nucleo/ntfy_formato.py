@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from nucleo import historial_notificaciones
+from nucleo import alcance_sector, historial_notificaciones
 
 
 # Desde cuántas señales nuevas en un mismo ciclo se juntan en un solo mensaje (solo cerca del límite).
@@ -115,6 +115,8 @@ class NtfyAlcanceMixin:
             return ticker in self.favoritos
         if self.alcance == "Activos específicos":
             return ticker in self.tickers_especificos
+        if self.alcance == alcance_sector.POR_SECTOR:
+            return alcance_sector.permitido(ticker, self.sectores)
         return True
 
     def _permitido_para_aviso(self, aviso: str, ticker: str) -> bool:
@@ -124,6 +126,8 @@ class NtfyAlcanceMixin:
             return ticker in self.favoritos
         if alcance == "Activos específicos":
             return ticker in self.alcances_avisos[f"ntfy_{aviso}_tickers"]
+        if alcance == alcance_sector.POR_SECTOR:
+            return alcance_sector.permitido(ticker, self.alcances_avisos[f"ntfy_{aviso}_sectores"])
         return True
 
     def _tipo_permitido_para_aviso(self, aviso: str, direccion: str) -> bool:
@@ -142,6 +146,8 @@ class NtfyAlcanceMixin:
             d["favoritos"] = sorted(self.favoritos)
         elif self.alcance == "Activos específicos":
             d["reglas"] = {t: self.reglas_tickers.get(t, "Ambas") for t in sorted(self.tickers_especificos)}
+        elif self.alcance == alcance_sector.POR_SECTOR:
+            d["sectores"] = sorted(self.sectores)
         return d
 
     @staticmethod
@@ -149,6 +155,8 @@ class NtfyAlcanceMixin:
         """Como `_permitido_por_alcance` + `_senal_permitida`, pero con un alcance guardado."""
         tipo = str(alc.get("tipo", "Ambas"))
         if alc.get("alcance") == "Solo favoritos" and ticker not in (alc.get("favoritos") or []):
+            return False
+        if alc.get("alcance") == alcance_sector.POR_SECTOR and not alcance_sector.permitido(ticker, alc.get("sectores")):
             return False
         if alc.get("alcance") == "Activos específicos":
             reglas = alc.get("reglas") or {}

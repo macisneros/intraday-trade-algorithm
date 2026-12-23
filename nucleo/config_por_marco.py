@@ -55,18 +55,22 @@ CLAVES_NTFY_MARCO = (
     "ntfy_tipo_senal",
     "ntfy_tickers_especificos",
     "ntfy_reglas_tickers",
+    "ntfy_sectores",
     "ntfy_desac_alcance",
     "ntfy_desac_tipo",
     "ntfy_desac_tickers",
+    "ntfy_desac_sectores",
     "ntfy_diverg_alcance",
     "ntfy_diverg_tipo",
     "ntfy_diverg_tickers",
+    "ntfy_diverg_sectores",
     # Qué se avisa en cada marco vigilado: señales y/o movimientos fuertes (con su dirección y activos).
     "ntfy_alertar_senales",
     "ntfy_mov_activo",
     "ntfy_mov_direccion",
     "ntfy_mov_alcance",
     "ntfy_mov_tickers",
+    "ntfy_mov_sectores",
 )
 CLAVE_NTFY = "ntfy_por_marco"
 

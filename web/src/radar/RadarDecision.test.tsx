@@ -135,6 +135,7 @@ describe('RadarDecision', () => {
         const body = JSON.parse(String(init.body)) as { marco: string };
         return jsonResponse({ ok: true, marco: body.marco, cambiado: true, motor_avisado: true });
       }
+      if (url === '/api/sectores') return jsonResponse({ sectores: { NVDA: 'Tecnología', AAPL: 'Salud' }, descargando: false });
       if (url === '/api/config') {
         return jsonResponse({ marco_activo: '5m', marcos_validos: [], ntfy_tema_configurado: false, config: { marco: '5m' } });
       }
@@ -327,6 +328,23 @@ describe('RadarDecision', () => {
     const btnTomar = await screen.findByRole('button', { name: /Tomar posición en AAPL/ });
     await user.click(btnTomar);
     expect(await screen.findByText(/Posición AAPL \(SHORT\) registrada/)).toBeInTheDocument();
+  });
+
+  it('los mapas de calor se filtran por sector', async () => {
+    const user = userEvent.setup();
+    renderRadar();
+    const matriz = () => screen.getByRole('table', { name: 'Matriz de Votos de Estrategias' });
+    await screen.findByText('Matriz de Votos de Estrategias');
+    expect(matriz()).toHaveTextContent('AAPL');
+    await user.click(screen.getByRole('textbox', { name: 'Mostrar filas de:' }));
+    await user.click(await screen.findByRole('option', { name: 'Por sector' }));
+    expect(await screen.findByText('Selecciona al menos un sector en el filtro de los mapas de calor.')).toBeInTheDocument();
+    await user.click(screen.getByRole('textbox', { name: 'Sectores de los mapas de calor' }));
+    await user.click(await screen.findByRole('option', { name: 'Tecnología (1)' }));
+    await waitFor(() => expect(matriz()).toHaveTextContent('NVDA'));
+    expect(matriz()).not.toHaveTextContent('AAPL');
+    const puts = fetchMock.mock.calls.filter(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
+    expect(JSON.parse(String(puts.at(-1)![1].body)).compartidos).toMatchObject({ filtro_filas_modo: 'Por sector', filtro_filas_sectores: ['Tecnología'] });
   });
 
   it('guarda en caché solo los tickers visibles de la página actual del Cuadro Detallado', async () => {

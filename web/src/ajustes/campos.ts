@@ -66,6 +66,7 @@ export const DEFECTOS_COMPARTIDOS: Valores = {
   grabar_senales: false,
   grabar_vivo_alcance: 'Todos los activos',
   grabar_vivo_tickers: [],
+  grabar_vivo_sectores: [],
   grabar_direccion: 'Ambos',
 };
 
@@ -100,6 +101,7 @@ export function leerCompartidos(config: Valores): Valores {
   }
   if (!Array.isArray(salida.tickers)) salida.tickers = [];
   if (!Array.isArray(salida.grabar_vivo_tickers)) salida.grabar_vivo_tickers = [];
+  if (!Array.isArray(salida.grabar_vivo_sectores)) salida.grabar_vivo_sectores = [];
   return salida;
 }
 

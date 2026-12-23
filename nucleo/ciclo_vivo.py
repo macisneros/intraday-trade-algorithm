@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from nucleo import motor_estado
+from nucleo import alcance_sector, motor_estado
 
 TZ_NY = ZoneInfo("America/New_York")
 _log = logging.getLogger("motor")
@@ -442,7 +442,12 @@ def avisar_movimientos(notificador, params: dict, datos_mtf: dict) -> int:
         if not p.get("ntfy_mov_activo"):
             continue
         clave = json.dumps(
-            [p.get("ntfy_mov_direccion"), p.get("ntfy_mov_alcance"), sorted(p.get("ntfy_mov_tickers") or [])],
+            [
+                p.get("ntfy_mov_direccion"),
+                p.get("ntfy_mov_alcance"),
+                sorted(p.get("ntfy_mov_tickers") or []),
+                sorted(p.get("ntfy_mov_sectores") or []),
+            ],
             default=str,
         )
         grupos.setdefault(clave, (p, []))[1].append(m)
@@ -457,6 +462,14 @@ def avisar_movimientos(notificador, params: dict, datos_mtf: dict) -> int:
     return total
 
 
+def _permitidos_para_grabar(foto: dict, params: dict):
+    """Activos que se graban en vivo (None: todos). Por sector se resuelve en cada ciclo: el Radar o el sector de un
+    activo nuevo pueden haber cambiado desde que se guardó la foto."""
+    if params.get("grabar_vivo_alcance") == alcance_sector.POR_SECTOR:
+        return set(alcance_sector.filtrar(params.get("tickers"), params.get("grabar_vivo_sectores")))
+    return foto.get("tickers_permitidos_vivo")
+
+
 def tickers_notificables(params: dict, foto: dict) -> set[str] | None:
     """Activos de los que pueden llegar avisos con estos ajustes de notificación (señales,
     desaceleración y divergencia). None: todos."""
@@ -465,9 +478,9 @@ def tickers_notificables(params: dict, foto: dict) -> set[str] | None:
     avisos = []
     if params.get("ntfy_alertar_senales", True):
         reglas = params.get("ntfy_reglas_tickers") if isinstance(params.get("ntfy_reglas_tickers"), dict) else {}
-        avisos.append((params.get("ntfy_alcance"), [*(params.get("ntfy_tickers_especificos") or []), *reglas]))
+        avisos.append((params.get("ntfy_alcance"), [*(params.get("ntfy_tickers_especificos") or []), *reglas], params.get("ntfy_sectores")))
     if params.get("ntfy_alertar_desaceleracion", True) and params.get("deteccion_desaceleracion_activa", True):
-        avisos.append((params.get("ntfy_desac_alcance"), params.get("ntfy_desac_tickers") or []))
+        avisos.append((params.get("ntfy_desac_alcance"), params.get("ntfy_desac_tickers") or [], params.get("ntfy_desac_sectores")))
     import config as _config
 
     if (
@@ -475,14 +488,16 @@ def tickers_notificables(params: dict, foto: dict) -> set[str] | None:
         and params.get("deteccion_divergencia_activa", True)
         and marco in tuple(getattr(_config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",)))
     ):
-        avisos.append((params.get("ntfy_diverg_alcance"), params.get("ntfy_diverg_tickers") or []))
+        avisos.append((params.get("ntfy_diverg_alcance"), params.get("ntfy_diverg_tickers") or [], params.get("ntfy_diverg_sectores")))
     total: set[str] = set()
-    for alcance, especificos in avisos:
+    for alcance, especificos, sectores in avisos:
         alcance = str(alcance or "General")
         if alcance == "Solo favoritos":
             total |= favoritos
         elif alcance == "Activos específicos":
             total |= {str(t).strip().upper() for t in especificos}
+        elif alcance == alcance_sector.POR_SECTOR:
+            total |= set(alcance_sector.filtrar(params.get("tickers"), sectores))
         else:
             return None
     return total
@@ -578,6 +593,7 @@ def _crear_notificador(foto: dict, params: dict):
         tickers_especificos=params.get("ntfy_tickers_especificos", []),
         tipo_senal=str(params.get("ntfy_tipo_senal", "Ambas")),
         reglas_tickers=params.get("ntfy_reglas_tickers", {}),
+        sectores=params.get("ntfy_sectores"),
         alertar_senales=bool(params.get("ntfy_alertar_senales", True)),
         alertar_resumen=bool(params.get("ntfy_alertar_resumen", True)),
         alcances_avisos=params,
@@ -713,7 +729,7 @@ def ejecutar_ciclo(memoria: dict) -> dict:
                     claves_suprimidas=foto.get("claves_suprimidas"),
                     params=params,
                     origen="En vivo",
-                    tickers_permitidos=foto.get("tickers_permitidos_vivo"),
+                    tickers_permitidos=_permitidos_para_grabar(foto, params),
                 )
                 or 0
             )

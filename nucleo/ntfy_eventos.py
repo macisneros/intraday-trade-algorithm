@@ -450,7 +450,7 @@ class NtfyEventosMixin:
     ) -> int:
         """Avisa (app móvil y/o navegador) de subidas y caídas fuertes según su casilla del menú
         🔔 Notificaciones. Tiene sus propios activos: no usa el alcance ni el tipo de señal."""
-        from nucleo import movimientos_fuertes as mf
+        from nucleo import alcance_sector, movimientos_fuertes as mf
 
         cfg = mf.normalizar_config(params)
         marcos = cfg["ntfy_mov_marcos"]
@@ -463,6 +463,8 @@ class NtfyEventosMixin:
             activos = self.favoritos
         elif cfg["ntfy_mov_alcance"] == "Activos específicos":
             activos = set(cfg["ntfy_mov_tickers"])
+        elif cfg["ntfy_mov_alcance"] == alcance_sector.POR_SECTOR:
+            activos = set(alcance_sector.filtrar((params or {}).get("tickers"), cfg["ntfy_mov_sectores"]))
         else:
             activos = {str(t).strip().upper() for t in ((params or {}).get("tickers") or [])}
         signos = {"Solo subidas": (1,), "Solo caídas": (-1,)}.get(cfg["ntfy_mov_direccion"], (1, -1))
@@ -489,6 +491,8 @@ class NtfyEventosMixin:
                     "dir": cfg["ntfy_mov_direccion"],
                     "alc": cfg["ntfy_mov_alcance"],
                     "tks": sorted(cfg["ntfy_mov_tickers"]),
+                    # Solo con ese alcance: en los demás la firma guardada sigue valiendo.
+                    **({"sec": sorted(cfg["ntfy_mov_sectores"])} if cfg["ntfy_mov_alcance"] == alcance_sector.POR_SECTOR else {}),
                 },
                 sort_keys=True,
             )

@@ -129,6 +129,7 @@ ALCANCES_GRABACION_SENALES: tuple[str, ...] = (
     "Todos los activos",
     "Favoritos",
     "Activos específicos",
+    "Por sector",
 )
 
 
@@ -963,14 +964,21 @@ class SignalHistoryManager:
         alcance: str,
         tickers_especificos: list[str] | tuple[str, ...] | set[str] | None = None,
         favoritos: list[str] | tuple[str, ...] | set[str] | None = None,
+        sectores: list[str] | None = None,
+        radar: list[str] | None = None,
     ) -> set[str] | None:
         """
         Devuelve `None` si se deben grabar todos los activos del Radar, o un `set[str]`
-        con los tickers permitidos cuando el alcance es 'Favoritos' o 'Activos específicos'.
+        con los tickers permitidos cuando el alcance es 'Favoritos', 'Activos específicos' o
+        'Por sector' (los de `radar` que están en `sectores`).
         """
         alc = normalizar_alcance_grabacion(alcance)
         if alc == "Todos los activos":
             return None
+        if alc == "Por sector":
+            from nucleo import alcance_sector
+
+            return set(alcance_sector.filtrar(radar, sectores))
         fuente = favoritos if alc == "Favoritos" else tickers_especificos
         return {
             str(t).strip().upper()

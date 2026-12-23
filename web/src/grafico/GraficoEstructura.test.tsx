@@ -46,6 +46,7 @@ describe('GraficoEstructura', () => {
     window.localStorage.clear();
     fetchMock = vi.fn(async (url: string) => {
       if (url.startsWith('/api/radar/')) return json(RADAR);
+      if (url === '/api/sectores') return json({ sectores: { NVDA: 'Tecnología' }, descargando: false });
       const m = /\/api\/grafico\/([^/]+)\/([^?]+)/.exec(url);
       if (m) return json(grafico(decodeURIComponent(m[1]), decodeURIComponent(m[2])));
       return json({});
@@ -67,6 +68,23 @@ describe('GraficoEstructura', () => {
     await user.click(screen.getByText('Favoritos'));
     await waitFor(() => expect(screen.getByTestId('grafico')).toHaveTextContent('NVDA 5m'));
     expect(screen.getByText('2.25')).toBeInTheDocument();
+  });
+
+  it('deja elegir los activos por sector', async () => {
+    const user = userEvent.setup();
+    render(
+      <MantineProvider forceColorScheme="dark">
+        <GraficoEstructura />
+      </MantineProvider>,
+    );
+    expect(await screen.findByTestId('grafico')).toHaveTextContent('AAPL 5m');
+    await user.click(screen.getByText('⚙️ Opciones'));
+    await user.click(screen.getByText('Por sector'));
+    expect(await screen.findByText('Selecciona uno o más sectores.')).toBeInTheDocument();
+    await user.click(screen.getByRole('textbox', { name: 'Sectores del gráfico' }));
+    expect(await screen.findByRole('option', { name: 'Sin sector (1)' })).toBeInTheDocument();
+    await user.click(screen.getByRole('option', { name: 'Tecnología (1)' }));
+    await waitFor(() => expect(screen.getByTestId('grafico')).toHaveTextContent('NVDA 5m'));
   });
 
   it('abre el barrido pedido desde el Radar y lo deja puesto en los demás activos', async () => {

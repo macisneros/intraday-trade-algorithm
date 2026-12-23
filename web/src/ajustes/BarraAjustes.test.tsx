@@ -191,6 +191,7 @@ describe('BarraAjustes', () => {
     fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/api/config') return json(CONFIG);
       if (url === '/api/ajustes/macro') return json(MACRO);
+      if (url === '/api/sectores') return json({ sectores: { AAPL: 'Tecnología', NVDA: 'Sin sector' }, descargando: false });
       if (url.startsWith('/api/ajustes/avanzados/')) return json(AVANZADOS(url.split('/').pop()!));
       if (url.startsWith('/api/ajustes/notificaciones/')) return json(NOTIF(url.split('/').pop()!));
       if (url.startsWith('/api/ajustes/alertas') && (!init?.method || init.method === 'GET')) return json(ALERTAS);
@@ -230,6 +231,18 @@ describe('BarraAjustes', () => {
     const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
     expect(JSON.parse(String(put![1].body))).toEqual({ compartidos: { capital: 30000 } });
     expect(await screen.findByText(/El motor reevaluará/)).toBeInTheDocument();
+  });
+
+  it('un campo borrado no cambia el ajuste: vuelve el valor que tenía', async () => {
+    const user = userEvent.setup();
+    renderBarra();
+    const capital = await screen.findByLabelText('Capital de Cuenta ($)');
+    await user.type(capital, '{Backspace}'.repeat(10));
+    expect(capital).toHaveValue('');
+    expect(screen.getByRole('button', { name: /Guardar Configuración/ })).toBeDisabled();
+    await user.tab();
+    expect((capital as HTMLInputElement).value.replace(/\D/g, '')).toMatch(/^25000/);
+    expect(screen.queryByLabelText('Cambios sin guardar')).not.toBeInTheDocument();
   });
 
   it('el stop se guarda en el marco elegido', async () => {
@@ -341,6 +354,36 @@ describe('BarraAjustes', () => {
       expect(body.compartidos.grabar_senales).toBe(true);
       expect(body.notificaciones).toEqual({ ntfy_mov_activo: true });
       expect(body.marco_notificaciones).toBe('4h');
+    });
+  });
+
+  it('avisa y graba por sector, diciendo qué activos entran', async () => {
+    const user = userEvent.setup();
+    renderBarra();
+    await user.click(await screen.findByText('📹 Registro de Señales'));
+    const grabar = await screen.findByRole('radiogroup', { name: 'Activos a grabar en vivo:' });
+    await user.click(within(grabar).getByLabelText('Por sector'));
+    expect(await screen.findByText('⚠️ Elige al menos un sector.')).toBeInTheDocument();
+    await user.click(await screen.findByRole('textbox', { name: 'Sectores a grabar en vivo' }));
+    await user.click(await screen.findByRole('option', { name: 'Tecnología (1)' }));
+    expect(screen.getByText(/2 activo\(s\): AAPL, NVDA\. Aún sin sector conocido, incluidos para no perder nada: NVDA/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Notificaciones/ }));
+    const porSector = await waitFor(() => {
+      const radio = document.querySelector<HTMLInputElement>('input[name^="ntfy_alc_senal_"][value="Por sector"]');
+      expect(radio).toBeTruthy();
+      return radio!;
+    });
+    await user.click(porSector);
+    await user.click(await screen.findByRole('textbox', { name: /^Sectores \(\d+[mhDW]\)$/ }));
+    await user.click((await screen.findAllByRole('option', { name: 'Tecnología (1)' })).at(-1)!);
+    await user.click(screen.getByRole('button', { name: /Guardar Configuración/ }));
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
+      expect(put).toBeTruthy();
+      const cuerpo = JSON.parse(String(put![1].body));
+      expect(cuerpo.compartidos).toEqual({ grabar_vivo_alcance: 'Por sector', grabar_vivo_sectores: ['Tecnología'] });
+      expect(cuerpo.notificaciones).toEqual({ ntfy_alcance: 'Por sector', ntfy_sectores: ['Tecnología'] });
     });
   });
 

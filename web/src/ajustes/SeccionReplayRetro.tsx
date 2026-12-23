@@ -27,6 +27,8 @@ import type { EstadoReplayResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
 import { BotonCargarCache } from '../cache/TickerCache';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
+import { SelectorSectores } from '../sectores/SelectorSectores';
+import { POR_SECTOR } from '../sectores/sectores';
 import { cancelarPasoReplay, iniciarPasoReplay, pasoReplayAplicado } from '../replay/cargaReplay';
 import { iniciarBloqueoUi, terminarAlCalmarse } from '../util/bloqueoUi';
 import { useHayCapaBloqueo } from '../util/useHayCapaBloqueo';
@@ -37,7 +39,7 @@ interface Props {
   onCambioReplay: () => void;
 }
 
-const ALCANCES = ['Todos los activos', 'Favoritos', 'Activos específicos'] as const;
+const ALCANCES = ['Todos los activos', 'Favoritos', POR_SECTOR, 'Activos específicos'] as const;
 const DIRECCIONES = ['Ambos', 'Compras', 'Ventas'] as const;
 const MARCOS_RETRO = ['5m', '15m', '1h', '4h', '1D', '1W'] as const;
 const ESTADOS_ACTIVOS = new Set(['pendiente', 'preparando', 'en_curso']);
@@ -59,6 +61,7 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
   const marcosPersonalizadosRef = useRef(false);
   const [alcance, setAlcance] = useState<string>('Todos los activos');
   const [tickersSel, setTickersSel] = useState<string[]>([]);
+  const [sectoresSel, setSectoresSel] = useState<string[]>([]);
   const [direccion, setDireccion] = useState<string>('Ambos');
   const [desdeFecha, setDesdeFecha] = useState<string>('');
   const [desdeHora, setDesdeHora] = useState<string>('');
@@ -103,6 +106,7 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
       if (!inicializado) {
         setAlcance(r.grabar_retro_alcance || 'Todos los activos');
         setTickersSel(r.grabar_retro_tickers ?? []);
+        setSectoresSel(r.grabar_retro_sectores ?? []);
         setDireccion(r.grabar_direccion || 'Ambos');
         setInicializado(true);
       }
@@ -297,6 +301,7 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
         incluir_desde: true,
         alcance,
         tickers: tickersSel,
+        sectores: sectoresSel,
         direccion,
       });
       const iniciados = r.marcos?.length ? r.marcos : marcosElegidos;
@@ -399,6 +404,7 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
                 grabar_retro_activo: e.currentTarget.checked,
                 grabar_retro_alcance: alcance,
                 grabar_retro_tickers: tickersSel,
+                grabar_retro_sectores: sectoresSel,
                 grabar_direccion: direccion,
                 retro_fin_ts_iso: definirFin ? (resolverIso(hastaFecha, hastaHora, true) ?? '') : '',
               })
@@ -576,6 +582,19 @@ export function SeccionReplayRetro({ tickersRadar, favoritos, onCambioReplay }: 
         <Text size="xs" c={favoritos.length === 0 ? 'yellow' : 'dimmed'}>
           {favoritos.length > 0 ? `⭐ ${favoritos.length} favorito(s): ${favoritos.slice(0, 6).join(', ')}` : '⚠️ Sin favoritos en el Radar.'}
         </Text>
+      )}
+
+      {alcance === POR_SECTOR && (
+        <SelectorSectores
+          tickers={tickersRadar}
+          sectores={sectoresSel}
+          onCambio={(v) => {
+            setSectoresSel(v);
+            void actualizarEstadoReplay({ grabar_retro_sectores: v, marco }).catch(() => {});
+          }}
+          ariaLabel="Sectores a grabar en retrospectiva"
+          detalle
+        />
       )}
 
       {alcance === 'Activos específicos' && (

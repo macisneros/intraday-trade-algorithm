@@ -5,7 +5,6 @@ import {
   Divider,
   Group,
   Loader,
-  NumberInput,
   SegmentedControl,
   Stack,
   Switch,
@@ -30,6 +29,7 @@ import { avisarRecargaSenales } from '../basico/recargaSenales';
 import { useHayCapaBloqueo } from '../util/useHayCapaBloqueo';
 import { iniciarBloqueoUi, terminarAlCalmarse } from '../util/bloqueoUi';
 import { DESCRIPCION_ESTILO, detectarEstilo, estiloParaMarco, resumenAvanzado, resumenEstilo, type Estilo } from './estilos';
+import { CampoNumero } from '../util/CampoNumero';
 
 /**
  * ⚙️ Ajustes del modo básico: 4 preguntas (activos, dinero, cómo operas y avisos).
@@ -291,7 +291,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
           </Alert>
         ) : null}
         <Group grow>
-          <NumberInput
+          <CampoNumero
             label="Capital de tu cuenta ($)"
             value={capital}
             min={500}
@@ -300,7 +300,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
             thousandSeparator=","
             onChange={(v) => setCapital(Number(v) || 0)}
           />
-          <NumberInput
+          <CampoNumero
             label="Arriesgo por operación (%)"
             description="Recomendado: 0,5 % – 1 %"
             value={riesgo}
@@ -516,7 +516,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
             />
             {alcance !== 'General' ? (
               <Text size="xs" c="orange">
-                Solo se avisa de {alcance === 'Solo favoritos' ? 'tus favoritos' : 'algunos activos'} (elegido en modo avanzado).
+                Solo se avisa de {alcance === 'Solo favoritos' ? 'tus favoritos' : alcance === 'Por sector' ? 'algunos sectores' : 'algunos activos'} (elegido en modo avanzado).
               </Text>
             ) : null}
             <Switch

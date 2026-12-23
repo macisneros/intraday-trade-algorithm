@@ -14,7 +14,7 @@ import json
 import re
 import threading
 
-from nucleo import config_persistencia, config_por_marco, motor_estado
+from nucleo import alcance_sector, config_persistencia, config_por_marco, motor_estado
 
 MARCOS = ("5m", "15m", "1h", "4h", "1D", "1W")
 
@@ -69,11 +69,11 @@ CAMPOS_COMPARTIDOS: dict[str, tuple] = {
     "browser_sonido_alertas": ("bool",),
     # 📹 Registro de señales (configuración compartida)
     "grabar_senales": ("bool",),
-    "grabar_vivo_alcance": ("opcion", ("Todos los activos", "Favoritos", "Activos específicos")),
+    "grabar_vivo_alcance": ("opcion", ("Todos los activos", "Favoritos", "Activos específicos", "Por sector")),
     "grabar_direccion": ("opcion", ("Ambos", "Compras", "Ventas")),
-    "grabar_retro_alcance": ("opcion", ("Todos los activos", "Favoritos", "Activos específicos")),
+    "grabar_retro_alcance": ("opcion", ("Todos los activos", "Favoritos", "Activos específicos", "Por sector")),
     # 🗺️ Filtros de Mapas de calor
-    "filtro_filas_modo": ("opcion", ("Todos los activos", "Solo favoritos", "Activos en específico")),
+    "filtro_filas_modo": ("opcion", ("Todos los activos", "Solo favoritos", "Activos en específico", "Por sector")),
     "hm_filtro_estados_activo": ("bool",),
     "hm_orden_metricas": (
         "opcion",
@@ -238,6 +238,12 @@ def validar_cambios(compartidos: dict | None, stop: dict | None, marco_stop: str
             except ErrorCambios as e:
                 errores.update(e.errores)
             continue
+        if k in ("grabar_vivo_sectores", "grabar_retro_sectores", "filtro_filas_sectores"):
+            try:
+                ok_comp[k] = alcance_sector.validar(v)
+            except ValueError as e:
+                errores[k] = str(e)
+            continue
         if k == "hm_subconjuntos_estados":
             from nucleo.esquema_heatmaps_macro import normalizar_subconjuntos_hm
 
@@ -336,6 +342,8 @@ def _tickers_permitidos_vivo(params: dict) -> list[str] | None:
         str(params.get("grabar_vivo_alcance", "Todos los activos") or "Todos los activos"),
         tickers_especificos=params.get("grabar_vivo_tickers") or [],
         favoritos=params.get("favoritos_ejecucion") or [],
+        sectores=params.get("grabar_vivo_sectores"),
+        radar=params.get("tickers"),
     )
     return None if perm is None else sorted(perm)
 
@@ -372,7 +380,7 @@ def _actualizar_foto_motor(
     foto = dict(foto)
     if "favoritos_ejecucion" in comp:
         foto["favoritos_ntfy"] = list(comp["favoritos_ejecucion"])
-    if any(k in comp for k in ("grabar_senales", "grabar_vivo_alcance", "grabar_vivo_tickers", "favoritos_ejecucion")):
+    if any(k in comp for k in ("grabar_senales", "grabar_vivo_alcance", "grabar_vivo_tickers", "grabar_vivo_sectores", "favoritos_ejecucion", "tickers")):
         foto["tickers_permitidos_vivo"] = _tickers_permitidos_vivo(params)
     if comp.get("grabar_senales") is True and not bool(antes.get("grabar_senales", False)):
         foto["claves_suprimidas"] = set()

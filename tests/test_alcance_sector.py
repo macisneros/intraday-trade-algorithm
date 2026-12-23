@@ -1,0 +1,160 @@
+"""🏷️ Alcance «Por sector» en avisos y grabaciones."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+import pandas as pd
+
+from api.lectura_segura import limpiar_cache_paquete
+from api.main import app
+from nucleo import alcance_sector as asec
+from nucleo import alcances_avisos, ciclo_vivo, config_persistencia, motor_estado
+from nucleo.notificador_ntfy import NtfyNotifierBase
+from signal_history import SignalHistoryManager
+
+_H = {"Origin": "http://127.0.0.1:8600", "Content-Type": "application/json"}
+
+
+class TestAlcanceSector(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        env = patch.dict(os.environ, {
+            "TRADING_CONFIG_CSV": str(self.base / "user_config.csv"),
+            "TRADING_DB_PATH": str(self.base / "senales.db"),
+            "TRADING_SIGNALS_CSV": str(self.base / "senales.csv"),
+            "TRADING_MOTOR_DIR": str(self.base / ".motor"),
+            "TRADING_NTFY_DIR": str(self.base / ".ntfy"),
+            "TRADING_POSITIONS_JSON": str(self.base / "user_positions.json"),
+            "TRADING_PRESETS_JSON": str(self.base / "user_presets.json"),
+            "TRADING_TICKER_CACHE_JSON": str(self.base / ".ticker_cache.json"),
+        })
+        env.start()
+        self.addCleanup(env.stop)
+        # Ninguna prueba de este archivo puede salir a la red: los envíos se quedan aquí.
+        self.envios: list[str] = []
+        red = patch("nucleo.ntfy_transporte.requests.post", side_effect=self._post_falso)
+        red.start()
+        self.addCleanup(red.stop)
+        limpiar_cache_paquete()
+        self.addCleanup(limpiar_cache_paquete)
+        self._sectores(NVDA="Tecnología", MSFT="Tecnología", XOM="Energía", FALLO="")
+
+    def _post_falso(self, url, data=b"", headers=None, timeout=None):
+        self.envios.append(data.decode("utf-8") if isinstance(data, bytes) else str(data))
+        return SimpleNamespace(status_code=200, text="", headers={}, ok=True, raise_for_status=lambda: None)
+
+    def _sectores(self, **mapa: str) -> None:
+        (self.base / ".ticker_cache.json").write_text(
+            json.dumps({"tickers": [], "sectores": {t: {"sector": s, "t": 1} for t, s in mapa.items()}}), encoding="utf-8"
+        )
+
+    def _notificador(self, **kw) -> NtfyNotifierBase:
+        return NtfyNotifierBase(tema="t", ruta_historial=str(self.base / "h.json"), **kw)
+
+    def test_quien_entra(self) -> None:
+        radar = ["NVDA", "XOM", "XLE", "SPY", "FALLO", "NUEVO"]
+        # Los que no tienen sector conocido entran siempre; los ETF conocidos no necesitan caché.
+        self.assertEqual(asec.filtrar(radar, ["Energía"]), ["XOM", "XLE", "FALLO", "NUEVO"])
+        self.assertEqual(asec.filtrar(radar, ["Índices"]), ["SPY", "FALLO", "NUEVO"])
+        self.assertEqual(asec.filtrar(radar, []), [])
+        # Al conocerse el sector deja de entrar, sin reiniciar nada.
+        self._sectores(NVDA="Tecnología", XOM="Energía", FALLO="Salud", NUEVO="Finanzas")
+        self.assertEqual(asec.filtrar(radar, ["Energía"]), ["XOM", "XLE"])
+
+    def test_cada_aviso_usa_sus_sectores(self) -> None:
+        n = self._notificador(alcance="Por sector", sectores=["Tecnología"], tipo_senal="Solo COMPRA",
+                              alcances_avisos={"ntfy_pos_alcance": "Por sector", "ntfy_pos_sectores": ["Energía"],
+                                               "ntfy_diverg_alcance": "General"})
+        self.assertTrue(n._permitido_por_alcance("NVDA"))
+        self.assertFalse(n._permitido_por_alcance("XOM"))
+        # Sin alcance propio, la desaceleración hereda el de las señales, sectores incluidos.
+        self.assertTrue(n._permitido_para_aviso("desac", "NVDA"))
+        self.assertFalse(n._permitido_para_aviso("desac", "XOM"))
+        self.assertTrue(n._permitido_para_aviso("pos", "XOM"))
+        self.assertFalse(n._permitido_para_aviso("pos", "NVDA"))
+        self.assertTrue(n._permitido_para_aviso("diverg", "XOM"))
+        # El alcance guardado permite saber qué se deja de avisar al cambiar de sector.
+        alc = n._alcance_senales()
+        self.assertEqual(alc, {"alcance": "Por sector", "tipo": "Solo COMPRA", "sectores": ["Tecnología"]})
+        self.assertTrue(n._alcance_permite(alc, "NVDA", "COMPRA"))
+        self.assertFalse(n._alcance_permite(alc, "NVDA", "VENTA"))
+        self.assertFalse(n._alcance_permite(alc, "XOM", "COMPRA"))
+        # Los demás alcances guardan lo mismo que antes: nadie recibe un resumen de más al actualizar.
+        self.assertEqual(self._notificador()._alcance_senales(), {"alcance": "General", "tipo": "Ambas"})
+
+    def test_movimientos_fuertes_por_sector(self) -> None:
+        idx = pd.date_range("2026-12-18 10:00", periods=4, freq="5min", tz="America/New_York")
+        velas = pd.DataFrame({c: [100.0, 100.0, 100.0, 103.0] for c in ("Open", "High", "Low", "Close")} | {"Volume": 1.0}, index=idx)
+        datos = {t: {"5m": velas} for t in ("NVDA", "XOM")}
+        p = {"tickers": ["NVDA", "XOM"], "ntfy_mov_activo": True, "ntfy_mov_marcos": ["5m"], "ntfy_mov_pct": {"5m": 2.0},
+             "ntfy_mov_alcance": "Por sector", "ntfy_mov_sectores": ["Energía"]}
+        n = self._notificador()
+        self.assertEqual(n.procesar_movimientos_fuertes(datos, p, ahora=pd.Timestamp("2026-12-18 10:20", tz="America/New_York")), 1)
+        self.assertEqual(len(self.envios), 1)
+        avisados = [k for k in n._sesion()["ntfy_movimientos_fuertes"] if "XOM" in k or "NVDA" in k]
+        self.assertTrue(avisados and all("XOM" in k for k in avisados), avisados)
+
+    def test_el_motor_evalua_y_graba_solo_esos_sectores(self) -> None:
+        p = {"marco": "5m", "tickers": ["NVDA", "XOM"], "ntfy_alertar_senales": True, "ntfy_alcance": "Por sector",
+             "ntfy_sectores": ["Energía"], "ntfy_alertar_desaceleracion": False,
+             "grabar_vivo_alcance": "Por sector", "grabar_vivo_sectores": ["Tecnología"]}
+        self.assertEqual(ciclo_vivo.tickers_notificables(p, {}), {"XOM"})
+        self.assertNotEqual(ciclo_vivo.firma_notificaciones({"params": {**p, "ntfy_marcos_vigilados": ["5m"]}}),
+                            ciclo_vivo.firma_notificaciones({"params": {**p, "ntfy_marcos_vigilados": ["5m"], "ntfy_sectores": ["Salud"]}}))
+        foto = {"tickers_permitidos_vivo": ["NVDA"]}
+        # Un activo agregado al Radar después de guardar la foto entra solo.
+        self.assertEqual(ciclo_vivo._permitidos_para_grabar(foto, {**p, "tickers": ["NVDA", "XOM", "MSFT"]}), {"NVDA", "MSFT"})
+        self.assertEqual(ciclo_vivo._permitidos_para_grabar(foto, {**p, "grabar_vivo_alcance": "Favoritos"}), ["NVDA"])
+        resolver = SignalHistoryManager.resolver_tickers_permitidos_grabacion
+        self.assertEqual(resolver("Por sector", sectores=["Energía"], radar=["NVDA", "XOM"]), {"XOM"})
+        self.assertEqual(resolver("Por sector", sectores=[], radar=["NVDA"]), set())
+
+    def test_configuracion_anterior_queda_igual(self) -> None:
+        cfg = alcances_avisos.normalizar_config({"ntfy_alcance": "Solo favoritos", "ntfy_desac_alcance": "General"})
+        self.assertEqual((cfg["ntfy_desac_alcance"], cfg["ntfy_diverg_alcance"], cfg["ntfy_pos_alcance"]),
+                         ("General", "Solo favoritos", "General"))
+        self.assertEqual(cfg["ntfy_pos_sectores"], [])
+
+    def test_api_guarda_y_devuelve_los_sectores(self) -> None:
+        cfg = config_persistencia.cargar_configuracion()
+        cfg.update(marco="5m", tickers=["NVDA", "XOM", "MSFT"])
+        config_persistencia.guardar_configuracion(cfg)
+        motor_estado.guardar_foto_config({"params": dict(cfg), "estado_ui": {}, "firma_eval": "f"})
+        cliente = TestClient(app)
+        self.assertEqual(cliente.get("/api/sectores").json(),
+                         {"sectores": {"NVDA": "Tecnología", "XOM": "Energía", "MSFT": "Tecnología"}, "descargando": False})
+        comp = {"ntfy_pos_alcance": "Por sector", "ntfy_pos_sectores": ["Energía"], "grabar_vivo_alcance": "Por sector",
+                "grabar_vivo_sectores": ["Energía", "Tecnología"], "filtro_filas_modo": "Por sector", "filtro_filas_sectores": ["Salud"]}
+        propias = {f"ntfy_{a}{k}": v for a in ("", "desac_", "diverg_", "mov_") for k, v in (("alcance", "Por sector"), ("sectores", ["Servicios públicos"]))}
+        for marco in ("5m", "1h"):
+            r = cliente.put("/api/ajustes", json={"compartidos": comp, "notificaciones": propias, "marco_notificaciones": marco}, headers=_H)
+            self.assertEqual(r.status_code, 200, r.text)
+        leida = config_persistencia.cargar_configuracion()
+        self.assertEqual({k: leida[k] for k in comp}, comp)
+        self.assertEqual({k: leida[k] for k in propias}, propias)
+        for marco in ("5m", "1h"):
+            d = cliente.get(f"/api/ajustes/notificaciones/{marco}").json()
+            self.assertEqual({k: d["marco_valores"][k] for k in propias}, propias)
+            self.assertEqual(d["generales"]["ntfy_pos_sectores"], ["Energía"])
+        foto = motor_estado.leer_foto_config()
+        self.assertEqual(foto["tickers_permitidos_vivo"], ["MSFT", "NVDA", "XOM"])
+        self.assertEqual(foto["params"]["ntfy_mov_sectores"], ["Servicios públicos"])
+        # Retrospectiva: se recuerda con el Replay.
+        r = cliente.put("/api/replay/estado", json={"grabar_retro_alcance": "Por sector", "grabar_retro_sectores": ["Energía"]}, headers=_H)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual((r.json()["grabar_retro_alcance"], r.json()["grabar_retro_sectores"]), ("Por sector", ["Energía"]))
+        for malo in ("Energía", ["a,b"], [3]):
+            self.assertEqual(cliente.put("/api/ajustes", json={"compartidos": {"grabar_vivo_sectores": malo}}, headers=_H).status_code, 422, malo)
+
+
+if __name__ == "__main__":
+    unittest.main()

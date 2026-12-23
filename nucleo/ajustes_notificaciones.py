@@ -12,10 +12,10 @@ from __future__ import annotations
 import copy
 import re
 
-from nucleo import alcances_avisos, config_por_marco, movimientos_fuertes
+from nucleo import alcance_sector, alcances_avisos, config_por_marco, movimientos_fuertes
 
 MARCOS = ("5m", "15m", "1h", "4h", "1D", "1W")
-ALCANCES_SENAL = ("General", "Solo favoritos", "Activos específicos")
+ALCANCES_SENAL = alcances_avisos.ALCANCES
 TIPOS_SENAL = ("Ambas", "Solo COMPRA", "Solo VENTA")
 
 _REGEX_TICKER = re.compile(r"^[A-Z0-9][A-Z0-9.\-=^]{0,14}$")
@@ -32,6 +32,7 @@ CLAVES_GENERALES = frozenset({
     "ntfy_alertar_posiciones",
     "ntfy_pos_alcance",
     "ntfy_pos_tickers",
+    "ntfy_pos_sectores",
     "ntfy_mov_pct",
 })
 
@@ -110,6 +111,7 @@ def valores_generales(cfg: dict) -> dict:
         "ntfy_alertar_posiciones": bool(cfg.get("ntfy_alertar_posiciones", True)),
         "ntfy_pos_alcance": alc["ntfy_pos_alcance"],
         "ntfy_pos_tickers": list(alc["ntfy_pos_tickers"]),
+        "ntfy_pos_sectores": list(alc["ntfy_pos_sectores"]),
         "ntfy_mov_pct": pct,
     }
 
@@ -170,16 +172,20 @@ def valores_de_marco(cfg: dict, marco: str) -> dict:
         "ntfy_tipo_senal": tipo_senal,
         "ntfy_tickers_especificos": especificos,
         "ntfy_reglas_tickers": reglas,
+        "ntfy_sectores": alcance_sector.normalizar(fuente.get("ntfy_sectores")),
         "ntfy_desac_alcance": alc_av["ntfy_desac_alcance"],
         "ntfy_desac_tipo": alc_av["ntfy_desac_tipo"],
         "ntfy_desac_tickers": list(alc_av["ntfy_desac_tickers"]),
+        "ntfy_desac_sectores": list(alc_av["ntfy_desac_sectores"]),
         "ntfy_diverg_alcance": alc_av["ntfy_diverg_alcance"],
         "ntfy_diverg_tipo": alc_av["ntfy_diverg_tipo"],
         "ntfy_diverg_tickers": list(alc_av["ntfy_diverg_tickers"]),
+        "ntfy_diverg_sectores": list(alc_av["ntfy_diverg_sectores"]),
         "ntfy_mov_activo": mov_activo,
         "ntfy_mov_direccion": mov["ntfy_mov_direccion"],
         "ntfy_mov_alcance": mov["ntfy_mov_alcance"],
         "ntfy_mov_tickers": list(mov["ntfy_mov_tickers"]),
+        "ntfy_mov_sectores": list(mov["ntfy_mov_sectores"]),
     }
 
 
@@ -227,6 +233,8 @@ def validar_generales(cambios: dict) -> tuple[dict, dict[str, str]]:
                 ok[k] = str(v)
             elif k == "ntfy_pos_tickers":
                 ok[k] = _normalizar_tickers_opcionales(v)
+            elif k == "ntfy_pos_sectores":
+                ok[k] = alcance_sector.validar(v)
             elif k == "ntfy_mov_pct":
                 if not isinstance(v, dict):
                     raise ValueError("debe ser un mapa de marco a porcentaje")
@@ -274,6 +282,8 @@ def validar_marco(cambios: dict) -> dict:
                 ok[k] = str(v)
             elif k in ("ntfy_tickers_especificos", "ntfy_desac_tickers", "ntfy_diverg_tickers", "ntfy_mov_tickers"):
                 ok[k] = _normalizar_tickers_opcionales(v)
+            elif k in ("ntfy_sectores", "ntfy_desac_sectores", "ntfy_diverg_sectores", "ntfy_mov_sectores"):
+                ok[k] = alcance_sector.validar(v)
             elif k == "ntfy_reglas_tickers":
                 ok[k] = _normalizar_reglas(v)
             elif k == "ntfy_mov_direccion":

@@ -8,7 +8,6 @@ import {
   Group,
   Loader,
   MultiSelect,
-  NumberInput,
   PasswordInput,
   Radio,
   SegmentedControl,
@@ -21,7 +20,10 @@ import { ErrorApi, cambiarTemaNtfy } from '../api/cliente';
 import type { NotificacionesAjustesResponse } from '../api/tipos';
 import { BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache } from '../cache/useTickerCache';
+import { SelectorSectores } from '../sectores/SelectorSectores';
+import { filtrarPorSector, POR_SECTOR, useSectores } from '../sectores/sectores';
 import { MARCOS, type Valores } from './campos';
+import { CampoNumero } from '../util/CampoNumero';
 
 interface Props {
   marco: string;
@@ -38,14 +40,14 @@ interface Props {
   replayActivo?: boolean;
 }
 
-const ALCANCES_AVISO = ['General', 'Solo favoritos', 'Activos específicos'] as const;
+const ALCANCES_AVISO = ['General', 'Solo favoritos', POR_SECTOR, 'Activos específicos'] as const;
 const TIPOS_SENAL = ['Ambas', 'Solo COMPRA', 'Solo VENTA'] as const;
 const DIRECCIONES_MOV = [
   { value: 'Ambas', label: 'Ambas' },
   { value: 'Solo subidas', label: 'Solo subidas 📈' },
   { value: 'Solo caídas', label: 'Solo caídas 📉' },
 ] as const;
-const ALCANCES_MOV = ['Todos', 'Solo favoritos', 'Activos específicos'] as const;
+const ALCANCES_MOV = ['Todos', 'Solo favoritos', POR_SECTOR, 'Activos específicos'] as const;
 // Textos de ayuda de la barra lateral de Streamlit (`ui/sidebar_alertas_ntfy.py`).
 const AYUDA_MARCOS_MOVIMIENTO =
   'Cada marco mide el movimiento en su propio tiempo, con su porcentaje:\n\n' +
@@ -81,26 +83,33 @@ function AlcanceAviso({
   etiquetaAria,
   alcance,
   tickers,
+  sectores,
   tipo,
   conTipo,
   opcionesActivos,
   activosVivos,
+  activosSector,
   deshabilitado,
   onAlcance,
   onTickers,
+  onSectores,
   onTipo,
 }: {
   prefijo: string;
   etiquetaAria: string;
   alcance: string;
   tickers: string[];
+  sectores: string[];
   tipo?: string;
   conTipo: boolean;
   opcionesActivos: string[];
   activosVivos?: string[];
+  /** Activos que se reparten por sector. */
+  activosSector: string[];
   deshabilitado: boolean;
   onAlcance: (v: string) => void;
   onTickers: (v: string[]) => void;
+  onSectores: (v: string[]) => void;
   onTipo?: (v: string) => void;
 }) {
   const opciones = Array.from(new Set([...opcionesActivos, ...tickers]));
@@ -128,6 +137,16 @@ function AlcanceAviso({
           ))}
         </Stack>
       </Radio.Group>
+      {alcance === POR_SECTOR && (
+        <SelectorSectores
+          tickers={activosSector}
+          sectores={sectores}
+          onCambio={onSectores}
+          disabled={deshabilitado}
+          ariaLabel={`Sectores (${etiquetaAria})`}
+          detalle
+        />
+      )}
       {alcance === 'Activos específicos' && (
         <>
           <Group gap={6} align="flex-end" wrap="nowrap">
@@ -283,13 +302,24 @@ export function SeccionNotificaciones({
     onAplicar: (tks) => onCambioMarco({ ntfy_mov_tickers: tks }),
   });
 
+  const posAlcance = String(g.ntfy_pos_alcance ?? 'General');
+  const mapaSectores = useSectores(posActiva && posAlcance === POR_SECTOR);
+
   if (cargando && !meta) return <Loader size="sm" />;
 
-  const posAlcance = String(g.ntfy_pos_alcance ?? 'General');
   const posTickers = (g.ntfy_pos_tickers as string[] | undefined) ?? [];
+  const posSectores = (g.ntfy_pos_sectores as string[] | undefined) ?? [];
+  const posAvisados =
+    posAlcance === 'Solo favoritos'
+      ? favoritos
+      : posAlcance === POR_SECTOR
+        ? mapaSectores
+          ? filtrarPorSector(tickersPos, posSectores, mapaSectores, true)
+          : tickersPos
+        : posTickers;
   const posSinAviso =
     posActiva && posAlcance !== 'General'
-      ? tickersPos.filter((t) => !(posAlcance === 'Solo favoritos' ? favoritos : posTickers).includes(t))
+      ? tickersPos.filter((t) => !posAvisados.includes(t))
       : [];
 
   return (
@@ -441,6 +471,8 @@ export function SeccionNotificaciones({
           etiquetaAria="desaceleración"
           alcance={String(m.ntfy_desac_alcance ?? 'General')}
           tickers={(m.ntfy_desac_tickers as string[] | undefined) ?? []}
+          sectores={(m.ntfy_desac_sectores as string[] | undefined) ?? []}
+          activosSector={radar}
           tipo={String(m.ntfy_desac_tipo ?? 'Ambas')}
           conTipo
           opcionesActivos={disponibles}
@@ -448,6 +480,7 @@ export function SeccionNotificaciones({
           deshabilitado={deshabMarco}
           onAlcance={(v) => onCambioMarco({ ntfy_desac_alcance: v })}
           onTickers={(v) => onCambioMarco({ ntfy_desac_tickers: v })}
+          onSectores={(v) => onCambioMarco({ ntfy_desac_sectores: v })}
           onTipo={(v) => onCambioMarco({ ntfy_desac_tipo: v })}
         />
       )}
@@ -474,6 +507,8 @@ export function SeccionNotificaciones({
               etiquetaAria="divergencia"
               alcance={String(m.ntfy_diverg_alcance ?? 'General')}
               tickers={(m.ntfy_diverg_tickers as string[] | undefined) ?? []}
+              sectores={(m.ntfy_diverg_sectores as string[] | undefined) ?? []}
+              activosSector={radar}
               tipo={String(m.ntfy_diverg_tipo ?? 'Ambas')}
               conTipo
               opcionesActivos={disponibles}
@@ -481,6 +516,7 @@ export function SeccionNotificaciones({
               deshabilitado={deshabMarco}
               onAlcance={(v) => onCambioMarco({ ntfy_diverg_alcance: v })}
               onTickers={(v) => onCambioMarco({ ntfy_diverg_tickers: v })}
+              onSectores={(v) => onCambioMarco({ ntfy_diverg_sectores: v })}
               onTipo={(v) => onCambioMarco({ ntfy_diverg_tipo: v })}
             />
           )}
@@ -502,11 +538,14 @@ export function SeccionNotificaciones({
             etiquetaAria="posiciones"
             alcance={posAlcance}
             tickers={posTickers}
+            sectores={posSectores}
+            activosSector={[...tickersPos, ...radar]}
             conTipo={false}
             opcionesActivos={Array.from(new Set([...tickersPos, ...disponibles]))}
             deshabilitado={deshabSenales}
             onAlcance={(v) => onCambioGeneral({ ntfy_pos_alcance: v })}
             onTickers={(v) => onCambioGeneral({ ntfy_pos_tickers: v })}
+            onSectores={(v) => onCambioGeneral({ ntfy_pos_sectores: v })}
           />
           {posSinAviso.length > 0 && (
             <Text size="xs" c="yellow">
@@ -542,6 +581,16 @@ export function SeccionNotificaciones({
         </Stack>
       </Radio.Group>
 
+      {alcanceSenal === POR_SECTOR ? (
+        <SelectorSectores
+          tickers={radar}
+          sectores={(m.ntfy_sectores as string[] | undefined) ?? []}
+          onCambio={(v) => onCambioMarco({ ntfy_sectores: v })}
+          disabled={deshabAlcance}
+          ariaLabel={`Sectores (${marco})`}
+          detalle
+        />
+      ) : null}
       {alcanceSenal === 'Activos específicos' ? (
         <Stack gap={6}>
           <Group gap={6} align="flex-end" wrap="nowrap">
@@ -652,7 +701,7 @@ export function SeccionNotificaciones({
               ))}
             </Stack>
           </Radio.Group>
-          <NumberInput
+          <CampoNumero
             key={`ntfy_mov_pct_${marco}`}
             label={
               <Tooltip label={AYUDA_MARCOS_MOVIMIENTO} multiline w={340} withArrow openDelay={400} style={{ whiteSpace: 'pre-line' }}>
@@ -666,10 +715,8 @@ export function SeccionNotificaciones({
             fixedDecimalScale
             disabled={deshabMarco}
             value={movPctActual}
-            onChange={(v) => {
-              if (v === '' || v === null || v === undefined) return;
-              const n = Number(v);
-              if (Number.isFinite(n) && n >= 1) {
+            onChange={(n) => {
+              if (n >= 1) {
                 const ajustado = Math.max(1, Math.round(n * 2) / 2);
                 onCambioGeneral({ ntfy_mov_pct: { ...movPctMap, [marco]: ajustado } });
               }
@@ -695,6 +742,16 @@ export function SeccionNotificaciones({
               ))}
             </Stack>
           </Radio.Group>
+          {movAlc === POR_SECTOR && (
+            <SelectorSectores
+              tickers={radar}
+              sectores={(m.ntfy_mov_sectores as string[] | undefined) ?? []}
+              onCambio={(v) => onCambioMarco({ ntfy_mov_sectores: v })}
+              disabled={deshabMarco}
+              ariaLabel="Sectores (movimientos fuertes)"
+              detalle
+            />
+          )}
           {movAlc === 'Activos específicos' && (
             <>
               <Group gap={6} align="flex-end" wrap="nowrap">

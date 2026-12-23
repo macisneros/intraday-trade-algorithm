@@ -11,6 +11,8 @@ import json
 import numpy as np
 import pandas as pd
 
+from nucleo import alcance_sector
+
 MARCOS_MOVIMIENTO = ("5m", "15m", "1h", "4h", "1D", "1W")
 MINUTOS_MARCO = {"5m": 5, "15m": 15, "1h": 60, "4h": 240}
 PCT_DEFECTO = {"5m": 1.0, "15m": 2.0, "1h": 3.0, "4h": 4.0, "1D": 5.0, "1W": 8.0}
@@ -21,7 +23,7 @@ GRUPO_MARCO = {"5m": "I", "15m": "I", "1h": "I", "4h": "H", "1D": "D", "1W": "W"
 PCT_MIN, PCT_PASO = 1.0, 0.5
 MARCOS_DEFECTO = ("15m", "1D")
 DIRECCIONES_MOVIMIENTO = ("Ambas", "Solo subidas", "Solo caídas")
-ALCANCES_MOVIMIENTO = ("Todos", "Solo favoritos", "Activos específicos")
+ALCANCES_MOVIMIENTO = ("Todos", "Solo favoritos", "Activos específicos", alcance_sector.POR_SECTOR)
 
 # Una vela de 5m más vieja que esto (mercado cerrado, datos atrasados) no genera avisos.
 MINUTOS_MAX_ANTIGUEDAD = 20
@@ -35,6 +37,7 @@ CLAVES_CFG = (
     "ntfy_mov_pct",
     "ntfy_mov_alcance",
     "ntfy_mov_tickers",
+    "ntfy_mov_sectores",
 )
 
 
@@ -90,6 +93,7 @@ def normalizar_config(origen: dict | None) -> dict:
         "ntfy_mov_pct": normalizar_pct(o.get("ntfy_mov_pct")),
         "ntfy_mov_alcance": alcance if alcance in ALCANCES_MOVIMIENTO else "Todos",
         "ntfy_mov_tickers": list(dict.fromkeys(str(t).strip().upper() for t in tickers if str(t).strip())),
+        "ntfy_mov_sectores": alcance_sector.normalizar(o.get("ntfy_mov_sectores")),
     }
 
 

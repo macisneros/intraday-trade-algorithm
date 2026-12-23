@@ -12,7 +12,7 @@ import pandas as pd
 MARCOS_INTRADIA = ["5m", "15m", "1h"]
 MARCOS_SWING = ["4h", "1D", "1W"]
 OPCIONES_MARCO = MARCOS_INTRADIA + MARCOS_SWING
-OPCIONES_FILTRO_FILAS = ["Todos los activos", "Solo favoritos", "Activos en específico"]
+OPCIONES_FILTRO_FILAS = ["Todos los activos", "Solo favoritos", "Activos en específico", "Por sector"]
 OPCIONES_ORDEN_HEATMAPS = (
     "Sin ordenamiento",
     "Mayor cantidad de métricas en verde",

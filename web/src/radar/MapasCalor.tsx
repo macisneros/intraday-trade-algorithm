@@ -17,6 +17,8 @@ import { guardarAjustes, obtenerConfig } from '../api/cliente';
 import type { FilaRadar } from '../api/tipos';
 import { BarraGuardarCache, BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache } from '../cache/useTickerCache';
+import { SelectorSectores } from '../sectores/SelectorSectores';
+import { filtrarPorSector, POR_SECTOR, useSectores } from '../sectores/sectores';
 
 interface Props {
   colsEst: string[];
@@ -29,7 +31,7 @@ interface Props {
   calculando?: boolean;
 }
 
-const MODOS_FILAS = ['Todos los activos', 'Solo favoritos', 'Activos en específico'] as const;
+const MODOS_FILAS = ['Todos los activos', 'Solo favoritos', POR_SECTOR, 'Activos en específico'] as const;
 const CRITERIOS_ORDEN = [
   'Sin ordenamiento',
   'Mayor cantidad de métricas en verde',
@@ -121,6 +123,8 @@ function TablaHeatmap({ titulo, cols, filas }: { titulo: string; cols: string[];
 export const MapasCalor = memo(function MapasCalor({ colsEst, filasEst, colsInd, filasInd, favoritos, tickersCacheFallback, calculando = false }: Props) {
   const [modo, setModo] = useState<string>('Todos los activos');
   const [especificos, setEspecificos] = useState<string[]>([]);
+  const [sectores, setSectores] = useState<string[]>([]);
+  const mapaSectores = useSectores(modo === POR_SECTOR);
   const [orden, setOrden] = useState<string>('Sin ordenamiento');
   const [borrador, setBorrador] = useState<string[]>([]);
   const [subconjuntos, setSubconjuntos] = useState<string[][]>([]);
@@ -140,6 +144,9 @@ export const MapasCalor = memo(function MapasCalor({ colsEst, filasEst, colsInd,
           }
           if (Array.isArray(c.filtro_filas_especificos)) {
             setEspecificos(c.filtro_filas_especificos.map(String));
+          }
+          if (Array.isArray(c.filtro_filas_sectores)) {
+            setSectores(c.filtro_filas_sectores.map(String));
           }
           if (typeof c.hm_orden_metricas === 'string' && (CRITERIOS_ORDEN as readonly string[]).includes(c.hm_orden_metricas)) {
             setOrden(c.hm_orden_metricas);
@@ -167,6 +174,7 @@ export const MapasCalor = memo(function MapasCalor({ colsEst, filasEst, colsInd,
   const persistirFiltros = (parcial: {
     modo?: string;
     especificos?: string[];
+    sectores?: string[];
     orden?: string;
     subconjuntos?: string[][];
   }) => {
@@ -179,6 +187,7 @@ export const MapasCalor = memo(function MapasCalor({ colsEst, filasEst, colsInd,
       compartidos: {
         filtro_filas_modo: m,
         filtro_filas_especificos: e,
+        filtro_filas_sectores: parcial.sectores ?? sectores,
         hm_orden_metricas: o,
         hm_subconjuntos_estados: s,
         hm_filtro_estados_activo: s.length > 0,
@@ -240,6 +249,9 @@ export const MapasCalor = memo(function MapasCalor({ colsEst, filasEst, colsInd,
       const ordenEsp = especificos.map((t) => t.toUpperCase());
       const porTk = new Map(pares.filter((p) => espSet.has(p.tk)).map((p) => [p.tk, p]));
       pares = ordenEsp.map((t) => porTk.get(t)).filter((x): x is { tk: string; est: FilaRadar; ind: FilaRadar } => Boolean(x));
+    } else if (modo === POR_SECTOR && mapaSectores) {
+      const delSector = new Set(filtrarPorSector(pares.map((p) => p.tk), sectores, mapaSectores));
+      pares = pares.filter((p) => delSector.has(p.tk));
     }
 
     if (subconjuntos.length > 0) {
@@ -281,7 +293,7 @@ export const MapasCalor = memo(function MapasCalor({ colsEst, filasEst, colsInd,
     }
 
     return pares;
-  }, [filasEst, mapaInd, favoritos, especificos, modo, subconjuntos, colsEst, colsInd, orden]);
+  }, [filasEst, mapaInd, favoritos, especificos, modo, sectores, mapaSectores, subconjuntos, colsEst, colsInd, orden]);
 
   const porPagina = tamano === 'Ver todas las filas' ? Math.max(1, paresFiltrados.length) : Number(tamano);
   const totalPaginas = Math.max(1, Math.ceil(paresFiltrados.length / porPagina));
@@ -294,6 +306,10 @@ export const MapasCalor = memo(function MapasCalor({ colsEst, filasEst, colsInd,
       ? 'Todavía no hay favoritos marcados para mostrar en los mapas de calor.'
       : modo === 'Activos en específico' && especificos.length === 0
         ? 'Selecciona al menos un activo en el filtro de los mapas de calor.'
+        : modo === POR_SECTOR && !mapaSectores
+          ? '⏳ Cargando sectores…'
+          : modo === POR_SECTOR && sectores.length === 0
+            ? 'Selecciona al menos un sector en el filtro de los mapas de calor.'
         : paresFiltrados.length === 0
           ? 'No hay filas que coincidan con los filtros seleccionados en los mapas de calor.'
           : null;
@@ -316,6 +332,19 @@ export const MapasCalor = memo(function MapasCalor({ colsEst, filasEst, colsInd,
           }}
           allowDeselect={false}
         />
+        {modo === POR_SECTOR && (
+          <SelectorSectores
+            tickers={disponibles}
+            sectores={sectores}
+            onCambio={(v) => {
+              setSectores(v);
+              setPagina(1);
+              persistirFiltros({ sectores: v });
+            }}
+            ariaLabel="Sectores de los mapas de calor"
+            w={240}
+          />
+        )}
         {modo === 'Activos en específico' && (
           <Group gap={4} align="flex-end" wrap="nowrap">
             <MultiSelect

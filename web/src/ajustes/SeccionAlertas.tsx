@@ -7,7 +7,6 @@ import {
   Divider,
   Group,
   Loader,
-  NumberInput,
   Paper,
   Select,
   Stack,
@@ -22,6 +21,7 @@ import {
   reactivarAlertaPrecio,
 } from '../api/cliente';
 import type { AlertaPrecioItem, AlertasPrecioResponse } from '../api/tipos';
+import { CampoNumero } from '../util/CampoNumero';
 
 interface Props {
   activasOn: boolean;
@@ -267,7 +267,7 @@ export function SeccionAlertas({
           )}
 
           <Group gap="xs" align="flex-end" wrap="nowrap">
-            <NumberInput
+            <CampoNumero
               label="Precio Obj. ($)"
               min={0.01}
               step={0.5}
@@ -375,7 +375,7 @@ export function SeccionAlertas({
                           size="xs"
                           w={72}
                         />
-                        <NumberInput
+                        <CampoNumero
                           label="Precio ($)"
                           min={0.01}
                           step={0.5}
@@ -469,7 +469,7 @@ export function SeccionAlertas({
                           size="xs"
                           w={72}
                         />
-                        <NumberInput
+                        <CampoNumero
                           label="Precio ($)"
                           min={0.01}
                           step={0.5}

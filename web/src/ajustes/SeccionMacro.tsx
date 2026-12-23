@@ -4,7 +4,6 @@ import {
   Divider,
   Group,
   MultiSelect,
-  NumberInput,
   Paper,
   Select,
   Stack,
@@ -16,6 +15,7 @@ import type { EventoMacro, MacroResponse } from '../api/tipos';
 import { BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache } from '../cache/useTickerCache';
 import { cambiosDeEscena, type Valores } from './campos';
+import { CampoNumero } from '../util/CampoNumero';
 
 interface Props {
   valores: Valores;
@@ -161,7 +161,7 @@ export function SeccionMacro({ valores: v, meta, onCambio, errores }: Props) {
       <Text size="xs" c="dimmed">
         📅 Los eventos se ven y editan en la pestaña <b>Eventos</b>, en el borde derecho (activos: {activas}).
       </Text>
-      <NumberInput
+      <CampoNumero
         label="Minutos antes y después del evento"
         min={5}
         max={60}
@@ -174,7 +174,7 @@ export function SeccionMacro({ valores: v, meta, onCambio, errores }: Props) {
         }}
         error={errores.ventana_macro_min}
       />
-      <NumberInput
+      <CampoNumero
         label="Fuerza de señal durante evento"
         description="0.20 = muy cauteloso, 1.00 = normal, 1.20 = refuerza la confluencia."
         min={0.2}

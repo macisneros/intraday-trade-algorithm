@@ -7,7 +7,6 @@ import {
   Divider,
   Group,
   Loader,
-  NumberInput,
   Paper,
   Select,
   SimpleGrid,
@@ -23,6 +22,7 @@ import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { renderAyuda } from '../radar/AyudaMarkdown';
 import { type BinCalibracion, type CalibracionResponse, type TramoFactor } from '../api/tipos';
 import { METODOS_SL, camposDeMetodo } from '../ajustes/campos';
+import { CampoNumero } from '../util/CampoNumero';
 
 const SENTINEL_ACTUAL = '__ACTUAL__';
 
@@ -451,7 +451,7 @@ export function PanelCalibracion({
               { value: 'historial', label: 'Solo historial grabado (CSV)' },
             ]}
           />
-          <NumberInput
+          <CampoNumero
             size="xs"
             label="Objetivo (+R)"
             w={105}
@@ -563,7 +563,7 @@ export function PanelCalibracion({
                         w={220}
                       />
                       {visSl.multAtr && (
-                        <NumberInput
+                        <CampoNumero
                           size="xs"
                           label="Mult. ATR"
                           min={0.25}
@@ -576,7 +576,7 @@ export function PanelCalibracion({
                         />
                       )}
                       {visSl.pctFijo && (
-                        <NumberInput
+                        <CampoNumero
                           size="xs"
                           label="SL fijo (%)"
                           min={0.05}
@@ -589,7 +589,7 @@ export function PanelCalibracion({
                         />
                       )}
                       {visSl.lookback && (
-                        <NumberInput
+                        <CampoNumero
                           size="xs"
                           label="Lookback"
                           min={5}
@@ -601,7 +601,7 @@ export function PanelCalibracion({
                         />
                       )}
                       {visSl.multRango && (
-                        <NumberInput
+                        <CampoNumero
                           size="xs"
                           label={visSl.etiquetaMultRango}
                           min={0.1}
@@ -624,7 +624,7 @@ export function PanelCalibracion({
                             allowDeselect={false}
                             w={78}
                           />
-                          <NumberInput
+                          <CampoNumero
                             size="xs"
                             label={`Piso (${String(slCfgEdit.tipo_piso_sl ?? '%')})`}
                             min={0}
@@ -646,7 +646,7 @@ export function PanelCalibracion({
                         allowDeselect={false}
                         w={78}
                       />
-                      <NumberInput
+                      <CampoNumero
                         size="xs"
                         label={`Delta (${String(slCfgEdit.tipo_delta_sl ?? '%')})`}
                         min={0}

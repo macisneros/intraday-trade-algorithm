@@ -254,6 +254,7 @@ def _construir_estado_replay(marco: str | None = None) -> dict[str, Any]:
             "etiqueta_salto": etq_salto,
             "grabar_retro_alcance": str(cfg.get("grabar_retro_alcance", "Todos los activos") or "Todos los activos"),
             "grabar_retro_tickers": list(cfg.get("grabar_retro_tickers") or []),
+            "grabar_retro_sectores": list(cfg.get("grabar_retro_sectores") or []),
             "grabar_direccion": str(cfg.get("grabar_direccion", "Ambos") or "Ambos"),
             "n_senales_guardadas": n_senales,
             "en_curso": bool(marcos_act),
@@ -279,6 +280,7 @@ class ActualizarReplayPayload(BaseModel):
     retro_volver_vivo: bool | None = None
     grabar_retro_alcance: str | None = None
     grabar_retro_tickers: list[str] | None = None
+    grabar_retro_sectores: list[str] | None = None
     grabar_direccion: str | None = None
 
 
@@ -290,7 +292,17 @@ class IniciarRetroPayload(BaseModel):
     incluir_desde: bool = True
     alcance: str = "Todos los activos"
     tickers: list[str] = Field(default_factory=list)
+    sectores: list[str] = Field(default_factory=list)
     direccion: str | None = None
+
+
+def _validar_sectores(raw: list[str]) -> list[str]:
+    from nucleo import alcance_sector
+
+    try:
+        return alcance_sector.validar(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"Sectores: {exc}") from exc
 
 
 @router.get("/replay/estado")
@@ -356,6 +368,8 @@ def _ejecutar_paso_retro(
         str(cfg.get("grabar_retro_alcance", "Todos los activos") or "Todos los activos"),
         tickers_especificos=list(cfg.get("grabar_retro_tickers") or []),
         favoritos=list(cfg.get("favoritos_ejecucion") or []),
+        sectores=cfg.get("grabar_retro_sectores"),
+        radar=cfg.get("tickers"),
     )
     if tickers_perm is not None and len(tickers_perm) == 0:
         return None
@@ -425,10 +439,12 @@ def actualizar_estado_replay(payload: ActualizarReplayPayload, request: Request)
         "Todos los activos",
         "Favoritos",
         "Activos específicos",
+        "Por sector",
     ):
         raise HTTPException(status_code=422, detail="Alcance retrospectivo no válido.")
     if payload.grabar_direccion is not None and payload.grabar_direccion not in ("Ambos", "Compras", "Ventas"):
         raise HTTPException(status_code=422, detail="Dirección no válida.")
+    retro_sectores = None if payload.grabar_retro_sectores is None else _validar_sectores(payload.grabar_retro_sectores)
     retro_tickers_norm = None
     if payload.grabar_retro_tickers is not None:
         try:
@@ -475,6 +491,8 @@ def actualizar_estado_replay(payload: ActualizarReplayPayload, request: Request)
             cfg["grabar_retro_alcance"] = payload.grabar_retro_alcance
         if retro_tickers_norm is not None:
             cfg["grabar_retro_tickers"] = retro_tickers_norm
+        if retro_sectores is not None:
+            cfg["grabar_retro_sectores"] = retro_sectores
         if payload.grabar_direccion is not None:
             cfg["grabar_direccion"] = payload.grabar_direccion
 
@@ -634,7 +652,8 @@ def iniciar_grabacion_retro(payload: IniciarRetroPayload, request: Request) -> d
     else:
         marcos_ped = [normalizar_marco_o_404(payload.marco)]
 
-    if payload.alcance not in ("Todos los activos", "Favoritos", "Activos específicos"):
+    sectores = _validar_sectores(payload.sectores)
+    if payload.alcance not in ("Todos los activos", "Favoritos", "Activos específicos", "Por sector"):
         raise HTTPException(status_code=422, detail="Alcance no válido.")
     if payload.direccion is not None and payload.direccion not in ("Ambos", "Compras", "Ventas"):
         raise HTTPException(status_code=422, detail="Dirección no válida.")
@@ -652,6 +671,8 @@ def iniciar_grabacion_retro(payload: IniciarRetroPayload, request: Request) -> d
         cfg_g["grabar_retro_tickers"] = config_escritura._normalizar_tickers_opcionales(
             "grabar_retro_tickers", payload.tickers
         )
+        if payload.alcance == "Por sector":
+            cfg_g["grabar_retro_sectores"] = sectores
         if payload.direccion is not None:
             cfg_g["grabar_direccion"] = payload.direccion
         config_persistencia.guardar_configuracion(cfg_g)
@@ -662,12 +683,14 @@ def iniciar_grabacion_retro(payload: IniciarRetroPayload, request: Request) -> d
         payload.alcance,
         tickers_especificos=payload.tickers,
         favoritos=favoritos,
+        sectores=sectores,
+        radar=cfg.get("tickers"),
     )
     if tickers_perm is not None and len(tickers_perm) == 0:
         raise HTTPException(
             status_code=422,
             detail=(
-                "No hay activos seleccionados para grabar (elige al menos uno o agrega favoritos al Radar)."
+                "No hay activos seleccionados para grabar (elige al menos uno, un sector con activos o agrega favoritos al Radar)."
             ),
         )
 

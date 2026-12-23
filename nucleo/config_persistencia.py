@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 import config
 from escritura_atomica import escribir_texto_atomico
-from nucleo import alcances_avisos, config_por_marco, movimientos_fuertes
+from nucleo import alcance_sector, alcances_avisos, config_por_marco, movimientos_fuertes
 from nucleo.config_schema import (
     ALCANCES_NTFY_VALIDOS,
     CONDICIONES_ALERTA_VALIDAS,
@@ -161,6 +161,10 @@ def cargar_configuracion() -> dict:
             cfg["filtro_filas_modo"] = mapa["filtro_filas_modo"]
         if "filtro_filas_especificos" in mapa:
             cfg["filtro_filas_especificos"] = _parsear_lista_tickers(mapa["filtro_filas_especificos"])
+        # Sectores elegidos en cada alcance «Por sector».
+        for _k_sec in alcance_sector.CLAVES_CFG:
+            if _k_sec in mapa:
+                cfg[_k_sec] = alcance_sector.normalizar(mapa[_k_sec])
         if "hm_filtro_estados_activo" in mapa:
             cfg["hm_filtro_estados_activo"] = _parsear_bool(
                 mapa["hm_filtro_estados_activo"], cfg["hm_filtro_estados_activo"]
@@ -552,6 +556,7 @@ def cargar_configuracion() -> dict:
                 "Todos los activos",
                 "Favoritos",
                 "Activos específicos",
+                alcance_sector.POR_SECTOR,
             ):
                 cfg[_k_alc] = str(mapa[_k_alc]).strip()
         if "grabar_direccion" in mapa and str(mapa["grabar_direccion"]).strip() in (
@@ -1091,6 +1096,10 @@ def filas_configuracion(params: dict, efectos: bool = True, *, session_state=Non
         {"parametro": "favoritos_ejecucion", "valor": ",".join(favoritos_guardar)},
         {"parametro": "filtro_filas_modo", "valor": filtro_modo_guardar},
         {"parametro": "filtro_filas_especificos", "valor": ",".join(filtro_esp_guardar)},
+        *(
+            {"parametro": k, "valor": ",".join(alcance_sector.normalizar(params.get(k, ss.get(k))))}
+            for k in alcance_sector.CLAVES_CFG
+        ),
         {"parametro": "hm_filtro_estados_activo", "valor": str(hm_activo_guardar)},
         {"parametro": "hm_chk_long_alcista", "valor": str(hm_long_guardar)},
         {"parametro": "hm_chk_neutral", "valor": str(hm_neutral_guardar)},
@@ -1802,6 +1811,7 @@ def filas_configuracion(params: dict, efectos: bool = True, *, session_state=Non
         {"parametro": "ntfy_mov_pct", "valor": json.dumps(mov_guardar["ntfy_mov_pct"])},
         {"parametro": "ntfy_mov_alcance", "valor": mov_guardar["ntfy_mov_alcance"]},
         {"parametro": "ntfy_mov_tickers", "valor": ",".join(mov_guardar["ntfy_mov_tickers"])},
+        {"parametro": "ntfy_mov_sectores", "valor": ",".join(mov_guardar["ntfy_mov_sectores"])},
         {
             "parametro": "condiciones_cierre_default",
             "valor": json.dumps(cond_pos_guardar, ensure_ascii=False),

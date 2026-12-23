@@ -99,6 +99,7 @@ SECCIONES_PRESET: dict[str, dict] = {
         "claves": (
             "filtro_filas_modo",
             "filtro_filas_especificos",
+            "filtro_filas_sectores",
             "hm_filtro_estados_activo",
             "hm_chk_long_alcista",
             "hm_chk_neutral",
@@ -231,6 +232,7 @@ SECCIONES_PRESET: dict[str, dict] = {
             "ntfy_tipo_senal",
             "ntfy_tickers_especificos",
             "ntfy_reglas_tickers",
+            "ntfy_sectores",
             *alcances_avisos.CLAVES_CFG,
             "ntfy_mov_activo",
             "ntfy_mov_direccion",
@@ -238,6 +240,7 @@ SECCIONES_PRESET: dict[str, dict] = {
             "ntfy_mov_pct",
             "ntfy_mov_alcance",
             "ntfy_mov_tickers",
+            "ntfy_mov_sectores",
         ),
     },
     "alertas": {

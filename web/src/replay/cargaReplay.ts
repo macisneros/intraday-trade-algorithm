@@ -51,7 +51,7 @@ export function pestanasQueEsperan(url: string): readonly string[] | null {
   if (ruta === '/api/portafolio') return ['portafolio'];
   if (ruta === '/api/senales' || ruta === '/api/senales/calibracion') return ['senales'];
   if (ruta === '/api/posiciones/vista') return ['posiciones'];
-  if (/^\/api\/(barrido|senales|posiciones|notificaciones|salud|presets|ajustes)(\/|$)/.test(ruta)) return [];
+  if (/^\/api\/(barrido|senales|posiciones|notificaciones|salud|presets|ajustes|sectores)(\/|$)/.test(ruta)) return [];
   return null;
 }
 

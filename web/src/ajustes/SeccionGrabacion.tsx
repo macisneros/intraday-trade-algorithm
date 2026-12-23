@@ -2,11 +2,14 @@ import { Group, MultiSelect, Radio, Stack, Switch, Text } from '@mantine/core';
 import { useHayCapaBloqueo } from '../util/useHayCapaBloqueo';
 import { BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache } from '../cache/useTickerCache';
+import { SelectorSectores } from '../sectores/SelectorSectores';
+import { POR_SECTOR } from '../sectores/sectores';
 
 interface Props {
   grabarSenales: boolean;
   alcanceVivo: string;
   tickersVivo: string[];
+  sectoresVivo: string[];
   direccion: string;
   tickersRadar: string[];
   favoritos: string[];
@@ -14,13 +17,14 @@ interface Props {
   onCambio: (parcial: Record<string, unknown>) => void;
 }
 
-const ALCANCES = ['Todos los activos', 'Favoritos', 'Activos específicos'] as const;
+const ALCANCES = ['Todos los activos', 'Favoritos', POR_SECTOR, 'Activos específicos'] as const;
 const DIRECCIONES = ['Ambos', 'Compras', 'Ventas'] as const;
 
 export function SeccionGrabacion({
   grabarSenales,
   alcanceVivo,
   tickersVivo,
+  sectoresVivo,
   direccion,
   tickersRadar,
   favoritos,
@@ -88,6 +92,16 @@ export function SeccionGrabacion({
         </Text>
       )}
 
+      {alcanceVivo === POR_SECTOR && (
+        <SelectorSectores
+          tickers={tickersRadar}
+          sectores={sectoresVivo}
+          onCambio={(v) => onCambio({ grabar_vivo_sectores: v })}
+          ariaLabel="Sectores a grabar en vivo"
+          detalle
+        />
+      )}
+
       {alcanceVivo === 'Activos específicos' && (
         <>
           <Group gap={6} align="flex-end" wrap="nowrap">
@@ -124,7 +138,9 @@ export function SeccionGrabacion({
                   ? `⭐ Favoritos (${favoritos.length})`
                   : alcanceVivo === 'Activos específicos'
                     ? `Específicos (${tickersVivo.length})`
-                    : 'Todos'
+                    : alcanceVivo === POR_SECTOR
+                      ? sectoresVivo.join(', ') || 'ningún sector'
+                      : 'Todos'
               }${direccion === 'Compras' ? ' · solo 🟢 Compras' : direccion === 'Ventas' ? ' · solo 🔴 Ventas' : ''}).`
             : '⏸️ Grabación en vivo apagada.'}
       </Text>

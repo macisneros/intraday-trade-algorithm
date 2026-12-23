@@ -38,6 +38,8 @@ import { useEventosWs } from '../api/useEventosWs';
 import { BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache } from '../cache/useTickerCache';
 import { TablaRadar } from '../radar/TablaRadar';
+import { SelectorSectores } from '../sectores/SelectorSectores';
+import { filtrarPorSector, POR_SECTOR, useSectores } from '../sectores/sectores';
 import { cuentaAtras, esMarcoDias, filaConEspacio, type GraficoInferior, type SenalGrafico, type VelaSupuesta } from './formato';
 import { GraficoVelas, type CapasGrafico } from './GraficoVelas';
 import { PanelVelaFantasma, type ResultadoFantasma } from './PanelVelaFantasma';
@@ -46,7 +48,7 @@ import { usePrecioEnVivo } from './usePrecioEnVivo';
 
 const CLAVE_PREFS = 'warren.grafico';
 const REFRESCO_MS = 60_000;
-const MODOS = ['Todos los activos', 'Favoritos', 'Lista personalizada'] as const;
+const MODOS = ['Todos los activos', 'Favoritos', POR_SECTOR, 'Lista personalizada'] as const;
 type Modo = (typeof MODOS)[number];
 // Respaldo si la API aún no manda `resumen_columnas` (mismo orden que Streamlit encima de la gráfica).
 const COLS_RESUMEN = ['Regimen', 'Setup', 'Divergencia', 'Ext_ATR', 'Espacio', 'Impulso', 'RVOL', 'ATR', 'Confluencia', 'Prob_1R', 'Veredicto'];
@@ -75,6 +77,7 @@ interface Prefs {
   modo: Modo;
   ticker: string;
   lista: string[];
+  sectores: string[];
   nivelesHtf: boolean;
   perfil: boolean;
   soloActivoAvisos: boolean;
@@ -91,6 +94,7 @@ const DEFECTO: Prefs = {
   modo: 'Todos los activos',
   ticker: '',
   lista: [],
+  sectores: [],
   nivelesHtf: true,
   perfil: false,
   soloActivoAvisos: false,
@@ -112,6 +116,7 @@ function prefsIniciales(): Prefs {
       modo: (MODOS as readonly string[]).includes(String(p.modo)) ? (p.modo as Modo) : DEFECTO.modo,
       ticker: typeof p.ticker === 'string' ? p.ticker : '',
       lista: Array.isArray(p.lista) ? p.lista.map(String) : [],
+      sectores: Array.isArray(p.sectores) ? p.sectores.map(String) : [],
       nivelesHtf: p.nivelesHtf ?? true,
       perfil: Boolean(p.perfil),
       soloActivoAvisos: Boolean(p.soloActivoAvisos),
@@ -217,11 +222,14 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   }, [marco, basico]);
 
   const todos = useMemo(() => (radar?.filas ?? []).map((f) => String(f.Ticker ?? '')).filter(Boolean), [radar]);
+  const mapaSectores = useSectores(!basico && prefs.modo === POR_SECTOR);
   const opciones = useMemo(() => {
     if (prefs.modo === 'Favoritos') return (radar?.favoritos ?? []).filter((t) => todos.includes(t));
     if (prefs.modo === 'Lista personalizada') return prefs.lista.filter((t) => todos.includes(t));
+    // Mientras llegan los sectores se ven todos: así no se cambia de activo.
+    if (prefs.modo === POR_SECTOR && mapaSectores) return filtrarPorSector(todos, prefs.sectores, mapaSectores);
     return todos;
-  }, [prefs.modo, prefs.lista, radar, todos]);
+  }, [prefs.modo, prefs.lista, prefs.sectores, mapaSectores, radar, todos]);
   useEffect(() => {
     const atender = () => {
       const p = tomarPeticionBarrido();
@@ -801,7 +809,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       <Group align="center" gap="md" wrap="wrap">
         {prefs.modo !== 'Todos los activos' ? (
           <Text size="xs" c="dimmed">
-            {prefs.modo === 'Favoritos' ? '⭐ Favoritos:' : 'Lista personalizada:'}
+            {prefs.modo === 'Favoritos' ? '⭐ Favoritos:' : prefs.modo === POR_SECTOR ? `${prefs.sectores.join(', ') || 'Por sector'}:` : 'Lista personalizada:'}
           </Text>
         ) : null}
         {opciones.length > 0 ? (
@@ -908,6 +916,17 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
                 </Text>
                 <SegmentedControl data={[...MODOS]} value={prefs.modo} onChange={(m) => cambiar({ modo: m as Modo })} aria-label="Modo de selección de activo" />
               </Stack>
+              {prefs.modo === POR_SECTOR ? (
+                <SelectorSectores
+                  tickers={todos}
+                  sectores={prefs.sectores}
+                  onCambio={(s) => {
+                    setOpcionesAbiertas(true); // que no se cierre a medio elegir, al dejar de estar vacía
+                    cambiar({ sectores: s });
+                  }}
+                  ariaLabel="Sectores del gráfico"
+                />
+              ) : null}
               {prefs.modo === 'Lista personalizada' ? (
                 <Group gap={6} align="flex-end" wrap="nowrap" style={{ flex: 1, minWidth: 260 }}>
                   <MultiSelect
@@ -1045,6 +1064,11 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       {!basico && prefs.modo === 'Favoritos' && radar && !opciones.length ? (
         <Alert color="blue" variant="light">
           No tienes activos en ⭐ Favoritos disponibles en este marco temporal. Puedes agregarlos en 1️⃣ Radar y Decisión.
+        </Alert>
+      ) : null}
+      {!basico && prefs.modo === POR_SECTOR && radar && !opciones.length ? (
+        <Alert color="blue" variant="light">
+          {prefs.sectores.length ? 'No hay activos de esos sectores en tu Radar.' : 'Selecciona uno o más sectores.'}
         </Alert>
       ) : null}
       {!basico && prefs.modo === 'Lista personalizada' && !opciones.length ? (

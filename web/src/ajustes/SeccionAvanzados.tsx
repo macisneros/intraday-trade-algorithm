@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
-import { Checkbox, Divider, Group, NumberInput, SegmentedControl, Stack, Switch, Text, Tooltip } from '@mantine/core';
+import { Checkbox, Divider, Group, SegmentedControl, Stack, Switch, Text, Tooltip } from '@mantine/core';
 import { MARCOS, type Valores } from './campos';
+import { CampoNumero } from '../util/CampoNumero';
 
 /** Mismo valor que usa Streamlit cuando el umbral no está personalizado. */
 export const UMBRAL_CONFLUENCIA_DEFAULT = 7;
@@ -69,7 +70,7 @@ export function SeccionAvanzados({
     ayuda?: string,
     sufijo?: string,
   ) => (
-    <NumberInput
+    <CampoNumero
       key={`${marco}_${clave}`}
       label={etiqueta}
       description={ayuda}

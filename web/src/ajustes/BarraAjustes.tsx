@@ -10,7 +10,6 @@ import {
   Divider,
   Group,
   Loader,
-  NumberInput,
   Paper,
   Progress,
   SegmentedControl,
@@ -62,6 +61,7 @@ import {
 } from './campos';
 import { esListaTextos, usePersistente } from '../util/usePersistente';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
+import { CampoNumero } from '../util/CampoNumero';
 
 interface Props {
   /** Se llama tras guardar, para que las pantallas vuelvan a pedir sus datos. */
@@ -765,7 +765,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                   onChange={(e) => setC('solo_velas_cerradas', e.currentTarget.checked)}
                 />
               </Campo>
-              <NumberInput
+              <CampoNumero
                 label="⏱️ Margen post-cierre (seg)"
                 description="Espera tras cada cierre de vela de 5m antes de descargar de Yahoo Finance."
                 min={5}
@@ -1029,7 +1029,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                   onChange={(e) => setC('gestion_riesgo_activa', e.currentTarget.checked)}
                 />
               </Campo>
-              <NumberInput
+              <CampoNumero
                 label="Capital de Cuenta ($)"
                 min={500}
                 max={5_000_000}
@@ -1041,7 +1041,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 onChange={(v) => siNum(v, (n) => setC('capital', n))}
                 error={err('capital')}
               />
-              <NumberInput
+              <CampoNumero
                 label="Riesgo Máximo por Operación (%)"
                 min={0.1}
                 max={15}
@@ -1060,7 +1060,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                   </Text>
                 </Alert>
               )}
-              <NumberInput
+              <CampoNumero
                 label="Exposición Máx. por Operación (%)"
                 description="Porcentaje máximo de tu efectivo que puedes invertir en una sola operación (10% a 100%)."
                 min={10}
@@ -1112,7 +1112,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 }))}
                 aria-label="Marco del stop"
               />
-              <NumberInput
+              <CampoNumero
                 key={`${marcoStop}_ratio_rr`}
                 label={`Ratio Riesgo / Beneficio (R:R) · ${marcoStop}`}
                 description="Objetivo en múltiplos de R (0.5 a 10.0 en pasos de 0.5). También fija el +R de la Prob. de Éxito."
@@ -1135,7 +1135,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 disabled={deshabRiesgo}
               />
               {vis.multAtr && (
-                <NumberInput
+                <CampoNumero
                   key={`${marcoStop}_mult_atr_sl`}
                   label="Multiplicador ATR (SL)"
                   min={0.25}
@@ -1149,7 +1149,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 />
               )}
               {vis.pctFijo && (
-                <NumberInput
+                <CampoNumero
                   key={`${marcoStop}_sl_pct_fijo`}
                   label="Distancia Fija SL (%)"
                   min={0.05}
@@ -1164,7 +1164,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 />
               )}
               {vis.lookback && (
-                <NumberInput
+                <CampoNumero
                   key={`${marcoStop}_lookback_estructura_sl`}
                   label="Velas de Referencia (Lookback)"
                   min={5}
@@ -1178,7 +1178,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 />
               )}
               {vis.multRango && (
-                <NumberInput
+                <CampoNumero
                   key={`${marcoStop}_mult_rango_sl`}
                   label={vis.etiquetaMultRango}
                   min={0.25}
@@ -1193,7 +1193,7 @@ export function BarraAjustes({ onGuardado }: Props) {
               )}
               {vis.piso && (
                 <Group gap="xs" align="flex-start" wrap="nowrap">
-                  <NumberInput
+                  <CampoNumero
                     key={`${marcoStop}_piso_sl_pct`}
                     label={stopActual.tipo_piso_sl === '$' ? 'Piso Mínimo SL ($)' : 'Piso Mínimo SL (%)'}
                     description="Piso mínimo aplicado a la distancia del Stop Loss."
@@ -1219,7 +1219,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 </Group>
               )}
               <Group gap="xs" align="flex-start" wrap="nowrap">
-                <NumberInput
+                <CampoNumero
                   key={`${marcoStop}_delta_sl_valor`}
                   label="Delta de Seguridad SL"
                   description="Margen extra sumado a la distancia base del Stop Loss."
@@ -1254,7 +1254,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 />
               </Campo>
               <Group gap="xs" align="flex-start" wrap="nowrap">
-                <NumberInput
+                <CampoNumero
                   label="Tope diario de pérdida"
                   min={0.1}
                   max={1_000_000}
@@ -1276,7 +1276,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                   style={{ flex: 1 }}
                 />
               </Group>
-              <NumberInput
+              <CampoNumero
                 label="Máx. pérdidas seguidas hoy (0 = sin tope)"
                 min={0}
                 max={20}
@@ -1308,7 +1308,7 @@ export function BarraAjustes({ onGuardado }: Props) {
 
               <Divider label="🧘 Disciplina" labelPosition="left" />
               <Campo ayuda="Cuenta las operaciones reales que abres hoy (hora NY; los cierres parciales cuentan como una). Al llegar al tope sale el aviso de límite diario y registrar otra pide confirmación. 0 = sin tope.">
-                <NumberInput
+                <CampoNumero
                   label="Máx. operaciones por día (0 = sin tope)"
                   min={0}
                   max={50}
@@ -1322,7 +1322,7 @@ export function BarraAjustes({ onGuardado }: Props) {
               </Campo>
               <Campo ayuda="Tras este número de pérdidas seguidas hoy se sugiere una pausa contada desde la última pérdida. No cierra el día: solo avisa en la cabecera y en «¿Qué hago ahora?». 0 = sin pausa.">
                 <Group gap="xs" align="flex-start" wrap="nowrap">
-                  <NumberInput
+                  <CampoNumero
                     label="Pausa tras pérdidas seguidas (0 = no)"
                     min={0}
                     max={20}
@@ -1334,7 +1334,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                     error={err('pausa_perdidas_seguidas')}
                     style={{ flex: 3 }}
                   />
-                  <NumberInput
+                  <CampoNumero
                     label="Minutos"
                     min={5}
                     max={240}
@@ -1349,7 +1349,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 </Group>
               </Campo>
               <Campo ayuda="Avisa en la cabecera cuando las posiciones abiertas del mismo sector y la misma dirección (p. ej. compras en NVDA, AMD y SMH) suman este % o más de tu riesgo abierto: se mueven casi a la vez, como una sola apuesta grande. Solo avisa. 0 = sin aviso.">
-                <NumberInput
+                <CampoNumero
                   label="Aviso de riesgo concentrado en un sector (%; 0 = no)"
                   min={0}
                   max={100}
@@ -1471,6 +1471,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 grabarSenales={Boolean(compartidos.grabar_senales)}
                 alcanceVivo={String(compartidos.grabar_vivo_alcance ?? 'Todos los activos')}
                 tickersVivo={(compartidos.grabar_vivo_tickers as string[]) ?? []}
+                sectoresVivo={(compartidos.grabar_vivo_sectores as string[]) ?? []}
                 direccion={String(compartidos.grabar_direccion ?? 'Ambos')}
                 tickersRadar={tickers}
                 favoritos={(config.favoritos_ejecucion as string[]) ?? []}

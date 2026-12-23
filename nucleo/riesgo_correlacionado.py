@@ -65,6 +65,12 @@ def pedir_sectores_en_fondo(tickers) -> None:
     threading.Thread(target=_tarea, name="sectores-posiciones", daemon=True).start()
 
 
+def descargando(tickers) -> bool:
+    """Si aún se está pidiendo a Yahoo el sector de alguno de estos activos."""
+    with _LOCK:
+        return any(str(t).strip().upper() in _EN_CURSO for t in tickers)
+
+
 def evaluar_concentracion(evaluaciones: list[dict] | None, sectores: dict[str, str], umbral_pct: float) -> dict | None:
     """Grupo (sector + dirección) con más riesgo abierto si supera `umbral_pct` del total; None si no hay aviso.
 

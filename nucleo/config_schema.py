@@ -19,10 +19,10 @@ from stop_loss_calculator import METODOS_SL_VALIDOS as _METODOS_SL_VALIDOS, norm
 
 
 MARCOS_VALIDOS = ["5m", "15m", "1h", "4h", "1D", "1W"]
-ALCANCES_NTFY_VALIDOS = ["General", "Solo favoritos", "Activos específicos"]
+ALCANCES_NTFY_VALIDOS = ["General", "Solo favoritos", "Activos específicos", "Por sector"]
 TIPOS_SENAL_NTFY_VALIDOS = ["Ambas", "Solo COMPRA", "Solo VENTA"]
 CONDICIONES_ALERTA_VALIDAS = [">=", "<="]
-MODOS_FILTRO_FILAS_VALIDOS = ["Todos los activos", "Solo favoritos", "Activos en específico"]
+MODOS_FILTRO_FILAS_VALIDOS = ["Todos los activos", "Solo favoritos", "Activos en específico", "Por sector"]
 METODOS_SL_VALIDOS = list(_METODOS_SL_VALIDOS)
 SENSIBILIDADES_DESACELERACION_VALIDAS = ["Sensible", "Balanceada", "Alta precisión"]
 PREMARKET_UNIVERSOS_VALIDOS = [
@@ -227,6 +227,7 @@ def _valores_por_defecto() -> dict:
         "tickers": list(config.WATCHLIST),
         "favoritos_ejecucion": [],
         "filtro_filas_modo": "Todos los activos",
+        "filtro_filas_sectores": [],
         "filtro_filas_especificos": [],
         "hm_filtro_estados_activo": False,
         "hm_chk_long_alcista": True,
@@ -409,6 +410,7 @@ def _valores_por_defecto() -> dict:
         "ntfy_tipo_senal": "Ambas",
         "ntfy_tickers_especificos": [],
         "ntfy_reglas_tickers": {},
+        "ntfy_sectores": [],
         **alcances_avisos.normalizar_config(None),
         **movimientos_fuertes.normalizar_config(None),
         "condiciones_cierre_default": dict(CONDICIONES_CIERRE_DEFAULT),
@@ -423,8 +425,10 @@ def _valores_por_defecto() -> dict:
         "grabar_senales": bool(getattr(config, "GRABAR_SENALES", False)),
         "grabar_vivo_alcance": "Todos los activos",
         "grabar_vivo_tickers": [],
+        "grabar_vivo_sectores": [],
         "grabar_retro_alcance": "Todos los activos",
         "grabar_retro_tickers": [],
+        "grabar_retro_sectores": [],
         "grabar_direccion": "Ambos",
         "modo_replay": False,
         "replay_ts_iso": "",

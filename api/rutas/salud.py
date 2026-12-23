@@ -434,6 +434,8 @@ def _construir_estado_global() -> dict:
         elif alc_v == "Activos específicos":
             tks_v = list(params.get("grabar_vivo_tickers") or cfg.get("grabar_vivo_tickers") or [])
             base_r = f"{len(tks_v)} activo(s)"
+        elif alc_v == "Por sector":
+            base_r = ", ".join(params.get("grabar_vivo_sectores") or []) or "Ningún sector"
         else:
             base_r = "Todos"
         dir_r = f" · {dir_v}" if dir_v in ("Compras", "Ventas") else ""

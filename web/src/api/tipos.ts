@@ -276,6 +276,13 @@ export interface EventoMacro {
 }
 
 /** 👻 Vela fantasma de 4️⃣ Gráfico: la vela en curso y el veredicto si cerrara así. */
+/** 🏷️ Sector de cada activo del Radar, Favoritos y posiciones abiertas. */
+export interface SectoresResponse {
+  sectores: Record<string, string>;
+  /** Aún se está pidiendo alguno a Yahoo. */
+  descargando: boolean;
+}
+
 export interface RangoBarrido {
   desde: number;
   hasta: number;
@@ -1150,6 +1157,7 @@ export interface EstadoReplayResponse {
   etiqueta_salto: string;
   grabar_retro_alcance: string;
   grabar_retro_tickers: string[];
+  grabar_retro_sectores?: string[];
   grabar_direccion: string;
   n_senales_guardadas: number;
   en_curso: boolean;

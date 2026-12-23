@@ -11,7 +11,7 @@ from __future__ import annotations
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 
-from api.esquemas import PortafolioResponse
+from api.esquemas import PortafolioResponse, SectoresResponse
 from api.lectura_segura import leer_con_reintento, leer_paquete_datos_vivo_seguro
 from api.rutas.radar import _cuadro_de_marco, _silenciar_avisos_streamlit, _unir_marcos
 from api.seguridad import sanear_json
@@ -21,6 +21,24 @@ from nucleo import portafolio_sectores as ps
 router = APIRouter(prefix="/api", tags=["portafolio"])
 
 MARCOS = ("5m", "15m", "1h", "4h", "1D", "1W")
+
+
+@router.get("/sectores", response_model=SectoresResponse)
+def obtener_sectores_activos() -> SectoresResponse:
+    """🏷️ Para los selectores «Por sector». No espera a Yahoo: los que falten se piden en segundo plano."""
+    from nucleo import config_persistencia, riesgo_correlacionado as rc
+    from positions_manager import PositionManager
+
+    cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
+    try:
+        abiertas = list(PositionManager.obtener_tickers_abiertos(PositionManager.cargar_posiciones()))
+    except Exception:
+        abiertas = []
+    tickers = [*(cfg.get("tickers") or []), *(cfg.get("favoritos_ejecucion") or []), *abiertas]
+    rc.pedir_sectores_en_fondo(tickers)
+    pendiente = rc.descargando(tickers)  # antes de leer: si acaba entre medias, se vuelve a mirar
+    return SectoresResponse(sectores=rc.sectores_conocidos(tickers), descargando=pendiente)
+
 GLOBAL = "global"
 COLS_FILA = ("Ticker", "Sector", "Veredicto", "Confluencia", "Precio", "Acciones", "Inversión $", "SL", "TP",
              "Riesgo $", "Peso del riesgo")

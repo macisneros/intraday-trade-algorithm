@@ -245,6 +245,14 @@ class PortafolioResponse(BaseModel):
     replay_ts_iso: str = ""
 
 
+class SectoresResponse(BaseModel):
+    """🏷️ Sector de cada activo del Radar, de Favoritos y de las posiciones abiertas («Sin sector» si no se conoce)."""
+
+    sectores: dict[str, str] = Field(default_factory=dict)
+    # Aún se está pidiendo alguno a Yahoo.
+    descargando: bool = False
+
+
 class RangoBarrido(BaseModel):
     """📏 Rango automático del barrido con el precio de ahora."""
 

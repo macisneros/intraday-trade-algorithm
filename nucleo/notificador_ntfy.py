@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from nucleo import alcances_avisos as alcances_avisos_mod
+from nucleo import alcance_sector, alcances_avisos as alcances_avisos_mod
 from nucleo.ntfy_estado import NtfyEstadoMixin
 from nucleo.ntfy_eventos import NtfyEventosMixin
 from nucleo.ntfy_formato import NtfyAlcanceMixin
@@ -26,7 +26,7 @@ class NtfyNotifierBase(
 ):
     """Envía alertas de señales y alertas de precio (1x) a un tema de ntfy evitando duplicados."""
 
-    ALCANCES_VALIDOS = ("General", "Solo favoritos", "Activos específicos")
+    ALCANCES_VALIDOS = alcances_avisos_mod.ALCANCES
     TIPOS_SENAL_VALIDOS = ("Ambas", "Solo COMPRA", "Solo VENTA")
 
     def __init__(
@@ -38,6 +38,7 @@ class NtfyNotifierBase(
         tickers_especificos: set[str] | list[str] | None = None,
         tipo_senal: str = "Ambas",
         reglas_tickers: dict[str, str] | None = None,
+        sectores: list[str] | None = None,
         alertar_desaceleracion: bool = True,
         alertar_posiciones: bool = True,
         aviso_divergencia: bool = False,
@@ -85,6 +86,7 @@ class NtfyNotifierBase(
                 if tk and reg in self.TIPOS_SENAL_VALIDOS:
                     self.reglas_tickers[tk] = reg
                     self.tickers_especificos.add(tk)
+        self.sectores = alcance_sector.normalizar(sectores)
         # Señales nuevas de COMPRA/VENTA (desaceleración, divergencia y posiciones tienen su propia casilla).
         self.alertar_senales = bool(alertar_senales)
         self.alertar_resumen = bool(alertar_resumen)
@@ -96,6 +98,7 @@ class NtfyNotifierBase(
                 "ntfy_tipo_senal": self.tipo_senal,
                 "ntfy_tickers_especificos": sorted(self.tickers_especificos),
                 "ntfy_reglas_tickers": self.reglas_tickers,
+                "ntfy_sectores": self.sectores,
                 **{
                     k: v
                     for k, v in (alcances_avisos or {}).items()

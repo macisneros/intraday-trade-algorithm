@@ -1098,6 +1098,8 @@ def obtener_radar(
                 str(params_m.get("grabar_vivo_alcance", "Todos los activos") or "Todos los activos"),
                 tickers_especificos=params_m.get("grabar_vivo_tickers") or [],
                 favoritos=params_m.get("favoritos_ejecucion") or [],
+                sectores=params_m.get("grabar_vivo_sectores"),
+                radar=params_m.get("tickers"),
             )
             SignalHistoryManager.registrar_senales_desde_cuadro(
                 cuadro_est=cuadro_est,

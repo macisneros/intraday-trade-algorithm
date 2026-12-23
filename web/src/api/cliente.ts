@@ -33,6 +33,7 @@ import type {
   ResultadoCambios,
   ResultadoTicker,
   SaludMotorResponse,
+  SectoresResponse,
   SenalesResponse,
   VistaPosiciones,
   VolumenResponse,
@@ -241,6 +242,11 @@ export async function obtenerPortafolio(p: ParametrosPortafolio, signal?: AbortS
     incluir_indices: String(p.incluir_indices),
   });
   return fetchJson<PortafolioResponse>(`/api/portafolio?${q.toString()}`, signal);
+}
+
+/** 🏷️ Sector de cada activo, para los selectores «Por sector». */
+export async function obtenerSectores(signal?: AbortSignal): Promise<SectoresResponse> {
+  return fetchJson<SectoresResponse>('/api/sectores', signal);
 }
 
 /** Vela en curso con el veredicto y el resumen del activo si cerrara a `cierre` (👻) o, sin él, al último precio de Yahoo. */
@@ -759,6 +765,7 @@ export async function actualizarEstadoReplay(payload: {
   retro_volver_vivo?: boolean;
   grabar_retro_alcance?: string;
   grabar_retro_tickers?: string[];
+  grabar_retro_sectores?: string[];
   grabar_direccion?: string;
 }): Promise<EstadoReplayResponse> {
   return enviarJson<EstadoReplayResponse>('/api/replay/estado', 'PUT', payload);
@@ -772,6 +779,7 @@ export async function iniciarGrabacionRetroApi(payload: {
   incluir_desde?: boolean;
   alcance: string;
   tickers?: string[];
+  sectores?: string[];
   direccion?: string;
 }): Promise<IniciarRetroResponse> {
   return enviarJson<IniciarRetroResponse>('/api/replay/retro/iniciar', 'POST', payload);
