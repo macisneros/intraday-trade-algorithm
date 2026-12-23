@@ -62,6 +62,7 @@ import { TarjetaParteEntrada } from './TarjetaParteEntrada';
 import {
   AYUDAS_ABIERTAS,
   AYUDAS_CERRADAS,
+  AYUDAS_SETUPS,
   FILTROS_DIARIO_DEFECTO,
   MARCOS_CONDICION,
   MOTIVOS_CIERRE_DEFECTO,
@@ -71,6 +72,8 @@ import {
   nivelAviso,
   notaSalida,
   ordenarPor,
+  valorFiltroDiario,
+  vistaDiario,
   sinEscapes,
 } from './formato';
 
@@ -284,6 +287,9 @@ function TarjetaAlertaSalida({
   );
 }
 
+const columnasMenu = (filas: { fila: Record<string, unknown> }[] | undefined) =>
+  Object.keys(filas?.[0]?.fila ?? {}).map((c) => ({ id: c, etiqueta: c }));
+
 /** Tabla con celdas ya formateadas por la API y sus colores; soporta orden y selección múltiple opcional. */
 function TablaPos({
   filas,
@@ -390,7 +396,6 @@ function TablaPos({
   );
 }
 
-/** Curva de ganancia neta acumulada (verde si termina en positivo, roja si no), como la de Streamlit. */
 /** 💰 Una sola vez: con la respuesta se deduce el capital de los cierres anteriores a que la app lo guardara. */
 function PreguntaCapital({
   pendiente: { n, capital, ticker, pnl },
@@ -434,6 +439,7 @@ function PreguntaCapital({
   );
 }
 
+/** Curva del Diario: capital de la cuenta o ganancia neta acumulada (verde si se ganó operando, roja si no). */
 export function CurvaGanancia({ puntos }: { puntos: VistaPosiciones['diario']['curva'] }) {
   if (puntos.length < 2) return null;
   const W = 900;
@@ -521,6 +527,8 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   const [idsAbSel, setIdsAbSel] = useState<string[]>([]);
   const [confirmarBorrarAb, setConfirmarBorrarAb] = useState(false);
   const [menuAbiertas, setMenuAbiertas] = useEstadoMenuTabla('pos_abiertas');
+  const [menuCerradas, setMenuCerradas] = useEstadoMenuTabla('pos_cerradas');
+  const [menuSetups, setMenuSetups] = useEstadoMenuTabla('pos_setups');
 
   // Estado Flat EOD
   const [motivoEod, setMotivoEod] = useState('Cierre EOD');
@@ -770,9 +778,13 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
 
   const d = datos?.diario;
   const porPag = Number(tamCerr);
-  const totalPag = d ? Math.max(1, Math.ceil(d.filas.length / porPag)) : 1;
+  const cerradasVista = useMemo(() => vistaDiario(d?.filas ?? [], menuCerradas), [d, menuCerradas]);
+  const setupsVista = useMemo(() => vistaDiario(d?.setups ?? [], menuSetups), [d, menuSetups]);
+  const colsCerradas = useMemo(() => columnasMenu(d?.filas), [d]);
+  const colsSetups = useMemo(() => columnasMenu(d?.setups), [d]);
+  const totalPag = Math.max(1, Math.ceil(cerradasVista.length / porPag));
   const pagSegura = Math.min(pagCerr, totalPag);
-  const filasPag: FilaPos[] = d ? d.filas.slice((pagSegura - 1) * porPag, pagSegura * porPag) : [];
+  const filasPag: FilaPos[] = cerradasVista.slice((pagSegura - 1) * porPag, pagSegura * porPag);
   const opcionesTickers = useMemo(() => [...new Set([...(d?.opciones_tickers ?? []), ...filtros.tickers])].sort(), [d, filtros.tickers]);
   const cacheCtx = useTickerCache();
   const tickersCacheVivos =
@@ -1192,7 +1204,23 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                   </SimpleGrid>
                   <AnalisisDiario est={d.estadisticas} capital={d.capital} />
                   <CurvaGanancia puntos={d.curva} />
-                  <TablaPos filas={filasPag} ayudas={AYUDAS_CERRADAS} etiqueta="Operaciones cerradas" />
+                  <MenuTabla
+                    tablaKey="pos_cerradas"
+                    columnas={colsCerradas}
+                    filas={d.filas}
+                    obtenerValor={valorFiltroDiario}
+                    estado={menuCerradas}
+                    onChange={(m) => {
+                      setMenuCerradas(m);
+                      setPagCerr(1);
+                    }}
+                    tickersCacheFallback={datos.tickers_cache}
+                  />
+                  {filasPag.length ? (
+                    <TablaPos filas={filasPag} ayudas={AYUDAS_CERRADAS} etiqueta="Operaciones cerradas" ordenable={false} />
+                  ) : (
+                    <Alert variant="light">Ninguna operación cerrada cumple los filtros de columna actuales.</Alert>
+                  )}
                   <BarraGuardarCache
                     tickersVisibles={filasPag.map((f) => String(f.fila.Ticker ?? '').toUpperCase()).filter(Boolean)}
                     tickersCompletos={d.filas.map((f) => String(f.fila.Ticker ?? '').toUpperCase()).filter(Boolean)}
@@ -1205,6 +1233,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                     </Button>
                     <Group gap="xs">
                       <Text size="xs" c="dimmed">
+                        {cerradasVista.length < d.filas.length ? `${cerradasVista.length} de ` : ''}
                         {d.filas.length} operaciones
                       </Text>
                       {totalPag > 1 ? <Pagination size="sm" total={totalPag} value={pagSegura} onChange={setPagCerr} /> : null}
@@ -1233,7 +1262,19 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                       <Text fw={700} size="sm">
                         Resumen por Setup
                       </Text>
-                      <TablaPos filas={d.setups} etiqueta="Resumen por Setup del diario" ordenable={false} />
+                      <MenuTabla
+                        tablaKey="pos_setups"
+                        columnas={colsSetups}
+                        filas={d.setups}
+                        obtenerValor={valorFiltroDiario}
+                        estado={menuSetups}
+                        onChange={setMenuSetups}
+                      />
+                      {setupsVista.length ? (
+                        <TablaPos filas={setupsVista} ayudas={AYUDAS_SETUPS} etiqueta="Resumen por Setup del diario" ordenable={false} />
+                      ) : (
+                        <Alert variant="light">Ningún setup cumple los filtros de columna actuales.</Alert>
+                      )}
                     </>
                   ) : null}
 

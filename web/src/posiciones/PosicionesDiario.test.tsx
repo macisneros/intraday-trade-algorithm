@@ -8,6 +8,9 @@ import {
   advertenciasCondicionesCierre,
   cssAObjeto,
   ordenarPor,
+  AYUDAS_CERRADAS,
+  AYUDAS_SETUPS,
+  vistaDiario,
   sinEscapes,
   validarCondicionesCierre,
   valorOrden,
@@ -235,6 +238,41 @@ describe('formato de posiciones', () => {
   });
 });
 
+describe('tablas del Diario', () => {
+  const op = (id: string, salida: string, ts: string, pnl: string) => ({
+    id,
+    fila: { 'Salida NY': salida, Ticker: id, 'PnL $': pnl },
+    detalle: { salida_ts: ts },
+  });
+  const filas = [
+    op('ENE', '05/01 10:00', '2027-01-05T10:00:00-05:00', '+$5.00'),
+    op('DIC', '22/12 13:45', '2026-12-22T13:45:00-05:00', '-$20.00'),
+    op('NOV', '30/11 09:45', '2026-11-30T09:45:00-05:00', '+$1,200.00'),
+  ];
+
+  it('ordena la salida por su fecha completa y filtra por lo que se ve', () => {
+    const ids = (m: Parameters<typeof vistaDiario>[1]) => vistaDiario(filas, m).map((f) => f.id);
+    expect(ids({ flt: [], ord: [{ col: 'Salida NY', asc: true }] })).toEqual(['NOV', 'DIC', 'ENE']);
+    expect(ids({ flt: [{ col: 'Salida NY', op: 'contiene', val: '22/12' }], ord: [] })).toEqual(['DIC']);
+    expect(ids({ flt: [{ col: 'PnL $', op: '>', val: 0 }], ord: [{ col: 'PnL $', asc: false }] })).toEqual(['NOV', 'ENE']);
+  });
+
+  it('trata ∞ como el Profit Factor más alto', () => {
+    const setups = ['1.50', '∞', '-'].map((pf) => ({ fila: { Setup: pf, 'Profit Factor': pf } }));
+    const pf = (m: Parameters<typeof vistaDiario>[1]) => vistaDiario(setups, m).map((f) => f.fila.Setup);
+    expect(pf({ flt: [], ord: [{ col: 'Profit Factor', asc: false }] })).toEqual(['∞', '1.50', '-']);
+    expect(pf({ flt: [{ col: 'Profit Factor', op: '>=', val: 2 }], ord: [] })).toEqual(['∞']);
+  });
+
+  it('explica todas las columnas que envía la API', () => {
+    // Las mismas de `fila_cerrada` (nucleo/posiciones_vista.py) y `resumen_cerradas_por_setup` (positions_manager.py).
+    const cerradas = 'Salida NY|Ticker|Tipo|Dir.|Setup|Marco|Entrada|Salida|Cant.|Motivo|PnL $|PnL %|R|Nota';
+    const setups = 'Setup|Ops|Win Rate|R prom.|R total|Profit Factor|PnL $';
+    expect(cerradas.split('|').filter((c) => !AYUDAS_CERRADAS[c])).toEqual([]);
+    expect(setups.split('|').filter((c) => !AYUDAS_SETUPS[c])).toEqual([]);
+  });
+});
+
 describe('PosicionesDiario', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
@@ -376,6 +414,25 @@ describe('PosicionesDiario', () => {
     await user.click(screen.getByRole('button', { name: /Guardar cambios/ }));
     await waitFor(() => expect(cuerpo('/api/posiciones/cerradas/c1')).toMatchObject({ capital_cierre: 21000 }));
     expect(cuerpo('/api/posiciones/cerradas/c1')).not.toHaveProperty('precio_salida');
+  });
+
+  it('filtra las cerradas con su menú y no ordena al pulsar la cabecera', async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem(
+      'warren.tc.pos_cerradas',
+      JSON.stringify({ ord: [], flt: [{ col: 'Ticker', op: 'es', val: ['OTRO'] }] }),
+    );
+    render(
+      <MantineProvider forceColorScheme="dark">
+        <PosicionesDiario />
+      </MantineProvider>,
+    );
+    expect(await screen.findByText(/Ninguna operación cerrada cumple/)).toBeInTheDocument();
+    expect(screen.getByText('0 de 1 operaciones')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Quitar filtro 1' }));
+    const tabla = await screen.findByRole('table', { name: 'Operaciones cerradas' });
+    expect(tabla).toHaveTextContent('SKYD');
+    expect(within(tabla).queryByRole('button')).not.toBeInTheDocument();
   });
 
   it('permite borrar abiertas seleccionadas con confirmación y ejecutar cierre masivo Flat EOD', async () => {

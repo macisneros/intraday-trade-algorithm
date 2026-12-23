@@ -10,6 +10,8 @@ const TABLAS_CONFIG_VALIDAS = new Set([
   'tab2_vol_diag',
   'hist_senales',
   'pos_abiertas',
+  'pos_cerradas',
+  'pos_setups',
   'portafolio',
 ]);
 

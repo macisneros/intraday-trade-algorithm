@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import type { AvisoSalidaEscalonada, CondicionesCierre, FiltrosDiario } from '../api/tipos';
+import { aplicarFiltrosYOrden, type EstadoMenuTabla } from '../tablas/motorFiltros';
 
 export const PERIODOS_DIARIO = ['Todo el historial', 'Hoy', 'Últimos 2 días', 'Últimos 7 días', 'Últimos 30 días', 'Rango personalizado'];
 export const TIPOS_DIARIO = ['Todas', 'Solo reales', 'Solo ficticias'];
@@ -205,9 +206,56 @@ export const AYUDAS_ABIERTAS: Record<string, string> = {
   Estado: 'Situación actual de la posición:\n- **Abierta**: en curso normal.\n- **🛡️ SL en ganancia / Breakeven**: tu Stop Loss ya protege ganancias o tu entrada.\n- **⚡ Condición / 🚨 SL / 🎯 TP**: alerta de salida o nivel alcanzado.',
 };
 
+/** Ayudas de las columnas de «📒 Diario de Operaciones Cerradas». */
 export const AYUDAS_CERRADAS: Record<string, string> = {
+  'Salida NY': 'Día/mes y hora en que cerraste (huso horario de Nueva York).',
+  Ticker: 'Símbolo bursátil del activo de esta operación.',
   Tipo: 'Origen de la operación cerrada:\n- **Real**: operación registrada en vivo.\n- **🧪 Ficticia**: operación simulada de Backtesting en Modo Replay.',
+  'Dir.': 'Dirección de la operación:\n- **LONG**: ganas si el precio sube.\n- **SHORT**: ganas si el precio baja.',
+  Setup: 'Patrón o estrategia con la que registraste la operación (ej. PULLBACK, RUPTURA, SQUEEZE). **-** = sin setup.',
+  Marco: 'Marco temporal con el que registraste la operación (5m, 15m, 1h…).',
+  Entrada: 'Precio promedio de entrada (en dólares).',
+  Salida: 'Precio al que cerraste (en dólares). Si te equivocaste, corrígelo abajo en «Editar o limpiar operaciones cerradas».',
+  'Cant.': 'Acciones que cerraste en esta fila. Si vendiste por partes, cada venta tiene su propia fila.',
+  Motivo: 'Por qué se cerró: TP (objetivo), SL (stop), Breakeven, Condición, Manual…\n- **✂️** = venta de una parte de la posición.',
+  'PnL $': 'Ganancia o pérdida de este cierre en dólares, sin comisiones:\n- **Verde (+)**: ganancia · **Rojo (-)**: pérdida.',
+  'PnL %': 'Ganancia o pérdida de este cierre sobre el dinero que invertiste en esas acciones. No es lo que creció tu cuenta.',
+  R: 'Resultado en múltiplos de tu riesgo inicial (1R = distancia entre Entrada y Stop Loss inicial):\n- **+2.00R**: ganaste el doble de lo que arriesgabas.\n- **-1.00R**: perdiste lo que arriesgabas.\n- **-**: operación sin Stop.',
+  Nota: 'Tu nota de la operación. Se edita abajo, en «Editar o limpiar operaciones cerradas».',
 };
+
+/** Ayudas de las columnas de «Resumen por Setup» del Diario. */
+export const AYUDAS_SETUPS: Record<string, string> = {
+  Setup: 'Patrón o estrategia con la que registraste las operaciones. **-** = sin setup. Sirve para comparar cuáles te funcionan mejor.',
+  Ops: 'Operaciones cerradas con ese setup. Una posición vendida por partes cuenta como una sola.',
+  'Win Rate': '% de operaciones ganadoras entre las que ganaron o perdieron (las que salieron en cero no cuentan).',
+  'R prom.': 'Resultado medio por operación en múltiplos de tu riesgo inicial (1R = distancia entre Entrada y Stop Loss). **-** = ninguna tenía Stop.',
+  'R total': 'Suma de los resultados en R de ese setup. **-** = ninguna operación tenía Stop.',
+  'Profit Factor': 'Dólares ganados ÷ dólares perdidos con ese setup:\n- **Más de 1**: ganas más de lo que pierdes.\n- **Menos de 1**: pierdes más de lo que ganas.\n- **∞**: aún no tiene pérdidas.',
+  'PnL $': 'Ganancia o pérdida total en dólares de las operaciones de ese setup.',
+};
+
+type FilaDiario = { fila: Record<string, unknown>; detalle?: { salida_ts?: string } };
+
+/** Valor de una celda del Diario para filtrar: lo que se ve, con «∞» como el número más alto. */
+export function valorFiltroDiario(f: FilaDiario, col: string): unknown {
+  const v = f.fila[col];
+  return v === '∞' ? 1e12 : v;
+}
+
+/** Valor para ordenar: la salida va por su fecha completa (lo que se ve, «22/12», no lleva el año). */
+export function valorOrdenDiario(f: FilaDiario, col: string): unknown {
+  return col === 'Salida NY' && f.detalle?.salida_ts ? f.detalle.salida_ts : valorFiltroDiario(f, col);
+}
+
+/** Filtros y orden del menú «🎛️ Filtros y orden» en las tablas del Diario. */
+export function vistaDiario<T extends FilaDiario>(filas: readonly T[], menu: EstadoMenuTabla): T[] {
+  return aplicarFiltrosYOrden(
+    aplicarFiltrosYOrden(filas, { flt: menu.flt, ord: [] }, valorFiltroDiario),
+    { flt: [], ord: menu.ord },
+    valorOrdenDiario,
+  );
+}
 
 /** Nivel del aviso de salida: «+1R», o el de la segunda venta («+2R» con objetivo +3R, «+5.5R» con +10R). */
 export const nivelAviso = (a: AvisoSalidaEscalonada) => (a.nivel === '2R' ? `+${a.r_aviso ?? 2}R` : '+1R');
