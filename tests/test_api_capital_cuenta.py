@@ -266,15 +266,14 @@ class TestApiCapitalCuenta(unittest.TestCase):
         )
         self.assertEqual(lim["limite_usd"], 400.0)
 
-    def test_restablecer_y_csv_conservan_el_capital(self):
+    def test_restablecer_y_exportar_conservan_el_capital(self):
         self._guardar(_abierta("a"))
         self._cerrar("a", 110.0)
         r = self.client.post("/api/ajustes/restablecer", json={"confirmar": True, "conservar_tickers": True})
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(self._capital(), 20100.0)
-        csv = self.client.get("/api/posiciones/diario.csv").text.splitlines()
-        self.assertIn("capital_cierre", csv[0])
-        self.assertIn("20000.0", csv[1])
+        csv = self.client.get("/api/datos/exportar", params={"secciones": "diario"}).text
+        self.assertRegex(csv, r'""capital_cierre"": \{""antes"": 20000\.0')
         self.assertIsNone(capital_cuenta.crecimiento([], []))
 
 

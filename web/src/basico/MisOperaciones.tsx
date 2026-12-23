@@ -545,7 +545,7 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
           </Table>
         )}
         <Text size="xs" c="dimmed">
-          Para corregir o borrar una operación, o exportar el diario, usa 6️⃣ Posiciones y Diario en modo avanzado.
+          Para corregir o borrar una operación, usa 6️⃣ Posiciones y Diario en modo avanzado.
         </Text>
       </Stack>
 

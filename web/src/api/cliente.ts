@@ -26,6 +26,8 @@ import type {
   PresetsResponse,
   AplicarPresetsResponse,
   AnalisisImportacion,
+  ModoActivos,
+  ParteExportable,
   ResultadoImportacion,
   CalibracionResponse,
   FiltrosLaboratorio,
@@ -668,13 +670,22 @@ export async function eliminarPresetApi(nombre: string): Promise<{ ok: boolean; 
   return (await res.json()) as { ok: boolean; nombre: string; total: number };
 }
 
+/** 📦 Qué se puede exportar y cuánto pesa cada parte. */
+export async function obtenerPartesExportables(): Promise<ParteExportable[]> {
+  return (await fetchJson<{ secciones: ParteExportable[] }>('/api/datos/partes')).secciones;
+}
+
 /** 📦 Qué trae un archivo exportado y qué cambiaría aquí, sin tocar nada. */
 export async function analizarImportacion(contenido: string): Promise<AnalisisImportacion> {
   return enviarJson<AnalisisImportacion>('/api/datos/analizar', 'POST', { contenido });
 }
 
-export async function importarDatos(contenido: string, secciones: string[]): Promise<ResultadoImportacion> {
-  return enviarJson<ResultadoImportacion>('/api/datos/importar', 'POST', { contenido, secciones });
+export async function importarDatos(
+  contenido: string,
+  secciones: string[],
+  modoActivos: ModoActivos,
+): Promise<ResultadoImportacion> {
+  return enviarJson<ResultadoImportacion>('/api/datos/importar', 'POST', { contenido, secciones, modo_activos: modoActivos });
 }
 
 export async function deshacerImportacion(): Promise<ResultadoImportacion> {

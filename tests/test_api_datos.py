@@ -123,8 +123,9 @@ class TestApiDatos(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         return {s["id"]: s for s in r.json()["secciones"]}
 
-    def _importar(self, texto: str, secciones=tuple(exportar_importar.SECCIONES)) -> dict:
-        r = self.client.post("/api/datos/importar", json={"contenido": texto, "secciones": list(secciones)}, headers=_ORIGEN)
+    def _importar(self, texto: str, secciones=tuple(exportar_importar.SECCIONES), modo: str = "reemplazar") -> dict:
+        cuerpo = {"contenido": texto, "secciones": list(secciones), "modo_activos": modo}
+        r = self.client.post("/api/datos/importar", json=cuerpo, headers=_ORIGEN)
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()
 
@@ -158,7 +159,7 @@ class TestApiDatos(unittest.TestCase):
             self.assertEqual(set(resumen), set(exportar_importar.SECCIONES))
             self.assertTrue(all(s["cambia"] for s in resumen.values()))
             self.assertEqual(resumen["capital"]["detalle"], "Pasa de $10,000.00 a $31,234.50")
-            self.assertEqual(resumen["activos"]["detalle"], "Reemplaza los tuyos: entran 3 y salen 1")
+            self.assertEqual(resumen["activos"]["detalle"], "Activos: entran 3 y salen 1 · Favoritos: entran 1")
 
             r = self._importar(texto)
             self.assertTrue(r["puede_deshacer"])
@@ -189,6 +190,24 @@ class TestApiDatos(unittest.TestCase):
             self.assertEqual(self._estado(), antes)
             self.assertEqual(self.client.post("/api/datos/deshacer", headers=_ORIGEN).status_code, 422)
 
+    def test_exporta_solo_las_partes_elegidas(self):
+        entero = self._llenar_a()
+        with self.en("a"):
+            partes = {p["id"]: p for p in self.client.get("/api/datos/partes").json()["secciones"]}
+            self.assertEqual(set(partes), set(exportar_importar.SECCIONES))
+            self.assertEqual((partes["operaciones"]["detalle"], partes["senales"]["detalle"]), ("1 operación", "2 señales"))
+            self.assertEqual((partes["activos"]["detalle"], partes["ajustes"]["detalle"]), ("3 activos", ""))
+            # Entre todas suman el archivo entero, salvo la cabecera y las 2 filas de identificación.
+            self.assertLess(abs(len(entero.encode()) - sum(p["bytes"] for p in partes.values())), 120)
+            r = self.client.get("/api/datos/exportar", params={"secciones": ["operaciones", "capital"]})
+            self.assertEqual(self.client.get("/api/datos/exportar", params={"secciones": "x"}).status_code, 422)
+        with self.en("b"):
+            self._preparar_b()
+            self.assertEqual(list(self._analizar(r.content.decode("utf-8"))), ["operaciones", "capital"])
+            # La abierta viaja con sus ventas parciales.
+            self._importar(r.content.decode("utf-8"))
+            self.assertEqual([p["id"] for p in PositionManager.cargar_posiciones()], ["p1", "p1v"])
+
     def test_solo_trae_lo_elegido_y_conserva_lo_de_aqui(self):
         texto = self._llenar_a()
         with self.en("b"):
@@ -207,6 +226,28 @@ class TestApiDatos(unittest.TestCase):
             # Ni el capital ni ningún otro ajuste se mueven.
             self.assertEqual(config_persistencia.cargar_configuracion(), cfg)
             self.assertFalse(self._analizar(texto)["chunckies"]["cambia"])
+
+    def test_activos_se_anaden_sin_quitar_los_de_aqui(self):
+        texto = self._llenar_a()
+        with self.en("b"):
+            self._preparar_b()
+            cfg = config_persistencia.cargar_configuracion()
+            cfg.update(tickers=["SPY", "AAPL"], favoritos_ejecucion=["SPY"])
+            config_persistencia.guardar_configuracion(cfg)
+            ticker_cache_disco.guardar_lista_ui_en_disco("grafico", ["SPY"], activo="SPY")
+            antes = self._estado()
+            modos = self._analizar(texto)["activos"]["modos"]
+            self.assertEqual(modos["anadir"]["detalle"], "Activos: entran 2 · Favoritos: entran 1")
+            self.assertEqual(modos["reemplazar"]["detalle"], "Activos: entran 2 y salen 1 · Favoritos: entran 1 y salen 1")
+            self._importar(texto, ["activos"], modo="anadir")
+            tras = self._estado()
+            self.assertEqual(tras["cfg"]["tickers"], ["SPY", "AAPL", "NVDA", "ORCL"])
+            self.assertEqual(tras["cfg"]["favoritos_ejecucion"], ["SPY", "ORCL"])
+            self.assertEqual(tras["lis"]["grafico"], {"tickers": ["SPY", "ORCL"], "activo": "SPY"})
+            modos = self._analizar(texto)["activos"]["modos"]
+            self.assertEqual((modos["anadir"]["cambia"], modos["reemplazar"]["cambia"]), (False, True))
+            self.client.post("/api/datos/deshacer", headers=_ORIGEN)
+            self.assertEqual(self._estado(), antes)
 
     def test_operacion_posterior_se_pone_al_dia_y_la_anterior_no(self):
         texto = self._llenar_a()

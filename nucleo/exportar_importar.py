@@ -1,8 +1,8 @@
 """📦 Pasar la información de la app de una instancia a otra con un solo CSV (`seccion,clave,valor`).
 
-Al importar se elige qué partes traer. Las listas (operaciones, señales, Chunckies, alertas, eventos y avisos) se combinan:
-se añade lo que falta y lo que ya había se queda. Los ajustes, los activos y el capital se reemplazan. Todo se puede
-deshacer mientras la API siga abierta.
+Al exportar y al importar se elige qué partes. Las listas (operaciones, señales, Chunckies, alertas, eventos y avisos) se combinan:
+se añade lo que falta y lo que ya había se queda. Los ajustes y el capital se reemplazan, y con los activos y favoritos se
+elige si añadirlos o reemplazarlos. Todo se puede deshacer mientras la API siga abierta.
 
 No viajan el tema de ntfy (ni ningún otro secreto), el Modo Replay ni lo que la app descarga sola (velas, calendario
 macro, sectores…). Este módulo NO importa streamlit.
@@ -57,6 +57,7 @@ _APARTE = frozenset(
     {*_CLAVES_ACTIVOS, "capital", "alertas_precio_activas", "alertas_precio_disparadas", "eventos_macro"}
 )
 _MARCOS = config_escritura.MARCOS
+MODOS_ACTIVOS = ("anadir", "reemplazar")
 _TICKER = config_escritura._REGEX_TICKER
 
 _LOCK = threading.Lock()
@@ -138,39 +139,97 @@ def _escribir_config(cambios: dict[str, str], retocar: Callable[[dict], None] | 
 # ---------------------------------------------------------------------------
 
 
-def exportar() -> str:
-    """Toda la información de la app en un CSV."""
+# Cómo se cuenta cada parte en el pop-up de exportar (sin esto, solo se dice lo que pesa).
+_UNIDADES = {
+    "operaciones": ("operación", "operaciones"),
+    "diario": ("operación", "operaciones"),
+    "activos": ("activo", "activos"),
+    "chunckies": ("Chunckie", "Chunckies"),
+    "alertas": ("alerta", "alertas"),
+    "eventos": ("evento", "eventos"),
+    "senales": ("señal", "señales"),
+    "notificaciones": ("notificación", "notificaciones"),
+}
+
+
+def _filas_exportar(elegidas: set[str]) -> dict[str, list[tuple[str, str, str]]]:
+    """Filas del CSV de cada parte pedida (sin las que están vacías)."""
+    partes: dict[str, list[tuple[str, str, str]]] = {}
+    if elegidas & {"operaciones", "diario"}:
+        posiciones = PositionManager.cargar_posiciones()
+        abiertas = {raiz for raiz, grupo in _por_operacion(posiciones).items() if _abierta(grupo)}
+        for p in posiciones:
+            sec = "operaciones" if _raiz(p) in abiertas else "diario"
+            partes.setdefault(sec, []).append(("posicion", p["id"], _json(p)))
+
+    cfg = config_persistencia.cargar_configuracion()
+    mapa = _mapa_config(cfg)
+    partes["capital"] = [("capital", "capital", mapa.get("capital", ""))]
+    partes["activos"] = [("activos", k, mapa.get(k, "")) for k in _CLAVES_ACTIVOS]
+    listas = ticker_cache_disco._leer_payload_cache_disco().get("listas_ui")
+    if isinstance(listas, dict):
+        partes["activos"] += [("lista", str(k), _json(v)) for k, v in listas.items() if isinstance(v, dict)]
+    partes["ajustes"] = [("ajuste", k, _texto_sin_secretos(v)) for k, v in mapa.items() if _es_ajuste(k)]
+    if "chunckies" in elegidas:
+        partes["chunckies"] = [("chunckie", n, _json(_sin_secretos(i))) for n, i in PresetManager.cargar_presets().items()]
+    partes["alertas"] = [
+        ("alerta", e, _json(a)) for e in ("activas", "disparadas") for a in cfg.get(f"alertas_precio_{e}") or []
+    ]
+    partes["eventos"] = [
+        ("evento", str(e.get("fecha") or ""), _json(e)) for e in _eventos_propios(cfg.get("eventos_macro"))
+    ]
+    if "senales" in elegidas:
+        hist = SignalHistoryManager.cargar_historial(estricto=True)
+        if not hist.empty:
+            # A texto como en su propio CSV, para no guardar NaN.
+            txt = pd.read_csv(io.StringIO(hist.to_csv(index=False)), dtype=str, keep_default_na=False)
+            partes["senales"] = [
+                ("senal", s["id"], _json({k: v for k, v in s.items() if v != ""})) for s in txt.to_dict(orient="records")
+            ]
+    if "notificaciones" in elegidas:
+        partes["notificaciones"] = [
+            ("notificacion", datetime.fromtimestamp(n["creada"], TZ_NY).isoformat(timespec="seconds"), _json(n))
+            for n in historial_notificaciones.exportar()
+        ]
+    return {s: partes[s] for s in SECCIONES if s in elegidas and partes.get(s)}
+
+
+def _csv(filas: list[tuple[str, str, str]], cabecera: bool = True) -> str:
+    return pd.DataFrame(filas, columns=COLUMNAS).to_csv(index=False, header=cabecera)
+
+
+def partes_exportables() -> list[dict]:
+    """Lo que se puede exportar ahora mismo: cuánto hay de cada cosa y cuánto ocuparía."""
+    salida = []
+    for sec, filas in _filas_exportar(set(SECCIONES)).items():
+        n = len(filas)
+        if sec in ("operaciones", "diario"):
+            n = len(_por_operacion([json.loads(v) for _, _, v in filas]))
+        elif sec == "activos":
+            n = len([t for t in dict((k, v) for s, k, v in filas if s == "activos")["tickers"].split(",") if t.strip()])
+        salida.append(
+            {
+                "id": sec,
+                "etiqueta": SECCIONES[sec],
+                "detalle": _plural(n, *_UNIDADES[sec]) if sec in _UNIDADES else "",
+                "bytes": len(_csv(filas, cabecera=False).encode("utf-8")),
+            }
+        )
+    return salida
+
+
+def exportar(secciones: list[str] | None = None) -> str:
+    """CSV con esas partes de la información de la app (todas si no se dice cuáles)."""
+    elegidas = set(SECCIONES if secciones is None else secciones) & set(SECCIONES)
+    if not elegidas:
+        raise ErrorImportacion("Elige al menos una parte para exportar.")
     filas: list[tuple[str, str, str]] = [
         ("warren", "version", str(VERSION)),
         ("warren", "exportado", datetime.now(TZ_NY).strftime("%Y-%m-%d %H:%M NY")),
     ]
-    for p in PositionManager.cargar_posiciones():
-        filas.append(("posicion", p["id"], _json(p)))
-
-    cfg = config_persistencia.cargar_configuracion()
-    mapa = _mapa_config(cfg)
-    filas.append(("capital", "capital", mapa.get("capital", "")))
-    filas += [("activos", k, mapa.get(k, "")) for k in _CLAVES_ACTIVOS]
-    listas = ticker_cache_disco._leer_payload_cache_disco().get("listas_ui")
-    if isinstance(listas, dict):
-        filas += [("lista", str(k), _json(v)) for k, v in listas.items() if isinstance(v, dict)]
-    filas += [("ajuste", k, _texto_sin_secretos(v)) for k, v in mapa.items() if _es_ajuste(k)]
-    for nombre, info in PresetManager.cargar_presets().items():
-        filas.append(("chunckie", nombre, _json(_sin_secretos(info))))
-    for estado in ("activas", "disparadas"):
-        filas += [("alerta", estado, _json(a)) for a in cfg.get(f"alertas_precio_{estado}") or []]
-    filas += [("evento", str(e.get("fecha") or ""), _json(e)) for e in _eventos_propios(cfg.get("eventos_macro"))]
-
-    hist = SignalHistoryManager.cargar_historial(estricto=True)
-    if not hist.empty:
-        # A texto como en su propio CSV, para no guardar NaN.
-        txt = pd.read_csv(io.StringIO(hist.to_csv(index=False)), dtype=str, keep_default_na=False)
-        for s in txt.to_dict(orient="records"):
-            filas.append(("senal", s["id"], _json({k: v for k, v in s.items() if v != ""})))
-    for n in historial_notificaciones.exportar():
-        fecha = datetime.fromtimestamp(n["creada"], TZ_NY).isoformat(timespec="seconds")
-        filas.append(("notificacion", fecha, _json(n)))
-    return pd.DataFrame(filas, columns=COLUMNAS).to_csv(index=False)
+    for parte in _filas_exportar(elegidas).values():
+        filas += parte
+    return _csv(filas)
 
 
 # ---------------------------------------------------------------------------
@@ -287,33 +346,49 @@ def _plan_ajustes(datos: dict, mapa: dict[str, str]) -> dict[str, str]:
     return {k: final[k] for k in cambios if _texto_sin_secretos(final[k]) != _texto_sin_secretos(mapa[k])}
 
 
-def _plan_activos(datos: dict, mapa: dict[str, str]) -> dict:
-    vienen = dict(datos.get("activos") or [])
-    cambios, tickers = {}, []
-    for k in _CLAVES_ACTIVOS:
-        lista = list(dict.fromkeys(t for t in (x.strip().upper() for x in vienen.get(k, "").split(",")) if _TICKER.match(t)))
-        if k == "tickers":
-            tickers = lista
-            if not lista:
-                continue
-        elif k not in vienen:
+def _lista(texto: str) -> list[str]:
+    return list(dict.fromkeys(t for t in (x.strip().upper() for x in texto.split(",")) if t))
+
+
+def _plan_activos(datos: dict, mapa: dict[str, str], modo: str) -> dict:
+    """Radar, favoritos y listas del gráfico. «anadir» deja los de aquí en su orden y pone detrás los que faltan."""
+
+    def juntar(mios: list[str], vienen: list[str]) -> list[str]:
+        return list(dict.fromkeys([*mios, *vienen])) if modo == "anadir" else vienen
+
+    vienen = {k: [t for t in _lista(v) if _TICKER.match(t)] for k, v in datos.get("activos") or [] if k in _CLAVES_ACTIVOS}
+    cambios, movs = {}, []
+    for k, nombre in zip(_CLAVES_ACTIVOS, ("Activos", "Favoritos")):
+        # El Radar no puede quedarse vacío; los favoritos sí.
+        if k not in vienen or (k == "tickers" and not vienen[k]):
             continue
-        texto = ", ".join(lista)
-        if [t.strip() for t in mapa.get(k, "").split(",") if t.strip()] != lista:
-            cambios[k] = texto
+        mios = _lista(mapa.get(k, ""))
+        final = juntar(mios, vienen[k])
+        if final == mios:
+            continue
+        cambios[k] = ", ".join(final)
+        entran, salen = len(set(final) - set(mios)), len(set(mios) - set(final))
+        partes = [f"entran {entran}" if entran else "", f"salen {salen}" if salen else ""]
+        if any(partes):
+            movs.append(f"{nombre}: {' y '.join(x for x in partes if x)}")
     actuales = ticker_cache_disco._leer_payload_cache_disco().get("listas_ui")
     actuales = actuales if isinstance(actuales, dict) else {}
     listas = {}
     for nombre, obj in _objetos(datos, "lista"):
+        normalizar = ticker_cache_disco.normalizar_lista_tickers
+        tickers = [t for t in normalizar(obj.get("tickers") or []) if _TICKER.match(t)]
+        mia = actuales.get(nombre) if isinstance(actuales.get(nombre), dict) else {}
         limpia = {
-            "tickers": ticker_cache_disco.normalizar_lista_tickers(
-                [t for t in obj.get("tickers") or [] if _TICKER.match(str(t).strip().upper())]
-            ),
-            "activo": str(obj.get("activo") or "").strip().upper(),
+            "tickers": juntar(normalizar(mia.get("tickers") or []), tickers),
+            "activo": str((mia.get("activo") if modo == "anadir" else "") or obj.get("activo") or "").strip().upper(),
         }
-        if nombre and limpia["tickers"] and actuales.get(nombre) != limpia:
+        if nombre and tickers and mia != limpia:
             listas[nombre] = limpia
-    return {"tickers": tickers, "cambios": cambios, "listas": listas}
+    if cambios or listas:
+        detalle = " · ".join(movs) or "Cambia el orden o la lista del gráfico"
+    else:
+        detalle = "Ya los tienes todos" if modo == "anadir" else "Ya son los mismos"
+    return {"cambios": cambios, "listas": listas, "detalle": detalle}
 
 
 def _plan_capital(datos: dict, mapa: dict[str, str]) -> float | None:
@@ -446,7 +521,7 @@ def _planes(datos: dict, precio_de=None, secciones: set[str] | None = None) -> d
     if pide("capital"):
         planes["capital"] = _plan_capital(datos, mapa)
     if pide("activos"):
-        planes["activos"] = _plan_activos(datos, mapa)
+        planes["activos"] = {m: _plan_activos(datos, mapa, m) for m in MODOS_ACTIVOS}
     if pide("ajustes"):
         planes["ajustes"] = _plan_ajustes(datos, mapa)
     if pide("chunckies"):
@@ -489,16 +564,11 @@ def _resumen(planes: dict, datos: dict) -> list[dict]:
         igual = abs(mio - suyo) < 0.005
         fila("capital", "Ya es el mismo" if igual else f"Pasa de ${mio:,.2f} a ${suyo:,.2f}", not igual)
     act = planes["activos"]
-    if act["tickers"] or act["cambios"] or act["listas"]:
-        mios = [t.strip() for t in planes["mapa"].get("tickers", "").split(",") if t.strip()]
-        entran = len(set(act["tickers"]) - set(mios))
-        salen = len(set(mios) - set(act["tickers"])) if act["tickers"] else 0
-        if not act["cambios"] and not act["listas"]:
-            fila("activos", "Ya son los mismos", False)
-        else:
-            movs = [f"entran {entran}" if entran else "", f"salen {salen}" if salen else ""]
-            movs = [m for m in movs if m] or ["cambia el orden, los favoritos o la lista del gráfico"]
-            fila("activos", f"Reemplaza los tuyos: {' y '.join(movs)}", True)
+    if datos.get("activos"):
+        cambia = {m: bool(a["cambios"] or a["listas"]) for m, a in act.items()}
+        fila("activos", act["reemplazar"]["detalle"], any(cambia.values()))
+        # Aquí se elige entre añadir y reemplazar: qué pasaría con cada una.
+        filas[-1]["modos"] = {m: {"detalle": a["detalle"], "cambia": cambia[m]} for m, a in act.items()}
     if datos.get("ajuste"):
         n = len(planes["ajustes"])
         fila("ajustes", f"Reemplaza los tuyos: {_plural(n, 'cambia', 'cambian')}" if n else "Ya son los mismos", bool(n))
@@ -525,8 +595,14 @@ def analizar(texto: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def importar(texto: str, secciones: list[str], precio_de: Callable[[str], float | None] | None = None) -> dict:
-    """Trae solo esas partes del archivo. `precio_de(ticker)` da el último precio conocido (alertas de precio)."""
+def importar(
+    texto: str,
+    secciones: list[str],
+    precio_de: Callable[[str], float | None] | None = None,
+    modo_activos: str = "anadir",
+) -> dict:
+    """Trae solo esas partes del archivo. `precio_de(ticker)` da el último precio conocido (alertas de precio).
+    `modo_activos`: «anadir» los activos y favoritos a los de aquí o «reemplazar» los de aquí."""
     global _DESHACER
     elegidas = {s for s in secciones if s in SECCIONES}
     if not elegidas:
@@ -535,6 +611,8 @@ def importar(texto: str, secciones: list[str], precio_de: Callable[[str], float 
     with _LOCK:
         # Se comprueba todo el archivo antes de escribir nada.
         planes = _planes(datos, precio_de, elegidas)
+        if "activos" in planes:
+            planes["activos"] = planes["activos"][modo_activos]
         hecho: dict = {"operaciones": {}, "senales": [], "notificaciones": [], "chunckies": {}, "config": {}, "listas": None}
         _DESHACER = hecho
 

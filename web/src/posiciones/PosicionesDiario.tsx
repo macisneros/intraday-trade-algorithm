@@ -23,7 +23,6 @@ import {
   cerrarMasivoEodApi,
   cerrarPosicionApi,
   rellenarCapitalApi,
-  consultaDiario,
   eliminarPosicionesAbiertasApi,
   ignorarAlertaPosicion,
   moverSlBreakevenApi,
@@ -1248,10 +1247,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                     origen="Diario de operaciones"
                     tickersCacheFallback={datos.tickers_cache}
                   />
-                  <Group justify="space-between">
-                    <Button size="xs" variant="light" component="a" href={`/api/posiciones/diario.csv?${consultaDiario(filtros)}`} download="diario_posiciones_cerradas.csv">
-                      ⬇️ Exportar diario CSV
-                    </Button>
+                  <Group justify="flex-end">
                     <Group gap="xs">
                       <Text size="xs" c="dimmed">
                         {cerradasVista.length < d.filas.length ? `${cerradasVista.length} de ` : ''}

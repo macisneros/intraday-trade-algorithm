@@ -1,4 +1,4 @@
-"""Pruebas de la pestaña 6️⃣ (`/api/posiciones/vista` y `/api/posiciones/diario.csv`) con datos aislados."""
+"""Pruebas de la pestaña 6️⃣ (`/api/posiciones/vista`) con datos aislados."""
 from __future__ import annotations
 
 import json
@@ -119,20 +119,11 @@ class TestApiPosicionesVista(unittest.TestCase):
         self.assertEqual(g(sectores=["Sin sector", "Tecnología"])["n_filtradas"], 3)
         self.assertEqual(g(sectores=["Tecnología"], tipo="Solo reales", motivos=["SL"])["n_filtradas"], 1)
         self.assertEqual(g(sectores=["Tecnología"], usar_favoritos=True)["n_filtradas"], 0)
-        csv = self.client.get("/api/posiciones/diario.csv", params={"sectores": "Tecnología"}).text
-        self.assertEqual((len(csv.strip().splitlines()), "MSFT" in csv), (3, False))
         r = g(periodo="Rango personalizado", desde="2026-12-17", hasta="2026-12-15")
         self.assertTrue(r["rango_invertido"])
         self.assertEqual(r["rango_txt"], "2026-12-15 → 2026-12-17")
         self.assertEqual(self.client.get("/api/posiciones/vista", params={"periodo": "x"}).status_code, 422)
         self.assertEqual(self.client.get("/api/posiciones/vista", params={"periodo": "Rango personalizado", "desde": "ayer"}).status_code, 422)
-
-    def test_csv_del_diario(self):
-        r = self.client.get("/api/posiciones/diario.csv", params={"tipo": "Solo reales"})
-        self.assertEqual(r.status_code, 200)
-        lineas = r.text.strip().splitlines()
-        self.assertEqual(len(lineas), 3)
-        self.assertIn("ticker", lineas[0])
 
     def test_textos_compartidos(self):
         nivel, texto = alerta_salida(

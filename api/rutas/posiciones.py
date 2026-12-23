@@ -14,7 +14,6 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from api.esquemas import PosicionesResponse
@@ -1133,48 +1132,6 @@ def calcular_tamano_desde_monto(
                 f"Inversión: ${conv['inversion_real']:,.2f}"
             )
     return sanear_respuesta({**conv, "caption": caption})
-
-
-@router.get("/posiciones/diario.csv")
-def diario_csv(
-    periodo: str = Query(default="Todo el historial"),
-    desde: str | None = Query(default=None),
-    hasta: str | None = Query(default=None),
-    tickers: list[str] = Query(default=[]),
-    motivos: list[str] = Query(default=[]),
-    sectores: list[str] = Query(default=[]),
-    tipo: str = Query(default="Todas"),
-    usar_favoritos: bool = Query(default=False),
-):
-    """«⬇️ Exportar diario CSV» con los mismos filtros (y columnas) que Streamlit."""
-    if periodo not in PERIODOS_DIARIO or tipo not in TIPOS_DIARIO:
-        raise HTTPException(status_code=422, detail="Periodo o tipo no válido.")
-    todas = leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or []
-    cerradas = [p for p in todas if isinstance(p, dict) and str(p.get("estado", "")).upper() == "CERRADA"]
-    d_desde, d_hasta, _ = _rango_diario(periodo, desde, hasta, PositionManager.ahora_ny().date())
-    if usar_favoritos:
-        params, _ = _cargar_params_y_foto()
-        tickers = list(params.get("favoritos_ejecucion") or [])
-    filtradas = PositionManager.filtrar_cerradas(
-        cerradas,
-        fecha_desde=d_desde,
-        fecha_hasta=d_hasta,
-        tickers=[str(t).strip().upper() for t in tickers if str(t).strip()],
-        motivos=list(motivos),
-        tipo_operacion=tipo,
-    )
-    if sectores:
-        filtradas = _solo_sectores(filtradas, sectores, _sectores_de(cerradas))
-    ordenadas = sorted(filtradas, key=lambda p: str(p.get("salida_ts") or p.get("entrada_ts") or ""), reverse=True)
-    filas = [
-        {**p, "ficticia": bool(p.get("ficticia", False)), "capital_cierre": (p.get("capital_cierre") or {}).get("antes")}
-        for p in ordenadas
-    ]
-    return Response(
-        content=pd.DataFrame(filas).to_csv(index=False).encode("utf-8"),
-        media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="diario_posiciones_cerradas.csv"'},
-    )
 
 
 # ---------------------------------------------------------------------------

@@ -986,6 +986,18 @@ export interface ParteImportable {
   etiqueta: string;
   detalle: string;
   cambia: boolean;
+  /** Solo activos y favoritos: qué pasaría al añadirlos a los de aquí y al reemplazarlos. */
+  modos?: Record<ModoActivos, { detalle: string; cambia: boolean }>;
+}
+
+export type ModoActivos = 'anadir' | 'reemplazar';
+
+/** Una parte que se puede exportar: cuánto hay y cuánto ocuparía en el archivo. */
+export interface ParteExportable {
+  id: string;
+  etiqueta: string;
+  detalle: string;
+  bytes: number;
 }
 
 export interface AnalisisImportacion {
