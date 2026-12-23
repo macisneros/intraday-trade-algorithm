@@ -506,10 +506,10 @@ export function consultaDiario(f: FiltrosDiario): string {
     if (f.desde) q.set('desde', f.desde);
     if (f.hasta) q.set('hasta', f.hasta);
   }
-  if (f.usarFavoritos) q.set('usar_favoritos', 'true');
-  else for (const t of f.tickers) q.append('tickers', t);
+  if (f.alcance === 'Solo favoritos') q.set('usar_favoritos', 'true');
+  if (f.alcance === 'Activos específicos') for (const t of f.tickers) q.append('tickers', t);
+  if (f.alcance === 'Por sector') for (const s of f.sectores) q.append('sectores', s);
   for (const m of f.motivos) q.append('motivos', m);
-  for (const s of f.sectores) q.append('sectores', s);
   return q.toString();
 }
 

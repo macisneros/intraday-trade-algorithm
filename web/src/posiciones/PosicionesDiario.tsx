@@ -51,6 +51,7 @@ import { BarraGuardarCache, BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache, useTickerCache } from '../cache/useTickerCache';
 import { renderAyuda } from '../radar/AyudaMarkdown';
 import { MenuTabla } from '../tablas/MenuTabla';
+import { POR_SECTOR } from '../sectores/sectores';
 import { COL_SECTOR, useSectorEnMenu } from '../sectores/useSectorEnMenu';
 import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
@@ -60,6 +61,7 @@ import { GestionPosicionAbierta } from './GestionPosicionAbierta';
 import { RegistrarPosicion } from './RegistrarPosicion';
 import { TarjetaParteEntrada } from './TarjetaParteEntrada';
 import {
+  ALCANCES_DIARIO,
   AYUDAS_ABIERTAS,
   AYUDAS_CERRADAS,
   AYUDAS_SETUPS,
@@ -68,6 +70,7 @@ import {
   MOTIVOS_CIERRE_DEFECTO,
   PERIODOS_DIARIO,
   TIPOS_DIARIO,
+  alcanceGuardado,
   cssAObjeto,
   nivelAviso,
   notaSalida,
@@ -96,8 +99,9 @@ function filtrosIniciales(): FiltrosDiario {
   try {
     const p = JSON.parse(window.localStorage.getItem(CLAVE_PREFS) ?? '{}') as Partial<FiltrosDiario>;
     return {
-      ...FILTROS_DIARIO_DEFECTO,
-      ...p,
+      desde: String(p.desde ?? ''),
+      hasta: String(p.hasta ?? ''),
+      alcance: alcanceGuardado(p),
       periodo: PERIODOS_DIARIO.includes(String(p.periodo)) ? String(p.periodo) : FILTROS_DIARIO_DEFECTO.periodo,
       tipo: TIPOS_DIARIO.includes(String(p.tipo)) ? String(p.tipo) : 'Todas',
       tickers: Array.isArray(p.tickers) ? p.tickers.map(String) : [],
@@ -782,7 +786,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
 
   usePrecargarCache('tab6_diario_tickers', {
     opciones: opcionesTickers,
-    disabled: filtros.usarFavoritos || opcionesTickers.length === 0,
+    disabled: filtros.alcance !== 'Activos específicos' || opcionesTickers.length === 0,
     onAplicar: (tks) => cambiar({ tickers: tks }),
   });
 
@@ -1137,18 +1141,38 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                 />
               </Group>
               <Group align="flex-end" gap="sm" wrap="wrap">
-                <Checkbox
-                  label="⭐ Filtrar por Favoritos"
-                  checked={filtros.usarFavoritos}
-                  onChange={(e) => cambiar({ usarFavoritos: e.currentTarget.checked })}
-                  mb={8}
+                <Select
+                  label="Activos:"
+                  data={[...ALCANCES_DIARIO]}
+                  value={filtros.alcance}
+                  onChange={(v) => v && cambiar({ alcance: v })}
+                  allowDeselect={false}
+                  w={260}
                 />
-                {filtros.usarFavoritos ? (
-                  <MultiSelect label="Favoritos cargados:" data={d.favoritos} value={d.favoritos} disabled placeholder="Sin favoritos cargados..." w={300} />
-                ) : (
+                {filtros.alcance === 'Solo favoritos' ? (
+                  <MultiSelect
+                    label="⭐ Tus favoritos:"
+                    data={d.favoritos}
+                    value={d.favoritos}
+                    disabled
+                    placeholder={d.favoritos.length ? undefined : 'No tienes favoritos: se ven todos'}
+                    w={300}
+                  />
+                ) : null}
+                {filtros.alcance === POR_SECTOR ? (
+                  <MultiSelect
+                    label="Sectores (vacío = todos):"
+                    data={[...new Set([...(d.opciones_sectores ?? []), ...filtros.sectores])]}
+                    value={filtros.sectores}
+                    onChange={(v) => cambiar({ sectores: v })}
+                    clearable
+                    w={300}
+                  />
+                ) : null}
+                {filtros.alcance === 'Activos específicos' ? (
                   <Group gap={6} align="flex-end" wrap="nowrap">
                     <MultiSelect
-                      label="Filtrar por Ticker (vacío = todos):"
+                      label="Tickers (vacío = todos):"
                       data={opcionesTickers}
                       value={filtros.tickers}
                       onChange={(v) => cambiar({ tickers: v })}
@@ -1163,17 +1187,9 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                       ariaLabel="Cargar tickers del diario desde caché"
                     />
                   </Group>
-                )}
+                ) : null}
                 <MultiSelect
-                  label="Filtrar por Sector (vacío = todos):"
-                  data={[...new Set([...(d.opciones_sectores ?? []), ...filtros.sectores])]}
-                  value={filtros.sectores}
-                  onChange={(v) => cambiar({ sectores: v })}
-                  clearable
-                  w={300}
-                />
-                <MultiSelect
-                  label="Filtrar por Motivo de cierre (vacío = todos):"
+                  label="Motivo de cierre (vacío = todos):"
                   data={d.opciones_motivos}
                   value={filtros.motivos}
                   onChange={(v) => cambiar({ motivos: v })}
@@ -1192,7 +1208,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
               </Text>
               {!d.n_filtradas ? (
                 <Alert variant="light">
-                  No hay operaciones cerradas que coincidan con el filtro (<b>{d.rango_txt}</b>). Ajusta fechas, ticker, sector o motivo.
+                  No hay operaciones cerradas que coincidan con el filtro (<b>{d.rango_txt}</b>). Ajusta fechas, activos o motivo.
                 </Alert>
               ) : (
                 <>

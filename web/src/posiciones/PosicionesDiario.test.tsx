@@ -3,8 +3,11 @@ import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CurvaGanancia, PosicionesDiario } from './PosicionesDiario';
+import { consultaDiario } from '../api/cliente';
 import {
   CONDICIONES_CIERRE_DEFECTO,
+  FILTROS_DIARIO_DEFECTO,
+  alcanceGuardado,
   advertenciasCondicionesCierre,
   cssAObjeto,
   AYUDAS_CERRADAS,
@@ -586,7 +589,7 @@ describe('PosicionesDiario', () => {
     );
   });
 
-  it('permite editar SL/TP y condiciones de cierre en Gestionar Posición Abierta y filtrar favoritos', async () => {
+  it('permite editar SL/TP y condiciones de cierre en Gestionar Posición Abierta', async () => {
     const user = userEvent.setup();
     render(
       <MantineProvider forceColorScheme="dark">
@@ -615,16 +618,48 @@ describe('PosicionesDiario', () => {
       expect(body.tp).toBeNull();
       expect(body.sl).toBe(336.5);
     });
+  });
 
-    // Filtro por sector del Diario: lo aplica la API y se recuerda.
-    await user.click(screen.getByRole('textbox', { name: 'Filtrar por Sector (vacío = todos):' }));
+  it('elige los activos del Diario con un solo selector', async () => {
+    const user = userEvent.setup();
+    render(
+      <MantineProvider forceColorScheme="dark">
+        <PosicionesDiario />
+      </MantineProvider>,
+    );
+    await screen.findByRole('textbox', { name: 'Activos:' });
+    const elegir = async (alcance: string) => {
+      await user.click(screen.getByRole('textbox', { name: 'Activos:' }));
+      await user.click(await screen.findByRole('option', { name: alcance }));
+    };
+    const ultima = () => String(fetchMock.mock.calls.filter(([u]) => String(u).startsWith('/api/posiciones/vista')).at(-1)?.[0]);
+    const guardado = () => JSON.parse(window.localStorage.getItem('warren.posiciones') ?? '{}');
+    expect(screen.queryByRole('textbox', { name: 'Sectores (vacío = todos):' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Tickers (vacío = todos):' })).not.toBeInTheDocument();
+    await elegir('Por sector');
+    await user.click(await screen.findByRole('textbox', { name: 'Sectores (vacío = todos):' }));
     await user.click(await screen.findByRole('option', { name: 'Energía' }));
-    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('sectores=Energ%C3%ADa'))).toBe(true));
-    expect(JSON.parse(window.localStorage.getItem('warren.posiciones') ?? '{}').sectores).toEqual(['Energía']);
+    await waitFor(() => expect(ultima()).toContain('sectores=Energ%C3%ADa'));
+    expect(screen.queryByRole('textbox', { name: 'Tickers (vacío = todos):' })).not.toBeInTheDocument();
+    // Con favoritos el sector ya no cuenta, pero se recuerda para cuando vuelvas.
+    await elegir('Solo favoritos');
+    await waitFor(() => expect(ultima()).toContain('usar_favoritos=true'));
+    expect(ultima()).not.toContain('sectores=');
+    expect(guardado()).toMatchObject({ alcance: 'Solo favoritos', sectores: ['Energía'] });
+    await elegir('Por sector');
+    await waitFor(() => expect(ultima()).toContain('sectores=Energ%C3%ADa'));
+    expect(ultima()).not.toContain('usar_favoritos');
+  });
 
-    // Filtro ⭐ Favoritos en Diario
-    await user.click(screen.getByLabelText('⭐ Filtrar por Favoritos'));
-    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('usar_favoritos=true'))).toBe(true));
-    expect(JSON.parse(window.localStorage.getItem('warren.posiciones') ?? '{}').usarFavoritos).toBe(true);
+  it('recuerda los filtros del Diario de cuando iban por separado', () => {
+    expect(alcanceGuardado({})).toBe('Todos los activos');
+    expect(alcanceGuardado({ usarFavoritos: true, tickers: ['SMCI'] })).toBe('Solo favoritos');
+    expect(alcanceGuardado({ usarFavoritos: false, tickers: ['SMCI'], sectores: ['Tecnología'] })).toBe('Activos específicos');
+    expect(alcanceGuardado({ tickers: [], sectores: ['Tecnología'] })).toBe('Por sector');
+    expect(alcanceGuardado({ alcance: 'Todos los activos', tickers: ['SMCI'] })).toBe('Todos los activos');
+    expect(alcanceGuardado({ alcance: 'otro' })).toBe('Todos los activos');
+    const f = { ...FILTROS_DIARIO_DEFECTO, tickers: ['SMCI'], sectores: ['Tecnología'] };
+    expect(consultaDiario(f)).not.toMatch(/tickers|sectores/);
+    expect(consultaDiario({ ...f, alcance: 'Activos específicos' })).toMatch(/tickers=SMCI$/);
   });
 });

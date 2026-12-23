@@ -40,7 +40,7 @@ const PERIODOS: { value: string; label: string }[] = [
 // El modo básico no tiene operaciones de prueba (ficticias): solo se muestran las reales. Las ficticias
 // registradas en el modo avanzado se ven allí (6️⃣ Posiciones y Diario).
 function filtros(periodo: string): FiltrosDiario {
-  return { periodo, desde: '', hasta: '', tickers: [], motivos: [], sectores: [], tipo: 'Solo reales', usarFavoritos: false };
+  return { periodo, desde: '', hasta: '', alcance: 'Todos los activos', tickers: [], sectores: [], motivos: [], tipo: 'Solo reales' };
 }
 
 const usd = (n: number | null | undefined) =>

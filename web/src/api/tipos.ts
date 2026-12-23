@@ -775,11 +775,12 @@ export interface FiltrosDiario {
   periodo: string;
   desde: string;
   hasta: string;
+  /** Qué activos se ven (`ALCANCES_DIARIO`): `tickers` y `sectores` solo cuentan con el suyo elegido. */
+  alcance: string;
   tickers: string[];
-  motivos: string[];
   sectores: string[];
+  motivos: string[];
   tipo: string;
-  usarFavoritos: boolean;
 }
 
 export interface ParamsRiesgoPos {

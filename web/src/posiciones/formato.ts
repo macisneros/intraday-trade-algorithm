@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import type { AvisoSalidaEscalonada, CondicionesCierre, FiltrosDiario } from '../api/tipos';
+import { POR_SECTOR } from '../sectores/sectores';
 import { COL_SECTOR } from '../sectores/useSectorEnMenu';
 import { aplicarFiltrosYOrden, type EstadoMenuTabla } from '../tablas/motorFiltros';
 
@@ -134,15 +135,26 @@ export function advertenciasCondicionesCierre(cond: CondicionesCierre): string[]
   }
   return avisos;
 }
+/** Qué activos enseña el Diario: uno a la vez, como en los mapas de calor y las notificaciones. */
+export const ALCANCES_DIARIO = ['Todos los activos', 'Solo favoritos', POR_SECTOR, 'Activos específicos'] as const;
+
+/** Alcance recordado; de cuando Favoritos, Ticker y Sector eran filtros aparte, el que estuviera puesto. */
+export function alcanceGuardado(p: Partial<FiltrosDiario> & { usarFavoritos?: boolean }): string {
+  if ((ALCANCES_DIARIO as readonly string[]).includes(String(p.alcance))) return String(p.alcance);
+  if (p.usarFavoritos) return 'Solo favoritos';
+  if (p.tickers?.length) return 'Activos específicos';
+  return p.sectores?.length ? POR_SECTOR : 'Todos los activos';
+}
+
 export const FILTROS_DIARIO_DEFECTO: FiltrosDiario = {
   periodo: 'Todo el historial',
   desde: '',
   hasta: '',
+  alcance: 'Todos los activos',
   tickers: [],
-  motivos: [],
   sectores: [],
+  motivos: [],
   tipo: 'Todas',
-  usarFavoritos: false,
 };
 
 /** Convierte los estilos CSS de Streamlit ("color: #4caf50; font-weight: 700;") en un objeto de estilo de React. */
