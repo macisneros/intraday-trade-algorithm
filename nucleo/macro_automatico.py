@@ -36,6 +36,7 @@ _ESPERA_REINTENTO_S = 30 * 60
 UMBRAL_MOVIMIENTO_PCT = 0.4
 UMBRAL_PUNTOS = 2.0
 VIX_ALTO = 25.0
+VIX_MAX_DIAS = 7  # un cierre más viejo (la app llevaba días sin abrirse y aún no se ha descargado) no dice nada de hoy
 RANGO_ATR_ALTO = 1.5
 
 REGIMENES = {
@@ -137,7 +138,8 @@ def _pedir_vix_si_falta() -> None:
 def vix_cierre_anterior(fecha_iso: str) -> tuple[float | None, str]:
     """(cierre del VIX de la última sesión anterior a `fecha_iso`, su fecha) o (None, "")."""
     cierres = _cargar_vix().get("cierres") or {}
-    previas = sorted(f for f in cierres if f < fecha_iso)
+    desde = (pd.Timestamp(fecha_iso) - pd.Timedelta(days=VIX_MAX_DIAS)).date().isoformat()
+    previas = sorted(f for f in cierres if desde <= f < fecha_iso)
     if not previas:
         return None, ""
     return float(cierres[previas[-1]]), previas[-1]

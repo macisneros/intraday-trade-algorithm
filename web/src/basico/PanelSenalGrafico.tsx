@@ -227,7 +227,8 @@ function TuOperacion({
   const signo = p.direccion === 'LONG' ? 1 : -1;
   const mov = precio != null && entrada > 0 ? (precio - entrada) * signo : null;
   const pnl = mov != null ? mov * qty : null;
-  const riesgo = p.sl != null && entrada > 0 ? Math.abs(entrada - p.sl) : null;
+  // Con el Stop inicial: si lo has movido, la R sigue siendo la de lo que arriesgaste al entrar.
+  const riesgo = p.riesgo_unitario ?? null;
   const r = mov != null && riesgo && riesgo > 1e-9 ? mov / riesgo : null;
   const c = fila === undefined ? null : consejo(p, fila, (pnl ?? 0) > 0);
   const distancia = (nivel: number | null) =>
@@ -272,7 +273,7 @@ function TuOperacion({
         </SimpleGrid>
         {p.sl == null ? (
           <Text size="xs" c="orange">
-            ⚠️ Sin Stop: no sabes cuánto puedes perder. Puedes ponerle uno en modo avanzado (6️⃣ Posiciones y Diario).
+            ⚠️ Sin Stop: no sabes cuánto puedes perder. Puedes ponerle uno en modo avanzado (Posiciones y Diario).
           </Text>
         ) : null}
         {c ? (

@@ -44,6 +44,9 @@ def _repartir(total: float, pcts: tuple[int, ...], fraccionadas: bool) -> list[f
     entero = int(round(total))
     partes = [int(math.floor(entero * p / 100.0)) for p in pcts]
     partes[-1] += entero - sum(partes)
+    for i, p in enumerate(partes):  # Con 3 acciones en 3 partes, el 33 % se queda en 0: una en cada parte.
+        if p == 0 and partes[-1] > 1:
+            partes[i], partes[-1] = 1, partes[-1] - 1
     return [float(p) for p in partes]
 
 
@@ -277,7 +280,7 @@ def estado_salida(pos: dict, parciales: list | None = None, fraccionadas: bool =
             estado = "pendiente"
         resto -= falta
         tramos.append({**t, "acciones": falta, "cerradas": round(cerradas, 4), "estado": estado, "stop_hecho": stop_hecho})
-    return {"partes": plan["partes"], "objetivo_r": plan["objetivo_r"], "tramos": tramos, "fraccionadas": fracc}
+    return {"partes": plan["partes"], "objetivo_r": plan["objetivo_r"], "tramos": tramos, "fraccionadas": fracc, "sin_objetivo": not _num(pos.get("tp"))}
 
 
 def _accion_cerrar(tramo: dict, fraccionadas: bool) -> str:
@@ -298,7 +301,11 @@ def aviso_1r(pos: dict, fraccionadas: bool = False, parciales: list | None = Non
     if not est:
         return None
     if est["partes"] == 1:
-        texto = "Salida escalonada: con este objetivo conviene dejarla entera; sube el Stop a breakeven."
+        texto = (
+            "No has puesto objetivo: sube el Stop a breakeven."
+            if est["sin_objetivo"]
+            else "Salida escalonada: con este objetivo conviene dejarla entera; sube el Stop a breakeven."
+        )
         return {"acciones_vender": 0.0, "partes": 1, "texto": texto}
     t1 = est["tramos"][0]
     accion = _accion_cerrar(t1, est["fraccionadas"])

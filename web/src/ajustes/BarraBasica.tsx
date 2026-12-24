@@ -30,6 +30,7 @@ import { useHayCapaBloqueo } from '../util/useHayCapaBloqueo';
 import { iniciarBloqueoUi, terminarAlCalmarse } from '../util/bloqueoUi';
 import { DESCRIPCION_ESTILO, detectarEstilo, estiloParaMarco, resumenAvanzado, resumenEstilo, type Estilo } from './estilos';
 import { CampoNumero } from '../util/CampoNumero';
+import { MILES_CON_COMA } from '../tema';
 
 /**
  * ⚙️ Ajustes del modo básico: 4 preguntas (activos, dinero, cómo operas y avisos).
@@ -259,7 +260,6 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
             <Button
               size="xs"
               loading={guardando}
-              disabled={tickers.length === 0}
               onClick={() => void guardar('activos', { compartidos: { tickers } }, 'Activos guardados.', () => setTickersOrig(tickers))}
             >
               Guardar activos
@@ -294,10 +294,10 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
           <CampoNumero
             label="Capital de tu cuenta ($)"
             value={capital}
-            min={500}
+            min={1}
             max={5_000_000}
             step={500}
-            thousandSeparator=","
+            {...MILES_CON_COMA}
             onChange={(v) => setCapital(Number(v) || 0)}
           />
           <CampoNumero

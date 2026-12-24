@@ -21,7 +21,7 @@ import { avisarPosicionesCambiadas, EVENTO_POSICIONES_CAMBIADAS } from './recarg
 import type { AvisoSalidaEscalonada, DetallePosAbierta, FiltrosDiario, VistaPosiciones } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
 import { nivelAviso, notaSalida } from '../posiciones/formato';
-import { CurvaGanancia } from '../posiciones/PosicionesDiario';
+import { CurvaGanancia } from '../posiciones/CurvaGanancia';
 
 /**
  * 💼 Mis operaciones (modo básico): lo abierto con un botón «Cerrar» y el resultado de lo cerrado en
@@ -259,6 +259,7 @@ export function CerrarModal({
         precio_salida: precio,
         motivo_cierre: 'Manual',
         cantidad_cerrar: parcial ? cantidad : null,
+        tenia: pos.cantidad,
         nota: salida && parcial ? notaSalida(salida) : undefined,
       });
       avisarPosicionesCambiadas();
@@ -457,7 +458,7 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
                 </Text>
                 {p.sl == null ? (
                   <Text size="xs" c="orange">
-                    ⚠️ Sin Stop: no sabes cuánto puedes perder. Ponlo en modo avanzado (6️⃣ Posiciones).
+                    ⚠️ Sin Stop: no sabes cuánto puedes perder. Ponlo en modo avanzado (Posiciones).
                   </Text>
                 ) : null}
                 {avisosSalida.has(p.id) ? (
@@ -545,7 +546,7 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
           </Table>
         )}
         <Text size="xs" c="dimmed">
-          Para corregir o borrar una operación, usa 6️⃣ Posiciones y Diario en modo avanzado.
+          Para corregir o borrar una operación, usa Posiciones y Diario en modo avanzado.
         </Text>
       </Stack>
 

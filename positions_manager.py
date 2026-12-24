@@ -244,14 +244,33 @@ def _terminar_entrada_si_protegida(p: dict) -> None:
     """🪜 Con el Stop en breakeven o mejor, las partes pendientes ya no tienen sentido (el Stop saltaría antes
     de llegar al nivel de mejora): la entrada escalonada se da por terminada."""
     plan = p.get("plan_entrada")
-    if not isinstance(plan, dict) or plan.get("terminada"):
+    if not isinstance(plan, dict) or (plan.get("terminada") and not plan.get("por_stop")):
         return
     sl, ent = _a_float_opt(p.get("sl")), _a_float_opt(p.get("precio_entrada"))
-    if sl is None or ent is None:
+    protegida = False
+    if sl is not None and ent is not None:
+        largo = _normalizar_direccion(p.get("direccion")) == "LONG"
+        protegida = bool(p.get("en_breakeven")) or (sl >= ent - 1e-4 if largo else sl <= ent + 1e-4)
+    if protegida:
+        p["plan_entrada"] = {**plan, "terminada": True, "por_stop": True}
+    elif plan.get("por_stop"):  # Si corriges el Stop y vuelve a su lado, las partes que faltaban vuelven.
+        p["plan_entrada"] = {k: v for k, v in plan.items() if k not in ("terminada", "por_stop")}
+
+
+def _reajustar_entrada(p: dict, precio_previo: float) -> None:
+    """🪜 Tras corregir el precio de entrada o mover el Stop, las partes que faltan se cuentan desde ahí."""
+    plan = p.get("plan_entrada")
+    if not isinstance(plan, dict) or plan.get("terminada") or not plan.get("tramos"):
         return
-    protegida = sl >= ent - 1e-4 if _normalizar_direccion(p.get("direccion")) == "LONG" else sl <= ent + 1e-4
-    if protegida or bool(p.get("en_breakeven")):
-        p["plan_entrada"] = {**plan, "terminada": True}
+    from nucleo import entrada_escalonada
+
+    precio = _a_float_opt(p.get("precio_entrada"))
+    cambiado = precio is not None and abs(precio - precio_previo) > 1e-6
+    if not cambiado or p.get("historial_scale_in"):
+        # Con más de una compra, el precio de la posición es la media: manda el de la primera.
+        precio = next((_a_float_opt(t.get("precio")) for t in plan["tramos"] if t.get("tipo") == "ahora"), None)
+    compra = _normalizar_direccion(p.get("direccion")) == "LONG"
+    p["plan_entrada"] = entrada_escalonada.reajustar_plan(plan, precio, p.get("sl"), compra)
 
 
 class PositionManager:
@@ -461,6 +480,9 @@ class PositionManager:
         if raw.get("es_parcial") and raw.get("posicion_origen_id"):
             reg["es_parcial"] = True
             reg["posicion_origen_id"] = str(raw["posicion_origen_id"])
+        # 💾 Portafolio guardado del que es (nucleo/seguimiento_portafolio.py), solo si es de alguno.
+        if raw.get("portafolio_id"):
+            reg["portafolio_id"] = str(raw["portafolio_id"])[:64]
         return reg
 
     @staticmethod
@@ -1014,10 +1036,12 @@ class PositionManager:
         sl_previo: float | None = None,
         precio_entrada_previo: float | None = None,
         solo_ficticias: bool | None = None,
+        margen_riesgo: float = 0.0,
     ) -> tuple[list[str], list[str]]:
         """
         Valida capital disponible, exposición máxima por operación, riesgo máximo (si hay SL)
         y regla de acciones fraccionadas cuando Gestión de Riesgo está activa.
+        `margen_riesgo`: cuánto puede pasarse del riesgo máximo (0.05 = un 5 %) una compra que ya hiciste.
         Devuelve (errores_bloqueantes, avisos_no_bloqueantes).
         """
         if not gestion_riesgo_activa:
@@ -1133,7 +1157,7 @@ class PositionManager:
             if r_unit > 1e-9:
                 riesgo_op = r_unit * qty
                 tope_riesgo = cap * r_pct
-                if riesgo_op > tope_riesgo + 0.01:
+                if riesgo_op > tope_riesgo * (1.0 + margen_riesgo) + 0.01:
                     pct_r_op = (riesgo_op / cap) * 100.0
                     max_acc_r = _fmt_max_acc(tope_riesgo, r_unit)
                     msg_r = (
@@ -1270,6 +1294,8 @@ class PositionManager:
         contexto_entrada: dict | None = None,
         plan_entrada: dict | None = None,
         contar_vela_de_entrada: bool = False,
+        portafolio_id: str | None = None,
+        margen_riesgo: float = 0.0,
     ) -> dict:
         """Abre una posición.
 
@@ -1349,11 +1375,13 @@ class PositionManager:
                 permitir_fraccionadas=bool(params_riesgo.get("permitir_fraccionadas", False)),
                 es_edicion=False,
                 solo_ficticias=bool(ficticia),
+                margen_riesgo=margen_riesgo,
             )
             if errs_riesgo:
                 raise ValueError(" ".join(errs_riesgo))
         duplicada_exacta = cls.es_duplicada_abierta(
-            posiciones,
+            # La misma compra para dos portafolios guardados son dos posiciones.
+            [p for p in posiciones if not portafolio_id or p.get("portafolio_id") in (None, "", portafolio_id)],
             ticker=tk,
             direccion=dir_norm,
             precio_entrada=float(p_ent),
@@ -1405,9 +1433,36 @@ class PositionManager:
         if isinstance(plan_entrada, dict) and plan_entrada.get("tramos"):
             # Las partes hechas se deducen de las acciones compradas en total (no de las que quedan abiertas).
             nueva["plan_entrada"] = {**plan_entrada, "acciones_compradas": float(qty)}
+        if portafolio_id:
+            nueva["portafolio_id"] = str(portafolio_id)
         posiciones.append(nueva)
         cls.guardar_posiciones(posiciones)
         return nueva
+
+    @classmethod
+    @_con_bloqueo_pos
+    def enlazar_portafolio(cls, pos_id: str, portafolio_id: str | None, marco: str | None = None) -> None:
+        """La posición, con las ventas parciales que ya tenga, pasa a ser de ese portafolio (o de ninguno).
+
+        Con `marco`, la posición (no sus ventas ya hechas) se vigila desde ahora en ese."""
+        posiciones = cls.cargar_posiciones()
+        for p in posiciones:
+            if pos_id in (p["id"], p.get("posicion_origen_id")):
+                p["portafolio_id"] = portafolio_id
+            if marco and p["id"] == pos_id:
+                p["marco"] = marco
+        cls.guardar_posiciones(posiciones)
+
+    @classmethod
+    @_con_bloqueo_pos
+    def soltar_portafolios(cls, ids: list[str]) -> None:
+        """Al borrar esos portafolios, sus posiciones se quedan como están, sin ser de ninguno."""
+        posiciones = cls.cargar_posiciones()
+        suyas = [p for p in posiciones if p.get("portafolio_id") in ids]
+        for p in suyas:
+            del p["portafolio_id"]
+        if suyas:
+            cls.guardar_posiciones(posiciones)
 
     @classmethod
     @_con_bloqueo_pos
@@ -1425,7 +1480,11 @@ class PositionManager:
         params_riesgo: dict | None = None,
         ignorar_limites_riesgo: bool = False,
         ts_referencia_iso: str | pd.Timestamp | None = None,
+        precio_actual_ref: float | None = None,
+        corrige_sl_inicial: bool = False,
     ) -> dict | None:
+        """`precio_actual_ref`: para no aceptar un Stop nuevo que el precio ya haya pasado. `corrige_sl_inicial`: el Stop
+        anterior estaba mal escrito, así que el R se mide desde el nuevo."""
         posiciones = cls.cargar_posiciones()
         ts_ref_obj = _normalizar_ts_ny(ts_referencia_iso)
         ts_ref_str = (
@@ -1457,6 +1516,7 @@ class PositionManager:
                 tp=tp_cand,
                 cantidad=qty_cand,
                 es_apertura=False,
+                precio_actual_ref=precio_actual_ref if sl_cand != p.get("sl") else None,
             )
             cond_cand = None
             if condiciones_cierre is not ...:
@@ -1505,7 +1565,8 @@ class PositionManager:
                         if sl_ini_prev is not None
                         else -1.0
                     )
-                    if (sl_ini_prev is None or dist_prev <= 1e-9) and dist_cand > 1e-9:
+                    # Un Stop más lejano que el inicial, o corregido, es el riesgo de verdad: el R se mide con él.
+                    if dist_cand > 1e-9 and (corrige_sl_inicial or dist_cand > dist_prev + 1e-9):
                         p["sl_inicial"] = sl_cand
             if tp is not ... and tp_cand != p.get("tp"):
                 p["tp"] = tp_cand
@@ -1527,7 +1588,7 @@ class PositionManager:
                 p["nota"] = str(nota).strip()
             if en_breakeven is not None:
                 p["en_breakeven"] = bool(en_breakeven)
-            elif precio_entrada is not None:
+            elif precio_entrada is not None or sl is not ...:
                 p["en_breakeven"] = bool(
                     p.get("sl") is not None
                     and abs(float(p["sl"]) - float(p["precio_entrada"])) < 1e-4
@@ -1537,6 +1598,8 @@ class PositionManager:
                     p["condicion_ignorada_ts"] = ""
                 p["condiciones_cierre"] = cond_cand
             _terminar_entrada_si_protegida(p)
+            if precio_entrada is not None or sl is not ...:
+                _reajustar_entrada(p, p_ent_prev)
             actualizada = dict(p)
             break
 
@@ -1557,6 +1620,7 @@ class PositionManager:
         ignorar_limites_riesgo: bool = False,
         ts_referencia_iso: str | pd.Timestamp | None = None,
         parte_plan: int | None = None,
+        margen_riesgo: float = 0.0,
     ) -> dict | None:
         """Añade acciones (scale-in) a una posición abierta recalculando su precio promedio ponderado.
 
@@ -1583,6 +1647,8 @@ class PositionManager:
             qty_prev = float(p["cantidad"])
             px_prev = float(p["precio_entrada"])
             qty_nueva = round(qty_prev + float(qty_add), 4)
+            # Una posición que ya tiene fracciones se puede completar aunque hayas apagado las fraccionadas.
+            fraccionadas = bool((params_riesgo or {}).get("permitir_fraccionadas", False)) or abs(qty_prev - round(qty_prev)) > 1e-4
             px_prom = round(((qty_prev * px_prev) + (float(qty_add) * float(px_add))) / qty_nueva, 4)
 
             errores = cls.validar_niveles_posicion(
@@ -1599,7 +1665,7 @@ class PositionManager:
                 and bool(params_riesgo.get("gestion_riesgo_activa", False))
             ):
                 if (
-                    not bool(params_riesgo.get("permitir_fraccionadas", False))
+                    not fraccionadas
                     and abs(float(qty_add) - round(float(qty_add))) > 1e-4
                 ):
                     errores.append(
@@ -1616,13 +1682,14 @@ class PositionManager:
                     capital_cuenta=float(params_riesgo.get("capital", 25000.0)),
                     riesgo_pct=float(params_riesgo.get("riesgo_pct", 0.005)),
                     exposicion_max_pct=float(params_riesgo.get("exposicion_max_pct", 50.0)),
-                    permitir_fraccionadas=bool(params_riesgo.get("permitir_fraccionadas", False)),
+                    permitir_fraccionadas=fraccionadas,
                     es_edicion=True,
                     pos_id_actual=pos_id,
                     cantidad_previa=qty_prev,
                     sl_previo=_a_float_opt(p.get("sl")),
                     precio_entrada_previo=px_prev,
                     solo_ficticias=bool(p.get("ficticia", False)),
+                    margen_riesgo=margen_riesgo,
                 )
                 for e_r in errs_riesgo_s:
                     if e_r not in errores:
@@ -1692,7 +1759,7 @@ class PositionManager:
                         desc.append(n)
             elif parte and int(parte) not in desc:
                 desc.append(int(parte))
-            p["plan_entrada"] = {**plan_e, "descartadas": sorted(desc), **({"terminada": True} if todas else {})}
+            p["plan_entrada"] = {**plan_e, "descartadas": sorted(desc), **({"terminada": True, "por_stop": False} if todas else {})}
             actualizada = dict(p)
             break
         if actualizada is not None:
@@ -1788,7 +1855,7 @@ class PositionManager:
         for cid, etq, raw_val in candidatos_raw:
             if raw_val is None or raw_val <= 0.0:
                 continue
-            nivel = round(float(raw_val), 2)
+            nivel = _redondear_precio(raw_val)
             if nivel <= 0.0:
                 continue
             if dir_norm == "LONG":
@@ -1846,7 +1913,7 @@ class PositionManager:
         sl_f = _a_float_opt(nuevo_sl)
         if sl_f is None or sl_f <= 0.0:
             raise ValueError("El nuevo Stop Loss de trailing debe ser mayor a 0.")
-        sl_rnd = round(float(sl_f), 2)
+        sl_rnd = _redondear_precio(sl_f)
 
         posiciones = cls.cargar_posiciones()
         objetivo = next(
@@ -2052,7 +2119,7 @@ class PositionManager:
                 p["cantidad"] = qty_restante
                 # 🪜 Tras vender una parte ya no se proponen más partes de la entrada escalonada.
                 if isinstance(p.get("plan_entrada"), dict):
-                    p["plan_entrada"] = {**p["plan_entrada"], "terminada": True}
+                    p["plan_entrada"] = {**p["plan_entrada"], "terminada": True, "por_stop": False}
                 nota_parc = (
                     str(nota).strip()
                     if nota is not None
@@ -2107,11 +2174,12 @@ class PositionManager:
         nota: str | None = None,
         solo_con_precio_mercado: bool = True,
         solo_ficticias: bool | None = None,
+        salvo_portafolios: set[str] | frozenset[str] = frozenset(),
     ) -> dict:
         """
         Cierra en lote todas las posiciones abiertas usando el precio de mercado actual
         de cada evaluación (ideal para Flat EOD antes del cierre de sesión).
-        Omite posiciones sin precio actual válido cuando `solo_con_precio_mercado=True`.
+        Omite posiciones sin precio actual válido cuando `solo_con_precio_mercado=True` y las de `salvo_portafolios`.
         """
         precios_por_id: dict[str, float] = {}
         ts_por_id: dict[str, str] = {}
@@ -2145,6 +2213,8 @@ class PositionManager:
             if str(p.get("estado", "")).upper() != "ABIERTA":
                 continue
             if solo_ficticias is not None and bool(p.get("ficticia", False)) != bool(solo_ficticias):
+                continue
+            if p.get("portafolio_id") in salvo_portafolios:
                 continue
             pid = str(p.get("id", ""))
             p_sal = precios_por_id.get(pid)
@@ -2229,7 +2299,7 @@ class PositionManager:
         p_sal = None
         if precio_salida is not None:
             p_sal = _a_float_opt(precio_salida)
-            if p_sal is None or p_sal <= 0.0:
+            if p_sal is None or round(p_sal, 4) <= 0.0:
                 raise ValueError("El precio de salida debe ser mayor a 0.")
         posiciones = cls.cargar_posiciones()
         actualizada = None
@@ -3007,6 +3077,21 @@ class PositionManager:
         }
 
     @classmethod
+    def sumado_al_capital_hoy(cls, posiciones_cerradas: list[dict] | None, hoy: date | None = None) -> float:
+        """Lo que los cierres de hoy (hora NY) ya sumaron al capital de 💼 Gestión de Riesgo."""
+        hoy = hoy or cls.ahora_ny().date()
+        return round(
+            sum(
+                float(p.get("pnl_usd_realizado") or 0.0)
+                for p in (posiciones_cerradas or [])
+                if isinstance(p, dict)
+                and p.get("capital_cierre")
+                and cls._normalizar_fecha_ny(p["capital_cierre"].get("ts")) == hoy
+            ),
+            2,
+        )
+
+    @classmethod
     def evaluar_limite_perdida_diaria(
         cls,
         evaluaciones_abiertas: list[dict] | None,
@@ -3072,14 +3157,7 @@ class PositionManager:
         tipo_norm = "$" if str(tipo_limite or "%").strip() == "$" else "%"
         val_lim = max(0.0, float(valor_limite or 0.0))
         # El capital ya suma los cierres de hoy: el límite se mide con el que tenías al empezar el día.
-        sumado_hoy = sum(
-            float(p.get("pnl_usd_realizado") or 0.0)
-            for p in (posiciones_cerradas or [])
-            if isinstance(p, dict)
-            and p.get("capital_cierre")
-            and cls._normalizar_fecha_ny(p["capital_cierre"].get("ts")) == hoy
-        )
-        cap = max(0.0, float(capital_cuenta or 0.0) - sumado_hoy)
+        cap = max(0.0, float(capital_cuenta or 0.0) - cls.sumado_al_capital_hoy(posiciones_cerradas, hoy))
         limite_usd = round(val_lim if tipo_norm == "$" else (cap * (val_lim / 100.0)), 2)
 
         pct_consumido = (
@@ -3118,6 +3196,9 @@ class PositionManager:
             if not isinstance(p, dict) or bool(p.get("ficticia", False)):
                 continue
             if cls._normalizar_fecha_ny(p.get("entrada_ts")) != hoy:
+                continue
+            # Comprar un portafolio de 8 activos no son 8 operaciones del día.
+            if p.get("portafolio_id"):
                 continue
             ids_operaciones_hoy.add(
                 str(p.get("posicion_origen_id") or p.get("id") or p.get("entrada_ts") or "")

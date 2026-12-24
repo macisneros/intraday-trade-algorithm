@@ -6,6 +6,8 @@ import { ErrorBoundary } from './ErrorBoundary';
 import { SidebarEventos } from './eventos/SidebarEventos';
 import { SidebarNotificaciones } from './notificaciones/SidebarNotificaciones';
 import { MarcoGlobalProvider, SelectorMarcoGlobal } from './marco/MarcoGlobal';
+import { useMarcoGlobal } from './marco/useMarcoGlobal';
+import { MARCOS_PORTAFOLIO } from './portafolio/marcos';
 import { ModoInterfazProvider, SelectorModoInterfaz } from './modo/ModoInterfaz';
 import { useModoInterfaz } from './modo/useModoInterfaz';
 import { CapaCargaReplay } from './replay/CapaCargaReplay';
@@ -15,6 +17,7 @@ import { CapaCargaMarco } from './marco/CapaCargaMarco';
 import { CapaBloqueoUi } from './util/CapaBloqueoUi';
 import { terminarAlCalmarse } from './util/bloqueoUi';
 import { EVENTO_VER_GRAFICO } from './basico/seleccionGrafico';
+import { EVENTO_VER_ACTIVO } from './grafico/pedirActivo';
 import { EVENTO_VER_BARRIDO } from './grafico/pedirBarrido';
 
 const BarraBasica = lazy(() => import('./ajustes/BarraBasica').then((m) => ({ default: m.BarraBasica })));
@@ -34,6 +37,17 @@ type Pestana = (typeof PESTANAS)[number];
 // Modo básico: solo 3 pestañas («¿Qué hago ahora?», Gráfico y Mis operaciones).
 const PESTANAS_BASICO: readonly Pestana[] = ['hoy', 'grafico', 'posiciones'];
 const PESTANAS_AVANZADO: readonly Pestana[] = ['radar', 'portafolio', 'volumen', 'grafico', 'senales', 'posiciones'];
+const PESTANAS_INTRADIA = PESTANAS_AVANZADO.filter((p) => p !== 'portafolio');
+// El número de cada pestaña sale de su sitio entre las que se ven: los textos las citan por su nombre, nunca por el número.
+const NOMBRES: Record<Pestana, string> = {
+  hoy: '¿Qué hago ahora?',
+  radar: 'Radar y Decisión',
+  portafolio: 'Portafolio',
+  volumen: 'Volumen e Indicadores',
+  grafico: 'Gráfico y Estructura',
+  senales: 'Señales y Calibración',
+  posiciones: 'Posiciones y Diario',
+};
 
 function pestanaInicial(): Pestana {
   try {
@@ -165,7 +179,11 @@ export function App() {
   const marcarCambio = useCallback(() => setVersionAjustes((v) => v + 1), []);
   return (
     <ModoInterfazProvider versionAjustes={versionAjustes} onCambiado={marcarCambio}>
-      <AppContenido versionAjustes={versionAjustes} setVersionAjustes={setVersionAjustes} />
+      <TickerCacheProvider versionAjustes={versionAjustes}>
+        <MarcoGlobalProvider versionAjustes={versionAjustes} onCambiado={marcarCambio}>
+          <AppContenido versionAjustes={versionAjustes} setVersionAjustes={setVersionAjustes} />
+        </MarcoGlobalProvider>
+      </TickerCacheProvider>
     </ModoInterfazProvider>
   );
 }
@@ -178,7 +196,9 @@ function AppContenido({
   setVersionAjustes: Dispatch<SetStateAction<number>>;
 }) {
   const { basico } = useModoInterfaz();
-  const permitidas = basico ? PESTANAS_BASICO : PESTANAS_AVANZADO;
+  const { marco } = useMarcoGlobal();
+  const conPortafolio = MARCOS_PORTAFOLIO.includes(marco);
+  const permitidas = basico ? PESTANAS_BASICO : conPortafolio ? PESTANAS_AVANZADO : PESTANAS_INTRADIA;
   const [pestana, setPestana] = useState<Pestana>(pestanaInicial);
   const [visitadas, setVisitadas] = useState<Set<Pestana>>(() => new Set([pestanaInicial()]));
   const [ajustesAbiertos, setAjustesAbiertos] = useState(false);
@@ -204,11 +224,22 @@ function AppContenido({
   // «📈 Ver en el gráfico» desde una tarjeta del modo básico, y el 📏 Barrido desde las tablas del Radar.
   const cambiarRef = useRef(cambiar);
   cambiarRef.current = cambiar;
+  // El título de una notificación, que se puede pulsar desde cualquier sitio: con los ajustes abiertos o la página bajada.
+  const verActivoRef = useRef(() => {});
+  verActivoRef.current = () => {
+    setAjustesAbiertos(false);
+    if (pestana === 'grafico') return;
+    cambiar('grafico');
+    window.scrollTo(0, 0);
+  };
   useEffect(() => {
     const abrir = () => cambiarRef.current('grafico');
     window.addEventListener(EVENTO_VER_GRAFICO, abrir);
     window.addEventListener(EVENTO_VER_BARRIDO, abrir);
+    const verActivo = () => verActivoRef.current();
+    window.addEventListener(EVENTO_VER_ACTIVO, verActivo);
     return () => {
+      window.removeEventListener(EVENTO_VER_ACTIVO, verActivo);
       window.removeEventListener(EVENTO_VER_GRAFICO, abrir);
       window.removeEventListener(EVENTO_VER_BARRIDO, abrir);
     };
@@ -221,7 +252,7 @@ function AppContenido({
 
   const marcarAjustesCambiados = useCallback(() => setVersionAjustes((v) => v + 1), [setVersionAjustes]);
 
-  // Al cambiar de modo, si la pestaña abierta no existe en ese modo se va a la primera que sí.
+  // Al cambiar de modo o de marco, si la pestaña abierta no existe ahí se va a la primera que sí.
   const pestanaVisible: Pestana = permitidas.includes(pestana) ? pestana : permitidas[0];
   useLayoutEffect(() => fijarPestanaVisible(pestanaVisible), [pestanaVisible]);
   useEffect(() => {
@@ -232,165 +263,162 @@ function AppContenido({
   }, [pestanaVisible, pestana]);
 
   return (
-    <TickerCacheProvider versionAjustes={versionAjustes}>
-      <MarcoGlobalProvider versionAjustes={versionAjustes} onCambiado={marcarAjustesCambiados}>
-        {/* Avanzado: todo el ancho (tablas y gráfico), dejando sitio a las pestañas de los bordes. */}
-        <Container size="xl" fluid={!basico} px={basico ? undefined : { base: 'md', lg: 56 }} py="lg">
-          <Stack gap="md">
-            <Group justify="space-between" align="center">
-              <Group gap="sm" align="center">
-                <Title order={3}>🤖 Warren Strategy</Title>
-                <SelectorModoInterfaz />
-              </Group>
-              {/* Modo básico: el marco se elige en ⚙️ Ajustes → «Cómo operas». */}
-              {basico ? null : (
-                <Group gap={6} align="center">
-                  <Text size="sm" fw={500}>
-                    ⏱️ Marco
-                  </Text>
-                  <SelectorMarcoGlobal />
-                </Group>
-              )}
+    <>
+      {/* Avanzado: todo el ancho (tablas y gráfico), dejando sitio a las pestañas de los bordes. */}
+      <Container size="xl" fluid={!basico} px={basico ? undefined : { base: 'md', lg: 56 }} py="lg">
+        <Stack gap="md">
+          <Group justify="space-between" align="center">
+            <Group gap="sm" align="center">
+              <Title order={3}>🤖 Warren Strategy</Title>
+              <SelectorModoInterfaz />
             </Group>
+            {/* Modo básico: el marco se elige en ⚙️ Ajustes → «Cómo operas». */}
+            {basico ? null : (
+              <Group gap={6} align="center">
+                <Text size="sm" fw={500}>
+                  ⏱️ Marco
+                </Text>
+                <SelectorMarcoGlobal />
+              </Group>
+            )}
+          </Group>
 
-            <EncabezadoGlobal
+          <EncabezadoGlobal
+            versionAjustes={versionAjustes}
+            onRefrescado={() => setVersionAjustes((v) => v + 1)}
+            onIrAPosiciones={() => cambiar('posiciones')}
+          />
+
+          <Drawer
+            opened={ajustesAbiertos}
+            onClose={() => setAjustesAbiertos(false)}
+            title={basico ? '⚙️ Ajustes (básico)' : '⚙️ Ajustes'}
+            position="left"
+            size="md"
+            withCloseButton={false}
+            keepMounted
+            trapFocus={false}
+            lockScroll={false}
+            styles={{
+              content: { overflowAnchor: 'none', overscrollBehavior: 'contain' },
+              body: { overflowAnchor: 'none', overscrollBehavior: 'contain' },
+            }}
+          >
+            {ajustesMontados ? (
+              <Suspense fallback={<Loader size="sm" my="md" />}>
+                {basico ? (
+                  <BarraBasica onGuardado={() => setVersionAjustes((v) => v + 1)} />
+                ) : (
+                  <BarraAjustes onGuardado={() => setVersionAjustes((v) => v + 1)} />
+                )}
+              </Suspense>
+            ) : null}
+          </Drawer>
+
+          <div style={{ position: 'relative' }}>
+            <CapaCargaReplay />
+            <CapaCargaVelas onTerminado={marcarAjustesCambiados} />
+            <CapaCargaMarco />
+            <CapaBloqueoUi />
+            <Tabs value={pestanaVisible} onChange={cambiar} keepMounted={false}>
+              {basico ? (
+                <Tabs.List>
+                  <Tabs.Tab value="hoy">🎯 ¿Qué hago ahora?</Tabs.Tab>
+                  <Tabs.Tab value="grafico">📈 Gráfico</Tabs.Tab>
+                  <Tabs.Tab value="posiciones">💼 Mis operaciones</Tabs.Tab>
+                </Tabs.List>
+              ) : (
+                <Tabs.List>
+                  {permitidas.map((p, i) => (
+                    <Tabs.Tab key={p} value={p}>
+                      {`${i + 1}️⃣ ${NOMBRES[p]}`}
+                    </Tabs.Tab>
+                  ))}
+                </Tabs.List>
+              )}
+            </Tabs>
+
+            <PanelPestana
+              id="hoy"
+              activa={pestanaVisible === 'hoy'}
+              cubrirAlIniciar
+              montada={visitadas.has('hoy')}
+              nombre="🎯 ¿Qué hago ahora?"
               versionAjustes={versionAjustes}
-              onRefrescado={() => setVersionAjustes((v) => v + 1)}
-              onIrAPosiciones={() => cambiar('posiciones')}
+              render={(v) => <QueHagoAhora versionAjustes={v} />}
             />
 
-            <Drawer
-              opened={ajustesAbiertos}
-              onClose={() => setAjustesAbiertos(false)}
-              title={basico ? '⚙️ Ajustes (básico)' : '⚙️ Ajustes'}
-              position="left"
-              size="md"
-              withCloseButton={false}
-              keepMounted
-              trapFocus={false}
-              lockScroll={false}
-              styles={{
-                content: { overflowAnchor: 'none', overscrollBehavior: 'contain' },
-                body: { overflowAnchor: 'none', overscrollBehavior: 'contain' },
-              }}
-            >
-              {ajustesMontados ? (
-                <Suspense fallback={<Loader size="sm" my="md" />}>
-                  {basico ? (
-                    <BarraBasica onGuardado={() => setVersionAjustes((v) => v + 1)} />
-                  ) : (
-                    <BarraAjustes onGuardado={() => setVersionAjustes((v) => v + 1)} />
-                  )}
-                </Suspense>
-              ) : null}
-            </Drawer>
+            <PanelPestana
+              id="radar"
+              activa={pestanaVisible === 'radar'}
+              cubrirAlIniciar
+              montada={visitadas.has('radar')}
+              nombre={NOMBRES.radar}
+              versionAjustes={versionAjustes}
+              render={(v) => <RadarDecision versionAjustes={v} />}
+            />
+            <PanelPestana
+              id="portafolio"
+              activa={pestanaVisible === 'portafolio'}
+              cubrirAlIniciar
+              montada={visitadas.has('portafolio')}
+              nombre={NOMBRES.portafolio}
+              versionAjustes={versionAjustes}
+              render={(v) => <Portafolio versionAjustes={v} />}
+            />
+            <PanelPestana
+              id="volumen"
+              activa={pestanaVisible === 'volumen'}
+              cubrirAlIniciar
+              montada={visitadas.has('volumen')}
+              nombre={NOMBRES.volumen}
+              versionAjustes={versionAjustes}
+              render={(v) => <VolumenIndicadores versionAjustes={v} />}
+            />
+            <PanelPestana
+              id="grafico"
+              activa={pestanaVisible === 'grafico'}
+              cubrirAlIniciar
+              montada={visitadas.has('grafico')}
+              nombre={NOMBRES.grafico}
+              versionAjustes={versionAjustes}
+              render={(v) => <GraficoEstructura versionAjustes={v} />}
+            />
+            <PanelPestana
+              id="senales"
+              activa={pestanaVisible === 'senales'}
+              cubrirAlIniciar
+              montada={visitadas.has('senales')}
+              nombre={NOMBRES.senales}
+              versionAjustes={versionAjustes}
+              render={(v) => <SenalesCalibracion versionAjustes={v} onConfigCambiada={marcarAjustesCambiados} />}
+            />
+            <PanelPestana
+              id="posiciones"
+              activa={pestanaVisible === 'posiciones'}
+              cubrirAlIniciar
+              montada={visitadas.has('posiciones')}
+              nombre={basico ? '💼 Mis operaciones' : NOMBRES.posiciones}
+              versionAjustes={versionAjustes}
+              render={(v) => (basico ? <MisOperaciones versionAjustes={v} /> : <PosicionesDiario versionAjustes={v} />)}
+            />
+          </div>
+        </Stack>
+      </Container>
 
-            <div style={{ position: 'relative' }}>
-              <CapaCargaReplay />
-              <CapaCargaVelas onTerminado={marcarAjustesCambiados} />
-              <CapaCargaMarco />
-              <CapaBloqueoUi />
-              <Tabs value={pestanaVisible} onChange={cambiar} keepMounted={false}>
-                {basico ? (
-                  <Tabs.List>
-                    <Tabs.Tab value="hoy">🎯 ¿Qué hago ahora?</Tabs.Tab>
-                    <Tabs.Tab value="grafico">📈 Gráfico</Tabs.Tab>
-                    <Tabs.Tab value="posiciones">💼 Mis operaciones</Tabs.Tab>
-                  </Tabs.List>
-                ) : (
-                  <Tabs.List>
-                    <Tabs.Tab value="radar">1️⃣ Radar y Decisión</Tabs.Tab>
-                    <Tabs.Tab value="portafolio">2️⃣ Portafolio</Tabs.Tab>
-                    <Tabs.Tab value="volumen">3️⃣ Volumen e Indicadores</Tabs.Tab>
-                    <Tabs.Tab value="grafico">4️⃣ Gráfico y Estructura</Tabs.Tab>
-                    <Tabs.Tab value="senales">5️⃣ Señales y Calibración</Tabs.Tab>
-                    <Tabs.Tab value="posiciones">6️⃣ Posiciones y Diario</Tabs.Tab>
-                  </Tabs.List>
-                )}
-              </Tabs>
-
-              <PanelPestana
-                id="hoy"
-                activa={pestanaVisible === 'hoy'}
-                cubrirAlIniciar
-                montada={visitadas.has('hoy')}
-                nombre="🎯 ¿Qué hago ahora?"
-                versionAjustes={versionAjustes}
-                render={(v) => <QueHagoAhora versionAjustes={v} />}
-              />
-
-              <PanelPestana
-                id="radar"
-                activa={pestanaVisible === 'radar'}
-                cubrirAlIniciar
-                montada={visitadas.has('radar')}
-                nombre="1️⃣ Radar y Decisión"
-                versionAjustes={versionAjustes}
-                render={(v) => <RadarDecision versionAjustes={v} />}
-              />
-              <PanelPestana
-                id="portafolio"
-                activa={pestanaVisible === 'portafolio'}
-                cubrirAlIniciar
-                montada={visitadas.has('portafolio')}
-                nombre="2️⃣ Portafolio"
-                versionAjustes={versionAjustes}
-                render={(v) => <Portafolio versionAjustes={v} onRadarCambiado={() => setVersionAjustes((n) => n + 1)} />}
-              />
-              <PanelPestana
-                id="volumen"
-                activa={pestanaVisible === 'volumen'}
-                cubrirAlIniciar
-                montada={visitadas.has('volumen')}
-                nombre="3️⃣ Volumen e Indicadores"
-                versionAjustes={versionAjustes}
-                render={(v) => <VolumenIndicadores versionAjustes={v} />}
-              />
-              <PanelPestana
-                id="grafico"
-                activa={pestanaVisible === 'grafico'}
-                cubrirAlIniciar
-                montada={visitadas.has('grafico')}
-                nombre="4️⃣ Gráfico y Estructura"
-                versionAjustes={versionAjustes}
-                render={(v) => <GraficoEstructura versionAjustes={v} />}
-              />
-              <PanelPestana
-                id="senales"
-                activa={pestanaVisible === 'senales'}
-                cubrirAlIniciar
-                montada={visitadas.has('senales')}
-                nombre="5️⃣ Señales y Calibración"
-                versionAjustes={versionAjustes}
-                render={(v) => <SenalesCalibracion versionAjustes={v} onConfigCambiada={marcarAjustesCambiados} />}
-              />
-              <PanelPestana
-                id="posiciones"
-                activa={pestanaVisible === 'posiciones'}
-                cubrirAlIniciar
-                montada={visitadas.has('posiciones')}
-                nombre={basico ? '💼 Mis operaciones' : '6️⃣ Posiciones y Diario'}
-                versionAjustes={versionAjustes}
-                render={(v) => (basico ? <MisOperaciones versionAjustes={v} /> : <PosicionesDiario versionAjustes={v} />)}
-              />
-            </div>
-          </Stack>
-        </Container>
-
-        {/* Pestaña vertical «Ajustes» en el borde izquierdo, por donde sale su cajón. */}
-        <button
-          type="button"
-          className={`notif-pestana-borde ajustes-pestana-borde${ajustesAbiertos ? ' ajustes-abierta' : ''}`}
-          aria-label={ajustesAbiertos ? 'Cerrar ajustes' : 'Ajustes'}
-          title={ajustesAbiertos ? 'Cerrar' : 'Ajustes'}
-          aria-expanded={ajustesAbiertos}
-          onClick={alternarAjustes}
-        >
-          {ajustesAbiertos ? '✕' : '⚙️'}
-        </button>
-        {basico ? null : <SidebarEventos onGuardado={marcarAjustesCambiados} />}
-        <SidebarNotificaciones />
-      </MarcoGlobalProvider>
-    </TickerCacheProvider>
+      {/* Pestaña vertical «Ajustes» en el borde izquierdo, por donde sale su cajón. */}
+      <button
+        type="button"
+        className={`notif-pestana-borde ajustes-pestana-borde${ajustesAbiertos ? ' ajustes-abierta' : ''}`}
+        aria-label={ajustesAbiertos ? 'Cerrar ajustes' : 'Ajustes'}
+        title={ajustesAbiertos ? 'Cerrar' : 'Ajustes'}
+        aria-expanded={ajustesAbiertos}
+        onClick={alternarAjustes}
+      >
+        {ajustesAbiertos ? '✕' : '⚙️'}
+      </button>
+      {basico ? null : <SidebarEventos onGuardado={marcarAjustesCambiados} />}
+      <SidebarNotificaciones />
+    </>
   );
 }

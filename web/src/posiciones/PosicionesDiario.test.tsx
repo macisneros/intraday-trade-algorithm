@@ -1,8 +1,10 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CurvaGanancia, PosicionesDiario } from './PosicionesDiario';
+import { MarcoContext } from '../marco/useMarcoGlobal';
+import { CurvaGanancia } from './CurvaGanancia';
+import { PosicionesDiario } from './PosicionesDiario';
 import { consultaDiario } from '../api/cliente';
 import {
   CONDICIONES_CIERRE_DEFECTO,
@@ -428,6 +430,156 @@ describe('PosicionesDiario', () => {
     expect(await screen.findByText('Capital solo con estas operaciones: $20,010.00')).toBeInTheDocument();
   });
 
+  it('compara con el SPY y dice si es ventaja o suerte en todos los marcos; la caída del SPY, solo si llega', async () => {
+    const base = fetchMock.getMockImplementation() as typeof fetch;
+    const v = JSON.parse(await (await base('/api/posiciones/vista')).text());
+    const ventaja = { unidad: '%', media: 0.8, margen: 1.1, estado: 'suerte', faltan: 0 };
+    const grupo = {
+      grupo: 'Mañana', n: 25, ganadoras: 15, perdedoras: 10, win_rate: 60, pnl_total: 100, expectativa_usd: 4, expectativa_r: null,
+      n_con_r: 0, fiabilidad: '🟠 baja', ventaja,
+    };
+    const vista = (marco: string) => ({
+      ...v,
+      marco,
+      caida_mercado:
+        marco === '1D'
+          ? {
+              caida: 2, usd: -180.5, ficticias: true, sin_datos: [], parecidas: [{ tickers: ['NVDA', 'AMD'], peso: 70 }],
+              filas: [{ ticker: 'NVDA', beta: 1.8, usd: -180.5 }],
+            }
+          : null,
+      diario: {
+        ...v.diario,
+        curva: [
+          { etiqueta: 'Inicio', acumulado: 0, capital: 20000, spy: 20000, detalle: 'Inicio' },
+          { etiqueta: '#1 A', acumulado: 10, capital: 20010, spy: 19950, fecha: '2026-12-21', detalle: '#1 A' },
+        ],
+        capital: {
+          valor: '$20,010.00', pct: '+0.05%', crece: 0.05, detalle: '', pendiente: null,
+          spy: { diferencia: 60, detalle: 'tú +0.05% · SPY -0.25%' },
+        },
+        estadisticas: {
+          min_fiables: 20,
+          totales: {
+            n: 25, pocas_operaciones: false, expectativa_usd: 4, expectativa_r: null, n_con_r: 0, ganancia_media: 10, perdida_media: -5,
+            payoff: 2, drawdown: { usd: 0, pct: null, fecha: '' }, rachas: { ganadoras: 3, perdedoras: 2 },
+            duracion_ganadoras_min: 10, duracion_perdedoras_min: 10, pct_con_sl: 0, n_con_sl: 0, ventaja,
+          },
+          grupos: { hora: [grupo], dia: [], direccion: [], marco: [], activo: [], cierre: [], stop: [] },
+          senal: { n_con_dato: 0, n_sin_dato: 25, por_prob: [], por_ev: [] },
+          mfe_mae: { n_con_velas: 0, n_sin_velas: 25, filas: [] },
+        },
+      },
+    });
+    let marco = '1D';
+    fetchMock.mockImplementation(async (u: RequestInfo | URL, o?: RequestInit) =>
+      String(u).startsWith('/api/posiciones/vista') ? new Response(JSON.stringify(vista(marco)), { status: 200 }) : base(u, o),
+    );
+    const pinta = () =>
+      render(
+        <MantineProvider forceColorScheme="dark">
+          <PosicionesDiario />
+        </MantineProvider>,
+      );
+    pinta();
+    expect(await screen.findByText('Si el SPY cae 2 %')).toBeInTheDocument();
+    expect(screen.getByText('-$180.50')).toBeInTheDocument();
+    expect(screen.getByText('aprox., en tus posiciones ficticias')).toBeInTheDocument();
+    expect(screen.getByText(/NVDA, AMD se mueven muy parecido: juntas son el 70 %/)).toBeInTheDocument();
+    expect(screen.getByText('Contra el SPY').parentElement).toHaveTextContent('+$60.00');
+    expect(screen.getByText('+0.80 ± 1.10 %')).toBeInTheDocument();
+    expect(screen.getAllByText(/todavía puede ser suerte/).length).toBeGreaterThan(0);
+    expect(screen.getByTestId('linea-spy')).toBeInTheDocument();
+    cleanup();
+    marco = '5m';
+    pinta();
+    expect(await screen.findByText('Rachas')).toBeInTheDocument();
+    expect(screen.queryByText('Si el SPY cae 2 %')).not.toBeInTheDocument();
+    expect(screen.getByText('Contra el SPY')).toBeInTheDocument();
+    expect(screen.getAllByText('¿Ventaja o suerte?').length).toBeGreaterThan(0);
+    expect(screen.getByTestId('linea-spy')).toBeInTheDocument();
+  });
+
+  it('con 100 operaciones la curva enseña unas pocas fechas y solo el punto bajo el cursor', async () => {
+    const user = userEvent.setup();
+    const puntos = Array.from({ length: 101 }, (_, i) => ({
+      etiqueta: i ? `#${i} AAPL` : 'Inicio',
+      acumulado: i,
+      capital: 20000 + i,
+      fecha: i ? new Date(Date.UTC(2026, 6, 1 + i)).toISOString().slice(0, 10) : undefined,
+      detalle: i ? `#${i} AAPL` : 'Inicio del periodo',
+    }));
+    const { container } = render(
+      <MantineProvider forceColorScheme="dark">
+        <CurvaGanancia puntos={puntos} />
+      </MantineProvider>,
+    );
+    const textos = [...container.querySelectorAll('svg text')].map((t) => t.textContent);
+    expect(textos).toHaveLength(2 + 7);
+    expect(textos).toContain('2 jul');
+    expect(textos).toContain('9 oct');
+    expect(container.querySelectorAll('circle')).toHaveLength(0);
+    await user.hover(screen.getAllByTestId('punto-curva')[50]);
+    expect(await screen.findByText('Capital: $20,050.00')).toBeInTheDocument();
+    expect(container.querySelectorAll('circle')).toHaveLength(1);
+  });
+
+  it('con más de 150 operaciones el globo va por día y la línea las sigue dibujando todas', async () => {
+    const user = userEvent.setup();
+    // 20 días con 10 cierres de $5 cada uno; el último día se metieron $100.
+    const puntos = Array.from({ length: 201 }, (_, i) => ({
+      etiqueta: i ? `#${i} AAPL` : 'Inicio',
+      acumulado: i * 5,
+      capital: 20000 + i * 5,
+      fecha: i ? `2026-11-${String(Math.ceil(i / 10)).padStart(2, '0')}` : undefined,
+      detalle: i ? `#${i} AAPL · PnL: +$5.00${i === 195 ? ' · Antes metiste o ajustaste +$100.00' : ''}` : 'Inicio del periodo',
+    }));
+    const { container } = render(
+      <MantineProvider forceColorScheme="dark">
+        <CurvaGanancia puntos={puntos} />
+      </MantineProvider>,
+    );
+    expect(screen.getAllByTestId('punto-curva')).toHaveLength(21);
+    expect(container.querySelector('path[fill="none"]')?.getAttribute('d')?.match(/[ML]/g)).toHaveLength(201);
+    await user.hover(screen.getAllByTestId('punto-curva')[20]);
+    expect(await screen.findByText('Capital: $21,000.00')).toBeInTheDocument();
+    expect(screen.getByText('20 nov 26: 10 operaciones, +$50.00')).toBeInTheDocument();
+    expect(screen.getByText('#191 AAPL: +$5.00')).toBeInTheDocument();
+    expect(screen.getByText('y 2 más')).toBeInTheDocument();
+    expect(screen.getByText('Antes metiste o ajustaste +$100.00')).toBeInTheDocument();
+  });
+
+  it('con años de operaciones el globo va por semana y después por mes', async () => {
+    const user = userEvent.setup();
+    // Dos cierres cada día desde el lunes 4 de enero de 2027: uno gana $10 y otro pierde $4.
+    const serie = (dias: number) =>
+      Array.from({ length: dias * 2 + 1 }, (_, i) => ({
+        etiqueta: i ? `#${i} AAPL` : 'Inicio',
+        acumulado: Math.ceil(i / 2) * 10 - Math.floor(i / 2) * 4,
+        fecha: i ? new Date(Date.UTC(2027, 0, 4 + Math.ceil(i / 2) - 1)).toISOString().slice(0, 10) : undefined,
+        detalle: i ? `#${i} AAPL` : 'Inicio del periodo',
+      }));
+    const pinta = (dias: number) =>
+      render(
+        <MantineProvider forceColorScheme="dark">
+          <CurvaGanancia puntos={serie(dias)} />
+        </MantineProvider>,
+      );
+    pinta(52 * 7);
+    expect(screen.getAllByTestId('punto-curva')).toHaveLength(53);
+    await user.hover(screen.getAllByTestId('punto-curva')[1]);
+    expect(await screen.findByText('Semana del 4 ene 27: 14 operaciones, +$42.00')).toBeInTheDocument();
+    expect(screen.getByText('7 ganadoras')).toBeInTheDocument();
+    expect(screen.getByText('La mejor, #1 AAPL: +$10.00')).toBeInTheDocument();
+    expect(screen.getByText(/^La peor, #\d+ AAPL: -\$4\.00$/)).toBeInTheDocument();
+    cleanup();
+    // Cuatro años: 208 semanas ya no caben.
+    pinta(4 * 364);
+    expect(screen.getAllByTestId('punto-curva')).toHaveLength(49);
+    await user.hover(screen.getAllByTestId('punto-curva')[2]);
+    expect(await screen.findByText('feb 27: 56 operaciones, +$168.00')).toBeInTheDocument();
+  });
+
   it('filtra las cerradas con su menú y no ordena al pulsar la cabecera', async () => {
     const user = userEvent.setup();
     window.localStorage.setItem(
@@ -441,6 +593,7 @@ describe('PosicionesDiario', () => {
     );
     expect(await screen.findByText(/Ninguna operación cerrada cumple/)).toBeInTheDocument();
     expect(screen.getByText('0 de 1 operaciones')).toBeInTheDocument();
+    expect(screen.getByText(/Seleccionar todas las 0/)).toBeInTheDocument(); // Borrar en lote respeta el filtro de la tabla.
     await user.click(screen.getByRole('button', { name: 'Quitar filtro 1' }));
     const tabla = await screen.findByRole('table', { name: 'Operaciones cerradas' });
     expect(tabla).toHaveTextContent('SKYD');
@@ -495,6 +648,52 @@ describe('PosicionesDiario', () => {
     );
   });
 
+  it('si algo cambia con una recarga a medias, no se queda lo de antes', async () => {
+    const base = fetchMock.getMockImplementation() as (u: RequestInfo | URL, o?: RequestInit) => Promise<Response>;
+    let abiertas: unknown[] = VISTA.abiertas;
+    let soltar: (() => void) | null = null;
+    let retener = false;
+    fetchMock.mockImplementation(async (u: RequestInfo | URL, o?: RequestInit) => {
+      if (!String(u).startsWith('/api/posiciones/vista')) return base(u, o);
+      const cuerpo = JSON.stringify({ ...VISTA, abiertas });
+      if (retener) {
+        retener = false;
+        await new Promise<void>((r) => (soltar = r));
+      }
+      return new Response(cuerpo, { status: 200 });
+    });
+    render(
+      <MantineProvider forceColorScheme="dark">
+        <PosicionesDiario />
+      </MantineProvider>,
+    );
+    expect(await screen.findByRole('table', { name: 'Posiciones abiertas' })).toHaveTextContent('NVDA');
+    retener = true;
+    act(() => void window.dispatchEvent(new Event('warren:posiciones-cambiadas')));
+    await waitFor(() => expect(soltar).not.toBeNull());
+    abiertas = VISTA.abiertas.slice(0, 1);
+    act(() => void window.dispatchEvent(new Event('warren:posiciones-cambiadas')));
+    await waitFor(() => expect(screen.getByRole('table', { name: 'Posiciones abiertas' })).not.toHaveTextContent('NVDA'));
+    await act(async () => soltar?.());
+    expect(screen.getByRole('table', { name: 'Posiciones abiertas' })).not.toHaveTextContent('NVDA');
+  });
+
+  it('el cierre masivo solo sale en 5m, 15m y 1h', async () => {
+    const con = (marco: string) => (
+      <MantineProvider forceColorScheme="dark">
+        <MarcoContext.Provider value={{ marco, autoRefresh: false, cambiar: () => {}, guardando: false, error: null }}>
+          <PosicionesDiario />
+        </MarcoContext.Provider>
+      </MantineProvider>
+    );
+    const { rerender } = render(con('5m'));
+    await screen.findByRole('table', { name: 'Posiciones abiertas' });
+    for (const m of ['5m', '4h', '15m', '1D', '1h', '1W']) {
+      rerender(con(m));
+      expect(screen.queryAllByRole('button', { name: /Cerrar todas las abiertas/ })).toHaveLength(m.endsWith('m') || m === '1h' ? 1 : 0);
+    }
+  });
+
   it('permite registrar una nueva posición ficticia calculando tamaño desde monto', async () => {
     const user = userEvent.setup();
     render(
@@ -522,6 +721,71 @@ describe('PosicionesDiario', () => {
       expect(body.ticker).toBe('PLTR');
       expect(body.ficticia).toBe(true);
       expect(body.monto_usd).toBeGreaterThan(0);
+    });
+  });
+
+  describe('💾 elegir portafolio guardado', () => {
+    const conPortafolios = () => {
+      const base = fetchMock.getMockImplementation()!;
+      const portafolio = (id: string, objetivo: string, ticker: string, venta = false) => ({ id, etiqueta: `💾 ${id}`, objetivo, marco: '1D', activos: [{ ticker, venta }] });
+      const vista = structuredClone(VISTA) as Record<string, unknown> & typeof VISTA;
+      vista.portafolios = [portafolio('p1', 'sharpe', 'AAPL'), portafolio('p2', 'sortino', 'AAPL'), portafolio('p3', 'sharpe', 'AAPL', true)];
+      (vista.abiertas[0].detalle as Record<string, unknown>).portafolio_id = 'p1';
+      fetchMock.mockImplementation((u: RequestInfo | URL, i?: RequestInit) =>
+        String(u).startsWith('/api/posiciones/vista') ? Promise.resolve(new Response(JSON.stringify(vista), { status: 200 })) : base(u, i),
+      );
+    };
+    const enviado = (url: string, metodo: string) => {
+      const call = fetchMock.mock.calls.filter(([u, o]) => String(u) === url && o?.method === metodo).at(-1);
+      return call ? JSON.parse(String(call[1]?.body)) : null;
+    };
+    const etiqueta = /Portafolio guardado/;
+
+    it('al crear: solo los que llevan ese activo en esa dirección, y en su marco', async () => {
+      conPortafolios();
+      const user = userEvent.setup();
+      render(<MantineProvider forceColorScheme="dark"><PosicionesDiario /></MantineProvider>);
+      await user.click(await screen.findByText('➕ Registrar Nueva Posición'));
+      await user.click(screen.getByLabelText('Entrada manual (ticker y fecha/hora)'));
+      const ticker = screen.getByLabelText('Ticker');
+      // Sin activo, o con uno que no está en ningún portafolio, no sale.
+      expect(screen.queryByRole('textbox', { name: etiqueta })).toBeNull();
+      await user.type(ticker, 'PLTR');
+      expect(screen.queryByRole('textbox', { name: etiqueta })).toBeNull();
+      await user.clear(ticker);
+      await user.type(ticker, 'AAPL');
+      await user.click(screen.getByRole('textbox', { name: etiqueta }));
+      expect(screen.queryByRole('option', { name: /p3/ })).toBeNull();
+      await user.click(await screen.findByRole('option', { name: /p2/ }));
+      expect(screen.getByText('Se vigilará en 1D, el marco del portafolio.')).toBeInTheDocument();
+      // Una ficticia no es de ninguno; al quitar la marca vuelve lo elegido.
+      await user.click(screen.getByLabelText(/Marcar como posición Ficticia/));
+      expect(screen.queryByRole('textbox', { name: etiqueta })).toBeNull();
+      await user.click(screen.getByLabelText(/Marcar como posición Ficticia/));
+      // Al promediar tampoco se elige: es el de la posición.
+      await user.click(screen.getByLabelText('➕ Promediar con posición abierta'));
+      expect(screen.queryByRole('textbox', { name: etiqueta })).toBeNull();
+      await user.click(screen.getByLabelText('Añadir como posición separada'));
+      const fuera = screen.queryByLabelText('🕒 Habilitar operación fuera de mercado');
+      if (fuera) await user.click(fuera);
+      await user.click(screen.getByRole('button', { name: '📌 Registrar posición manual' }));
+      await waitFor(() => expect(enviado('/api/posiciones', 'POST')).toMatchObject({ ticker: 'AAPL', portafolio_id: 'p2', marco: '1D' }));
+    });
+
+    it('al editar: enseña el suyo, no lo manda si no cambia y lo puede quitar', async () => {
+      conPortafolios();
+      const user = userEvent.setup();
+      render(<MantineProvider forceColorScheme="dark"><PosicionesDiario /></MantineProvider>);
+      await user.click(await screen.findByRole('textbox', { name: 'Selecciona una posición abierta:' }));
+      await user.click(await screen.findByText(/AAPL · LONG/));
+      const campo = screen.getAllByRole('textbox', { name: etiqueta })[0];
+      expect(campo).toHaveValue('💾 p1 · Máximo ratio de Sharpe');
+      await user.click(screen.getByRole('button', { name: '💾 Actualizar' }));
+      await waitFor(() => expect(enviado('/api/posiciones/t1', 'PATCH')).not.toBeNull());
+      expect(enviado('/api/posiciones/t1', 'PATCH')).not.toHaveProperty('portafolio_id');
+      await user.click(screen.getByLabelText('Quitar del portafolio'));
+      await user.click(screen.getByRole('button', { name: '💾 Actualizar' }));
+      await waitFor(() => expect(enviado('/api/posiciones/t1', 'PATCH').portafolio_id).toBeNull());
     });
   });
 
@@ -618,7 +882,8 @@ describe('PosicionesDiario', () => {
       const body = JSON.parse(String(call?.[1]?.body ?? '{}'));
       expect(body.condiciones_cierre.activa).toBe(true);
       expect(body.tp).toBeNull();
-      expect(body.sl).toBe(336.5);
+      // El Stop no se tocó: no se manda, así no puede cambiar.
+      expect(body).not.toHaveProperty('sl');
     });
   });
 

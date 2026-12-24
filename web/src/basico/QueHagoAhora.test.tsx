@@ -52,6 +52,13 @@ describe('¿Qué hago ahora?', () => {
     expect(screen.getByRole('button', { name: 'Ver la otra señal' })).toBeInTheDocument();
   });
 
+  it('con el Radar sin activos lo dice y las operaciones abiertas siguen a la vista', async () => {
+    Object.assign(radar, { disponible: false, radar_vacio: true, motivo: 'Tu Radar no tiene activos', filas: [], basico_filas: [], posiciones_basico: [posicion('BBB', 'COMPRA')] });
+    await montar();
+    expect(screen.getByText('Tu Radar no tiene activos')).toBeInTheDocument();
+    expect(orden()).toEqual(['BBB']);
+  });
+
   it('con 6 señales o menos no hay nada que desplegar', async () => {
     radar.basico_filas = FILAS.slice(0, 6);
     await montar();

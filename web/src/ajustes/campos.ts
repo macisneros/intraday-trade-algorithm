@@ -84,6 +84,9 @@ export const DEFECTOS_STOP: Valores = {
   tipo_delta_sl: '%',
 };
 
+/** Máximo del piso y del delta del Stop cuando van en % (igual en `nucleo/config_escritura.py`). */
+export const MAX_PCT_STOP = 50;
+
 export function leerCompartidos(config: Valores): Valores {
   const salida: Valores = {};
   for (const [k, def] of Object.entries(DEFECTOS_COMPARTIDOS)) {

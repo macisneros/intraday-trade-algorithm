@@ -14,7 +14,8 @@ export const MARCOS_TEMPORALES = ['5m', '15m', '1h', '4h', '1D', '1W'] as const;
 
 export type MarcoTemporal = (typeof MARCOS_TEMPORALES)[number];
 
-export const FECHAS_FILTRO = ['Hoy', '7 días', 'Todas'] as const;
+export const OTRO_DIA = 'Otro día';
+export const FECHAS_FILTRO = ['Hoy', '7 días', OTRO_DIA, 'Todas'] as const;
 
 export type FechaFiltro = (typeof FECHAS_FILTRO)[number];
 
@@ -73,6 +74,10 @@ export interface FiltrosNotificacionesState {
   marcos: string[];
   activos: string[];
   fecha: FechaFiltro;
+  /** Solo con «Otro día», en hora de NY: AAAA-MM-DD y HH:MM (vacías, el día entero). */
+  dia?: string;
+  hora_desde?: string;
+  hora_hasta?: string;
 }
 
 export interface EventoWsConectado {
@@ -147,6 +152,8 @@ export interface RadarResponse {
   disponible: boolean;
   marco: string;
   motivo: string;
+  /** Sin activos en el Radar: solo llegan las operaciones abiertas. */
+  radar_vacio?: boolean;
   marco_interfaz: string | null;
   origen: 'motor' | 'calculado' | null;
   motor_activo: boolean;
@@ -201,6 +208,8 @@ export interface ConfigResponse {
   ntfy_tema_configurado: boolean;
   config: Record<string, unknown>;
   capital_invertido?: number;
+  /** Lo que los cierres de hoy ya sumaron al capital. */
+  capital_sumado_hoy?: number;
   n_abiertas?: number;
 }
 
@@ -281,6 +290,8 @@ export interface SectoresResponse {
   sectores: Record<string, string>;
   /** Aún se está pidiendo alguno a Yahoo. */
   descargando: boolean;
+  /** Ejemplos de activos de cada sector que existe. */
+  ejemplos?: Record<string, string[]>;
 }
 
 export interface RangoBarrido {
@@ -449,26 +460,254 @@ export interface PortafolioResponse {
   marco: string;
   marco_interfaz: string | null;
   max_por_sector: number;
+  /** Cuántos caben en cada sector, si se eligió uno por uno. */
+  por_sector?: Record<string, number> | null;
   incluir_indices: boolean;
+  criterio?: string | null;
+  /** Las columnas con los datos de los criterios, y el aviso si se tuvo que usar otro. */
+  columnas_criterio?: string[];
+  nota_criterio?: string;
+  /** Los que están solo porque se añadieron a mano, y los que se pidieron pero aún no tienen velas. */
+  a_mano?: string[];
+  a_mano_sin_datos?: string[];
+  excluidos?: string[];
   gestion_riesgo_activa: boolean;
   capital: number;
+  /** Si se pueden comprar fracciones de acción. */
+  fraccionadas?: boolean;
   n_sectores_total: number;
   resumen: Partial<ResumenPortafolio>;
   columnas: string[];
   filas: FilaRadar[];
   descartados: FilaRadar[];
   radar_por_sector: FilaRadar[];
-  sectores_faltantes: string[];
-  sugerencias: { ticker: string; sector: string }[];
   modo_replay?: boolean;
   replay_ts_iso?: string;
+  /** Último día con cierre diario: al cambiar, el reparto y los análisis se calculan otra vez. */
+  dia_cierres?: string;
+  /** 💼 Lo que acompaña a su 📸 captura (null con la Gestión de Riesgo apagada). */
+  gestion?: GestionPortafolio | null;
+  /** Con ella apagada, lo que saldría encendida: se guarda en la captura. */
+  captura?: { filas: FilaRadar[]; gestion: GestionPortafolio } | null;
+  /** ⚠️ Los que presentan resultados en los próximos días, con su texto. */
+  resultados?: Record<string, string>;
+  /** Las posiciones abiertas del portafolio guardado que se pide y las que se le podrían enlazar (`suya` false). */
+  posiciones?: PosicionEnlazable[] | null;
+  /** Las acciones suyas de las que ya saliste desde tu última compra de ese activo. */
+  vendidas?: { ticker: string; venta: boolean; acciones: number }[];
+  /** Lo que no usan tus posiciones reales abiertas. */
+  capital_libre?: number | null;
+  solo_veredicto?: boolean;
+}
+
+export interface PosicionEnlazable {
+  id: string;
+  ticker: string;
+  venta: boolean;
+  acciones: number;
+  precio: number;
+  suya: boolean;
+  /** En cuántas veces se compró. */
+  compras?: number;
+  /** Lo que se pagó por ellas. */
+  coste?: number;
+}
+
+/** ✅ Una compra ya hecha en el bróker que se apunta en un portafolio guardado. */
+export interface CompraPortafolio {
+  ticker: string;
+  venta: boolean;
+  acciones: number;
+  precio: number;
+  sl: number | null;
+  tp: number | null;
+  /** Las que tenía el portafolio al proponerla: si ya no son esas, no se apunta (así nunca se apunta dos veces). */
+  tenia: number;
+}
+
+/** 📈 Cómo va un portafolio guardado, en %. `plan`: sus pesos desde ese día; `real`: tus posiciones (`spy`, con tus mismas fechas). */
+export interface ComoVa {
+  plan: { dias: number; desde: string; pct: number | null; iguales: number | null; spy: number | null; faltan: string[] } | null;
+  real: { usd: number; pct: number; spy: number | null; abiertas: number; cerradas: number } | null;
+}
+
+/** ⚖️ Lo que se elige para optimizar el portafolio (los porcentajes, en %). */
+export interface ParametrosOptimizar {
+  objetivo: string;
+  periodo: string;
+  tasa_libre: number;
+  peso_min: number;
+  peso_max: number;
+  max_sector: number;
+  volatilidad_max: number;
+  rendimiento_min: number;
+  confianza: number;
+  /** 🧠 Solo cuentan en Black-Litterman. */
+  opiniones?: Opinion[];
+  prima_mercado?: number;
+}
+
+/** 🧠 «activo rendirá tanto al año» o, con `contra`, «tanto más que contra». En %. */
+export interface Opinion {
+  activo: string;
+  contra: string;
+  rendimiento: number;
+  confianza: number;
+}
+
+interface PeriodoAnalisis {
+  avisos: string[];
+  dias: number;
+  desde: string;
+  hasta: string;
+}
+
+/** 📊 Todos los métodos con los mismos activos. `clave` es el objetivo, «actual» o «iguales». */
+export interface ComparacionMetodos extends PeriodoAnalisis {
+  filas: (FilaRadar & { clave: string; pesos: Record<string, number> })[];
+  frontera: { x: number; y: number }[];
+  activos: { ticker: string; x: number; y: number }[];
+  dias_no_vistos: number;
+  sin_margen: string | null;
+}
+
+/** 🔍 `clave`: «optimo», «actual» o «iguales». */
+export interface RadiografiaPortafolio extends PeriodoAnalisis {
+  filas: FilaRadar[];
+  resumen: (FilaRadar & { clave: string })[];
+  grupos: { tickers: string[]; sectores: string[]; correlacion: number }[];
+  correlaciones: { tickers: string[]; valores: number[][] };
+}
+
+/** ➕ Activos del Radar que no están en el portafolio. */
+export interface CandidatosPortafolio extends PeriodoAnalisis {
+  filas: FilaRadar[];
+  /** Los de dentro sin los que el portafolio mejoraría. */
+  quitar: FilaRadar[];
+  volatilidad: number;
+  hay_actual: boolean;
+}
+
+type SeriePrueba = Record<'optimo' | 'iguales' | 'spy', number[]>;
+
+/** 🧪 Qué habría pasado siguiendo el optimizador. Curvas y caídas en %. */
+export interface PruebaHistoricaResponse extends PeriodoAnalisis {
+  filas: (FilaRadar & { clave: string })[];
+  fechas: string[];
+  curvas: SeriePrueba;
+  caidas: SeriePrueba;
+  meses: number;
+  meses_ganados: number;
+  cambios: number;
+  activos: string[];
+  ventas: string[];
+}
+
+/** 🏦 Altman Z de una empresa, o por qué no hay. */
+export interface Solvencia {
+  z: number | null;
+  zona: string;
+  ejercicio?: string;
+}
+
+interface MedidaPrueba {
+  rendimiento: number;
+  volatilidad: number;
+  caida: number;
+}
+
+/** 🔔 Lo que habría hecho la cartera entera en cada mes del histórico, en %. 9 de cada 10 veces quedó entre `bajo` y `alto`. */
+export interface MesesReparto {
+  bajo: number;
+  medio: number;
+  alto: number;
+  peor: number;
+  mejor?: number;
+  desde: string;
+  hasta: string;
+  tramos: { desde: number; hasta: number; pct: number }[];
+}
+
+export interface OptimizacionResponse {
+  columnas: string[];
+  filas: FilaRadar[];
+  comparacion: FilaRadar[];
+  /** Medido en días que la optimización no vio (null si no hay histórico para tanto). */
+  prueba: { dias: number; desde: string; optimo: MedidaPrueba; iguales: MedidaPrueba } | null;
+  avisos: string[];
+  /** Los límites solo dejan un reparto posible: qué cambiar para que haya algo que optimizar. */
+  sin_margen?: string | null;
+  /** null si no hay cierres para tanto. Las capturas no lo guardan. */
+  meses?: MesesReparto | null;
+  dias: number;
+  desde: string;
+  hasta: string;
+}
+
+export type GestionPortafolio = Record<
+  'capital' | 'riesgo_pct' | 'ratio_rr' | 'riesgo_total' | 'riesgo_pct_cuenta' | 'inversion_total',
+  number | null
+>;
+
+/** 📸 Portafolio guardado en su momento. */
+/** ⚖️ Un reparto óptimo con lo que se eligió para calcularlo. */
+export interface OptimizacionGuardada {
+  params: ParametrosOptimizar;
+  resultado: OptimizacionResponse;
+  /** En cuántas partes se entra, si no es de una vez, y los activos que llevan otras. */
+  partes?: number;
+  partes_activo?: Record<string, number>;
+}
+
+export interface CapturaPortafolio {
+  id: string;
+  nombre: string;
+  /** El que tiene mientras no se le ponga otro. */
+  nombre_defecto: string;
+  /** Fecha y hora de NY. */
+  fecha: string;
+  /** El dinero con el que trabaja: se copia de 💼 Gestión de Riesgo al guardarlo y luego va por su cuenta. */
+  capital?: number | null;
+  marco: string;
+  direccion: string;
+  max_por_sector: number;
+  por_sector?: Record<string, number> | null;
+  incluir_indices: boolean;
+  columnas: string[];
+  filas: FilaRadar[];
+  solo_veredicto?: boolean;
+  criterio?: string | null;
+  /** Los que se añadieron a mano y los que se excluyeron. */
+  a_mano?: string[];
+  excluidos?: string[];
+  /** null en las primeras capturas hechas con la 💼 Gestión de Riesgo apagada. */
+  gestion: GestionPortafolio | null;
+  /** Si estaba encendida al capturar. Apagada, `gestion` y sus columnas son lo que habría salido. */
+  gestion_activa: boolean;
+  /** Solo en las capturas del ⚖️ reparto óptimo. */
+  optimizacion?: OptimizacionGuardada | null;
+}
+
+export interface CapturasPortafolioResponse {
+  total: number;
+  /** Primera que trae (la última página que quede si se pidió una que ya no existe). */
+  desde: number;
+  capturas: CapturaPortafolio[];
 }
 
 export interface ParametrosPortafolio {
-  direccion: string;
-  marco: string;
   max_por_sector: number;
+  /** Manda `cantidades` en vez del máximo común y de «Incluir índices». */
+  por_sector: boolean;
+  /** Solo los sectores que se han tocado. */
+  cantidades: Record<string, number>;
+  /** Con qué se elige si un sector tiene más de los que caben: varios, con comas; vacío, ningún activo. */
+  criterio: string;
   incluir_indices: boolean;
+  /** Activos del radar que entran además de los elegidos. */
+  a_mano: string[];
+  /** Los que se quitan de los elegidos, sin poner otro en su sitio. */
+  excluidos: string[];
 }
 
 export interface PuntoSerie {
@@ -491,6 +730,8 @@ export interface PosicionGrafico {
   entrada: number | null;
   sl: number | null;
   tp: number | null;
+  /** Riesgo por acción al entrar (con el Stop inicial): con él se mide la R. */
+  riesgo_unitario?: number | null;
   id?: string;
   cantidad?: number | null;
   entrada_ts?: string;
@@ -578,6 +819,8 @@ export interface GraficoResponse {
   horas_por_sesion?: Record<string, string[]>;
   rango_desde_ts?: number | null;
   rango_hasta_ts?: number | null;
+  /** No hay velas en la ventana Desde/Hasta: se envían las últimas. */
+  aviso_rango?: string;
   espacio_usd?: number | null;
   r_espacio?: number | null;
 }
@@ -734,6 +977,17 @@ export interface DetallePosAbierta {
   niveles_trailing: NivelTrailingSl[];
   /** 🪜🏁 Estado del plan de entrada y salida (el mismo de las tarjetas del modo básico). */
   plan?: PosicionBasico | null;
+  /** 💾 Portafolio guardado del que es; vacío, de ninguno. */
+  portafolio_id?: string;
+}
+
+/** 💾 Un portafolio guardado que se puede elegir para una posición. */
+export interface PortafolioElegible {
+  id: string;
+  etiqueta: string;
+  objetivo: string;
+  marco: string;
+  activos: { ticker: string; venta: boolean }[];
 }
 
 export interface DetallePosCerrada {
@@ -805,6 +1059,8 @@ export interface InfoEodPos {
   pnl_estimado: number;
   pnl_estimado_txt: string;
   sin_precio: string[];
+  /** Las de portafolios guardados, que este cierre no toca. */
+  n_portafolio?: number;
 }
 
 export interface HorarioMercadoPos {
@@ -815,6 +1071,9 @@ export interface HorarioMercadoPos {
   ultimo_dia_habil: string;
   fecha_default: string;
   hora_default: string;
+  /** Días que la bolsa no abre y, en los cierres tempranos, su hora («2026-12-24» → «13:00»). */
+  festivos?: string[];
+  cierres?: Record<string, string>;
 }
 
 export interface LimiteDiarioPos {
@@ -824,6 +1083,27 @@ export interface LimiteDiarioPos {
   motivos: string[];
   pausa_activa?: boolean;
   pausa_texto?: string;
+}
+
+/** 📉 Lo que cambiarían tus posiciones si el SPY cae `caida` %: las reales o, si no hay ninguna, las ficticias. */
+export interface CaidaMercado {
+  ficticias?: boolean;
+  caida: number;
+  usd: number;
+  filas: { ticker: string; beta: number; usd: number }[];
+  /** Con poco historial: no cuentan. */
+  sin_datos: string[];
+  /** Grupos que se mueven muy parecido y qué % de lo abierto suman. */
+  parecidas: { tickers: string[]; peso: number }[];
+}
+
+/** 🎲 Resultado medio por operación con su margen de error al 95 %. */
+export interface VentajaDiario {
+  unidad: 'R' | '%';
+  media: number;
+  margen: number | null;
+  estado: 'faltan' | 'suerte' | 'ventaja' | 'pierde';
+  faltan: number;
 }
 
 export interface VistaPosiciones {
@@ -845,6 +1125,10 @@ export interface VistaPosiciones {
   avisos_salida?: AvisoSalidaEscalonada[];
   avisos_parte?: AvisoParteEntrada[];
   kpis: MetricaPos[];
+  /** Solo con el marco global en 4h, 1D o 1W, fuera del Replay y con posiciones abiertas. */
+  caida_mercado?: CaidaMercado | null;
+  /** 💾 Los que se pueden elegir al crear o editar una posición. */
+  portafolios?: PortafolioElegible[];
   abiertas: FilaPosAbierta[];
   aviso_eod: string | null;
   eod?: InfoEodPos;
@@ -860,7 +1144,17 @@ export interface VistaPosiciones {
     ganancia_neta: string;
     metricas: MetricaPos[];
     /** Con `capital`, cada punto es el capital que dejó ese cierre y `acumulado_pct`, lo que creció la cuenta hasta él. */
-    curva: { etiqueta: string; acumulado: number; acumulado_pct?: string; capital?: number; detalle: string }[];
+    curva: {
+      etiqueta: string;
+      acumulado: number;
+      acumulado_pct?: string;
+      capital?: number;
+      /** Lo que tendrías con ese dinero en el SPY (fuera del Replay y sin filtros que dejen cierres fuera). */
+      spy?: number;
+      /** Día de cierre (AAAA-MM-DD). */
+      fecha?: string;
+      detalle: string;
+    }[];
     /** 💰 Capital de la cuenta en el periodo; null al ver solo ficticias. */
     capital?: CapitalDiario | null;
     filas: FilaPosCerrada[];
@@ -925,6 +1219,8 @@ export interface NuevaPosicionPayload {
   ficticia?: boolean;
   condiciones_cierre?: CondicionesCierre | null;
   promediar_pos_id?: string | null;
+  /** 💾 Portafolio guardado del que es (solo en una posición nueva y real). */
+  portafolio_id?: string | null;
   ignorar_limites_riesgo?: boolean;
   permitir_fuera_mercado?: boolean;
   permitir_duplicado?: boolean;
@@ -933,6 +1229,8 @@ export interface NuevaPosicionPayload {
   plan_entrada?: unknown;
   /** 🪜 Parte del plan que se confirma al promediar. */
   parte_plan?: number | null;
+  /** Al promediar, acciones que tenía la posición en pantalla: si ya no son esas, el servidor no la suma (409). */
+  tenia?: number | null;
 }
 
 export interface EditarPosicionAbiertaPayload {
@@ -943,12 +1241,22 @@ export interface EditarPosicionAbiertaPayload {
   nota?: string;
   en_breakeven?: boolean;
   condiciones_cierre?: CondicionesCierre;
+  /** 💾 Portafolio guardado del que es; null, de ninguno. */
+  portafolio_id?: string | null;
   ignorar_limites_riesgo?: boolean;
   ts_referencia?: string | null;
+  /** Último precio en pantalla: un Stop nuevo que ya haya pasado no se acepta. */
+  precio_actual_ref?: number | null;
+  /** El Stop anterior estaba mal escrito: el +1R se mide desde el nuevo. */
+  corrige_sl_inicial?: boolean;
+  /** Al cambiar la cantidad, las acciones que había en pantalla. */
+  tenia?: number;
 }
 
 export interface RespuestaAccionPos {
   mensaje: string;
+  /** Al editar una operación cerrada: cómo ha quedado. */
+  detalle?: DetallePosCerrada;
   [k: string]: unknown;
 }
 
@@ -992,16 +1300,30 @@ export interface ParteImportable {
   modos?: Record<ModoActivos, { detalle: string; cambia: boolean }>;
   /** Solo operaciones: lo que ganaron o perdieron las cerradas que entran. */
   suma?: number;
+  /** Solo operaciones: cuántas de las que llegarían son de los portafolios que trae el archivo. */
+  enlazadas?: number;
 }
 
 export type ModoActivos = 'anadir' | 'reemplazar';
 
 /** Una parte que se puede exportar: cuánto hay y cuánto ocuparía en el archivo. */
+export type PeriodoExportar = 'todo' | '1a' | '3m';
+
 export interface ParteExportable {
   id: string;
   etiqueta: string;
   detalle: string;
   bytes: number;
+  /** Solo operaciones: cuántas son de algún portafolio guardado. */
+  enlazadas?: number;
+  /** Señales y notificaciones: lo mismo según desde cuándo se exporten. */
+  periodos?: Record<PeriodoExportar, { detalle: string; bytes: number }>;
+}
+
+/** La última importación, si aún se puede deshacer. */
+export interface PorDeshacer {
+  desde: string;
+  partes: string;
 }
 
 export interface AnalisisImportacion {
@@ -1011,12 +1333,12 @@ export interface AnalisisImportacion {
   /** El de ahora y si se propone sumarle lo que ganaron o perdieron las operaciones que entran. */
   capital: { actual: number; sumar: boolean };
   secciones: ParteImportable[];
-  puede_deshacer: boolean;
+  deshacer: PorDeshacer | null;
 }
 
 export interface ResultadoImportacion {
   mensaje: string;
-  puede_deshacer: boolean;
+  deshacer: PorDeshacer | null;
   recargando_velas: boolean;
 }
 
@@ -1233,6 +1555,7 @@ export interface GrupoDiario {
   expectativa_r: number | null;
   n_con_r: number;
   fiabilidad: string;
+  ventaja?: VentajaDiario | null;
   prob_media?: number;
   pct_llego_1r?: number | null;
   ev_medio?: number | null;
@@ -1260,6 +1583,8 @@ export interface CapitalDiario {
   /** Los filtros dejan fuera cierres reales del periodo: el % y la curva son solo los de las operaciones a la vista. */
   parcial?: boolean;
   detalle: string;
+  /** 📉 Lo que llevas de más o de menos que en el SPY. */
+  spy?: { diferencia: number; detalle: string } | null;
   /** Cierres anteriores a que la app guardara el capital: se pregunta una sola vez. */
   pendiente: { n: number; capital: number; ticker: string; pnl: number } | null;
 }
@@ -1285,6 +1610,7 @@ export interface EstadisticasDiario {
     duracion_perdedoras_min: number | null;
     pct_con_sl: number | null;
     n_con_sl: number;
+    ventaja?: VentajaDiario | null;
   };
   grupos: Record<'hora' | 'dia' | 'direccion' | 'marco' | 'activo' | 'cierre' | 'stop', GrupoDiario[]>;
   senal: { n_con_dato: number; n_sin_dato: number; por_prob: GrupoDiario[]; por_ev: GrupoDiario[] };
@@ -1425,15 +1751,20 @@ export interface PosicionBasico {
   pnl_usd?: number | null;
   r_actual?: number | null;
   precio_actual?: number | null;
-  /** Solo en la web: posiciones sumadas del mismo activo y dirección (ids y cuántas). */
-  ids?: string[];
+  /** Marco en el que la abriste y si es de un portafolio guardado. */
+  marco?: string;
+  de_portafolio?: boolean;
+  /** false: no ofrecer «+ Añadir acciones» (Stop u objetivo tocado, tras +1R o señal en contra). */
+  puede_anadir?: boolean;
+  /** Solo en la web: las posiciones sumadas del mismo activo y dirección (la del plan, primero) y cuántas. */
+  suyas?: PosicionBasico[];
   grupo?: number;
   /** 🛡️ Instrucción de +1R (vender parte y Stop a breakeven), si ya toca. */
   aviso_1r?: string | null;
   /** 🛡️ Segunda venta de una salida en 3 partes («Llegó a +2R. …», con Stop a +1R), si ya toca. */
   aviso_2r?: string | null;
   /** 🏁 Plan de salida calculado con tu precio medio, tu Stop y tus acciones. */
-  salida?: { partes: number; tramos: TramoSalidaPos[] } | null;
+  salida?: { partes: number; tramos: TramoSalidaPos[]; sin_objetivo?: boolean } | null;
   siguiente: ParteEntradaPos | null;
 }
 
@@ -1446,6 +1777,9 @@ export interface AvisoParteEntrada {
   parte: number;
   partes: number;
   acciones: number;
+  /** Acciones de la posición ahora: evita sumar dos veces la misma parte. */
+  tenia?: number;
+  sl?: number | null;
   precio: number | null;
   texto: string;
 }

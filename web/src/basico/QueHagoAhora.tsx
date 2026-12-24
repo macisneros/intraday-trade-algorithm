@@ -34,8 +34,10 @@ import {
   luzDeSenal,
   ordenarSenales,
   dinero,
+  origenPosicion,
   texto,
   textoEv,
+  toleranciaPlan,
   TEXTO_LUZ,
   type Luz,
 } from "./semaforo";
@@ -230,7 +232,8 @@ function ComoSalir({ salida }: { salida: PlanSalida }) {
 
 /** Contenido de una señal: en la tarjeta (resumen) o en «Ver detalles» (con «Cómo entrar» y «Cómo salir»). */
 /** Tu operación abierta: acciones, precio medio, resultado, Stop y objetivo (no los de la señal). */
-function DatosPosicion({ pos }: { pos: PosicionBasico }) {
+function DatosPosicion({ pos, marco }: { pos: PosicionBasico; marco: string }) {
+  const origen = avisoOrigen(pos, marco);
   const pnl = typeof pos.pnl_usd === "number" ? pos.pnl_usd : null;
   const r = typeof pos.r_actual === "number" ? pos.r_actual : null;
   const resultado =
@@ -239,33 +242,40 @@ function DatosPosicion({ pos }: { pos: PosicionBasico }) {
       : `${pnl >= 0 ? "+" : "−"}${dinero(Math.abs(pnl))}${r != null ? ` (${r >= 0 ? "+" : ""}${r.toFixed(2)}R)` : ""}`;
   const nivel = (v: number | null | undefined) => (v == null ? (pos.grupo ? "Varios" : "—") : dinero(v));
   return (
-    <SimpleGrid cols={3} spacing="xs">
-      <Dato
-        etiqueta="Tus acciones"
-        valor={`${accionesTexto(Number(pos.cantidad))}${pos.grupo ? ` (${pos.grupo} posiciones)` : ""}`}
-        ayuda="Acciones que tienes abiertas ahora (sumando todas tus posiciones de este activo en esta dirección)."
-      />
-      <Dato
-        etiqueta="Precio medio"
-        valor={dinero(Number(pos.precio_entrada))}
-        ayuda="Precio medio de tus entradas (ponderado por acciones)."
-      />
-      <Dato
-        etiqueta="Resultado ahora"
-        valor={resultado}
-        ayuda="Lo que ganas o pierdes ahora mismo con tus acciones abiertas, en dólares y en R (múltiplos de tu riesgo inicial)."
-      />
-      <Dato
-        etiqueta="Tu Stop"
-        valor={nivel(pos.sl)}
-        ayuda="El Stop de tu posición (el que registraste o has ido subiendo), no el de la señal."
-      />
-      <Dato
-        etiqueta="Tu objetivo"
-        valor={nivel(pos.tp)}
-        ayuda="El objetivo de tu posición, no el de la señal."
-      />
-    </SimpleGrid>
+    <>
+      {origen ? (
+        <Text size="xs" c="blue.3">
+          {origen}
+        </Text>
+      ) : null}
+      <SimpleGrid cols={3} spacing="xs">
+        <Dato
+          etiqueta="Tus acciones"
+          valor={`${accionesTexto(Number(pos.cantidad))}${pos.grupo ? ` (${pos.grupo} posiciones)` : ""}`}
+          ayuda="Acciones que tienes abiertas ahora (sumando todas tus posiciones de este activo en esta dirección)."
+        />
+        <Dato
+          etiqueta="Precio medio"
+          valor={dinero(Number(pos.precio_entrada))}
+          ayuda="Precio medio de tus entradas (ponderado por acciones)."
+        />
+        <Dato
+          etiqueta="Resultado ahora"
+          valor={resultado}
+          ayuda="Lo que ganas o pierdes ahora mismo con tus acciones abiertas, en dólares y en R (múltiplos de tu riesgo inicial)."
+        />
+        <Dato
+          etiqueta="Tu Stop"
+          valor={nivel(pos.sl)}
+          ayuda="El Stop de tu posición (el que registraste o has ido subiendo), no el de la señal."
+        />
+        <Dato
+          etiqueta="Tu objetivo"
+          valor={nivel(pos.tp)}
+          ayuda="El objetivo de tu posición, no el de la señal."
+        />
+      </SimpleGrid>
+    </>
   );
 }
 
@@ -273,11 +283,13 @@ function CuerpoSenal({
   t,
   conPlan,
   detalle,
+  marco,
   posicion = null,
 }: {
   t: Tarjeta;
   conPlan: boolean;
   detalle: boolean;
+  marco: string;
   /** Con posición abierta en esta dirección, la tarjeta enseña tus números; los de la señal quedan en «Ver detalles». */
   posicion?: PosicionBasico | null;
 }) {
@@ -347,7 +359,7 @@ function CuerpoSenal({
             <Text size="xs" fw={700}>
               Tu operación
             </Text>
-            <DatosPosicion pos={posicion} />
+            <DatosPosicion pos={posicion} marco={marco} />
             <SalidaPosicion pos={posicion} />
             <Text size="xs" fw={700}>
               Señal de ahora
@@ -355,7 +367,7 @@ function CuerpoSenal({
           </>
         ) : null}
         {posicion && !detalle ? (
-          <DatosPosicion pos={posicion} />
+          <DatosPosicion pos={posicion} marco={marco} />
         ) : detalle ? (
           <>
             <SimpleGrid cols={3} spacing="xs">
@@ -456,10 +468,23 @@ function entradaDe(t: Tarjeta, conPlan: boolean): Extract<ObjetivoEntrada, { tip
   };
 }
 
+/** De varias posiciones sumadas, la del plan de entrada: a esa se le suman las acciones. */
+const delPlan = (pos: PosicionBasico) => pos.suyas?.[0] ?? pos;
+
+/** «Abierta en 1D…» si la operación (o alguna de las sumadas) no es del marco que se está viendo; null si lo es. */
+function avisoOrigen(pos: PosicionBasico, marco: string): string | null {
+  const otras = (pos.suyas ?? [pos]).filter((p) => (p.marco ?? marco) !== marco);
+  if (!otras.length) return null;
+  const mixta = pos.suyas != null && otras.length < pos.suyas.length;
+  return `🕒 ${mixta ? "Parte de ella está abierta" : "Abierta"} en ${origenPosicion(otras)}: se guía por ese marco, no por la señal de ${marco}.`;
+}
+
 /** Acciones de la señal según tengas o no posición abierta en el activo. */
 interface AccionesSenal {
   posicion: PosicionBasico | null;
   contraria: PosicionBasico | null;
+  /** Marco a la vista: el de las señales, que puede no ser el de tu operación. */
+  marco: string;
   onEntre: (o: ObjetivoEntrada) => void;
   onTerminar: (pos: PosicionBasico) => void;
   onRegistrar: (ticker: string) => void;
@@ -467,15 +492,17 @@ interface AccionesSenal {
 
 /**
  * Acciones que puedes volver a añadir hasta las sugeridas: solo si redujiste la posición (tienes menos de las que
- * compraste), la hubieras completado o no. Si queda una parte pendiente del plan, la propone ella; si no, 0.
+ * compraste), la hubieras completado o no. Si queda una parte pendiente del plan, la propone ella; 0 si no la hay o si
+ * ya no conviene comprar más (`puede_anadir`).
  */
 function accionesDisponibles(pos: PosicionBasico): number {
   const { compradas, total } = pos;
-  if (typeof compradas !== "number" || typeof total !== "number" || pos.siguiente) return 0;
-  const cantidad = Number(pos.cantidad);
-  if (cantidad + 0.01 >= compradas) return 0;
+  if (typeof compradas !== "number" || typeof total !== "number" || pos.siguiente || pos.puede_anadir === false) return 0;
+  const cantidad = Number(delPlan(pos).cantidad);
+  const margen = toleranciaPlan(total);
+  if (cantidad + margen >= compradas) return 0;
   const falta = total - cantidad;
-  return falta > 0.01 ? Number(falta.toFixed(4)) : 0;
+  return falta > margen ? Number(falta.toFixed(4)) : 0;
 }
 
 /** «✅ En curso · …» y, si redujiste la posición, «+ Añadir acciones» al lado (en `resumen`, solo en «Ver detalles»). */
@@ -609,7 +636,7 @@ function BotonAnadir({ pos, a, antes }: { pos: PosicionBasico; a: AccionesSenal;
   if (!falta) return null;
   return (
     <Tooltip
-      label={`La señal sugería ${accionesTexto(Number(pos.total))} acciones y ahora tienes ${accionesTexto(Number(pos.cantidad))}. Si vuelves a entrar con más en tu broker, pulsa aquí: se suman a tu posición con el mismo Stop.`}
+      label={`La señal sugería ${accionesTexto(Number(pos.total))} acciones y ahora tienes ${accionesTexto(Number(delPlan(pos).cantidad))}. Si vuelves a entrar con más en tu broker, pulsa aquí: se suman a tu posición con el mismo Stop.`}
       multiline
       w={260}
       withArrow
@@ -708,7 +735,7 @@ function agruparPosiciones(lista: PosicionBasico[]): PosicionBasico[] {
       tp: igual("tp"),
       aviso_1r: g.map((p) => p.aviso_1r).find(Boolean) ?? null,
       aviso_2r: g.map((p) => p.aviso_2r).find(Boolean) ?? null,
-      ids: g.map((p) => p.id),
+      suyas: [principal, ...g.filter((p) => p !== principal)],
       grupo: g.length,
     };
   });
@@ -756,7 +783,7 @@ function TarjetaPosicionSinSenal({ pos, a, senal }: { pos: PosicionBasico; a: Ac
             </Badge>
           </Tooltip>
         </Group>
-        <DatosPosicion pos={pos} />
+        <DatosPosicion pos={pos} marco={a.marco} />
         {/* Esta tarjeta no tiene «Ver detalles»: el plan de salida va aquí. */}
         <SalidaPosicion pos={pos} />
         {senal.tipo === "contraria" ? (
@@ -798,7 +825,7 @@ function TarjetaSenal({
       {/* Las tarjetas de una fila miden lo mismo: los botones van siempre abajo para que queden alineados. */}
       <Stack gap="xs" style={{ flex: 1 }}>
         <CabeceraSenal t={t} />
-        <CuerpoSenal t={t} conPlan={conPlan} detalle={false} posicion={acciones.posicion} />
+        <CuerpoSenal t={t} conPlan={conPlan} detalle={false} marco={acciones.marco} posicion={acciones.posicion} />
         <EstadoPosicion ticker={t.ticker} a={acciones} resumen />
         <Group justify="flex-end" gap="xs" mt="auto">
           <LineaEnCurso a={acciones} resumen />
@@ -850,15 +877,27 @@ export function QueHagoAhora({
   const [confirmar, setConfirmar] = useState<ObjetivoEntrada | null>(null);
   const [aviso, setAviso] = useState<{ color: string; texto: string } | null>(null);
 
+  // Las velas nuevas que llegan con una lectura en curso no la cortan (empezaría otra vez la espera): se piden al acabar.
+  const enCursoRef = useRef(false);
+  const otraVezRef = useRef(false);
+  const cargarRef = useRef<(silencioso?: boolean, automatica?: boolean) => Promise<void>>(async () => {});
   const cargar = useCallback(
-    async (silencioso = false) => {
+    async (silencioso = false, automatica = false) => {
+      if (automatica && enCursoRef.current) {
+        otraVezRef.current = true;
+        return;
+      }
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
+      enCursoRef.current = true;
       if (!silencioso) setCargando(true);
       else setRefrescando(true);
       try {
-        const r = await obtenerRadar(marco, ctrl.signal, { sinHeatmaps: true });
+        const r = await obtenerRadar(marco, ctrl.signal, {
+          sinHeatmaps: true,
+          enSegundoPlano: automatica,
+        });
         if (!ctrl.signal.aborted) {
           setDatos(r);
           setError(null);
@@ -872,13 +911,20 @@ export function QueHagoAhora({
           );
       } finally {
         if (!ctrl.signal.aborted) {
+          enCursoRef.current = false;
           setCargando(false);
           setRefrescando(false);
+          if (otraVezRef.current) {
+            otraVezRef.current = false;
+            void cargarRef.current(true, true);
+          }
         }
       }
     },
     [marco],
   );
+
+  cargarRef.current = cargar;
 
   useEffect(() => {
     void cargar();
@@ -900,13 +946,13 @@ export function QueHagoAhora({
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const id = window.setInterval(() => void cargar(true), REFRESCO_MS);
+    const id = window.setInterval(() => void cargar(true, true), REFRESCO_MS);
     return () => window.clearInterval(id);
   }, [cargar, autoRefresh]);
 
   useEventosWs({
     onCuadroActualizado: () => {
-      if (autoRefresh) void cargar(true);
+      if (autoRefresh) void cargar(true, true);
     },
   });
 
@@ -968,6 +1014,7 @@ export function QueHagoAhora({
   const accionesDe = (t: Pick<Tarjeta, "ticker" | "direccion">): AccionesSenal => ({
     posicion: posicionesBasico.find((p) => p.ticker === t.ticker && p.direccion === t.direccion) ?? null,
     contraria: posicionesBasico.find((p) => p.ticker === t.ticker && p.direccion !== t.direccion) ?? null,
+    marco,
     onEntre: (o) => setConfirmar(o),
     onTerminar: (pos) => {
       terminarEntradaApi(pos.id)
@@ -1164,7 +1211,7 @@ export function QueHagoAhora({
       >
         {tarjetaDetalle ? (
           <Stack gap="xs">
-            <CuerpoSenal t={tarjetaDetalle} conPlan={conPlan} detalle posicion={accionesDe(tarjetaDetalle).posicion} />
+            <CuerpoSenal t={tarjetaDetalle} conPlan={conPlan} detalle marco={marco} posicion={accionesDe(tarjetaDetalle).posicion} />
             <EstadoPosicion
               ticker={tarjetaDetalle.ticker}
               a={accionesDe(tarjetaDetalle)}

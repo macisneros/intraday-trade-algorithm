@@ -1,9 +1,11 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NotificacionItem, NotificacionesResponse, SaludMotorResponse } from '../api/tipos';
 import { PanelNotificaciones } from './PanelNotificaciones';
+import { claveDiaNy } from './formato';
+import type { FiltrosNotificacionesState } from '../api/tipos';
 
 const AHORA_FIJO_MS = Date.UTC(2026, 3, 15, 16, 0, 0);
 const TS_HOY = Date.UTC(2026, 3, 15, 14, 30, 0) / 1000;
@@ -384,6 +386,47 @@ describe('PanelNotificaciones', () => {
         '🔔 Historial de notificaciones (2)',
       );
     });
+  });
+
+  it('filtra por un día y unas horas, borra solo esas y recuerda los filtros al volver a abrirse', async () => {
+    const urls: string[] = [];
+    const borrados: unknown[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('/api/salud')) return new Response(JSON.stringify(crearSalud()), { status: 200 });
+      if (url.endsWith('/borrar')) {
+        borrados.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ total_historial: 0, no_vistas: 0, visto_id: 0, ultimo_id: 0, borradas: 1 }), { status: 200 });
+      }
+      urls.push(decodeURIComponent(url));
+      const item: NotificacionItem = {
+        id: 1, creada: TS_HOY, titulo: 'Warren Strategy · NVDA', mensaje: 'x', canales: ['movil'], tipo: 'Señales', activo: 'NVDA', activos: ['NVDA'], marco: '5m',
+      };
+      return new Response(JSON.stringify(crearRespNotif([item])), { status: 200 });
+    }) as typeof fetch;
+    const user = userEvent.setup();
+    let guardados: FiltrosNotificacionesState | undefined;
+    const panel = () => <PanelNotificaciones ahoraMs={AHORA_FIJO_MS} filtrosIniciales={guardados} onFiltros={(f) => { guardados = f; }} />;
+    const { unmount } = renderConMantine(panel());
+    await screen.findByTestId('notif-item-1');
+    expect(screen.queryByLabelText('Día (NY)')).toBeNull();
+    await user.click(screen.getByRole('radio', { name: 'Otro día' }));
+    // Empieza en hoy, sin horas.
+    expect(screen.getByLabelText('Día (NY)')).toHaveValue(claveDiaNy(new Date()));
+    fireEvent.change(screen.getByLabelText('Día (NY)'), { target: { value: '2026-04-15' } });
+    fireEvent.change(screen.getByLabelText('Desde'), { target: { value: '09:30' } });
+    fireEvent.change(screen.getByLabelText('Hasta'), { target: { value: '09:00' } });
+    expect(screen.getByText('«Hasta» va antes que «Desde».')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Hasta'), { target: { value: '10:30' } });
+    await waitFor(() => expect(urls.at(-1)).toContain('fecha=Otro+día&dia=2026-04-15&hora_desde=09:30&hora_hasta=10:30'));
+    // Borrar lo filtrado lleva también el día y las horas: si no, borraría de más.
+    await user.click(await screen.findByRole('button', { name: /Borrar esta 1/ }));
+    expect(borrados).toEqual([
+      { filtro: { tipos: [], marcos: [], activos: [], fecha: 'Otro día', dia: '2026-04-15', hora_desde: '09:30', hora_hasta: '10:30' } },
+    ]);
+    unmount();
+    renderConMantine(panel());
+    expect(await screen.findByLabelText('Desde')).toHaveValue('09:30');
   });
 
   it('muestra el estado vacío exacto cuando no hay notificaciones', async () => {

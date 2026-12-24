@@ -110,14 +110,14 @@ export function SeccionVistas({ vistas, gestionRiesgoActiva, contextoMacroActivo
           onChange={(e) => set('metricas', e.currentTarget.checked)}
         />
       </Ayuda>
-      <Ayuda texto="Oculta la tabla completa de ejecución y sizing en 1️⃣ Radar y Decisión.">
+      <Ayuda texto="Oculta la tabla completa de ejecución y sizing en Radar y Decisión.">
         <Checkbox
           label="Ocultar Cuadro Detallado de Ejecución y Sizing"
           checked={Boolean(vistas.ocultar_cuadro_ejecucion)}
           onChange={(e) => set('ocultar_cuadro_ejecucion', e.currentTarget.checked)}
         />
       </Ayuda>
-      <Ayuda texto="Oculta el selector y la tabla rápida de Favoritos en 1️⃣ Radar y Decisión.">
+      <Ayuda texto="Oculta el selector y la tabla rápida de Favoritos en Radar y Decisión.">
         <Checkbox
           label="Ocultar Sección de Favoritos"
           checked={Boolean(vistas.ocultar_favoritos)}

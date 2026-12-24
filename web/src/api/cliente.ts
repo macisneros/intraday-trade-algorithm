@@ -1,3 +1,4 @@
+import { OTRO_DIA } from './tipos';
 import type {
   CondicionesCierre,
   AlertaPrecioItem,
@@ -15,12 +16,19 @@ import type {
   EstadoReplayResponse,
   FechaFiltro,
   FiltrosDiario,
+  FiltrosNotificacionesState,
   GraficoResponse,
   IniciarRetroResponse,
   NotificacionesResponse,
   NuevaPosicionPayload,
   ParametrosPortafolio,
   PlanRadarResponse,
+  CapturasPortafolioResponse,
+  CompraPortafolio,
+  ComoVa,
+  OptimizacionGuardada,
+  OptimizacionResponse,
+  ParametrosOptimizar,
   PortafolioResponse,
   PreMarketResponse,
   PresetsResponse,
@@ -28,6 +36,7 @@ import type {
   AnalisisImportacion,
   ModoActivos,
   ParteExportable,
+  PorDeshacer,
   ResultadoImportacion,
   CalibracionResponse,
   FiltrosLaboratorio,
@@ -45,6 +54,7 @@ import type {
   BarridoActivosResponse,
   BarridoResponse,
 } from './tipos';
+import { dineroPorRiesgo } from '../portafolio/ahora';
 import { peticionInicio } from '../replay/cargaReplay';
 import { iniciarBloqueoUi, terminarAlCalmarse } from '../util/bloqueoUi';
 
@@ -97,6 +107,9 @@ export interface ParametrosNotificaciones {
   tipos?: string[];
   activos?: string[];
   fecha?: FechaFiltro;
+  dia?: string;
+  hora_desde?: string;
+  hora_hasta?: string;
   desdeId?: number;
   limite?: number;
   offset?: number;
@@ -115,6 +128,11 @@ export function construirUrlNotificaciones(params: ParametrosNotificaciones): st
   }
   if (params.fecha) {
     qs.set('fecha', params.fecha);
+  }
+  if (params.fecha === OTRO_DIA) {
+    for (const k of ['dia', 'hora_desde', 'hora_hasta'] as const) {
+      if (params[k]) qs.set(k, params[k]);
+    }
   }
   if (typeof params.desdeId === 'number') {
     qs.set('desde_id', String(params.desdeId));
@@ -162,7 +180,7 @@ export async function registrarCanalNavegador(ids: number[]): Promise<{ ok: bool
 export async function borrarNotificaciones(payload: {
   ids?: number[];
   hasta_id?: number;
-  filtro?: { marcos: string[]; tipos: string[]; activos: string[]; fecha: FechaFiltro };
+  filtro?: FiltrosNotificacionesState;
 }): Promise<EstadoNotificacionesResp> {
   return enviarJson<EstadoNotificacionesResp>('/api/notificaciones/borrar', 'POST', payload);
 }
@@ -227,8 +245,9 @@ export async function guardarCacheTickers(
   return enviarJson('/api/cache-tickers', 'PUT', { tickers, origen });
 }
 
-export async function obtenerVolumen(marco: string, signal?: AbortSignal): Promise<VolumenResponse> {
-  return fetchJson<VolumenResponse>(`/api/volumen/${encodeURIComponent(marco)}`, signal);
+/** `enSegundoPlano` (también en las siguientes): recarga automática que ninguna capa de carga espera. */
+export async function obtenerVolumen(marco: string, signal?: AbortSignal, enSegundoPlano = false): Promise<VolumenResponse> {
+  return (enSegundoPlano ? fetchJsonSinContar : fetchJson)<VolumenResponse>(`/api/volumen/${encodeURIComponent(marco)}`, signal);
 }
 
 export async function escanearPreMarketApi(payload: {
@@ -238,14 +257,132 @@ export async function escanearPreMarketApi(payload: {
   return enviarJson<PreMarketResponse>('/api/volumen/premarket', 'POST', payload);
 }
 
-export async function obtenerPortafolio(p: ParametrosPortafolio, signal?: AbortSignal): Promise<PortafolioResponse> {
+/** `marco`: el de la cabecera. */
+export async function obtenerPortafolio(
+  marco: string,
+  p: ParametrosPortafolio,
+  signal?: AbortSignal,
+  enSegundoPlano = false,
+): Promise<PortafolioResponse> {
   const q = new URLSearchParams({
-    direccion: p.direccion,
-    marco: p.marco,
+    // Todos cuentan como compra y el veredicto no filtra: es para varios días y la señal cambia en horas.
+    direccion: 'Solo compras',
+    solo_veredicto: 'false',
+    marco,
     max_por_sector: String(p.max_por_sector),
     incluir_indices: String(p.incluir_indices),
+    criterio: p.criterio,
   });
-  return fetchJson<PortafolioResponse>(`/api/portafolio?${q.toString()}`, signal);
+  if (p.a_mano.length) q.set('mano', p.a_mano.join(','));
+  if (p.excluidos.length) q.set('excluir', p.excluidos.join(','));
+  if (p.por_sector) Object.entries(p.cantidades).forEach(([s, n]) => q.append('sector', `${s}:${n}`));
+  return (enSegundoPlano ? fetchJsonSinContar : fetchJson)<PortafolioResponse>(`/api/portafolio?${q.toString()}`, signal);
+}
+
+/** Las señales y la 💼 Gestión de Riesgo de ahora de esos activos (sin datos en ⏪ Replay). */
+export async function obtenerPortafolioAhora(marco: string, compras: string[], ventas: string[], captura: string, signal?: AbortSignal): Promise<PortafolioResponse> {
+  const q = new URLSearchParams({ marco, compras: compras.join(','), ventas: ventas.join(','), captura });
+  return fetchJson<PortafolioResponse>(`/api/portafolio/ahora?${q.toString()}`, signal);
+}
+
+/** 📸 Capturas de portafolios, de la más nueva a la más vieja. */
+export async function obtenerCapturasPortafolio(
+  limite: number,
+  desde: number,
+  signal?: AbortSignal,
+): Promise<CapturasPortafolioResponse> {
+  return fetchJson<CapturasPortafolioResponse>(`/api/portafolio/capturas?limite=${limite}&desde=${desde}`, signal);
+}
+
+/** 📈 Cómo va cada uno de esos portafolios guardados, por su id. */
+export async function obtenerComoVa(ids: string[], signal?: AbortSignal): Promise<Record<string, ComoVa>> {
+  return fetchJson(`/api/portafolio/capturas/como-va?ids=${ids.join(',')}`, signal);
+}
+
+/** ✅ Apunta esas compras como posiciones del portafolio: todas o ninguna. */
+export async function registrarComprasPortafolio(id: string, compras: CompraPortafolio[]): Promise<{ mensaje: string; aviso: string }> {
+  return enviarJson(`/api/portafolio/capturas/${id}/compras`, 'POST', { compras });
+}
+
+/** 🔗 Dice que una posición abierta es de ese portafolio, o que ya no. */
+export async function enlazarPosicionPortafolio(id: string, posicion: string, enlazar: boolean): Promise<{ ok: boolean }> {
+  return enviarJson(`/api/portafolio/capturas/${id}/posiciones`, 'PUT', { posicion, enlazar });
+}
+
+const activosDe = (p: PortafolioResponse) => {
+  const inversion = dineroPorRiesgo(p);
+  return p.filas.map((f) => ({
+    ticker: f.Ticker,
+    // Sin exigir veredicto, cuenta la dirección con la que entró en el portafolio.
+    veredicto: f.Dirección ? String(f.Dirección).toUpperCase() : f.Veredicto,
+    senal: f.Veredicto,
+    sector: f.Sector,
+    precio: f.Precio ?? null,
+    inversion: inversion.get(String(f.Ticker)) ?? null,
+  }));
+};
+
+/** ⚖️ Pesos óptimos de los activos del portafolio a la vista. */
+export async function optimizarPortafolio(
+  p: PortafolioResponse,
+  params: ParametrosOptimizar,
+  monto: number,
+  signal: AbortSignal,
+): Promise<OptimizacionResponse> {
+  return enviarJson('/api/portafolio/optimizar', 'POST', { ...params, monto: monto || null, activos: activosDe(p) }, true, signal);
+}
+
+/** 📊 🔍 ➕ 🧪 🏦 Un análisis del portafolio a la vista con lo elegido en ⚖️ Optimizar. */
+export async function analizarPortafolio<T>(
+  ruta: 'comparar' | 'radiografia' | 'candidatos' | 'prueba' | 'solvencia',
+  p: PortafolioResponse,
+  params: Partial<ParametrosOptimizar>,
+  extra: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<T> {
+  return enviarJson(`/api/portafolio/${ruta}`, 'POST', { ...params, ...extra, activos: activosDe(p) }, true, signal);
+}
+
+/** 📸 Guarda el portafolio tal como se está viendo. */
+export async function guardarCapturaPortafolio(
+  p: PortafolioResponse,
+  optimizacion: OptimizacionGuardada | null = null,
+): Promise<{ ok: boolean; id: string }> {
+  return enviarJson('/api/portafolio/capturas', 'POST', {
+    marco: p.marco,
+    direccion: p.direccion,
+    max_por_sector: p.max_por_sector,
+    por_sector: p.por_sector ?? null,
+    incluir_indices: p.incluir_indices,
+    solo_veredicto: p.solo_veredicto ?? true,
+    criterio: p.criterio ?? null,
+    a_mano: p.a_mano ?? [],
+    excluidos: p.excluidos ?? [],
+    // Con 💼 Gestión de Riesgo apagada también se guardan sus datos, por si luego se quieren ver.
+    filas: (p.captura ?? p).filas,
+    gestion: (p.captura ?? p).gestion ?? null,
+    gestion_activa: p.gestion_riesgo_activa,
+    optimizacion,
+  });
+}
+
+/** ✏️ Vacío vuelve al nombre por defecto. */
+export async function renombrarPortafolio(id: string, nombre: string): Promise<{ ok: boolean; nombre: string }> {
+  return enviarJson(`/api/portafolio/capturas/${id}/nombre`, 'PUT', { nombre });
+}
+
+/** En cuántas partes se entra en un activo de ese portafolio. */
+export async function cambiarPartesPortafolio(id: string, ticker: string, partes: number): Promise<{ ok: boolean }> {
+  return enviarJson(`/api/portafolio/capturas/${id}/partes`, 'PUT', { ticker, partes });
+}
+
+/** 💰 Con cuánto dinero trabaja ese portafolio. */
+export async function cambiarCapitalPortafolio(id: string, capital: number): Promise<{ ok: boolean }> {
+  return enviarJson(`/api/portafolio/capturas/${id}/capital`, 'PUT', { capital });
+}
+
+export async function eliminarCapturasPortafolio(ids: string[]): Promise<{ ok: boolean; eliminadas: number }> {
+  return enviarJson('/api/portafolio/capturas/eliminar', 'POST', { ids });
 }
 
 /** 🏷️ Sector de los activos del Radar, Favoritos y posiciones abiertas, y de los `tickers` que se añadan. */
@@ -351,10 +488,12 @@ async function enviarJson<T>(
   cuerpo?: unknown,
   // false: quien guarda pone su propia capa de carga (p. ej. el cambio de modo).
   bloquearVeredictos = true,
+  signal?: AbortSignal,
 ): Promise<T> {
   const tieneCuerpo = cuerpo !== undefined;
   const respuesta = await fetch(url, {
     method: metodo,
+    ...(signal ? { signal } : {}),
     headers: tieneCuerpo
       ? { Accept: 'application/json', 'Content-Type': 'application/json' }
       : { Accept: 'application/json' },
@@ -480,8 +619,8 @@ export async function validarTickers(tickers: string[]): Promise<ResultadoTicker
   return enviarJson<ResultadoTicker[]>('/api/ajustes/validar-tickers', 'POST', { tickers });
 }
 
-export async function obtenerSenales(signal?: AbortSignal): Promise<SenalesResponse> {
-  return fetchJson<SenalesResponse>('/api/senales', signal);
+export async function obtenerSenales(signal?: AbortSignal, enSegundoPlano = false): Promise<SenalesResponse> {
+  return (enSegundoPlano ? fetchJsonSinContar : fetchJson)<SenalesResponse>('/api/senales', signal);
 }
 
 export async function obtenerDetalleSenal(id: string, signal?: AbortSignal): Promise<DetalleSenal> {
@@ -517,8 +656,8 @@ export function consultaDiario(f: FiltrosDiario): string {
   return q.toString();
 }
 
-export async function obtenerVistaPosiciones(f: FiltrosDiario, signal?: AbortSignal): Promise<VistaPosiciones> {
-  return fetchJson<VistaPosiciones>(`/api/posiciones/vista?${consultaDiario(f)}`, signal);
+export async function obtenerVistaPosiciones(f: FiltrosDiario, signal?: AbortSignal, enSegundoPlano = false): Promise<VistaPosiciones> {
+  return (enSegundoPlano ? fetchJsonSinContar : fetchJson)<VistaPosiciones>(`/api/posiciones/vista?${consultaDiario(f)}`, signal);
 }
 
 export async function obtenerPlanRadar(
@@ -563,6 +702,8 @@ export async function cerrarPosicionApi(
     salida_ts?: string | null;
     nota?: string | null;
     cantidad_cerrar?: number | null;
+    /** Las acciones que había en pantalla: evita cerrar dos veces la misma parte. */
+    tenia?: number;
   },
 ): Promise<RespuestaAccionPos> {
   return enviarJson<RespuestaAccionPos>(`/api/posiciones/${encodeURIComponent(posId)}/cerrar`, 'POST', payload);
@@ -700,6 +841,10 @@ export async function importarDatos(
     modo_activos: modoActivos,
     sumar_capital: sumarCapital,
   });
+}
+
+export async function obtenerPorDeshacer(): Promise<PorDeshacer | null> {
+  return (await fetchJson<{ deshacer?: PorDeshacer | null }>('/api/datos/deshacer')).deshacer ?? null;
 }
 
 export async function deshacerImportacion(): Promise<ResultadoImportacion> {

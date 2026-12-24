@@ -1,6 +1,9 @@
 """Endpoints de `/api/notificaciones`: historial SQLite, marcar vistas y borrar (escrituras solo locales)."""
 from __future__ import annotations
 
+from datetime import date
+import re
+
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
@@ -17,6 +20,9 @@ class FiltroBorradoNotif(BaseModel):
     tipos: list[str] = Field(default_factory=list)
     activos: list[str] = Field(default_factory=list)
     fecha: str = "Todas"
+    dia: str = ""
+    hora_desde: str = ""
+    hora_hasta: str = ""
 
 
 class PeticionBorrarNotif(BaseModel):
@@ -41,6 +47,24 @@ def _partir_valores(valores: list[str] | None, *, mayusculas: bool = False) -> l
             if limpio:
                 salida.append(limpio.upper() if mayusculas else limpio)
     return list(dict.fromkeys(salida))
+
+
+def _exigir_fecha(fecha: str, dia: str, *horas: str) -> None:
+    if fecha not in hist.FECHAS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Parámetro 'fecha' inválido: '{fecha}'. Valores válidos: {', '.join(hist.FECHAS)}.",
+        )
+    if fecha != hist.OTRO_DIA:
+        return
+    try:
+        if date.fromisoformat(dia).isoformat() != dia:
+            raise ValueError(dia)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"Día no válido: '{dia}'. Usa AAAA-MM-DD.") from exc
+    for hora in horas:
+        if hora and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", hora):
+            raise HTTPException(status_code=422, detail=f"Hora no válida: '{hora}'. Usa HH:MM.")
 
 
 def _fila_a_item(fila: dict) -> NotificacionItem:
@@ -69,17 +93,16 @@ def listar_notificaciones(
     marco: list[str] | None = Query(default=None, description="Filtrar por marco(s): 5m, 15m, 1h, 4h, 1D, 1W"),
     tipo: list[str] | None = Query(default=None, description="Filtrar por tipo(s) de aviso"),
     activo: list[str] | None = Query(default=None, description="Filtrar por ticker(s)"),
-    fecha: str = Query(default="Todas", description="Rango NY: 'Hoy', '7 días' o 'Todas'"),
+    fecha: str = Query(default="Todas", description="Rango NY: 'Hoy', '7 días', 'Otro día' (con `dia`) o 'Todas'"),
+    dia: str = Query(default="", description="Con 'Otro día': AAAA-MM-DD (NY)"),
+    hora_desde: str = Query(default="", description="Con 'Otro día': HH:MM (NY); vacía, desde el principio"),
+    hora_hasta: str = Query(default="", description="Con 'Otro día': HH:MM (NY), incluida; vacía, hasta el final"),
     desde_id: int | None = Query(default=None, ge=0, description="Solo notificaciones con id > desde_id"),
     limite: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> NotificacionesResponse:
     """Devuelve el historial de notificaciones filtrado y paginado sin modificar SQLite."""
-    if fecha not in hist.FECHAS:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Parámetro 'fecha' inválido: '{fecha}'. Valores válidos: {', '.join(hist.FECHAS)}.",
-        )
+    _exigir_fecha(fecha, dia, hora_desde, hora_hasta)
 
     # Modo estrictamente solo lectura: si la BD aún no existe, no crearla.
     if not hist.ruta_db().exists():
@@ -128,6 +151,9 @@ def listar_notificaciones(
         tipos=tipos_f,
         activos=activos_f,
         fecha=fecha,
+        dia=dia,
+        hora_desde=hora_desde,
+        hora_hasta=hora_hasta,
         marcos=marcos_f,
     )
     pagina = filtradas[offset : offset + limite]
@@ -186,17 +212,16 @@ def borrar_notificaciones(peticion: PeticionBorrarNotif, request: Request) -> Es
 
     if peticion.filtro is not None:
         f = peticion.filtro
-        if f.fecha not in hist.FECHAS:
-            raise HTTPException(
-                status_code=422,
-                detail=f"Parámetro 'fecha' inválido: '{f.fecha}'. Valores válidos: {', '.join(hist.FECHAS)}.",
-            )
+        _exigir_fecha(f.fecha, f.dia, f.hora_desde, f.hora_hasta)
         filas = leer_con_reintento(lambda: hist.listar(limite=hist.MAX_ENTRADAS), por_defecto=[])
         filtradas = hist.filtrar(
             filas,
             tipos=_partir_valores(f.tipos),
             activos=_partir_valores(f.activos, mayusculas=True),
             fecha=f.fecha,
+            dia=f.dia,
+            hora_desde=f.hora_desde,
+            hora_hasta=f.hora_hasta,
             marcos=_partir_valores(f.marcos),
         )
         ids_objetivo = [int(x["id"]) for x in filtradas]

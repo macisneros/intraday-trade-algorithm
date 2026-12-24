@@ -13,7 +13,7 @@ import pandas as pd
 from fastapi.testclient import TestClient
 
 from api.main import app
-from nucleo import motor_estado
+from nucleo import motor_estado, salida_escalonada
 from positions_manager import TZ_NY, PositionManager
 
 
@@ -137,6 +137,72 @@ class TestApiPosicionesEscritura(unittest.TestCase):
         self._p.stop()
         self._env.stop()
         self._tmp.cleanup()
+
+    def _editar(self, **k):
+        return self.client.patch("/api/posiciones/ab1", json=k)
+
+    def _ab1(self) -> dict:
+        return next(p for p in PositionManager.cargar_posiciones() if p["id"] == "ab1")
+
+    def _guardar_ab1(self, **k) -> None:
+        PositionManager.guardar_posiciones([{**p, **k} if p["id"] == "ab1" else p for p in PositionManager.cargar_posiciones()])
+
+    def test_cerrar_o_corregir_con_una_pantalla_vieja_no_hace_nada(self):
+        cerrar = lambda: self.client.post("/api/posiciones/ab1/cerrar", json={"precio_salida": 101, "cantidad_cerrar": 4, "tenia": 10})  # noqa: E731
+        self.assertEqual(cerrar().status_code, 200)
+        r = cerrar()
+        self.assertEqual((r.status_code, "6 acc" in r.json()["detail"]), (409, True))
+        self.assertEqual(self._editar(cantidad=9, tenia=10, nota="no").status_code, 409)
+        self.assertEqual((self._ab1()["cantidad"], self._ab1().get("nota") or ""), (6.0, ""))
+        # Sin tocar la cantidad, lo demás sí se guarda.
+        self.assertEqual(self._editar(nota="si", tenia=10).status_code, 200)
+        self.assertEqual(self._editar(cantidad=5, tenia=6).status_code, 200)
+
+    def test_un_stop_que_el_precio_ya_paso_no_se_acepta(self):
+        r = self._editar(sl=104, precio_actual_ref=103)
+        self.assertEqual((r.status_code, "precio actual" in r.json()["detail"]), (422, True))
+        self.assertEqual(self._editar(sl=102, precio_actual_ref=103).status_code, 200)
+        # Si el Stop no cambia, se puede guardar lo demás aunque ya esté tocado.
+        self.assertEqual(self._editar(nota="x", sl=102, precio_actual_ref=101).status_code, 200)
+
+    def test_al_corregir_el_stop_vuelven_las_partes_que_faltaban(self):
+        tramos = [{"parte": 1, "tipo": "ahora", "acciones": 10, "precio": 100}, {"parte": 2, "tipo": "retroceso", "acciones": 10, "precio": 99}]
+        plan = {"partes": 2, "direccion": "COMPRA", "tramos": tramos, "entradas": [1], "descartadas": [], "acciones_compradas": 10}
+        terminada = lambda: bool(self._ab1()["plan_entrada"].get("terminada"))  # noqa: E731
+        self._guardar_ab1(plan_entrada=plan)
+        self._editar(sl=101)
+        self.assertTrue(terminada())
+        self._editar(sl=98)
+        self.assertFalse(terminada())
+        # Las que terminaste tú, o al vender una parte, no.
+        self._editar(sl=101)
+        self.client.post("/api/posiciones/ab1/cerrar", json={"precio_salida": 102, "cantidad_cerrar": 4})
+        self._editar(sl=98)
+        self.assertTrue(terminada())
+        self._guardar_ab1(plan_entrada=plan)
+        self.client.post("/api/posiciones/ab1/descartar-parte", json={"todas": True})
+        self._editar(sl=97)
+        self.assertTrue(terminada())
+
+    def test_el_stop_inicial_se_corrige_y_subirlo_no_lo_cambia(self):
+        def inicial(**k):
+            self.assertEqual(self._editar(**k).status_code, 200)
+            return self._ab1()["sl_inicial"]
+
+        self.assertEqual(inicial(sl=99), 98.0)
+        self.assertEqual(inicial(sl=97.5), 97.5)  # más lejos que el inicial: es el riesgo de verdad
+        self.assertEqual(inicial(sl=99, corrige_sl_inicial=True), 99.0)
+        self.assertEqual(inicial(sl=101, corrige_sl_inicial=True), 99.0)
+
+    def test_acciones_de_centavos_y_salida_sin_objetivo(self):
+        self._guardar_ab1(precio_entrada=0.5231, sl=0.5049, sl_inicial=0.5049, tp=None, cantidad=1000)
+        niveles = PositionManager.calcular_niveles_trailing_sl(self._ab1(), precio_actual=0.56)
+        self.assertEqual([n["sl"] for n in niveles], [0.5413])
+        r = self.client.post("/api/posiciones/ab1/trailing-sl", json={"nuevo_sl": 0.5413, "precio_actual_ref": 0.56})
+        self.assertEqual((r.status_code, self._ab1()["sl"]), (200, 0.5413))
+        self.assertTrue(salida_escalonada.estado_salida(self._ab1())["sin_objetivo"])
+        self.assertIn("No has puesto objetivo", salida_escalonada.aviso_1r(self._ab1())["texto"])
+        self.assertFalse(salida_escalonada.estado_salida({**self._ab1(), "tp": 0.6})["sin_objetivo"])
 
     def test_seguridad_403_fuera_de_localhost_y_415_sin_json(self):
         rutas = [
@@ -383,6 +449,9 @@ class TestApiPosicionesEscritura(unittest.TestCase):
             self.assertIsNotNone(vista["aviso_eod"])
             self.assertIn("Cierre masivo (Flat EOD)", vista["aviso_eod"])
             self.assertNotIn("sigue en Streamlit", vista["aviso_eod"])
+            # Con un marco de varios días el cierre masivo no se ve: el aviso dice dónde está.
+            with patch("api.rutas.posiciones._cargar_params_y_foto", return_value=({"marco": "1D", "tickers": ["AAPL"]}, {})):
+                self.assertIn("pon el marco en 5m, 15m o 1h", self.client.get("/api/posiciones/vista").json()["aviso_eod"])
             self.assertEqual(vista["eod"]["n_cerrables"], 1)
             self.assertEqual(vista["eod"]["sin_precio"], ["MSFT"])
 

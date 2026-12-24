@@ -242,6 +242,8 @@ def aplicar_presets_a_config(
             config_escritura._aplicar_stop_a_config(cfg, marco_dest, stop_parche, marco_vigente=marco_vigente)
         if avz_parche:
             ajustes_avanzados.aplicar_a_config(cfg, marco_dest, avz_parche, marco_vigente=marco_vigente)
+        if "ntfy_marcos_vigilados" in comp_parche:
+            ajustes_notificaciones.fijar_marcos_vigilados(cfg)
         if ntfy_parche:
             ajustes_notificaciones.aplicar_a_config(cfg, marco_dest, ntfy_parche, marco_vigente=marco_vigente)
         elif "ntfy_marcos_vigilados" in comp_parche:

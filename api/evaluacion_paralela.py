@@ -11,11 +11,12 @@ cierran solos tras un rato sin uso. El ⏪ Replay tiene su propio reparto (`repl
 from __future__ import annotations
 
 import threading
+import time
 from concurrent.futures import ProcessPoolExecutor
 
 import pandas as pd
 
-from api import replay_paralelo
+from api import replay_paralelo, turnos
 
 # Más procesos apenas aceleran (el resto del cálculo no se reparte) y cada uno ocupa memoria.
 _MAX_PROCESOS = 4
@@ -78,6 +79,13 @@ def _procesos_listos() -> bool:
     return False
 
 
+def esperar_procesos(activos: int, maximo_s: float = 20.0) -> None:
+    """Para lo que se calcula de fondo: espera a que los procesos arranquen, porque sin ellos no se puede ceder el turno."""
+    fin = time.monotonic() + maximo_s
+    while activos >= _MIN_ACTIVOS and replay_paralelo.habilitado() and not _procesos_listos() and time.monotonic() < fin:
+        time.sleep(0.2)
+
+
 def _repartir(datos_mtf: dict, activos: list[str], tarea, *args) -> dict | None:
     """{activo: resultado} de `tarea(activos_del_grupo, *args)` en cada proceso, o None."""
     if len(datos_mtf) < _MIN_ACTIVOS or not replay_paralelo.habilitado() or not _procesos_listos():
@@ -103,6 +111,7 @@ def _repartir(datos_mtf: dict, activos: list[str], tarea, *args) -> dict | None:
         partes = [[t for t in g if t in pedidos] for g in grupos]
         salida: dict = {}
         for i in range(0, max(map(len, partes)), _POR_TANDA):
+            turnos.ceder_si_esperan()
             futs = [ej.submit(tarea, envio, p[i : i + _POR_TANDA], *args) for ej, p in zip(ejecutores, partes) if p[i:]]
             for f in futs:
                 salida.update(f.result(timeout=120))

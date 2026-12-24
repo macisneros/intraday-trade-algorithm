@@ -16,6 +16,7 @@ from api.lectura_segura import limpiar_cache_paquete
 from api.main import app
 from nucleo import alcance_sector as asec
 from nucleo import alcances_avisos, ciclo_vivo, config_persistencia, motor_estado
+from nucleo import portafolio_sectores as ps, riesgo_correlacionado as rc
 from nucleo.notificador_ntfy import NtfyNotifierBase
 from signal_history import SignalHistoryManager
 
@@ -69,6 +70,41 @@ class TestAlcanceSector(unittest.TestCase):
         # Al conocerse el sector deja de entrar, sin reiniciar nada.
         self._sectores(NVDA="Tecnología", XOM="Energía", FALLO="Salud", NUEVO="Finanzas")
         self.assertEqual(asec.filtrar(radar, ["Energía"]), ["XOM", "XLE"])
+
+    def test_los_etf_van_al_grupo_de_su_categoria(self) -> None:
+        esperado = {
+            "Commodities Broad Basket": "Materias primas", "Commodities Focused": "Materias primas",
+            "Trading--Leveraged Commodities": "Materias primas", "Digital Assets": "Cripto",
+            "Long Government": "Bonos", "High Yield Bond": "Bonos", "Muni National Interm": "Bonos",
+            "Inflation-Protected Bond": "Bonos", "Trading--Inverse Debt": "Bonos",
+            "Technology": "Tecnología", "Communications": "Comunicaciones", "Equity Energy": "Energía",
+            "Equity Precious Metals": "Materiales", "Large Blend": "Índices", "Greater China Region": "Índices",
+            "Trading--Leveraged Equity": "Índices", "": "Índices", None: "Índices",
+        }
+        self.assertEqual({c: ps.sector_de_etf(c) for c in esperado}, esperado)
+
+    def test_los_etf_guardados_como_indice_se_corrigen_una_vez(self) -> None:
+        ahora = 1_800_000_000.0
+        datos = {t: {"sector": s, "t": ahora - 86400} for t, s in (("PDBC", "Índices"), ("EEM", "Índices"), ("NVDA", "Tecnología"))}
+        (self.base / ".ticker_cache.json").write_text(json.dumps({"tickers": ["NVDA"], "sectores": datos}), encoding="utf-8")
+        pedidos: list[str] = []
+
+        def yahoo(tk):
+            pedidos.append(tk)
+            return {"PDBC": "Materias primas", "EEM": "Índices"}.get(tk)
+
+        def leer(cuando, consultar=yahoo):
+            return ps.obtener_sectores(["PDBC", "EEM", "NVDA", "SPY"], consultar=consultar, ahora=cuando)
+
+        # Si Yahoo falla se queda el que había, y no se insiste hasta unas horas después.
+        self.assertEqual(leer(ahora, lambda _: None)["PDBC"], "Índices")
+        self.assertEqual((leer(ahora + 60)["PDBC"], pedidos), ("Índices", []))
+        bien = {"PDBC": "Materias primas", "EEM": "Índices", "NVDA": "Tecnología", "SPY": "Índices"}
+        self.assertEqual((leer(ahora + 7 * 3600), sorted(pedidos)), (bien, ["EEM", "PDBC"]))
+        self.assertEqual((leer(ahora + 8 * 3600), len(pedidos)), (bien, 2))
+        # Los avisos y el riesgo por sector leen lo mismo, y el resto de la caché sigue ahí.
+        self.assertEqual((asec.sector_de("PDBC"), rc.sectores_conocidos(["PDBC"])), ("Materias primas", {"PDBC": "Materias primas"}))
+        self.assertEqual(json.loads((self.base / ".ticker_cache.json").read_text(encoding="utf-8"))["tickers"], ["NVDA"])
 
     def test_cada_aviso_usa_sus_sectores(self) -> None:
         n = self._notificador(alcance="Por sector", sectores=["Tecnología"], tipo_senal="Solo COMPRA",
@@ -130,8 +166,14 @@ class TestAlcanceSector(unittest.TestCase):
         config_persistencia.guardar_configuracion(cfg)
         motor_estado.guardar_foto_config({"params": dict(cfg), "estado_ui": {}, "firma_eval": "f"})
         cliente = TestClient(app)
-        self.assertEqual(cliente.get("/api/sectores").json(),
-                         {"sectores": {"NVDA": "Tecnología", "XOM": "Energía", "MSFT": "Tecnología"}, "descargando": False})
+        r = cliente.get("/api/sectores").json()
+        ejemplos = r.pop("ejemplos")
+        self.assertEqual(r, {"sectores": {"NVDA": "Tecnología", "XOM": "Energía", "MSFT": "Tecnología"}, "descargando": False})
+        # Los sectores que existen, con ejemplos para cubrir los que falten en el Radar.
+        self.assertEqual(list(ejemplos), [*ps.SECTORES, "Materias primas", "Bonos", "Cripto"])
+        self.assertEqual((ejemplos["Energía"], ejemplos["Bonos"]), (["XLE", "XOM", "CVX"], ["TLT", "LQD", "HYG"]))
+        # Al añadir uno de los grupos de ETF, su sector se sabe al momento.
+        self.assertEqual({asec.sector_de(tk) for g in ps.GRUPOS_ETF for tk in ejemplos[g]}, set(ps.GRUPOS_ETF))
         # Activos de una tabla que ya no están en el Radar; lo que no parece un ticker se ignora.
         self._sectores(NVDA="Tecnología", MSFT="Tecnología", XOM="Energía", PFE="Salud")
         with patch("nucleo.riesgo_correlacionado.pedir_sectores_en_fondo") as pedir:

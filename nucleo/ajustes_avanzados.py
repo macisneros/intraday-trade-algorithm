@@ -25,7 +25,7 @@ CAMPOS: dict[str, tuple] = {
     # Combustible y Ruptura (RVOL / ORB)
     "filtros_combustible_activos": ("bool",),
     "rvol_min_senal": ("float", 0.5, 3.0, 0.05),
-    "rvol_min_ruptura": ("float", 0.8, 4.0, 0.1),
+    "rvol_min_ruptura": ("float", 0.8, 4.0, 0.05),
     "rango_orb_min_pct": ("float", 0.05, 1.5, 0.05),
     # Mercado lateral y anti-chasing
     "chasing_chop_activo": ("bool",),
@@ -231,6 +231,28 @@ def _maestros_por_defecto(v: dict) -> dict:
     return v
 
 
+def _sanear(clave: str, valor):
+    """El valor guardado si sirve; si se sale de los límites, el límite; si no se entiende, None."""
+    spec = CAMPOS[clave]
+    tipo = spec[0]
+    if tipo == "bool":
+        return valor if isinstance(valor, bool) else (bool(valor) if isinstance(valor, int) and valor in (0, 1) else None)
+    if tipo == "opcion":
+        return valor if valor in spec[1] else None
+    if tipo == "marcos":
+        return [m for m in valor if m in MARCOS] if isinstance(valor, (list, tuple)) else None
+    if isinstance(valor, bool):
+        return None
+    try:
+        num = float(valor)
+    except (TypeError, ValueError):
+        return None
+    if num != num:
+        return None
+    num = min(max(num, spec[1]), spec[2])
+    return int(num) if tipo == "int" else num
+
+
 def valores_de_marco(cfg: dict, marco: str) -> dict:
     """Lo elegido para `marco` (formato de config_por_marco), con lo de primer nivel y los valores por
     defecto como respaldo. La ponderación y la búsqueda en 1D se toman del estado del evaluador del marco
@@ -257,19 +279,21 @@ def valores_de_marco(cfg: dict, marco: str) -> dict:
     for clave_ui, clave in _ESTADO_UI.items():
         if clave_ui in est:
             v[clave] = copy.deepcopy(est[clave_ui])
+    for k in CAMPOS:
+        if k not in v:
+            continue
+        limpio = _sanear(k, v[k])
+        if limpio is not None:
+            v[k] = limpio
+        elif k in DEFECTOS:
+            v[k] = copy.deepcopy(DEFECTOS[k])
+        else:
+            del v[k]  # un interruptor maestro: se deduce de sus casillas
     v = _maestros_por_defecto(v)
-    for k, spec in CAMPOS.items():
-        if spec[0] == "opcion" and v.get(k) not in spec[1]:
-            v[k] = DEFECTOS[k]
-    for k in ("umbral_veredicto", "desac_umbral_bajar", "histeresis_umbral_mantener"):
-        lo, hi = CAMPOS[k][1], CAMPOS[k][2]
-        v[k] = float(min(max(float(v[k]), lo), hi))
-    v["desac_umbral_impulso_salida"] = float(int(round(min(max(float(v["desac_umbral_impulso_salida"]), 0.0), 100.0))))
-    for k in ("confirmacion_entrada_velas", "confirmacion_quiebre_velas"):
-        v[k] = int(min(max(int(v[k]), 2), 5))
-    # En modo Automático Streamlit conserva la lista guardada tal cual (en Manual la rehace en orden).
-    lista = [m for m in list(v.get("marcos_consenso_mtf") or []) if m in MARCOS]
-    v["marcos_consenso_mtf"] = [m for m in MARCOS if m in lista] if v.get("mtf_modo_seleccion") == "Manual" else lista
+    v["desac_umbral_impulso_salida"] = float(int(round(v["desac_umbral_impulso_salida"])))
+    # Al menos uno: sin ninguno, exigir MTF en Manual bloquearía todas las señales. En Manual, además, en orden.
+    lista = v["marcos_consenso_mtf"] or list(DEFECTOS["marcos_consenso_mtf"])
+    v["marcos_consenso_mtf"] = [m for m in MARCOS if m in lista] if v["mtf_modo_seleccion"] == "Manual" else lista
     return {k: v[k] for k in CAMPOS}
 
 
@@ -341,10 +365,26 @@ def estado_ui(v: dict) -> dict:
     return {clave_ui: copy.deepcopy(v[clave]) for clave_ui, clave in _ESTADO_UI.items()}
 
 
+def fijar_otros_marcos(cfg: dict, marco_vigente: str) -> None:
+    """Da su propia entrada a los marcos que aún no la tienen, con lo que se ve ahora en ellos.
+
+    Hasta tenerla siguen los valores de primer nivel, que son los del marco a la vista: sin esto, cambiar algo en
+    él lo cambiaría también en los demás (recién instalada la app o tras restablecer)."""
+    from nucleo import config_por_marco
+
+    alm = config_por_marco.normalizar(cfg.get(config_por_marco.CLAVE_CFG))
+    ev = config_por_marco.normalizar_eval(cfg.get(config_por_marco.CLAVE_EVAL))
+    for m in MARCOS:
+        if m != marco_vigente and (m not in alm or m not in ev):
+            aplicar_a_config(cfg, m, {}, marco_vigente=marco_vigente)
+
+
 def aplicar_a_config(cfg: dict, marco: str, cambios: dict, *, marco_vigente: str, foto: bool = False) -> dict:
     """Aplica `cambios` (ya validados) al marco en `cfg` (archivo o params de la foto). Devuelve lo elegido."""
     from nucleo import config_por_marco
 
+    if cambios and marco == marco_vigente:
+        fijar_otros_marcos(cfg, marco_vigente)
     v = {**valores_de_marco(cfg, marco), **copy.deepcopy(cambios)}
     alm = config_por_marco.normalizar(cfg.get(config_por_marco.CLAVE_CFG))
     if marco not in alm:
@@ -358,6 +398,10 @@ def aplicar_a_config(cfg: dict, marco: str, cambios: dict, *, marco_vigente: str
     ev = config_por_marco.normalizar_eval(cfg.get(config_por_marco.CLAVE_EVAL))
     ent = ev.get(marco) or {"params": {}, "estado_ui": {}}
     ent["params"].update(copy.deepcopy(efectivos))
+    # Su Stop también: si falta, el motor evaluaría este marco con el del que está a la vista.
+    for k in config_por_marco.CLAVES_STOP:
+        if k in alm[marco]:
+            ent["params"].setdefault(k, copy.deepcopy(alm[marco][k]))
     ent["estado_ui"] = {**(ent.get("estado_ui") or {}), **estado_ui(v)}
     ev[marco] = ent
     cfg[config_por_marco.CLAVE_EVAL] = ev

@@ -65,7 +65,7 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
       enCursoRef.current = true;
       if (!silencioso) setCargando(true);
       try {
-        const r = await obtenerVolumen(marco, ctrl.signal);
+        const r = await obtenerVolumen(marco, ctrl.signal, silencioso);
         if (!ctrl.signal.aborted) {
           setDatos(r);
           setError(null);

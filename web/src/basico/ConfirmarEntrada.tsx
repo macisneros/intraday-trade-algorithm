@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Badge, Button, Checkbox, Group, Modal, NumberInput, SimpleGrid, Stack, Text } from "@mantine/core";
-import { cerrarPosicionApi, registrarPosicion } from "../api/cliente";
+import { ErrorApi, cerrarPosicionApi, registrarPosicion } from "../api/cliente";
 import type { PosicionBasico, RadarResponse } from "../api/tipos";
 import { avisarPosicionesCambiadas } from "./recargaSenales";
-import { dinero } from "./semaforo";
+import { dinero, origenPosicion, toleranciaPlan } from "./semaforo";
 
 /** Qué se confirma: la entrada (parte 1 o todo) de una señal, una parte más del plan o acciones añadidas a mano. */
 export type ObjetivoEntrada =
@@ -40,8 +40,19 @@ function accTexto(n: number): string {
 /** Lo que llevarás del plan tras confirmar (mandan las acciones, como en el servidor). */
 function textoPlan(compradas: number, total: number): string {
   if (!(total > 0)) return "";
-  if (compradas + 0.01 >= total) return "Con estas acciones entras con todo: no te propondré más.";
+  if (compradas + toleranciaPlan(total) >= total) return "Con estas acciones entras con todo: no te propondré más.";
   return `Llevarás ${accTexto(compradas)} de ${accTexto(total)} acc. del plan: te iré proponiendo las que faltan (o pulsa «✋ No pondré más partes»).`;
+}
+
+/**
+ * De tus operaciones contrarias, cuáles se ofrece cerrar: las de este marco (marcada de entrada) o, si todas son de otro
+ * marco o de un portafolio guardado, esas (sin marcar: se guían por lo suyo y no tienes por qué haberlas cerrado).
+ */
+function contrariasACerrar(o: ObjetivoEntrada | null, marco: string): { lista: PosicionBasico[]; propias: boolean } {
+  const c = o?.tipo === "nueva" ? o.contraria : null;
+  const todas = c ? c.suyas ?? [c] : [];
+  const propias = todas.filter((p) => (p.marco ?? marco) === marco && !p.de_portafolio);
+  return propias.length ? { lista: propias, propias: true } : { lista: todas, propias: false };
 }
 
 /** «✅ Entré»: confirma con un clic lo que ya hiciste en tu broker (todo viene rellenado desde el plan). */
@@ -58,11 +69,16 @@ export function ConfirmarEntrada({
   onCerrar: () => void;
   onHecho: (mensaje: string) => void;
 }) {
-  const [acciones, setAcciones] = useState(0);
-  const [precio, setPrecio] = useState(0);
+  // Lo que se ve en el campo: si se borra queda vacío y cuenta como 0. Con un 0 dentro, al escribir 123.40 quedaba 12340.
+  const [accionesCampo, setAcciones] = useState<number | string>(0);
+  const [precioCampo, setPrecio] = useState<number | string>(0);
+  const acciones = Number(accionesCampo) || 0;
+  const precio = Number(precioCampo) || 0;
   const [aceptoLimite, setAceptoLimite] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // La operación ya no es la que se ve aquí (se apuntó en otra pestaña o en un intento anterior): no se puede repetir.
+  const [cambiada, setCambiada] = useState(false);
   const [cerrarContraria, setCerrarContraria] = useState(true);
   // Contrarias ya cerradas en este intento (si el registro falla y reintentas, no se cierran dos veces).
   const cerradasRef = useRef<Set<string>>(new Set());
@@ -73,9 +89,10 @@ export function ConfirmarEntrada({
     setPrecio(objetivo.precio);
     setAceptoLimite(false);
     setError(null);
-    setCerrarContraria(true);
+    setCambiada(false);
+    setCerrarContraria(contrariasACerrar(objetivo, marco).propias);
     cerradasRef.current = new Set();
-  }, [objetivo]);
+  }, [objetivo, marco]);
 
   if (!objetivo) return null;
   const ticker = objetivo.tipo === "nueva" ? objetivo.ticker : objetivo.pos.ticker;
@@ -85,23 +102,35 @@ export function ConfirmarEntrada({
   const enReplay = datos?.modo_replay ?? false;
   const ficticia = enReplay && (datos?.replay_operaciones_ficticias ?? false);
   const bloqueadoReplay = enReplay && !ficticia;
-  const limite = objetivo.tipo === "nueva" && !ficticia && (datos?.limite_diario_alcanzado ?? false);
+  const limite = !ficticia && (datos?.limite_diario_alcanzado ?? false);
   const contraria = objetivo.tipo === "nueva" ? objetivo.contraria ?? null : null;
-  const idsContraria = contraria ? contraria.ids ?? [contraria.id] : [];
-  const listo = !bloqueadoReplay && acciones > 0 && precio > 0 && (!limite || aceptoLimite);
+  const { lista: aCerrar, propias: contrariaDelMarco } = contrariasACerrar(objetivo, marco);
+  // La posición a la que se suma: de varias del mismo activo, la del plan.
+  const destino = objetivo.tipo === "parte" ? objetivo.pos.suyas?.[0] ?? objetivo.pos : null;
+  // Con las fraccionadas apagadas, una operación que ya las tiene se completa con ellas: se ven las que se registran.
+  const conDecimales =
+    fracc || !Number.isInteger(objetivo.acciones) || (destino != null && !Number.isInteger(Number(destino.cantidad)));
+  const pasaDelStop =
+    destino?.sl != null && precio > 0 && (direccion === "COMPRA" ? precio <= destino.sl : precio >= destino.sl);
+  const listo = !cambiada && !bloqueadoReplay && acciones > 0 && precio > 0 && (!limite || aceptoLimite);
 
   const enviar = async (ignorarLimites: boolean) => {
     setGuardando(true);
     setError(null);
     try {
       if (contraria && cerrarContraria) {
-        for (const id of idsContraria) {
+        for (const { id } of aCerrar) {
           if (cerradasRef.current.has(id)) continue;
-          await cerrarPosicionApi(id, {
-            precio_salida: precio,
-            motivo_cierre: "Manual",
-            nota: "Cerrada al entrar en la señal contraria",
-          });
+          try {
+            await cerrarPosicionApi(id, {
+              precio_salida: precio,
+              motivo_cierre: "Manual",
+              nota: "Cerrada al entrar en la señal contraria",
+            });
+          } catch (e) {
+            // 404: ya estaba cerrada, así que no impide registrar la nueva.
+            if (!(e instanceof ErrorApi && e.status === 404)) throw e;
+          }
           cerradasRef.current.add(id);
         }
       }
@@ -126,12 +155,22 @@ export function ConfirmarEntrada({
               setup: objetivo.setup || "-",
               plan_entrada: objetivo.plan,
             })
-          : await registrarPosicion({ ...comun, promediar_pos_id: objetivo.pos.id, parte_plan: objetivo.parte });
+          : await registrarPosicion({
+              ...comun,
+              promediar_pos_id: objetivo.pos.id,
+              parte_plan: objetivo.parte,
+              tenia: Number(destino?.cantidad),
+            });
       avisarPosicionesCambiadas();
       window.dispatchEvent(new CustomEvent("warren:config-actualizada"));
       onHecho(r.mensaje || `✅ ${ticker} registrada.`);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "No se pudo registrar.");
+      const motivo = e instanceof Error ? e.message : "No se pudo registrar.";
+      const yaNoEs = e instanceof ErrorApi && e.status === 409;
+      setCambiada(yaNoEs);
+      if (cerradasRef.current.size || yaNoEs) avisarPosicionesCambiadas(); // Las tarjetas de detrás, al día.
+      if (cerradasRef.current.size) window.dispatchEvent(new CustomEvent("warren:config-actualizada"));
+      setError(cerradasRef.current.size ? `${motivo} Tu operación anterior sí ha quedado cerrada.` : motivo);
     } finally {
       setGuardando(false);
     }
@@ -176,12 +215,13 @@ export function ConfirmarEntrada({
               checked={cerrarContraria}
               onChange={(e) => setCerrarContraria(e.currentTarget.checked)}
               label={`Cerré mi ${contraria.direccion === "COMPRA" ? "compra" : "venta en corto"} de ${ticker} (${accTexto(
-                Number(contraria.cantidad),
+                aCerrar.reduce((s, p) => s + Number(p.cantidad), 0),
               )} acc.) a este mismo precio`}
             />
             <Text size="xs" c="dimmed" mt={4}>
-              Muchos brokers no dejan tener compra y venta a la vez: entrar al revés cierra la anterior. Desmárcalo si
-              la mantienes abierta.
+              {contrariaDelMarco
+                ? "Muchos brokers no dejan tener compra y venta a la vez: entrar al revés cierra la anterior. Desmárcalo si la mantienes abierta."
+                : `Esa operación es de ${origenPosicion(aCerrar)}, no de esta señal de ${marco}. Márcalo solo si también la cerraste: muchos brokers no dejan tener compra y venta a la vez.`}
             </Text>
           </Alert>
         ) : null}
@@ -194,9 +234,9 @@ export function ConfirmarEntrada({
           <NumberInput
             label="Acciones"
             min={0}
-            decimalScale={fracc ? 4 : 0}
-            value={acciones}
-            onChange={(v) => setAcciones(typeof v === "number" ? v : 0)}
+            decimalScale={conDecimales ? 4 : 0}
+            value={accionesCampo}
+            onChange={setAcciones}
             data-autofocus
           />
           <NumberInput
@@ -205,8 +245,8 @@ export function ConfirmarEntrada({
             step={0.05}
             decimalScale={2}
             prefix="$"
-            value={precio}
-            onChange={(v) => setPrecio(typeof v === "number" ? v : 0)}
+            value={precioCampo}
+            onChange={setPrecio}
           />
         </SimpleGrid>
         {objetivo.tipo === "nueva" ? (
@@ -219,13 +259,21 @@ export function ConfirmarEntrada({
           </Text>
         ) : (
           <Text size="xs" c="dimmed">
-            Quedarás con <b>{fracc ? totalTras.toFixed(4) : totalTras}</b> acciones a un precio medio de{" "}
+            Quedarás con <b>{accTexto(totalTras)}</b> acciones a un precio medio de{" "}
             <b>{dinero(medioTras)}</b>.
             {objetivo.parte != null && typeof objetivo.pos.compradas === "number" && typeof objetivo.pos.total === "number"
               ? ` ${textoPlan(objetivo.pos.compradas + acciones, objetivo.pos.total)}`
               : ""}
           </Text>
         )}
+        {pasaDelStop ? (
+          <Alert color="orange" variant="light" p="xs">
+            <Text size="xs">
+              ⚠️ Ese precio ya ha pasado tu Stop ({dinero(destino?.sl)}): según tu plan tocaría salir, no añadir más.
+              Revisa que sea el que te llenaron.
+            </Text>
+          </Alert>
+        ) : null}
         {limite ? (
           <Alert color="red" variant="light" p="xs">
             <Stack gap={6}>
@@ -245,9 +293,11 @@ export function ConfirmarEntrada({
           <Alert color="red" variant="light" p="xs">
             <Stack gap={6}>
               <Text size="xs">{error}</Text>
-              <Button size="compact-xs" variant="light" color="red" loading={guardando} onClick={() => void enviar(true)}>
-                Registrar de todos modos
-              </Button>
+              {cambiada ? null : (
+                <Button size="compact-xs" variant="light" color="red" loading={guardando} onClick={() => void enviar(true)}>
+                  Registrar de todos modos
+                </Button>
+              )}
             </Stack>
           </Alert>
         ) : null}

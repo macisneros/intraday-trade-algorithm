@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Accordion,
   Alert,
@@ -18,6 +18,7 @@ import {
 import { editarPosicionCerradaApi, eliminarPosicionesCerradasApi } from '../api/cliente';
 import type { DetallePosCerrada } from '../api/tipos';
 import { MOTIVOS_CIERRE_DEFECTO } from './formato';
+import { MILES_CON_COMA } from '../tema';
 
 const usd = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 
@@ -57,23 +58,28 @@ function PreguntaCapital({
 
 export function DiarioEdicion({
   detalles,
+  enTabla = detalles,
   capitalCuenta,
   motivosValidos = MOTIVOS_CIERRE_DEFECTO,
   onExito,
-  onError,
 }: {
   detalles: DetallePosCerrada[];
+  /** Las que cumplen también los filtros de la tabla: son las que coge «Seleccionar todas». */
+  enTabla?: DetallePosCerrada[];
   /** El de 💼 Gestión de Riesgo. */
   capitalCuenta?: number;
   motivosValidos?: string[];
+  /** Recarga el Diario. Con mensaje, si esta ventana va a desaparecer y no puede enseñarlo ella. */
   onExito: (mensaje: string) => void;
-  onError: (mensaje: string) => void;
 }) {
   const [selId, setSelId] = useState<string>(detalles[0]?.id ?? '');
   const [motivo, setMotivo] = useState<string>('Manual');
   const [nota, setNota] = useState<string>('');
-  const [precioSalida, setPrecioSalida] = useState<number>(0);
-  const [capital, setCapital] = useState<number | ''>('');
+  // Lo que se ve en cada campo: si se borra queda vacío y no deja guardar, en vez de contar como 0.
+  const [precioCampo, setPrecioSalida] = useState<number | string>('');
+  const precioSalida = Number(precioCampo) || 0;
+  const [capitalCampo, setCapital] = useState<number | string>('');
+  const capital = Number(capitalCampo) || 0;
   const [confirmarUna, setConfirmarUna] = useState<boolean>(false);
 
   const [restarUna, setRestarUna] = useState<boolean>(false);
@@ -81,25 +87,31 @@ export function DiarioEdicion({
 
   const [bulkSel, setBulkSel] = useState<string[]>([]);
   const [bulkAll, setBulkAll] = useState<boolean>(false);
-  const [bulkConfirm, setBulkConfirm] = useState<boolean>(false);
+  // Las que se confirmaron: si cambian (otro filtro, un cierre nuevo), hay que volver a confirmar.
+  const [confirmadas, setConfirmadas] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState<boolean>(false);
+  const [aviso, setAviso] = useState<{ donde: 'una' | 'lote'; ok: boolean; texto: string } | null>(null);
+  // La que se acaba de guardar: si con el cambio deja de cumplir los filtros, sigue aquí y no se pasa a otra sin avisar.
+  const [guardada, setGuardada] = useState<DetallePosCerrada | null>(null);
 
-  const sel = useMemo(() => detalles.find((d) => d.id === selId) ?? detalles[0] ?? null, [detalles, selId]);
+  const deLaLista = detalles.find((d) => d.id === selId);
+  const fuera = !deLaLista && guardada?.id === selId ? guardada : null;
+  const sel = deLaLista ?? fuera ?? detalles[0] ?? null;
 
   useEffect(() => {
-    if (detalles.length && !detalles.some((d) => d.id === selId)) {
+    if (detalles.length && !detalles.some((d) => d.id === selId) && guardada?.id !== selId) {
       setSelId(detalles[0].id);
     }
     const idsValidos = new Set(detalles.map((d) => d.id));
     setBulkSel((prev) => prev.filter((id) => idsValidos.has(id)));
-  }, [detalles, selId]);
+  }, [detalles, selId, guardada]);
 
   const sigSel = sel ? `${sel.id}|${sel.motivo_cierre ?? ''}|${sel.nota ?? ''}|${sel.precio_salida ?? ''}|${sel.capital_cierre ?? ''}` : '';
   useEffect(() => {
     if (!sel) return;
     setMotivo(sel.motivo_cierre || 'Manual');
     setNota(sel.nota || '');
-    setPrecioSalida(sel.precio_salida ?? 0);
+    setPrecioSalida(sel.precio_salida ?? '');
     setCapital(sel.capital_cierre ?? '');
     setConfirmarUna(false);
     setRestarUna(false);
@@ -109,22 +121,38 @@ export function DiarioEdicion({
   if (!detalles.length || !sel) return null;
 
   const opcionesCerradas = detalles.map((d) => ({ value: d.id, label: d.etiqueta_selector }));
+  const opcionesEditar = fuera ? [{ value: fuera.id, label: fuera.etiqueta_selector }, ...opcionesCerradas] : opcionesCerradas;
   const opcionesMotivos = motivosValidos.includes(sel.motivo_cierre)
     ? motivosValidos
     : [...motivosValidos, sel.motivo_cierre];
-  const idsBorrar = bulkAll ? detalles.map((d) => d.id) : bulkSel;
+  const idsBorrar = bulkAll ? enTabla.map((d) => d.id) : bulkSel;
+  const claveBorrar = idsBorrar.join('|');
+  const bulkConfirm = idsBorrar.length > 0 && confirmadas === claveBorrar;
+  // Lo que nunca tuvo guardado puede seguir vacío.
+  const faltaPrecio = precioSalida <= 0 && !(precioCampo === '' && sel.precio_salida == null);
+  const faltaCapital = !sel.ficticia && capital < 1 && !(capitalCampo === '' && sel.capital_cierre == null);
 
-  const ejecutar = async (fn: () => Promise<{ mensaje: string }>) => {
+  const ejecutar = async (donde: 'una' | 'lote', fn: () => Promise<{ mensaje: string }>, borradas: string[] = []) => {
     setOcupado(true);
+    setAviso(null);
     try {
       const r = await fn();
-      onExito(r.mensaje);
+      const quedan = detalles.some((d) => !borradas.includes(d.id));
+      if (quedan) setAviso({ donde, ok: true, texto: r.mensaje });
+      // Si era la única, el Diario puede quedarse sin nada que enseñar, tampoco esta ventana.
+      onExito(quedan && detalles.length > 1 ? '' : r.mensaje);
     } catch (e) {
-      onError(e instanceof Error ? e.message : 'No se pudo completar la acción.');
+      setAviso({ donde, ok: false, texto: e instanceof Error ? e.message : 'No se pudo completar la acción.' });
     } finally {
       setOcupado(false);
     }
   };
+  const verAviso = (donde: 'una' | 'lote') =>
+    aviso?.donde === donde ? (
+      <Alert color={aviso.ok ? 'green' : 'red'} variant="light" py={6} withCloseButton onClose={() => setAviso(null)}>
+        <Text size="xs">{aviso.texto}</Text>
+      </Alert>
+    ) : null;
 
   return (
     <Accordion variant="contained">
@@ -139,11 +167,16 @@ export function DiarioEdicion({
                 </Text>
                 <Select
                   label="Operación cerrada:"
-                  data={opcionesCerradas}
+                  data={opcionesEditar}
                   value={sel.id}
-                  onChange={(v) => v && setSelId(v)}
+                  onChange={(v) => {
+                    if (!v) return;
+                    setSelId(v);
+                    setAviso(null);
+                  }}
                   allowDeselect={false}
                   size="xs"
+                  description={fuera ? 'Con el cambio ya no cumple los filtros del Diario, por eso no sale en la tabla.' : undefined}
                 />
                 <Select
                   label="Motivo de cierre"
@@ -155,22 +188,30 @@ export function DiarioEdicion({
                 />
                 <NumberInput
                   label="Precio de salida ($)"
-                  value={precioSalida}
-                  min={0.01}
+                  value={precioCampo}
+                  min={0}
                   step={0.01}
                   decimalScale={4}
-                  onChange={(v) => setPrecioSalida(Number(v) || 0)}
+                  allowNegative={false}
+                  onChange={setPrecioSalida}
+                  error={faltaPrecio ? 'Escribe el precio al que saliste.' : undefined}
                   size="xs"
                 />
                 {sel.ficticia ? null : (
                   <NumberInput
                     label="Capital al cerrar ($)"
-                    description="El de tu cuenta justo antes de este cierre. Si lo corriges, también se corrigen los siguientes."
-                    value={capital}
-                    min={1}
+                    description={
+                      sel.capital_cierre == null
+                        ? 'El de tu cuenta justo antes de este cierre. Con él se calcula también el de los demás que no lo tienen.'
+                        : 'El de tu cuenta justo antes de este cierre. Si lo corriges, también se corrigen los siguientes.'
+                    }
+                    value={capitalCampo}
+                    min={0}
                     decimalScale={2}
-                    thousandSeparator=","
-                    onChange={(v) => setCapital(v === '' ? '' : Number(v) || '')}
+                    allowNegative={false}
+                    {...MILES_CON_COMA}
+                    onChange={setCapital}
+                    error={faltaCapital ? 'Escribe el capital que tenías, de $1 o más.' : undefined}
                     size="xs"
                   />
                 )}
@@ -184,16 +225,20 @@ export function DiarioEdicion({
                   <Button
                     size="xs"
                     loading={ocupado}
+                    disabled={faltaPrecio || faltaCapital}
                     onClick={() =>
-                      void ejecutar(() =>
-                        editarPosicionCerradaApi(sel.id, {
+                      void ejecutar('una', async () => {
+                        const r = await editarPosicionCerradaApi(sel.id, {
                           motivo_cierre: motivo,
                           nota,
                           // Solo si lo cambiaste: con otro precio se recalcula la ganancia.
                           ...(precioSalida > 0 && precioSalida !== sel.precio_salida ? { precio_salida: precioSalida } : {}),
-                          ...(!sel.ficticia && capital !== '' && capital !== (sel.capital_cierre ?? '') ? { capital_cierre: capital } : {}),
-                        }),
-                      )
+                          ...(!sel.ficticia && capital > 0 && capital !== sel.capital_cierre ? { capital_cierre: capital } : {}),
+                        });
+                        setSelId(sel.id);
+                        setGuardada(r.detalle ?? null);
+                        return r;
+                      })
                     }
                   >
                     💾 Guardar cambios
@@ -208,6 +253,7 @@ export function DiarioEdicion({
                     🗑️ Borrar cerrada
                   </Button>
                 </Group>
+                {verAviso('una')}
                 {confirmarUna ? (
                   <Alert color="red" variant="light" py={6}>
                     <PreguntaCapital borrar={[sel]} capital={capitalCuenta} restar={restarUna} onChange={setRestarUna} />
@@ -222,11 +268,16 @@ export function DiarioEdicion({
                           color="red"
                           loading={ocupado}
                           onClick={() =>
-                            void ejecutar(async () => {
-                              const r = await eliminarPosicionesCerradasApi([sel.id], true, restarUna);
-                              setConfirmarUna(false);
-                              return r;
-                            })
+                            void ejecutar(
+                              'una',
+                              async () => {
+                                const r = await eliminarPosicionesCerradasApi([sel.id], true, restarUna);
+                                setConfirmarUna(false);
+                                setGuardada(null);
+                                return r;
+                              },
+                              [sel.id],
+                            )
                           }
                         >
                           Confirmar borrado
@@ -247,10 +298,7 @@ export function DiarioEdicion({
                   label="Selecciona operaciones a eliminar:"
                   data={opcionesCerradas}
                   value={bulkSel}
-                  onChange={(v) => {
-                    setBulkSel(v);
-                    setBulkConfirm(false);
-                  }}
+                  onChange={setBulkSel}
                   disabled={bulkAll}
                   searchable
                   clearable
@@ -258,12 +306,9 @@ export function DiarioEdicion({
                 />
                 <Checkbox
                   size="xs"
-                  label={`Seleccionar todas las ${detalles.length} operación(es) del filtro actual`}
+                  label={`Seleccionar todas las ${enTabla.length} operación(es) de la tabla, con sus filtros`}
                   checked={bulkAll}
-                  onChange={(e) => {
-                    setBulkAll(e.currentTarget.checked);
-                    setBulkConfirm(false);
-                  }}
+                  onChange={(e) => setBulkAll(e.currentTarget.checked)}
                 />
                 <PreguntaCapital
                   borrar={detalles.filter((d) => idsBorrar.includes(d.id))}
@@ -276,7 +321,7 @@ export function DiarioEdicion({
                     size="xs"
                     label={`Confirmo eliminar permanentemente ${idsBorrar.length} operación(es) cerrada(s)`}
                     checked={bulkConfirm}
-                    onChange={(e) => setBulkConfirm(e.currentTarget.checked)}
+                    onChange={(e) => setConfirmadas(e.currentTarget.checked ? claveBorrar : null)}
                   />
                 ) : null}
                 <Button
@@ -286,18 +331,23 @@ export function DiarioEdicion({
                   loading={ocupado}
                   disabled={!idsBorrar.length || !bulkConfirm}
                   onClick={() =>
-                    void ejecutar(async () => {
-                      const r = await eliminarPosicionesCerradasApi(idsBorrar, true, restarLote);
-                      setBulkSel([]);
-                      setBulkAll(false);
-                      setBulkConfirm(false);
-                      setRestarLote(false);
-                      return r;
-                    })
+                    void ejecutar(
+                      'lote',
+                      async () => {
+                        const r = await eliminarPosicionesCerradasApi(idsBorrar, true, restarLote);
+                        setBulkSel([]);
+                        setBulkAll(false);
+                        setConfirmadas(null);
+                        setRestarLote(false);
+                        return r;
+                      },
+                      idsBorrar,
+                    )
                   }
                 >
                   🧹 Eliminar seleccionadas ({idsBorrar.length})
                 </Button>
+                {verAviso('lote')}
               </Stack>
             </Paper>
           </SimpleGrid>

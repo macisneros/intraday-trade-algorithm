@@ -328,7 +328,12 @@ def fusionar(tabla: list[dict], sugeridas: list[dict], registro: dict, hoy: date
         if not aid:
             mias.append(f)
             continue
-        if aid in vistos or str(f.get("fecha") or hoy_iso) < hoy_iso:
+        if aid in vistos:
+            continue
+        if str(f.get("fecha") or hoy_iso) < hoy_iso:
+            # Ya pasó. Si tú lo adelantaste, su fecha original aún no ha llegado: que no vuelva a aparecer.
+            if aid.split("|")[-1] >= hoy_iso:
+                borrados.add(aid)
             continue
         vistos.add(aid)
         if not _igual(f, grabados.get(aid)):
@@ -339,7 +344,7 @@ def fusionar(tabla: list[dict], sugeridas: list[dict], registro: dict, hoy: date
             automaticas.append(f)
     nuevas = [f for aid, f in por_id.items() if aid not in vistos and aid not in borrados]
     hueco = max(0, MAX_EVENTOS - len(mias) - len(automaticas))
-    automaticas = sorted(automaticas + nuevas[:hueco], key=lambda f: (str(f.get("fecha") or ""), str(f.get("hora_ny") or "")))
+    automaticas += nuevas[:hueco]
     presentes = {str(f.get("auto_id")) for f in automaticas}
     for aid, f in por_id.items():
         if aid in presentes:
@@ -348,8 +353,9 @@ def fusionar(tabla: list[dict], sugeridas: list[dict], registro: dict, hoy: date
         "grabados": {a: f for a, f in sorted(grabados.items()) if a in presentes},
         "borrados": sorted(b for b in borrados if b.split("|")[-1] >= hoy_iso),
     }
-    todas = automaticas + mias
-    return (normalizar_df_eventos(todas).to_dict(orient="records") if todas else tabla), registro_n
+    # Por fecha, los tuyos en su sitio; primero los que cuentan todos los días.
+    todas = normalizar_df_eventos(mias + automaticas).to_dict(orient="records") if mias or automaticas else []
+    return sorted(todas, key=lambda f: (str(f.get("fecha") or ""), str(f.get("hora_ny") or "") if f.get("fecha") else "")), registro_n
 
 
 # ── Guardado en la tabla ───────────────────────────────────────────────────────────────────────────────────

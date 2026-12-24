@@ -20,6 +20,7 @@ from nucleo.posiciones_logica import (
     _fmt_signed_pct,
     _fmt_signed_usd,
 )
+from nucleo.partes_entrada import tolerancia
 from positions_manager import TZ_NY, PositionManager
 
 EVENTOS_ALERTA = ("SL_TOCADO", "TP_TOCADO", "SL_Y_TP_MISMA_VELA", "CONDICION_CIERRE")
@@ -34,7 +35,7 @@ def texto_plan(estado: dict | None) -> str:
     trozos: list[str] = []
     total, compradas = estado.get("total"), estado.get("compradas")
     if total and compradas is not None:
-        if float(compradas) + 0.01 >= float(total):
+        if float(compradas) + tolerancia(total) >= float(total):
             if int(estado.get("partes") or 1) > 1:
                 trozos.append("🪜 completa")
         elif estado.get("siguiente"):
@@ -43,6 +44,9 @@ def texto_plan(estado: dict | None) -> str:
         else:
             trozos.append("🪜 terminada")
     tramos = (estado.get("salida") or {}).get("tramos") or []
+    if (estado.get("salida") or {}).get("sin_objetivo"):
+        trozos.append("🏁 sin objetivo")
+        tramos = []
     for i, t in enumerate(tramos):
         if i == len(tramos) - 1:
             trozos.append("🏁 resto en el objetivo" if i else "🏁 todo en el objetivo")
@@ -53,6 +57,14 @@ def texto_plan(estado: dict | None) -> str:
             trozos.append("🏁 falta subir el Stop")
             break
     return " · ".join(trozos) or "-"
+
+
+def setup_con_portafolio(p: dict, portafolios: dict[str, str]) -> str:
+    """El setup y, si es de un portafolio guardado, cuál (`capturas_portafolio.etiqueta`)."""
+    setup, suyo = p.get("setup", "-"), portafolios.get(p.get("portafolio_id") or "")
+    if not suyo:
+        return setup
+    return suyo if setup in ("", "-", "Portafolio") else f"{setup} · {suyo}"
 
 
 def fila_abierta(ev: dict, plan: str | None = "-") -> dict:
@@ -332,7 +344,9 @@ def extraer_plan_ticker_desde_tablero(
             params=params,
             capital_disponible=cap_disp_plan,
         )
-        if calc.get("sin_capital_disponible"):
+        if cap_disp_plan is not None and calc.get("acciones") is None:
+            # Sin capital libre (o tu riesgo no da ni para una acción): se enseñan los niveles, sin inventar acciones.
+            plan["cantidad"] = 0.0
             calc_ref = recalcular_fila_ejecucion(
                 precio=plan["precio_entrada"],
                 atr=atr_val,
@@ -340,7 +354,7 @@ def extraer_plan_ticker_desde_tablero(
                 df_marco=df_m,
                 orb_high=orb_h,
                 orb_low=orb_l,
-                params=params,
+                params={**params, "permitir_fraccionadas": True},
                 capital_disponible=None,
             )
             if calc_ref.get("sl") is not None:
@@ -355,9 +369,10 @@ def extraer_plan_ticker_desde_tablero(
             if calc.get("acciones") is not None and float(calc["acciones"]) > 0.0:
                 plan["cantidad"] = float(calc["acciones"])
 
-    if (
+    if cap_disp_plan is not None and cap_disp_plan <= 0.0:
+        plan["cantidad"] = 0.0
+    elif (
         cap_disp_plan is not None
-        and cap_disp_plan > 0.0
         and plan["precio_entrada"] > 0.0
         and plan["cantidad"] * plan["precio_entrada"] > cap_disp_plan
     ):
@@ -365,8 +380,38 @@ def extraer_plan_ticker_desde_tablero(
         if bool(sl_cfg_plan.get("permitir_fraccionadas", False)):
             plan["cantidad"] = max(0.01, math.floor(raw_acc * 100.0) / 100.0)
         else:
-            plan["cantidad"] = float(max(1, int(math.floor(raw_acc))))
+            plan["cantidad"] = float(math.floor(raw_acc))
+    _separar_niveles(plan, float(sl_cfg_plan["ratio_rr"]))
+    if cap_disp_plan is not None:
+        _ajustar_al_riesgo(plan, sl_cfg_plan)
     return plan
+
+
+def _separar_niveles(plan: dict, ratio: float) -> None:
+    """En un activo muy barato, el Stop redondeado a centavos puede caer en el mismo precio de entrada: se pone a un
+    centavo, y el objetivo a su R:R."""
+    px, sl, tp = plan["precio_entrada"], plan["sl"], plan["tp"]
+    signo = 1.0 if plan["direccion"] == "LONG" else -1.0
+    if px <= 0.0 or sl <= 0.0 or (px - sl) * signo >= 0.005:
+        return
+    plan["sl"] = max(0.0, round(px - signo * 0.01, 2))
+    if tp > 0.0:
+        plan["tp"] = max(0.0, round(px + signo * max(0.01, 0.01 * ratio), 2))
+
+
+def _ajustar_al_riesgo(plan: dict, sl_cfg: dict) -> None:
+    """Las acciones se calculan con el Stop exacto, pero se registra el redondeado a centavos: si con ese se pasan de tu
+    riesgo máximo, se proponen las que caben, para que la app no rechace su propia propuesta."""
+    distancia = abs(plan["precio_entrada"] - plan["sl"])
+    tope = float(sl_cfg["capital"]) * float(sl_cfg["riesgo_pct"])
+    if plan["sl"] <= 0.0 or distancia < 0.005 or tope <= 0.0 or plan["cantidad"] * distancia <= tope:
+        return
+    caben = tope / distancia
+    if not bool(sl_cfg.get("permitir_fraccionadas", False)):
+        plan["cantidad"] = float(math.floor(caben + 1e-9))
+    else:
+        paso = 100.0 if caben >= 1.0 else 10000.0
+        plan["cantidad"] = math.floor(caben * paso + 1e-9) / paso
 
 
 def etiquetas_selector_abiertas(evaluaciones: list[dict]) -> dict[str, str]:

@@ -29,7 +29,7 @@ from api.rutas.radar import (
     obtener_ranking_actividad_cacheado,
 )
 from api.seguridad import sanear_json, sanear_respuesta
-from nucleo import config_persistencia, motor_estado
+from nucleo import capital_cuenta, capturas_portafolio, config_persistencia, motor_estado
 
 TZ_NY = ZoneInfo("America/New_York")
 
@@ -218,13 +218,14 @@ def _construir_estado_global() -> dict:
                 bloquear_evento_macro=bool(params.get("bloquear_evento_macro", False)),
                 fecha_ref=eventos_macro.momento(params_ev).date().isoformat(),
             )
-            or eventos_macro.aviso_del_dia(params_ev)
         )
+        # Lo que queda de hoy y el aviso no nombra.
+        aviso_macro = " ".join(x for x in (aviso_macro, eventos_macro.aviso_del_dia(params_ev, aviso_macro)) if x)
     except Exception:
         aviso_macro = ""
 
     # Posiciones abiertas / límite diario / alertas críticas (aislando Reales vs Ficticias en Replay)
-    posiciones_todas = leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or []
+    posiciones_todas = capturas_portafolio.sin_huerfanas(leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or [])
     pos_abiertas_todas = [
         p for p in posiciones_todas if isinstance(p, dict) and str(p.get("estado", "")).upper() == "ABIERTA"
     ]
@@ -298,19 +299,7 @@ def _construir_estado_global() -> dict:
         capital_cuenta=capital,
     )
 
-    limite_diario = PositionManager.evaluar_limite_perdida_diaria(
-        evaluaciones_pos,
-        cerradas,
-        capital_cuenta=capital,
-        activo=bool(gestion_activa and params.get("limite_perdida_diaria_activo", False)),
-        tipo_limite=str(params.get("limite_perdida_diaria_tipo", "%")),
-        valor_limite=float(params.get("limite_perdida_diaria_valor", 2.0)),
-        max_perdidas_seguidas=int(params.get("limite_perdidas_seguidas", 0)),
-        max_operaciones_dia=int(params.get("limite_operaciones_dia", 0) or 0),
-        pausa_perdidas_seguidas=int(params.get("pausa_perdidas_seguidas", 0) or 0),
-        pausa_minutos=int(params.get("pausa_minutos", 30) or 30),
-        incluir_flotante=bool(params.get("limite_perdida_incluir_flotante", True)),
-    )
+    limite_diario = capital_cuenta.limite_diario(evaluaciones_pos, cerradas, params)
 
     # En Modo Replay sin Backtesting se ocultan alertas; con Backtesting solo se muestran ficticias.
     if en_replay and not replay_fict_out:

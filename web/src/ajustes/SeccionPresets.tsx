@@ -398,7 +398,7 @@ export function SeccionPresets({ valoresVivos, onAplicado }: Props) {
         erroresCondPos.length > 0 ? (
           <Alert color="red" variant="light" p="xs">
             <Text size="xs">
-              ⚠️ Las reglas activas de cierre en <b>6️⃣ Posiciones</b> tienen un error: {erroresCondPos[0]}
+              ⚠️ Las reglas activas de cierre en <b>Posiciones</b> tienen un error: {erroresCondPos[0]}
             </Text>
           </Alert>
         ) : condEfectiva.activa ? (
@@ -408,7 +408,7 @@ export function SeccionPresets({ valoresVivos, onAplicado }: Props) {
         ) : (
           <Alert color="yellow" variant="light" p="xs">
             <Text size="xs">
-              ⚠️ Capturará: <b>Desactivada</b>. Marca primero las reglas en <b>6️⃣ Posiciones</b> (Registrar posición o
+              ⚠️ Capturará: <b>Desactivada</b>. Marca primero las reglas en <b>Posiciones</b> (Registrar posición o
               Gestionar posición abierta).
             </Text>
           </Alert>

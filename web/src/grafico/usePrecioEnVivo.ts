@@ -1,6 +1,7 @@
 import { useEffect, useState, type RefObject } from 'react';
 import { obtenerVelaFantasma } from '../api/cliente';
 import type { VelaFantasmaResponse } from '../api/tipos';
+import { alCambiarPestanaVisible } from '../replay/cargaReplay';
 
 // Yahoo cambia el precio cada ~12 s.
 const REFRESCO_MS = 13_000;
@@ -20,10 +21,21 @@ export function usePrecioEnVivo(
   const [fallo, setFallo] = useState(false);
 
   useEffect(() => {
-    if (!activo || !ticker) return;
+    if (!activo || !ticker) {
+      setRes(null); // al volver a ponerlo no se enseña el precio de antes
+      setFallo(false);
+      return;
+    }
     let ctrl: AbortController | null = null;
+    let ultima = Date.now();
+    let saltada = false;
     const pedir = async () => {
-      if (document.hidden || !caja.current?.offsetParent) return;
+      if (document.hidden || !caja.current?.offsetParent) {
+        saltada = true;
+        return;
+      }
+      saltada = false;
+      ultima = Date.now();
       ctrl?.abort();
       const c = new AbortController();
       ctrl = c;
@@ -36,10 +48,20 @@ export function usePrecioEnVivo(
         if (!c.signal.aborted) setFallo(true);
       }
     };
+    // Al volver a la app o a la pestaña tras un rato: el precio que quedó ya no es el de ahora.
+    const alVolver = () => {
+      if (!saltada && Date.now() - ultima < REFRESCO_MS + 2000) return;
+      setRes(null);
+      void pedir();
+    };
     void pedir();
+    document.addEventListener('visibilitychange', alVolver);
+    const dejar = alCambiarPestanaVisible(() => window.setTimeout(alVolver, 0));
     const id = window.setInterval(() => void pedir(), REFRESCO_MS);
     return () => {
       window.clearInterval(id);
+      document.removeEventListener('visibilitychange', alVolver);
+      dejar();
       ctrl?.abort();
     };
   }, [activo, ticker, marco, version, caja]);

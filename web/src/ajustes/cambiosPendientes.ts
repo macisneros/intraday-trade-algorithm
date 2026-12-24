@@ -183,8 +183,8 @@ export function etiquetaAjuste(clave: string): string {
 }
 
 function mostrarNumero(n: number): string {
-  // Como `f"{valor:g}"` en Python: hasta 6 cifras significativas, sin ceros de sobra.
-  return String(Number(n.toPrecision(6)));
+  // Hasta 6 decimales, sin ceros de sobra (un capital de 123456.78 se lee entero).
+  return String(Number(n.toFixed(6)));
 }
 
 export function mostrarValor(valor: unknown): string {

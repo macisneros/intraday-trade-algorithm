@@ -7,12 +7,13 @@ import { obtenerEstadoGlobal } from '../api/cliente';
  * vea) aunque se cierre la barra de ajustes o se pase al modo básico.
  *
  * Termina cuando llega el aviso del WebSocket (`terminarEsperaVelas`) o cuando el sondeo detecta una
- * descarga nueva; si tarda demasiado, se deja de esperar sin avisar.
+ * descarga nueva; si tarda demasiado, se deja de esperar y se avisa (`useVelasSinRespuesta`) hasta que lleguen.
  */
 const SONDEO_MS = 1500;
 const MAX_ESPERA_MS = 60_000;
 
 let esperando = false;
+let sinRespuesta = false;
 let descAntes: number | null = null;
 let inicio = 0;
 let temporizador: number | null = null;
@@ -34,10 +35,18 @@ function parar(): void {
   }
 }
 
+/** Quita el aviso de que no llegaron velas. */
+export function descartarSinRespuesta(): void {
+  if (!sinRespuesta) return;
+  sinRespuesta = false;
+  avisar();
+}
+
 /** Velas nuevas publicadas: deja de esperar y avisa (las pantallas se recargan). */
 export function terminarEsperaVelas(): void {
-  if (!esperando) return;
+  if (!esperando && !sinRespuesta) return;
   parar();
+  descartarSinRespuesta();
   window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
   for (const cb of Array.from(alTerminar)) {
     try {
@@ -52,6 +61,7 @@ export function terminarEsperaVelas(): void {
 export function iniciarEsperaVelas(descargadoEn: number | null): void {
   descAntes = descargadoEn;
   inicio = Date.now();
+  descartarSinRespuesta();
   if (temporizador !== null) window.clearInterval(temporizador);
   if (!esperando) {
     esperando = true;
@@ -59,6 +69,7 @@ export function iniciarEsperaVelas(descargadoEn: number | null): void {
   }
   temporizador = window.setInterval(() => {
     if (Date.now() - inicio > MAX_ESPERA_MS) {
+      sinRespuesta = true;
       parar();
       return;
     }
@@ -90,4 +101,9 @@ export function estaEsperandoVelas(): boolean {
 /** true mientras se esperan velas nuevas. */
 export function useEsperandoVelas(): boolean {
   return useSyncExternalStore(suscribir, () => esperando);
+}
+
+/** true si se dejó de esperar sin que llegaran velas nuevas. */
+export function useVelasSinRespuesta(): boolean {
+  return useSyncExternalStore(suscribir, () => sinRespuesta);
 }

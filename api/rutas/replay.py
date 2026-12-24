@@ -371,7 +371,7 @@ def _ejecutar_paso_retro(
         sectores=cfg.get("grabar_retro_sectores"),
         radar=cfg.get("tickers"),
     )
-    if tickers_perm is not None and len(tickers_perm) == 0:
+    if not cfg.get("tickers") or (tickers_perm is not None and len(tickers_perm) == 0):
         return None
 
     etq_dest = "el presente"
@@ -686,6 +686,8 @@ def iniciar_grabacion_retro(payload: IniciarRetroPayload, request: Request) -> d
         sectores=sectores,
         radar=cfg.get("tickers"),
     )
+    if not cfg.get("tickers"):
+        raise HTTPException(status_code=422, detail="Tu Radar no tiene activos: agrega al menos uno para grabar.")
     if tickers_perm is not None and len(tickers_perm) == 0:
         raise HTTPException(
             status_code=422,

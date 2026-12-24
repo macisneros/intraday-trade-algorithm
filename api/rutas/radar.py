@@ -22,6 +22,7 @@ import pandas as pd
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
+from api import turnos
 from api.esquemas import AvisoRadar, ColumnaRadar, KpisRadar, RadarResponse
 from api.lectura_segura import (
     leer_con_reintento,
@@ -30,7 +31,7 @@ from api.lectura_segura import (
 )
 from api.rutas.ajustes import _exigir_origen_local
 from api.seguridad import sanear_json
-from nucleo import calendario_resultados, config_por_marco, motor_estado, ticker_cache_disco
+from nucleo import calendario_resultados, capital_cuenta, capturas_portafolio, config_por_marco, motor_estado, ticker_cache_disco
 from nucleo import cuadro_ejecucion as ce
 from nucleo import eventos_macro
 from nucleo.firmas_eval import CLAVES_IGNORAR_EVAL, firma_muestra
@@ -124,7 +125,7 @@ _CACHE_EVAL: "OrderedDict[tuple, tuple]" = OrderedDict()
 _CACHE_CAL: "OrderedDict[tuple, dict | None]" = OrderedDict()
 _CACHE_SCANNER: "OrderedDict[tuple, pd.DataFrame]" = OrderedDict()
 _CACHE_RESP_RADAR: "OrderedDict[tuple, RadarResponse]" = OrderedDict()
-_CALCULO_LOCK = threading.Lock()
+_CALCULO_LOCK = turnos.Turno()
 _STREAMLIT_SILENCIADO = False
 _PRECALENTAR_LOCK = threading.Lock()
 _PRECALENTAR_ULTIMA_CLAVE: tuple | None = None
@@ -166,7 +167,7 @@ def _precalentar_marcos_en_fondo(datos_id: str | None, paquete: dict, foto: dict
 
     def _worker() -> None:
         import time as _time
-        from api import replay_precalculo
+        from api import evaluacion_paralela, replay_precalculo
 
         try:
             params_base = dict(foto.get("params") or {})
@@ -174,6 +175,7 @@ def _precalentar_marcos_en_fondo(datos_id: str | None, paquete: dict, foto: dict
             datos_mtf_raw = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
             if not datos_mtf_raw:
                 return
+            evaluacion_paralela.esperar_procesos(len(datos_mtf_raw))
             for m in _MARCOS_PRECALENTAR:
                 if m == marco_actual:
                     continue
@@ -193,19 +195,13 @@ def _precalentar_marcos_en_fondo(datos_id: str | None, paquete: dict, foto: dict
                     continue
                 params_m, estado_ui = sel
                 try:
-                    _cuadros_de_marco(paquete, foto, params_m, estado_ui, datos_mtf_raw, m)
+                    turnos.en_fondo(lambda: _cuadros_de_marco(paquete, foto, params_m, estado_ui, datos_mtf_raw, m))
                 except Exception:
                     continue
                 # Prob. Éxito del marco (muestra de velas + modelo): lo otro lento al cambiar de marco.
                 try:
-                    _modelo_calibracion(
-                        params_m,
-                        m,
-                        datos_mtf_raw,
-                        datos_id,
-                        "",
-                        contexto={"datos_mtf": datos_mtf_raw, "estado_ui": estado_ui, "foto": foto, "paquete": paquete},
-                    )
+                    contexto = {"datos_mtf": datos_mtf_raw, "estado_ui": estado_ui, "foto": foto, "paquete": paquete}
+                    turnos.en_fondo(lambda: _modelo_calibracion(params_m, m, datos_mtf_raw, datos_id, "", contexto=contexto))
                 except Exception:
                     pass
         except Exception:
@@ -382,6 +378,12 @@ def _silenciar_avisos_streamlit() -> None:
     _STREAMLIT_SILENCIADO = True
 
 
+AVISO_RADAR_VACIO = (
+    "Tu Radar no tiene activos: agrégalos en ⚙️ Ajustes. "
+    "Tus operaciones abiertas y tus alertas de precio se siguen vigilando."
+)
+
+
 def _no_disponible(marco: str, motivo: str, **extra) -> RadarResponse:
     return RadarResponse(disponible=False, marco=marco, motivo=motivo, **extra)
 
@@ -496,6 +498,7 @@ def _tableros_hechos(paquete: dict, foto: dict, params_m: dict, estado_ui: dict,
         and foto.get("firma_eval") is not None
         and paquete.get("firma_eval") == foto.get("firma_eval")
         and dict(paquete.get("estado_ui") or {}) == dict(foto.get("estado_ui") or {})
+        and eventos_macro.cuadro_al_dia(cuadros[0], params_m)
     ):
         ind = cuadros[1] if isinstance(cuadros[1], pd.DataFrame) else None
         return (cuadros[0], ind, cuadros[2], "motor"), None
@@ -705,7 +708,7 @@ def _velas_calibradas(
 
             def _worker() -> None:
                 try:
-                    _calcular(True)
+                    turnos.en_fondo(lambda: _calcular(True))
                 except Exception:
                     pass
                 finally:
@@ -887,7 +890,7 @@ def _posiciones_basico(posiciones: list, abiertas_pool: list, datos_mtf: dict, p
         evs = {str(ev.get("id", "")): ev for ev in abiertas_pool if isinstance(ev, dict)}
         ids = set(evs)
         fracc = bool(params.get("permitir_fraccionadas", False))
-        # Sin 💼 Gestión de Riesgo no se sugiere la salida por partes (igual que en 💼 Mis operaciones).
+        # Sin 💼 Gestión de Riesgo no se sugieren partes, ni de entrada ni de salida (igual que en Posiciones).
         gestion = bool(params.get("gestion_riesgo_activa", True))
         salida = []
         for pos in posiciones:
@@ -896,7 +899,9 @@ def _posiciones_basico(posiciones: list, abiertas_pool: list, datos_mtf: dict, p
             tk = str(pos.get("ticker", "")).strip().upper()
             df_p = ((datos_mtf or {}).get(tk) or {}).get(str(pos.get("marco") or "5m"))
             ev = evs.get(str(pos.get("id", ""))) or {}
-            est = partes_entrada.estado_partes(pos, df_p, ev)
+            est = (
+                partes_entrada.estado_partes(pos, df_p, ev, ((datos_mtf or {}).get(tk) or {}).get("5m")) if gestion else None
+            )
             sig = (est or {}).get("proxima")
             lista = bool(sig) and sig.get("estado") == "lista"
             parc = salida_escalonada.parciales_de(posiciones, pos)
@@ -907,12 +912,15 @@ def _posiciones_basico(posiciones: list, abiertas_pool: list, datos_mtf: dict, p
                         "ticker": tk,
                         "direccion": "COMPRA" if str(pos.get("direccion", "LONG")).upper() == "LONG" else "VENTA",
                         "ficticia": bool(pos.get("ficticia", False)),
+                        "marco": str(pos.get("marco") or "5m"),
+                        "de_portafolio": bool(pos.get("portafolio_id")),
                         "cantidad": pos.get("cantidad"),
                         "precio_entrada": pos.get("precio_entrada"),
                         "en_curso_texto": (est or {}).get("en_curso_texto") or "✅ En curso",
                         "partes": int((est or {}).get("partes") or 1),
                         "compradas": (est or {}).get("compradas"),
                         "total": (est or {}).get("total"),
+                        "puede_anadir": partes_entrada.conviene_anadir(pos, ev),
                         "sl": pos.get("sl"),
                         "tp": pos.get("tp"),
                         "pnl_usd": ev.get("pnl_usd"),
@@ -1080,7 +1088,9 @@ def obtener_radar(
             cuadro_ind, cuadro_est, origen = _cuadros_de_marco(paquete, foto, params_m, estado_ui, datos_mtf, marco_norm)
     except Exception as exc:  # una evaluación fallida no debe dar un error 500
         return _no_disponible(marco_norm, f"No se pudo evaluar el marco {marco_norm}: {exc}", **base)
-    if not isinstance(cuadro_est, pd.DataFrame) or cuadro_est.empty:
+    # Radar vacío: no hay tablas ni tarjetas, pero sí tus operaciones abiertas (modo básico).
+    radar_vacio = not params_m.get("tickers")
+    if not radar_vacio and (not isinstance(cuadro_est, pd.DataFrame) or cuadro_est.empty):
         return _no_disponible(marco_norm, "No hay activos evaluados en este marco.", **base)
 
     # Grabación en vivo: igual que Streamlit (`ui/app_replay_retro.py`), si el toggle está activo
@@ -1115,7 +1125,7 @@ def obtener_radar(
         except Exception:
             pass
 
-    posiciones = leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or []
+    posiciones = capturas_portafolio.sin_huerfanas(leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or [])
     tickers_vis = [str(t).strip().upper() for t in (params_m.get("tickers") or [])]
     try:
         # Igual que Streamlit: en Replay las reales se evalúan con datos_mtf_raw y solo las ficticias con Replay.
@@ -1156,7 +1166,7 @@ def obtener_radar(
         )
 
     prob_pendiente = parcial
-    if parcial:
+    if parcial or radar_vacio:
         modelo = None
     elif en_replay or not base["datos_id"]:
         modelo = _calcular_modelo()
@@ -1224,7 +1234,7 @@ def obtener_radar(
         )
 
     # Las tarjetas cuentan todos los activos: con solo los visibles no se dan cifras a medias.
-    kpis = None if parcial else _kpis()
+    kpis = None if parcial or radar_vacio else _kpis()
 
     # Columnas, títulos y ayudas
     cols_vis, vistas = _columnas_visibles(params_m, marco_norm, gestion)
@@ -1337,25 +1347,15 @@ def obtener_radar(
         lim_d = (
             {"alcanzado": False, "motivos": []}
             if replay_fict_activo
-            else PositionManager.evaluar_limite_perdida_diaria(
-                abiertas,
-                cerradas,
-                capital_cuenta=float(params_m.get("capital", 25000.0)),
-                activo=bool(gestion and params_m.get("limite_perdida_diaria_activo", False)),
-                tipo_limite=str(params_m.get("limite_perdida_diaria_tipo", "%")),
-                valor_limite=float(params_m.get("limite_perdida_diaria_valor", 2.0)),
-                max_perdidas_seguidas=int(params_m.get("limite_perdidas_seguidas", 0)),
-                max_operaciones_dia=int(params_m.get("limite_operaciones_dia", 0) or 0),
-                pausa_perdidas_seguidas=int(params_m.get("pausa_perdidas_seguidas", 0) or 0),
-                pausa_minutos=int(params_m.get("pausa_minutos", 30) or 30),
-                incluir_flotante=bool(params_m.get("limite_perdida_incluir_flotante", True)),
-            )
+            else capital_cuenta.limite_diario(abiertas, cerradas, params_m)
         )
     except Exception:
         lim_d = {"alcanzado": False, "motivos": []}
 
     respuesta = RadarResponse(
-        disponible=True,
+        disponible=not radar_vacio,
+        radar_vacio=radar_vacio,
+        motivo=AVISO_RADAR_VACIO if radar_vacio else "",
         marco=marco_norm,
         origen=origen,
         prob_pendiente=prob_pendiente,
@@ -1400,7 +1400,7 @@ def obtener_radar(
     )
     if base["datos_id"] and not prob_pendiente:
         _cache_put(_CACHE_RESP_RADAR, clave_resp, respuesta)
-    if not en_replay and not parcial:
+    if not en_replay and not parcial and not radar_vacio:
         _precalentar_marcos_en_fondo(base["datos_id"], paquete, foto, marco_norm)
     return respuesta
 

@@ -31,7 +31,7 @@ export function CeldaBarrido({ res }: { res: ResultadoBarrido | null }) {
           Desde ${a.precio_actual.toFixed(2)}{a.en_vivo ? '' : ' (último cierre)'} · vela {a.horario}
         </Text>
       ) : null}
-      <Text size="xs" fs="italic">Pulsa para ver su barrido en 4️⃣ Gráfico.</Text>
+      <Text size="xs" fs="italic">Pulsa para ver su barrido en Gráfico.</Text>
     </Stack>
   );
   return (

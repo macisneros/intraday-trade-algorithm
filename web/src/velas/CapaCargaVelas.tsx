@@ -1,7 +1,8 @@
+import { Alert } from '@mantine/core';
 import { useEffect } from 'react';
 import { useEventosWs } from '../api/useEventosWs';
 import { CapaBloqueo } from '../util/CapaBloqueo';
-import { alTerminarEsperaVelas, terminarEsperaVelas, useEsperandoVelas } from './cargaVelas';
+import { alTerminarEsperaVelas, descartarSinRespuesta, terminarEsperaVelas, useEsperandoVelas, useVelasSinRespuesta } from './cargaVelas';
 
 /**
  * Capa que bloquea las pestañas mientras se descargan velas tras activar o desactivar el horario extendido
@@ -11,8 +12,16 @@ import { alTerminarEsperaVelas, terminarEsperaVelas, useEsperandoVelas } from '.
  */
 export function CapaCargaVelas({ onTerminado }: { onTerminado?: () => void }) {
   const esperando = useEsperandoVelas();
-  useEventosWs({ habilitado: esperando, onCuadroActualizado: () => terminarEsperaVelas() });
+  const sinRespuesta = useVelasSinRespuesta();
+  useEventosWs({ habilitado: esperando || sinRespuesta, onCuadroActualizado: () => terminarEsperaVelas() });
   useEffect(() => (onTerminado ? alTerminarEsperaVelas(onTerminado) : undefined), [onTerminado]);
+  if (sinRespuesta)
+    return (
+      <Alert color="orange" variant="light" mb="sm" withCloseButton closeButtonLabel="Cerrar aviso" onClose={descartarSinRespuesta}>
+        No han llegado velas nuevas: Yahoo no responde o el motor está parado. Sigues viendo las anteriores; la pantalla se
+        actualizará sola cuando lleguen.
+      </Alert>
+    );
   if (!esperando) return null;
   return (
     <CapaBloqueo

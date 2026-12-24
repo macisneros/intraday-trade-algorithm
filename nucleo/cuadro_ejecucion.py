@@ -122,7 +122,7 @@ AYUDA_COLUMNAS_TABLA: dict[str, str] = {
         "- **Libre**: recorrido despejado hasta tu objetivo **+R**.\n"
         "- **X.XR (...) / Cerca: X.XR (...)**: distancia en **R** al obstáculo más cercano.\n"
         "- Con **Gestión de Riesgo** activa: **1R** = tu Stop Loss y **+R** = tu Ratio R:R.\n"
-        "- Sin Gestión de Riesgo: **1R** = método configurado y **+R** = Objetivo (+R) de **5️⃣ Señales y Calibración**."
+        "- Sin Gestión de Riesgo: **1R** = método configurado y **+R** = Objetivo (+R) de **Señales y Calibración**."
     ),
     "Impulso": (
         "Fuerza actual de la tendencia:\n"
@@ -257,7 +257,7 @@ AYUDA_COLUMNAS_TABLA: dict[str, str] = {
         "Probabilidad histórica de que la operación gane al menos lo mismo que arriesgas (relación 1:1, es decir +1R) "
         "antes de tocar tu Stop Loss (-1R), estimada según tu nivel de |Confluencia|:\n"
         "- **1R** = distancia de riesgo entre tu entrada y tu Stop Loss (ej. si arriesgas $100, +1R = ganar $100).\n"
-        "- Se activa al calibrar en **5️⃣ Señales y Calibración → Calibrar con velas actuales** (o al acumular ≥ 20 señales evaluadas)."
+        "- Se activa al calibrar en **Señales y Calibración → Calibrar con velas actuales** (o al acumular ≥ 20 señales evaluadas)."
     ),
     "Veredicto": (
         "Decisión final combinando confluencia y filtros:\n"
@@ -477,7 +477,8 @@ def construir_tabla_ejecucion(
     if "Confluencia_EMA" in cuadro_est.columns:
         cols_base.append("Confluencia_EMA")
 
-    df_ejecucion = cuadro_est[cols_base].copy()
+    # Sin activos en el Radar el Cuadro llega sin filas ni columnas.
+    df_ejecucion = pd.DataFrame(columns=cols_base) if cuadro_est.empty else cuadro_est[cols_base].copy()
     if "Setup" in df_ejecucion.columns:
         df_ejecucion["Setup"] = cuadro_est.apply(etiqueta_setup, axis=1)
     if "Regimen" in df_ejecucion.columns:
@@ -514,6 +515,14 @@ def construir_tabla_ejecucion(
         if isinstance(cap_info_tab1, dict)
         else None
     )
+    if cuadro_est.empty:
+        return {
+            "df_ejecucion": df_ejecucion,
+            "gestion_riesgo_activa": gestion_riesgo_activa,
+            "cap_info": cap_info_tab1,
+            "sl_cfg_vivo": sl_cfg_vivo,
+            "permitir_frac": permitir_frac,
+        }
 
     for idx_fila, fila_est in cuadro_est.iterrows():
         tk_fila = str(fila_est.get("Ticker", "")).strip().upper()
@@ -945,18 +954,18 @@ def etiquetas_prob_y_espacio(params: dict, modelo_calibracion: dict | None = Non
             f"con 1R calculado según **{cfg_r_col['metodo_sl']}** (Ratio R:R de **💼 Gestión de Riesgo**).\n"
             "- Muestra **XX% (N=... · fiabilidad)** cuando el calibrador tiene suficientes señales resueltas.\n"
             f"{leyenda_prob_5}\n"
-            "- Si desactivas **💼 Gestión de Riesgo**, el objetivo **+R** se toma de **Objetivo (+R)** en **5️⃣ Señales y Calibración** (con 1R = **ATR + Piso mínimo**)."
+            "- Si desactivas **💼 Gestión de Riesgo**, el objetivo **+R** se toma de **Objetivo (+R)** en **Señales y Calibración** (con 1R = **ATR + Piso mínimo**)."
         )
     else:
         help_espacio_col = (
             f"Camino libre en múltiplos de **R** hacia **{etq_r_esp}** antes del próximo soporte/resistencia clave "
-            f"(Gestión de Riesgo desactivada: **+R** tomado de **Objetivo (+R)** y **1R** con **{cfg_r_col['metodo_sl']}** en **5️⃣ Señales y Calibración**):\n"
+            f"(Gestión de Riesgo desactivada: **+R** tomado de **Objetivo (+R)** y **1R** con **{cfg_r_col['metodo_sl']}** en **Señales y Calibración**):\n"
             f"- **Libre**: recorrido despejado hasta **{etq_r_esp}**.\n"
             "- **X.XR (...) / Cerca: X.XR (...)**: distancia en **R** al obstáculo más cercano."
         )
         help_prob_col = (
             f"Probabilidad calibrada de alcanzar **{etq_r_col}** antes de **-1R**, "
-            f"tomando **+R** desde **Objetivo (+R)** y **1R** con **{cfg_r_col['metodo_sl']}** en **5️⃣ Señales y Calibración** (Gestión de Riesgo desactivada).\n"
+            f"tomando **+R** desde **Objetivo (+R)** y **1R** con **{cfg_r_col['metodo_sl']}** en **Señales y Calibración** (Gestión de Riesgo desactivada).\n"
             "- Muestra **XX% (N=... · fiabilidad)** cuando el calibrador tiene suficientes señales resueltas.\n"
             f"{leyenda_prob_5}"
         )

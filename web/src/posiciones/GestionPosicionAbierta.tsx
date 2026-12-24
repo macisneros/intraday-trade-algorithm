@@ -21,12 +21,13 @@ import {
   eliminarPosicionesAbiertasApi,
   moverSlBreakevenApi,
 } from '../api/cliente';
-import type { AvisoParteEntrada, CondicionesCierre, DetallePosAbierta, ParamsRiesgoPos } from '../api/tipos';
+import type { AvisoParteEntrada, CondicionesCierre, DetallePosAbierta, ParamsRiesgoPos, PortafolioElegible } from '../api/tipos';
 import { SalidaPosicion } from '../basico/SalidaPosicion';
 import { EditorCondicionesCierre } from './EditorCondicionesCierre';
 import { PlantillaCierre } from './PlantillaCierre';
 import { TarjetaParteEntrada } from './TarjetaParteEntrada';
 import { publicarCondicionesVivas } from './condicionesVivas';
+import { SelectorPortafolio } from './SelectorPortafolio';
 import {
   CONDICIONES_CIERRE_DEFECTO,
   MOTIVOS_CIERRE_DEFECTO,
@@ -35,6 +36,21 @@ import {
   fmtSignedUsd,
   validarCondicionesCierre,
 } from './formato';
+
+/** Precio de salida sugerido: al centavo, o con 4 decimales si vale menos de $1. */
+const precioDeSalida = (p: number) => Math.max(0.0001, Number(p.toFixed(p >= 1 ? 2 : 4)));
+
+const valoresGuardados = (p: DetallePosAbierta) => ({
+  id: p.id,
+  px: Number(p.precio_entrada.toFixed(4)),
+  sl: p.sl && p.sl > 0 ? Number(p.sl.toFixed(4)) : 0,
+  tp: p.tp && p.tp > 0 ? Number(p.tp.toFixed(4)) : 0,
+  cantidad: Number(p.cantidad.toFixed(4)),
+  nota: p.nota ?? '',
+  portafolio: p.portafolio_id ?? '',
+  cond: JSON.stringify({ ...(p.condiciones_cierre ?? CONDICIONES_CIERRE_DEFECTO), marco_eval: '' }),
+});
+type ValoresGuardados = ReturnType<typeof valoresGuardados>;
 
 export function GestionPosicionAbierta({
   detalles,
@@ -46,6 +62,7 @@ export function GestionPosicionAbierta({
   syncCondToken = 0,
   ocupadoParte = false,
   limiteDiario = null,
+  portafolios = [],
   onEntreParte,
   onDescartarParte,
   onExito,
@@ -60,6 +77,7 @@ export function GestionPosicionAbierta({
   syncCondToken?: number;
   ocupadoParte?: boolean;
   limiteDiario?: string | null;
+  portafolios?: PortafolioElegible[];
   onEntreParte: (aviso: AvisoParteEntrada, acciones: number, precio: number) => Promise<string | null>;
   onDescartarParte: (aviso: AvisoParteEntrada) => void;
   onExito: (mensaje: string) => void;
@@ -87,9 +105,11 @@ export function GestionPosicionAbierta({
   const slEdit = Number(slEditCampo) || 0;
   const [tpEditCampo, setTpEdit] = useState<number | string>(0);
   const tpEdit = Number(tpEditCampo) || 0;
+  const [corrigeSl, setCorrigeSl] = useState<boolean>(false);
   const [qtyEditCampo, setQtyEdit] = useState<number | string>(1);
   const qtyEdit = Number(qtyEditCampo) || 0;
   const [notaEdit, setNotaEdit] = useState<string>('');
+  const [portafolioEdit, setPortafolioEdit] = useState<string>('');
   const [condEdit, setCondEdit] = useState<CondicionesCierre>(CONDICIONES_CIERRE_DEFECTO);
   const [forzarRiesgo, setForzarRiesgo] = useState<boolean>(false);
   const [confirmarEliminar, setConfirmarEliminar] = useState<boolean>(false);
@@ -102,50 +122,55 @@ export function GestionPosicionAbierta({
     }
   }, [detalles, selId]);
 
-  // Solo reinicia los campos editables si cambió de posición o cambiaron valores persistidos (evita borrar ediciones cada 60s).
-  const sigPos = pos
-    ? JSON.stringify([
-        pos.id,
-        pos.precio_entrada,
-        pos.sl ?? null,
-        pos.tp ?? null,
-        pos.cantidad,
-        pos.nota ?? '',
-        pos.condiciones_cierre ?? null,
-        pos.en_breakeven,
-      ])
-    : '';
+  // Lo guardado, tal como lo enseñan los campos. Al guardar solo se manda lo que cambiaste.
+  const guardado = useMemo(() => (pos ? valoresGuardados(pos) : null), [pos]);
+  const sigPos = JSON.stringify(guardado);
+  const previoRef = useRef<ValoresGuardados | null>(null);
+  // Al elegir otra posición se rellena todo; si cambia la misma (al sumar una parte, por ejemplo), solo los campos cuyo valor
+  // guardado cambió: lo que estés escribiendo en los demás se queda.
   useEffect(() => {
-    if (!pos) return;
-    const pDef = Math.max(0.01, Number((pos.precio_actual ?? pos.precio_entrada).toFixed(2)));
-    setPrecioSalida(pDef);
-    precioTocadoRef.current = false;
-    setQtyCerrar(Number(pos.cantidad.toFixed(4)));
-    setMotivoCerrar('Manual');
-    setNotaCerrar(pos.nota ?? '');
-    setConfirmAtipico(false);
-
-    setPxEdit(Math.max(0.01, Number(pos.precio_entrada.toFixed(2))));
-    setSlEdit(pos.sl && pos.sl > 0 ? Number(pos.sl.toFixed(2)) : 0);
-    setTpEdit(pos.tp && pos.tp > 0 ? Number(pos.tp.toFixed(2)) : 0);
-    setQtyEdit(Number(pos.cantidad.toFixed(4)));
-    setNotaEdit(pos.nota ?? '');
-    setCondEdit({ ...(pos.condiciones_cierre ?? CONDICIONES_CIERRE_DEFECTO), marco_eval: '' });
+    const antes = previoRef.current;
+    previoRef.current = guardado;
+    if (!pos || !guardado) return;
+    const otra = antes?.id !== guardado.id;
+    const cambio = (k: keyof ValoresGuardados) => otra || antes?.[k] !== guardado[k];
+    if (otra || (antes && guardado.cantidad < antes.cantidad)) {
+      setPrecioSalida(precioDeSalida(pos.precio_actual ?? pos.precio_entrada));
+      precioTocadoRef.current = false;
+      setMotivoCerrar('Manual');
+      setNotaCerrar(guardado.nota);
+      setConfirmAtipico(false);
+    } else if (cambio('nota')) setNotaCerrar(guardado.nota);
+    if (cambio('cantidad')) {
+      setQtyCerrar(guardado.cantidad);
+      setQtyEdit(guardado.cantidad);
+    }
+    if (cambio('px')) setPxEdit(guardado.px);
+    if (cambio('sl')) {
+      setSlEdit(guardado.sl);
+      setCorrigeSl(false);
+    }
+    if (cambio('tp')) setTpEdit(guardado.tp);
+    if (cambio('nota')) setNotaEdit(guardado.nota);
+    if (cambio('portafolio')) setPortafolioEdit(guardado.portafolio);
+    if (cambio('cond')) {
+      setCondEdit(JSON.parse(guardado.cond) as CondicionesCierre);
+      setTplPendienteAviso(false);
+    }
     setForzarRiesgo(false);
     setConfirmarEliminar(false);
-    setTplPendienteAviso(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sigPos]);
 
-  // El precio de salida sugerido sigue al precio actual en cada refresco mientras no lo hayas escrito tú
-  // (si no, en vivo se cerraría con el precio de cuando elegiste la posición).
-  const precioActual = pos?.precio_actual;
+  // El precio de salida sugerido sigue al precio actual en cada refresco mientras no lo hayas escrito tú (si no, en vivo se
+  // cerraría con el precio de cuando elegiste la posición). Si cierras por un TP o SL ya tocado, es ese nivel, el de su hora.
+  const nivelTocado =
+    motivoCerrar === 'TP' && pos?.tp_tocado_ts ? pos.tp : motivoCerrar === 'SL' && pos?.sl_tocado_ts ? pos.sl : null;
+  const precioSugerido = nivelTocado || pos?.precio_actual;
   useEffect(() => {
     if (precioTocadoRef.current) return;
-    if (typeof precioActual === 'number' && precioActual > 0) {
-      setPrecioSalida(Math.max(0.01, Number(precioActual.toFixed(2))));
-    }
-  }, [precioActual]);
+    if (typeof precioSugerido === 'number' && precioSugerido > 0) setPrecioSalida(precioDeSalida(precioSugerido));
+  }, [precioSugerido]);
 
   // En Replay (ficticia), al avanzar o retroceder velas el precio sugerido pasa a ser el de la vela nueva,
   // aunque hubieras escrito otro en la vela anterior (pero una recarga en la misma vela no lo pisa).
@@ -188,6 +213,10 @@ export function GestionPosicionAbierta({
 
   if (!detalles.length) return null;
 
+  // Un Stop más cerca de la entrada puede ser que lo vas subiendo o que el anterior estaba mal escrito: eso solo lo sabes tú.
+  const lado = pos?.direccion === 'SHORT' ? -1 : 1;
+  const slMasCerca = Boolean(guardado && guardado.sl > 0 && slEdit > 0 && (slEdit - guardado.sl) * lado > 1e-9 && (pxEdit - slEdit) * lado > 1e-9);
+
   const qtyTotal = pos ? Number(pos.cantidad.toFixed(4)) : 0;
   const esParcial = pos ? qtyCerrar > 0 && qtyCerrar < qtyTotal - 1e-6 : false;
   const pnlParcialEst = pos
@@ -212,6 +241,8 @@ export function GestionPosicionAbierta({
           parte: sig.parte,
           partes: pos.plan.partes,
           acciones: sig.acciones,
+          tenia: pos.cantidad,
+          sl: pos.sl,
           precio: sig.precio,
           texto: `${(sig.texto ?? '').replace(/\.$/, '')}.`,
         }
@@ -227,7 +258,7 @@ export function GestionPosicionAbierta({
     } else if (!permitirFrac && qtyTotal >= 2) {
       setQtyCerrar(Math.max(1, Math.min(Math.floor(qtyTotal), Math.round(qtyTotal * frac))));
     } else {
-      setQtyCerrar(Math.min(qtyTotal, Number(Math.max(0.01, qtyTotal * frac).toFixed(2))));
+      setQtyCerrar(Math.min(qtyTotal, Number(Math.max(0.0001, qtyTotal * frac).toFixed(4))));
     }
   };
 
@@ -273,6 +304,7 @@ export function GestionPosicionAbierta({
           ) : null}
           {parteAviso ? (
             <TarjetaParteEntrada
+              key={`${parteAviso.id}-${parteAviso.parte}`}
               aviso={parteAviso}
               ocupado={ocupadoParte}
               limiteDiario={limiteDiario}
@@ -292,9 +324,9 @@ export function GestionPosicionAbierta({
                 <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="xs">
                   <NumberInput
                     label="Precio salida ($)"
-                    min={0.01}
+                    min={0.0001}
                     step={0.05}
-                    decimalScale={2}
+                    decimalScale={4}
                     value={precioSalidaCampo}
                     onChange={(v) => {
                       setPrecioSalida(v);
@@ -308,7 +340,7 @@ export function GestionPosicionAbierta({
                     min={0.0001}
                     max={qtyTotal}
                     step={qtyTotal >= 2 ? 1 : 0.1}
-                    decimalScale={2}
+                    decimalScale={4}
                     value={qtyCerrarCampo}
                     onChange={(v) => setQtyCerrar(Number(v) > qtyTotal ? qtyTotal : v)}
                     size="xs"
@@ -388,6 +420,7 @@ export function GestionPosicionAbierta({
                                 : null,
                         nota: notaCerrar,
                         cantidad_cerrar: qtyCerrar,
+                        tenia: pos.cantidad,
                       }),
                     )
                   }
@@ -406,9 +439,9 @@ export function GestionPosicionAbierta({
                 <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="xs">
                   <NumberInput
                     label="Entrada ($)"
-                    min={0.01}
+                    min={0.0001}
                     step={0.05}
-                    decimalScale={2}
+                    decimalScale={4}
                     value={pxEditCampo}
                     onChange={setPxEdit}
                     size="xs"
@@ -417,7 +450,7 @@ export function GestionPosicionAbierta({
                     label="SL ($ · 0=sin)"
                     min={0}
                     step={0.05}
-                    decimalScale={2}
+                    decimalScale={4}
                     value={slEditCampo}
                     onChange={setSlEdit}
                     size="xs"
@@ -426,7 +459,7 @@ export function GestionPosicionAbierta({
                     label="TP ($ · 0=sin)"
                     min={0}
                     step={0.05}
-                    decimalScale={2}
+                    decimalScale={4}
                     value={tpEditCampo}
                     onChange={setTpEdit}
                     size="xs"
@@ -435,12 +468,21 @@ export function GestionPosicionAbierta({
                     label="Cantidad"
                     min={0.0001}
                     step={1}
-                    decimalScale={2}
+                    decimalScale={4}
                     value={qtyEditCampo}
                     onChange={setQtyEdit}
                     size="xs"
                   />
                 </SimpleGrid>
+
+                {slMasCerca ? (
+                  <Checkbox
+                    size="xs"
+                    label={`El Stop de ${fmtPrecio(pos.sl)} estaba mal escrito: medir el +1R desde ${fmtPrecio(slEdit)}`}
+                    checked={corrigeSl}
+                    onChange={(e) => setCorrigeSl(e.currentTarget.checked)}
+                  />
+                ) : null}
 
                 <TextInput
                   label="Nota"
@@ -448,6 +490,17 @@ export function GestionPosicionAbierta({
                   onChange={(e) => setNotaEdit(e.currentTarget.value)}
                   size="xs"
                 />
+
+                {pos.ficticia ? null : (
+                  <SelectorPortafolio
+                    portafolios={portafolios}
+                    ticker={pos.ticker}
+                    direccion={pos.direccion}
+                    valor={portafolioEdit}
+                    marco={portafolioEdit === (pos.portafolio_id ?? '') ? undefined : pos.marco}
+                    onChange={setPortafolioEdit}
+                  />
+                )}
 
                 <EditorCondicionesCierre
                   valor={condEdit}
@@ -501,13 +554,17 @@ export function GestionPosicionAbierta({
                     onClick={() =>
                       void ejecutar(() =>
                         editarPosicionAbierta(pos.id, {
-                          precio_entrada: Math.abs(pxEdit - pos.precio_entrada) > 1e-4 ? pxEdit : undefined,
-                          sl: slEdit > 0 ? slEdit : null,
-                          tp: tpEdit > 0 ? tpEdit : null,
-                          cantidad: qtyEdit,
-                          nota: notaEdit,
-                          en_breakeven: slEdit > 0 && Math.abs(slEdit - pxEdit) < 1e-4,
-                          condiciones_cierre: { ...condEdit, marco_eval: '' },
+                          precio_entrada: pxEdit !== guardado?.px ? pxEdit : undefined,
+                          sl: slEdit !== guardado?.sl ? slEdit || null : undefined,
+                          tp: tpEdit !== guardado?.tp ? tpEdit || null : undefined,
+                          cantidad: qtyEdit !== guardado?.cantidad ? qtyEdit : undefined,
+                          tenia: pos.cantidad,
+                          nota: notaEdit !== guardado?.nota ? notaEdit : undefined,
+                          condiciones_cierre:
+                            JSON.stringify({ ...condEdit, marco_eval: '' }) !== guardado?.cond ? { ...condEdit, marco_eval: '' } : undefined,
+                          portafolio_id: portafolioEdit !== guardado?.portafolio ? portafolioEdit || null : undefined,
+                          precio_actual_ref: pos.precio_actual,
+                          corrige_sl_inicial: slMasCerca && corrigeSl,
                           ignorar_limites_riesgo: forzarRiesgo,
                           ts_referencia: pos.ultima_vela_ts || null,
                         }),

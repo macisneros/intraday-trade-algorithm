@@ -178,6 +178,31 @@ def proximos_resultados(tickers, *, descargar: bool = True, hoy: date | None = N
     return salida
 
 
+def resultados_cercanos(tickers, *, dias: int = 7, hoy: date | None = None) -> dict[str, str]:
+    """Activos que presentan resultados en los próximos `dias`: {TICKER: "Presenta resultados el viernes 2/01"}.
+
+    Como `proximos_resultados`, no espera a la red."""
+    hoy_d = hoy or _hoy_ny()
+    lista = sorted({str(t).strip().upper() for t in (tickers or []) if str(t).strip()})
+    if not lista:
+        return {}
+    fechas = _estado_actual(hoy_d)["fechas"]
+    faltan = [t for t in lista if t not in fechas]
+    if faltan:
+        _programar(faltan, hoy_d)
+    salida: dict[str, str] = {}
+    for tk in lista:
+        try:
+            d = date.fromisoformat(fechas.get(tk) or "")
+        except ValueError:
+            continue
+        quedan = (d - hoy_d).days
+        if 0 <= quedan <= dias:
+            cuando = {0: "hoy", 1: "mañana"}.get(quedan) or f"{_DIAS[d.weekday()]} {d.day}/{d.month:02d}"
+            salida[tk] = f"Presenta resultados {cuando}"
+    return salida
+
+
 AYUDA_RESULTADOS = (
     "Si el activo presenta resultados trimestrales (earnings) **hoy** o el **próximo día hábil**, según el "
     "calendario de Yahoo Finance:\n"

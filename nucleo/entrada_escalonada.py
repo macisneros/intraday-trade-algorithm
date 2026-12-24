@@ -22,6 +22,8 @@ REPARTO_PARTES = {1: (100,), 2: (50, 50), 3: (40, 30, 30)}
 # El nivel de mejora debe quedar al menos a esta fracción de R del precio y del Stop.
 MIN_DIST_NIVEL_R = 0.15
 MIN_DIST_STOP_R = 0.25
+# Al contarlo desde tu precio, se conserva aunque quede algo por debajo de esas distancias.
+MARGEN_NIVEL = 0.7
 
 
 def _num(valor) -> float | None:
@@ -127,6 +129,9 @@ def _repartir(total: float, pcts: tuple[int, ...], fraccionadas: bool) -> list[f
     entero = int(round(total))
     partes = [int(math.floor(entero * p / 100.0)) for p in pcts]
     partes[0] += entero - sum(partes)
+    for i, p in enumerate(partes):  # Con 3 acciones en 3 partes, el 30 % se queda en 0: una en cada parte.
+        if p == 0 and partes[0] > 1:
+            partes[i], partes[0] = 1, partes[0] - 1
     return [float(p) for p in partes]
 
 
@@ -232,6 +237,44 @@ def sugerir_entrada(
         "stop": round(sl_v, 2),
         "resumen": resumen,
     }
+
+
+def reajustar_plan(plan: dict | None, precio, sl, compra: bool) -> dict | None:
+    """El mismo plan contado desde el precio al que entras tú, con tu Stop.
+
+    La confirmación pasa a ser «cierra a favor de tu precio». El nivel de mejora se conserva si sigue mejorando ese
+    precio y no queda pegado al Stop (o detrás); si no, pasa a medio R de tu precio. La web hace lo mismo al escribir
+    el precio (`ajustarPlanEntrada`, web/src/posiciones/planEntrada.ts): si cambia aquí, cambia allí."""
+    px, sl_v = _num(precio), _num(sl)
+    tramos = (plan or {}).get("tramos") or []
+    if not tramos or not px or px <= 0:
+        return plan
+    signo = -1.0 if compra else 1.0  # hacia dónde está el retroceso
+    r = (px - sl_v) * -signo if sl_v and sl_v > 0 else None
+    if r is not None and r <= 0:  # El Stop ya no está en contra: no hay R con el que medir.
+        return plan
+    lado = "por encima" if compra else "por debajo"
+    salida = []
+    for t in tramos:
+        t = dict(t)
+        if t.get("tipo") == "retroceso" and _num(t.get("precio")):
+            nivel = float(t["precio"])
+            mejora = (nivel - px) * signo
+            if r is None:
+                antes = _num(next((x.get("precio") for x in tramos if x.get("tipo") == "ahora"), None))
+                if mejora <= 0 and antes:
+                    nivel = px + (nivel - antes)
+            elif mejora < MARGEN_NIVEL * MIN_DIST_NIVEL_R * r or r - mejora < MARGEN_NIVEL * MIN_DIST_STOP_R * r:
+                nivel = px + signo * 0.5 * r
+            if abs(nivel - float(t["precio"])) >= 0.005:
+                t["precio"] = round(nivel, 2)
+                t["cuando"] = f"Si retrocede a ${t['precio']:,.2f}"
+        elif t.get("tipo") in ("ahora", "confirmacion"):
+            t["precio"] = round(px, 2)
+            if t["tipo"] == "confirmacion":
+                t["cuando"] = f"Si la siguiente vela cierra {lado} de ${t['precio']:,.2f}"
+        salida.append(t)
+    return {**plan, "tramos": salida}
 
 
 def reescalar_plan(plan: dict | None, acciones, fraccionadas: bool = False) -> dict | None:

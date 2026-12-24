@@ -712,7 +712,7 @@ class NtfyEventosMixin:
                         (
                             f"⚡ {tk} ({dir_txt}) cumplió tu condición de salida en {marco_c} "
                             f"({ev.get('condicion_logica', 'O')}): {detalle_c}\n"
-                            f"Precio actual: {p_act_txt} · Confirma cierre o mantén abierta en 6️⃣ Posiciones y Diario"
+                            f"Precio actual: {p_act_txt} · Confirma cierre o mantén abierta en Posiciones y Diario"
                         ),
                         "high",
                         "zap,rotating_light",

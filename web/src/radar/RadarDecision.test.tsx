@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -354,6 +354,36 @@ describe('RadarDecision', () => {
     const btnTomar = await screen.findByRole('button', { name: /Tomar posición en AAPL/ });
     await user.click(btnTomar);
     expect(await screen.findByText(/Posición AAPL \(SHORT\) registrada/)).toBeInTheDocument();
+  });
+
+  it('al borrar una posición deja de ofrecer sumarle, aunque hubiera una recarga a medias', async () => {
+    const user = userEvent.setup();
+    const pos = { id: 'p1', ticker: 'AAPL', direccion: 'VENTA', ficticia: false, cantidad: 33.98, precio_entrada: 57.9, partes: 1, en_curso_texto: '', siguiente: null };
+    const base = fetchMock.getMockImplementation() as (u: string, i?: RequestInit) => Promise<Response>;
+    let abiertas: unknown[] = [pos];
+    let soltar: (() => void) | null = null;
+    let retener = false;
+    fetchMock.mockImplementation(async (u: string, i?: RequestInit) => {
+      if (!String(u).startsWith('/api/radar/')) return base(u, i);
+      const cuerpo = { ...((await (await base(u, i)).json()) as object), posiciones_basico: abiertas };
+      if (retener) {
+        retener = false;
+        await new Promise<void>((r) => (soltar = r));
+      }
+      return jsonResponse(cuerpo as never);
+    });
+    renderRadar();
+    await user.click(await screen.findByText('📌 Registrar posición rápida desde el tablero'));
+    expect(await screen.findByLabelText(/Sumar a la que tengo \(33\.98/)).toBeInTheDocument();
+    // Una recarga ya pedida trae todavía la posición; entonces la borras en «Posiciones y Diario».
+    retener = true;
+    act(() => void window.dispatchEvent(new Event('warren:posiciones-cambiadas')));
+    await waitFor(() => expect(soltar).not.toBeNull());
+    abiertas = [];
+    act(() => void window.dispatchEvent(new Event('warren:posiciones-cambiadas')));
+    await waitFor(() => expect(screen.queryByLabelText(/Sumar a la que tengo/)).toBeNull());
+    await act(async () => soltar?.());
+    expect(screen.queryByLabelText(/Sumar a la que tengo/)).toBeNull();
   });
 
   it('los mapas de calor se filtran por sector', async () => {

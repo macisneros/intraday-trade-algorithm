@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Accordion, Alert, Paper, SegmentedControl, SimpleGrid, Stack, Table, Text, Tooltip } from '@mantine/core';
-import type { CapitalDiario, EstadisticasDiario, ExcursionDiario, GrupoDiario } from '../api/tipos';
+import type { CapitalDiario, EstadisticasDiario, ExcursionDiario, GrupoDiario, VentajaDiario } from '../api/tipos';
 import { renderAyuda } from '../radar/AyudaMarkdown';
 
 /**
@@ -40,6 +40,8 @@ const AYUDA = {
   expUsd: '**Expectativa ($):** lo que ganas de media por operación en este grupo (PnL total ÷ operaciones).',
   expR: '**Expectativa (R):** resultado medio en múltiplos del riesgo inicial (1R = distancia entre entrada y Stop). Solo cuenta operaciones con Stop.',
   fiab: 'Fiabilidad según el número de operaciones: 🔴 muy baja < 15 · 🟠 baja 15–29 · 🟡 media 30–99 · 🟢 alta 100–299 · 🟢 muy alta ≥ 300.',
+  ventaja:
+    '**¿Ventaja o suerte?** Lo que ganas de media por operación y su margen de error (95 %). Si el margen es mayor que la media, el resultado todavía puede ser suerte. Con menos de 20 operaciones no se puede saber. Al mirar muchos grupos a la vez, alguno saldrá bien por casualidad.',
   probMedia: 'Prob. Éxito media que daba la app al registrar estas operaciones (probabilidad de llegar a +1R antes del Stop).',
   llego1r: '% de operaciones del tramo que terminaron en +1R o más (solo con Stop). Es lo que la Prob. Éxito intentaba predecir: compáralo con la Prob. media.',
   evMedio: 'EV medio (en R) que daba la app al registrar. Positivo = la app esperaba ganar a la larga.',
@@ -58,6 +60,18 @@ const usd = (n: number | null | undefined, signo = true) =>
 const r = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '—' : `${n > 0 ? '+' : ''}${n.toFixed(2)}R`);
 const pct = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '—' : `${n.toFixed(1)}%`);
 const color = (n: number | null | undefined) => (n == null || n === 0 ? undefined : n > 0 ? 'teal' : 'red');
+
+const ESTADO_VENTAJA: Record<VentajaDiario['estado'], string> = {
+  faltan: '⏳ faltan operaciones',
+  suerte: '🎲 todavía puede ser suerte',
+  ventaja: '✅ ventaja real',
+  pierde: '🔻 pierdes, y no es mala suerte',
+};
+const estadoVentaja = (v: VentajaDiario) =>
+  v.estado === 'faltan' ? `⏳ ${v.faltan === 1 ? 'falta 1 operación' : `faltan ${v.faltan} operaciones`} para saberlo` : ESTADO_VENTAJA[v.estado];
+const mediaVentaja = (v: VentajaDiario) =>
+  `${v.media > 0 ? '+' : ''}${v.media.toFixed(2)}${v.margen != null ? ` ± ${v.margen.toFixed(2)}` : ''}${v.unidad === 'R' ? 'R' : ' %'}`;
+const colorVentaja = (v: VentajaDiario) => (v.estado === 'ventaja' ? 'teal' : v.estado === 'pierde' ? 'red' : undefined);
 
 function minutos(m: number | null | undefined): string {
   if (m == null || !Number.isFinite(m)) return '—';
@@ -127,6 +141,7 @@ function TablaGrupos({ filas, titulo, senal = false }: { filas: GrupoDiario[]; t
           <ThAyuda ayuda={AYUDA.expUsd}>Expectativa $</ThAyuda>
           <ThAyuda ayuda={AYUDA.expR}>Expectativa R</ThAyuda>
           <ThAyuda ayuda={AYUDA.fiab}>Fiabilidad</ThAyuda>
+          <ThAyuda ayuda={AYUDA.ventaja}>¿Ventaja o suerte?</ThAyuda>
         </Table.Tr>
       </Table.Thead>
       <Table.Tbody>
@@ -144,6 +159,9 @@ function TablaGrupos({ filas, titulo, senal = false }: { filas: GrupoDiario[]; t
             <Table.Td c={color(f.expectativa_usd)}>{usd(f.expectativa_usd)}</Table.Td>
             <Table.Td c={color(f.expectativa_r)}>{f.n_con_r ? r(f.expectativa_r) : '—'}</Table.Td>
             <Table.Td>{f.fiabilidad}</Table.Td>
+            <Table.Td c={f.ventaja ? colorVentaja(f.ventaja) : undefined}>
+              {f.ventaja ? `${mediaVentaja(f.ventaja)} · ${estadoVentaja(f.ventaja)}` : '—'}
+            </Table.Td>
           </Table.Tr>
         ))}
       </Table.Tbody>
@@ -185,6 +203,8 @@ export function AnalisisDiario({ est, capital }: { est: EstadisticasDiario | nul
   if (!est) return null;
   const t = est.totales;
   const mm = est.mfe_mae;
+  const ventaja = t.ventaja;
+  const spy = capital?.spy;
 
   let contenido: ReactNode;
   if (vista === 'senal') {
@@ -239,7 +259,7 @@ export function AnalisisDiario({ est, capital }: { est: EstadisticasDiario | nul
 
   return (
     <Stack gap="sm">
-      <SimpleGrid cols={{ base: 2, md: 3 }}>
+      <SimpleGrid cols={{ base: 2, md: ventaja || spy ? 4 : 3 }}>
         {capital ? (
           <Tarjeta
             titulo="Capital"
@@ -293,6 +313,24 @@ export function AnalisisDiario({ est, capital }: { est: EstadisticasDiario | nul
           c={t.pct_con_sl != null && t.pct_con_sl < 100 ? 'orange' : undefined}
           ayuda="% de operaciones registradas con Stop Loss inicial. Sin Stop no se sabe cuánto arriesgabas ni se puede medir en R."
         />
+        {ventaja ? (
+          <Tarjeta
+            titulo="¿Ventaja o suerte?"
+            valor={mediaVentaja(ventaja)}
+            detalle={`${estadoVentaja(ventaja)}${ventaja.unidad === '%' ? ' · en % de lo invertido' : ''}`}
+            c={colorVentaja(ventaja)}
+            ayuda="Lo que ganas de media por operación y su margen de error (95 %), con todas pesando igual. Si el margen es mayor que la media, el resultado todavía puede ser suerte. Va en R si todas tenían Stop; si no, en % de lo invertido. Que salga ventaja no asegura que siga."
+          />
+        ) : null}
+        {spy ? (
+          <Tarjeta
+            titulo="Contra el SPY"
+            valor={usd(spy.diferencia)}
+            detalle={spy.detalle}
+            c={color(spy.diferencia)}
+            ayuda="Lo que tienes de más o de menos que si ese mismo dinero hubiera estado en el SPY desde el día antes de tu primera entrada hasta tu último cierre. Lo que metes o sacas cuenta igual en los dos. Cuenta todas tus operaciones reales cerradas, sean del marco que sean; las abiertas, no."
+          />
+        ) : null}
       </SimpleGrid>
 
       <Accordion variant="contained">

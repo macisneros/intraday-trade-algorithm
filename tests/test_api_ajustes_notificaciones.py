@@ -127,6 +127,60 @@ class TestApiAjustesNotificacionesYAlertas(unittest.TestCase):
         firma_despues = ciclo_vivo.firma_notificaciones(motor_estado.leer_foto_config())
         self.assertNotEqual(firma_antes, firma_despues)
 
+    def _put(self, **cuerpo):
+        r = self.client.put("/api/ajustes", json=cuerpo, headers=_H)
+        self.assertEqual(r.status_code, 200, r.text)
+
+    def _pantalla(self, marco: str) -> dict:
+        return self.client.get(f"/api/ajustes/notificaciones/{marco}").json()["marco_valores"]
+
+    def _motor(self, marco: str) -> dict:
+        return ciclo_vivo.params_notif_de_marco(motor_estado.leer_foto_config()["params"], marco)
+
+    def test_vigilar_un_marco_nunca_abierto_avisa_de_lo_que_ensena_la_pantalla(self):
+        class Notificador:
+            medidos: list = []
+
+            def procesar_movimientos_fuertes(self, _datos, params):
+                self.medidos.append(params["ntfy_mov_marcos"])
+                return 0
+
+        self._put(
+            compartidos={"ntfy_marcos_vigilados": ["5m"]},
+            notificaciones={"ntfy_mov_activo": True},
+            marco_notificaciones="5m",
+        )
+        self.assertTrue(self._pantalla("1h")["ntfy_alertar_senales"])
+        self._put(compartidos={"ntfy_marcos_vigilados": ["5m", "1h"]})
+        self.assertFalse(self._pantalla("1h")["ntfy_mov_activo"])
+        self.assertTrue(self._pantalla("1h")["ntfy_alertar_senales"])
+        foto = motor_estado.leer_foto_config()["params"]
+        ciclo_vivo.avisar_movimientos(Notificador(), foto, {})
+        # Una configuración de antes, sin entrada propia de 1h, también.
+        antigua = {**foto, "ntfy_por_marco": {"5m": foto["ntfy_por_marco"]["5m"]}}
+        ciclo_vivo.avisar_movimientos(Notificador(), antigua, {})
+        self.assertEqual(Notificador.medidos, [["5m"], ["5m"]])
+
+    def test_un_marco_vigilado_no_cambia_al_ver_otro(self):
+        cfg = config_persistencia.cargar_configuracion()
+        cfg["ntfy_marcos_vigilados"] = ["5m", "1h"]
+        cfg["ntfy_por_marco"] = {"4h": {"ntfy_alcance": "Solo favoritos", "ntfy_alertar_senales": False}}
+        config_persistencia.guardar_configuracion(cfg)
+        antes = self._pantalla("1h")
+        r = self.client.put("/api/ajustes/marco", json={"marco": "4h"}, headers=_H)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self._pantalla("4h")["ntfy_alcance"], "Solo favoritos")
+        self.assertEqual(self._pantalla("1h"), antes)
+        for clave, valor in antes.items():
+            self.assertEqual(self._motor("1h")[clave], valor, clave)
+
+    def test_copiar_un_marco_nunca_abierto_no_apaga_las_senales(self):
+        self._put(compartidos={"ntfy_marcos_vigilados": ["5m"]})
+        r = self.client.post("/api/ajustes/copiar-marco", json={"origen": "1h", "destino": "5m"}, headers=_H)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(self._pantalla("5m")["ntfy_alertar_senales"])
+        self.assertTrue(self._motor("5m")["ntfy_alertar_senales"])
+
     def test_vistas_y_grabacion_en_compartidos(self):
         r = self.client.put(
             "/api/ajustes",

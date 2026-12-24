@@ -24,7 +24,8 @@ CANAL_SIN_MOVIL = "sin_movil"
 SEGUNDOS_PENDIENTE_MOVIL = 12 * 3600
 
 TIPOS = ("Señales", "Resumen", "Desaceleración", "Posiciones", "Mov. fuertes", "Divergencia", "Precio")
-FECHAS = ("Hoy", "7 días", "Todas")
+OTRO_DIA = "Otro día"
+FECHAS = ("Hoy", "7 días", OTRO_DIA, "Todas")
 _TZ_NY = ZoneInfo("America/New_York")
 _RE_MOVIMIENTO = re.compile(r"^\S+ (\S+) (?:sube|cae) [\d.]+%")
 _RE_POSICION_AMBOS = re.compile(r"Posición (\S+) \(\w+\) · SL y TP")
@@ -220,20 +221,36 @@ def clasificar(titulo: str, mensaje: str = "") -> tuple[str, str]:
 
 
 def filtrar(
-    filas: list[dict], tipos=(), activos=(), fecha: str = "Todas", ahora: float | None = None, marcos=()
+    filas: list[dict],
+    tipos=(),
+    activos=(),
+    fecha: str = "Todas",
+    ahora: float | None = None,
+    marcos=(),
+    dia: str = "",
+    hora_desde: str = "",
+    hora_hasta: str = "",
 ) -> list[dict]:
-    """Filtra filas de `listar`. Sin tipos, activos o marcos elegidos no se filtra por ellos. Los días son de NY."""
+    """Filtra filas de `listar`. Sin tipos, activos o marcos elegidos no se filtra por ellos. Los días y horas son de NY.
+
+    `dia` (AAAA-MM-DD) y las horas (HH:MM, las dos incluidas; vacías, el día entero) solo cuentan con «Otro día»."""
     tipos, activos, marcos = set(tipos or ()), set(activos or ()), set(marcos or ())
     desde = None
     if fecha in ("Hoy", "7 días"):
         hoy = datetime.fromtimestamp(time.time() if ahora is None else ahora, _TZ_NY).date()
         desde = hoy - timedelta(days=0 if fecha == "Hoy" else 6)
+
+    def en_su_dia(creada: float) -> bool:
+        momento = datetime.fromtimestamp(creada, _TZ_NY)
+        return momento.date().isoformat() == dia and (hora_desde or "00:00") <= f"{momento:%H:%M}" <= (hora_hasta or "23:59")
+
     return [
         f
         for f in filas
         if (not tipos or f["tipo"] in tipos)
         and (not activos or bool(activos & set(f.get("activos") or [f["activo"]])))
         and (desde is None or datetime.fromtimestamp(f["creada"], _TZ_NY).date() >= desde)
+        and (fecha != OTRO_DIA or en_su_dia(f["creada"]))
         and (not marcos or f.get("marco", deducir_marco(f.get("titulo"), f.get("mensaje"))) in marcos)
     ]
 

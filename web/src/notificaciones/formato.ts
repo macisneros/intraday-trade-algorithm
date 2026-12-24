@@ -1,4 +1,4 @@
-import type { FiltrosNotificacionesState, NotificacionItem } from '../api/tipos';
+import { OTRO_DIA, type FiltrosNotificacionesState, type NotificacionItem } from '../api/tipos';
 
 export const LINEAS_SIN_COLAPSAR = 8;
 export const LINEAS_VISIBLES = 6;
@@ -139,6 +139,11 @@ export function parsearBloquesCuerpo(
   return resultado;
 }
 
+/** El activo de la notificación, para abrirlo en el Gráfico. Los resúmenes no abren ninguno, aunque traigan uno solo. */
+export function activoUnico({ tipo, activo, activos }: Pick<NotificacionItem, 'tipo' | 'activo' | 'activos'>): string {
+  return tipo === 'Resumen' || activos.length > 1 ? '' : activos[0] || activo;
+}
+
 export function iconosCanales(canales: string[]): string {
   const set = new Set(canales.map((c) => c.trim()).filter(Boolean));
   const iconos: string[] = [];
@@ -182,7 +187,8 @@ function partesFechaNy(fecha: Date): {
   };
 }
 
-function claveDiaNy(fecha: Date): string {
+/** AAAA-MM-DD de NY. */
+export function claveDiaNy(fecha: Date): string {
   const p = partesFechaNy(fecha);
   return `${p.year}-${p.month}-${p.day}`;
 }
@@ -226,6 +232,14 @@ export function coincideConFiltros(
     const activosItem = item.activos.length > 0 ? item.activos : item.activo ? [item.activo] : [];
     const setFiltro = new Set(filtros.activos.map((a) => a.toUpperCase()));
     if (!activosItem.some((a) => setFiltro.has(a.toUpperCase()))) {
+      return false;
+    }
+  }
+  if (filtros.fecha === OTRO_DIA) {
+    const momento = new Date(item.creada * 1000);
+    const p = partesFechaNy(momento);
+    const hora = `${p.hour}:${p.minute}`;
+    if (claveDiaNy(momento) !== filtros.dia || hora < (filtros.hora_desde || '00:00') || hora > (filtros.hora_hasta || '23:59')) {
       return false;
     }
   }

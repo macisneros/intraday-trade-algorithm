@@ -126,6 +126,13 @@ class TestApiGrafico(unittest.TestCase):
         self.assertEqual([hora(d["velas"][0]["time"]), hora(d["velas"][-1]["time"])], ["2026-12-17 10:00", "2026-12-17 11:00"])
         self.assertEqual(len(d["velas"]), 13)
 
+    def test_ventana_sin_velas_lo_dice(self):
+        params = {"desde_fecha": "2026-12-18", "desde_hora": "10:02", "hasta_fecha": "2026-12-18", "hasta_hora": "10:04"}
+        d = self.client.get("/api/grafico/AAPL/5m", params=params).json()
+        self.assertEqual(len(d["velas"]), 120)
+        self.assertIn("No hay velas de 5m", d["aviso_rango"])
+        self.assertEqual(self.client.get("/api/grafico/AAPL/5m", params={"desde_fecha": "2026-12-18"}).json()["aviso_rango"], "")
+
     def test_sin_ventana_solo_las_ultimas_n_velas(self):
         # Como Streamlit (`df.tail(n_velas)`): velas, indicadores y votos cubren el mismo tramo.
         d = self.client.get("/api/grafico/AAPL/5m", params={"n_velas": 50, "inferior": "votos"}).json()

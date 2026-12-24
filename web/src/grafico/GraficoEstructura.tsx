@@ -40,14 +40,17 @@ import { usePrecargarCache } from '../cache/useTickerCache';
 import { TablaRadar } from '../radar/TablaRadar';
 import { SelectorSectores } from '../sectores/SelectorSectores';
 import { filtrarPorSector, POR_SECTOR, useSectores } from '../sectores/sectores';
-import { cuentaAtras, esMarcoDias, filaConEspacio, type GraficoInferior, type SenalGrafico, type VelaSupuesta } from './formato';
+import { conFecha, cuentaAtras, esMarcoDias, filaConEspacio, horaDeVela, type GraficoInferior, type SenalGrafico, type VelaSupuesta } from './formato';
 import { GraficoVelas, type CapasGrafico } from './GraficoVelas';
 import { PanelVelaFantasma, type ResultadoFantasma } from './PanelVelaFantasma';
+import { EVENTO_VER_ACTIVO, tomarPeticionActivo } from './pedirActivo';
 import { EVENTO_VER_BARRIDO, tomarPeticionBarrido } from './pedirBarrido';
 import { usePrecioEnVivo } from './usePrecioEnVivo';
 
 const CLAVE_PREFS = 'warren.grafico';
 const REFRESCO_MS = 60_000;
+const REINTENTO_RADAR_MS = 10_000;
+const NINGUNA: string[] = [];
 const MODOS = ['Todos los activos', 'Favoritos', POR_SECTOR, 'Lista personalizada'] as const;
 type Modo = (typeof MODOS)[number];
 // Respaldo si la API aún no manda `resumen_columnas` (mismo orden que Streamlit encima de la gráfica).
@@ -82,6 +85,8 @@ interface Prefs {
   perfil: boolean;
   soloActivoAvisos: boolean;
   enVivo: boolean;
+  /** 📏 El barrido se repite solo con cada precio en vivo. */
+  barridoVivo: boolean;
   capas: CapasGrafico;
   inferior: GraficoInferior;
   desdeFecha: string;
@@ -99,6 +104,7 @@ const DEFECTO: Prefs = {
   perfil: false,
   soloActivoAvisos: false,
   enVivo: false,
+  barridoVivo: true,
   capas: { vwap: false, bandas: false, ema9: false, ema21: false, supertrend: false },
   inferior: 'volumen',
   desdeFecha: '',
@@ -121,6 +127,7 @@ function prefsIniciales(): Prefs {
       perfil: Boolean(p.perfil),
       soloActivoAvisos: Boolean(p.soloActivoAvisos),
       enVivo: Boolean(p.enVivo),
+      barridoVivo: p.barridoVivo ?? true,
       capas: { ...DEFECTO.capas, ...(p.capas ?? {}) },
       inferior: INFERIORES_VALIDOS.includes(p.inferior as GraficoInferior) ? (p.inferior as GraficoInferior) : 'volumen',
       desdeFecha: typeof p.desdeFecha === 'string' ? p.desdeFecha : '',
@@ -146,15 +153,22 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   const [datos, setDatos] = useState<GraficoResponse | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Lecturas del Radar fallidas seguidas: se reintenta sin borrar lo que ya se veía.
+  const [fallosRadar, setFallosRadar] = useState(0);
+  const [listaCargada, setListaCargada] = useState(false);
+  const activoTocadoRef = useRef(false);
   const [ahora, setAhora] = useState(() => Date.now());
   const [fantasmaAbierta, setFantasmaAbierta] = useState(false);
   const [opcionesAbiertas, setOpcionesAbiertas] = useState(false);
   const [fantasma, setFantasma] = useState<VelaSupuesta | null>(null);
   const [resFantasma, setResFantasma] = useState<ResultadoFantasma | null>(null);
-  const desdeFecha = prefs.desdeFecha;
-  const desdeHora = prefs.desdeHora;
-  const hastaFecha = prefs.hastaFecha;
-  const hastaHora = prefs.hastaHora;
+  // La ventana Desde/Hasta solo existe donde se ve y se puede quitar (avanzado, 5m a 1h); en los demás marcos
+  // queda guardada para cuando vuelvas, sin efecto.
+  const conVentana = !basico && !['4h', '1D', '1W'].includes(marco);
+  const desdeFecha = conVentana ? prefs.desdeFecha : '';
+  const desdeHora = conVentana ? prefs.desdeHora : '';
+  const hastaFecha = conVentana ? prefs.hastaFecha : '';
+  const hastaHora = conVentana ? prefs.hastaHora : '';
   const abortRef = useRef<AbortController | null>(null);
   const abortRadarRef = useRef<AbortController | null>(null);
   // Petición en curso: una recarga automática no la corta (en Replay, un instante nuevo tarda unos segundos).
@@ -170,29 +184,17 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   // Entrada desde el Radar: el barrido queda puesto al cambiar de activo, hasta que lo quites o cierres la fantasma.
   const [barridoAuto, setBarridoAuto] = useState(0);
   const pedidoRef = useRef(false);
-
-  // Carga inicial de Lista personalizada compartida con Streamlit en `.ticker_cache.json`.
-  useEffect(() => {
-    const ctrl = new AbortController();
-    obtenerListaGraficoApi(ctrl.signal)
-      .then((res) => {
-        if (precargadoDesdeCacheRef.current) return;
-        if (Array.isArray(res.tickers)) {
-          setPrefs((prev) => ({
-            ...prev,
-            lista: res.tickers,
-            ticker: prev.modo === 'Lista personalizada' && res.activo && !pedidoRef.current ? res.activo : prev.ticker,
-          }));
-        }
-      })
-      .catch(() => {});
-    return () => ctrl.abort();
-  }, []);
+  // Activo de una notificación: se abre con «Todos los activos». `fueraRadar`: el que no está en él (una posición o una
+  // alerta de un activo que quitaste); el motor sigue bajando sus velas, así que se añade al selector hasta elegir otro.
+  const [activoPedido, setActivoPedido] = useState<string | null>(null);
+  const [fueraRadar, setFueraRadar] = useState<string | null>(null);
+  // Lo que mirabas antes de la primera notificación (o activo de Portafolio) que pulsaste: «← Volver a…», hasta que vuelves o eliges tú otra cosa.
+  const [volverA, setVolverA] = useState<{ ticker: string; modo: Modo } | null>(null);
 
   const cambiar = useCallback(
-    (parcial: Partial<Prefs>) =>
+    (parcial: Partial<Prefs> | ((prev: Prefs) => Partial<Prefs>)) =>
       setPrefs((prev) => {
-        const nuevo = { ...prev, ...parcial };
+        const nuevo = { ...prev, ...(typeof parcial === 'function' ? parcial(prev) : parcial) };
         try {
           window.localStorage.setItem(CLAVE_PREFS, JSON.stringify(nuevo));
         } catch {
@@ -203,23 +205,63 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     [],
   );
 
+  // Carga inicial de Lista personalizada compartida con Streamlit en `.ticker_cache.json`. Hasta que llega, la lista
+  // no se edita ni se guarda: se perdería lo que acabas de elegir o lo que había guardado.
+  useEffect(() => {
+    const ctrl = new AbortController();
+    obtenerListaGraficoApi(ctrl.signal)
+      .then((res) => {
+        if (ctrl.signal.aborted || precargadoDesdeCacheRef.current || !Array.isArray(res.tickers)) return;
+        cambiar((prev) => ({
+          lista: res.tickers,
+          ticker:
+            prev.modo === 'Lista personalizada' && res.activo && !pedidoRef.current && !activoTocadoRef.current ? res.activo : prev.ticker,
+        }));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!ctrl.signal.aborted) setListaCargada(true);
+      });
+    return () => ctrl.abort();
+  }, [cambiar]);
+
   // Activos del radar en este marco (sin heatmaps para reducir tamaño de payload y tiempo de parseo).
   // `porPasos`: el resumen sale con el veredicto y su Prob. Éxito llega un momento después. En el modo
   // básico no: la probabilidad decide el color y el plan de la señal.
-  const cargarRadar = useCallback(async (porPasos = false) => {
+  // `automatica`: velas nuevas; no corta una lectura en curso (empezaría otra vez la espera), se piden al acabar.
+  const radarEnCursoRef = useRef(false);
+  const radarOtraVezRef = useRef(false);
+  const cargarRadarRef = useRef<(porPasos?: boolean, automatica?: boolean) => Promise<void>>(async () => {});
+  const cargarRadar = useCallback(async (porPasos = false, automatica = false) => {
+    if (automatica && radarEnCursoRef.current) {
+      radarOtraVezRef.current = true;
+      return;
+    }
     abortRadarRef.current?.abort();
     const ctrl = new AbortController();
     abortRadarRef.current = ctrl;
+    radarEnCursoRef.current = true;
     const recibir = (r: RadarResponse) => {
-      if (!ctrl.signal.aborted) setRadar(r);
+      if (ctrl.signal.aborted) return;
+      setRadar(r);
+      setFallosRadar(0);
     };
     try {
       if (porPasos && !basico) await obtenerRadarPorPasos(marco, ctrl.signal, recibir, { sinHeatmaps: true });
-      else recibir(await obtenerRadar(marco, ctrl.signal, { sinHeatmaps: true }));
+      else recibir(await obtenerRadar(marco, ctrl.signal, { sinHeatmaps: true, enSegundoPlano: automatica }));
     } catch (e) {
-      if ((e as Error).name !== 'AbortError' && !ctrl.signal.aborted) setRadar(null);
+      if ((e as Error).name !== 'AbortError' && !ctrl.signal.aborted) setFallosRadar((n) => n + 1);
+    } finally {
+      if (!ctrl.signal.aborted) {
+        radarEnCursoRef.current = false;
+        if (radarOtraVezRef.current) {
+          radarOtraVezRef.current = false;
+          void cargarRadarRef.current(false, true);
+        }
+      }
     }
   }, [marco, basico]);
+  cargarRadarRef.current = cargarRadar;
 
   const todos = useMemo(() => (radar?.filas ?? []).map((f) => String(f.Ticker ?? '')).filter(Boolean), [radar]);
   const mapaSectores = useSectores(!basico && prefs.modo === POR_SECTOR);
@@ -228,13 +270,15 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     if (prefs.modo === 'Lista personalizada') return prefs.lista.filter((t) => todos.includes(t));
     // Mientras llegan los sectores se ven todos: así no se cambia de activo.
     if (prefs.modo === POR_SECTOR && mapaSectores) return filtrarPorSector(todos, prefs.sectores, mapaSectores);
-    return todos;
-  }, [prefs.modo, prefs.lista, prefs.sectores, mapaSectores, radar, todos]);
+    return fueraRadar && prefs.modo === 'Todos los activos' && !todos.includes(fueraRadar) ? [...todos, fueraRadar] : todos;
+  }, [prefs.modo, prefs.lista, prefs.sectores, mapaSectores, radar, todos, fueraRadar]);
   useEffect(() => {
     const atender = () => {
       const p = tomarPeticionBarrido();
       if (!p) return;
       pedidoRef.current = true;
+      setActivoPedido(null);
+      setVolverA(null);
       setPedido(p);
       setFantasmaAbierta(true);
       setBarridoAuto((n) => n + 1);
@@ -251,6 +295,18 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     else if (prefs.ticker !== pedido) cambiar({ ticker: pedido });
     else if (datos?.ticker === pedido) setPedido(null);
   }, [pedido, todos, opciones, prefs.ticker, datos?.ticker, cambiar]);
+  useEffect(() => {
+    const atender = () => {
+      const p = tomarPeticionActivo();
+      if (!p) return;
+      pedidoRef.current = true;
+      setPedido(null);
+      setActivoPedido(p);
+    };
+    atender();
+    window.addEventListener(EVENTO_VER_ACTIVO, atender);
+    return () => window.removeEventListener(EVENTO_VER_ACTIVO, atender);
+  }, []);
   const tickerAvanzado = opciones.includes(prefs.ticker) ? prefs.ticker : (opciones[0] ?? '');
 
   // Modo básico: solo los activos con tarjeta en «🎯 ¿Qué hago ahora?». El que eligió el usuario se
@@ -279,7 +335,9 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   useEffect(() => {
     const alPedir = (e: Event) => {
       const tk = String((e as CustomEvent<string>).detail ?? '');
-      if (tk) setElegidoBasico(tk);
+      if (!tk) return;
+      setVolverA(null);
+      setElegidoBasico(tk);
     };
     window.addEventListener(EVENTO_VER_GRAFICO, alPedir);
     return () => window.removeEventListener(EVENTO_VER_GRAFICO, alPedir);
@@ -292,7 +350,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     [radarMarco],
   );
   const retenido =
-    elegidoBasico && !conSenal.some((x) => x.ticker === elegidoBasico) && todosMarco.includes(elegidoBasico) ? elegidoBasico : '';
+    elegidoBasico && !conSenal.some((x) => x.ticker === elegidoBasico) && (todosMarco.includes(elegidoBasico) || elegidoBasico === fueraRadar) ? elegidoBasico : '';
   // 🔵 Activos con alguna operación abierta (real o de prueba).
   const conPosicion = useMemo(() => new Set(radarMarco?.tickers_con_posicion ?? []), [radarMarco]);
   const opcionesBasico = useMemo(
@@ -305,13 +363,59 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   const hayAbiertasEnSelector = opcionesBasico.some((o) => o.abierta);
   const tickerBasico = opcionesBasico.some((o) => o.value === elegidoBasico) ? elegidoBasico : (opcionesBasico[0]?.value ?? '');
   const elegirBasico = (tk: string) => {
+    setVolverA(null);
+    if (tk !== fueraRadar) setFueraRadar(null);
     setElegidoBasico(tk);
     guardarActivoGrafico(tk);
   };
   const ticker = basico ? tickerBasico : tickerAvanzado;
+  // Hasta que carga su gráfico (la lista guardada puede llegar mientras tanto y cambiar el modo).
+  useEffect(() => {
+    if (!activoPedido || !radarMarco) return;
+    setFueraRadar(todosMarco.includes(activoPedido) ? null : activoPedido);
+    const recordar = () => {
+      if (ticker) setVolverA((prev) => prev ?? { ticker, modo: prefs.modo });
+    };
+    if (basico) {
+      if (ticker !== activoPedido) recordar();
+      setElegidoBasico(activoPedido);
+      guardarActivoGrafico(activoPedido);
+      setActivoPedido(null);
+    } else if (prefs.modo !== 'Todos los activos' || prefs.ticker !== activoPedido) {
+      recordar();
+      cambiar({ ticker: activoPedido, modo: 'Todos los activos' });
+    } else if (datos?.ticker === activoPedido) {
+      setActivoPedido(null);
+    }
+  }, [activoPedido, radarMarco, todosMarco, basico, prefs.modo, prefs.ticker, datos?.ticker, ticker, cambiar]);
+  const volver = () => {
+    if (!volverA) return;
+    setVolverA(null);
+    setActivoPedido(null);
+    if (basico) {
+      setFueraRadar(todosMarco.includes(volverA.ticker) ? null : volverA.ticker);
+      setElegidoBasico(volverA.ticker);
+      guardarActivoGrafico(volverA.ticker);
+    } else if (todos.includes(volverA.ticker)) {
+      setFueraRadar(null);
+      cambiar(volverA);
+      // Si mientras tanto salió de ese grupo, se abre con «Todos los activos».
+      setPedido(volverA.ticker);
+    } else setActivoPedido(volverA.ticker);
+  };
 
+  const elegirActivo = (tk: string) => {
+    activoTocadoRef.current = true;
+    setActivoPedido(null);
+    setPedido(null);
+    setVolverA(null);
+    if (tk !== fueraRadar) setFueraRadar(null);
+    cambiar({ ticker: tk });
+    if (prefs.modo === 'Lista personalizada' && listaCargada) void guardarListaGraficoApi(prefs.lista, tk).catch(() => {});
+  };
   const actualizarLista = (nuevaLista: string[], forzarModoLista = false) => {
     const activo = nuevaLista.includes(ticker) ? ticker : (nuevaLista[0] ?? '');
+    if (forzarModoLista) setVolverA(null);
     const enLista = forzarModoLista || prefs.modo === 'Lista personalizada';
     cambiar({
       ...(forzarModoLista ? { modo: 'Lista personalizada' as const } : {}),
@@ -330,12 +434,15 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   });
 
   const claveOpcionesAvisos = prefs.soloActivoAvisos ? '' : opciones.join(',');
+  // La última publicación que trajo el Radar, sin que cambiarla vuelva a pedir el gráfico (ver más abajo).
+  const radarIdRef = useRef('');
+  radarIdRef.current = radar?.datos_id ?? '';
   const claveCacheGrafico = useCallback(
     (tk: string) =>
       // Sin el instante de Replay del radar: cada paso de Replay ya cambia `versionAjustes`, y si la clave
       // dependiera de la respuesta del radar el gráfico se volvería a descargar al llegar esta.
       [
-        radar?.datos_id ?? '',
+        radarIdRef.current,
         versionAjustes,
         tk,
         marco,
@@ -351,7 +458,6 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
         hastaHora,
       ].join('|'),
     [
-      radar?.datos_id,
       versionAjustes,
       marco,
       prefs.modo,
@@ -384,17 +490,16 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       const clave = claveCacheGrafico(tk);
       if (cacheGraficoRef.current.has(clave) || prefetchEnVueloRef.current.has(clave)) return;
       prefetchEnVueloRef.current.add(clave);
-      const esMarcoSwing = ['4h', '1D', '1W'].includes(marco);
       void obtenerGrafico(tk, marco, {
         nivelesHtf: prefs.nivelesHtf,
         perfilVolumen: prefs.perfil,
         inferior: prefs.inferior,
         soloActivoAvisos: prefs.soloActivoAvisos,
-        activosAvisos: prefs.soloActivoAvisos ? [tk] : opciones,
-        desdeFecha: !esMarcoSwing && desdeFecha ? desdeFecha : undefined,
-        desdeHora: !esMarcoSwing && desdeHora ? desdeHora : undefined,
-        hastaFecha: !esMarcoSwing && hastaFecha ? hastaFecha : undefined,
-        hastaHora: !esMarcoSwing && hastaHora ? hastaHora : undefined,
+        activosAvisos: prefs.soloActivoAvisos ? [tk] : claveOpcionesAvisos.split(',').filter(Boolean),
+        desdeFecha: desdeFecha || undefined,
+        desdeHora: desdeHora || undefined,
+        hastaFecha: hastaFecha || undefined,
+        hastaHora: hastaHora || undefined,
       }, undefined, true)
         .then((r) => guardarEnCacheGrafico(clave, r))
         .catch(() => {})
@@ -409,7 +514,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       prefs.perfil,
       prefs.inferior,
       prefs.soloActivoAvisos,
-      opciones,
+      claveOpcionesAvisos,
       desdeFecha,
       desdeHora,
       hastaFecha,
@@ -419,13 +524,13 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   );
 
   const cargarGrafico = useCallback(
-    async (silencioso = false) => {
+    async (silencioso = false, automatica = false) => {
       if (!ticker) {
         setDatos(null);
         setCargando(false);
         return;
       }
-      const clave = radar?.datos_id ? claveCacheGrafico(ticker) : '';
+      const clave = radarIdRef.current ? claveCacheGrafico(ticker) : '';
       if (!silencioso && clave) {
         const hit = cacheGraficoRef.current.get(clave);
         if (hit) {
@@ -442,7 +547,6 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       enCursoRef.current = true;
       if (!silencioso) setCargando(true);
       try {
-        const esMarcoSwing = ['4h', '1D', '1W'].includes(marco);
         const r = await obtenerGrafico(
           ticker,
           marco,
@@ -451,19 +555,25 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
             perfilVolumen: prefs.perfil,
             inferior: prefs.inferior,
             soloActivoAvisos: prefs.soloActivoAvisos,
-            activosAvisos: prefs.soloActivoAvisos ? [ticker] : opciones,
-            desdeFecha: !esMarcoSwing && desdeFecha ? desdeFecha : undefined,
-            desdeHora: !esMarcoSwing && desdeHora ? desdeHora : undefined,
-            hastaFecha: !esMarcoSwing && hastaFecha ? hastaFecha : undefined,
-            hastaHora: !esMarcoSwing && hastaHora ? hastaHora : undefined,
+            activosAvisos: prefs.soloActivoAvisos ? [ticker] : claveOpcionesAvisos.split(',').filter(Boolean),
+            desdeFecha: desdeFecha || undefined,
+            desdeHora: desdeHora || undefined,
+            hastaFecha: hastaFecha || undefined,
+            hastaHora: hastaHora || undefined,
           },
           ctrl.signal,
+          automatica,
         );
+        if (ctrl.signal.aborted) return;
         if (clave) guardarEnCacheGrafico(clave, r);
         setDatos(r);
         setError(null);
       } catch (e) {
-        if ((e as Error).name !== 'AbortError') setError(e instanceof Error ? e.message : 'No se pudo cargar.');
+        if ((e as Error).name !== 'AbortError' && !ctrl.signal.aborted) {
+          setError(e instanceof Error ? e.message : 'No se pudo cargar.');
+          // El de otro activo o marco no se queda debajo del error.
+          setDatos((prev) => (prev?.ticker === ticker && prev.marco === marco ? prev : null));
+        }
       } finally {
         if (abortRef.current === ctrl) enCursoRef.current = false;
         if (!ctrl.signal.aborted) setCargando(false);
@@ -471,7 +581,6 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     },
     [
       ticker,
-      radar?.datos_id,
       claveCacheGrafico,
       guardarEnCacheGrafico,
       marco,
@@ -479,7 +588,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       prefs.perfil,
       prefs.inferior,
       prefs.soloActivoAvisos,
-      opciones,
+      claveOpcionesAvisos,
       desdeFecha,
       desdeHora,
       hastaFecha,
@@ -521,10 +630,31 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     };
   }, [cargarGrafico]);
   useEffect(() => {
+    if (!fallosRadar) return;
+    const id = window.setTimeout(() => void cargarRadar(true), REINTENTO_RADAR_MS);
+    return () => window.clearTimeout(id);
+  }, [fallosRadar, cargarRadar]);
+  // Con cada publicación, el Radar y el gráfico se piden a la vez. Solo si el gráfico se quedó en una anterior a la
+  // del Radar se vuelve a pedir, una vez.
+  const idsRadarRef = useRef<{ actual: string; anteriores: string[]; pedido: string }>({ actual: '', anteriores: [], pedido: '' });
+  useEffect(() => {
+    const ids = idsRadarRef.current;
+    const id = radar?.datos_id ?? '';
+    if (!id) return;
+    if (id !== ids.actual) {
+      if (ids.actual) ids.anteriores = [...ids.anteriores, ids.actual].slice(-20);
+      ids.actual = id;
+    }
+    if (!datos?.datos_id || !ids.anteriores.includes(datos.datos_id) || datos.datos_id === id) return;
+    if (ids.pedido === id || enCursoRef.current) return;
+    ids.pedido = id;
+    void cargarGrafico(true, true);
+  }, [radar?.datos_id, datos, cargarGrafico]);
+  useEffect(() => {
     if (!autoRefresh) return;
     const id = window.setInterval(() => {
-      void cargarRadar();
-      void cargarGrafico(true);
+      void cargarRadar(false, true);
+      void cargarGrafico(true, true);
     }, REFRESCO_MS);
     return () => window.clearInterval(id);
   }, [cargarGrafico, cargarRadar, autoRefresh]);
@@ -559,12 +689,13 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   useEventosWs({
     onCuadroActualizado: () => {
       if (!autoRefresh) return;
-      void cargarRadar();
-      void cargarGrafico(true);
+      void cargarRadar(false, true);
+      void cargarGrafico(true, true);
     },
   });
 
   const datosCoincide = datos?.ticker === ticker;
+  const datosDeMarco = datosCoincide && datos?.marco === marco;
 
   // Modo básico: recuerda la última vela con señal del activo para explicar cuándo/por qué la pierde y si vuelve.
   const filaBasico = useMemo(
@@ -588,7 +719,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   // «Precio en vivo» (en básico, siempre puesto): la vela en curso del activo a la vista; el Radar y los avisos siguen con velas cerradas.
   const cajaRef = useRef<HTMLDivElement | null>(null);
   const puedeEnVivo =
-    !enReplay && !hastaFecha && datosCoincide && datos?.marco === marco && Boolean(datos?.disponible);
+    !enReplay && !hastaFecha && datosDeMarco && Boolean(datos?.disponible);
   const { vivo: enVivo, aviso: avisoVivo, fallo: falloVivo } = usePrecioEnVivo(
     puedeEnVivo && (basico || prefs.enVivo),
     ticker,
@@ -604,11 +735,12 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     [enVivo, ultimaVela],
   );
   const filaResumen = useMemo(() => {
-    const base = (radar?.resumen_filas ?? radar?.filas ?? []).filter((f) => String(f.Ticker) === ticker);
+    // Al cambiar de marco, el Radar anterior no vale: su veredicto es de otro marco.
+    const base = (radarMarco?.resumen_filas ?? radarMarco?.filas ?? []).filter((f) => String(f.Ticker) === ticker);
     if (!base.length) return base;
     if (velaViva && enVivo) return [filaConEspacio({ ...base[0], ...enVivo.resumen_fila }, enVivo.espacio_usd, enVivo.r_espacio)];
-    return [filaConEspacio(base[0], datosCoincide ? datos?.espacio_usd : null, datosCoincide ? datos?.r_espacio : null)];
-  }, [radar, ticker, datosCoincide, datos?.espacio_usd, datos?.r_espacio, velaViva, enVivo]);
+    return [filaConEspacio(base[0], datosDeMarco ? datos?.espacio_usd : null, datosDeMarco ? datos?.r_espacio : null)];
+  }, [radarMarco, ticker, datosDeMarco, datos?.espacio_usd, datos?.r_espacio, velaViva, enVivo]);
   const colsResumen = useMemo(() => {
     const base = radar?.resumen_columnas
       ? [...radar.resumen_columnas]
@@ -623,9 +755,9 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     }
     return base;
   }, [radar]);
-  const sesionesDisp = datos?.sesiones_disponibles ?? [];
-  const horasDesde = desdeFecha ? (datos?.horas_por_sesion?.[desdeFecha] ?? []) : [];
-  const horasHastaRaw = hastaFecha ? (datos?.horas_por_sesion?.[hastaFecha] ?? []) : [];
+  const sesionesDisp = datos?.sesiones_disponibles ?? NINGUNA;
+  const horasDesde = desdeFecha ? (datos?.horas_por_sesion?.[desdeFecha] ?? NINGUNA) : NINGUNA;
+  const horasHastaRaw = hastaFecha ? (datos?.horas_por_sesion?.[hastaFecha] ?? NINGUNA) : NINGUNA;
   const horasHasta =
     desdeFecha && hastaFecha === desdeFecha && desdeHora
       ? horasHastaRaw.filter((h) => h >= desdeHora)
@@ -633,30 +765,74 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
 
   // Limpiar fechas/horas si dejan de existir tras cambiar marco o retroceder en Modo Replay.
   useEffect(() => {
-    if (!sesionesDisp.length) return;
+    if (!sesionesDisp.length || !datosDeMarco) return;
+    // En vivo, una sesión más nueva que las que hay es la de hoy, que en este marco aún no tiene velas: se conserva.
+    const falta = (f: string) => !sesionesDisp.includes(f) && (Boolean(radar?.modo_replay) || f < sesionesDisp[0]);
     const parcial: Partial<Prefs> = {};
-    if (desdeFecha && !sesionesDisp.includes(desdeFecha)) {
+    if (desdeFecha && falta(desdeFecha)) {
       parcial.desdeFecha = '';
       parcial.desdeHora = '';
     }
-    if (hastaFecha && !sesionesDisp.includes(hastaFecha)) {
+    if (hastaFecha && falta(hastaFecha)) {
       parcial.hastaFecha = '';
       parcial.hastaHora = '';
     }
     if (Object.keys(parcial).length > 0) cambiar(parcial);
-  }, [sesionesDisp, desdeFecha, hastaFecha, cambiar]);
+  }, [sesionesDisp, datosDeMarco, radar?.modo_replay, desdeFecha, hastaFecha, cambiar]);
 
   useEffect(() => {
-    if (hastaHora && horasHasta.length > 0 && !horasHasta.includes(hastaHora)) {
-      cambiar({ hastaHora: '' });
-    }
-  }, [hastaHora, horasHasta, cambiar]);
+    if (!datosDeMarco) return;
+    // Una hora que no existe en este marco pasa a la de la vela que la contiene (10:05 en 1h es la vela de las 09:30).
+    const desde = horaDeVela(desdeHora, horasDesde);
+    let hasta = horaDeVela(hastaHora, horasHastaRaw);
+    if (hasta && desde && desdeFecha === hastaFecha && hasta < desde) hasta = '';
+    if (desde !== desdeHora || hasta !== hastaHora) cambiar({ desdeHora: desde, hastaHora: hasta });
+  }, [datosDeMarco, desdeFecha, desdeHora, hastaFecha, hastaHora, horasDesde, horasHastaRaw, cambiar]);
   // Sin activos que elegir (Favoritos o lista vacíos), las opciones se abren solas: ahí se cambia el modo o la lista.
   const verOpciones = opcionesAbiertas || Boolean(radar && todos.length && !opciones.length);
   const usarRadioRapido = prefs.modo !== 'Todos los activos' && opciones.length > 0 && opciones.length <= 12;
+  // Con las opciones abiertas, el activo se elige junto a los sectores; cerradas, en la barra de arriba.
+  const selectorEnOpciones = verOpciones && prefs.modo === POR_SECTOR;
+  const selectorActivo = opciones.length > 0 ? (
+      usarRadioRapido ? (
+        <SegmentedControl
+          size="xs"
+          data={opciones.map((tk) => ({
+            value: tk,
+            label: (
+              <span onMouseEnter={() => precargarTicker(tk)} style={{ display: 'inline-block', padding: '0 2px' }}>
+                {tk}
+              </span>
+            ),
+          }))}
+          value={ticker}
+          onChange={(v) => {
+            elegirActivo(v);
+          }}
+          aria-label="Selecciona el Activo:"
+        />
+      ) : (
+        <Select
+          aria-label="Selecciona el Activo:"
+          size="xs"
+          data={opciones}
+          value={ticker || null}
+          onChange={(v) => {
+            if (!v) return;
+            elegirActivo(v);
+          }}
+          searchable
+          allowDeselect={false}
+          w={160}
+        />
+      )
+    ) : null;
   const hayGrafico = Boolean(ticker && datos?.disponible);
   // Modo básico: aún no están las velas del activo y marco elegidos (las recargas silenciosas no cuentan).
   const cargandoGraficoBasico = basico && Boolean(ticker) && (cargando || !datosCoincide || datos?.marco !== marco);
+  // Se queda puesta mientras carga otro activo o marco.
+  const verCasillaVivo =
+    Boolean(ticker) && !radar?.modo_replay && !hastaFecha && (cargando || hayGrafico) && !(datosDeMarco && !datos?.disponible);
   const restante = cuentaAtras(datos?.cierre_vela_ms ?? null, ahora);
   const esSwing = datos?.es_swing ?? ['4h', '1D', '1W'].includes(marco);
   // Con «Hasta sesión» la última vela a la vista no es la actual: no hay dónde dibujarla.
@@ -667,12 +843,12 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   const filasTabla = useMemo(() => {
     if (!resFantasma || !filaResumen.length) return filaResumen;
     const { res, precio } = resFantasma;
-    const actual = velaViva?.close ?? datos?.ultimo_cierre;
+    const actual = velaViva?.close ?? (datosDeMarco ? datos?.ultimo_cierre : null);
     return [
       { ...filaResumen[0], Vela: `${velaViva ? 'En vivo' : 'Ahora'}${typeof actual === 'number' ? ` $${actual.toFixed(2)}` : ''}` },
       { ...filaConEspacio(res.resumen_fila, res.espacio_usd, res.r_espacio), Ticker: FILA_FANTASMA, Vela: `👻 $${precio.toFixed(2)}` },
     ];
-  }, [filaResumen, resFantasma, velaViva, datos?.ultimo_cierre]);
+  }, [filaResumen, resFantasma, velaViva, datosDeMarco, datos?.ultimo_cierre]);
   const colsTabla = useMemo(
     // El Veredicto, delante: al final se salía de la pantalla cuando el Impulso trae mucho texto.
     () => [
@@ -702,6 +878,13 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     checked: prefs.capas[clave],
     onChange: (v: boolean) => cambiar({ capas: { ...prefs.capas, [clave]: v } }),
   });
+
+  const botonVolver =
+    volverA && volverA.ticker !== ticker ? (
+      <Button size="compact-xs" variant="light" onClick={volver} title={`Lo que mirabas antes${basico ? '' : ` (${volverA.modo})`}`}>
+        ← Volver a {volverA.ticker}
+      </Button>
+    ) : null;
 
   return (
     <Stack gap="sm" ref={cajaRef}>
@@ -740,6 +923,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
                     </Text>
                   </Group>
                 ) : null}
+                {botonVolver}
                 {cargando ? <Loader size="xs" /> : null}
               </Group>
               {/* Botones que saltan de línea: se ven todos los activos, sean cuantos sean. */}
@@ -807,48 +991,14 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
         </Stack>
       ) : (
       <Group align="center" gap="md" wrap="wrap">
-        {prefs.modo !== 'Todos los activos' ? (
+        {prefs.modo !== 'Todos los activos' && !selectorEnOpciones ? (
           <Text size="xs" c="dimmed">
             {prefs.modo === 'Favoritos' ? '⭐ Favoritos:' : prefs.modo === POR_SECTOR ? `${prefs.sectores.join(', ') || 'Por sector'}:` : 'Lista personalizada:'}
           </Text>
         ) : null}
-        {opciones.length > 0 ? (
-          usarRadioRapido ? (
-            <SegmentedControl
-              size="xs"
-              data={opciones.map((tk) => ({
-                value: tk,
-                label: (
-                  <span onMouseEnter={() => precargarTicker(tk)} style={{ display: 'inline-block', padding: '0 2px' }}>
-                    {tk}
-                  </span>
-                ),
-              }))}
-              value={ticker}
-              onChange={(v) => {
-                cambiar({ ticker: v });
-                if (prefs.modo === 'Lista personalizada') void guardarListaGraficoApi(prefs.lista, v).catch(() => {});
-              }}
-              aria-label="Selecciona el Activo:"
-            />
-          ) : (
-            <Select
-              aria-label="Selecciona el Activo:"
-              size="xs"
-              data={opciones}
-              value={ticker || null}
-              onChange={(v) => {
-                if (!v) return;
-                cambiar({ ticker: v });
-                if (prefs.modo === 'Lista personalizada') void guardarListaGraficoApi(prefs.lista, v).catch(() => {});
-              }}
-              searchable
-              allowDeselect={false}
-              w={160}
-            />
-          )
-        ) : null}
-        {puedeEnVivo ? (
+        {selectorEnOpciones ? null : selectorActivo}
+        {botonVolver}
+        {verCasillaVivo ? (
           <Tooltip
             label="Mueve la última vela con el precio de Yahoo cada 13 segundos y calcula con ella la tabla de arriba, solo de este activo. El RVOL usa el volumen estimado al cierre. El Radar, los avisos y las señales siguen con velas cerradas."
             multiline
@@ -914,7 +1064,12 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
                 <Text size="sm" fw={500}>
                   Modo de selección de activo:
                 </Text>
-                <SegmentedControl data={[...MODOS]} value={prefs.modo} onChange={(m) => cambiar({ modo: m as Modo })} aria-label="Modo de selección de activo" />
+                <SegmentedControl data={[...MODOS]} value={prefs.modo} onChange={(m) => {
+                    setActivoPedido(null);
+                    setPedido(null);
+                    setVolverA(null);
+                    cambiar({ modo: m as Modo });
+                  }} aria-label="Modo de selección de activo" />
               </Stack>
               {prefs.modo === POR_SECTOR ? (
                 <SelectorSectores
@@ -933,6 +1088,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
                     label="Lista de activos para graficar:"
                     placeholder="Elige activos…"
                     data={todos}
+                    disabled={!listaCargada}
                     value={prefs.lista}
                     onChange={(l) => {
                       setOpcionesAbiertas(true); // que no se cierre a medio elegir, al dejar de estar vacía
@@ -943,6 +1099,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
                   />
                   <BotonCargarCache
                     opciones={todos}
+                    disabled={!listaCargada}
                     tickersFallback={radar?.tickers_cache}
                     onCargar={actualizarLista}
                     ariaLabel="Cargar lista del gráfico desde caché"
@@ -950,13 +1107,21 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
                 </Group>
               ) : null}
             </Group>
+            {selectorEnOpciones && prefs.sectores.length > 0 && opciones.length > 0 ? (
+              <Stack gap={4} align="flex-start">
+                <Text size="sm" fw={500}>
+                  Activo:
+                </Text>
+                {selectorActivo}
+              </Stack>
+            ) : null}
             {hayGrafico && !esSwing && sesionesDisp.length > 0 ? (
               <Group gap="xs" align="flex-end" wrap="wrap">
                 <Select
                   size="xs"
                   label="Desde sesión"
                   placeholder="Últimas velas"
-                  data={sesionesDisp}
+                  data={conFecha(sesionesDisp, desdeFecha)}
                   value={desdeFecha || null}
                   onChange={(v) => {
                     const nueva = v ?? '';
@@ -986,7 +1151,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
                   size="xs"
                   label="Hasta sesión"
                   placeholder="Hoy"
-                  data={desdeFecha ? sesionesDisp.filter((f) => f >= desdeFecha) : sesionesDisp}
+                  data={conFecha(desdeFecha ? sesionesDisp.filter((f) => f >= desdeFecha) : sesionesDisp, hastaFecha)}
                   value={hastaFecha || null}
                   onChange={(v) => cambiar({ hastaFecha: v ?? '', hastaHora: '' })}
                   clearable
@@ -1061,17 +1226,17 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
         </Paper>
       ) : null}
 
-      {!basico && prefs.modo === 'Favoritos' && radar && !opciones.length ? (
+      {!basico && prefs.modo === 'Favoritos' && radar && !radar.radar_vacio && !opciones.length ? (
         <Alert color="blue" variant="light">
-          No tienes activos en ⭐ Favoritos disponibles en este marco temporal. Puedes agregarlos en 1️⃣ Radar y Decisión.
+          No tienes activos en ⭐ Favoritos disponibles en este marco temporal. Puedes agregarlos en Radar y Decisión.
         </Alert>
       ) : null}
-      {!basico && prefs.modo === POR_SECTOR && radar && !opciones.length ? (
+      {!basico && prefs.modo === POR_SECTOR && radar && !radar.radar_vacio && !opciones.length ? (
         <Alert color="blue" variant="light">
           {prefs.sectores.length ? 'No hay activos de esos sectores en tu Radar.' : 'Selecciona uno o más sectores.'}
         </Alert>
       ) : null}
-      {!basico && prefs.modo === 'Lista personalizada' && !opciones.length ? (
+      {!basico && prefs.modo === 'Lista personalizada' && !radar?.radar_vacio && !opciones.length ? (
         <Alert color="blue" variant="light">
           Selecciona uno o más activos en la lista.
         </Alert>
@@ -1088,9 +1253,21 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
           etiqueta="Resumen del activo"
         />
       ) : null}
-      {!basico && puedeEnVivo && prefs.enVivo ? (
+      {!basico && ticker && ticker === fueraRadar && !todos.includes(ticker) ? (
+        <Text size="xs" c="dimmed">
+          {ticker} no está en 📡 Activos en Radar: solo se ve su gráfico, sin veredicto.
+        </Text>
+      ) : null}
+      {!basico && !radarMarco && (fallosRadar || (ticker && radar)) ? (
+        <Text size="xs" c="dimmed">
+          {fallosRadar ? `No se pudo leer el resumen de ${marco}; se reintenta solo.` : `Cargando el resumen de ${marco}…`}
+        </Text>
+      ) : null}
+      {!basico && verCasillaVivo && prefs.enVivo ? (
         <Text size="xs" c={velaViva ? 'teal' : 'dimmed'}>
-          {velaViva && enVivo ? `● En vivo con la vela ${enVivo.horario}, que aún no cierra: el veredicto puede cambiar.` : avisoVivo}
+          {velaViva && enVivo
+            ? `● En vivo con la vela ${enVivo.horario}, que aún no cierra: el veredicto puede cambiar.`
+            : avisoVivo || (puedeEnVivo ? 'Esperando el primer precio de la vela siguiente…' : 'Leyendo el precio en vivo…')}
         </Text>
       ) : null}
       {puedeFantasma && fantasmaAbierta && datosCoincide && datos?.marco === marco ? (
@@ -1110,6 +1287,12 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
           // Mientras se cambia al activo pedido, el anterior no se barre.
           barridoAuto={pedido ? 0 : barridoAuto}
           onQuitarBarridoAuto={() => setBarridoAuto(0)}
+          ajustes={versionAjustes}
+          seguir={
+            puedeEnVivo
+              ? { puesto: prefs.barridoVivo, posible: prefs.enVivo, vivo: velaViva ? enVivo : null, onCambiar: (barridoVivo) => cambiar({ barridoVivo }) }
+              : null
+          }
         />
       ) : null}
 
@@ -1161,6 +1344,11 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       {datos && !datos.disponible ? (
         <Alert color="blue" variant="light">
           {datos.motivo}
+        </Alert>
+      ) : null}
+      {datos?.aviso_rango && datosDeMarco && (desdeFecha || hastaFecha) ? (
+        <Alert color="orange" variant="light">
+          {datos.aviso_rango}
         </Alert>
       ) : null}
       {radar && !radar.disponible && !todos.length ? (

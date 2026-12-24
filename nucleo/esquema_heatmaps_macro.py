@@ -232,7 +232,7 @@ def normalizar_df_eventos(raw_eventos) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame([fila_base], columns=cols)
 
-    df["hora_ny"] = limpiar_texto_celda(df["hora_ny"], "08:30")
+    df["hora_ny"] = limpiar_texto_celda(df["hora_ny"], "08:30").str.replace(r"^(\d):", r"0\1:", regex=True)
     df["evento"] = limpiar_texto_celda(df["evento"], "Evento Macro")
     df["impacto"] = (
         limpiar_texto_celda(df["impacto"], "ALTO")

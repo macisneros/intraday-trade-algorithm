@@ -2,7 +2,15 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 
-from nucleo.eventos_macro import cuenta_ese_dia, momento
+from nucleo.eventos_macro import (
+    PARA_TODOS,
+    cuenta_ese_dia,
+    en_pausa_por_noticia,
+    momento,
+    separar_activos,
+    solo_informa,
+    ventana_de,
+)
 
 
 class ContextoMercadoMixin:
@@ -912,27 +920,12 @@ class ContextoMercadoMixin:
             raw = ev.get("mercado", "")
         if raw is None or pd.isna(raw):
             return set()
-        tokens = [
-            t.strip().upper()
-            for t in str(raw).replace(";", ",").split(",")
-            if t.strip()
-        ]
-        return set(tokens)
+        return set(separar_activos(raw))
 
     def _pausa_activa_para_ticker(self, ticker: str) -> bool:
         if not self.pausa_inmediata_noticia:
             return False
-        if (
-            self.alcance_pausa_noticia == "Todos los activos"
-            or self.tickers_pausa_noticia in ("", "TODOS", "ALL")
-        ):
-            return True
-        objetivos = {
-            t.strip().upper()
-            for t in self.tickers_pausa_noticia.replace(";", ",").split(",")
-            if t.strip()
-        }
-        return ticker.strip().upper() in objetivos
+        return en_pausa_por_noticia(ticker, self.alcance_pausa_noticia, self.tickers_pausa_noticia)
 
     def _multiplicador_por_impacto(self, impacto: str) -> float:
         base = float(np.clip(self.mult_evento_macro, 0.20, 1.25))
@@ -979,7 +972,7 @@ class ContextoMercadoMixin:
                 continue
             if not self._es_booleano_verdadero(ev.get("activo", False)):
                 continue
-            if not cuenta_ese_dia(ev, fecha_ref):
+            if not cuenta_ese_dia(ev, fecha_ref) or solo_informa(ev):
                 continue
 
             impacto = str(ev.get("impacto", "ALTO")).strip().upper()
@@ -989,11 +982,7 @@ class ContextoMercadoMixin:
             activos_ev = self._extraer_activos_evento(ev)
             if not activos_ev:
                 continue
-            if (
-                "TODOS" not in activos_ev
-                and "ALL" not in activos_ev
-                and tk_up not in activos_ev
-            ):
+            if not activos_ev & (PARA_TODOS | {tk_up}):
                 continue
 
             nombre = str(ev.get("evento", "Evento Macro")).strip() or "Evento Macro"
@@ -1014,14 +1003,7 @@ class ContextoMercadoMixin:
             if min_ev is None:
                 continue
 
-            if impacto == "ALTO":
-                ventana = self.ventana_macro_min
-            elif impacto == "MEDIO":
-                ventana = max(5, self.ventana_macro_min // 2)
-            else:
-                ventana = max(5, self.ventana_macro_min // 3)
-
-            if abs(min_actual - min_ev) <= ventana:
+            if abs(min_actual - min_ev) <= ventana_de(impacto, self.ventana_macro_min):
                 etiqueta = f"{nombre} ({impacto})"
                 candidato = (prio, -mult_ev, etiqueta, mult_ev)
                 if mejor_coincidencia is None or candidato[:2] > mejor_coincidencia[:2]:
@@ -1047,15 +1029,17 @@ class ContextoMercadoMixin:
         minutos_aviso_previo: int = 30,
         fecha_ref: str | None = None,
     ) -> str:
-        """Genera un aviso compacto para el tablero si hay pausa activa o un evento en curso/próximo (<=30 min)."""
+        """Genera un aviso compacto para el tablero si hay pausa activa o eventos en curso, próximos (<=30 min) o de
+        todo el día. Salen todos: uno de todo el día no tapa al que está a punto de salir."""
         if not contexto_macro_activo:
             return ""
 
         if pausa_inmediata_noticia:
             tks = str(tickers_pausa_noticia or "").strip()
-            if str(alcance_pausa_noticia).strip() == "Solo activos indicados" and tks:
+            if str(alcance_pausa_noticia).strip() != "Solo activos indicados":
+                return "⛔ **Pausa por noticia activa:** señales detenidas para todos los activos."
+            if tks:
                 return f"⛔ **Pausa por noticia activa** para `{tks}`."
-            return "⛔ **Pausa por noticia activa:** señales detenidas para todos los activos."
 
         registros: list[dict] = []
         if isinstance(eventos_macro, pd.DataFrame) and not eventos_macro.empty:
@@ -1065,16 +1049,16 @@ class ContextoMercadoMixin:
 
         min_actual = cls._parsear_minutos_hora(str(hora_ref_hhmm or ""))
         prio_imp = {"ALTO": 3, "MEDIO": 2, "BAJO": 1}
-        en_curso: tuple[int, str] | None = None
-        proximo: tuple[int, int, str] | None = None  # (mins_faltan, -prio, texto)
-        todo_dia: tuple[int, str] | None = None
+        en_curso: list[tuple[int, str]] = []
+        proximos: dict[int, list[tuple[int, str]]] = {}  # por minutos que faltan
+        todo_dia: list[tuple[int, str]] = []
 
         for ev in registros:
             if not isinstance(ev, dict):
                 continue
             if not cls._es_booleano_verdadero(ev.get("activo", False)):
                 continue
-            if not cuenta_ese_dia(ev, fecha_ref or momento().date().isoformat()):
+            if not cuenta_ese_dia(ev, fecha_ref or momento().date().isoformat()) or solo_informa(ev):
                 continue
             impacto = str(ev.get("impacto", "ALTO")).strip().upper()
             if impacto not in prio_imp:
@@ -1086,9 +1070,7 @@ class ContextoMercadoMixin:
             pausa_etq = " · señales pausadas" if bloquear_evento_macro else ""
 
             if cls._es_booleano_verdadero(ev.get("todo_el_dia", False)):
-                txt_td = f"⏰ **Evento macro todo el día:** {nombre} ({impacto}{alcance_etq}{pausa_etq})."
-                if todo_dia is None or prio > todo_dia[0]:
-                    todo_dia = (prio, txt_td)
+                todo_dia.append((-prio, f"{nombre} ({impacto}{alcance_etq}{pausa_etq})"))
                 continue
 
             if min_actual is None:
@@ -1098,30 +1080,24 @@ class ContextoMercadoMixin:
             if min_ev is None:
                 continue
 
-            if impacto == "ALTO":
-                vent = max(1, int(ventana_macro_min))
-            elif impacto == "MEDIO":
-                vent = max(5, int(ventana_macro_min) // 2)
-            else:
-                vent = max(5, int(ventana_macro_min) // 3)
-
+            vent = ventana_de(impacto, ventana_macro_min)
             diff = min_ev - min_actual
-            if abs(diff) <= vent:
-                txt_ec = f"⏰ **Evento macro en curso:** {nombre} ({hora_ev} NY · {impacto}{alcance_etq}{pausa_etq})."
-                if en_curso is None or prio > en_curso[0]:
-                    en_curso = (prio, txt_ec)
-            elif 0 < diff <= int(minutos_aviso_previo):
-                txt_pr = f"⏰ **Evento próximo en {diff} min:** {nombre} ({hora_ev} NY · {impacto}{alcance_etq})."
-                cand = (diff, -prio, txt_pr)
-                if proximo is None or cand[:2] < proximo[:2]:
-                    proximo = cand
+            if -vent <= diff <= 0:
+                en_curso.append((-prio, f"{nombre} ({hora_ev} NY · {impacto}{alcance_etq}{pausa_etq})"))
+            elif 0 < diff <= max(vent, int(minutos_aviso_previo)):
+                # Aún no ha salido, pero dentro de su ventana ya frena las señales.
+                pausa_pr = pausa_etq if diff <= vent else ""
+                proximos.setdefault(diff, []).append((-prio, f"{nombre} ({hora_ev} NY · {impacto}{alcance_etq}{pausa_pr})"))
 
-        if en_curso is not None:
-            return en_curso[1]
-        if todo_dia is not None:
-            return todo_dia[1]
-        if proximo is not None:
-            return proximo[2]
+        def _juntos(evs: list[tuple[int, str]]) -> str:
+            return " y ".join(t for _, t in sorted(evs, key=lambda x: x[0]))
+
+        avisos = [f"⏰ **Evento macro en curso:** {_juntos(en_curso)}."] if en_curso else []
+        avisos += [f"⏰ **Evento próximo en {d} min:** {_juntos(evs)}." for d, evs in sorted(proximos.items())]
+        if todo_dia:
+            avisos.append(f"⏰ **Evento macro todo el día:** {_juntos(todo_dia)}.")
+        if avisos:
+            return " ".join(avisos)
         if str(modo_macro).strip().upper() == "EVENTO_PROXIMO" and bloquear_evento_macro:
             return "⏰ **Modo evento próximo activo:** señales pausadas por noticia o dato."
         return ""
@@ -1141,22 +1117,32 @@ class ContextoMercadoMixin:
             hora_ny_str, ticker, fecha_ny
         )
 
+        mult_entorno = self._multiplicador_entorno(score_base)
+
+        def _con_entorno(mult: float) -> float:
+            # Un evento que frena nunca deja la señal más fuerte de lo que ya la dejaba la escena; en 1.00 no cambia nada.
+            return mult_entorno if mult == 1.0 else (min(mult, mult_entorno) if mult < 1.0 else mult)
+
         if pausa_tk:
             return (
-                round(float(np.clip(self.mult_evento_macro, 0.20, 1.25)), 2),
+                _con_entorno(round(float(np.clip(self.mult_evento_macro, 0.20, 1.25)), 2)),
                 True,
                 "PAUSA NOTICIA",
             )
 
         if en_ventana:
-            return mult_ev, True, detalle_ev
+            return _con_entorno(mult_ev), True, detalle_ev
 
+        return mult_entorno, False, self.modo_macro
+
+    def _multiplicador_entorno(self, score_base: float) -> float:
+        """Multiplicador de la escena (entorno y dirección) para una señal con esa confluencia."""
         if score_base > 0:
             dir_score = 1
         elif score_base < 0:
             dir_score = -1
         else:
-            return 1.0, False, self.modo_macro
+            return 1.0
 
         sesgo_map = {"ALCISTA": 1, "LONG": 1, "BAJISTA": -1, "SHORT": -1}
         dir_sesgo = sesgo_map.get(self.sesgo_macro, 0)
@@ -1185,4 +1171,4 @@ class ContextoMercadoMixin:
             else:
                 mult = 1.00
 
-        return round(float(np.clip(mult, 0.20, 1.25)), 2), False, self.modo_macro
+        return round(float(np.clip(mult, 0.20, 1.25)), 2)

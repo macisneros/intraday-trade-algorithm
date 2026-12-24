@@ -4,119 +4,144 @@ import {
   Alert,
   Button,
   Group,
+  Input,
   Loader,
   MultiSelect,
   Paper,
   SegmentedControl,
   Select,
-  SimpleGrid,
   Stack,
   Switch,
   Text,
   Title,
   Tooltip,
 } from '@mantine/core';
-import { guardarAjustes, obtenerConfig, obtenerPortafolio, validarTickers } from '../api/cliente';
-import { MARCOS_TEMPORALES, type ColumnaRadar, type ParametrosPortafolio, type PortafolioResponse } from '../api/tipos';
+import { obtenerPortafolio } from '../api/cliente';
+import type { CapturaPortafolio, FilaRadar, ParametrosOptimizar, ParametrosPortafolio, PortafolioResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { renderAyuda } from '../radar/AyudaMarkdown';
-import { TablaRadar } from '../radar/TablaRadar';
-import { MenuTabla } from '../tablas/MenuTabla';
-import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
-import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
-import { avisosPortafolio, fmtDinero } from './formato';
+import { ActivosAMano, ExcluirActivos } from './ActivosAMano';
+import { CandidatosPortafolio } from './CandidatosPortafolio';
+import { cantidadesDe, INDICES, leerCantidades, radarDe } from './cantidades';
+import { CantidadPorSector } from './CantidadPorSector';
+import { CapturasPortafolio } from './CapturasPortafolio';
+import { CargarConfiguracion } from './CargarConfiguracion';
+import { CompararMetodos } from './CompararMetodos';
+import { AYUDA_CRITERIO, criterioDe, gruposCriterio, leerCriterios, porQueNo } from './criterios';
+import { guardarPrefs, leerPrefs, prefsEfectivas } from './optimizar';
+import { OptimizarPortafolio } from './OptimizarPortafolio';
+import { cambiosDesde, type Calculado } from './cambios';
+import { cuantas, esPartesDe, partesDeCaptura } from './partes';
+import { PruebaHistorica } from './PruebaHistorica';
+import { RadiografiaRiesgo } from './RadiografiaRiesgo';
+import { esListaTextos, usePersistente } from '../util/usePersistente';
+import { avisosPortafolio } from './formato';
 
 const CLAVE_PREFS = 'warren.portafolio';
 const REFRESCO_MS = 60_000;
-const DIRECCIONES = ['Solo compras', 'Solo ventas', 'Compras y ventas'];
-
-const AYUDA_DIRECCION =
-  'Qué veredictos entran en el portafolio:\n\n' +
-  '- **Solo compras** · activos en COMPRA (posiciones largas).\n' +
-  '- **Solo ventas** · activos en VENTA (posiciones cortas).\n' +
-  '- **Compras y ventas** · ambos. Una compra y una venta del mismo sector se compensan en parte.\n\n' +
-  'Los estados DESACELERANDO, ESPERAR y NEUTRAL nunca entran.';
-const AYUDA_MARCO =
-  'Con qué marco se toman los veredictos. «Marco global» usa el del menú lateral, el mismo del Cuadro de la ' +
-  'pestaña 1. Otro marco se evalúa aparte, con tu misma configuración. Para un portafolio que dure más de unas ' +
-  'horas, 1D o 1W tienen más sentido: en 5m los veredictos cambian en minutos.';
-const AYUDA_MAX = 'Cuántos activos puede aportar cada sector. Si hay más con veredicto, entran los de mayor Confluencia.';
+const CONSTRUIR = '💼 Construir portafolio';
+const esVista = (v: unknown): v is 'optimizar' | 'guardados' => v === 'optimizar' || v === 'guardados';
+const AYUDA_MAX = 'Cuántos activos puede aportar cada sector. Si hay más, decide «Elegir por».';
+const AYUDA_MODO = '«Mismo máximo»: el mismo límite para todos los sectores. «Sector por sector»: tú dices cuántos entran de cada uno.';
 const AYUDA_INDICES =
   'SPY, QQQ, DIA, IWM y similares no son un sector: siguen al mercado entero (QQQ, sobre todo a la ' +
   'tecnología). Desactivados, no entran en el portafolio.';
 
-const FORMATOS: Record<string, string | null> = {
-  Confluencia: '%+.2f',
-  Precio: '$%.2f',
-  'Inversión $': '$%.2f',
-  SL: '$%.2f',
-  TP: '$%.2f',
-  'Riesgo $': '$%.2f',
-  'Peso del riesgo': '%.0f %',
-};
+const DEFECTO: ParametrosPortafolio = { max_por_sector: 1, por_sector: false, cantidades: {}, criterio: 'parecidos', incluir_indices: false, a_mano: [], excluidos: [] };
 
-const DEFECTO: ParametrosPortafolio = { direccion: 'Solo compras', marco: 'global', max_por_sector: 1, incluir_indices: false };
+const ANALISIS = [
+  { id: 'comparar', titulo: '📊 Comparar métodos', Panel: CompararMetodos },
+  { id: 'radiografia', titulo: '🔍 Radiografía del riesgo', Panel: RadiografiaRiesgo },
+  { id: 'prueba', titulo: '🧪 Prueba histórica contra el SPY', Panel: PruebaHistorica },
+];
+
+/** Lo que se eligió para armar un portafolio guardado, con sus mismos activos: van todos a mano y sin criterio, que con el
+ * radar o los datos de hoy elegiría otros. */
+const eleccionDe = (c: CapturaPortafolio): ParametrosPortafolio => ({
+  max_por_sector: c.max_por_sector,
+  por_sector: Boolean(c.por_sector),
+  cantidades: leerCantidades(c.por_sector),
+  criterio: '',
+  incluir_indices: c.incluir_indices,
+  a_mano: c.filas.map((f) => String(f.Ticker)),
+  excluidos: [],
+});
 
 function prefsIniciales(): ParametrosPortafolio {
   try {
     const p = JSON.parse(window.localStorage.getItem(CLAVE_PREFS) ?? '{}') as Partial<ParametrosPortafolio>;
     return {
-      direccion: DIRECCIONES.includes(String(p.direccion)) ? String(p.direccion) : DEFECTO.direccion,
-      marco: p.marco === 'global' || (MARCOS_TEMPORALES as readonly string[]).includes(String(p.marco)) ? String(p.marco) : 'global',
       max_por_sector: [1, 2, 3, 4, 5].includes(Number(p.max_por_sector)) ? Number(p.max_por_sector) : 1,
+      por_sector: Boolean(p.por_sector),
+      cantidades: leerCantidades(p.cantidades),
+      criterio: p.criterio === undefined ? DEFECTO.criterio : leerCriterios(p.criterio).join(','),
       incluir_indices: Boolean(p.incluir_indices),
+      a_mano: esListaTextos(p.a_mano) ? p.a_mano : [],
+      excluidos: esListaTextos(p.excluidos) ? p.excluidos : [],
     };
   } catch {
     return DEFECTO;
   }
 }
 
-function columnas(ids: string[], ayuda: Record<string, string> = {}): ColumnaRadar[] {
-  return ids.map((id) => ({ id, etiqueta: id, ayuda: ayuda[id] ?? '', formato: FORMATOS[id] ?? null }));
+/** Sin criterio solo quedan los añadidos a mano, aunque aún se vea la lectura anterior. */
+function soloAMano(d: PortafolioResponse, aMano: string[]): PortafolioResponse {
+  if (d.criterio === '') return d;
+  const dejar = (filas: FilaRadar[]) => filas.filter((f) => aMano.includes(String(f.Ticker)));
+  const filas = dejar(d.filas);
+  const sectores = [...new Set(filas.map((f) => String(f.Sector)))].filter((s) => s !== INDICES && s !== 'Sin sector');
+  return {
+    ...d,
+    filas,
+    captura: d.captura ? { ...d.captura, filas: dejar(d.captura.filas) } : d.captura,
+    descartados: [],
+    resumen: { n_activos: filas.length, sectores_cubiertos: sectores },
+    nota_criterio: '',
+  };
 }
 
-function Kpi({ titulo, valor, delta, ayuda }: { titulo: string; valor: string; delta?: string | null; ayuda?: string }) {
-  const cuerpo = (
-    <Paper withBorder p="xs" radius="md">
-      <Text size="xs" c="dimmed">
-        {titulo}
-      </Text>
-      <Text fw={700} size="xl">
-        {valor}
-      </Text>
-      {delta ? (
-        <Text size="xs" c="dimmed">
-          {delta}
-        </Text>
-      ) : null}
-    </Paper>
-  );
-  return ayuda ? (
-    <Tooltip label={ayuda} multiline w={320} withArrow openDelay={300}>
-      {cuerpo}
-    </Tooltip>
-  ) : (
-    cuerpo
+/** «**5** de 10 activos», con el número en grande. */
+function Total({ n, resto }: { n: number; resto: string }) {
+  return (
+    <Text size="lg">
+      <Text span fz={30} fw={700} lh={1.2} c="blue.4">
+        {n}
+      </Text>{' '}
+      {resto}
+    </Text>
   );
 }
 
 interface Props {
   versionAjustes?: number;
-  /** Se llama al añadir activos al radar (cambia la configuración guardada). */
-  onRadarCambiado?: () => void;
 }
 
-export function Portafolio({ versionAjustes = 0, onRadarCambiado }: Props) {
-  const { autoRefresh } = useMarcoGlobal();
+export function Portafolio({ versionAjustes = 0 }: Props) {
+  const { marco, autoRefresh } = useMarcoGlobal();
   const [prefs, setPrefs] = useState<ParametrosPortafolio>(prefsIniciales);
-  const [datos, setDatos] = useState<PortafolioResponse | null>(null);
+  const [recibidos, setDatos] = useState<PortafolioResponse | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [sugeridosSel, setSugeridosSel] = useState<string[]>([]);
-  const [anadiendo, setAnadiendo] = useState(false);
-  const [msgRadar, setMsgRadar] = useState<{ color: string; texto: string } | null>(null);
-  const [menuPortafolio, setMenuPortafolio] = useEstadoMenuTabla('portafolio');
+  // Sube cada vez que se guarda una captura, para que salga en el registro.
+  const [nCapturas, setNCapturas] = useState(0);
+  // Qué se ve: el portafolio que se está armando o los 💾 guardados. El otro queda montado, para no recalcular al volver.
+  const [vista, setVista] = usePersistente<'optimizar' | 'guardados'>('warren.portafolio.vista', 'optimizar', esVista);
+  const enGuardados = vista === 'guardados';
+  const [totalGuardados, setTotalGuardados] = useState(0);
+  const guardados = `💾 Portafolios${totalGuardados ? ` (${totalGuardados})` : ''}`;
+  // Secciones abiertas, recordadas en el navegador.
+  const [abiertas, setAbiertas] = usePersistente<string[]>('warren.portafolio.abiertas', [], esListaTextos);
+  // Lo elegido en ⚖️ Optimizar vale para todos los análisis.
+  const [prefsOpt, setPrefsOpt] = useState<Required<ParametrosOptimizar>>(leerPrefs);
+  const cambiarOpt = (parcial: Partial<ParametrosOptimizar>) => {
+    const nuevo = { ...prefsOpt, ...parcial };
+    setPrefsOpt(nuevo);
+    guardarPrefs(nuevo);
+  };
+  // En cuántas partes se entra en cada activo: el que no sale, de una vez.
+  const [deCadaUno, setDeCadaUno] = usePersistente<Record<string, number>>('warren.portafolio.partes_activo', {}, esPartesDe);
+  const alCapturar = useCallback(() => setNCapturas((n) => n + 1), []);
   const abortRef = useRef<AbortController | null>(null);
   // Petición en curso: una recarga automática no la corta (en Replay, un instante nuevo tarda unos segundos).
   const enCursoRef = useRef(false);
@@ -130,7 +155,8 @@ export function Portafolio({ versionAjustes = 0, onRadarCambiado }: Props) {
       enCursoRef.current = true;
       if (!silencioso) setCargando(true);
       try {
-        const r = await obtenerPortafolio(prefs, ctrl.signal);
+        const r = await obtenerPortafolio(marco, prefs, ctrl.signal, silencioso);
+        if (ctrl.signal.aborted) return;
         setDatos(r);
         setError(null);
       } catch (e) {
@@ -140,7 +166,7 @@ export function Portafolio({ versionAjustes = 0, onRadarCambiado }: Props) {
         if (!ctrl.signal.aborted) setCargando(false);
       }
     },
-    [prefs],
+    [marco, prefs],
   );
 
   useEffect(() => {
@@ -168,7 +194,7 @@ export function Portafolio({ versionAjustes = 0, onRadarCambiado }: Props) {
     },
   });
 
-  const cambiar = (parcial: Partial<ParametrosPortafolio>) => {
+  const cambiar = useCallback((parcial: Partial<ParametrosPortafolio>) => {
     setPrefs((prev) => {
       const nuevo = { ...prev, ...parcial };
       try {
@@ -178,291 +204,289 @@ export function Portafolio({ versionAjustes = 0, onRadarCambiado }: Props) {
       }
       return nuevo;
     });
-  };
+  }, []);
 
-  const anadirAlRadar = async () => {
-    if (!sugeridosSel.length) return;
-    setAnadiendo(true);
-    setMsgRadar(null);
-    try {
-      const res = await validarTickers(sugeridosSel);
-      const ok = res.filter((r) => r.valido).map((r) => r.ticker);
-      const malos = res.filter((r) => !r.valido).map((r) => `${r.ticker} (${r.motivo})`);
-      if (ok.length) {
-        const cfg = await obtenerConfig();
-        const actuales = Array.isArray(cfg.config.tickers) ? (cfg.config.tickers as string[]) : [];
-        await guardarAjustes({ compartidos: { tickers: [...actuales, ...ok.filter((t) => !actuales.includes(t))] } });
-        window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
-        onRadarCambiado?.();
-      }
-      setSugeridosSel([]);
-      setMsgRadar({
-        color: malos.length ? 'yellow' : 'green',
-        texto: [
-          ok.length ? `✅ Añadidos a 📡 Activos en Radar: ${ok.join(', ')}. Se descargan desde el siguiente refresco.` : '',
-          malos.length ? `No añadidos: ${malos.join(', ')}` : '',
-        ]
-          .filter(Boolean)
-          .join(' · '),
-      });
-    } catch (e) {
-      setMsgRadar({ color: 'red', texto: e instanceof Error ? e.message : 'No se pudieron añadir.' });
-    } finally {
-      setAnadiendo(false);
+  const criterios = leerCriterios(prefs.criterio);
+  const sinCriterio = criterios.length === 0;
+  const datos = useMemo<PortafolioResponse | null>(
+    () => (recibidos && sinCriterio ? soloAMano(recibidos, prefs.a_mano) : recibidos),
+    [recibidos, sinCriterio, prefs.a_mano],
+  );
+  // El que sale del radar se olvida: si vuelve, ni se mete solo en el portafolio ni se queda fuera sin que se sepa por qué.
+  useEffect(() => {
+    const enRadar = new Set(recibidos?.disponible ? radarDe(recibidos).flatMap((g) => g.items) : []);
+    if (enRadar.size && [...prefs.a_mano, ...prefs.excluidos].some((t) => !enRadar.has(t)))
+      cambiar({ a_mano: prefs.a_mano.filter((t) => enRadar.has(t)), excluidos: prefs.excluidos.filter((t) => enRadar.has(t)) });
+  }, [recibidos, prefs.a_mano, prefs.excluidos, cambiar]);
+  // Lo que había antes de cargar la configuración de un guardado, para poder volver.
+  const [cargada, setCargada] = useState<{ captura: CapturaPortafolio; antes: () => void } | null>(null);
+  const enRadar = recibidos?.disponible ? radarDe(recibidos).flatMap((g) => g.items) : [];
+  const faltan = cargada && enRadar.length ? cargada.captura.filas.map((f) => String(f.Ticker)).filter((t) => !enRadar.includes(t)) : [];
+  const [calculado, setCalculado] = useState<Calculado | null>(null);
+  // Con la lectura de sus activos ya aquí: antes faltarían algunos.
+  const cambios = cargada && calculado && !cargando && !error ? cambiosDesde(cargada.captura, calculado, faltan) : null;
+  const cargarConfiguracion = (c: CapturaPortafolio) => {
+    const nueva = eleccionDe(c);
+    setCargada({
+      captura: c,
+      antes: () => {
+        cambiar(prefs);
+        cambiarOpt(prefsOpt);
+        setDeCadaUno(deCadaUno);
+      },
+    });
+    // El capital no va aquí: al construir es siempre el de 💼 Gestión de Riesgo, que no se toca.
+    cambiar(nueva);
+    if (c.optimizacion) {
+      cambiarOpt(c.optimizacion.params);
+      const partes = partesDeCaptura(c.optimizacion);
+      setDeCadaUno(Object.fromEntries(nueva.a_mano.map((t) => [t, cuantas(partes, t)])));
     }
   };
-
-  const marcoUi = datos?.marco_interfaz ?? '…';
+  const sinDatos = (datos?.a_mano_sin_datos ?? []).filter((t) => prefs.a_mano.includes(t));
   const r = datos?.resumen ?? {};
+  const sectores = r.sectores_cubiertos ?? [];
   const gestion = datos?.gestion_riesgo_activa ?? true;
-  const avisos = useMemo(() => (datos?.disponible ? avisosPortafolio(datos) : []), [datos]);
-  const colsMenuPortafolio = useMemo(
-    () => (datos?.columnas ?? []).filter((c) => c !== 'Veredicto').map((c) => ({ id: c, etiqueta: c })),
-    [datos],
-  );
-  const menuPortafolioLimpio = useMemo(
-    () => ({
-      ord: menuPortafolio.ord.filter((r) => r.col !== 'Veredicto'),
-      flt: menuPortafolio.flt.filter((r) => r.col !== 'Veredicto'),
-    }),
-    [menuPortafolio],
-  );
-  const obtenerValorPortafolio = useCallback((f: Record<string, unknown>, col: string) => f[col], []);
-  const filasPortafolio = useMemo(
-    () => aplicarFiltrosYOrden(datos?.filas ?? [], menuPortafolioLimpio, obtenerValorPortafolio),
-    [datos, menuPortafolioLimpio, obtenerValorPortafolio],
-  );
+  // Con 0 o 1 activos no hay nada que repartir ni que comparar: se ve lo mismo, y solo cambia lo que hay que hacer.
+  const suficientes = (datos?.filas.length ?? 0) > 1;
+  const avisos = useMemo(() => (datos?.disponible && suficientes ? avisosPortafolio(datos) : []), [datos, suficientes]);
+  // `criterio` vacío: aún no ha llegado la lectura con el que se acaba de elegir.
+  const leyendo = !sinCriterio && datos?.criterio === '';
+  const excluyes = !sinCriterio && prefs.excluidos.length ? ` Ahora excluyes ${prefs.excluidos.join(', ')}.` : '';
+  const faltaAlgo = sinCriterio
+    ? datos?.filas.length
+      ? `Solo entra **${String(datos.filas[0].Ticker)}** y hacen falta al menos 2 activos: añade otro en «Añadir activos» o elige un criterio en «Elegir por».`
+      : 'Elige al menos un criterio en «Elegir por», o pon activos en «Añadir activos».'
+    : datos?.filas.length
+      ? `Solo entra **${String(datos.filas[0].Ticker)}** y hacen falta al menos 2 activos: ${prefs.por_sector ? 'sube la cantidad de algún sector' : 'sube «Máx. por sector»'}, añade otro en «Añadir activos» o pon más activos en el radar.`
+      : prefs.por_sector
+        ? 'No entra ningún activo: pon al menos 1 en algún sector.'
+        : 'Ningún activo de tu radar puede entrar. Si solo tienes índices, activa «Incluir índices»; si no, añade activos al radar.';
 
   return (
     <Stack gap="md">
-      <div>
-        <Title order={4}>💼 Portafolio diversificado por sectores</Title>
-        <Text size="sm" c="dimmed">
-          Elige, en cada sector, los activos de tu radar con veredicto y mayor Confluencia. Solo propone: no abre
-          posiciones. Cantidad, SL, TP y riesgo salen de tu 💼 Gestión de Riesgo. No es recomendación de inversión.
-        </Text>
-      </div>
-
-      <Group align="flex-end" gap="md" wrap="wrap">
-        <Stack gap={4}>
-          <Tooltip label={renderAyuda(AYUDA_DIRECCION)} multiline w={340} withArrow openDelay={300}>
-            <Text size="sm" fw={500} w="fit-content">
-              Dirección
-            </Text>
-          </Tooltip>
-          <SegmentedControl
-            data={DIRECCIONES}
-            value={prefs.direccion}
-            onChange={(v) => cambiar({ direccion: v })}
-            aria-label="Dirección"
-          />
-        </Stack>
-        <Tooltip label={AYUDA_MARCO} multiline w={340} withArrow openDelay={300}>
-          <Select
-            label="Marco del veredicto"
-            w={200}
-            allowDeselect={false}
-            value={prefs.marco}
-            onChange={(v) => v && cambiar({ marco: v })}
-            data={[{ value: 'global', label: `Marco global (${marcoUi})` }, ...MARCOS_TEMPORALES.map((m) => ({ value: m, label: m }))]}
-          />
-        </Tooltip>
-        <Tooltip label={AYUDA_MAX} multiline w={300} withArrow openDelay={300}>
-          <Select
-            label="Máx. por sector"
-            w={130}
-            allowDeselect={false}
-            value={String(prefs.max_por_sector)}
-            onChange={(v) => v && cambiar({ max_por_sector: Number(v) })}
-            data={['1', '2', '3', '4', '5']}
-          />
-        </Tooltip>
-        <Tooltip label={AYUDA_INDICES} multiline w={300} withArrow openDelay={300}>
-          <Switch
-            label="Incluir índices"
-            checked={prefs.incluir_indices}
-            onChange={(e) => cambiar({ incluir_indices: e.currentTarget.checked })}
-            mb={8}
-          />
-        </Tooltip>
-        {cargando ? <Loader size="xs" mb={10} /> : null}
+      <Group justify="space-between" align="flex-start" gap="md" wrap="wrap">
+        <div style={{ flex: '1 1 360px' }}>
+          <Title order={4}>{enGuardados ? guardados : CONSTRUIR}</Title>
+          <Text size="sm" c="dimmed">
+            {enGuardados
+              ? 'Los que guardes en 💼 Construir portafolio, con lo que te falta comprar y cómo va cada uno.'
+              : 'Elige activos de tu radar repartidos por sectores, mira cuánto poner en cada uno y guárdalo en 💾 Portafolios. Todos cuentan como compra. Solo propone: no abre posiciones. No es recomendación de inversión.'}
+          </Text>
+        </div>
+        <Group gap="sm">
+          {totalGuardados && !enGuardados ? <CargarConfiguracion onCargar={cargarConfiguracion} /> : null}
+          <Button variant="default" onClick={() => setVista(enGuardados ? 'optimizar' : 'guardados')}>
+            {enGuardados ? CONSTRUIR : guardados}
+          </Button>
+        </Group>
       </Group>
 
-      {error ? (
-        <Alert color="red" variant="light" title="No se pudo cargar el portafolio">
-          {error}
-        </Alert>
-      ) : null}
-      {datos && !datos.disponible ? (
-        <Alert color="blue" variant="light">
-          {datos.motivo}
-        </Alert>
-      ) : null}
-
-      {datos?.disponible ? (
-        <>
-          {datos.modo_replay ? (
-            <Alert color="violet" variant="light" py={6}>
-              <Text size="xs">
-                ⏪ <b>Modo Replay:</b> el portafolio usa los veredictos del instante{' '}
-                <b>{datos.replay_ts_iso ? datos.replay_ts_iso.replace('T', ' ').slice(0, 16) + ' NY' : 'actual'}</b>.
+      <Stack gap="md" style={enGuardados ? { display: 'none' } : undefined}>
+        {cargada ? (
+          <Alert color={cambios ? 'yellow' : 'green'} variant="light" p="xs" withCloseButton closeButtonLabel="Cerrar" onClose={() => setCargada(null)}>
+            <Group gap="sm">
+              <Text size="sm">
+                Configuración de «{cargada.captura.nombre}» cargada, con sus mismos activos en «Añadir activos». Si pones algo en «Elegir por», entrarán más.
+                {!cambios && faltan.length ? ` ${faltan.join(', ')} ya no ${faltan.length === 1 ? 'está' : 'están'} en tu radar y no ${faltan.length === 1 ? 'entra' : 'entran'}.` : ''}
               </Text>
-            </Alert>
-          ) : null}
-          <SimpleGrid cols={{ base: 2, md: 4 }}>
-            <Kpi
-              titulo="Activos"
-              valor={String(r.n_activos ?? 0)}
-              ayuda={
-                `${r.n_candidatos ?? 0} activos del radar tienen un veredicto en la dirección elegida.` +
-                (gestion
-                  ? ' Con 💼 Gestión de Riesgo activa, un activo del que tu capital no alcanza para comprar al menos una acción (por tu riesgo por operación o tu exposición máxima) pasa a ESPERAR y no entra.'
-                  : '')
-              }
-            />
-            <Kpi titulo="Sectores" valor={`${(r.sectores_cubiertos ?? []).length} de ${datos.n_sectores_total}`} />
-            <Kpi
-              titulo="Riesgo total"
-              valor={gestion ? fmtDinero(r.riesgo_total) : '-'}
-              delta={gestion && r.riesgo_pct_cuenta != null ? `${r.riesgo_pct_cuenta.toFixed(2)}% de la cuenta` : null}
-              ayuda="Lo que perderías si todas las posiciones tocaran su SL a la vez."
-            />
-            <Kpi titulo="Capital necesario" valor={gestion ? fmtDinero(r.inversion_total) : '-'} />
-          </SimpleGrid>
-
-          {(r.n_activos ?? 0) === 0 ? (
-            <Alert color="blue" variant="light">
-              Ahora ningún activo del radar está en{' '}
-              {{ 'Solo compras': 'COMPRA', 'Solo ventas': 'VENTA' }[datos.direccion] ?? 'COMPRA ni VENTA'} en {datos.marco}.
-              El portafolio no se rellena con activos sin veredicto: vuelve a mirar cuando cambien las señales, prueba
-              otro marco o añade activos de otros sectores al radar.
-            </Alert>
-          ) : (
-            <>
-              <MenuTabla
-                tablaKey="portafolio"
-                columnas={colsMenuPortafolio}
-                filas={datos.filas}
-                obtenerValor={obtenerValorPortafolio}
-                estado={menuPortafolioLimpio}
-                onChange={setMenuPortafolio}
-              />
-              {filasPortafolio.length ? (
-                <>
-                  {filasPortafolio.length < datos.filas.length ? (
-                    <Text size="xs" c="dimmed">
-                      Mostrando <b>{filasPortafolio.length}</b> de <b>{datos.filas.length}</b> activos por los filtros de
-                      columna. Las cifras de arriba son del portafolio completo.
-                    </Text>
-                  ) : null}
-                  <TablaRadar
-                    columnas={columnas(datos.columnas, { 'Peso del riesgo': 'Parte del riesgo total que aporta cada activo.' })}
-                    filas={filasPortafolio}
-                    umbralEspacioPct={50}
-                    umbralEspacioAtr={1.5}
-                    etiqueta="Portafolio"
-                    deshabilitarOrdenCabecera
-                  />
-                </>
-              ) : (
-                <Alert variant="light">Ningún activo del portafolio cumple los filtros de columna actuales.</Alert>
-              )}
-              {!gestion ? (
-                <Text size="xs" c="dimmed">
-                  Activa 💼 Gestión de Riesgo para ver cantidad, SL, TP y riesgo de cada activo.
+              <Button
+                size="compact-xs"
+                variant="default"
+                onClick={() => {
+                  cargada.antes();
+                  setCargada(null);
+                }}
+              >
+                ↩️ Deshacer
+              </Button>
+            </Group>
+            {cambios ? (
+              <Stack gap={2} mt={6} data-testid="cambios-guardado">
+                <Text size="sm" fw={600}>
+                  ⚠️ El reparto no es igual al que guardaste
                 </Text>
-              ) : null}
-              {avisos.map((a) => (
-                <Alert key={a} color="yellow" variant="light" p="xs">
-                  <Text size="sm">{renderAyuda(a)}</Text>
-                </Alert>
-              ))}
-              {datos.direccion === 'Compras y ventas' && gestion && r.riesgo_total ? (
-                <Text size="xs" c="dimmed">
-                  Riesgo en compras: {fmtDinero(r.riesgo_compras)} · en ventas: {fmtDinero(r.riesgo_ventas)}.
-                  {(r.sectores_mixtos ?? []).length
-                    ? ` En ${(r.sectores_mixtos ?? []).join(', ')} hay compra y venta a la vez: se compensan en parte.`
-                    : ''}
-                </Text>
-              ) : null}
-              <Text size="xs" c="dimmed">
-                Sectores distintos no siempre se mueven distinto: en una caída general del mercado, las compras de
-                todos los sectores suelen bajar juntas.
-              </Text>
-            </>
-          )}
-
-          <Accordion variant="separated" multiple>
-            {datos.descartados.length ? (
-              <Accordion.Item value="fuera">
-                <Accordion.Control>Con veredicto pero fuera del portafolio ({datos.descartados.length})</Accordion.Control>
-                <Accordion.Panel>
-                  <TablaRadar
-                    columnas={columnas(['Ticker', 'Sector', 'Veredicto', 'Confluencia', 'Motivo'])}
-                    filas={datos.descartados}
-                    umbralEspacioPct={50}
-                    umbralEspacioAtr={1.5}
-                    etiqueta="Fuera del portafolio"
-                  />
-                </Accordion.Panel>
-              </Accordion.Item>
+                {cambios.pesos.length ? <Text size="sm">{cambios.pesos.join(' · ')}</Text> : null}
+                {cambios.motivos.length ? (
+                  <Text size="sm" c="dimmed">
+                    Por qué: {cambios.motivos.join(' ')}
+                  </Text>
+                ) : null}
+              </Stack>
             ) : null}
-            <Accordion.Item value="radar">
-              <Accordion.Control>
-                📡 Tu radar por sectores · {datos.n_sectores_total - datos.sectores_faltantes.length} de{' '}
-                {datos.n_sectores_total}
-              </Accordion.Control>
-              <Accordion.Panel>
-                <Stack gap="sm">
-                  <TablaRadar
-                    columnas={columnas(['Sector', 'Activos', 'N'])}
-                    filas={datos.radar_por_sector}
-                    umbralEspacioPct={50}
-                    umbralEspacioAtr={1.5}
-                    etiqueta="Radar por sectores"
-                  />
-                  {datos.sectores_faltantes.length ? (
-                    <>
-                      <Text size="sm">
-                        <b>Sectores sin activos en tu radar:</b> {datos.sectores_faltantes.join(', ')}
-                      </Text>
-                      {datos.sugerencias.length ? (
-                        <Group align="flex-end" gap="xs">
-                          <Tooltip
-                            label="Ejemplos líquidos de cada sector: su ETF sectorial (XLF, XLE…) y dos acciones grandes. Son ejemplos para cubrir sectores, no una recomendación. Se añaden a 📡 Activos en Radar y se descargan desde el siguiente refresco."
-                            multiline
-                            w={340}
-                            withArrow
-                            openDelay={300}
-                          >
-                            <MultiSelect
-                              label="Añadir al radar"
-                              placeholder="Elige activos de los sectores que faltan…"
-                              data={datos.sugerencias.map((s) => ({ value: s.ticker, label: `${s.ticker} · ${s.sector}` }))}
-                              value={sugeridosSel}
-                              onChange={setSugeridosSel}
-                              style={{ flex: 1, minWidth: 280 }}
-                              searchable
-                            />
-                          </Tooltip>
-                          <Button onClick={() => void anadirAlRadar()} loading={anadiendo} disabled={!sugeridosSel.length}>
-                            ➕ Añadir al radar
-                          </Button>
-                        </Group>
-                      ) : null}
-                    </>
-                  ) : null}
-                  {msgRadar ? (
-                    <Alert color={msgRadar.color} variant="light" p="xs" withCloseButton onClose={() => setMsgRadar(null)}>
-                      <Text size="sm">{msgRadar.texto}</Text>
-                    </Alert>
-                  ) : null}
-                </Stack>
-              </Accordion.Panel>
-            </Accordion.Item>
-          </Accordion>
-        </>
-      ) : null}
+          </Alert>
+        ) : null}
+        <Group align="flex-end" gap="md" wrap="wrap">
+          <Tooltip label={AYUDA_MODO} multiline w={300} withArrow openDelay={300}>
+            <Input.Wrapper label="Activos de cada sector" labelElement="div">
+              <SegmentedControl
+                aria-label="Activos de cada sector"
+                display="flex"
+                value={prefs.por_sector ? 'sector' : 'igual'}
+                onChange={(v) => cambiar({ por_sector: v === 'sector' })}
+                data={[
+                  { value: 'igual', label: 'Mismo máximo' },
+                  { value: 'sector', label: 'Sector por sector' },
+                ]}
+              />
+            </Input.Wrapper>
+          </Tooltip>
+          {prefs.por_sector ? null : (
+            <Tooltip label={AYUDA_MAX} multiline w={300} withArrow openDelay={300}>
+              <Select
+                label="Máx. por sector"
+                w={130}
+                allowDeselect={false}
+                value={String(prefs.max_por_sector)}
+                onChange={(v) => v && cambiar({ max_por_sector: Number(v) })}
+                data={['1', '2', '3', '4', '5']}
+              />
+            </Tooltip>
+          )}
+          <Tooltip label={renderAyuda(AYUDA_CRITERIO)} multiline w={420} withArrow openDelay={500}>
+            <MultiSelect
+              label="Elegir por"
+              miw={260}
+              maw={560}
+              maxDropdownHeight={460}
+              placeholder={criterios.length ? undefined : 'Elige un criterio…'}
+              value={criterios}
+              onChange={(v) => cambiar({ criterio: v.join(',') })}
+              data={gruposCriterio(criterios)}
+              renderOption={({ option }) => {
+                const motivo = porQueNo(option.value, criterios);
+                return (
+                  <div>
+                    <Text size="sm">
+                      {criterios.includes(option.value) ? '✓ ' : ''}
+                      {option.label}
+                    </Text>
+                    {motivo ? <Text size="xs">{motivo}</Text> : null}
+                  </div>
+                );
+              }}
+            />
+          </Tooltip>
+          {/* Añadir uno excluido lo deja de excluir. */}
+          <ActivosAMano datos={datos} elegidos={prefs.a_mano} cambiar={(a_mano) => cambiar({ a_mano, excluidos: prefs.excluidos.filter((t) => !a_mano.includes(t)) })} />
+          <ExcluirActivos datos={datos} anadidos={prefs.a_mano} elegidos={prefs.excluidos} cambiar={(excluidos) => cambiar({ excluidos })} />
+          {/* Sector por sector, los índices llevan su propia cantidad. */}
+          {prefs.por_sector ? null : (
+            <Tooltip label={AYUDA_INDICES} multiline w={300} withArrow openDelay={300}>
+              <Switch
+                label="Incluir índices"
+                checked={prefs.incluir_indices}
+                onChange={(e) => cambiar({ incluir_indices: e.currentTarget.checked })}
+                mb={8}
+              />
+            </Tooltip>
+          )}
+          {cargando ? <Loader size="xs" mb={10} /> : null}
+          {cargando && criterios.some((k) => criterioDe(k)?.yahoo) ? (
+            <Text size="xs" c="dimmed" mb={10}>
+              Los datos de las empresas se piden a Yahoo una vez por semana: la primera puede tardar un poco.
+            </Text>
+          ) : null}
+        </Group>
+        {prefs.por_sector ? (
+          <CantidadPorSector
+            cantidades={cantidadesDe(prefs, recibidos?.radar_por_sector ?? [])}
+            cambiar={(sector, n) => cambiar({ cantidades: { ...prefs.cantidades, [sector]: n } })}
+          />
+        ) : null}
+        {error ? (
+          <Alert color="red" variant="light" title="No se pudo cargar el portafolio">
+            {error}
+          </Alert>
+        ) : null}
+        {datos && !datos.disponible ? (
+          <Alert color="blue" variant="light">
+            {datos.motivo}
+          </Alert>
+        ) : null}
+
+        {datos?.disponible ? (
+          <>
+            {datos.nota_criterio ? (
+              <Alert color="yellow" variant="light" p="xs">
+                <Text size="sm">{datos.nota_criterio}</Text>
+              </Alert>
+            ) : null}
+            {sinDatos.length ? (
+              <Alert color="yellow" variant="light" p="xs">
+                <Text size="sm">
+                  {sinDatos.join(', ')} todavía no {sinDatos.length === 1 ? 'tiene' : 'tienen'} datos: {sinDatos.length === 1 ? 'entrará' : 'entrarán'} en cuanto lleguen.
+                </Text>
+              </Alert>
+            ) : null}
+            {datos.modo_replay ? (
+              <Alert color="violet" variant="light" py={6}>
+                <Text size="xs">
+                  ⏪ <b>Modo Replay:</b> el portafolio usa los veredictos del instante{' '}
+                  <b>{datos.replay_ts_iso ? datos.replay_ts_iso.replace('T', ' ').slice(0, 16) + ' NY' : 'actual'}</b>.
+                </Text>
+              </Alert>
+            ) : null}
+            {avisos.map((a) => (
+              <Alert key={a} color="yellow" variant="light" p="xs">
+                <Text size="sm">{renderAyuda(a)}</Text>
+              </Alert>
+            ))}
+
+            <Paper withBorder p="md" radius="sm">
+              <Stack gap="xs">
+                <Title order={5}>⚖️ Optimizar portafolio</Title>
+                <Tooltip
+                  label={`${sectores.length ? `${sectores.join(' · ')}. ` : ''}Sectores distintos no siempre se mueven distinto: en una caída general del mercado, las compras de todos los sectores suelen bajar juntas.`}
+                  multiline
+                  w={320}
+                  withArrow
+                  openDelay={300}
+                  position="bottom-start"
+                >
+                  <Group gap="xl" w="fit-content" data-testid="totales-portafolio">
+                    <Total n={datos.filas.length} resto={`de ${recibidos?.resumen.n_candidatos ?? datos.filas.length} activos`} />
+                    <Total n={sectores.length} resto={`de ${datos.n_sectores_total} sectores`} />
+                  </Group>
+                </Tooltip>
+                {suficientes ? (
+                  <OptimizarPortafolio datos={datos} prefs={prefsOpt} cambiar={cambiarOpt} partes={deCadaUno} cambiarPartes={setDeCadaUno} onCapturada={alCapturar} onCalculado={setCalculado} />
+                ) : leyendo ? (
+                  <Loader size="xs" />
+                ) : (
+                  <Alert color="blue" variant="light">
+                    {renderAyuda(faltaAlgo + excluyes)}
+                  </Alert>
+                )}
+              </Stack>
+            </Paper>
+
+            <Accordion variant="separated" multiple value={abiertas} onChange={setAbiertas}>
+              {datos.descartados.length || datos.filas.length > 2 ? (
+                <Accordion.Item value="candidatos">
+                  <Accordion.Control>🔄 Qué añadir o quitar</Accordion.Control>
+                  <Accordion.Panel>
+                    {abiertas.includes('candidatos') ? <CandidatosPortafolio datos={datos} prefs={prefsEfectivas(prefsOpt, datos)} listas={{ elegidos: prefs, cambiar }} /> : null}
+                  </Accordion.Panel>
+                </Accordion.Item>
+              ) : null}
+              {suficientes
+                ? ANALISIS.map(({ id, titulo, Panel }) => (
+                    <Accordion.Item key={id} value={id}>
+                      <Accordion.Control>{titulo}</Accordion.Control>
+                      {/* Solo se calcula con la sección abierta. */}
+                      <Accordion.Panel>{abiertas.includes(id) ? <Panel datos={datos} prefs={prefsEfectivas(prefsOpt, datos)} /> : null}</Accordion.Panel>
+                    </Accordion.Item>
+                  ))
+                : null}
+            </Accordion>
+          </>
+        ) : null}
+      </Stack>
+
+      <div style={enGuardados ? undefined : { display: 'none' }}>
+        <CapturasPortafolio version={`${nCapturas}|${versionAjustes}`} refresco={datos} gestionActiva={gestion} onTotal={setTotalGuardados} />
+      </div>
     </Stack>
   );
 }

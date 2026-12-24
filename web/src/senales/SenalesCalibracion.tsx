@@ -234,7 +234,7 @@ export function SenalesCalibracion({
     enCursoRef.current = true;
     if (!silencioso) setCargando(true);
     try {
-      const r = await obtenerSenales(ctrl.signal);
+      const r = await obtenerSenales(ctrl.signal, silencioso);
       if (!ctrl.signal.aborted) {
         setDatos(r);
         setError(null);

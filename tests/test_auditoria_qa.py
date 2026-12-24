@@ -194,7 +194,8 @@ class TestApi(_ConCarpeta):
 
     def test_corregir_el_precio_de_salida(self) -> None:
         PositionManager.cerrar_posicion("p1", precio_salida=101)
-        r = self.api.patch("/api/posiciones/cerradas/p1", json={"precio_salida": 103}, headers=self.cab)
+        with patch("nucleo.market_service._descargar_diario_ref_yf_puro", return_value=pd.DataFrame()):
+            r = self.api.patch("/api/posiciones/cerradas/p1", json={"precio_salida": 103}, headers=self.cab)
         p = r.json()["posicion"]
         self.assertEqual((p["precio_salida"], p["pnl_usd_realizado"], p["r_realizado"]), (103.0, 60.0, 1.5))
 

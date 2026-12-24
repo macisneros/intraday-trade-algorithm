@@ -1,6 +1,7 @@
 """Pruebas de escritura de notificaciones (`POST /api/notificaciones/vistas` y `/borrar`) aisladas."""
 from __future__ import annotations
 
+from datetime import datetime
 import os
 from pathlib import Path
 import tempfile
@@ -40,6 +41,33 @@ class TestApiNotificacionesEscritura(unittest.TestCase):
     def tearDown(self):
         self._env.stop()
         self._tmp.cleanup()
+
+    def test_filtrar_y_borrar_por_dia_y_hora_de_nueva_york(self):
+        ny = hist._TZ_NY
+        for dia, hora, minuto, tk in ((22, 23, 59, "A"), (23, 0, 0, "B"), (23, 9, 30, "C"), (23, 10, 30, "D"), (23, 23, 59, "E"), (24, 0, 0, "F")):
+            hist.registrar(f"Warren Strategy · {tk}", "COMPRA (5m)", "movil", ahora=datetime(2026, 12, dia, hora, minuto, 40, tzinfo=ny).timestamp())
+
+        def ver(**q) -> str:
+            r = self.client.get("/api/notificaciones", params={"fecha": "Otro día", **q})
+            self.assertEqual(r.status_code, 200, r.text)
+            return "".join(sorted(i["activo"] for i in r.json()["items"]))
+
+        self.assertEqual(ver(dia="2026-12-23"), "BCDE")
+        self.assertEqual(ver(dia="2026-12-23", hora_desde="09:30", hora_hasta="10:30"), "CD")
+        self.assertEqual(ver(dia="2026-12-23", hora_desde="10:31"), "E")
+        self.assertEqual(ver(dia="2026-12-23", hora_hasta="09:29"), "B")
+        self.assertEqual(ver(dia="2026-12-21"), "")
+        # El día y las horas solo cuentan con «Otro día».
+        self.assertEqual(ver(fecha="Todas", dia="2026-12-23", hora_desde="09:30"), "ABCDEF")
+        for malo in ({}, {"dia": "24/12/2026"}, {"dia": "2026-02-30"}, {"dia": "2026-12-23", "hora_desde": "9:30"}, {"dia": "2026-12-23", "hora_hasta": "24:00"}):
+            self.assertEqual(self.client.get("/api/notificaciones", params={"fecha": "Otro día", **malo}).status_code, 422, malo)
+            r = self.client.post("/api/notificaciones/borrar", json={"filtro": {"fecha": "Otro día", **malo}}, headers=_H)
+            self.assertEqual(r.status_code, 422, malo)
+
+        filtro = {"fecha": "Otro día", "dia": "2026-12-23", "hora_desde": "09:30", "hora_hasta": "10:30"}
+        r = self.client.post("/api/notificaciones/borrar", json={"filtro": filtro}, headers=_H)
+        self.assertEqual(r.json()["borradas"], 2)
+        self.assertEqual(ver(fecha="Todas"), "ABEF")
 
     def test_marcar_vistas_y_borrar_individual_filtro_y_todas(self):
         ahora = time.time()

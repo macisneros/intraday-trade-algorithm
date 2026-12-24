@@ -137,7 +137,7 @@ export function SeccionMacro({ valores: v, meta, onCambio, errores }: Props) {
             placeholder="Selecciona uno o más tickers..."
             searchable
             disabled={deshab}
-            error={errores.tickers_pausa_noticia}
+            error={errores.tickers_pausa_noticia ?? (tickersPausa.length ? undefined : 'Elige al menos uno: aún no se pausa ninguno.')}
             style={{ flex: 1 }}
           />
           <BotonCargarCache

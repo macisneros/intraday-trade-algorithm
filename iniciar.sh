@@ -175,11 +175,8 @@ if [ "$ABRIR_NAV" = "1" ]; then
       fi
       sleep 0.2
     done
-    if command -v open >/dev/null 2>&1; then
-      open "$URL_APP" >/dev/null 2>&1 || true
-    elif command -v xdg-open >/dev/null 2>&1; then
-      xdg-open "$URL_APP" >/dev/null 2>&1 || true
-    fi
+    # En macOS usa la pestaña que ya tengas abierta con la app; si no hay, abre una nueva.
+    "$PY" abrir_navegador.py "$URL_APP" >/dev/null 2>&1 || true
   ) &
 fi
 

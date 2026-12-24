@@ -13,6 +13,7 @@ import {
   Title,
 } from '@mantine/core';
 import { guardarAjustes, obtenerRadar, obtenerRadarPorPasos } from '../api/cliente';
+import { EVENTO_POSICIONES_CAMBIADAS } from '../basico/recargaSenales';
 import { type FilaRadar, type RadarResponse } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
 import { BarraGuardarCache, BotonCargarCache } from '../cache/TickerCache';
@@ -122,8 +123,8 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
   const favVersionRef = useRef(0);
 
   const cargar = useCallback(
-    async (silencioso = false) => {
-      if (silencioso && enCursoRef.current) return;
+    async (silencioso = false, cortar = false) => {
+      if (silencioso && enCursoRef.current && !cortar) return;
       const favVersion = favVersionRef.current;
       abortRef.current?.abort();
       const ctrl = new AbortController();
@@ -143,7 +144,8 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
       };
       try {
         // Las recargas automáticas dejan la tabla anterior hasta tener la nueva entera.
-        if (silencioso || esperarProbRef.current) recibir(await obtenerRadar(marco, ctrl.signal));
+        if (silencioso || esperarProbRef.current)
+          recibir(await obtenerRadar(marco, ctrl.signal, { enSegundoPlano: silencioso && !cortar }));
         else {
           const aLaVista = conReglasRef.current ? undefined : { tickers: visiblesRef.current, primeros: filasPorPagina(CUADRO) };
           await obtenerRadarPorPasos(marco, ctrl.signal, recibir, { aLaVista });
@@ -180,6 +182,14 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
       if (autoRefresh) void cargar(true);
     },
   });
+
+  // Posición abierta, cerrada o borrada (en cualquier pestaña): el registro rápido no debe ofrecer sumarle a una que ya
+  // no está. Se corta la recarga en curso, si la hay: puede traer aún las de antes.
+  useEffect(() => {
+    const onPosiciones = () => void cargar(true, true);
+    window.addEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
+    return () => window.removeEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
+  }, [cargar]);
 
   // Tras guardar ajustes: ahora y otra vez cuando el motor ya reevaluó (~3 s).
   useEffect(() => {
@@ -266,7 +276,7 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
     : [];
   // Favoritos y el Cuadro llevan cada uno su 📏 Barrido.
   const barrido = useMemo(
-    () => (datos ? { marco: datos.marco, clave: `${versionAjustes}|${datos.modo_replay ? (datos.replay_ts_iso ?? '') : ''}` } : undefined),
+    () => (datos ? { marco: datos.marco, clave: String(versionAjustes), enReplay: Boolean(datos.modo_replay) } : undefined),
     [datos, versionAjustes],
   );
   const sinColumnas = Boolean(datos?.disponible && datos.columnas.length === 0);
@@ -323,7 +333,11 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
       )}
 
       {datos && !datos.disponible && (
-        <Alert color="yellow" variant="light" title={`Radar ${datos.marco} no disponible`}>
+        <Alert
+          color={datos.radar_vacio ? 'blue' : 'yellow'}
+          variant="light"
+          title={datos.radar_vacio ? undefined : `Radar ${datos.marco} no disponible`}
+        >
           {datos.motivo}
         </Alert>
       )}

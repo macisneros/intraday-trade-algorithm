@@ -587,6 +587,9 @@ class SignalHistoryManager:
         # --- 1. Contexto Macro y Eventos ---
         macro_activo = bool(params.get("contexto_macro_activo", True))
         escena_macro = str(params.get("escena_macro", "Día normal")).strip()
+        # 🤖 Con la escena «Automático»: el régimen detectado, si `params` lo trae ya aplicado. Va aparte del entorno
+        # guardado para que la señal cuente como tomada con los mismos ajustes, hubiera el mercado que hubiera.
+        regimen_auto = str(params.get("_macro_automatico_regimen") or "") if macro_activo else ""
         modo_raw = str(params.get("modo_macro", "NORMAL")).strip().upper()
         sesgo_raw = str(params.get("sesgo_macro", "NEUTRAL")).strip().upper()
         pausa_noticia = bool(params.get("pausa_inmediata_noticia", False))
@@ -632,6 +635,8 @@ class SignalHistoryManager:
             partes_m = [f"{modo_etq} / {sesgo_etq}"]
             if mult_json is not None:
                 partes_m[0] += f" ({mult_json:.2f}x)"
+            if regimen_auto:
+                partes_m.append("Automático")
             if pausa_noticia:
                 partes_m.append("Pausa noticia")
             if eventos_activos:
@@ -771,8 +776,9 @@ class SignalHistoryManager:
             "contexto_macro": {
                 "activo": macro_activo,
                 "escena": escena_macro,
-                "modo": modo_raw,
-                "sesgo": sesgo_raw,
+                "modo": "NORMAL" if regimen_auto else modo_raw,
+                "sesgo": "NEUTRAL" if regimen_auto else sesgo_raw,
+                **({"regimen": regimen_auto, "regimen_sesgo": sesgo_raw} if regimen_auto else {}),
                 "mult_macro": mult_json,
                 "pausa_inmediata_noticia": pausa_noticia,
                 "alcance_pausa_noticia": alcance_pausa,
@@ -848,7 +854,7 @@ class SignalHistoryManager:
         metodo_r: str = "",
     ) -> str:
         """Firma canónica de la configuración con la que se tomó una señal (ajustes avanzados,
-        contexto macro —sin `mult_macro` derivado de la vela— y configuración de 1R/+R)."""
+        contexto macro —sin `mult_macro` ni el régimen automático, que salen de las velas— y configuración de 1R/+R)."""
         obj = None
         if isinstance(snap_raw, dict):
             obj = snap_raw
@@ -862,7 +868,7 @@ class SignalHistoryManager:
         if isinstance(obj, dict) and obj:
             cm = obj.get("contexto_macro")
             cm_norm = (
-                {k: v for k, v in cm.items() if k != "mult_macro"}
+                {k: v for k, v in cm.items() if k not in ("mult_macro", "regimen", "regimen_sesgo")}
                 if isinstance(cm, dict)
                 else {}
             )
@@ -1039,6 +1045,11 @@ class SignalHistoryManager:
             if isinstance(params, dict) and params
             else None
         )
+        if isinstance(params, dict) and params:
+            # 🤖 Con «Automático» se graba el mercado que había, no «Normal / Neutral».
+            from nucleo import macro_automatico
+
+            params = macro_automatico.aplicar(params, datos_mtf)
         claves_existentes: set[tuple[str, str, str, str]] = set()
         if isinstance(claves_suprimidas, (set, list, tuple)):
             claves_existentes.update(claves_suprimidas)

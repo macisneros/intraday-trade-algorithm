@@ -1,4 +1,6 @@
 from datetime import datetime
+import time
+
 import numpy as np
 import pandas as pd
 import yfinance as yf
@@ -6,6 +8,9 @@ import yfinance as yf
 from sync_scheduler import filtrar_velas_cerradas_intradia
 
 _MARKET_DATA_REV = 2
+# Si Yahoo no devuelve nada: pausa antes de repetir el lote y tope de la descarga uno a uno.
+_PAUSA_REINTENTO_S = 2.0
+_MAX_SEG_UNO_A_UNO = 15.0
 
 
 class YFinanceMultiTimeframeHandler:
@@ -104,8 +109,9 @@ class YFinanceMultiTimeframeHandler:
             base.append("SPY")
         return list(dict.fromkeys(base))
 
-    @staticmethod
+    @classmethod
     def _descargar_lote_yf(
+        cls,
         tickers_req: list[str],
         periodo: str,
         intervalo: str,
@@ -115,7 +121,6 @@ class YFinanceMultiTimeframeHandler:
         if not tickers_req:
             return pd.DataFrame()
         kwargs = {
-            "tickers": tickers_req,
             "period": periodo,
             "interval": intervalo,
             "group_by": "ticker",
@@ -125,22 +130,35 @@ class YFinanceMultiTimeframeHandler:
         if intervalo in ("5m", "15m", "1h"):
             kwargs["prepost"] = bool(usar_prepost)
 
-        usar_paralelo = bool(usar_threads) and len(tickers_req) > 1
+        if len(tickers_req) == 1:
+            return cls._descargar_yf(tickers_req, kwargs)
+        if usar_threads:
+            for intento in range(2):
+                if intento:
+                    time.sleep(_PAUSA_REINTENTO_S)
+                raw = cls._descargar_yf(tickers_req, kwargs)
+                if not raw.empty:
+                    return raw
+        # Uno a uno y con un tope de tiempo: si Yahoo no responde, cada activo tarda unos 10 s en fallar.
+        fin = time.monotonic() + _MAX_SEG_UNO_A_UNO
+        partes = []
+        for ticker in tickers_req:
+            if time.monotonic() >= fin:
+                break
+            raw = cls._descargar_yf([ticker], kwargs)
+            if not raw.empty:
+                partes.append(raw if isinstance(raw.columns, pd.MultiIndex) else pd.concat({ticker: raw}, axis=1))
+        return pd.concat(partes, axis=1, sort=True) if partes else pd.DataFrame()
+
+    @staticmethod
+    def _descargar_yf(tickers: list[str], kwargs: dict) -> pd.DataFrame:
         try:
-            raw = yf.download(**kwargs, threads=usar_paralelo)
-            if isinstance(raw, pd.DataFrame) and not raw.empty:
+            raw = yf.download(**{**kwargs, "tickers": tickers}, threads=len(tickers) > 1)
+            if isinstance(raw, pd.DataFrame) and not raw.dropna(how="all").empty:
                 return raw
         except Exception:
-            raw = pd.DataFrame()
-
-        if usar_paralelo:
-            try:
-                raw_fb = yf.download(**kwargs, threads=False)
-                if isinstance(raw_fb, pd.DataFrame) and not raw_fb.empty:
-                    return raw_fb
-            except Exception:
-                pass
-        return raw if isinstance(raw, pd.DataFrame) else pd.DataFrame()
+            pass
+        return pd.DataFrame()
 
     def descargar_intradia_mtf(
         self,
@@ -386,7 +404,8 @@ class YFinanceMultiTimeframeHandler:
         usar_prepost: bool,
     ) -> pd.DataFrame:
         df = cls._extraer_df_ticker(raw, ticker, unico)
-        if df.empty:
+        # Con varios activos, `_descargar_lote_yf` ya los pidió uno a uno.
+        if df.empty and unico:
             try:
                 kwargs = {
                     "period": periodo,

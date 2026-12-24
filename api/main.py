@@ -52,6 +52,8 @@ from api.rutas import grafico as rutas_grafico  # noqa: E402
 from api.rutas import mercado as rutas_mercado  # noqa: E402
 from api.rutas import notificaciones as rutas_notificaciones  # noqa: E402
 from api.rutas import portafolio as rutas_portafolio  # noqa: E402
+from api.rutas import portafolio_analisis as rutas_portafolio_analisis  # noqa: E402
+from api.rutas import portafolio_seguimiento as rutas_portafolio_seguimiento  # noqa: E402
 from api.rutas import posiciones as rutas_posiciones  # noqa: E402
 from api.rutas import presets as rutas_presets  # noqa: E402
 from api.rutas import radar as rutas_radar  # noqa: E402
@@ -142,6 +144,8 @@ def crear_app(precalcular_en_fondo: bool = False) -> FastAPI:
     aplicacion.include_router(rutas_volumen.router)
     aplicacion.include_router(rutas_notificaciones.router)
     aplicacion.include_router(rutas_portafolio.router)
+    aplicacion.include_router(rutas_portafolio_analisis.router)
+    aplicacion.include_router(rutas_portafolio_seguimiento.router)
     aplicacion.include_router(rutas_posiciones.router)
     aplicacion.include_router(rutas_presets.router)
     aplicacion.include_router(rutas_radar.router)

@@ -57,6 +57,44 @@ class TestApiAjustes(unittest.TestCase):
         foto = {"params": params, "estado_ui": {}, "firma_eval": "firma-vieja", "ntfy_tema": "x"}
         self.assertTrue(motor_estado.guardar_foto_config(foto))
 
+    def test_el_radar_se_puede_quedar_sin_activos(self):
+        self._guardar_foto()
+        with patch("api.rutas.ajustes._lanzar_recarga_velas_si_motor_detenido", return_value=False):
+            r = self.client.put("/api/ajustes", headers=_JSON, content=json.dumps({"compartidos": {"tickers": []}}))
+            self.assertEqual(r.status_code, 200, r.text)
+            # Guardado de verdad: no vuelve la lista por defecto al releerlo ni al restablecer lo demás.
+            self.assertEqual(config_persistencia.cargar_configuracion()["tickers"], [])
+            self.assertEqual(motor_estado.leer_foto_config()["params"]["tickers"], [])
+            config_escritura.restablecer_valores_por_defecto(conservar_tickers=True)
+            self.assertEqual(config_persistencia.cargar_configuracion()["tickers"], [])
+
+    def test_lo_que_sale_del_radar_deja_de_ser_favorito(self):
+        cfg = config_persistencia.cargar_configuracion()
+        cfg.update(tickers=["NVDA", "AAPL", "SMCI"], favoritos_ejecucion=["SMCI", "NVDA"])
+        config_persistencia.guardar_configuracion(cfg)
+        self.cfg_inicial = config_persistencia.cargar_configuracion()
+        self._guardar_foto()
+
+        def poner(**comp):
+            with patch("api.rutas.ajustes._lanzar_recarga_velas_si_motor_detenido", return_value=False):
+                r = self.client.put("/api/ajustes", headers=_JSON, content=json.dumps({"compartidos": comp}))
+            self.assertEqual(r.status_code, 200, r.text)
+            favs = config_persistencia.cargar_configuracion()["favoritos_ejecucion"]
+            foto = motor_estado.leer_foto_config()
+            self.assertEqual(foto["params"].get("favoritos_ejecucion"), favs)
+            return favs
+
+        self.assertEqual(poner(tickers=["SMCI", "AAPL", "NVDA"]), ["SMCI", "NVDA"])  # solo cambia el orden
+        self.assertEqual(poner(tickers=["AAPL", "NVDA"]), ["NVDA"])
+        self.assertEqual(poner(tickers=[]), [])
+        self.assertEqual(poner(tickers=["SMCI", "NVDA"]), [])  # al volver, sin la marca
+        self.assertEqual(poner(tickers=["SMCI", "NVDA", "AAPL"], favoritos_ejecucion=["SMCI"]), ["SMCI"])  # deshacer
+        # Una marca que ya estaba suelta de antes tampoco reaparece.
+        cfg = config_persistencia.cargar_configuracion()
+        cfg.update(tickers=["AAPL"], favoritos_ejecucion=["SMCI", "AAPL"])
+        config_persistencia.guardar_configuracion(cfg)
+        self.assertEqual(poner(tickers=["AAPL", "SMCI"]), ["AAPL"])
+
     def test_guarda_compartidos_sin_tocar_lo_demas(self):
         r = self.client.put(
             "/api/ajustes",
@@ -111,7 +149,7 @@ class TestApiAjustes(unittest.TestCase):
             headers=_JSON,
             content=json.dumps(
                 {
-                    "compartidos": {"capital": 10, "periodo": "2y", "ntfy_tema": "otro", "tickers": ["AAPL", "$$"]},
+                    "compartidos": {"capital": 0, "periodo": "2y", "ntfy_tema": "otro", "tickers": ["AAPL", "$$"]},
                     "stop": {"ratio_rr": 0.7},
                     "marco_stop": "1h",
                 }

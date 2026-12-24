@@ -1,4 +1,4 @@
-import type { FilaRadar } from '../api/tipos';
+import type { FilaRadar, PosicionBasico } from '../api/tipos';
 
 /** Lectura en lenguaje sencillo de una fila del Radar para el modo básico. */
 
@@ -120,6 +120,15 @@ export function dinero(valor: unknown): string {
   const t = texto(valor);
   return t === '—' || t.startsWith('$') ? t : `$${t}`;
 }
+
+/** De dónde es una operación (o varias): «1D», «4h y 1D», «1D (de un portafolio guardado)». */
+export function origenPosicion(lista: PosicionBasico[]): string {
+  const marcos = [...new Set(lista.map((p) => p.marco).filter(Boolean))].join(' y ');
+  return lista.some((p) => p.de_portafolio) ? `${marcos} (de un portafolio guardado)` : marcos;
+}
+
+/** Acciones que pueden faltar para dar el plan por completo. La misma regla que `tolerancia` (nucleo/partes_entrada.py). */
+export const toleranciaPlan = (total: number) => Math.min(0.01, 0.015 * total);
 
 /** Acciones: enteras tal cual; fraccionadas con 2 decimales (4 si es menos de una). */
 export function accionesTexto(n: number): string {

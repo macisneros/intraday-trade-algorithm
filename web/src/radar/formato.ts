@@ -99,6 +99,13 @@ export function estiloProbExito(valor: Valor): CSSProperties {
   return ROJO_FUERTE;
 }
 
+/** 💾 Portafolios guardados: lo que pide comprar en verde, lo que pide quitar en ámbar y el resto, sin llamar la atención. */
+function estiloQueHacer(valor: Valor): CSSProperties {
+  const txt = String(valor ?? '');
+  if (/^(Comprar|Vender|Recomprar|Sobra)/.test(txt)) return txt.startsWith('Comprar') ? { color: '#69f0ae', fontWeight: 700 } : AMBAR;
+  return { color: '#90a4ae' };
+}
+
 export function estiloCelda(
   columna: string,
   valor: Valor,
@@ -118,6 +125,8 @@ export function estiloCelda(
       return estiloContexto(valor);
     case 'Prob_1R':
       return estiloProbExito(valor);
+    case 'Qué hacer':
+      return estiloQueHacer(valor);
     case 'Entrada':
     case 'Salida':
       // Texto largo con el plan completo: columna ancha y en varias líneas.

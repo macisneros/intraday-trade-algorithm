@@ -1,10 +1,10 @@
 """📦 Pasar la información de la app de una instancia a otra con un solo CSV (`seccion,clave,valor`).
 
-Al exportar y al importar se elige qué partes. Las listas (operaciones, señales, Chunckies, alertas, eventos y avisos) se
+Al exportar y al importar se elige qué partes. Las listas (operaciones, señales, Chunckies, alertas, eventos, capturas y avisos) se
 combinan: se añade lo que falta y lo que ya había se queda. Los ajustes se reemplazan, y con los activos y favoritos se elige
 si añadirlos o reemplazarlos. Con las operaciones se elige si lo que ganaron o perdieron se suma al capital de aquí, y el
-capital del archivo es una parte más; si no se trae, la curva se recalcula con el de aquí. Todo se puede deshacer mientras la
-API siga abierta, y lo que cambies después de importar se queda.
+capital del archivo es una parte más; si no se trae, la curva se recalcula con el de aquí. Todo se puede deshacer hasta la
+siguiente importación, aunque se reinicie la app, y lo que cambies después de importar se queda.
 
 No viajan el tema de ntfy (ni ningún otro secreto), el Modo Replay ni lo que la app descarga sola (velas, calendario
 macro, sectores…). Este módulo NO importa streamlit.
@@ -12,19 +12,24 @@ macro, sectores…). Este módulo NO importa streamlit.
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
 import copy
 from datetime import datetime
 import io
 import json
+import logging
 import re
 import threading
 from typing import Callable
 
 import pandas as pd
 
+from escritura_atomica import escribir_texto_atomico
 from nucleo import (
+    ajustes_avanzados,
     ajustes_presets,
     capital_cuenta,
+    capturas_portafolio,
     config_escritura,
     config_persistencia,
     config_por_marco,
@@ -34,6 +39,7 @@ from nucleo import (
     ticker_cache_disco,
 )
 from nucleo.presets_manager import SECCIONES_PRESET, PresetManager
+from nucleo.seguimiento_portafolio import MARCOS_LARGOS
 from positions_manager import TZ_NY, PositionManager
 from signal_history import COLUMNAS_HISTORIAL, SignalHistoryManager
 
@@ -51,8 +57,14 @@ SECCIONES: dict[str, str] = {
     "alertas": "🎯 Alertas de precio",
     "eventos": "📅 Eventos programados por ti",
     "senales": "📹 Señales grabadas",
+    "portafolios": "💾 Portafolios guardados",
     "notificaciones": "🔔 Historial de notificaciones",
 }
+
+# Lo que más ocupa y no cuenta para nada más: al exportar se elige desde cuándo. El Diario va siempre entero, porque de él
+# salen el capital y su curva.
+_CON_PERIODO = ("senales", "notificaciones")
+PERIODOS: dict[str, pd.DateOffset | None] = {"todo": None, "1a": pd.DateOffset(years=1), "3m": pd.DateOffset(months=3)}
 
 _SECRETAS = frozenset({"ntfy_tema"})
 _REPLAY = frozenset({"modo_replay", "replay_ts_iso", "replay_operaciones_ficticias"})
@@ -69,8 +81,12 @@ _TICKER = config_escritura._REGEX_TICKER
 PreciosDe = Callable[[list[str]], dict[str, float]]
 
 _LOCK = threading.Lock()
-# Lo que hizo la última importación, para poder deshacerla.
-_DESHACER: dict | None = None
+_log = logging.getLogger(__name__)
+
+
+_CLAVES_DESHACER = {
+    "operaciones", "senales", "notificaciones", "portafolios", "chunckies", "config", "listas", "borradas", "desde", "partes",
+}  # fmt: skip
 
 
 class ErrorImportacion(ValueError):
@@ -156,6 +172,7 @@ _UNIDADES = {
     "alertas": ("alerta", "alertas"),
     "eventos": ("evento", "eventos"),
     "senales": ("señal", "señales"),
+    "portafolios": ("portafolio", "portafolios"),
     "notificaciones": ("notificación", "notificaciones"),
 }
 
@@ -194,6 +211,8 @@ def _filas_exportar(elegidas: set[str]) -> dict[str, list[tuple[str, str, str]]]
             partes["senales"] = [
                 ("senal", s["id"], _json({k: v for k, v in s.items() if v != ""})) for s in txt.to_dict(orient="records")
             ]
+    if "portafolios" in elegidas:
+        partes["portafolios"] = [("portafolio", c["id"], _json(c)) for c in reversed(capturas_portafolio.listar())]
     if "notificaciones" in elegidas:
         partes["notificaciones"] = [
             ("notificacion", datetime.fromtimestamp(n["creada"], TZ_NY).isoformat(timespec="seconds"), _json(n))
@@ -202,32 +221,59 @@ def _filas_exportar(elegidas: set[str]) -> dict[str, list[tuple[str, str, str]]]
     return {s: partes[s] for s in SECCIONES if s in elegidas and partes.get(s)}
 
 
+def _dia(fila: tuple[str, str, str]) -> str:
+    """Día (NY) de una señal o notificación, o vacío si no se sabe."""
+    tipo, clave, valor = fila
+    return clave[:10] if tipo == "notificacion" else str(json.loads(valor).get("fecha_ny") or "")[:10]
+
+
+def _primer_dia(periodo: str) -> str:
+    atras = PERIODOS[periodo]
+    return "" if atras is None else (pd.Timestamp(datetime.now(TZ_NY).date()) - atras).strftime("%Y-%m-%d")
+
+
+def _del_periodo(filas: list[tuple[str, str, str]], periodo: str) -> list[tuple[str, str, str]]:
+    """Las de ese periodo y las que no tienen fecha."""
+    desde = _primer_dia(periodo)
+    return [f for f in filas if not (dia := _dia(f)) or dia >= desde] if desde else filas
+
+
 def _csv(filas: list[tuple[str, str, str]], cabecera: bool = True) -> str:
     return pd.DataFrame(filas, columns=COLUMNAS).to_csv(index=False, header=cabecera)
 
 
 def partes_exportables() -> list[dict]:
-    """Lo que se puede exportar ahora mismo: cuánto hay de cada cosa y cuánto ocuparía."""
-    salida = []
-    for sec, filas in _filas_exportar(set(SECCIONES)).items():
-        n = len(filas)
+    """Lo que se puede exportar ahora mismo: cuánto hay de cada cosa y cuánto ocuparía (con `periodos`, según desde cuándo)."""
+
+    def medida(sec: str, n: int, filas: list) -> dict:
+        detalle = _plural(n, *_UNIDADES[sec]) if sec in _UNIDADES else ""
+        return {"detalle": detalle, "bytes": len(_csv(filas, cabecera=False).encode("utf-8"))}
+
+    salida, partes = [], _filas_exportar(set(SECCIONES))
+    guardados = {clave for _, clave, _ in partes.get("portafolios") or []}
+    for sec, filas in partes.items():
+        n, enlazadas = len(filas), 0
         if sec in ("operaciones", "diario"):
-            n = len(_por_operacion([json.loads(v) for _, _, v in filas]))
+            grupos = _por_operacion([json.loads(v) for _, _, v in filas])
+            n, enlazadas = len(grupos), _enlaces(list(grupos.values()), guardados)
         elif sec == "activos":
             n = len([t for t in dict((k, v) for s, k, v in filas if s == "activos")["tickers"].split(",") if t.strip()])
-        salida.append(
-            {
-                "id": sec,
-                "etiqueta": SECCIONES[sec],
-                "detalle": _plural(n, *_UNIDADES[sec]) if sec in _UNIDADES else "",
-                "bytes": len(_csv(filas, cabecera=False).encode("utf-8")),
-            }
-        )
+        todo = medida(sec, n, filas)
+        parte = {"id": sec, "etiqueta": SECCIONES[sec], **todo}
+        if enlazadas:
+            parte["enlazadas"] = enlazadas
+        if sec in _CON_PERIODO:
+            parte["periodos"] = {}
+            for p in PERIODOS:
+                suyas = _del_periodo(filas, p)
+                parte["periodos"][p] = todo if len(suyas) == n else medida(sec, len(suyas), suyas)
+        salida.append(parte)
     return salida
 
 
-def exportar(secciones: list[str] | None = None) -> str:
-    """CSV con esas partes de la información de la app (todas si no se dice cuáles)."""
+def exportar(secciones: list[str] | None = None, periodo: str = "todo") -> str:
+    """CSV con esas partes de la información de la app (todas si no se dice cuáles). `periodo`: desde cuándo van las señales y
+    las notificaciones."""
     elegidas = set(SECCIONES if secciones is None else secciones) & set(SECCIONES)
     if not elegidas:
         raise ErrorImportacion("Elige al menos una parte para exportar.")
@@ -235,8 +281,8 @@ def exportar(secciones: list[str] | None = None) -> str:
         ("warren", "version", str(VERSION)),
         ("warren", "exportado", datetime.now(TZ_NY).strftime("%Y-%m-%d %H:%M NY")),
     ]
-    for parte in _filas_exportar(elegidas).values():
-        filas += parte
+    for sec, parte in _filas_exportar(elegidas).items():
+        filas += _del_periodo(parte, periodo) if sec in _CON_PERIODO else parte
     return _csv(filas)
 
 
@@ -277,6 +323,7 @@ def _datos_danados(datos: dict) -> int:
     """Filas que no se entienden (cortadas o tocadas con otro programa): no se traen, y se avisa."""
     malas = sum(_leer_objeto(v) is None for s in ("lista", "chunckie", "alerta", "evento", "notificacion") for _, v in datos.get(s) or [])
     malas += sum(_posicion_valida(_leer_objeto(v) or {}) is None for _, v in datos.get("posicion") or [])
+    malas += sum(not capturas_portafolio.valida(_leer_objeto(v) or {}) for _, v in datos.get("portafolio") or [])
     return malas + sum(not _senal_valida(_leer_objeto(v) or {}) for _, v in datos.get("senal") or [])
 
 
@@ -322,9 +369,16 @@ def _abierta(grupo: dict[str, dict]) -> bool:
     return any(p["estado"] == "ABIERTA" for p in grupo.values())
 
 
+def _le_falta_una_parte(nueva: dict[str, dict], mia: dict[str, dict]) -> bool:
+    """La operación es la misma, pero aquí borraste del Diario alguna de sus ventas."""
+    return set(mia) < set(nueva) and not _abierta(mia) and _misma({i: nueva[i] for i in mia}, mia)
+
+
 def _va_mas_avanzada(nueva: dict[str, dict], mia: dict[str, dict]) -> bool:
     """La del archivo es la misma operación pero posterior: cerrada aquí abierta, o con más ventas o compras (y sin que le falte
     ninguna de las de aquí)."""
+    if _le_falta_una_parte(nueva, mia):
+        return True
     if not set(mia) <= set(nueva) or not _abierta(mia):
         return False
     compras = [max(len(p.get("historial_scale_in") or []) for p in g.values()) for g in (nueva, mia)]
@@ -361,6 +415,26 @@ def _huella(grupo: dict[str, dict]) -> tuple:
     )  # fmt: skip
 
 
+def _portafolio_de(grupo: dict[str, dict], conocidos: set[str]) -> str:
+    """El portafolio guardado de esa operación; vacío si no tiene o si no es de los que hay aquí o vienen en el archivo."""
+    return next((p["portafolio_id"] for p in grupo.values() if p.get("portafolio_id") in conocidos), "")
+
+
+def _enlaces(grupos: list[dict[str, dict]], conocidos: set[str]) -> int:
+    """Cuántas de esas operaciones (reales) son de uno de esos portafolios."""
+    return sum(bool(_portafolio_de(g, conocidos)) and not any(p.get("ficticia") for p in g.values()) for g in grupos)
+
+
+def _enlazada(grupo: dict[str, dict], de: dict[str, dict], conocidos: set[str]) -> dict[str, dict] | None:
+    """Esa operación con el portafolio que tiene en `de`, y el marco en que allí se vigila; None si no hay nada que poner."""
+    cual = _portafolio_de(de, conocidos)
+    if not cual or cual == _portafolio_de(grupo, conocidos) or any(p.get("ficticia") for p in grupo.values()):
+        return None
+    marco = next((p["marco"] for p in de.values() if p.get("marco") in MARCOS_LARGOS), None)
+    corta = lambda p: marco and p["estado"] == "ABIERTA" and p.get("marco") not in MARCOS_LARGOS  # noqa: E731
+    return {i: {**copy.deepcopy(p), "portafolio_id": cual, **({"marco": marco} if corta(p) else {})} for i, p in grupo.items()}
+
+
 def _plan_operaciones(datos: dict, actuales: list[dict], capital: float) -> dict[str, dict]:
     validas = [p for p in (_posicion_valida(o) for _, o in _objetos(datos, "posicion")) if p]
     mias = _por_operacion(actuales)
@@ -374,28 +448,44 @@ def _plan_operaciones(datos: dict, actuales: list[dict], capital: float) -> dict
         if r not in suyas:
             solo_aqui.setdefault(_huella(g), []).append(r)
     conocidas = {p["id"]: capital_cuenta._usd(p) for p in validas if p["estado"] == "CERRADA"}
+    portafolios = {c["id"] for _, c in _objetos(datos, "portafolio") if capturas_portafolio.valida(c)}
+    guardados = capturas_portafolio.ids_guardados()
+    portafolios |= {p["portafolio_id"] for p in actuales if p.get("portafolio_id")} if guardados is None else guardados
     for raiz, grupo in suyas.items():
         plan = planes["operaciones" if _abierta(grupo) else "diario"]
         plan["total"] += 1
         ticker = next(iter(grupo.values()))["ticker"]
         if raiz not in mias:
             if iguales := solo_aqui.get(_huella(grupo)):
-                conocidas.update({i: capital_cuenta._usd(p) for i, p in mias[iguales.pop(0)].items()})
-                plan["repetidas"].append(ticker)
+                mia = iguales.pop(0)
+                conocidas.update({i: capital_cuenta._usd(p) for i, p in mias[mia].items()})
+                if not _portafolio_de(mias[mia], portafolios) and (con_el := _enlazada(mias[mia], grupo, portafolios)):
+                    plan["al_dia"][mia] = con_el
+                else:
+                    plan["repetidas"].append(ticker)
             else:
                 plan["nuevas"][raiz] = grupo
         elif _va_mas_avanzada(grupo, mias[raiz]):
-            plan["al_dia"][raiz] = grupo
-        elif not _misma(grupo, mias[raiz]) and not _va_mas_avanzada(mias[raiz], grupo):
-            plan["distintas"].append(ticker)
+            # Si solo le falta una parte, las que están aquí se quedan como las tienes.
+            nueva = {**grupo, **copy.deepcopy(mias[raiz])} if _le_falta_una_parte(grupo, mias[raiz]) else grupo
+            # Si aquí ya es de un portafolio, lo sigue siendo.
+            plan["al_dia"][raiz] = _enlazada(nueva, mias[raiz], portafolios) or nueva
+        else:
+            if not _misma(grupo, mias[raiz]) and not _va_mas_avanzada(mias[raiz], grupo):
+                plan["distintas"].append(ticker)
+            if not _portafolio_de(mias[raiz], portafolios) and (con_el := _enlazada(mias[raiz], grupo, portafolios)):
+                plan["al_dia"][raiz] = con_el
     for plan in planes.values():
-        for r, g in {**plan["nuevas"], **plan["al_dia"]}.items():
+        llegan = {**plan["nuevas"], **plan["al_dia"]}
+        # Las que llegan a su portafolio con esta parte (las que aquí ya son de uno, no).
+        plan["con_portafolio"] = [g for r, g in llegan.items() if not _portafolio_de(mias.get(r) or {}, portafolios)]
+        for r, g in llegan.items():
             plan["cierres"] += capital_cuenta.cierres_que_entran(g, mias.get(r) or {})
     # Una operación que borraste del Diario sigue contada en tu capital: si vuelve, no se suma otra vez.
     entran = [p for s in ("operaciones", "diario") for p in planes[s]["cierres"]]
     suyo = _plan_capital(datos, {"capital": ""})
     # Las que borraste con esta versión se recuerdan; las demás se reconocen por cómo encajan.
-    planes["recordadas"] = capital_cuenta.recordadas(entran)
+    planes["recordadas"], planes["faltan"] = capital_cuenta.recordadas(entran)
     sabidas = {t["id"] for t in planes["recordadas"]}
     otras = [p for p in entran if p["id"] not in sabidas]
     base, con_ellas = capital_cuenta.con_las_recordadas(actuales, entran, planes["recordadas"], capital)
@@ -403,7 +493,7 @@ def _plan_operaciones(datos: dict, actuales: list[dict], capital: float) -> dict
         base, otras, validas, con_ellas, misma_cuenta=suyo is not None and abs(suyo - capital) < capital_cuenta.CENTAVO
     )
     planes["quiza"] = capital_cuenta.quiza_contados(actuales, otras, validas) - set(planes["contados"])
-    planes["contados"].update({t["id"]: None for t in planes["recordadas"] if not t["restada"]})
+    planes["contados"].update({i: None for i, falta in planes["faltan"].items() if abs(falta) < capital_cuenta.CENTAVO})
     # Si aquí hay cierres que el archivo no conoce, su capital no los cuenta.
     reales = [p for p in actuales if capital_cuenta._cuenta(p)]
     planes["cierres_solo_aqui"] = sum(conocidas.get(p["id"]) != capital_cuenta._usd(p) for p in reales)
@@ -448,11 +538,15 @@ def _plan_activos(datos: dict, mapa: dict[str, str], modo: str) -> dict:
     vienen = {k: [t for t in _lista(v) if _TICKER.match(t)] for k, v in datos.get("activos") or [] if k in _CLAVES_ACTIVOS}
     cambios, movs = {}, []
     for k, nombre in zip(_CLAVES_ACTIVOS, ("Activos", "Favoritos")):
-        # El Radar no puede quedarse vacío; los favoritos sí.
+        # Un archivo sin activos no vacía tu Radar; los favoritos sí se pueden quedar sin ninguno.
         if k not in vienen or (k == "tickers" and not vienen[k]):
             continue
         mios = _lista(mapa.get(k, ""))
         final = juntar(mios, vienen[k])
+        if k == "favoritos_ejecucion" and "tickers" in cambios:
+            # Un favorito que no está en el Radar no se ve: no se queda guardado.
+            quedan, estaban = set(_lista(cambios["tickers"])), set(_lista(mapa.get("tickers", "")))
+            final = [t for t in final if t in quedan and (t in estaban or t in vienen[k])]
         if final == mios:
             continue
         cambios[k] = ", ".join(final)
@@ -661,6 +755,9 @@ def _planes(datos: dict, precios_de: PreciosDe | None = None, secciones: set[str
         planes["eventos"] = _plan_eventos(datos, cfg)
     if pide("senales"):
         planes["senales"] = _plan_senales(datos, SignalHistoryManager.cargar_historial(estricto=True))
+    if pide("portafolios"):
+        vienen = [c for _, c in _objetos(datos, "portafolio")]
+        planes["portafolios"] = (len(vienen), capturas_portafolio.las_que_faltan(vienen))
     if pide("notificaciones"):
         vienen = [n for _, n in _objetos(datos, "notificacion")]
         planes["notificaciones"] = (len(vienen), historial_notificaciones.las_que_faltan(vienen))
@@ -673,8 +770,22 @@ def _cierres_que_suman(planes: dict, secciones) -> list[dict]:
     return [p for p in entran if p["id"] not in planes["contados"]]
 
 
-def _resultado(cierres: list[dict]) -> float:
-    return round(sum(capital_cuenta._usd(p) for p in cierres), 2)
+def _resultado(planes: dict, cierres: list[dict]) -> float:
+    """Lo que pasaría de ellos a tu capital."""
+    return round(sum(planes["faltan"].get(p["id"], capital_cuenta._usd(p)) for p in cierres), 2)
+
+
+def _avisos_capital(planes: dict, plan: dict, suman: list[dict]) -> list[str]:
+    """Lo que tu capital ya cuenta de los cierres que entran en esa parte."""
+    avisos, varias = [], max(len(plan["nuevas"]), len(plan["cierres"]))
+    if n := len(plan["cierres"]) - len(suman):
+        avisos.append("tu capital ya cuenta " + (str(n) if n < varias else "esta" if n == 1 else "estas"))
+    if n := sum(p["id"] in planes["quiza"] for p in suman):
+        avisos.append("puede que tu capital ya " + (f"cuente {n}" if n < varias else "la cuente" if n == 1 else "las cuente"))
+    if any(not t["restada"] and abs(planes["faltan"][t["id"]]) >= capital_cuenta.CENTAVO for t in planes["recordadas"]):
+        if {t["id"] for t in planes["recordadas"] if not t["restada"]} & {p["id"] for p in suman}:
+            avisos.append("tu capital ya cuenta el resultado de antes")
+    return avisos
 
 
 def _propone_capital_del_archivo(planes: dict) -> bool:
@@ -696,16 +807,11 @@ def _resumen(planes: dict, datos: dict) -> list[dict]:
         unicos = list(dict.fromkeys(nombres))
         return ", ".join(unicos[:3]) + (f" y {len(unicos) - 3} más" if len(unicos) > 3 else "")
 
-    def suma(sec: str, total: int, nuevas: int, extra: str = "", distintas=(), repetidas=(), contadas: int = 0, quiza: int = 0) -> None:
+    def suma(sec: str, total: int, nuevas: int, extra: str = "", distintas=(), repetidas=(), avisos=()) -> None:
         if not total:
             return
         g = "o" if sec in ("chunckies", "eventos") else "a"
-        notas = []
-        if contadas:
-            notas.append("tu capital ya cuenta " + (str(contadas) if contadas < nuevas else "esta" if contadas == 1 else "estas"))
-        if quiza:
-            cuales_son = f"cuente {quiza}" if quiza < nuevas else "la cuente" if quiza == 1 else "las cuente"
-            notas.append(f"puede que tu capital ya {cuales_son}")
+        notas = [*avisos]
         if repetidas:
             notas.append(f"{_plural(len(repetidas), 'ya está apuntada', 'ya están apuntadas')} aquí ({cuales(repetidas)})")
         if distintas:
@@ -723,11 +829,11 @@ def _resumen(planes: dict, datos: dict) -> list[dict]:
         p = planes[sec]
         n, suman = len(p["al_dia"]), _cierres_que_suman(planes, (sec,))
         extra = _plural(n, "se pone al día", "se ponen al día") if n else ""
-        quiza = sum(x["id"] in planes["quiza"] for x in suman)
-        contadas = len(p["cierres"]) - len(suman)
-        suma(sec, p["total"], len(p["nuevas"]), extra, p["distintas"], p["repetidas"], contadas, quiza)
+        suma(sec, p["total"], len(p["nuevas"]), extra, p["distintas"], p["repetidas"], _avisos_capital(planes, p, suman))
         if suman:
-            filas[-1]["suma"] = _resultado(suman)
+            filas[-1]["suma"] = _resultado(planes, suman)
+        if enlazadas := _enlaces(p["con_portafolio"], {c["id"] for c in planes["portafolios"][1]}):
+            filas[-1]["enlazadas"] = enlazadas
     if planes["capital"] is not None:
         mio, suyo, n = float(planes["cfg"].get("capital") or 0.0), planes["capital"], planes["cierres_solo_aqui"]
         cambia = abs(mio - suyo) >= capital_cuenta.CENTAVO
@@ -752,6 +858,7 @@ def _resumen(planes: dict, datos: dict) -> list[dict]:
     ev, se = planes["eventos"], planes["senales"]
     suma("eventos", len(_objetos(datos, "evento")), len(ev["nuevos"]), distintas=ev["distintas"])
     suma("senales", se["total"], len(se["nuevas"]), distintas=se["distintas"])
+    suma("portafolios", planes["portafolios"][0], len(planes["portafolios"][1]))
     suma("notificaciones", planes["notificaciones"][0], len(planes["notificaciones"][1]))
     orden = list(SECCIONES)
     return sorted(filas, key=lambda f: orden.index(f["id"]))
@@ -762,7 +869,7 @@ def analizar(texto: str) -> dict:
     datos = _leer(texto)
     planes, n = _planes(datos), _datos_danados(datos)
     capital = float(planes["cfg"].get("capital") or 0.0)
-    suma = _resultado(_cierres_que_suman(planes, ("operaciones", "diario")))
+    suma = _resultado(planes, _cierres_que_suman(planes, ("operaciones", "diario")))
     del_archivo = planes["capital"] is not None and _propone_capital_del_archivo(planes)
     aviso = _plural(n, "dato del archivo está dañado y no se traerá", "datos del archivo están dañados y no se traerán")
     return {
@@ -789,7 +896,6 @@ def importar(
     """Trae solo esas partes del archivo. `precios_de(tickers)` da los últimos precios (alertas de precio).
     `modo_activos`: «anadir» los activos y favoritos a los de aquí o «reemplazar» los de aquí.
     `sumar_capital`: sumar al de aquí lo que ganaron o perdieron las operaciones que entran (si no se trae el del archivo)."""
-    global _DESHACER
     elegidas = {s for s in secciones if s in SECCIONES}
     if not elegidas:
         raise ErrorImportacion("Elige al menos una parte para importar.")
@@ -800,45 +906,50 @@ def importar(
         if "activos" in planes:
             planes["activos"] = planes["activos"][modo_activos]
         hecho: dict = {"operaciones": {}, "senales": [], "notificaciones": [], "chunckies": {}, "config": {}, "listas": {}}
+        hecho.update(portafolios=[], borradas=capital_cuenta.borradas(), desde=datetime.now(TZ_NY).isoformat())
+        partes = hecho["partes"] = ", ".join(etiqueta.split(" ", 1)[1] for s, etiqueta in SECCIONES.items() if s in elegidas)
+        if planes.get("capital") is not None and abs(planes["capital"] - float(planes["cfg"].get("capital") or 0.0)) < 0.005:
+            planes["capital"] = None  # Ya es el mismo.
         reemplaza_capital = planes.get("capital") is not None
         sumar = sumar_capital and not reemplaza_capital
         llegan = _cierres_que_suman(planes, elegidas) if sumar else []
-        if sumar and float(planes["cfg"].get("capital") or 0.0) + _resultado(llegan) < 1.0:
+        if sumar and float(planes["cfg"].get("capital") or 0.0) + _resultado(planes, llegan) < 1.0:
             raise ErrorImportacion(
-                f"Esas operaciones perdieron ${-_resultado(llegan):,.2f}, más que tu capital: elige «No cambiar mi capital»"
+                f"Esas operaciones perdieron ${-_resultado(planes, llegan):,.2f}, más que tu capital: elige «No cambiar mi capital»"
                 " o corrígelo antes en 💼 Gestión de Riesgo."
             )
-        _DESHACER = hecho
-
-        if elegidas & {"operaciones", "diario"}:
-            _importar_operaciones(datos, elegidas, hecho, sumar=None if reemplaza_capital else sumar)
-        nuevas = planes["senales"]["nuevas"] if "senales" in elegidas else []
-        if nuevas:
-            with SignalHistoryManager.bloqueo_historial():
-                hist = SignalHistoryManager.cargar_historial(estricto=True)
-                df = pd.DataFrame(nuevas, columns=COLUMNAS_HISTORIAL)
-                SignalHistoryManager.guardar_historial(df if hist.empty else pd.concat([hist, df], ignore_index=True))
-            hecho["senales"] = [s["id"] for s in nuevas]
-        if "notificaciones" in elegidas:
-            hecho["notificaciones"] = historial_notificaciones.importar(planes["notificaciones"][1])
-        if planes.get("chunckies"):
-            with ajustes_presets._LOCK:
-                PresetManager._escribir_presets({**PresetManager.cargar_presets(), **planes["chunckies"]})
-            hecho["chunckies"] = planes["chunckies"]
-        claves = _importar_config(planes, hecho)
-        capital = float(config_persistencia.cargar_configuracion().get("capital") or 0.0)
-        ops = hecho["operaciones"].values()
-        sumado = round(sum(x["sumado"] for x in ops), 2)
-        vuelve = float(planes["cfg"].get("capital") or 0.0) - capital if reemplaza_capital else 0.0
-        if sumado or abs(vuelve) >= capital_cuenta.CENTAVO or any(x["cierres"] for x in ops):
-            hecho["capital"] = {
-                "vuelve": vuelve,
-                "queda": capital,
-                "desde": datetime.now(TZ_NY).isoformat(),
-                "descuadre": capital_cuenta.descuadre(PositionManager.cargar_posiciones()),
-            }
-
-    partes = ", ".join(etiqueta.split(" ", 1)[1] for s, etiqueta in SECCIONES.items() if s in elegidas)
+        with _recordando(hecho):
+            if elegidas & {"operaciones", "diario"}:
+                _importar_operaciones(datos, elegidas, hecho, sumar=None if reemplaza_capital else sumar)
+            nuevas = planes["senales"]["nuevas"] if "senales" in elegidas else []
+            if nuevas:
+                with SignalHistoryManager.bloqueo_historial():
+                    hist = SignalHistoryManager.cargar_historial(estricto=True)
+                    df = pd.DataFrame(nuevas, columns=COLUMNAS_HISTORIAL)
+                    SignalHistoryManager.guardar_historial(df if hist.empty else pd.concat([hist, df], ignore_index=True))
+                hecho["senales"] = [s["id"] for s in nuevas]
+            if "portafolios" in elegidas:
+                hecho["portafolios"] = capturas_portafolio.importar(planes["portafolios"][1])
+            if "notificaciones" in elegidas:
+                hecho["notificaciones"] = historial_notificaciones.importar(planes["notificaciones"][1])
+            if planes.get("chunckies"):
+                with ajustes_presets._LOCK:
+                    PresetManager._escribir_presets({**PresetManager.cargar_presets(), **planes["chunckies"]})
+                hecho["chunckies"] = planes["chunckies"]
+            claves = _importar_config(planes, hecho)
+            capital = float(config_persistencia.cargar_configuracion().get("capital") or 0.0)
+            ops = hecho["operaciones"].values()
+            sumado = round(sum(x["sumado"] for x in ops), 2)
+            vuelve = float(planes["cfg"].get("capital") or 0.0) - capital if reemplaza_capital else 0.0
+            if reemplaza_capital:
+                capital_cuenta.olvidar_borradas()
+            if sumado or abs(vuelve) >= capital_cuenta.CENTAVO or any(x["cierres"] for x in ops):
+                hecho["capital"] = {
+                    "vuelve": vuelve,
+                    "queda": capital,
+                    "desde": datetime.now(TZ_NY).isoformat(),
+                    "descuadre": capital_cuenta.descuadre(PositionManager.cargar_posiciones()),
+                }
     mensaje = f"✅ Importado: {partes}."
     if sumado:
         mensaje += f" 💰 Tu capital: ${capital:,.2f}, con lo que ganaron o perdieron esas operaciones."
@@ -848,7 +959,7 @@ def importar(
             f" ⚠️ {_plural(n, 'alerta quedó', 'alertas quedaron')} sin activar porque no se pudo comprobar su precio:"
             " puedes reactivarlas en 🎯 Alertas de precio."
         )
-    return {"ok": True, "claves": claves, "puede_deshacer": hay_deshacer(), "mensaje": mensaje}
+    return {"ok": True, "claves": claves, "deshacer": pendiente_de_deshacer(), "mensaje": mensaje}
 
 
 def _importar_operaciones(datos: dict, elegidas: set[str], hecho: dict, *, sumar: bool | None) -> None:
@@ -875,31 +986,34 @@ def _importar_operaciones(datos: dict, elegidas: set[str], hecho: dict, *, sumar
         quedan = [p for p in actuales if _raiz(p) not in grupos]
         orden = {pid: i for i, (pid, _) in enumerate(datos["posicion"])}
         llegan = sorted((p for g in grupos.values() for p in g.values()), key=lambda p: orden.get(p["id"], 0))
-        encajan: set[str] = set()
-        if sumar is None:
-            capital_cuenta.olvidar_borradas()
-        else:
-            apuntes = [t for t in planes["recordadas"] if t["id"] in entran]
-            encajan = capital_cuenta.encajar_importados(
-                [*quedan, *llegan], entran, sumar=sumar, contados=contados, apuntes=apuntes
-            )
+        apuntes = [t for t in planes["recordadas"] if t["id"] in entran]
+        encajan = capital_cuenta.encajar_importados(
+            [*quedan, *llegan], entran, sumar=sumar, contados=contados, apuntes=apuntes
+        )
         PositionManager.guardar_posiciones([*quedan, *llegan])
         final = _por_operacion(PositionManager.cargar_posiciones())
-        recordadas = {t["id"] for t in planes["recordadas"]}
         hecho["operaciones"] = {}
         for r in grupos:
             suyos = [p for i, p in final[r].items() if i in entran and i not in contados]
-            vuelven = [p for i, p in final[r].items() if i in encajan and (i not in contados or i in recordadas)]
             hecho["operaciones"][r] = {
                 "antes": antes.get(r, {}),
                 "despues": copy.deepcopy(final[r]),
-                # (id, cuándo, resultado, si se sumó a tu capital)
+                "ids": {i for i in final[r] if i in entran},
+                # (cuándo, lo que mueve el capital, lo que se sumó al de aquí)
                 "cierres": [
-                    (p["id"], capital_cuenta._hora_cierre(p).isoformat(), capital_cuenta._usd(p), bool(sumar) and p["id"] not in contados)
-                    for p in vuelven
+                    (capital_cuenta._hora_cierre(p).isoformat(), *encajan[i]) for i, p in final[r].items() if i in encajan
                 ],
-                "sumado": sum(capital_cuenta._usd(p) for p in suyos) if sumar else 0.0,
+                "sumado": _resultado(planes, suyos) if sumar else 0.0,
             }
+
+
+def _marcos_fijados(cfg: dict) -> dict[str, str]:
+    """Los ajustes de cada marco con todos los marcos, también los que solo enseñan los del marco a la vista."""
+    cfg = copy.deepcopy(cfg)
+    vigente = str(cfg.get("marco", ""))
+    ajustes_avanzados.fijar_otros_marcos(cfg, vigente)
+    ajustes_avanzados.aplicar_a_config(cfg, vigente, {}, marco_vigente=vigente)
+    return {k: _json(cfg.get(k) or {}) for k in (config_por_marco.CLAVE_CFG, config_por_marco.CLAVE_EVAL)}
 
 
 def _importar_config(planes: dict, hecho: dict) -> list[str]:
@@ -922,9 +1036,15 @@ def _importar_config(planes: dict, hecho: dict) -> list[str]:
             cfg["eventos_macro"] = [*eventos_macro.filas(cfg.get("eventos_macro")), *propios]
 
     _escribir_config(cambios, anadir if alertas or propios else None)
-    puesto = _mapa_config(config_persistencia.cargar_configuracion())
+    quedo = config_persistencia.cargar_configuracion()
+    puesto = _mapa_config(quedo)
     # El capital se deshace aparte: los cierres de después también lo mueven.
     hecho["config"] = {k: {"antes": planes["mapa"][k], "puesto": puesto[k]} for k in cambios if k != "capital"}
+    if planes.get("ajustes"):
+        # Un marco sin ajustes propios los recibe al tocar otro (`fijar_otros_marcos`): al deshacer vuelve a lo que enseñaba.
+        antes_f, puesto_f = _marcos_fijados(planes["cfg"]), _marcos_fijados(quedo)
+        for k in antes_f:
+            hecho["config"][k] = {"antes": planes["mapa"][k], "puesto": puesto[k], "fijados": [antes_f[k], puesto_f[k]]}
     hecho["alertas"] = [a["id"] for lista in alertas.values() for a in lista]
     hecho["eventos"] = [_clave_evento(e) for e in propios]
     if activos.get("listas"):
@@ -936,8 +1056,45 @@ def _importar_config(planes: dict, hecho: dict) -> list[str]:
     return sorted({*cambios, *alertas, *(["eventos_macro"] if propios else []), *(["tickers"] if alertas or hecho["operaciones"] else [])})
 
 
-def hay_deshacer() -> bool:
-    return bool(_DESHACER) and any(_DESHACER.values())
+def _ruta_deshacer():
+    return motor_estado.carpeta_motor() / "importacion_deshacer.json"
+
+
+def _guardar_deshacer(hecho: dict | None) -> None:
+    """Lo que hizo la última importación, para poder deshacerla también después de reiniciar la app."""
+    try:
+        # Los conjuntos y las tuplas quedan como listas.
+        escribir_texto_atomico(_ruta_deshacer(), json.dumps(hecho, ensure_ascii=False, default=sorted))
+    except (OSError, TypeError, ValueError) as exc:
+        _log.warning("No se pudo guardar cómo deshacer la importación: %s", exc)
+
+
+@contextmanager
+def _recordando(hecho: dict):
+    """Olvida la importación anterior y guarda lo que haga esta, aunque se quede a medias."""
+    _guardar_deshacer(None)
+    try:
+        yield
+    finally:
+        _guardar_deshacer(hecho)
+
+
+def _leer_deshacer() -> dict | None:
+    try:
+        d = json.loads(_ruta_deshacer().read_text(encoding="utf-8"))
+        if not isinstance(d, dict) or not _CLAVES_DESHACER <= set(d):
+            return None
+        d["eventos"] = [tuple(e) for e in d.get("eventos") or []]
+    except (OSError, ValueError, TypeError):
+        return None
+    # Lo demás solo sirve para deshacer esto.
+    return d if any(v for k, v in d.items() if k not in ("desde", "borradas", "partes")) else None
+
+
+def pendiente_de_deshacer() -> dict | None:
+    """Cuándo fue la última importación y qué trajo, si se puede deshacer."""
+    d = _leer_deshacer()
+    return {"desde": d["desde"], "partes": d["partes"]} if d else None
 
 
 def _volver(antes, puesto, ahora):
@@ -979,22 +1136,23 @@ def _deshacer_operaciones(d: dict) -> bool:
         grupos = _por_operacion(actuales)
         vuelven = {r: x["antes"] for r, x in d["operaciones"].items() if _sin_capital(grupos.get(r)) == _sin_capital(x["despues"])}
         quedan = [p for p in actuales if _raiz(p) not in vuelven]
-        # Una que borraste del Diario después también deja de contar en el capital.
-        fuera = [d["operaciones"][r] for r in vuelven]
-        cierres = [c[1:] for x in fuera for c in x["cierres"]]
+        # Las que borraste del Diario después también se deshacen, con lo que hizo el borrado.
+        fuera = [x for r, x in d["operaciones"].items() if r in vuelven or r not in grupos]
         a_mano = bool(capital) and capital_cuenta.cambiado_a_mano(actuales, capital)
-        despues, sumado = capital_cuenta.deshacer_borradas(
-            [c for r, x in d["operaciones"].items() if r not in grupos for c in x["cierres"]]
-        )
+        ids = {i for x in fuera for i in x["ids"]}
+        resto = capital_cuenta.revertir_borrados(quedan, ids, d["desde"])
         movido = not capital or capital_cuenta.al_deshacer_importacion(
             quedan,
-            [*cierres, *despues],
-            sum(x["sumado"] for x in fuera) + sumado,
+            [c for x in fuera for c in x["cierres"]],
+            sum(x["sumado"] for x in fuera),
             capital,
             a_mano=a_mano,
         )
         PositionManager.guardar_posiciones([*quedan, *(p for g in vuelven.values() for p in g.values())])
-        return not movido
+        if resto and not a_mano:
+            capital_cuenta._sumar_a_config(resto)
+        capital_cuenta.recuperar_borradas(d["borradas"], ids, olvidadas=movido)
+        return not movido or bool(resto and a_mano)
 
 
 def deshacer() -> dict:
@@ -1002,14 +1160,14 @@ def deshacer() -> dict:
 
     Lo que hayas cambiado después se respeta: una operación importada que ya moviste, un activo que añadiste, un ajuste que
     tocaste o lo que sumaron al capital los cierres de después."""
-    global _DESHACER
     with _LOCK:
-        if not hay_deshacer():
-            raise ErrorImportacion("No hay ninguna importación reciente para deshacer.")
-        d = _DESHACER
+        d = _leer_deshacer()
+        if d is None:
+            raise ErrorImportacion("No hay ninguna importación para deshacer.")
         capital_a_mano = _deshacer_operaciones(d)
         SignalHistoryManager.eliminar_senales_por_id(d["senales"])
         historial_notificaciones.borrar(*d["notificaciones"])
+        capturas_portafolio.borrar(*d["portafolios"])
         if d["chunckies"]:
             with ajustes_presets._LOCK:
                 mios = PresetManager.cargar_presets()
@@ -1017,7 +1175,10 @@ def deshacer() -> dict:
         ids, claves = set(d.get("alertas") or []), set(d.get("eventos") or [])
 
         ahora = _mapa_config(config_persistencia.cargar_configuracion()) if d["config"] else {}
-        vuelta = {k: _volver_texto(k, x["antes"], x["puesto"], ahora[k]) for k, x in d["config"].items()}
+        vuelta = {
+            k: x["antes"] if ahora[k] == x["puesto"] else _volver_texto(k, *(x.get("fijados") or (x["antes"], x["puesto"])), ahora[k])
+            for k, x in d["config"].items()
+        }
         tocados = any(ahora[k] != x["puesto"] for k, x in d["config"].items())
 
         def quitar(cfg: dict) -> None:
@@ -1029,6 +1190,8 @@ def deshacer() -> dict:
                 ):
                     if clave in vuelta:
                         cfg.update(copy.deepcopy(normalizar(cfg.get(clave)).get(cfg.get("marco"), {})))
+                if any(x.get("fijados") for x in d["config"].values()):
+                    ajustes_avanzados.fijar_otros_marcos(cfg, str(cfg.get("marco", "")))
             for k in ("alertas_precio_activas", "alertas_precio_disparadas"):
                 cfg[k] = [a for a in cfg.get(k) or [] if str(a.get("id")) not in ids]
             cfg["eventos_macro"] = [
@@ -1043,8 +1206,8 @@ def deshacer() -> dict:
                 if listas.get(n) == x["puesto"]:
                     listas = {**listas, n: x["antes"]} if x["antes"] else {k: v for k, v in listas.items() if k != n}
             ticker_cache_disco._escribir_payload_cache_disco({**payload, "listas_ui": listas})
-        _DESHACER = None
+        _guardar_deshacer(None)
     mensaje = "↩️ Importación deshecha."
     if capital_a_mano:
         mensaje += " Tu capital se queda como lo cambiaste después: revísalo en 💼 Gestión de Riesgo."
-    return {"ok": True, "claves": sorted({*d["config"], "tickers", "capital"}), "puede_deshacer": False, "mensaje": mensaje}
+    return {"ok": True, "claves": sorted({*d["config"], "tickers", "capital"}), "deshacer": None, "mensaje": mensaje}

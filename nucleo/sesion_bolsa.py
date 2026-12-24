@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, time as dt_time, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 NOMBRE_ARCHIVO = "calendario_macro.json"
 CIERRE_NORMAL = dt_time(16, 0)
@@ -63,6 +64,12 @@ def hora_cierre_extendido(fecha: date | datetime) -> dt_time:
     """Fin del horario extendido: cuatro horas después del cierre regular (20:00 un día normal)."""
     c = hora_cierre(fecha)
     return dt_time(min(c.hour + 4, 23), c.minute)
+
+
+def dia_sin_cerrar(dia: date, leido_en: float) -> bool:
+    """True si la vela diaria de ese día se descargó (`leido_en`, en segundos) antes de que cerrara la bolsa."""
+    ny = datetime.fromtimestamp(leido_en, ZoneInfo("America/New_York"))
+    return ny.date() < dia or (ny.date() == dia and ny.time() < hora_cierre(dia))
 
 
 def minutos(t: dt_time) -> int:

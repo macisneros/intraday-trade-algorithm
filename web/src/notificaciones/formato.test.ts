@@ -125,5 +125,11 @@ describe('notificaciones/formato', () => {
         ahoraMismoDia,
       ),
     ).toBe(true);
+    // «Otro día», con horas de NY (el aviso es de las 10:30), las dos incluidas.
+    const ese = (dia: string, hora_desde = '', hora_hasta = '') =>
+      coincideConFiltros(base, { ...FILTROS_INICIALES, fecha: 'Otro día', dia, hora_desde, hora_hasta });
+    expect([ese('2026-04-15'), ese('2026-04-14'), ese('2026-04-15', '10:30', '10:30'), ese('2026-04-15', '10:31'), ese('2026-04-15', '', '10:29')]).toEqual([
+      true, false, true, false, false,
+    ]);
   });
 });

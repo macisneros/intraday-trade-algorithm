@@ -33,14 +33,14 @@ function montar(marco = '5m', cierraEn = Date.now() / 1000 + 200) {
     });
   }));
   const comun = { columnas: COLUMNAS, umbralEspacioPct: 50, umbralEspacioAtr: 1.5 };
-  const ui = (clave: string) => (
+  const ui = (clave: string, enReplay = false) => (
     <MantineProvider>
-      <section aria-label="fav"><TablaRadar {...comun} etiqueta="Favoritos" filas={filas(['ORCL'])} barrido={{ marco, clave }} /></section>
+      <section aria-label="fav"><TablaRadar {...comun} etiqueta="Favoritos" filas={filas(['ORCL'])} barrido={{ marco, clave, enReplay }} /></section>
       <section aria-label="cuadro"><TablaRadar {...comun} etiqueta="Cuadro" filas={filas(['AAPL', 'ORCL', 'NVDA'])} barrido={{ marco, clave }} paginar /></section>
     </MantineProvider>
   );
   const r = render(ui('1'));
-  return { pedidos, otraClave: () => r.rerender(ui('2')) };
+  return { pedidos, otraClave: () => r.rerender(ui('2')), replay: (si: boolean) => r.rerender(ui('1', si)) };
 }
 
 describe('Barrido en las tablas del Radar', () => {
@@ -78,6 +78,20 @@ describe('Barrido en las tablas del Radar', () => {
     // Con otros ajustes sigue a la vista, pero atenuado.
     otraClave();
     expect(cuadro.getByRole('button', { name: 'Ver el barrido de NVDA en el gráfico' })).toHaveStyle({ opacity: '0.45' });
+  });
+
+  it('en Replay no se puede barrer y se esconde lo barrido; al volver a vivo sigue ahí', async () => {
+    const user = userEvent.setup();
+    const { pedidos, replay } = montar();
+    const fav = within(screen.getByRole('region', { name: 'fav' }));
+    await user.click(fav.getByRole('button', { name: '📏 Barrer 1 activo' }));
+    await fav.findByRole('button', { name: /barrido de ORCL/ });
+    replay(true);
+    expect(fav.getByRole('button', { name: '📏 Barrer 1 activo' })).toBeDisabled();
+    expect(fav.queryByText(/Si la vela cierra en/)).toBeNull();
+    replay(false);
+    expect(fav.getByRole('button', { name: /barrido de ORCL/ })).toBeInTheDocument();
+    expect(pedidos).toHaveLength(1);
   });
 
   it('se atenúa al cerrar la vela', async () => {

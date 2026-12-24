@@ -20,6 +20,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from api import turnos
 from api.lectura_segura import leer_con_reintento, leer_paquete_datos_vivo_seguro
 from api.rutas.ajustes import _exigir_origen_local
 from api.rutas.radar import _silenciar_avisos_streamlit, _unir_marcos
@@ -111,7 +112,7 @@ def limpiar_cache_senales() -> None:
         _CACHE_VELAS_CAL.clear()
 
 
-_LOCK_CALC_VELAS = threading.Lock()
+_LOCK_CALC_VELAS = turnos.Turno()
 
 
 def velas_calibracion_en_cache(

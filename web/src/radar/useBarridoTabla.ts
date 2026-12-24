@@ -5,9 +5,8 @@ import type { BarridoActivo } from '../api/tipos';
 interface Guardado {
   a: BarridoActivo;
   marco: string;
-  /** Ajustes e instante de Replay con los que se calculó. */
+  /** Ajustes con los que se calculó. */
   clave: string;
-  enReplay: boolean;
 }
 
 export interface ResultadoBarrido {
@@ -36,7 +35,7 @@ export function useBarridoTabla(marco: string, clave: string) {
   // Al cerrar la vela, sus resultados se atenúan solos.
   useEffect(() => {
     const proximos = Object.values(guardados)
-      .filter((g) => !g.enReplay && g.a.cierra_en !== null && g.a.cierra_en * 1000 > Date.now())
+      .filter((g) => g.a.cierra_en !== null && g.a.cierra_en * 1000 > Date.now())
       .map((g) => g.a.cierra_en! * 1000);
     if (!proximos.length) return;
     const id = window.setTimeout(() => setAhora(Date.now()), Math.min(...proximos) - Date.now() + 200);
@@ -59,8 +58,9 @@ export function useBarridoTabla(marco: string, clave: string) {
           setError(r.motivo || 'No se pudo calcular el barrido.');
           return;
         }
+        if (r.en_replay) return; // Se entró en Replay mientras barría.
         // Los de otras páginas se conservan mientras valgan.
-        setGuardados((prev) => ({ ...prev, ...Object.fromEntries(r.activos.map((a) => [a.ticker, { a, marco, clave, enReplay: r.en_replay }])) }));
+        setGuardados((prev) => ({ ...prev, ...Object.fromEntries(r.activos.map((a) => [a.ticker, { a, marco, clave }])) }));
         const hora = new Date().toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
         setInfo({ marco, texto: `Vela ${r.horario} · calculado a las ${hora}` });
       } catch (e) {
@@ -78,8 +78,8 @@ export function useBarridoTabla(marco: string, clave: string) {
       if (!g || g.marco !== marco) return null;
       const caducado =
         g.clave !== clave
-          ? 'Cambiaron los ajustes o el instante de Replay'
-          : !g.enReplay && g.a.cierra_en !== null && g.a.cierra_en * 1000 <= ahora
+          ? 'Cambiaron los ajustes o los datos'
+          : g.a.cierra_en !== null && g.a.cierra_en * 1000 <= ahora
             ? `La vela ${g.a.horario} ya cerró`
             : '';
       return { a: g.a, caducado };

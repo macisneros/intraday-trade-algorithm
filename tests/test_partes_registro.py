@@ -1,0 +1,244 @@
+"""🪜 Entradas por partes: qué parte toca según lo que compraste de verdad, a qué precio y en qué marco."""
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+import pandas as pd
+
+from api.main import app
+from nucleo import entrada_escalonada, motor_estado, partes_entrada
+from nucleo.posiciones_vista import extraer_plan_ticker_desde_tablero
+from positions_manager import TZ_NY, PositionManager
+
+
+def _velas(filas: list[tuple[str, float, float, float, float]]) -> pd.DataFrame:
+    return pd.DataFrame(
+        [{"Open": o, "High": h, "Low": l, "Close": c} for _, o, h, l, c in filas],
+        index=pd.DatetimeIndex([pd.Timestamp(t, tz="America/New_York") for t, *_ in filas]),
+    )
+
+
+def _plan(acciones: float = 10, fraccionadas: bool = False) -> dict:
+    """3 partes a $100 con Stop en $95: 4 ahora, 3 si retrocede a $97.50 y 3 si la siguiente vela cierra sobre $100."""
+    return entrada_escalonada.sugerir_entrada(
+        direccion="COMPRA", precio=100, sl=95, r=5, acciones=acciones, fraccionadas=fraccionadas, regimen="LATERAL", prob_pct=40
+    )
+
+
+def _pos(compradas: float, marco: str = "5m", *, plan: dict | None = None, precio=None, sl=None, entradas=(1,)) -> dict:
+    guardado = partes_entrada.plan_para_posicion(plan or _plan(), "LONG", precio, sl)
+    return {
+        "marco": marco, "entrada_ts": "2026-12-22T10:00:00-05:00", "precio_entrada": precio or 100.0,
+        "plan_entrada": {**guardado, "acciones_compradas": compradas, "entradas": list(entradas)},
+    }
+
+
+TOCA = _velas([("2026-12-22 10:05", 100, 100.5, 97, 97.2)])
+SUBE = _velas([("2026-12-22 10:05", 100, 101.5, 99.9, 101)])
+
+
+def _toca(pos: dict, *args, **kw) -> tuple | None:
+    s = partes_entrada.estado_partes(pos, *args, **kw)["siguiente"]
+    return (s["parte"], s["acciones"]) if s else None
+
+
+class TestPartes(unittest.TestCase):
+    def test_quedarse_corto_en_la_parte_1_no_tapa_las_demas(self) -> None:
+        self.assertEqual(_toca(_pos(4), TOCA), (2, 3.0))
+        self.assertEqual(_toca(_pos(3), TOCA), (2, 4.0))  # con lo que faltó de la primera
+        self.assertEqual(_toca(_pos(4.85, plan=_plan(12.17, True)), TOCA), (2, 3.669))
+        self.assertEqual(_toca(_pos(3), pd.DataFrame()), (1, 1.0))  # sin otra que toque, sigue siendo la primera
+
+    def test_la_parte_3_antes_que_la_2_no_se_vuelve_a_pedir(self) -> None:
+        self.assertEqual(_toca(_pos(4), SUBE), (3, 3.0))
+        est = partes_entrada.estado_partes(_pos(7, entradas=(1, 3)), SUBE)
+        self.assertEqual([t["estado"] for t in est["tramos"]], ["entrada", "esperando", "entrada"])
+
+    def test_retroceso_dentro_de_la_vela_de_entrada(self) -> None:
+        for marco, inicio in (("4h", "2026-12-22 09:30"), ("1D", "2026-12-22 00:00"), ("1W", "2026-12-21 00:00")):
+            vela = _velas([(inicio, 100, 101, 97, 97.2)])
+            self.assertIsNone(_toca(_pos(4, marco), vela))
+            self.assertEqual(_toca(_pos(4, marco), vela, None, TOCA), (2, 3.0), marco)
+            # Un mínimo anterior a tu compra no cuenta.
+            antes = _velas([("2026-12-22 09:35", 98, 99, 97, 98), ("2026-12-22 10:05", 100, 100.5, 99.5, 100)])
+            self.assertIsNone(_toca(_pos(4, marco), vela, None, antes))
+
+    def test_entrada_anterior_a_las_velas_de_5m(self) -> None:
+        dias = _velas([("2026-12-23 00:00", 100, 100.5, 97, 97.2), ("2026-12-24 00:00", 97.5, 99, 97.6, 98)])
+        finas = _velas([("2026-12-24 09:30", 98, 99, 97.6, 98)])
+        self.assertEqual(_toca(_pos(4, "1D"), dias, None, finas), (2, 3.0))
+
+
+class TestPrecioReal(unittest.TestCase):
+    def _precios(self, precio, sl, direccion="LONG", plan=None) -> list[float]:
+        return [t["precio"] for t in partes_entrada.plan_para_posicion(plan or _plan(), direccion, precio, sl)["tramos"]]
+
+    def test_los_niveles_se_cuentan_desde_tu_precio(self) -> None:
+        self.assertEqual(self._precios(100, 95), [100, 97.5, 100])
+        self.assertEqual(self._precios(100.4, 95), [100.4, 97.5, 100.4])  # el nivel sigue valiendo
+        self.assertEqual(self._precios(97, 95), [97, 96, 97])  # compraste por debajo: medio R de tu precio
+        self.assertEqual(self._precios(100, 98), [100, 99, 100])  # el nivel quedaba detrás del Stop
+        self.assertEqual(self._precios(97, None), [97, 94.5, 97])  # sin Stop, la misma distancia
+        self.assertEqual(self._precios(None, None), [100, 97.5, 100])
+        venta = entrada_escalonada.sugerir_entrada(
+            direccion="VENTA", precio=100, sl=105, r=5, acciones=10, regimen="LATERAL", prob_pct=40
+        )
+        self.assertEqual(self._precios(103, 105, "SHORT", venta), [103, 104, 103])
+        self.assertIn("por debajo de $103.00", partes_entrada.plan_para_posicion(venta, "SHORT", 103, 105)["tramos"][2]["cuando"])
+
+    def test_ni_mejora_mas_cara_ni_a_favor_perdiendo(self) -> None:
+        barata = _velas([("2026-12-22 10:05", 96.9, 97.2, 96.8, 97.1)])
+        self.assertEqual(_toca(_pos(4, precio=96.9, sl=95), barata), (3, 3.0))
+        cara = _velas([("2026-12-22 10:05", 103, 103.2, 100.8, 101)])
+        self.assertIsNone(_toca(_pos(4, precio=103, sl=95), cara))
+
+
+class TestRegistro(unittest.TestCase):
+    """El alta desde el Radar y a mano, con archivos y precios de mentira."""
+
+    PARAMS = {
+        "marco": "5m", "capital": 25000.0, "riesgo_pct": 0.05, "exposicion_max_pct": 100.0,
+        "permitir_fraccionadas": True, "gestion_riesgo_activa": True, "tickers": ["PG"],
+    }
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.ahora = datetime(2026, 12, 23, 11, 6, tzinfo=TZ_NY)
+        env = {
+            "TRADING_CONFIG_CSV": "user_config.csv", "TRADING_DB_PATH": "senales.db", "TRADING_SIGNALS_CSV": "senales.csv",
+            "TRADING_MOTOR_DIR": ".motor", "TRADING_NTFY_DIR": ".ntfy", "TRADING_POSITIONS_JSON": "user_positions.json",
+            "TRADING_PRESETS_JSON": "user_presets.json", "TRADING_TICKER_CACHE_JSON": ".ticker_cache.json",
+        }
+        velas = _velas([("2026-12-23 11:00", 100, 100.5, 99.5, 100)])
+        paquete = {"tickers": ["PG"], "intra": {"PG": {"5m": velas}}, "diario": {}}
+        for p in (
+            patch.dict(os.environ, {k: str(self.base / v) for k, v in env.items()}),
+            patch("api.lectura_segura.leer_paquete_datos_vivo_seguro", return_value=(None, paquete)),
+            patch("nucleo.market_service.MarketDataService.obtener_referencia_precio_fecha", return_value=None),
+            patch("api.rutas.posiciones._contexto_radar", return_value={"veredicto": "COMPRA"}),
+            patch.object(PositionManager, "ahora_ny", side_effect=lambda: self.ahora),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        self.ajustes()
+        self.cliente = TestClient(app)
+
+    def ajustes(self, **cambios) -> None:
+        motor_estado.guardar_foto_config({"params": {**self.PARAMS, **cambios}, "estado_ui": {}, "ntfy_tema": ""})
+
+    def alta(self, **campos) -> dict:
+        r = self.cliente.post("/api/posiciones", json={
+            "origen": "radar", "ticker": "PG", "direccion": "LONG", "precio_entrada": 100, "cantidad": 4, "sl": 95,
+            "marco": "5m", "permitir_fuera_mercado": True, "permitir_duplicado": True, **campos,
+        })
+        self.assertEqual(r.status_code, 201, r.text)
+        return PositionManager.cargar_posiciones()[-1]
+
+    def niveles(self, pos: dict) -> list[float]:
+        return [t["precio"] for t in pos["plan_entrada"]["tramos"]]
+
+    def test_desde_el_radar_cuenta_desde_ahora_y_a_tu_precio(self) -> None:
+        pos = self.alta(entrada_ts="2026-12-23T10:00:00-05:00", precio_entrada=97, plan_entrada=_plan())
+        self.assertEqual(pos["entrada_ts"], "2026-12-23T11:00:00-05:00")
+        self.assertEqual(self.niveles(pos), [97, 96, 97])
+        self.assertEqual(pos["contexto_entrada"]["veredicto"], "COMPRA")
+
+    def test_una_entrada_antigua_a_mano_no_lleva_la_senal_de_hoy(self) -> None:
+        self.assertFalse(self.alta(origen="manual", entrada_ts="2026-12-21T10:00:00").get("contexto_entrada"))
+        self.assertTrue(self.alta(origen="manual", entrada_ts="2026-12-23T10:55:00").get("contexto_entrada"))
+
+    def test_corregir_precio_o_stop_mueve_las_partes_que_faltan(self) -> None:
+        pid = self.alta(plan_entrada=_plan())["id"]
+        self.assertEqual(self.niveles(PositionManager.actualizar_posicion(pid, precio_entrada=97)), [97, 96, 97])
+        pid = self.alta(plan_entrada=_plan())["id"]
+        self.assertEqual(self.niveles(PositionManager.actualizar_posicion(pid, sl=98)), [100, 99, 100])
+        self.assertEqual(self.niveles(PositionManager.actualizar_posicion(pid, nota="x")), [100, 99, 100])
+
+    def test_completar_una_entrada_fraccionada_con_las_fraccionadas_apagadas(self) -> None:
+        pid = self.alta(cantidad=4.87, plan_entrada=_plan(12.17, True))["id"]
+        self.ajustes(permitir_fraccionadas=False)
+        for acciones, parte in ((3.65, 2), (3, 3)):
+            r = self.cliente.post("/api/posiciones", json={
+                "origen": "radar", "ticker": "PG", "direccion": "LONG", "precio_entrada": 100, "cantidad": acciones,
+                "permitir_fuera_mercado": True, "promediar_pos_id": pid, "parte_plan": parte,
+            })
+            self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual(PositionManager.cargar_posiciones()[-1]["cantidad"], 11.52)
+        # Una que es de acciones enteras sigue sin admitir fracciones.
+        entera = self.alta()["id"]
+        r = self.cliente.post("/api/posiciones", json={
+            "origen": "radar", "ticker": "PG", "direccion": "LONG", "precio_entrada": 100, "cantidad": 1.5,
+            "permitir_fuera_mercado": True, "promediar_pos_id": entera,
+        })
+        self.assertEqual(r.status_code, 422)
+
+    def test_la_vista_dice_los_festivos_y_los_cierres_tempranos(self) -> None:
+        (self.base / ".motor").mkdir(exist_ok=True)
+        (self.base / ".motor" / "calendario_macro.json").write_text(
+            json.dumps({"festivos": {"2026-12-25": "Navidad"}, "cierres": {"2026-12-24": "13:00"}}), encoding="utf-8"
+        )
+        horario = self.cliente.get("/api/posiciones/vista").json()["horario_mercado"]
+        self.assertEqual((horario["festivos"], horario["cierres"]), (["2026-12-25"], {"2026-12-24": "13:00"}))
+
+    def test_sin_capital_libre_no_propone_acciones(self) -> None:
+        velas = _velas([(f"2026-12-23 {h}:{m:02d}", 100, 101, 99, 100) for h in (10, 11) for m in range(0, 60, 5)])
+        velas["ATR"] = 1.0
+        datos = {"PG": {"5m": velas}}
+        ocupa = {"id": "x", "ticker": "KO", "estado": "ABIERTA", "direccion": "LONG", "precio_entrada": 100.0, "cantidad": 250.0}
+        for abiertas, params in (([ocupa], self.PARAMS), ([{**ocupa, "cantidad": 249.5}], {**self.PARAMS, "permitir_fraccionadas": False})):
+            plan = extraer_plan_ticker_desde_tablero("PG", None, datos, params, posiciones_abiertas=abiertas)
+            self.assertEqual(plan["cantidad"], 0.0)
+            self.assertGreater(plan["sl"], 0)
+        self.assertGreater(extraer_plan_ticker_desde_tablero("PG", None, datos, self.PARAMS, posiciones_abiertas=[])["cantidad"], 0)
+
+    def test_antes_de_abrir_la_operacion_es_de_hoy(self) -> None:
+        self.ahora = datetime(2026, 12, 24, 9, 29, tzinfo=TZ_NY)
+        campos = {"entrada_ts": "2026-12-23T11:00:00-05:00"}
+        self.assertEqual(self.alta(**campos)["entrada_ts"], "2026-12-24T09:29:00-05:00")
+        r = self.cliente.post("/api/posiciones", json={
+            "origen": "radar", "ticker": "PG", "direccion": "LONG", "precio_entrada": 100, "cantidad": 3, "sl": 95,
+            "marco": "5m", **campos,
+        })
+        self.assertEqual(r.status_code, 422, r.text)  # Sin «Habilitar operación fuera de mercado».
+
+    def test_la_misma_suma_no_se_apunta_dos_veces(self) -> None:
+        pos = self.alta()
+        self.alta(cantidad=3, promediar_pos_id=pos["id"], tenia=4)
+        r = self.cliente.post("/api/posiciones", json={
+            "origen": "radar", "ticker": "PG", "direccion": "LONG", "precio_entrada": 100, "cantidad": 3, "marco": "5m",
+            "promediar_pos_id": pos["id"], "tenia": 4,
+        })
+        self.assertEqual((r.status_code, PositionManager.cargar_posiciones()[0]["cantidad"]), (409, 7.0))
+
+    def test_la_propuesta_cabe_siempre_en_tu_riesgo(self) -> None:
+        for precio, atr in ((0.35, 0.001), (1.0853, 0.003), (93.6, 0.8), (69.91, 0.27), (461.81, 7.9)):
+            velas = _velas([("2026-12-23 11:00", precio, precio, precio, precio)])
+            velas["ATR"] = atr
+            for fraccionadas in (True, False):
+                params = {**self.PARAMS, "capital": 22792.72, "riesgo_pct": 0.005, "permitir_fraccionadas": fraccionadas}
+                for direccion in ("LONG", "SHORT"):
+                    with self.subTest(precio=precio, fraccionadas=fraccionadas, direccion=direccion):
+                        p = extraer_plan_ticker_desde_tablero(
+                            "PG", None, {"PG": {"5m": velas}}, params, direccion_override=direccion, posiciones_abiertas=[]
+                        )
+                        datos = {"direccion": direccion, "precio_entrada": p["precio_entrada"], "cantidad": p["cantidad"], "sl": p["sl"]}
+                        self.assertGreater(p["cantidad"], 0)
+                        self.assertEqual(PositionManager.validar_niveles_posicion(**datos, tp=p["tp"]), [])
+                        errores, _ = PositionManager.validar_riesgo_y_capital_posicion(
+                            **datos, posiciones_abiertas=[], capital_cuenta=22792.72, riesgo_pct=0.005,
+                            exposicion_max_pct=100.0, permitir_fraccionadas=fraccionadas,
+                        )
+                        self.assertEqual(errores, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

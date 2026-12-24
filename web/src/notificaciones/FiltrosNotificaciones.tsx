@@ -1,12 +1,13 @@
-import { Button, Chip, Group, MultiSelect, Radio, Stack, Text, Tooltip } from '@mantine/core';
+import { Button, Chip, Group, MultiSelect, Radio, Stack, Text, TextInput, Tooltip } from '@mantine/core';
 import {
   FECHAS_FILTRO,
   MARCOS_TEMPORALES,
+  OTRO_DIA,
   TIPOS_NOTIFICACION,
   type FechaFiltro,
   type FiltrosNotificacionesState,
 } from '../api/tipos';
-import { hayFiltrosActivos } from './formato';
+import { claveDiaNy, hayFiltrosActivos } from './formato';
 
 export interface FiltrosNotificacionesProps {
   filtros: FiltrosNotificacionesState;
@@ -29,6 +30,7 @@ export function FiltrosNotificaciones({
   ).sort();
 
   const filtrando = hayFiltrosActivos(filtros);
+  const horasAlReves = Boolean(filtros.hora_desde && filtros.hora_hasta && filtros.hora_hasta < filtros.hora_desde);
 
   return (
     <Stack gap="sm">
@@ -103,7 +105,7 @@ export function FiltrosNotificaciones({
       <Radio.Group
         label="Fecha:"
         value={filtros.fecha}
-        onChange={(valor) => onChange({ ...filtros, fecha: valor as FechaFiltro })}
+        onChange={(valor) => onChange({ ...filtros, fecha: valor as FechaFiltro, ...(valor === OTRO_DIA ? { dia: filtros.dia || claveDiaNy(new Date()) } : {}) })}
         size="xs"
       >
         <Group mt={6} gap="md">
@@ -112,6 +114,37 @@ export function FiltrosNotificaciones({
           ))}
         </Group>
       </Radio.Group>
+      {filtros.fecha === OTRO_DIA ? (
+        <Group gap="xs" align="flex-end" wrap="wrap">
+          <TextInput
+            type="date"
+            size="xs"
+            label="Día (NY)"
+            value={filtros.dia ?? ''}
+            max={claveDiaNy(new Date())}
+            onChange={(e) => {
+              if (e.currentTarget.value) onChange({ ...filtros, dia: e.currentTarget.value });
+            }}
+          />
+          <TextInput
+            type="time"
+            size="xs"
+            label="Desde"
+            value={filtros.hora_desde ?? ''}
+            onChange={(e) => onChange({ ...filtros, hora_desde: e.currentTarget.value })}
+          />
+          <TextInput
+            type="time"
+            size="xs"
+            label="Hasta"
+            value={filtros.hora_hasta ?? ''}
+            onChange={(e) => onChange({ ...filtros, hora_hasta: e.currentTarget.value })}
+          />
+          <Text size="xs" c={horasAlReves ? 'red' : 'dimmed'} w="100%">
+            {horasAlReves ? '«Hasta» va antes que «Desde».' : 'Hora de Nueva York. Sin horas, el día entero.'}
+          </Text>
+        </Group>
+      ) : null}
 
       {filtrando && !ocultarQuitarFiltros && (
         <Button

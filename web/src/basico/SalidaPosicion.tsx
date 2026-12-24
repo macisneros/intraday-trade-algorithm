@@ -6,6 +6,19 @@ import { accionesTexto, dinero } from "./semaforo";
 export function SalidaPosicion({ pos }: { pos: PosicionBasico }) {
   const salida = pos.salida;
   if (!salida?.tramos.length) return null;
+  if (salida.sin_objetivo) {
+    const t = salida.tramos[0];
+    return (
+      <Card withBorder radius="sm" padding="xs" bg="dark.6">
+        <Text size="sm" fw={700}>
+          🏁 Cómo salir: sin objetivo
+        </Text>
+        <Text size="sm">
+          En +1R (<b>{dinero(t.precio)}</b>) sube el Stop a breakeven. Pon un objetivo (TP) para ver por dónde salir.
+        </Text>
+      </Card>
+    );
+  }
   const varias = salida.partes > 1;
   const linea = (t: TramoSalidaPos) => {
     if (t.estado === "omitida") return <>➖ {t.cuando}: no cerraste nada, solo subiste el Stop</>;

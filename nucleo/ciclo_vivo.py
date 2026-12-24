@@ -248,7 +248,12 @@ def descargar_datos(
         if faltan:
             # La descarga en lote a veces deja activos sin velas diarias (límite de Yahoo): un reintento
             # sin hilos. Sin 1D no hay niveles de ayer/semana/mes ni análisis en 1D para ese activo.
-            reintento = proveedor.descargar_diario_semanal(faltan, usar_threads=False, incluir_spy=False) or {}
+            # Si no llegó ninguno, Yahoo no responde: no se insiste hasta el siguiente ciclo.
+            reintento = (
+                proveedor.descargar_diario_semanal(faltan, usar_threads=False, incluir_spy=False) or {}
+                if nuevo or len(pedir) == 1
+                else {}
+            )
             diario.update({t: v for t, v in reintento.items() if "1D" in (v or {})})
             faltan = _sin_1d(faltan)
             if faltan:
@@ -362,9 +367,11 @@ def params_notif_de_marco(params: dict, marco: str) -> dict:
     señales y movimientos). Los del marco que se ve ya están en params."""
     if str(marco) == str(params.get("marco")):
         return params
-    from nucleo import config_por_marco
+    from nucleo import ajustes_notificaciones, config_por_marco
 
-    return {**params, **(config_por_marco.normalizar_ntfy(params.get(config_por_marco.CLAVE_NTFY)).get(str(marco)) or {})}
+    propio = config_por_marco.normalizar_ntfy(params.get(config_por_marco.CLAVE_NTFY)).get(str(marco))
+    # Sin ajustes propios vale lo que enseña la pantalla (p. ej. sus movimientos fuertes salen apagados).
+    return {**params, **(propio or ajustes_notificaciones.valores_de_marco(params, str(marco)))}
 
 
 def firma_notificaciones(foto: dict) -> str:

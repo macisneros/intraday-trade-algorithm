@@ -3,6 +3,7 @@ import type { NotificacionItem } from '../api/tipos';
 import { CuerpoNotificacion } from './CuerpoNotificacion';
 import { formatearHoraNy } from './formato';
 import { inferirTono, type TonoNotificacion } from './sonidos';
+import { TituloNotificacion } from './TituloNotificacion';
 
 const COLOR_BORDE_TONO: Record<TonoNotificacion, string> = {
   buy: '#00c853',
@@ -53,7 +54,7 @@ export function ToastsNotificaciones({ toasts, sidebarAbierto, onCerrar, onCerra
           >
             <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap">
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="notif-titulo">{item.titulo}</div>
+                <TituloNotificacion notificacion={item} onIr={() => onCerrar(item.id)} />
                 <CuerpoNotificacion notificacion={item} activosFiltro={[]} />
                 <div className="notif-hora" style={{ marginTop: '0.2rem' }}>
                   {formatearHoraNy(item.creada)}

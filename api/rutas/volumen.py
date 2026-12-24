@@ -14,7 +14,7 @@ from api.esquemas import ColumnaRadar, VolumenResponse
 from api.lectura_segura import leer_con_reintento, leer_paquete_datos_vivo_seguro
 from api.rutas.ajustes import _exigir_origen_local
 from api.rutas.config import normalizar_marco_o_404
-from api.rutas.radar import _cuadros_de_marco, _params_de_marco, _silenciar_avisos_streamlit, _unir_marcos
+from api.rutas.radar import AVISO_RADAR_VACIO, _cuadros_de_marco, _params_de_marco, _silenciar_avisos_streamlit, _unir_marcos
 from api.seguridad import sanear_json
 from nucleo import config_persistencia, motor_estado, premarket_datos
 from nucleo.cuadro_ejecucion import AYUDA_COLUMNAS_TABLA
@@ -78,7 +78,7 @@ def _etiqueta_espacio(params_m: dict) -> tuple[str, str]:
     else:
         ayuda = (
             f"Camino libre en múltiplos de **R** hacia **{etq}** antes del próximo soporte/resistencia clave "
-            f"(Gestión de Riesgo desactivada: **+R** tomado de **Objetivo (+R)** y **1R** con **{cfg['metodo_sl']}** en **5️⃣ Señales y Calibración**)."
+            f"(Gestión de Riesgo desactivada: **+R** tomado de **Objetivo (+R)** y **1R** con **{cfg['metodo_sl']}** en **Señales y Calibración**)."
         )
     return f"Espacio ({etq})", ayuda
 
@@ -159,6 +159,8 @@ def obtener_volumen(marco: str) -> VolumenResponse:
     scanner_df = IntradayScanner.generar_ranking_actividad({tk: datos_mtf[tk] for tk in tickers_vis if tk in datos_mtf})
     if not isinstance(scanner_df, pd.DataFrame):
         scanner_df = pd.DataFrame()
+    if not tickers_vis:
+        return _no_disponible(marco_norm, AVISO_RADAR_VACIO, datos_id=datos_id)
     if scanner_df.empty and cuadro_ind.empty:
         return _no_disponible(marco_norm, "No hay activos con velas para escanear.", datos_id=datos_id)
 

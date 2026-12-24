@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import csv
+from datetime import datetime
 import io
 import json
 import os
@@ -17,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from api.main import app
 from api.rutas import replay as rutas_replay
-from nucleo import capital_cuenta, config_persistencia, exportar_importar, historial_notificaciones, motor_estado, ticker_cache_disco
+from nucleo import capital_cuenta, capturas_portafolio, config_persistencia, exportar_importar, historial_notificaciones, motor_estado, ticker_cache_disco
 from nucleo.presets_manager import PresetManager
 from positions_manager import PositionManager
 from signal_history import COLUMNAS_HISTORIAL, SignalHistoryManager
@@ -61,21 +62,29 @@ def _senal(sid: str, ticker: str = "AAPL", **extra) -> dict:
     }  # fmt: skip
 
 
+_CAPTURA = {
+    "marco": "4h", "direccion": "Solo compras", "max_por_sector": 1, "incluir_indices": False,
+    "filas": [{"Ticker": "NVDA", "Sector": "Tecnología", "Veredicto": "COMPRA", "Confluencia": 6.0, "Precio": 100.0, "Riesgo $": 10.0}],
+    "gestion": {"capital": 1000.0, "riesgo_pct": 1.0, "ratio_rr": 2.0, "riesgo_total": 10.0, "riesgo_pct_cuenta": 1.0, "inversion_total": 200.0},
+}  # fmt: skip
+
+
 class TestApiDatos(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name)
         self.client = TestClient(app)
-        p = patch.object(exportar_importar, "_DESHACER", None)
-        p.start()
-        self.addCleanup(p.stop)
         # Nada de red: ni avisos, ni precios, ni descargas de velas.
         self.precios = {"NVDA": 150.0, "AAPL": 150.0}
         y = patch("api.rutas.datos._precio_hoy", side_effect=lambda t: self.precios.get(t))
         y.start()
         self.addCleanup(y.stop)
-        for ruta in ("nucleo.ntfy_transporte.requests.post", "nucleo.ciclo_vivo.publicar_velas_silencioso"):
+        for ruta in (
+            "nucleo.ntfy_transporte.requests.post",
+            "nucleo.ciclo_vivo.publicar_velas_silencioso",
+            "nucleo.market_service._descargar_diario_ref_yf_puro",
+        ):
             q = patch(ruta)
             q.start()
             self.addCleanup(q.stop)
@@ -112,6 +121,7 @@ class TestApiDatos(unittest.TestCase):
             )
             SignalHistoryManager.guardar_historial(pd.DataFrame([_senal("s1"), _senal("s2", "NVDA", operada=True)]))
             historial_notificaciones.registrar("Señales nuevas en 5m", "NVDA COMPRA", "movil")
+            capturas_portafolio.guardar(_CAPTURA)
             ticker_cache_disco.guardar_lista_ui_en_disco("grafico", ["ORCL"], activo="ORCL")
             r = self.client.get("/api/datos/exportar")
         self.assertEqual(r.status_code, 200)
@@ -145,6 +155,7 @@ class TestApiDatos(unittest.TestCase):
                 "chu": PresetManager.cargar_presets(),
                 "sen": SignalHistoryManager.cargar_historial()["id"].tolist(),
                 "avi": historial_notificaciones.exportar(),
+                "cap": capturas_portafolio.listar(),
                 "lis": ticker_cache_disco._leer_payload_cache_disco().get("listas_ui") or {},
             }
         )
@@ -169,7 +180,10 @@ class TestApiDatos(unittest.TestCase):
             self.assertEqual(resumen["activos"]["detalle"], "Activos: entran 3 y salen 1 · Favoritos: entran 1")
 
             r = self._importar(texto)
-            self.assertTrue(r["puede_deshacer"])
+            self.assertTrue(r["deshacer"]["partes"].startswith("Posiciones abiertas, Diario de operaciones cerradas, Capital"))
+            # Se guarda en disco: sigue ahí al reiniciar la app.
+            self.assertEqual(self.client.get("/api/datos/deshacer").json()["deshacer"], r["deshacer"])
+            self.assertTrue((Path(os.environ["TRADING_MOTOR_DIR"]) / "importacion_deshacer.json").is_file())
             tras = self._estado()
             self.assertEqual(tras["pos"], origen["pos"])
             self.assertEqual(tras["sen"], ["s1", "s2"])
@@ -372,9 +386,14 @@ class TestApiDatos(unittest.TestCase):
             self.assertEqual(self._deshacer(), "↩️ Importación deshecha.")
             cfg = config_persistencia.cargar_configuracion()
             self.assertEqual((cfg["capital"], cfg["tickers"], cfg["marco"]), (10100.0, ["SPY", "AAPL", "TSLA"], "5m"))
-            # El marco a la vista vuelve a sus ajustes y 1h conserva lo que se tocó después.
+            # El marco a la vista vuelve a sus ajustes, 1h conserva lo que se tocó después y los que no tenían ajustes
+            # propios (los recibieron al tocar 1h) vuelven a lo que enseñaban antes de importar.
             self.assertEqual(cfg["ratio_rr"], 2.0)
-            self.assertEqual({m: v["ratio_rr"] for m, v in cfg["config_por_marco"].items()}, {"5m": 2.0, "1h": 6.0})
+            otros = {"15m": 2.0, "1h": 6.0, "4h": 2.0, "1D": 2.0, "1W": 2.0}
+            self.assertEqual({m: v["ratio_rr"] for m, v in cfg["config_por_marco"].items()}, {"5m": 2.0, **otros})
+            # Y con lo mismo los evalúa el motor.
+            motor = {m: v["params"]["ratio_rr"] for m, v in cfg["eval_por_marco"].items()}
+            self.assertEqual({"5m": 2.0, **motor}, {"5m": 2.0, **otros})
             # Y el Diario no ve un ingreso que no existió.
             cerrada = PositionManager.cargar_posiciones()[0]
             self.assertEqual(cerrada["capital_cierre"]["antes"], 10000.0)
@@ -453,6 +472,104 @@ class TestApiDatos(unittest.TestCase):
             self._importar(texto)
             # Las dos iguales del archivo son dos compras: solo una estaba ya aquí.
             self.assertEqual([p["id"] for p in PositionManager.cargar_posiciones()], ["b1", "b4", "a2", "a3"])
+
+    def test_el_portafolio_de_una_operacion_no_se_pierde_ni_se_queda_sin_llegar(self):
+        with self.en("a"):
+            suyo = capturas_portafolio.guardar(_CAPTURA)["id"]
+            PositionManager.guardar_posiciones([
+                _pos("p1", cantidad=6, portafolio_id=suyo, marco="4h"), _cerrada("p1v", cantidad=4, es_parcial=True, posicion_origen_id="p1", portafolio_id=suyo),
+                _pos("p2", ticker="AAPL"), _pos("de_a", ticker="ORCL", portafolio_id=suyo, marco="1D"),
+            ])  # fmt: skip
+            texto = exportar_importar.exportar(["operaciones", "portafolios"])
+        de = lambda: {p["id"]: (p.get("portafolio_id"), p["marco"], p["cantidad"]) for p in PositionManager.cargar_posiciones()}  # noqa: E731
+        with self.en("b"):
+            mio = capturas_portafolio.guardar(_CAPTURA)["id"]
+            # p1, más atrasada y ya de un portafolio de aquí; p2, igual y sin ninguno en los dos; la de ORCL, apuntada a mano aquí.
+            PositionManager.guardar_posiciones([
+                _pos("p1", portafolio_id=mio, marco="1W"), _pos("p2", ticker="AAPL"), _pos("a_mano", ticker="ORCL", marco="5m", nota="mía"),
+            ])  # fmt: skip
+            antes = PositionManager.cargar_posiciones()
+            self.assertIn("2 se ponen al día", self._analizar(texto)["operaciones"]["detalle"])
+            self._importar(texto, ["operaciones", "portafolios"])
+            self.assertEqual(de(), {"p1": (mio, "4h", 6.0), "p1v": (mio, "5m", 4.0), "p2": (None, "5m", 10.0), "a_mano": (suyo, "1D", 10.0)})
+            self.assertEqual(next(p for p in PositionManager.cargar_posiciones() if p["id"] == "a_mano")["nota"], "mía")
+            # Otra vez ya no cambia nada, y al deshacer vuelve como estaba.
+            self.assertFalse(self._analizar(texto)["operaciones"]["cambia"])
+            self.client.post("/api/datos/deshacer", headers=_ORIGEN)
+            self.assertCountEqual(PositionManager.cargar_posiciones(), antes)
+        # Si el portafolio ni está aquí ni viene en el archivo, no hay nada que enlazar.
+        with self.en("a"):
+            solo = exportar_importar.exportar(["operaciones"])
+        with self.en("c"):
+            PositionManager.guardar_posiciones([_pos("de_a", ticker="ORCL")])
+            self.assertNotIn("al día", self._analizar(solo)["operaciones"]["detalle"])
+
+    def test_dice_cuantas_operaciones_son_de_los_portafolios(self):
+        """Para avisar si se dejan fuera al llevar o traer los portafolios."""
+        with self.en("a"):
+            suyo = capturas_portafolio.guardar(_CAPTURA)["id"]
+            PositionManager.guardar_posiciones([
+                _pos("p1", cantidad=6, portafolio_id=suyo), _cerrada("p1v", cantidad=4, es_parcial=True, posicion_origen_id="p1", portafolio_id=suyo),
+                _pos("p2", ticker="AAPL"), _pos("p3", ticker="AMD", portafolio_id="borrado"), _pos("p4", ticker="GE", portafolio_id=suyo, ficticia=True),
+                _cerrada("c1", ticker="ORCL", portafolio_id=suyo), _cerrada("c2", ticker="MU", portafolio_id=suyo),
+            ])  # fmt: skip
+            # Con sus ventas parciales es una sola; las de prueba y las de un portafolio borrado no cuentan.
+            partes = {p["id"]: p.get("enlazadas") for p in self.client.get("/api/datos/partes").json()["secciones"]}
+            self.assertEqual((partes["operaciones"], partes["diario"], partes["portafolios"]), (1, 2, None))
+            texto = exportar_importar.exportar(["operaciones", "diario", "portafolios"])
+        cuantas = lambda: [self._analizar(texto)[s].get("enlazadas") for s in ("operaciones", "diario")]  # noqa: E731
+        with self.en("b"):
+            self.assertEqual(cuantas(), [1, 2])
+            self._importar(texto, ["diario"])
+            self.assertEqual(cuantas(), [1, None])
+            # Con los portafolios ya aquí no se vuelven a traer: nada de qué avisar.
+            self._importar(texto, ["portafolios"])
+            self.assertEqual(cuantas(), [None, None])
+
+    def test_capturas_de_portafolios_se_suman_sin_repetir(self):
+        with self.en("a"):
+            capturas_portafolio.guardar(_CAPTURA)
+            texto = exportar_importar.exportar(["portafolios"])
+        danada = texto + 'portafolio,x1,"{""id"": ""x1"", ""creada"": 1, ""filas"": []}"\n'
+        with self.en("b"):
+            capturas_portafolio.guardar({**_CAPTURA, "marco": "1D"})
+            r = exportar_importar.analizar(danada)
+            self.assertIn("1 dato del archivo está dañado", r["aviso"])
+            self.assertEqual(r["secciones"][0]["detalle"], "1 nueva (de 2 en el archivo)")
+            self._importar(danada)
+            self.assertEqual(sorted(c["marco"] for c in capturas_portafolio.listar()), ["1D", "4h"])
+            self.assertFalse(exportar_importar.analizar(texto)["secciones"][0]["cambia"])
+            exportar_importar.deshacer()
+            self.assertEqual([c["marco"] for c in capturas_portafolio.listar()], ["1D"])
+
+    def test_exportar_desde_cuando_solo_recorta_senales_y_notificaciones(self):
+        hoy = pd.Timestamp(datetime.now(exportar_importar.TZ_NY).date())
+        dias = {"hoy": hoy, "mes5": hoy - pd.DateOffset(months=5), "ano2": hoy - pd.DateOffset(years=2)}
+        with self.en("a"):
+            senales = [_senal(k, fecha_ny=d.strftime("%Y-%m-%d")) for k, d in dias.items()]
+            SignalHistoryManager.guardar_historial(pd.DataFrame(senales))
+            historial_notificaciones.importar(
+                [{"creada": (d + pd.Timedelta(hours=12)).timestamp(), "titulo": k, "mensaje": "m", "canales": "web"} for k, d in dias.items()]
+            )
+            PositionManager.guardar_posiciones([{**_cerrada("vieja"), "entrada_ts": "2020-01-02T10:00:00-05:00", "salida_ts": "2020-01-02T11:00:00-05:00"}])
+            partes = {p["id"]: p for p in self.client.get("/api/datos/partes").json()["secciones"]}
+            for periodo, van in (("todo", 3), ("1a", 2), ("3m", 1)):
+                r = self.client.get("/api/datos/exportar", params={"periodo": periodo})
+                datos = exportar_importar._leer(r.content.decode("utf-8"))
+                self.assertEqual([k for k, _ in datos["senal"]], list(dias)[:van])
+                self.assertEqual({json.loads(v)["titulo"] for _, v in datos["notificacion"]}, set(list(dias)[:van]))
+                # El Diario va siempre entero.
+                self.assertEqual([k for k, _ in datos["posicion"]], ["vieja"])
+                self.assertTrue(partes["senales"]["periodos"][periodo]["detalle"].startswith(f"{van} señal"))
+            pesos = [partes["notificaciones"]["periodos"][p]["bytes"] for p in ("todo", "1a", "3m")]
+            self.assertEqual(pesos, sorted(pesos, reverse=True))
+            self.assertEqual(partes["notificaciones"]["bytes"], pesos[0])
+            self.assertNotIn("periodos", partes["diario"])
+            self.assertEqual(self.client.get("/api/datos/exportar", params={"periodo": "x"}).status_code, 422)
+            # Sin nada en el periodo, el archivo sale igual.
+            SignalHistoryManager.guardar_historial(pd.DataFrame(senales[2:]), permitir_borrar=True)
+            r = self.client.get("/api/datos/exportar", params={"secciones": "senales", "periodo": "3m"})
+            self.assertNotIn("senal", exportar_importar._leer(r.content.decode("utf-8")))
 
     def test_guardado_con_excel_sin_emojis_no_duplica_notificaciones(self):
         texto = self._llenar_a()
@@ -811,6 +928,109 @@ class TestApiDatos(unittest.TestCase):
                     self.assertEqual("tu capital ya cuenta" in parte["detalle"], bool(quedan))
                     self._importar(texto, ["diario"], sumar=True)
                     self.assertEqual(self._curva(), curva)
+                    self._deshacer()
+                    self.assertEqual(self._estado(), antes)
+
+    def test_traer_el_capital_del_archivo_y_deshacer_recuerda_lo_borrado(self):
+        ops = [self._cierre("a", 1, 10000.0), self._cierre("b", 2, 10050.0), self._cierre("c", 3, 10100.0)]
+        with self.en("a"):
+            self._cfg(capital=30000.0)
+            PositionManager.guardar_posiciones(ops)
+            texto = self._exportar("diario", "capital")
+        with self.en("b"):
+            self._preparar_b()
+            for restar in (False, True):
+                with self.subTest(restar=restar):
+                    PositionManager.guardar_posiciones(ops)
+                    self._cfg(capital=10150.0)
+                    capital_cuenta.eliminar_cerradas(["b"], restar=restar)
+                    antes, apuntadas = self._estado(), capital_cuenta.borradas()
+                    self._importar(texto, ["diario", "capital"])
+                    # Con el capital de la otra instancia ya no se sabe si las cuenta.
+                    self.assertEqual((self._curva()[2], capital_cuenta.borradas()), (30000.0, []))
+                    self.assertEqual(self._curva()[0], [("a", 10000.0), ("b", 10050.0), ("c", 10100.0)])
+                    self._deshacer()
+                    self.assertEqual((self._estado(), capital_cuenta.borradas()), (antes, apuntadas))
+
+    def test_deshacer_una_importada_que_se_borro_despues(self):
+        with self.en("a"):
+            PositionManager.guardar_posiciones([self._cierre("a1", 2, 33000.0, 70.0)])
+            texto = self._exportar("diario")
+        with self.en("b"):
+            self._preparar_b()
+            self._cfg(capital=10100.0)
+            PositionManager.guardar_posiciones([self._cierre("b1", 1, 10000.0), self._cierre("b2", 3, 10050.0)])
+            antes = self._estado()
+            for sumar in (True, False):
+                for restar in (True, False):
+                    with self.subTest(sumar=sumar, restar=restar):
+                        self._importar(texto, ["diario"], sumar=sumar)
+                        capital_cuenta.eliminar_cerradas(["a1"], restar=restar)
+                        self._deshacer()
+                        self.assertEqual((self._estado(), capital_cuenta.borradas()), (antes, []))
+
+    def test_importar_algo_sin_novedades_no_deja_nada_que_deshacer(self):
+        with self.en("b"):
+            self._preparar_b()
+            PositionManager.guardar_posiciones([self._cierre("a", 1, 10000.0), self._cierre("b", 2, 10050.0)])
+            capital_cuenta.eliminar_cerradas(["b"], restar=False)
+            texto = self._exportar("diario")
+            self._importar(texto, ["diario"])
+            self.assertIsNone(exportar_importar.pendiente_de_deshacer())
+
+    def test_una_importacion_a_medias_tambien_se_deshace_y_un_archivo_danado_no_rompe_nada(self):
+        texto = self._llenar_a()
+        with self.en("b"):
+            self._preparar_b()
+            antes = self._estado()
+            with patch.object(exportar_importar, "_importar_config", side_effect=OSError("disco")), self.assertRaises(OSError):
+                self._importar(texto)
+            self.assertNotEqual(self._estado(), antes)
+            self._deshacer()
+            self.assertEqual(self._estado(), antes)
+            for roto in ("", "[]", "{}", '{"desde": "x"}', "{cortado"):
+                (Path(os.environ["TRADING_MOTOR_DIR"]) / "importacion_deshacer.json").write_text(roto, encoding="utf-8")
+                self.assertEqual(self.client.get("/api/datos/deshacer").json(), {"deshacer": None})
+                self.assertEqual(self.client.post("/api/datos/deshacer", headers=_ORIGEN).status_code, 422)
+            self.assertEqual(self._estado(), antes)
+
+    def test_se_recupera_una_venta_parcial_borrada(self):
+        with self.en("b"):
+            self._preparar_b()
+            PositionManager.guardar_posiciones([_pos("p")])
+            self._put("/api/posiciones/p/cerrar", {"precio_salida": 110.0, "cantidad_cerrar": 4, "motivo_cierre": "Manual"}, "post")
+            self._put("/api/posiciones/p/cerrar", {"precio_salida": 120.0, "motivo_cierre": "Manual"}, "post")
+            texto, curva = self._exportar("diario"), self._curva()
+            self.assertEqual(len(curva[0]), 2)
+            for pid in (curva[0][0][0], "p"):
+                for restar in (True, False):
+                    with self.subTest(pid=pid, restar=restar):
+                        capital_cuenta.eliminar_cerradas([pid], restar=restar)
+                        # Lo que cambiaste aquí en la que queda no se pierde.
+                        queda = PositionManager.cargar_posiciones()[0]["id"]
+                        self.assertIn("1 se pone al día", self._analizar(texto)["diario"]["detalle"])
+                        self._importar(texto, ["diario"], sumar=True)
+                        self.assertEqual(self._curva(), curva)
+                        self.assertIn(queda, {p["id"] for p in PositionManager.cargar_posiciones()})
+
+    def test_borrada_aqui_y_corregida_en_el_archivo_solo_suma_la_diferencia(self):
+        ops = [self._cierre("a", 1, 10000.0), self._cierre("b", 2, 10050.0), self._cierre("c", 3, 10100.0)]
+        with self.en("a"):
+            PositionManager.guardar_posiciones([ops[0], {**ops[1], "pnl_usd_realizado": 170.0, "precio_salida": 120.0}, ops[2]])
+            texto = self._exportar("diario")
+        with self.en("b"):
+            self._preparar_b()
+            for restar, suma in ((False, 120.0), (True, 170.0)):
+                with self.subTest(restar=restar):
+                    PositionManager.guardar_posiciones(ops)
+                    self._cfg(capital=10150.0)
+                    capital_cuenta.eliminar_cerradas(["b"], restar=restar)
+                    antes = self._estado()
+                    parte = self._analizar(texto)["diario"]
+                    self.assertEqual((parte["suma"], self.propuesto["sumar"]), (suma, True))
+                    self.assertEqual("ya cuenta el resultado de antes" in parte["detalle"], not restar)
+                    self._importar(texto, ["diario"], sumar=True)
+                    self.assertEqual(self._curva(), ([("a", 10000.0), ("b", 10050.0), ("c", 10220.0)], 0.0, 10270.0))
                     self._deshacer()
                     self.assertEqual(self._estado(), antes)
 

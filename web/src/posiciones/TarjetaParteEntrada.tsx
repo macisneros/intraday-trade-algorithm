@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Checkbox, NumberInput, SimpleGrid, Stack, Tooltip } from '@mantine/core';
 import type { AvisoParteEntrada } from '../api/tipos';
+import { fmtPrecio } from './formato';
 
 /** 🪜 Entrada escalonada: ya toca la siguiente parte del plan; «✅ Entré» la suma a la posición. */
 export function TarjetaParteEntrada({
@@ -25,6 +26,7 @@ export function TarjetaParteEntrada({
   const acciones = Number(accionesCampo) || 0;
   const [error, setError] = useState<string | null>(null);
   const [forzarLimite, setForzarLimite] = useState(false);
+  const pasaDelStop = aviso.sl != null && aviso.sl > 0 && precio > 0 && (aviso.direccion === 'SHORT' ? precio >= aviso.sl : precio <= aviso.sl);
   const bloqueadoLimite = Boolean(limiteDiario) && !aviso.ficticia;
   // El precio sugerido sigue al mercado mientras no lo escribas tú; al cambiar de parte se empieza de nuevo.
   const precioTocadoRef = useRef(false);
@@ -67,7 +69,7 @@ export function TarjetaParteEntrada({
           label={`Precio ${aviso.ficticia ? 'simulado' : 'real'} (${aviso.ticker})`}
           min={0.01}
           step={0.05}
-          decimalScale={2}
+          decimalScale={4}
           value={precioCampo}
           onChange={(v) => {
             setPrecio(v);
@@ -88,6 +90,11 @@ export function TarjetaParteEntrada({
           </Button>
         </Tooltip>
       </SimpleGrid>
+      {pasaDelStop ? (
+        <Alert color="orange" variant="light" p="xs">
+          ⚠️ Ese precio ya ha pasado tu Stop ({fmtPrecio(aviso.sl)}): según tu plan tocaría salir, no añadir más.
+        </Alert>
+      ) : null}
       {error ? (
         <Alert color="red" variant="light" p="xs" withCloseButton onClose={() => setError(null)}>
           {error}

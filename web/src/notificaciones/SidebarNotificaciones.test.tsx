@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NotificacionItem, NotificacionesResponse } from '../api/tipos';
+import { EVENTO_VER_ACTIVO, tomarPeticionActivo } from '../grafico/pedirActivo';
 import { SidebarNotificaciones } from './SidebarNotificaciones';
 
 const TS = Date.UTC(2026, 3, 15, 14, 30, 0) / 1000;
@@ -157,5 +158,68 @@ describe('SidebarNotificaciones', () => {
     // Cerrar el sidebar -> ya no muestra (N) porque quedaron vistas
     await user.click(screen.getByRole('button', { name: '✕ Cerrar' }));
     expect(screen.getByRole('button', { name: 'Notificaciones' })).toBeInTheDocument();
+  });
+
+  it('el título abre el activo en el Gráfico desde el aviso y desde el historial; el de un resumen de varios, no', async () => {
+    const base = { creada: TS, mensaje: 'x', canales: ['navegador'], tipo: 'Señales', marco: '5m' };
+    const lista: NotificacionItem[] = [
+      { ...base, id: 11, titulo: '📋 Señales vigentes en 5m: 2', tipo: 'Resumen', activo: '', activos: ['NVDA', 'AAPL'] },
+      { ...base, id: 9, titulo: '📋 Señales vigentes en 1h: 1', tipo: 'Resumen', activo: '', activos: ['NVDA'] },
+      { ...base, id: 10, titulo: '🆕 Warren Strategy · NVDA', activo: 'NVDA', activos: ['NVDA'] },
+    ];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) =>
+      String(input).startsWith('/api/notificaciones')
+        ? new Response(JSON.stringify(resp(lista)), { status: 200 })
+        : String(input) === '/api/config'
+        ? new Response(JSON.stringify({ config: { browser_notif_senales: true, browser_sonido_senales: false } }), { status: 200 })
+        : new Response(JSON.stringify({ activo: true, sano: true, motivo: '' }), { status: 200 }),
+    ) as typeof fetch;
+    const pedidos: (string | null)[] = [];
+    const alPedir = () => pedidos.push(tomarPeticionActivo());
+    window.addEventListener(EVENTO_VER_ACTIVO, alPedir);
+    // La del sistema, que saca el navegador.
+    const sistema: { onclick?: () => void; close: () => void }[] = [];
+    vi.stubGlobal('Notification', class {
+      static permission = 'granted';
+      onclick?: () => void;
+      constructor() {
+        sistema.push(this);
+      }
+      close() {}
+    });
+    const user = userEvent.setup();
+    render(
+      <MantineProvider defaultColorScheme="dark" forceColorScheme="dark">
+        <SidebarNotificaciones />
+      </MantineProvider>,
+    );
+    await screen.findByRole('button', { name: /Notificaciones \(3\)/ });
+    act(() => {
+      MockWebSocket.instancias[0].emitir({
+        tipo: 'notificaciones_nuevas',
+        ultimo_id: 12,
+        items: [{ ...base, id: 12, titulo: '🆕 Warren Strategy · GE', activo: 'GE', activos: ['GE'] }],
+      });
+    });
+    await user.click(await screen.findByRole('button', { name: '🆕 Warren Strategy · GE' }));
+    expect(pedidos).toEqual(['GE']);
+    expect(sistema).toHaveLength(1);
+    // El aviso ya atendido se quita.
+    expect(screen.queryByTestId('notif-toast-12')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: /^Notificaciones/ }));
+    expect(await screen.findByText('📋 Señales vigentes en 5m: 2')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '📋 Señales vigentes en 5m: 2' })).toBeNull();
+    // Tampoco el que trae un solo activo.
+    expect(screen.getByText('📋 Señales vigentes en 1h: 1')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '📋 Señales vigentes en 1h: 1' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: '🆕 Warren Strategy · NVDA' }));
+    expect(pedidos).toEqual(['GE', 'NVDA']);
+    // El historial se cierra: taparía las últimas velas.
+    expect(screen.queryByRole('complementary', { name: 'Historial de notificaciones' })).toBeNull();
+    act(() => sistema[0].onclick?.());
+    expect(pedidos).toEqual(['GE', 'NVDA', 'GE']);
+    window.removeEventListener(EVENTO_VER_ACTIVO, alPedir);
+    vi.unstubAllGlobals();
   });
 });

@@ -51,10 +51,12 @@ def partes() -> dict:
 def exportar(
     secciones: list[str] | None = Query(default=None),
     nombre: str = Query(default="", max_length=150),
+    periodo: Literal["todo", "1a", "3m"] = "todo",
 ) -> Response:
-    """CSV con las partes elegidas de la información de la app, o con todas (nunca el tema de ntfy)."""
+    """CSV con las partes elegidas de la información de la app, o con todas (nunca el tema de ntfy). `periodo`: solo las señales
+    y las notificaciones del último año o de los últimos 3 meses."""
     try:
-        contenido = exportar_importar.exportar(secciones)
+        contenido = exportar_importar.exportar(secciones, periodo)
     except exportar_importar.ErrorImportacion as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     archivo = quote(_nombre_archivo(nombre))
@@ -71,7 +73,7 @@ def analizar(cuerpo: ArchivoBody, request: Request) -> dict:
     """Qué trae el archivo y qué cambiaría aquí, sin tocar nada."""
     _exigir_origen_local(request)
     try:
-        return {**exportar_importar.analizar(cuerpo.contenido), "puede_deshacer": exportar_importar.hay_deshacer()}
+        return {**exportar_importar.analizar(cuerpo.contenido), "deshacer": exportar_importar.pendiente_de_deshacer()}
     except exportar_importar.ErrorImportacion as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -115,6 +117,12 @@ def importar(cuerpo: ImportarBody, request: Request) -> dict:
             cuerpo.contenido, cuerpo.secciones, _precios, cuerpo.modo_activos, cuerpo.sumar_capital
         )
     )
+
+
+@router.get("/deshacer")
+def por_deshacer() -> dict:
+    """La última importación, si aún se puede deshacer."""
+    return {"deshacer": exportar_importar.pendiente_de_deshacer()}
 
 
 @router.post("/deshacer")

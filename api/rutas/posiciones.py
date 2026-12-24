@@ -20,7 +20,7 @@ from api.esquemas import PosicionesResponse
 from api.lectura_segura import leer_con_reintento
 from api.rutas.ajustes import _exigir_origen_local
 from api.seguridad import sanear_respuesta
-from nucleo import capital_cuenta, config_persistencia, config_schema, eventos_macro, motor_estado, sesion_bolsa
+from nucleo import capital_cuenta, capturas_portafolio, config_persistencia, config_schema, eventos_macro, frente_al_mercado, motor_estado, sesion_bolsa
 from nucleo.market_service import MarketDataService, _REGEX_TICKER_VALIDO
 from nucleo.posiciones_logica import (
     _estilo_estado_col,
@@ -43,6 +43,7 @@ from nucleo.posiciones_vista import (
     extraer_plan_ticker_desde_tablero,
     fila_abierta,
     fila_cerrada,
+    setup_con_portafolio,
     texto_plan,
 )
 from nucleo.ticker_cache_disco import _leer_payload_cache_disco, normalizar_lista_tickers
@@ -73,6 +74,10 @@ TIPOS_DIARIO = ["Todas", "Solo reales", "Solo ficticias"]
 # ---------------------------------------------------------------------------
 
 
+# Lo que puede pasarse del riesgo máximo por operación una compra confirmada con «✅ Entré».
+MARGEN_RIESGO_ENTRE = 0.05
+
+
 class NuevaPosicionRequest(BaseModel):
     origen: str = "manual"
     ticker: str
@@ -93,9 +98,13 @@ class NuevaPosicionRequest(BaseModel):
     permitir_fuera_mercado: bool = False
     permitir_duplicado: bool = False
     validar_ticker_mercado: bool = False
+    # 💾 Portafolio guardado del que es, solo en una posición nueva: al promediar, es del que ya sea.
+    portafolio_id: str | None = Field(default=None, max_length=64)
     # 🪜 «✅ Entré» desde una tarjeta: plan de entrada escalonada (posición nueva) o parte confirmada (promediar).
     plan_entrada: dict[str, Any] | None = None
     parte_plan: int | None = Field(default=None, ge=1, le=10)
+    # Al promediar, las acciones que tenía la posición en pantalla: si ya no son esas, no se suma dos veces.
+    tenia: float | None = Field(default=None, ge=0)
 
 
 class DescartarParteRequest(BaseModel):
@@ -110,6 +119,8 @@ class CerrarPosicionRequest(BaseModel):
     salida_ts: str | None = None
     nota: str | None = None
     cantidad_cerrar: float | None = None
+    # Las acciones que tenía la posición en pantalla: si ya no son esas, no se cierra dos veces.
+    tenia: float | None = Field(default=None, ge=0)
 
 
 class IgnorarAlertaRequest(BaseModel):
@@ -125,8 +136,16 @@ class EditarPosicionAbiertaRequest(BaseModel):
     nota: str | None = None
     en_breakeven: bool | None = None
     condiciones_cierre: dict[str, Any] | None = None
+    # 💾 Portafolio guardado del que es; vacío o null, de ninguno.
+    portafolio_id: str | None = Field(default=None, max_length=64)
     ignorar_limites_riesgo: bool = False
     ts_referencia: str | None = None
+    # Último precio en pantalla: un Stop nuevo que ya haya pasado no se acepta.
+    precio_actual_ref: float | None = None
+    # El Stop anterior estaba mal escrito: el +1R se mide desde el nuevo.
+    corrige_sl_inicial: bool = False
+    # Al cambiar la cantidad, las acciones que había en pantalla.
+    tenia: float | None = Field(default=None, ge=0)
 
 
 class BreakevenRequest(BaseModel):
@@ -183,8 +202,19 @@ def _exigir_valores_razonables(cantidad: float | None = None, nota: str | None =
         raise HTTPException(status_code=422, detail=f"La nota es demasiado larga (máx. {_MAX_NOTA} caracteres).")
 
 
-def _error_precio_salida(pos: dict, precio: float, salida_ts) -> str:
-    """Motivo si el precio de salida no puede ser real (más de un 50 % lejos del mercado ese día), o ""."""
+def _exigir_misma_cantidad(pos: dict, tenia: float | None, que: str) -> None:
+    """409 si la posición ya no tiene las acciones que se veían en pantalla (doble clic u otra pestaña)."""
+    if tenia is not None and abs(float(pos["cantidad"]) - tenia) > 1e-3:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Tu posición de {pos['ticker']} ha cambiado: ahora tienes {_fmt_qty(pos['cantidad'])} acc. {que}",
+        )
+
+
+def _error_precio_salida(pos: dict, precio: float, salida_ts, *, descargar: bool = False) -> str:
+    """Motivo si el precio de salida no puede ser real (más de un 50 % lejos del mercado ese día), o "".
+
+    Con `descargar`, si el activo no está entre los publicados (fuera del Radar y sin posición), se pide a Yahoo."""
     try:
         from api.lectura_segura import leer_paquete_datos_vivo_seguro
         from api.rutas.radar import _unir_marcos
@@ -192,9 +222,12 @@ def _error_precio_salida(pos: dict, precio: float, salida_ts) -> str:
         _, paq = leer_paquete_datos_vivo_seguro()
         datos = _unir_marcos(paq.get("tickers"), paq.get("intra") or {}, paq.get("diario") or {}) if isinstance(paq, dict) else {}
         tk = str(pos.get("ticker", "")).upper()
-        # Solo con las velas publicadas: cerrar no debe esperar a una descarga.
+        # Cerrar no debe esperar a una descarga: solo con las velas publicadas.
         ref = MarketDataService.obtener_referencia_precio_fecha(
-            tk, salida_ts or PositionManager.ahora_ny(), datos_mtf_raw=datos, verificar_yf_fn=lambda _t: False
+            tk,
+            salida_ts or PositionManager.ahora_ny(),
+            datos_mtf_raw=datos,
+            verificar_yf_fn=lambda _t: descargar,
         )
         if not isinstance(ref, dict) or not ref.get("precio_ref"):
             return ""
@@ -210,6 +243,23 @@ def _error_precio_salida(pos: dict, precio: float, salida_ts) -> str:
         return errores[0] if errores else ""
     except Exception:
         return ""
+
+
+def _detalle_cerrada(p: dict, etiquetas: dict[str, str]) -> dict:
+    """Lo que necesita «🛠️ Editar o limpiar operaciones cerradas» de una operación del Diario."""
+    return {
+        "id": p["id"],
+        "ticker": str(p.get("ticker", "")).upper(),
+        "direccion": str(p.get("direccion", "LONG")).upper(),
+        "ficticia": bool(p.get("ficticia", False)),
+        "motivo_cierre": str(p.get("motivo_cierre", "Manual") or "Manual"),
+        "nota": str(p.get("nota", "") or ""),
+        "salida_ts": str(p.get("salida_ts", "") or ""),
+        "pnl_usd_realizado": p.get("pnl_usd_realizado"),
+        "precio_salida": p.get("precio_salida"),
+        "capital_cierre": (p.get("capital_cierre") or {}).get("antes"),
+        "etiqueta_selector": etiquetas.get(p["id"], p["ticker"]),
+    }
 
 
 def _metrica(titulo: str, valor: str, delta: str | None = None, delta_mala: bool = False) -> dict:
@@ -579,7 +629,7 @@ def vista_posiciones(
     marco = str(params.get("marco", "5m") or "5m")
 
     todas = leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or []
-    todas = [p for p in todas if isinstance(p, dict)]
+    todas = capturas_portafolio.sin_huerfanas([p for p in todas if isinstance(p, dict)])
     cerradas = [p for p in todas if str(p.get("estado", "")).upper() == "CERRADA"]
     evs, datos_mtf_raw, datos_mtf_rep, cuadro_est, en_replay, replay_fict, replay_ts_iso = _evaluar_contexto(
         todas, params, foto
@@ -678,7 +728,9 @@ def vista_posiciones(
             datos_p = datos_mtf_rep if (en_replay and fict) else datos_mtf_raw
             tk_p = str(pos.get("ticker", "")).upper()
             df_p = ((datos_p or {}).get(tk_p) or {}).get(str(pos.get("marco") or "5m"))
-            est = partes_entrada.estado_partes(pos, df_p, ev_por_id.get(str(pos.get("id", ""))))
+            est = partes_entrada.estado_partes(
+                pos, df_p, ev_por_id.get(str(pos.get("id", ""))), ((datos_p or {}).get(tk_p) or {}).get("5m")
+            )
             sig = (est or {}).get("siguiente")
             # La parte «ahora» a medias no espera ningún precio: se completa desde «Gestionar», sin aviso.
             if not sig or sig.get("tipo") == "ahora":
@@ -693,6 +745,8 @@ def vista_posiciones(
                     "parte": int(sig.get("parte") or 0),
                     "partes": int(est.get("partes") or 0),
                     "acciones": float(sig.get("acciones") or 0),
+                    "tenia": pos.get("cantidad"),
+                    "sl": pos.get("sl"),
                     "precio": partes_entrada.precio_sugerido(sig, df_p),
                     "texto": partes_entrada.texto_parte_lista(tk_p, sig, fraccionadas=fracc_p),
                 }
@@ -745,6 +799,9 @@ def vista_posiciones(
         ),
     ]
 
+    # 📉 Si el SPY cae: solo en marcos largos y, como la comparación del Diario, fuera del Replay (usa los cierres de ahora).
+    caida_mercado = _caida_mercado(evs, datos_mtf_raw) if marco in frente_al_mercado.MARCOS and not en_replay else None
+
     # 3) Tabla de abiertas + detalle para gestión
     def _estilos(fila: dict, cols_pnl) -> dict:
         est = {c: _estilo_pnl_col(fila[c]) for c in cols_pnl if c in fila}
@@ -755,6 +812,7 @@ def vista_posiciones(
 
     # 🪜🏁 Estado del plan de entrada y salida de cada abierta (el mismo de las tarjetas del modo básico).
     # Como las columnas «Entrada» y «Salida» del Radar, solo con 💼 Gestión de Riesgo activada.
+    from api.rutas.portafolio_seguimiento import opciones_para_enlazar
     from api.rutas.radar import _posiciones_basico
 
     def _usa_replay(ev: dict) -> bool:
@@ -772,9 +830,12 @@ def vista_posiciones(
 
     mapa_etq_ab = etiquetas_selector_abiertas(evs)
     abiertas = []
+    guardados = capturas_portafolio.listar()
+    portafolios = {c["id"]: capturas_portafolio.etiqueta(c) for c in guardados}
     for ev in evs:
         plan_ev = planes.get(str(ev["id"]))
         f = fila_abierta(ev, texto_plan(plan_ev) if gestion else None)
+        f["Setup"] = setup_con_portafolio(ev, portafolios)
         datos_ev = datos_mtf_rep if (en_replay and bool(ev.get("ficticia", False))) else datos_mtf_raw
         abiertas.append(
             {
@@ -784,22 +845,29 @@ def vista_posiciones(
                 "detalle": {
                     **_detalle_abierta(ev, mapa_etq_ab.get(ev["id"], ev["ticker"]), datos_ev, marco),
                     "plan": plan_ev,
+                    "portafolio_id": ev["portafolio_id"] if ev.get("portafolio_id") in portafolios else "",
                 },
             }
         )
 
     ahora = PositionManager.ahora_ny()
-    intradia = [ev for ev in evs if str(ev.get("marco", "5m") or "5m") in ("5m", "15m", "1h")]
+    intradia = [ev for ev in evs if str(ev.get("marco", "5m") or "5m") in ("5m", "15m", "1h") and not ev.get("portafolio_id")]
     en_ventana_eod = bool(
         (not en_replay) and sesion_bolsa.cerca_del_cierre(ahora) and intradia
     )
     aviso_eod = None
     if en_ventana_eod:
+        # El cierre masivo solo se ve con un marco intradía.
+        como = (
+            "Puedes cerrar todo de una vez con **Cierre masivo (Flat EOD)** abajo."
+            if marco in ("5m", "15m", "1h")
+            else "Para cerrarlas de una vez con **Cierre masivo (Flat EOD)**, pon el marco en 5m, 15m o 1h."
+        )
         aviso_eod = (
             f"⏰ Cerca del cierre de mercado NY ({sesion_bolsa.hora_cierre(ahora).strftime('%H:%M')}): tienes **{len(intradia)}** "
-            "posición(es) intradía abierta(s). Puedes cerrar todo de una vez con **Cierre masivo (Flat EOD)** abajo."
+            f"posición(es) intradía abierta(s). {como}"
         )
-    evs_eod = [ev for ev in evs if bool(ev.get("ficticia", False))] if en_replay else evs
+    evs_eod = [ev for ev in evs if bool(ev.get("ficticia", False))] if en_replay else [ev for ev in evs if not ev.get("portafolio_id")]
     cerrables_eod = [
         ev for ev in evs_eod if ev.get("precio_actual") is not None and float(ev["precio_actual"]) > 0.0
     ]
@@ -819,6 +887,8 @@ def vista_posiciones(
         "pnl_estimado": pnl_est_eod,
         "pnl_estimado_txt": _fmt_signed_usd(pnl_est_eod),
         "sin_precio": sin_precio_eod,
+        # Las de un portafolio guardado son a varios días: el cierre del día no las toca.
+        "n_portafolio": 0 if en_replay else len(evs) - len(evs_eod),
     }
 
     # 4) Diario de cerradas
@@ -882,24 +952,13 @@ def vista_posiciones(
     filas_cerr = []
     for p in ordenadas:
         f = fila_cerrada(p)
+        f["Setup"] = setup_con_portafolio(p, portafolios)
         filas_cerr.append(
             {
                 "id": p["id"],
                 "fila": sanear_respuesta(f),
                 "estilos": _estilos(f, ("PnL $", "PnL %", "R")),
-                "detalle": {
-                    "id": p["id"],
-                    "ticker": str(p.get("ticker", "")).upper(),
-                    "direccion": str(p.get("direccion", "LONG")).upper(),
-                    "ficticia": bool(p.get("ficticia", False)),
-                    "motivo_cierre": str(p.get("motivo_cierre", "Manual") or "Manual"),
-                    "nota": str(p.get("nota", "") or ""),
-                    "salida_ts": str(p.get("salida_ts", "") or ""),
-                    "pnl_usd_realizado": p.get("pnl_usd_realizado"),
-                    "precio_salida": p.get("precio_salida"),
-                    "capital_cierre": (p.get("capital_cierre") or {}).get("antes"),
-                    "etiqueta_selector": mapa_etq_cerr.get(p["id"], p["ticker"]),
-                },
+                "detalle": _detalle_cerrada(p, mapa_etq_cerr),
             }
         )
     # Curva de ganancia neta acumulada
@@ -919,6 +978,7 @@ def vista_posiciones(
             {
                 "etiqueta": f"#{i} {tk}",
                 "acumulado": acum,
+                "fecha": ts[:10],
                 "detalle": f"#{i} {tk} ({str(p.get('direccion', '')).upper()}){' (Parcial)' if p.get('es_parcial') else ''} · "
                 f"Salida: {ts_corto} NY · Motivo: {p.get('motivo_cierre', '-')} · PnL: {_pnl_con_pct(p)}",
             }
@@ -935,6 +995,8 @@ def vista_posiciones(
         )
         if crec and len(crec["puntos"]) == len(con_pnl):
             curva = _curva_capital(crec)
+            if not en_replay and not capital_diario["parcial"]:
+                capital_diario["spy"] = _diario_contra_spy(crec, curva, datos_mtf_raw)
     df_set = PositionManager.resumen_cerradas_por_setup(filtradas)
     setups = []
     if not df_set.empty:
@@ -950,19 +1012,7 @@ def vista_posiciones(
                 }
             )
 
-    limite_diario = PositionManager.evaluar_limite_perdida_diaria(
-        evs,
-        cerradas,
-        capital_cuenta=capital,
-        activo=bool(gestion and params.get("limite_perdida_diaria_activo", False)),
-        tipo_limite=str(params.get("limite_perdida_diaria_tipo", "%")),
-        valor_limite=float(params.get("limite_perdida_diaria_valor", 2.0)),
-        max_perdidas_seguidas=int(params.get("limite_perdidas_seguidas", 0)),
-        max_operaciones_dia=int(params.get("limite_operaciones_dia", 0) or 0),
-        pausa_perdidas_seguidas=int(params.get("pausa_perdidas_seguidas", 0) or 0),
-        pausa_minutos=int(params.get("pausa_minutos", 30) or 30),
-        incluir_flotante=bool(params.get("limite_perdida_incluir_flotante", True)),
-    )
+    limite_diario = capital_cuenta.limite_diario(evs, cerradas, params)
     reloj_mkt = ahora
     ultimo_habil_iso, fecha_def_iso, hora_def_str = _fecha_hora_default_manual(params)
     if en_replay and replay_fict and replay_ts_iso:
@@ -1008,6 +1058,7 @@ def vista_posiciones(
             "limite_diario": limite_diario,
             "horario_mercado": {
                 **horario_mkt,
+                **_dias_especiales(),
                 "ultimo_dia_habil": ultimo_habil_iso,
                 "fecha_default": fecha_def_iso,
                 "hora_default": hora_def_str,
@@ -1021,6 +1072,9 @@ def vista_posiciones(
             "avisos_salida": avisos_salida,
             "avisos_parte": avisos_parte,
             "kpis": kpis,
+            "caida_mercado": caida_mercado,
+            # Los que se pueden elegir al crear o editar una posición (en Replay no se enlaza nada).
+            "portafolios": [] if en_replay else opciones_para_enlazar(guardados),
             "abiertas": abiertas,
             "aviso_eod": aviso_eod,
             "eod": eod_info,
@@ -1173,6 +1227,47 @@ def _capital_diario(
     }, crec
 
 
+def _cierres_diarios(datos_mtf: dict, ticker: str) -> pd.Series | None:
+    df = (datos_mtf.get(ticker) or {}).get("1D")
+    return df["Close"] if isinstance(df, pd.DataFrame) and "Close" in df.columns else None
+
+
+def _caida_mercado(evs: list[dict], datos_mtf: dict) -> dict | None:
+    """📉 Cuánto perderían tus posiciones si cae el SPY; None si no hay con qué calcularlo.
+
+    Cuenta solo las reales; si no tienes ninguna, las ficticias (`ficticias`)."""
+    try:
+        ficticias = all(ev.get("ficticia", False) for ev in evs)
+        posiciones = [
+            {
+                "ticker": ev["ticker"],
+                "direccion": str(ev.get("direccion", "LONG")).upper(),
+                "valor": float(ev.get("precio_actual") or ev.get("precio_entrada") or 0.0) * float(ev.get("cantidad") or 0.0),
+            }
+            for ev in evs
+            if bool(ev.get("ficticia", False)) == ficticias
+        ]
+        cierres = {str(p["ticker"]).upper(): _cierres_diarios(datos_mtf, str(p["ticker"]).upper()) for p in posiciones}
+        res = frente_al_mercado.si_cae(posiciones, cierres, _cierres_diarios(datos_mtf, "SPY"))
+        return {**res, "ficticias": ficticias} if res else None
+    except Exception:
+        return None
+
+
+def _diario_contra_spy(crec: dict, curva: list[dict], datos_mtf: dict) -> dict | None:
+    """📉 Pone en cada punto de la curva lo que tendrías en el SPY y devuelve los datos de su tarjeta."""
+    try:
+        res = frente_al_mercado.contra_spy(crec, _cierres_diarios(datos_mtf, "SPY"))
+    except Exception:
+        res = None
+    if not res or len(res["puntos"]) != len(curva):
+        return None
+    for punto, valor in zip(curva, res["puntos"]):
+        punto["spy"] = valor
+    dif = round(curva[-1]["capital"] - res["puntos"][-1], 2)
+    return {"diferencia": dif, "detalle": f"tú {_fmt_signed_pct(crec['pct'])} · SPY {_fmt_signed_pct(res['pct'])}"}
+
+
 def _pnl_con_pct(p: dict) -> str:
     """«+$203.76 (+1.84%)»: el resultado del cierre, con el mismo % que la columna «PnL %» de la tabla."""
     usd = _fmt_signed_usd(p.get("pnl_usd_realizado") or 0.0)
@@ -1185,13 +1280,14 @@ def _curva_capital(crec: dict) -> list[dict]:
 
     Con todos los cierres es el capital que quedó en cada uno; con filtros, el que habría solo con los que se ven."""
     curva = [{"etiqueta": "Inicio", "acumulado": 0.0, "capital": crec["inicio"], "detalle": "Inicio del periodo"}]
-    acum, factor, metido = 0.0, 1.0, 0.0
+    acum, factor, metido, subido = 0.0, 1.0, 0.0, 0.0
     for i, (p, movido) in enumerate(crec["puntos"], start=1):
         pnl = float(p.get("pnl_usd_realizado") or 0.0)
         acum = round(acum + pnl, 2)
         metido += movido
         # Lo que creció la cuenta hasta este cierre: en el último, el % de la tarjeta «Capital».
-        factor *= 1.0 + pnl / p[capital_cuenta.CLAVE]["antes"]
+        factor *= max(0.0, 1.0 + pnl / p[capital_cuenta.CLAVE]["antes"])
+        subido += capital_cuenta.efecto(p)
         tk = str(p.get("ticker", "-")).upper()
         ts = str(p.get("salida_ts") or "")
         detalle = (
@@ -1205,7 +1301,8 @@ def _curva_capital(crec: dict) -> list[dict]:
                 "etiqueta": f"#{i} {tk}",
                 "acumulado": acum,
                 "acumulado_pct": _fmt_signed_pct((factor - 1.0) * 100.0),
-                "capital": round(crec["inicio"] + metido + acum, 2),
+                "capital": round(crec["inicio"] + metido + subido, 2),
+                "fecha": ts[:10],
                 "detalle": detalle,
             }
         )
@@ -1242,7 +1339,9 @@ def _plan_entrada_radar(plan: dict, fraccionadas: bool) -> dict | None:
         sentido = "COMPRA" if plan["direccion"] == "LONG" else "VENTA"
         if not str(fila.get("Veredicto", "")).upper().startswith(sentido):
             return None
-        return entrada_escalonada.reescalar_plan(fila.get("Entrada_Plan"), plan["cantidad"], fraccionadas)
+        propio = entrada_escalonada.reescalar_plan(fila.get("Entrada_Plan"), plan["cantidad"], fraccionadas)
+        # El Cuadro se calcula con el cierre de su marco; el formulario propone el último precio.
+        return entrada_escalonada.reajustar_plan(propio, plan["precio_entrada"], plan["sl"], sentido == "COMPRA")
     except Exception:
         return None
 
@@ -1290,13 +1389,43 @@ def _velas_5m_publicadas():
     return velas_de
 
 
-def _plan_entrada_req(plan: dict | None, direccion: str) -> dict | None:
-    """Plan de entrada escalonada de la tarjeta, normalizado para guardarlo en la posición."""
+def _dias_especiales() -> dict:
+    """Festivos y cierres tempranos conocidos, para que el formulario sepa si la hora escrita es de bolsa abierta."""
+    cal = sesion_bolsa.leer_archivo()
+    festivos, cierres = cal.get("festivos"), cal.get("cierres")
+    return {
+        "festivos": sorted(festivos) if isinstance(festivos, dict) else [],
+        "cierres": dict(cierres) if isinstance(cierres, dict) else {},
+    }
+
+
+def _ultima_vela(ticker: str) -> pd.Timestamp | None:
+    """Hora NY de la última vela publicada de ese activo; None si no hay."""
+    velas_de = _velas_5m_publicadas()
+    df = velas_de(ticker) if velas_de else None
+    return PositionManager.obtener_ultima_vela_ny({ticker: {"5m": df}}, ticker)[0] if df is not None else None
+
+
+def _senal_de_ahora_vale(entrada_ts, marco: str, ultima: pd.Timestamp | None) -> bool:
+    """False si la entrada es de hace más de una vela de su marco: lo que dice el Radar ahora no es lo que decía."""
+    try:
+        entrada = pd.Timestamp(entrada_ts) if entrada_ts else None
+        if entrada is None or pd.isna(entrada):
+            return True
+        entrada = entrada.tz_localize(TZ_NY) if entrada.tzinfo is None else entrada.tz_convert(TZ_NY)
+        minutos = {"5m": 15, "15m": 15, "1h": 60, "4h": 240, "1D": 1440, "1W": 10080}.get(marco, 15)
+        return (ultima or pd.Timestamp(PositionManager.ahora_ny())) - entrada <= pd.Timedelta(minutes=minutos)
+    except (TypeError, ValueError):
+        return True
+
+
+def _plan_entrada_req(plan: dict | None, direccion: str, precio: float, sl: float | None) -> dict | None:
+    """Plan de entrada escalonada de la tarjeta, contado desde tu precio, para guardarlo en la posición."""
     if not plan:
         return None
     from nucleo import partes_entrada
 
-    return partes_entrada.plan_para_posicion(plan, direccion)
+    return partes_entrada.plan_para_posicion(plan, direccion, precio, sl)
 
 
 def _marcar_senal_operada(ticker: str, marco: str, direccion: str) -> None:
@@ -1407,6 +1536,27 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
     entrada_ts_eff = req.entrada_ts
     if en_rep_reg and rep_fict_reg and bool(req.ficticia) and not entrada_ts_eff and rep_ts_reg:
         entrada_ts_eff = rep_ts_reg
+    ultima_vela = None if (en_rep_reg and bool(req.ficticia)) else _ultima_vela(tk)
+    if str(req.origen or "") == "radar" and entrada_ts_eff and ultima_vela is not None:
+        # Con el formulario abierto un rato llega la hora de cuando se cargó: entras ahora, no entonces.
+        try:
+            t_req = pd.Timestamp(entrada_ts_eff)
+            t_req = t_req.tz_localize(TZ_NY) if t_req.tzinfo is None else t_req
+            if t_req < ultima_vela:
+                entrada_ts_eff = ultima_vela.isoformat()
+        except (TypeError, ValueError):
+            pass
+    ts_precio = entrada_ts_eff
+    if str(req.origen or "") == "radar" and entrada_ts_eff and not (en_rep_reg and bool(req.ficticia)):
+        # Antes de abrir (o sin la primera vela del día) la última vela es de otro día: la operación es de hoy.
+        ahora = pd.Timestamp(PositionManager.ahora_ny()).floor("s")
+        try:
+            t_ent = pd.Timestamp(entrada_ts_eff)
+            t_ent = t_ent.tz_localize(TZ_NY) if t_ent.tzinfo is None else t_ent.tz_convert(TZ_NY)
+            if t_ent.date() < ahora.date():
+                entrada_ts_eff = ahora.isoformat()
+        except (TypeError, ValueError):
+            pass
 
     # Validar coherencia del precio de entrada contra el precio real de mercado (bloquea typos >50%, igual que Streamlit).
     try:
@@ -1420,7 +1570,7 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
             else {}
         )
         ref_mkt = MarketDataService.obtener_referencia_precio_fecha(
-            tk, entrada_ts_eff or PositionManager.ahora_ny(), datos_mtf_raw=datos_ref_raw
+            tk, ts_precio or PositionManager.ahora_ny(), datos_mtf_raw=datos_ref_raw
         )
         if isinstance(ref_mkt, dict) and ref_mkt.get("precio_ref"):
             errs_px, _ = PositionManager.validar_coherencia_precio_mercado(
@@ -1438,11 +1588,23 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
     except Exception:
         pass
 
-    # 📊 Señal frente a resultado: lo que la app decía del activo en ese marco al registrar.
-    contexto_entrada: dict = {}
-    if not req.promediar_pos_id:
-        contexto_entrada = _contexto_radar(tk, str(req.marco or "5m").strip() or "5m")
+    portafolio, marco_eff = "", str(req.marco or "5m").strip() or "5m"
+    if req.portafolio_id:
+        if req.promediar_pos_id:
+            raise HTTPException(status_code=422, detail="Al promediar no se elige portafolio: es el que ya tenga la posición.")
+        from api.rutas.portafolio_seguimiento import exigir_enlazable
 
+        cual, marco_eff = exigir_enlazable(req.portafolio_id, tk, dir_norm, bool(req.ficticia), marco_eff)
+        portafolio = f" Es del portafolio {cual}."
+
+    # 📊 Señal frente a resultado: lo que la app decía del activo en ese marco al entrar (una entrada antigua apuntada
+    # a mano se queda sin ese dato: la señal de hoy no es la de entonces).
+    contexto_entrada: dict = {}
+    if not req.promediar_pos_id and _senal_de_ahora_vale(entrada_ts_eff, marco_eff, ultima_vela):
+        contexto_entrada = _contexto_radar(tk, marco_eff)
+
+    # «✅ Entré» confirma una compra ya hecha con las acciones justas para tu riesgo: unos centavos más cara no es un error.
+    margen_riesgo = MARGEN_RIESGO_ENTRE if str(req.origen or "") == "basico" else 0.0
     try:
         with PositionManager.bloqueo_posiciones():
             if req.promediar_pos_id:
@@ -1453,6 +1615,12 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                         detail=f"No se puede promediar: la posición elegida es {destino['ticker']} "
                         f"({destino['direccion']}), no {tk} ({dir_norm}).",
                     )
+                if destino is not None and req.tenia is not None and abs(float(destino["cantidad"]) - req.tenia) > 1e-3:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Tu operación de {tk} ha cambiado mientras confirmabas: ahora tienes "
+                        f"{_fmt_qty(destino['cantidad'])} acc. No se ha sumado nada; mira si esta compra ya estaba apuntada.",
+                    )
                 upd = PositionManager.anadir_a_posicion(
                     req.promediar_pos_id,
                     cantidad_extra=float(cantidad_eff),
@@ -1462,6 +1630,7 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                     ignorar_limites_riesgo=bool(req.ignorar_limites_riesgo),
                     ts_referencia_iso=entrada_ts_eff,
                     parte_plan=req.parte_plan,
+                    margen_riesgo=margen_riesgo,
                 )
                 if upd is None:
                     raise HTTPException(status_code=404, detail="Posición abierta a promediar no encontrada.")
@@ -1480,7 +1649,7 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                 cantidad=float(cantidad_eff),
                 sl=sl_val,
                 tp=tp_val,
-                marco=str(req.marco or "5m").strip() or "5m",
+                marco=marco_eff,
                 setup=str(req.setup or "-").strip() or "-",
                 entrada_ts=entrada_ts_eff,
                 nota=req.nota,
@@ -1492,10 +1661,12 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                 permitir_fuera_mercado=bool(req.permitir_fuera_mercado),
                 ficticia=bool(req.ficticia),
                 contexto_entrada=contexto_entrada,
-                plan_entrada=_plan_entrada_req(req.plan_entrada, dir_norm),
+                plan_entrada=_plan_entrada_req(req.plan_entrada, dir_norm, float(req.precio_entrada), sl_val),
                 contar_vela_de_entrada=bool(
                     str(req.origen or "") == "manual" and req.entrada_ts and not req.ficticia
                 ),
+                portafolio_id=req.portafolio_id,
+                margen_riesgo=margen_riesgo,
             )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1505,7 +1676,7 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
     pref_tag = "🧪 Posición FICTICIA" if nueva.get("ficticia") else "📌 Posición"
     msg = (
         f"{pref_tag} {tk} ({dir_norm}) abierta: {_fmt_qty(cantidad_eff)} acc @ {_fmt_precio(req.precio_entrada)} "
-        f"(SL {_fmt_precio(sl_val)} · TP {_fmt_precio(tp_val)})."
+        f"(SL {_fmt_precio(sl_val)} · TP {_fmt_precio(tp_val)}).{portafolio}"
     )
     return sanear_respuesta({"posicion": nueva, "promediada": False, "mensaje": msg})
 
@@ -1536,6 +1707,7 @@ def cerrar_masivo_eod(req: CerrarEodRequest, request: Request) -> dict:
             nota=req.nota,
             solo_con_precio_mercado=True,
             solo_ficticias=solo_fict_eff,
+            salvo_portafolios={p["portafolio_id"] for p in capturas_portafolio.sin_huerfanas(todas) if p.get("portafolio_id")},
         )
         txt_capital = _sumar_al_capital(res.get("cerradas") or [])
     n_c = int(res.get("n_cerradas", 0))
@@ -1599,14 +1771,23 @@ def editar_posicion_cerrada(pos_id: str, req: EditarPosicionCerradaRequest, requ
         raise HTTPException(status_code=422, detail="Nada que actualizar.")
     _exigir_valores_razonables(nota=req.nota)
     capital_nuevo = None
-    with PositionManager.bloqueo_posiciones():
-        obj = next((p for p in PositionManager.cargar_posiciones() if p["id"] == pos_id), None)
+
+    def _la_cerrada(posiciones: list[dict]) -> dict:
+        obj = next((p for p in posiciones if p["id"] == pos_id), None)
         if obj is None or str(obj.get("estado", "")).upper() != "CERRADA":
             raise HTTPException(status_code=404, detail="Operación cerrada no encontrada.")
-        if req.precio_salida is not None:
-            error = _error_precio_salida(obj, req.precio_salida, obj.get("salida_ts"))
-            if error:
-                raise HTTPException(status_code=422, detail=error)
+        return obj
+
+    if req.precio_salida is not None and req.precio_salida > 0:
+        # Antes del bloqueo: puede tener que descargar el precio de ese día.
+        obj = _la_cerrada(PositionManager.cargar_posiciones())
+        error = _error_precio_salida(obj, req.precio_salida, obj.get("salida_ts"), descargar=True)
+        if error:
+            raise HTTPException(status_code=422, detail=error)
+    with PositionManager.bloqueo_posiciones():
+        como_estaban = PositionManager.cargar_posiciones()
+        capital_antes = capital_cuenta.capital_actual()
+        obj = _la_cerrada(como_estaban)
         try:
             if req.capital_cierre is not None:
                 capital_nuevo = capital_cuenta.corregir_capital(pos_id, req.capital_cierre)
@@ -1620,13 +1801,16 @@ def editar_posicion_cerrada(pos_id: str, req: EditarPosicionCerradaRequest, requ
                 tras_precio = capital_cuenta.al_corregir_resultado(pos_id, obj.get("pnl_usd_realizado"))
                 capital_nuevo = capital_nuevo if tras_precio is None else tras_precio
         except ValueError as exc:
+            capital_cuenta.como_estaba(como_estaban, capital_antes)
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     if upd is None:
         raise HTTPException(status_code=404, detail="Operación cerrada no encontrada.")
+    upd = next((p for p in PositionManager.cargar_posiciones() if p["id"] == pos_id), upd)
     txt_capital = f" 💰 Tu capital: ${capital_nuevo:,.2f}." if capital_nuevo is not None else ""
     return sanear_respuesta(
         {
             "posicion": upd,
+            "detalle": _detalle_cerrada(upd, etiquetas_selector_cerradas([upd])),
             "mensaje": f"💾 Registro cerrado de {upd['ticker']} actualizado ({upd.get('motivo_cierre', '-')}).{txt_capital}",
         }
     )
@@ -1649,7 +1833,7 @@ def rellenar_capital(req: RellenarCapitalRequest, request: Request) -> dict:
 
 @router.patch("/posiciones/{pos_id}", dependencies=[Depends(_exigir_origen_local)])
 def editar_posicion_abierta(pos_id: str, req: EditarPosicionAbiertaRequest, request: Request) -> dict:
-    """Edita entrada, SL, TP, cantidad, nota y condiciones de cierre de una posición abierta."""
+    """Edita entrada, SL, TP, cantidad, nota, condiciones de cierre y portafolio de una posición abierta."""
     _exigir_origen_local(request)
     campos = req.model_fields_set
     if not campos:
@@ -1663,6 +1847,8 @@ def editar_posicion_abierta(pos_id: str, req: EditarPosicionAbiertaRequest, requ
         "params_riesgo": params_riesgo,
         "ignorar_limites_riesgo": bool(req.ignorar_limites_riesgo),
         "ts_referencia_iso": req.ts_referencia,
+        "precio_actual_ref": req.precio_actual_ref,
+        "corrige_sl_inicial": req.corrige_sl_inicial,
     }
     if "precio_entrada" in campos and req.precio_entrada is not None:
         kwargs["precio_entrada"] = float(req.precio_entrada)
@@ -1685,6 +1871,20 @@ def editar_posicion_abierta(pos_id: str, req: EditarPosicionAbiertaRequest, requ
             obj = next((p for p in existentes if p["id"] == pos_id), None)
             if obj is None or str(obj.get("estado", "")).upper() != "ABIERTA":
                 raise HTTPException(status_code=404, detail="Posición abierta no encontrada.")
+            if "cantidad" in kwargs:
+                _exigir_misma_cantidad(obj, req.tenia, "No se ha guardado nada; revísalo y vuelve a intentarlo.")
+            enlazar = "portafolio_id" in campos and (req.portafolio_id or None) != obj.get("portafolio_id")
+            portafolio, marco_eff = "", str(obj.get("marco") or "5m")
+            if enlazar and req.portafolio_id:
+                # Antes de tocar nada: si no puede ser de ese portafolio, tampoco se cambia lo demás.
+                from api.rutas.portafolio_seguimiento import exigir_enlazable
+
+                cual, marco_eff = exigir_enlazable(
+                    req.portafolio_id, obj["ticker"], obj["direccion"], bool(obj.get("ficticia")), marco_eff
+                )
+                portafolio = f" Es del portafolio {cual}."
+            elif enlazar:
+                portafolio = " Ya no es de ningún portafolio."
             if "precio_entrada" in kwargs and abs(float(kwargs["precio_entrada"]) - float(obj.get("precio_entrada") or 0.0)) > 1e-4:
                 try:
                     from api.lectura_segura import leer_paquete_datos_vivo_seguro
@@ -1717,11 +1917,14 @@ def editar_posicion_abierta(pos_id: str, req: EditarPosicionAbiertaRequest, requ
                 except Exception:
                     pass
             upd = PositionManager.actualizar_posicion(pos_id, **kwargs)
+            if enlazar and upd is not None:
+                PositionManager.enlazar_portafolio(pos_id, req.portafolio_id or None, marco=marco_eff)
+                upd = next((p for p in PositionManager.cargar_posiciones() if p["id"] == pos_id), upd)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if upd is None:
         raise HTTPException(status_code=404, detail="Posición abierta no encontrada.")
-    return sanear_respuesta({"posicion": upd, "mensaje": f"💾 Posición {upd['ticker']} actualizada."})
+    return sanear_respuesta({"posicion": upd, "mensaje": f"💾 Posición {upd['ticker']} actualizada.{portafolio}"})
 
 
 @router.post("/posiciones/{pos_id}/cerrar", dependencies=[Depends(_exigir_origen_local)])
@@ -1735,6 +1938,7 @@ def cerrar_posicion(pos_id: str, req: CerrarPosicionRequest, request: Request) -
             obj = next((p for p in existentes if p["id"] == pos_id), None)
             if obj is None or str(obj.get("estado", "")).upper() != "ABIERTA":
                 raise HTTPException(status_code=404, detail="Posición abierta no encontrada.")
+            _exigir_misma_cantidad(obj, req.tenia, "No se ha cerrado nada; mira si esta venta ya está apuntada.")
             salida_ts_cierre = req.salida_ts
             if not salida_ts_cierre and bool(obj.get("ficticia", False)):
                 from api.rutas.replay import leer_estado_replay_memoria

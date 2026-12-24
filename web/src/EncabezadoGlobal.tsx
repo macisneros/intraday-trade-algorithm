@@ -246,7 +246,7 @@ export function EncabezadoGlobal({ versionAjustes, onRefrescado, onIrAPosiciones
       {!estado.modo_replay && lim.alcanzado && (
         <Alert color="red" variant="light" py={6}>
           🛑 <b>Límite diario alcanzado:</b> {(lim.motivos ?? []).join(' · ')}. Las nuevas entradas
-          requieren confirmación explícita en <b>6️⃣ Posiciones y Diario</b>.
+          requieren confirmación explícita en <b>Posiciones y Diario</b>.
         </Alert>
       )}
       {!estado.modo_replay && !lim.alcanzado && lim.pausa_activa && lim.pausa_texto ? (
@@ -279,7 +279,7 @@ export function EncabezadoGlobal({ versionAjustes, onRefrescado, onIrAPosiciones
               {estado.alertas_posiciones.join(' · ')}.
             </span>
             <Button size="compact-xs" color="red" variant="light" onClick={onIrAPosiciones}>
-              Ir a 6️⃣ Posiciones
+              Ir a Posiciones
             </Button>
           </Group>
         </Alert>

@@ -3,11 +3,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SeccionDatos } from './SeccionDatos';
 
+const POR_DESHACER = { desde: '2026-12-24T03:10:00-05:00', partes: 'Diario de operaciones cerradas' };
 const ANALISIS = {
   exportado: '2026-12-23 10:00 NY',
   aviso: '',
   capital: { actual: 10000, sumar: false },
-  puede_deshacer: false,
+  deshacer: null,
   secciones: [
     { id: 'diario', etiqueta: '📒 Diario de operaciones cerradas', detalle: '3 nuevas (de 3 en el archivo)', cambia: true, propuesta: true },
     { id: 'capital', etiqueta: '💰 Capital de la cuenta', detalle: 'Pasa de $10,000.00 a $31,000.00', cambia: true, propuesta: true },
@@ -27,11 +28,11 @@ const ANALISIS = {
 };
 
 function montar(respuestas: Record<string, { status?: number; cuerpo: unknown }>) {
-  const llamadas: { url: string; cuerpo: unknown }[] = [];
+  const llamadas: { url: string; metodo: string; cuerpo: unknown }[] = [];
   vi.stubGlobal(
     'fetch',
     vi.fn((url: string, init?: RequestInit) => {
-      llamadas.push({ url, cuerpo: init?.body ? JSON.parse(String(init.body)) : undefined });
+      llamadas.push({ url, metodo: init?.method ?? 'GET', cuerpo: init?.body ? JSON.parse(String(init.body)) : undefined });
       const r = respuestas[url] ?? { cuerpo: {} };
       return Promise.resolve(new Response(JSON.stringify(r.cuerpo), { status: r.status ?? 200 }));
     }),
@@ -62,7 +63,11 @@ describe('SeccionDatos', () => {
           secciones: [
             { id: 'diario', etiqueta: '📒 Diario de operaciones cerradas', detalle: '4 operaciones', bytes: 4096 },
             { id: 'ajustes', etiqueta: '⚙️ Ajustes', detalle: '', bytes: 500 },
-            { id: 'senales', etiqueta: '📹 Señales grabadas', detalle: '900 señales', bytes: 3 * 1024 * 1024 },
+            { id: 'senales', etiqueta: '📹 Señales grabadas', detalle: '900 señales', bytes: 3 * 1024 * 1024,
+              periodos: {
+                todo: { detalle: '900 señales', bytes: 3 * 1024 * 1024 }, '1a': { detalle: '300 señales', bytes: 1024 * 1024 }, '3m': { detalle: '80 señales', bytes: 200 * 1024 },
+              },
+            },
           ],
         },
       },
@@ -72,7 +77,14 @@ describe('SeccionDatos', () => {
     expect(await screen.findByText('⬇️ ¿Qué quieres exportar?')).toBeInTheDocument();
     expect(await screen.findByText('900 señales · 3.0 MB')).toBeInTheDocument();
     expect(screen.getByText('menos de 1 KB')).toBeInTheDocument();
+    // Las señales se pueden recortar por fecha, y se ve cuánto ocuparían.
+    expect(screen.getByText('Señales: ¿de cuándo?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: 'Últimos 3 meses' }));
+    expect(screen.getByText('80 señales · 200 KB')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Exportar (204 KB)' }).getAttribute('href')).toContain('secciones=senales&periodo=3m&nombre=');
+    // Sin ellas, no se pregunta ni cuenta.
     fireEvent.click(screen.getByRole('checkbox', { name: /Señales/ }));
+    expect(screen.queryByText('Señales: ¿de cuándo?')).toBeNull();
     const enlace = screen.getByRole('link', { name: 'Exportar (4 KB)' });
     const partes = '/api/datos/exportar?secciones=diario&secciones=ajustes';
     expect(enlace).toHaveAttribute('href', `${partes}&nombre=warren_2026-12-23_14-58-42`);
@@ -90,8 +102,8 @@ describe('SeccionDatos', () => {
   it('pregunta qué traer, importa solo lo elegido y deja deshacer', async () => {
     const { llamadas, onImportado } = montar({
       '/api/datos/analizar': { cuerpo: ANALISIS },
-      '/api/datos/importar': { cuerpo: { mensaje: '✅ Importado: Diario.', puede_deshacer: true, recargando_velas: false } },
-      '/api/datos/deshacer': { cuerpo: { mensaje: '↩️ Importación deshecha.', puede_deshacer: false, recargando_velas: false } },
+      '/api/datos/importar': { cuerpo: { mensaje: '✅ Importado: Diario.', deshacer: POR_DESHACER, recargando_velas: false } },
+      '/api/datos/deshacer': { cuerpo: { mensaje: '↩️ Importación deshecha.', deshacer: null, recargando_velas: false } },
     });
     elegirArchivo();
     const diario = await screen.findByRole('checkbox', { name: /Diario/ });
@@ -110,15 +122,27 @@ describe('SeccionDatos', () => {
     });
     expect(onImportado).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(await screen.findByRole('button', { name: /Deshacer/ }));
+    // Dice de cuál es y pide confirmarlo.
+    fireEvent.click(await screen.findByRole('button', { name: /Deshacer la importación del 24 dic/ }));
+    expect(await screen.findByText(/Se quita lo que trajiste el 24 dic.*Diario de operaciones cerradas/)).toBeInTheDocument();
+    expect(llamadas.some((l) => l.url === '/api/datos/deshacer' && l.metodo === 'POST')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Deshacer' }));
     expect(await screen.findByText('↩️ Importación deshecha.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole('button', { name: /Deshacer/ })).not.toBeInTheDocument());
+  });
+
+  it('al volver a abrir la app se sigue pudiendo deshacer la última importación', async () => {
+    montar({ '/api/datos/deshacer': { cuerpo: { deshacer: POR_DESHACER } } });
+    fireEvent.click(await screen.findByRole('button', { name: /Deshacer la importación del 24 dic/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancelar' }));
+    await waitFor(() => expect(screen.queryByText('↩️ ¿Deshacer la importación?')).toBeNull());
+    expect(screen.getByRole('button', { name: /Deshacer la importación/ })).toBeInTheDocument();
   });
 
   it('deja elegir entre añadir y reemplazar los activos', async () => {
     const { llamadas } = montar({
       '/api/datos/analizar': { cuerpo: ANALISIS },
-      '/api/datos/importar': { cuerpo: { mensaje: 'ok', puede_deshacer: true, recargando_velas: false } },
+      '/api/datos/importar': { cuerpo: { mensaje: 'ok', deshacer: POR_DESHACER, recargando_velas: false } },
     });
     elegirArchivo();
     // Añadiendo no entra ninguno nuevo: no viene marcado.
@@ -149,7 +173,7 @@ describe('SeccionDatos', () => {
     };
     const { llamadas } = montar({
       '/api/datos/analizar': { cuerpo },
-      '/api/datos/importar': { cuerpo: { mensaje: 'ok', puede_deshacer: true, recargando_velas: false } },
+      '/api/datos/importar': { cuerpo: { mensaje: 'ok', deshacer: POR_DESHACER, recargando_velas: false } },
     });
     elegirArchivo();
     expect(await screen.findByText('Tu capital pasa de $25,100.00 a $25,130.00.')).toBeInTheDocument();
@@ -173,6 +197,38 @@ describe('SeccionDatos', () => {
     );
   });
 
+  it('avisa si los portafolios van sin sus operaciones, al exportar y al importar', async () => {
+    const parte = (id: string, etiqueta: string, enlazadas?: number) => ({
+      id, etiqueta, detalle: 'x', bytes: 10, cambia: true, propuesta: true, ...(enlazadas ? { enlazadas } : {}),
+    });
+    const secciones = [parte('operaciones', '📌 Posiciones abiertas', 1), parte('diario', '📒 Diario', 2), parte('portafolios', '💾 Portafolios guardados')];
+    montar({
+      '/api/datos/partes': { cuerpo: { nombre: 'w', secciones } },
+      '/api/datos/analizar': { cuerpo: { ...ANALISIS, secciones } },
+    });
+    const pulsar = (name: RegExp) => fireEvent.click(screen.getByRole('checkbox', { name }));
+    const aviso = () => screen.queryByText(/de estos portafolios/)?.textContent;
+    const probar = () => {
+      expect(aviso()).toBeUndefined();
+      pulsar(/Posiciones/);
+      expect(aviso()).toContain('1 operación de estos portafolios no va incluida');
+      expect(aviso()).toContain('marca «📌 Posiciones abiertas».');
+      pulsar(/Diario/);
+      expect(aviso()).toContain('3 operaciones de estos portafolios no van incluidas');
+      expect(aviso()).toContain('«📌 Posiciones abiertas» y «📒 Diario»');
+      // Sin los portafolios no hay nada que avisar.
+      pulsar(/Portafolios/);
+      expect(aviso()).toBeUndefined();
+    };
+    fireEvent.click(screen.getByRole('button', { name: /Exportar/ }));
+    await screen.findByText('⬇️ ¿Qué quieres exportar?');
+    probar();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+    elegirArchivo();
+    await screen.findByText('⬆️ ¿Qué quieres traer?');
+    probar();
+  });
+
   it.each([
     ['UTF-8', [0xc3, 0xb3, 0xc3, 0xb1]],
     ['Excel de Windows', [0xf3, 0xf1]],
@@ -181,7 +237,7 @@ describe('SeccionDatos', () => {
     const { llamadas } = montar({ '/api/datos/analizar': { cuerpo: { ...ANALISIS, aviso: '⚠️ 2 datos dañados.' } } });
     elegirArchivo(new Uint8Array([...new TextEncoder().encode('seccion,clave,valor: '), ...letras]));
     expect(await screen.findByText('⚠️ 2 datos dañados.')).toBeInTheDocument();
-    expect(llamadas[0].cuerpo).toEqual({ contenido: 'seccion,clave,valor: óñ' });
+    expect(llamadas.find((l) => l.url === '/api/datos/analizar')?.cuerpo).toEqual({ contenido: 'seccion,clave,valor: óñ' });
   });
 
   it('avisa si el archivo no sirve', async () => {

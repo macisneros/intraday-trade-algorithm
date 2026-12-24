@@ -7,9 +7,11 @@ import {
 } from '../api/cliente';
 import type { NotificacionItem } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
+import { verActivoEnGrafico } from '../grafico/pedirActivo';
 import { EVENTO_PANEL_DERECHO, avisarPanelDerecho } from '../util/panelDerecho';
 import { PanelNotificaciones } from './PanelNotificaciones';
 import { ToastsNotificaciones } from './ToastsNotificaciones';
+import { FILTROS_INICIALES, activoUnico } from './formato';
 import { inferirTono, registrarDesbloqueoAudio, reproducirTono } from './sonidos';
 
 export interface SidebarNotificacionesProps {
@@ -27,6 +29,7 @@ export function SidebarNotificaciones({ wsHabilitado = true, wsUrl }: SidebarNot
   const [vistoId, setVistoId] = useState(0);
   const [vistoAlAbrir, setVistoAlAbrir] = useState<number | null>(null);
   const [toasts, setToasts] = useState<NotificacionItem[]>([]);
+  const [filtros, setFiltros] = useState(FILTROS_INICIALES);
   const idsContadosRef = useRef<Set<number>>(new Set());
   const idsToastRef = useRef<Set<number>>(new Set());
   // Como en Streamlit: sin elección guardada, el navegador no avisa (se activa en 🔔 Notificaciones / 🎯 Alertas).
@@ -139,6 +142,11 @@ export function SidebarNotificaciones({ wsHabilitado = true, wsUrl }: SidebarNot
             n.onclick = () => {
               window.focus();
               n.close();
+              const ticker = activoUnico(item);
+              if (!ticker) return;
+              setToasts((prev) => prev.filter((t) => t.id !== item.id));
+              setAbierto(false);
+              verActivoEnGrafico(ticker);
             };
           } catch {
             // Ignorado si el navegador bloquea Notification().
@@ -277,6 +285,10 @@ export function SidebarNotificaciones({ wsHabilitado = true, wsUrl }: SidebarNot
             vistoAlAbrir={vistoAlAbrir}
             onEstadoCambio={onEstadoCambio}
             onNuevasRecibidas={despacharToasts}
+            // Se cierra: taparía las últimas velas.
+            onIr={() => setAbierto(false)}
+            filtrosIniciales={filtros}
+            onFiltros={setFiltros}
           />
         </aside>
       )}

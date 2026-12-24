@@ -38,6 +38,8 @@ interface Props {
   cargando: boolean;
   /** ⏪ Modo Replay activo: como en Streamlit, las notificaciones quedan pausadas y no se editan. */
   replayActivo?: boolean;
+  /** Se guardó un topic nuevo: vale para todos los marcos. */
+  onTemaGuardado?: () => void;
 }
 
 const ALCANCES_AVISO = ['General', 'Solo favoritos', POR_SECTOR, 'Activos específicos'] as const;
@@ -78,6 +80,36 @@ function Ayuda({ texto, children }: { texto: string; children: ReactNode }) {
   );
 }
 
+/** Dice si, con esos activos, el aviso no va a llegar (o no de todos). */
+function AvisoSinActivos({ alcance, tickers, favoritos, vivos }: {
+  alcance: string;
+  tickers: string[];
+  favoritos: string[];
+  vivos?: string[];
+}) {
+  const fuera = vivos ? tickers.filter((t) => !vivos.includes(t)) : [];
+  if (alcance === 'Solo favoritos' && favoritos.length === 0) {
+    return (
+      <Text size="xs" c="yellow">
+        ⚠️ No tienes favoritos: márcalos con ⭐ para recibir estos avisos.
+      </Text>
+    );
+  }
+  if (alcance !== 'Activos específicos') return null;
+  if (tickers.length === 0) {
+    return (
+      <Text size="xs" c="dimmed">
+        ⚠️ Elige al menos un activo para recibir estos avisos.
+      </Text>
+    );
+  }
+  return fuera.length ? (
+    <Text size="xs" c="yellow">
+      ⚠️ Sin datos en vivo: {fuera.join(', ')}. Agrégalos a 📡 Activos en Radar para recibir avisos.
+    </Text>
+  ) : null;
+}
+
 function AlcanceAviso({
   prefijo,
   etiquetaAria,
@@ -89,6 +121,7 @@ function AlcanceAviso({
   opcionesActivos,
   activosVivos,
   activosSector,
+  favoritos,
   deshabilitado,
   onAlcance,
   onTickers,
@@ -106,6 +139,7 @@ function AlcanceAviso({
   activosVivos?: string[];
   /** Activos que se reparten por sector. */
   activosSector: string[];
+  favoritos: string[];
   deshabilitado: boolean;
   onAlcance: (v: string) => void;
   onTickers: (v: string[]) => void;
@@ -113,7 +147,6 @@ function AlcanceAviso({
   onTipo?: (v: string) => void;
 }) {
   const opciones = Array.from(new Set([...opcionesActivos, ...tickers]));
-  const fuera = activosVivos ? tickers.filter((t) => !activosVivos.includes(t)) : [];
 
   usePrecargarCache(`ntfy_${prefijo}`, {
     opciones,
@@ -169,17 +202,9 @@ function AlcanceAviso({
               ariaLabel={`Cargar activos de ${etiquetaAria} desde caché`}
             />
           </Group>
-          {tickers.length === 0 ? (
-            <Text size="xs" c="dimmed">
-              ⚠️ Elige al menos un activo para recibir estos avisos.
-            </Text>
-          ) : fuera.length > 0 ? (
-            <Text size="xs" c="yellow">
-              ⚠️ Sin datos en vivo: {fuera.join(', ')}. Agrégalos a 📡 Activos en Radar para recibir avisos.
-            </Text>
-          ) : null}
         </>
       )}
+      <AvisoSinActivos alcance={alcance} tickers={tickers} favoritos={favoritos} vivos={activosVivos} />
       {conTipo && onTipo && (
         <Radio.Group
           label="Tipo de señal a notificar:"
@@ -212,8 +237,11 @@ export function SeccionNotificaciones({
   errores,
   cargando,
   replayActivo = false,
+  onTemaGuardado,
 }: Props) {
-  const [avisoDuplicado, setAvisoDuplicado] = useState<string>('');
+  // El aviso es del marco en el que salió: no se arrastra al elegir otro.
+  const [duplicado, setDuplicado] = useState({ marco: '', texto: '' });
+  const avisoDuplicado = duplicado.marco === marco ? duplicado.texto : '';
 
   const ntfyActivo = Boolean(g.ntfy_activo ?? true);
   const movilOn = Boolean(g.ntfy_movil_senales ?? true);
@@ -222,7 +250,8 @@ export function SeccionNotificaciones({
   const vigilados = (g.ntfy_marcos_vigilados as string[] | undefined) ?? [];
   const marcoVigilado = vigilados.includes(marco);
   const deshabSenales = !ntfyActivo;
-  const deshabMarco = deshabSenales || !marcoVigilado;
+  // Mientras se lee un marco aún no se conocen sus valores: no se deja editar nada suyo.
+  const deshabMarco = deshabSenales || !marcoVigilado || cargando;
 
   const desacActiva = Boolean(g.ntfy_alertar_desaceleracion ?? true);
   const divergActiva = Boolean(g.ntfy_aviso_divergencia ?? false);
@@ -267,11 +296,13 @@ export function SeccionNotificaciones({
     for (const tk of aceptados) {
       nuevasReglas[tk] = caja;
     }
-    setAvisoDuplicado(
-      bloqueados.length > 0
-        ? `⚠️ Ya asignado en otra caja: ${bloqueados.join(', ')}. Quítalo primero de la otra caja para moverlo.`
-        : '',
-    );
+    setDuplicado({
+      marco,
+      texto:
+        bloqueados.length > 0
+          ? `⚠️ Ya asignado en otra caja: ${bloqueados.join(', ')}. Quítalo primero de la otra caja para moverlo.`
+          : '',
+    });
     onCambioMarco({
       ntfy_reglas_tickers: nuevasReglas,
       ntfy_tickers_especificos: Object.keys(nuevasReglas),
@@ -289,7 +320,6 @@ export function SeccionNotificaciones({
   const movAlc = String(m.ntfy_mov_alcance ?? 'Todos');
   const movTickers = (m.ntfy_mov_tickers as string[] | undefined) ?? [];
   const opcionesMov = Array.from(new Set([...disponibles, ...movTickers]));
-  const movFuera = movTickers.filter((t) => !radar.includes(t));
 
   usePrecargarCache(`ntfy_ambas_${marco}`, {
     opciones: disponibles,
@@ -473,6 +503,7 @@ export function SeccionNotificaciones({
           tickers={(m.ntfy_desac_tickers as string[] | undefined) ?? []}
           sectores={(m.ntfy_desac_sectores as string[] | undefined) ?? []}
           activosSector={radar}
+          favoritos={favoritos}
           tipo={String(m.ntfy_desac_tipo ?? 'Ambas')}
           conTipo
           opcionesActivos={disponibles}
@@ -490,7 +521,7 @@ export function SeccionNotificaciones({
           <Ayuda
             texto={
               divergDet
-                ? 'Avisa cuando aparece una posible divergencia en nivel (el aviso 🔀 de la pestaña 4). Solo en el marco de 5m; una por episodio.'
+                ? 'Avisa cuando aparece una posible divergencia en nivel (el aviso 🔀 de Gráfico). Solo en el marco de 5m; una por episodio.'
                 : "Activa primero 'Detectar posible divergencia (giro, 5m)' en 🔧 Ajustes Avanzados para habilitar esta alerta."
             }
           >
@@ -509,6 +540,7 @@ export function SeccionNotificaciones({
               tickers={(m.ntfy_diverg_tickers as string[] | undefined) ?? []}
               sectores={(m.ntfy_diverg_sectores as string[] | undefined) ?? []}
               activosSector={radar}
+              favoritos={favoritos}
               tipo={String(m.ntfy_diverg_tipo ?? 'Ambas')}
               conTipo
               opcionesActivos={disponibles}
@@ -540,6 +572,7 @@ export function SeccionNotificaciones({
             tickers={posTickers}
             sectores={posSectores}
             activosSector={[...tickersPos, ...radar]}
+            favoritos={favoritos}
             conTipo={false}
             opcionesActivos={Array.from(new Set([...tickersPos, ...disponibles]))}
             deshabilitado={deshabSenales}
@@ -591,6 +624,9 @@ export function SeccionNotificaciones({
           detalle
         />
       ) : null}
+      {alertarSenales && (
+        <AvisoSinActivos alcance={alcanceSenal} tickers={Object.keys(reglas)} favoritos={favoritos} vivos={radar} />
+      )}
       {alcanceSenal === 'Activos específicos' ? (
         <Stack gap={6}>
           <Group gap={6} align="flex-end" wrap="nowrap">
@@ -710,17 +746,13 @@ export function SeccionNotificaciones({
             }
             aria-label={`Movimiento mínimo en ${marco} (%)`}
             min={1}
+            limitar
             step={0.5}
             decimalScale={1}
             fixedDecimalScale
             disabled={deshabMarco}
             value={movPctActual}
-            onChange={(n) => {
-              if (n >= 1) {
-                const ajustado = Math.max(1, Math.round(n * 2) / 2);
-                onCambioGeneral({ ntfy_mov_pct: { ...movPctMap, [marco]: ajustado } });
-              }
-            }}
+            onChange={(n) => onCambioGeneral({ ntfy_mov_pct: { ...movPctMap, [marco]: Math.max(1, Math.round(n * 2) / 2) } })}
             error={errores.ntfy_mov_pct}
             size="xs"
           />
@@ -773,22 +805,14 @@ export function SeccionNotificaciones({
                   ariaLabel="Cargar activos de movimientos fuertes desde caché"
                 />
               </Group>
-              {movTickers.length === 0 ? (
-                <Text size="xs" c="dimmed">
-                  ⚠️ Elige al menos un activo para recibir estos avisos.
-                </Text>
-              ) : movFuera.length > 0 ? (
-                <Text size="xs" c="yellow">
-                  ⚠️ Sin datos en vivo: {movFuera.join(', ')}. Agrégalos a 📡 Activos en Radar para recibir avisos.
-                </Text>
-              ) : null}
             </>
           )}
+          <AvisoSinActivos alcance={movAlc} tickers={movTickers} favoritos={favoritos} vivos={radar} />
         </Stack>
       )}
 
       <Divider />
-      <EditorTemaNtfy configurado={temaConfigurado} avisarFalta={movilOn} navegadorOn={navOn} />
+      <EditorTemaNtfy configurado={temaConfigurado} avisarFalta={movilOn} navegadorOn={navOn} onGuardado={onTemaGuardado} />
     </Stack>
   );
 }
@@ -796,17 +820,19 @@ export function SeccionNotificaciones({
 const AYUDA_TEMA =
   'Canal de ntfy al que se envían los avisos al móvil. Suscríbete al mismo nombre en la app ntfy. Cualquiera que ' +
   'conozca el nombre puede leer tus avisos: usa uno largo y difícil de adivinar. Vacío = se usa `NTFY_TOPIC` de ' +
-  '`.streamlit/secrets.toml`. Reinicia el motor para que también lo use en segundo plano.';
+  '`.streamlit/secrets.toml`.';
 
 /** 📡 Topic de ntfy con ✏️ para cambiarlo. Por seguridad nunca se muestra el valor guardado. */
 function EditorTemaNtfy({
   configurado,
   avisarFalta,
   navegadorOn,
+  onGuardado,
 }: {
   configurado: boolean;
   avisarFalta: boolean;
   navegadorOn: boolean;
+  onGuardado?: () => void;
 }) {
   const [editando, setEditando] = useState(false);
   const [texto, setTexto] = useState('');
@@ -821,6 +847,7 @@ function EditorTemaNtfy({
     try {
       const r = await cambiarTemaNtfy(texto.trim());
       setOk(r.ntfy_tema_configurado);
+      if (r.ntfy_tema_configurado) onGuardado?.();
       setEditando(false);
       setTexto('');
       setAviso(r.aviso || r.mensaje);
@@ -849,7 +876,7 @@ function EditorTemaNtfy({
             <Button size="compact-xs" loading={guardando} onClick={() => void guardar()}>
               ✓ Guardar
             </Button>
-            <Button size="compact-xs" variant="default" onClick={() => { setEditando(false); setAviso(''); }}>
+            <Button size="compact-xs" variant="default" onClick={() => { setEditando(false); setTexto(''); setAviso(''); }}>
               ✕ Cancelar
             </Button>
           </Group>

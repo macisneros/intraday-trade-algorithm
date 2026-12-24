@@ -41,16 +41,16 @@ CAMPOS_COMPARTIDOS: dict[str, tuple] = {
     "auto_refresh": ("bool",),
     "auto_guardar_config": ("bool",),
     "solo_velas_cerradas": ("bool",),
-    "sync_buffer_seg": ("int", 5, 60, 5),
+    "sync_buffer_seg": ("int", 5, 60, 1),
     "horario_extendido": ("bool",),
     "cache_precargada": ("bool",),
     "modo_interfaz": ("opcion", ("Avanzado", "Básico")),
     "periodo": ("opcion", ("5d", "10d", "1mo", "60d")),
     # 💼 Gestión de Riesgo (lo que es tuyo, no del marco)
     "gestion_riesgo_activa": ("bool",),
-    "capital": ("float", 500.0, 5_000_000.0, None),
+    "capital": ("float", 1.0, 5_000_000.0, None),  # una pérdida puede dejarlo en muy poco: siempre se puede corregir
     "riesgo_pct": ("float", 0.1, 15.0, None),  # en % como el control (0.5 = 0,5 %)
-    "exposicion_max_pct": ("float", 10.0, 100.0, 5.0),
+    "exposicion_max_pct": ("float", 10.0, 100.0, 1.0),
     "permitir_fraccionadas": ("bool",),
     "limite_perdida_diaria_activo": ("bool",),
     "limite_perdida_diaria_tipo": ("opcion", ("%", "$")),
@@ -58,9 +58,9 @@ CAMPOS_COMPARTIDOS: dict[str, tuple] = {
     "limite_perdidas_seguidas": ("int", 0, 20, 1),
     "limite_operaciones_dia": ("int", 0, 50, 1),
     "pausa_perdidas_seguidas": ("int", 0, 20, 1),
-    "pausa_minutos": ("int", 5, 240, 5),
+    "pausa_minutos": ("int", 5, 240, 1),
     "escalonar_con_probabilidad": ("bool",),
-    "pct_riesgo_correlacionado": ("int", 0, 100, 5),
+    "pct_riesgo_correlacionado": ("int", 0, 100, 1),
     "limite_perdida_incluir_flotante": ("bool",),
     # 🎯 Alertas de precio (interruptores compartidos)
     "ntfy_alertas_precio": ("bool",),
@@ -116,6 +116,13 @@ CAMPOS_STOP: dict[str, tuple] = {
     "tipo_delta_sl": ("opcion", ("%", "$")),
 }
 
+# (valor, su unidad, máximo cuando la unidad es «%»): un tope diario del 500 % no saltaría nunca.
+_MAXIMOS_EN_PCT = (
+    ("limite_perdida_diaria_valor", "limite_perdida_diaria_tipo", 100.0),
+    ("piso_sl_pct", "tipo_piso_sl", 50.0),
+    ("delta_sl_valor", "tipo_delta_sl", 50.0),
+)
+
 _REGEX_TICKER = re.compile(r"^[A-Z0-9][A-Z0-9.\-=^]{0,14}$")
 
 
@@ -140,7 +147,7 @@ def _validar_valor(clave: str, spec: tuple, valor):
         raise ValueError("debe ser un número finito")
     _, minimo, maximo, paso = spec
     if num < minimo - 1e-9 or num > maximo + 1e-9:
-        raise ValueError(f"debe estar entre {minimo:g} y {maximo:g}")
+        raise ValueError(f"debe estar entre {minimo:,.10g} y {maximo:,.10g}")
     if paso:
         pasos = (num - minimo) / paso
         if abs(pasos - round(pasos)) > 1e-6:
@@ -153,7 +160,7 @@ def _validar_valor(clave: str, spec: tuple, valor):
 
 
 def normalizar_tickers(raw) -> list[str]:
-    """Lista de tickers en mayúsculas, sin repetidos ni vacíos, en el orden dado."""
+    """Lista de tickers en mayúsculas, sin repetidos ni vacíos, en el orden dado. Vacía: el Radar se queda sin activos."""
     if not isinstance(raw, (list, tuple)):
         raise ErrorCambios({"tickers": "debe ser una lista"})
     vistos: list[str] = []
@@ -169,8 +176,6 @@ def normalizar_tickers(raw) -> list[str]:
             vistos.append(tk)
     if malos:
         raise ErrorCambios({"tickers": f"formato inválido: {', '.join(malos)}"})
-    if not vistos:
-        raise ErrorCambios({"tickers": "el radar necesita al menos un activo"})
     return vistos
 
 
@@ -283,9 +288,27 @@ def validar_cambios(compartidos: dict | None, stop: dict | None, marco_stop: str
                 ok_stop[k] = _validar_valor(k, spec, v)
             except ValueError as e:
                 errores[k] = str(e)
+    _revisar_maximos_en_pct(ok_comp, ok_stop, marco_stop, errores)
     if errores:
         raise ErrorCambios(errores)
     return ok_comp, ok_stop
+
+
+def _revisar_maximos_en_pct(comp: dict, stop: dict, marco_stop: str | None, errores: dict[str, str]) -> None:
+    """El máximo de un valor con unidad depende de ella, y puede llegar solo uno de los dos: el otro es el guardado."""
+    cfg: dict | None = None
+    for valor, unidad, maximo in _MAXIMOS_EN_PCT:
+        cambios = stop if valor in CAMPOS_STOP else comp
+        if valor not in cambios and unidad not in cambios:
+            continue
+        if cfg is None:
+            cfg = config_persistencia.cargar_configuracion()
+        guardado = cfg
+        if cambios is stop:
+            guardado = {**cfg, **config_por_marco.normalizar(cfg.get(config_por_marco.CLAVE_CFG)).get(str(marco_stop), {})}
+        juntos = {**guardado, **cambios}
+        if juntos.get(unidad) == "%" and float(juntos.get(valor) or 0.0) > maximo + 1e-9:
+            errores[valor] = f"en % no puede pasar de {maximo:g}"
 
 
 def _completar_stop(valores: dict, base: dict) -> dict:
@@ -303,6 +326,10 @@ def _completar_stop(valores: dict, base: dict) -> dict:
 def _aplicar_stop_a_config(cfg: dict, marco: str, stop: dict, *, marco_vigente: str) -> None:
     """Pone el stop de `marco` donde Streamlit lo guarda: su entrada por marco, la del motor y, si es el
     marco que se está viendo, también los valores de primer nivel."""
+    if marco == marco_vigente:
+        from nucleo import ajustes_avanzados
+
+        ajustes_avanzados.fijar_otros_marcos(cfg, marco_vigente)
     por_marco = config_por_marco.normalizar(cfg.get(config_por_marco.CLAVE_CFG))
     if marco not in por_marco:
         # Sin entrada propia aún: parte de los valores actuales (como hace Streamlit la primera vez).
@@ -394,6 +421,10 @@ def _actualizar_foto_motor(
         if marco_avanzados == vigente:
             # Ponderación y búsqueda en 1D: el evaluador las lee del estado de la interfaz.
             foto["estado_ui"] = {**dict(foto.get("estado_ui") or {}), **ajustes_avanzados.estado_ui(elegidos)}
+    if "ntfy_marcos_vigilados" in comp:
+        from nucleo import ajustes_notificaciones
+
+        ajustes_notificaciones.fijar_marcos_vigilados(params)
     if notificaciones and marco_notificaciones:
         from nucleo import ajustes_notificaciones
 
@@ -453,6 +484,13 @@ def aplicar_cambios(
         return {"guardado": False, "claves": [], "motor_avisado": False}
     with _LOCK:
         cfg = config_persistencia.cargar_configuracion()
+        if "tickers" in comp:
+            # Lo que sale del Radar deja de ser favorito: si no, al volver a agregarlo reaparecería marcado.
+            quedan, estaban = set(comp["tickers"]), set(cfg.get("tickers") or [])
+            favoritos = list(cfg.get("favoritos_ejecucion") or [])
+            nuevos = [t for t in comp.get("favoritos_ejecucion", [f for f in favoritos if f in estaban]) if t in quedan]
+            if nuevos != favoritos or "favoritos_ejecucion" in comp:
+                comp["favoritos_ejecucion"] = nuevos
         # Básico ⇄ Avanzado: cada modo guarda su propio «Estilo» (nucleo/perfiles_modo.py); activos, marco,
         # dinero y avisos son comunes a los dos.
         if "modo_interfaz" in comp:
@@ -496,6 +534,8 @@ def aplicar_cambios(
             _aplicar_stop_a_config(cfg, str(marco_stop), stp, marco_vigente=str(cfg.get("marco", "")))
         if avz:
             ajustes_avanzados.aplicar_a_config(cfg, str(marco_avanzados), avz, marco_vigente=str(cfg.get("marco", "")))
+        if "ntfy_marcos_vigilados" in comp:
+            ajustes_notificaciones.fijar_marcos_vigilados(cfg)
         if ntf:
             ajustes_notificaciones.aplicar_a_config(
                 cfg, str(marco_notificaciones), ntf, marco_vigente=str(cfg.get("marco", ""))
@@ -619,6 +659,9 @@ def usar_avanzado_en_basico(marco: str, activo: bool) -> dict:
 
 def _cargar_marco_en_cfg(cfg: dict, nuevo: str) -> None:
     """Pone `nuevo` como marco vigente en `cfg` y carga al primer nivel sus ajustes propios."""
+    from nucleo import ajustes_notificaciones
+
+    ajustes_notificaciones.fijar_marcos_vigilados(cfg)
     previo = str(cfg.get("marco", "") or "")
     por_marco = config_por_marco.normalizar(cfg.get(config_por_marco.CLAVE_CFG))
     por_ntfy = config_por_marco.normalizar_ntfy(cfg.get(config_por_marco.CLAVE_NTFY))
@@ -697,7 +740,7 @@ def restablecer_valores_por_defecto(*, conservar_tickers: bool = True) -> dict:
         from nucleo.eventos_macro import conservar_automaticos
 
         defecto["eventos_macro"] = conservar_automaticos(defecto.get("eventos_macro"), actual.get("eventos_macro"))
-        if conservar_tickers and actual.get("tickers"):
+        if conservar_tickers and "tickers" in actual:
             defecto["tickers"] = list(actual["tickers"])
         if actual.get("favoritos_ejecucion") and conservar_tickers:
             defecto["favoritos_ejecucion"] = [t for t in actual["favoritos_ejecucion"] if t in defecto["tickers"]]

@@ -587,7 +587,7 @@ class CalibradorProbabilidad:
                 "etiqueta": f"n/d (N={n_tot})",
                 "detalle": (
                     f"Muestra insuficiente ({n_tot}/{min_m} señales resueltas a {etq_r}/-1R). "
-                    "Graba señales o ejecuta la calibración histórica en 5️⃣ Señales y Calibración."
+                    "Graba señales o ejecuta la calibración histórica en Señales y Calibración."
                 ),
                 "n_bucket": 0,
                 "n_total": n_tot,

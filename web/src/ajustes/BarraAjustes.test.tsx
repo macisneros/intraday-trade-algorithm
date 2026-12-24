@@ -166,6 +166,9 @@ const ALERTAS = {
   niveles_rapidos: [{ nombre: 'EMA 9', precio: 125, condicion: '>=', etiqueta: 'EMA 9 (>= $125.00)' }],
 };
 
+/** Lo que cambia de la configuración en una prueba: `config` y campos sueltos de la respuesta. */
+let otraConfig: { config?: Record<string, unknown>; [k: string]: unknown } = {};
+
 function json(cuerpo: unknown, status = 200): Response {
   return new Response(JSON.stringify(cuerpo), { status, headers: { 'Content-Type': 'application/json' } });
 }
@@ -188,10 +191,14 @@ describe('BarraAjustes', () => {
   beforeEach(() => {
     // Cada prueba empieza con las secciones por defecto (se recuerdan en el navegador).
     window.localStorage.clear();
+    window.sessionStorage.clear();
+    otraConfig = {};
     fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/config') return json(CONFIG);
+      if (url === '/api/config') return json({ ...CONFIG, ...otraConfig, config: { ...CONFIG.config, ...otraConfig.config } });
       if (url === '/api/ajustes/macro') return json(MACRO);
-      if (url === '/api/sectores') return json({ sectores: { AAPL: 'Tecnología', NVDA: 'Sin sector' }, descargando: false });
+      if (url.startsWith('/api/sectores')) {
+        return json({ sectores: { AAPL: 'Tecnología', NVDA: 'Sin sector', XOM: 'Energía' }, descargando: false, ejemplos: { Tecnología: ['XLK', 'MSFT', 'NVDA'], Energía: ['XLE', 'XOM'] } });
+      }
       if (url.startsWith('/api/ajustes/avanzados/')) return json(AVANZADOS(url.split('/').pop()!));
       if (url.startsWith('/api/ajustes/notificaciones/')) return json(NOTIF(url.split('/').pop()!));
       if (url.startsWith('/api/ajustes/alertas') && (!init?.method || init.method === 'GET')) return json(ALERTAS);
@@ -233,6 +240,30 @@ describe('BarraAjustes', () => {
     expect(await screen.findByText(/El motor reevaluará/)).toBeInTheDocument();
   });
 
+  it('📡 Activos en Radar dice qué sectores cubre y añade ejemplos de los que faltan', async () => {
+    const user = userEvent.setup();
+    renderBarra();
+    const bloque = await screen.findByTestId('sectores-radar');
+    await waitFor(() => expect(bloque).toHaveTextContent('Por sector · 1 de 2'));
+    expect(bloque).toHaveTextContent('Tecnología (1): AAPL');
+    expect(bloque).toHaveTextContent('Sin sector (1): NVDA');
+    expect(bloque).toHaveTextContent('Sin activos: Energía');
+    await user.click(within(bloque).getByRole('textbox', { name: 'Activos de los sectores que faltan' }));
+    // Solo los de sectores sin activos.
+    expect(screen.queryByText('XLK · Tecnología')).toBeNull();
+    await user.click(await screen.findByText('XOM · Energía'));
+    await user.click(within(bloque).getByRole('button', { name: 'Añadir los elegidos al radar' }));
+    await waitFor(() => expect(bloque).toHaveTextContent('Por sector · 2 de 2'));
+    expect(bloque).toHaveTextContent('✅ Agregados: XOM');
+    expect(screen.getByText('📡 Activos en Radar (3)')).toBeInTheDocument();
+    // Se guarda como cualquier otro cambio.
+    await user.click(screen.getByRole('button', { name: /Guardar Configuración/ }));
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
+      expect(JSON.parse(String(put?.[1].body))).toEqual({ compartidos: { tickers: ['AAPL', 'NVDA', 'XOM'] } });
+    });
+  });
+
   it('un campo borrado no cambia el ajuste: vuelve el valor que tenía', async () => {
     const user = userEvent.setup();
     renderBarra();
@@ -243,6 +274,86 @@ describe('BarraAjustes', () => {
     await user.tab();
     expect((capital as HTMLInputElement).value.replace(/\D/g, '')).toMatch(/^25000/);
     expect(screen.queryByLabelText('Cambios sin guardar')).not.toBeInTheDocument();
+  });
+
+  /** Elige una opción de un desplegable que se llama como otros («Tipo», «Unidad»). */
+  const elegir = async (user: ReturnType<typeof userEvent.setup>, campo: HTMLElement, opcion: string) => {
+    await user.click(campo);
+    const lista = document.getElementById(campo.getAttribute('aria-controls')!)!;
+    await user.click(within(lista).getByRole('option', { name: opcion, hidden: true }));
+  };
+  const enviado = (n = 0) => {
+    const puts = fetchMock.mock.calls.filter(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
+    return puts[n] ? JSON.parse(String(puts[n][1].body)) : null;
+  };
+
+  it('un capital que las pérdidas dejaron muy bajo no sube solo, y se puede corregir', async () => {
+    otraConfig = { config: { capital: 300 } };
+    const user = userEvent.setup();
+    renderBarra();
+    const capital = await screen.findByLabelText('Capital de Cuenta ($)');
+    await user.click(capital);
+    await user.tab();
+    expect(capital).toHaveValue('$300');
+    expect(screen.queryByLabelText('Cambios sin guardar')).not.toBeInTheDocument();
+    await user.clear(capital);
+    await user.type(capital, '320');
+    await user.click(screen.getByRole('button', { name: /Guardar Configuración/ }));
+    await waitFor(() => expect(enviado()).toEqual({ compartidos: { capital: 320 } }));
+  });
+
+  it('al cambiar la unidad del tope diario pasa a su equivalente, y se mide con el capital del inicio del día', async () => {
+    otraConfig = {
+      capital_sumado_hoy: 5000,
+      config: { limite_perdida_diaria_activo: true, limite_perdida_diaria_tipo: '$', limite_perdida_diaria_valor: 500 },
+    };
+    const user = userEvent.setup();
+    renderBarra();
+    const unidad = await screen.findByRole('textbox', { name: 'Unidad' });
+    const tope = screen.getByLabelText('Tope diario de pérdida');
+    expect(screen.getByText(/Freno diario efectivo/)).toHaveTextContent(/\$500\.00$/);
+    await elegir(user, unidad, '%');
+    expect(tope).toHaveValue('2.5');
+    expect(screen.getByText(/Freno diario efectivo/)).toHaveTextContent('$500.00 (sobre los $20,000.00 con los que empezaste el día)');
+    await user.clear(tope);
+    await user.type(tope, '400');
+    await user.tab();
+    expect(tope).toHaveValue('100');
+    await elegir(user, unidad, '$');
+    expect(tope).toHaveValue('20000');
+  });
+
+  it('un piso o un delta en $ que no cabe en % vuelve al de por defecto', async () => {
+    otraConfig = { config: { config_por_marco: { '4h': { ...CONFIG.config.config_por_marco['4h'], piso_sl_pct: 150, tipo_piso_sl: '$', delta_sl_valor: 1.5, tipo_delta_sl: '$' } } } };
+    const user = userEvent.setup();
+    renderBarra();
+    await screen.findByLabelText('Capital de Cuenta ($)');
+    const [piso, delta] = screen.getAllByRole('textbox', { name: 'Tipo' });
+    await elegir(user, piso, '%');
+    await elegir(user, delta, '%');
+    expect(screen.getByLabelText('Piso Mínimo SL (%)')).toHaveValue('0.2');
+    expect(screen.getByLabelText('Delta de Seguridad SL')).toHaveValue('1.5');
+  });
+
+  it('un error del guardado automático usa el nombre del ajuste y se quita al guardarse bien', async () => {
+    otraConfig = { config: { auto_guardar_config: true } };
+    const normal = fetchMock.getMockImplementation()!;
+    let falla = true;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      url === '/api/ajustes' && init?.method === 'PUT' && falla
+        ? json({ detail: { errores: { riesgo_pct: 'debe estar entre 0.1 y 15' } } }, 422)
+        : normal(url, init),
+    );
+    const user = userEvent.setup();
+    renderBarra();
+    const riesgo = await screen.findByLabelText('Riesgo Máximo por Operación (%)');
+    await user.clear(riesgo);
+    await user.type(riesgo, '1');
+    expect(await screen.findByText('Riesgo por operación (%): debe estar entre 0.1 y 15', {}, { timeout: 3000 })).toBeInTheDocument();
+    falla = false;
+    await user.type(riesgo, '.2');
+    await waitFor(() => expect(enviado(1)).toEqual({ compartidos: { riesgo_pct: 1.2 } }), { timeout: 3000 });
+    await waitFor(() => expect(screen.queryByText(/debe estar entre 0.1 y 15/)).toBeNull());
   });
 
   it('el stop se guarda en el marco elegido', async () => {
@@ -272,6 +383,96 @@ describe('BarraAjustes', () => {
     expect(screen.getByText('📡 Activos en Radar (3)')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Descartar cambios/ }));
     expect(screen.getByText('📡 Activos en Radar (2)')).toBeInTheDocument();
+  });
+
+  it('quitar todos los activos vacía el Radar al guardar, y se puede deshacer aunque se recargue', async () => {
+    const user = userEvent.setup();
+    renderBarra();
+    await screen.findByLabelText('Agregar tickers');
+    const lista = () => screen.queryAllByRole('button', { name: /^Quitar [A-Z]+$/ }).map((b) => b.getAttribute('aria-label')!.slice(7));
+    const antes = lista();
+    expect(antes).toHaveLength(2);
+    // Uno a uno también se puede llegar a cero.
+    await user.click(screen.getByRole('button', { name: `Quitar ${antes[1]}` }));
+    await user.click(screen.getByRole('button', { name: `Quitar ${antes[0]}` }));
+    expect(lista()).toEqual([]);
+    await user.click(screen.getByRole('button', { name: `↩️ ${antes[0]}` }));
+    await user.click(screen.getByRole('button', { name: `↩️ ${antes[1]}` }));
+    expect(lista()).toEqual(antes);
+
+    await user.click(screen.getByRole('button', { name: '🧹 Quitar todos' }));
+    expect(screen.getByText('📡 Activos en Radar (0)')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Guardar Configuración/ }));
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
+      expect(JSON.parse(String(put?.[1].body))).toEqual({ compartidos: { tickers: [] } });
+    });
+
+    // Al recargar, con el Radar ya vacío, «Deshacer» devuelve los de antes en su orden.
+    cleanup();
+    const normal = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      url === '/api/config' ? json({ ...CONFIG, config: { ...CONFIG.config, tickers: [] } }) : normal(url, init),
+    );
+    renderBarra();
+    await screen.findByText('📡 Activos en Radar (0)');
+    await user.click(screen.getByRole('button', { name: '↩️ 2 activos' }));
+    expect(lista()).toEqual(antes);
+  });
+
+  it('al deshacer, el activo vuelve con su marca de favorito; al agregarlo a mano, sin ella', async () => {
+    const user = userEvent.setup();
+    const normal = fetchMock.getMockImplementation()!;
+    let guardado: Record<string, unknown> = { ...CONFIG.config, favoritos_ejecucion: ['NVDA'] };
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/config') return json({ ...CONFIG, config: guardado });
+      if (url === '/api/ajustes' && init?.method === 'PUT') {
+        guardado = { ...guardado, ...JSON.parse(String(init.body)).compartidos };
+      }
+      return normal(url, init);
+    });
+    const puts = () => fetchMock.mock.calls.filter(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT').map(([, i]) => JSON.parse(String(i?.body)).compartidos);
+    renderBarra();
+    const input = await screen.findByLabelText('Agregar tickers');
+
+    // Sin guardar entre medias no queda ningún cambio pendiente.
+    await user.click(screen.getByRole('button', { name: '🧹 Quitar todos' }));
+    await user.click(screen.getByRole('button', { name: '↩️ 2 activos' }));
+    expect(screen.queryByLabelText('Cambios sin guardar')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '🧹 Quitar todos' }));
+    await user.click(screen.getByRole('button', { name: /Guardar Configuración/ }));
+    await waitFor(() => expect(puts()).toEqual([{ tickers: [], favoritos_ejecucion: [] }]));
+    await waitFor(() => expect(screen.queryByLabelText('Cambios sin guardar')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: '↩️ 2 activos' }));
+    await user.click(screen.getByRole('button', { name: /Guardar Configuración/ }));
+    await waitFor(() => expect(puts()).toHaveLength(2));
+    expect(puts()[1]).toEqual({ tickers: CONFIG.config.tickers, favoritos_ejecucion: ['NVDA'] });
+    await waitFor(() => expect(screen.queryByLabelText('Cambios sin guardar')).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: 'Quitar NVDA' }));
+    await user.type(input, 'nvda{Enter}');
+    await screen.findByRole('button', { name: 'Quitar NVDA' });
+    await user.click(screen.getByRole('button', { name: /Guardar Configuración/ }));
+    await waitFor(() => expect(puts()).toHaveLength(3));
+    expect(puts()[2]).toEqual({ favoritos_ejecucion: [] });
+  });
+
+  it('deshacer tras vaciar y agregar devuelve los de antes con el nuevo detrás', async () => {
+    const user = userEvent.setup();
+    renderBarra();
+    const input = await screen.findByLabelText('Agregar tickers');
+    const lista = () => screen.queryAllByRole('button', { name: /^Quitar [A-Z]+$/ }).map((b) => b.getAttribute('aria-label')!.slice(7));
+    const antes = lista();
+    await user.click(screen.getByRole('button', { name: '🧹 Quitar todos' }));
+    await user.type(input, 'coin{Enter}');
+    await user.click(await screen.findByRole('button', { name: '↩️ 2 activos' }));
+    expect(lista()).toEqual([...antes, 'COIN']);
+    // Uno suelto sigue volviendo como siempre.
+    await user.click(screen.getByRole('button', { name: `Quitar ${antes[0]}` }));
+    await user.click(screen.getByRole('button', { name: `↩️ ${antes[0]}` }));
+    expect(lista()).toEqual([antes[1], 'COIN', antes[0]]);
+    expect(screen.getByRole('button', { name: '↩️ Deshacer' })).toBeDisabled();
   });
 
   it('los ajustes avanzados se guardan en su marco y respetan los interruptores', async () => {

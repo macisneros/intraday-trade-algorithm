@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { Checkbox, Divider, Group, SegmentedControl, Stack, Switch, Text, Tooltip } from '@mantine/core';
 import { MARCOS, type Valores } from './campos';
 import { CampoNumero } from '../util/CampoNumero';
@@ -16,6 +16,8 @@ interface Props {
   gestionRiesgo: boolean;
   errores: Record<string, string>;
   cargando: boolean;
+  /** No se pudieron leer los de este marco: sin sus valores, los controles saldrían todos apagados. */
+  sinDatos: boolean;
 }
 
 function num(v: unknown, def = 0): number {
@@ -47,6 +49,7 @@ export function SeccionAvanzados({
   gestionRiesgo,
   errores,
   cargando,
+  sinDatos,
 }: Props) {
   const b = (k: string) => Boolean(v[k]);
   const sw = (clave: string, etiqueta: string, ayuda?: string, deshabilitado = false) => (
@@ -77,14 +80,14 @@ export function SeccionAvanzados({
       min={min}
       max={max}
       step={paso}
+      multiplo={paso}
       decimalScale={paso >= 1 ? 0 : 2}
       allowDecimal={paso < 1}
       suffix={sufijo}
       disabled={deshabilitado}
+      limitar
       value={num(v[clave], def)}
-      onChange={(x) => {
-        if (typeof x === 'number' && Number.isFinite(x)) onCambio(clave, x);
-      }}
+      onChange={(x) => onCambio(clave, x)}
       error={errores[clave]}
     />
   );
@@ -121,8 +124,9 @@ export function SeccionAvanzados({
   const umbConf = num(v.desac_umbral_confluencia_salida, 2);
   const umbImp = Math.round(num(v.desac_umbral_impulso_salida, 20));
 
-  return (
-    <Stack gap="xs">
+  // Con clave: el selector no se vuelve a montar (ni pierde el foco) al aparecer o quitarse los controles.
+  const cabecera = (
+    <Fragment key="cabecera">
       <Text size="xs" c="dimmed">
         Son propios de cada marco: elige el marco que quieres ajustar.
       </Text>
@@ -133,6 +137,13 @@ export function SeccionAvanzados({
         data={MARCOS.map((m) => ({ value: m, label: marcosConCambios.includes(m) ? `${m} •` : m }))}
         aria-label="Marco de los ajustes avanzados"
       />
+    </Fragment>
+  );
+  if (sinDatos) return <Stack gap="xs">{cabecera}</Stack>;
+
+  return (
+    <Stack gap="xs">
+      {cabecera}
       {cargando ? <Text size="xs" c="dimmed">Cargando ajustes de {marco}…</Text> : null}
 
       <Titulo>Umbral de Confluencia</Titulo>
@@ -147,7 +158,7 @@ export function SeccionAvanzados({
       <Titulo>Combustible y Ruptura (RVOL / ORB)</Titulo>
       {sw('filtros_combustible_activos', 'Activar filtros de combustible y ruptura', 'Si está desactivado, no bloquea señales por RVOL o rango ORB mínimos.')}
       {numero('rvol_min_senal', 'RVOL Mínimo para Señal', 0.5, 3, 0.05, 1.1, !combOn)}
-      {numero('rvol_min_ruptura', 'RVOL Mínimo para Ruptura', 0.8, 4, 0.1, 1.25, !combOn)}
+      {numero('rvol_min_ruptura', 'RVOL Mínimo para Ruptura', 0.8, 4, 0.05, 1.25, !combOn)}
       {numero('rango_orb_min_pct', 'Rango ORB Mínimo (%)', 0.05, 1.5, 0.05, 0.25, !combOn)}
 
       <Titulo>Mercado lateral y anti-chasing</Titulo>
@@ -201,7 +212,7 @@ export function SeccionAvanzados({
         !(espOn && b('filtro_espacio_niveles')),
         gestionRiesgo
           ? 'Porcentaje mínimo libre hacia tu Take Profit (+R = Ratio R:R, con 1R = Stop Loss de Gestión de Riesgo) antes del próximo nivel clave.'
-          : 'Porcentaje mínimo libre hacia el objetivo +R de 5️⃣ Señales y Calibración (con 1R calculado mediante ATR + Piso mínimo) antes del próximo nivel clave.',
+          : 'Porcentaje mínimo libre hacia el objetivo +R de Señales y Calibración (con 1R calculado mediante ATR + Piso mínimo) antes del próximo nivel clave.',
       )}
       {chk(
         'espacio_incluir_orb',
@@ -228,7 +239,8 @@ export function SeccionAvanzados({
               <Checkbox
                 key={m}
                 label={m}
-                disabled={!mtfOn}
+                // El último marcado no se puede quitar: sin ninguno no habría consenso que exigir.
+                disabled={!mtfOn || (marcosMtf.length === 1 && marcosMtf[0] === m)}
                 checked={marcosMtf.includes(m)}
                 onChange={(e) =>
                   onCambio(
@@ -243,9 +255,9 @@ export function SeccionAvanzados({
             <Text size="xs" c="red">
               {errores.marcos_consenso_mtf}
             </Text>
-          ) : mtfOn && marcosMtf.length === 0 ? (
-            <Text size="xs" c="yellow">
-              Elige al menos un marco para el consenso MTF.
+          ) : mtfOn && marcosMtf.length === 1 ? (
+            <Text size="xs" c="dimmed">
+              Tiene que quedar al menos uno: marca otro para poder quitar {marcosMtf[0]}.
             </Text>
           ) : null}
         </Stack>
@@ -273,7 +285,9 @@ export function SeccionAvanzados({
       {numero('peso_flujo', 'Peso Flujo Institucional', 0, 1, 0.05, 0.2, !pondOn)}
       {pondOn ? (
         <Text size="xs" c="dimmed">
-          {Math.abs(sumaPesos - 1) > 1e-6
+          {sumaPesos < 1e-6
+            ? 'Con los tres a 0 se usa la ponderación estándar (50% Estrategias, 30% Indicadores, 20% Flujo).'
+            : Math.abs(sumaPesos - 1) > 1e-6
             ? `Suma actual de pesos: ${sumaPesos.toFixed(2)} (se normalizarán automáticamente a 1.00).`
             : 'Suma actual de pesos: 1.00 ✅'}
         </Text>
@@ -351,7 +365,7 @@ export function SeccionAvanzados({
         ? chk(
             'deteccion_divergencia_activa',
             'Detectar posible divergencia (giro, 5m)',
-            'Muestra la columna Divergencia (pestañas 1 y 4), los avisos 🔀 de la pestaña 4 y habilita su notificación en 🔔 Notificaciones. Independiente del estado DESACELERANDO. Solo en 5m.',
+            'Muestra la columna Divergencia (en Radar y en Gráfico), los avisos 🔀 de Gráfico y habilita su notificación en 🔔 Notificaciones. Independiente del estado DESACELERANDO. Solo en 5m.',
             !agotOn,
           )
         : null}

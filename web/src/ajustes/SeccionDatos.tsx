@@ -1,13 +1,14 @@
-import { useState } from 'react';
-import { Alert, Button, Checkbox, FileButton, Group, Modal, SegmentedControl, Stack, Text, TextInput } from '@mantine/core';
+import { useEffect, useState } from 'react';
+import { Alert, Button, Checkbox, FileButton, Group, Input, Modal, SegmentedControl, Stack, Text, TextInput } from '@mantine/core';
 import {
   analizarImportacion,
   deshacerImportacion,
   importarDatos,
   obtenerEstadoGlobal,
   obtenerPartesExportables,
+  obtenerPorDeshacer,
 } from '../api/cliente';
-import type { AnalisisImportacion, ModoActivos, ParteExportable, ResultadoImportacion } from '../api/tipos';
+import type { AnalisisImportacion, ModoActivos, ParteExportable, PeriodoExportar, PorDeshacer, ResultadoImportacion } from '../api/tipos';
 import { avisarPosicionesCambiadas } from '../basico/recargaSenales';
 import { limpiarCondicionesVivas } from '../posiciones/condicionesVivas';
 import { useHayCapaBloqueo } from '../util/useHayCapaBloqueo';
@@ -19,6 +20,9 @@ type Consulta =
   | { tipo: 'importar'; nombre: string; contenido: string; analisis: AnalisisImportacion };
 
 const usd = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+
+const cuando = (iso: string) =>
+  new Date(iso).toLocaleString('es', { timeZone: 'America/New_York', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 function peso(bytes: number): string {
   if (bytes < 1024) return 'menos de 1 KB';
@@ -46,11 +50,24 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
   const [consulta, setConsulta] = useState<Consulta | null>(null);
   const [elegidas, setElegidas] = useState<string[]>([]);
   const [nombre, setNombre] = useState('');
+  const [periodo, setPeriodo] = useState<PeriodoExportar>('todo');
   const [modoActivos, setModoActivos] = useState<ModoActivos>('anadir');
   const [sumarCapital, setSumarCapital] = useState(false);
-  const [puedeDeshacer, setPuedeDeshacer] = useState(false);
+  const [porDeshacer, setPorDeshacer] = useState<PorDeshacer | null>(null);
+  const [confirmar, setConfirmar] = useState(false);
   const [ocupado, setOcupado] = useState<'exportar' | 'importar' | 'deshacer' | null>(null);
   const [feedback, setFeedback] = useState<{ color: string; texto: string } | null>(null);
+
+  // La última importación se puede deshacer aunque se haya reiniciado la app.
+  useEffect(() => {
+    let vigente = true;
+    obtenerPorDeshacer()
+      .then((d) => vigente && setPorDeshacer(d))
+      .catch(() => {});
+    return () => {
+      vigente = false;
+    };
+  }, []);
 
   const conEspera = async (que: 'exportar' | 'importar' | 'deshacer', accion: () => Promise<void>) => {
     setOcupado(que);
@@ -69,6 +86,8 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
       const { nombre: propuesto, secciones: partes } = await obtenerPartesExportables();
       setNombre(propuesto);
       setElegidas(partes.map((p) => p.id));
+      // Siempre empieza en «Todo», para no dejar nada fuera sin querer.
+      setPeriodo('todo');
       setConsulta({ tipo: 'exportar', partes });
     });
 
@@ -82,7 +101,7 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
       setModoActivos('anadir');
       setSumarCapital(analisis.capital.sumar);
       setElegidas(analisis.secciones.filter((s) => s.propuesta).map((s) => s.id));
-      setPuedeDeshacer(analisis.puede_deshacer);
+      setPorDeshacer(analisis.deshacer);
       setConsulta({ tipo: 'importar', nombre: f.name, contenido, analisis });
     });
   };
@@ -95,7 +114,8 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
 
   const terminar = (r: ResultadoImportacion) => {
     setConsulta(null);
-    setPuedeDeshacer(r.puede_deshacer);
+    setConfirmar(false);
+    setPorDeshacer(r.deshacer);
     setFeedback({ color: 'green', texto: r.mensaje });
     limpiarCondicionesVivas();
     if (r.recargando_velas) {
@@ -109,12 +129,14 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
   };
 
   const exportando = consulta?.tipo === 'exportar';
+  const medida = (p: ParteExportable) => p.periodos?.[periodo] ?? p;
+  const conPeriodo = consulta?.tipo === 'exportar' ? consulta.partes.filter((p) => p.periodos && elegidas.includes(p.id)) : [];
   const opciones =
     consulta?.tipo === 'exportar'
       ? consulta.partes.map((p) => ({
           id: p.id,
           etiqueta: p.etiqueta,
-          detalle: [p.detalle, peso(p.bytes)].filter(Boolean).join(' · '),
+          detalle: [medida(p).detalle, peso(medida(p).bytes)].filter(Boolean).join(' · '),
           disponible: true,
           conModos: false,
         }))
@@ -144,10 +166,16 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
       : [];
   const capitalActual = consulta?.tipo === 'importar' ? consulta.analisis.capital.actual : 0;
   const capitalFinal = capitalActual + conCierres.reduce((t, s) => t + (s.suma ?? 0), 0);
+  // Un portafolio sin sus operaciones sale como si no hubieras comprado nada.
+  const sinIr =
+    consulta && elegidas.includes('portafolios')
+      ? (consulta.tipo === 'exportar' ? consulta.partes : consulta.analisis.secciones).filter((s) => s.enlazadas && !elegidas.includes(s.id))
+      : [];
+  const nSinIr = sinIr.reduce((t, s) => t + (s.enlazadas ?? 0), 0);
   const disponibles = opciones.filter((o) => o.disponible).map((o) => o.id);
   const total =
     consulta?.tipo === 'exportar'
-      ? consulta.partes.filter((p) => elegidas.includes(p.id)).reduce((s, p) => s + p.bytes, 0)
+      ? consulta.partes.filter((p) => elegidas.includes(p.id)).reduce((s, p) => s + medida(p).bytes, 0)
       : 0;
 
   const aviso = feedback && (
@@ -185,18 +213,35 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
           )}
         </FileButton>
       </Group>
-      {puedeDeshacer && (
-        <Button
-          size="xs"
-          variant="default"
-          loading={ocupado === 'deshacer'}
-          disabled={hayCapaBloqueo || ocupado !== null}
-          onClick={() => void conEspera('deshacer', async () => terminar(await deshacerImportacion()))}
-        >
-          ↩️ Deshacer la importación
+      {porDeshacer && (
+        <Button size="xs" variant="default" disabled={ocupado !== null} onClick={() => setConfirmar(true)}>
+          ↩️ Deshacer la importación del {cuando(porDeshacer.desde)}
         </Button>
       )}
-      {!consulta && aviso}
+      {!consulta && !confirmar && aviso}
+
+      <Modal opened={confirmar && porDeshacer !== null} onClose={() => ocupado || setConfirmar(false)} title="↩️ ¿Deshacer la importación?" size="sm">
+        <Stack gap="sm">
+          <Text size="sm">
+            Se quita lo que trajiste el {porDeshacer ? cuando(porDeshacer.desde) : ''} (hora de NY): {porDeshacer?.partes}. Lo que cambiaste
+            después se queda.
+          </Text>
+          {aviso}
+          <Group justify="flex-end" gap="xs">
+            <Button size="xs" variant="default" disabled={ocupado !== null} onClick={() => setConfirmar(false)}>
+              Cancelar
+            </Button>
+            <Button
+              size="xs"
+              loading={ocupado === 'deshacer'}
+              disabled={hayCapaBloqueo}
+              onClick={() => void conEspera('deshacer', async () => terminar(await deshacerImportacion()))}
+            >
+              Deshacer
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
 
       <Modal
         opened={consulta !== null}
@@ -252,6 +297,12 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
                       onChange={(v) => cambiarModoActivos(o.id, v as ModoActivos)}
                     />
                   )}
+                  {o.id === 'portafolios' && nSinIr > 0 && (
+                    <Text size="xs" c="orange" mt={4} ml={32}>
+                      ⚠️ {nSinIr === 1 ? '1 operación de estos portafolios no va incluida' : `${nSinIr} operaciones de estos portafolios no van incluidas`}: «Qué hacer» te
+                      pedirá comprar otra vez. Para incluirlas, marca {sinIr.map((s) => `«${s.etiqueta}»`).join(' y ')}.
+                    </Text>
+                  )}
                   {o.id === conCierres.at(-1)?.id && (
                     <Stack gap={2} mt={6} ml={32} align="flex-start">
                       <SegmentedControl
@@ -281,6 +332,22 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
           {consulta?.tipo === 'importar' && !disponibles.length && (
             <Text size="sm">No hay nada nuevo que traer de este archivo.</Text>
           )}
+          {conPeriodo.length > 0 && (
+            <Input.Wrapper size="xs" label={`${conPeriodo.length > 1 ? 'Señales y notificaciones' : conPeriodo[0].id === 'senales' ? 'Señales' : 'Notificaciones'}: ¿de cuándo?`}>
+              <SegmentedControl
+                fullWidth
+                size="xs"
+                aria-label="De cuándo"
+                data={[
+                  { value: 'todo', label: 'Todo' },
+                  { value: '1a', label: 'Último año' },
+                  { value: '3m', label: 'Últimos 3 meses' },
+                ]}
+                value={periodo}
+                onChange={(v) => setPeriodo(v as PeriodoExportar)}
+              />
+            </Input.Wrapper>
+          )}
           {exportando && (
             <TextInput
               size="xs"
@@ -307,7 +374,7 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
                 <Button
                   size="xs"
                   component="a"
-                  href={`/api/datos/exportar?${new URLSearchParams([...elegidas.map((s) => ['secciones', s]), ['nombre', nombre.trim()]]).toString()}`}
+                  href={`/api/datos/exportar?${new URLSearchParams([...elegidas.map((s) => ['secciones', s]), ...(conPeriodo.length && periodo !== 'todo' ? [['periodo', periodo]] : []), ['nombre', nombre.trim()]]).toString()}`}
                   download
                   onClick={cerrar}
                 >

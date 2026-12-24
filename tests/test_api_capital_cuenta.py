@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+import pandas as pd
 
 from api.main import app
 from nucleo import capital_cuenta, ciclo_vivo, config_escritura, config_persistencia, motor_estado
@@ -65,6 +66,10 @@ class TestApiCapitalCuenta(unittest.TestCase):
         p = patch("api.lectura_segura.leer_paquete_datos_vivo_seguro", return_value=(None, None))
         p.start()
         self.addCleanup(p.stop)
+        # Corregir un precio de salida de fuera del Radar pide a Yahoo el de ese día: aquí, sin red.
+        p = patch("nucleo.market_service._descargar_diario_ref_yf_puro", return_value=pd.DataFrame())
+        self.yahoo = p.start()
+        self.addCleanup(p.stop)
         cfg = config_persistencia.cargar_configuracion()
         cfg["capital"] = 20000.0
         config_persistencia.guardar_configuracion(cfg)
@@ -97,6 +102,73 @@ class TestApiCapitalCuenta(unittest.TestCase):
         r = self.client.get("/api/posiciones/vista", params=params)
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()["diario"]
+
+    def _ajustar(self, compartidos: dict | None = None, stop: dict | None = None):
+        cuerpo = {"compartidos": compartidos or {}, **({"stop": stop, "marco_stop": "1h"} if stop else {})}
+        return self.client.put("/api/ajustes", json=cuerpo)
+
+    def test_gestion_de_riesgo_admite_lo_que_dejan_escribir_sus_campos(self):
+        # Un capital que las pérdidas dejaron muy bajo se puede corregir, y un porcentaje no va a saltos de 5.
+        for ajuste in ({"capital": 320.0}, {"exposicion_max_pct": 33}, {"pausa_minutos": 12}, {"pct_riesgo_correlacionado": 45}):
+            r = self._ajustar(ajuste)
+            self.assertEqual(r.status_code, 200, r.text)
+            clave, valor = next(iter(ajuste.items()))
+            self.assertEqual(config_persistencia.cargar_configuracion()[clave], valor)
+            self.assertEqual(motor_estado.leer_foto_config()["params"][clave], valor)
+        r = self._ajustar({"capital": 9e9})
+        self.assertEqual(r.json()["detail"]["errores"]["capital"], "debe estar entre 1 y 5,000,000")
+
+    def test_un_tope_en_porcentaje_no_puede_ser_imposible_de_alcanzar(self):
+        self.assertEqual(self._ajustar({"limite_perdida_diaria_tipo": "$", "limite_perdida_diaria_valor": 500.0}).status_code, 200)
+        r = self._ajustar({"limite_perdida_diaria_tipo": "%"})
+        self.assertEqual(r.status_code, 422, "500 $ no es el 500 %")
+        self.assertIn("100", r.json()["detail"]["errores"]["limite_perdida_diaria_valor"])
+        self.assertEqual(self._ajustar({"limite_perdida_diaria_tipo": "%", "limite_perdida_diaria_valor": 2.0}).status_code, 200)
+        # El piso y el delta del Stop, con la unidad guardada en ese marco.
+        self.assertEqual(self._ajustar(stop={"tipo_piso_sl": "$", "piso_sl_pct": 150.0}).status_code, 200)
+        self.assertEqual(self._ajustar(stop={"tipo_piso_sl": "%"}).status_code, 422)
+        self.assertEqual(self._ajustar(stop={"delta_sl_valor": 60.0}).status_code, 422)
+        self.assertEqual(self._ajustar(stop={"ratio_rr": 3.0}).status_code, 200, "lo demás se sigue pudiendo guardar")
+
+    def _limites(self) -> tuple[dict, dict]:
+        with patch("positions_manager.PositionManager.evaluar_posiciones_abiertas", return_value=[]):
+            return (
+                self.client.get("/api/estado-global").json()["limite_diario"],
+                self.client.get("/api/posiciones/vista").json()["limite_diario"],
+            )
+
+    def test_con_la_gestion_de_riesgo_apagada_no_hay_tope_de_operaciones_ni_pausa(self):
+        ahora = PositionManager.ahora_ny().isoformat()
+        self._guardar(*(_cerrada(i, "AAPL", ahora, -50.0, entrada_ts=ahora) for i in "ab"))
+        self._ajustar({"limite_operaciones_dia": 2, "pausa_perdidas_seguidas": 2, "gestion_riesgo_activa": True})
+        for lim in self._limites():
+            self.assertTrue(lim["alcanzado"])
+            self.assertTrue(lim["pausa_activa"])
+        self._ajustar({"gestion_riesgo_activa": False})
+        for lim in self._limites():
+            self.assertFalse(lim["alcanzado"], lim["motivos"])
+            self.assertFalse(lim["pausa_activa"])
+
+    def test_el_limite_diario_cuenta_lo_borrado_hoy_en_todas_las_pantallas(self):
+        self._ajustar({"limite_perdida_diaria_activo": True, "limite_perdida_diaria_tipo": "$", "limite_perdida_diaria_valor": 50.0})
+        self._guardar(_abierta("a"))
+        self._cerrar("a", 90.0)
+        r = self.client.post("/api/posiciones/cerradas/eliminar", json={"ids": ["a"], "confirmar": True, "restar_capital": False})
+        self.assertEqual(r.status_code, 200, r.text)
+        params = config_persistencia.cargar_configuracion()
+        # El Radar y el modo básico usan esta misma función.
+        for lim in (*self._limites(), capital_cuenta.limite_diario([], [], params)):
+            self.assertEqual(lim["perdida_hoy_usd"], 100.0)
+            self.assertTrue(lim["alcanzado"])
+
+    def test_ajustes_dice_lo_invertido_de_verdad_y_lo_que_hoy_sumo_al_capital(self):
+        self._guardar(_abierta("a"), _abierta("r"), _abierta("f", ficticia=True))
+        self._cerrar("a", 110.0)
+        r = self.client.get("/api/config").json()
+        self.assertEqual((r["capital_invertido"], r["n_abiertas"]), (1000.0, 1), "las ficticias no ocupan tu dinero")
+        self.assertEqual(r["capital_sumado_hoy"], 100.0)
+        with patch("api.rutas.replay.leer_estado_replay_memoria", return_value=(True, "2026-12-18T15:00:00-05:00", True)):
+            self.assertEqual(self.client.get("/api/config").json()["n_abiertas"], 1, "en el backtesting, las ficticias")
 
     def test_cierre_por_partes_y_total_encadenan_el_capital(self):
         self._guardar(_abierta("a"), _abierta("s", "TSLA", direccion="SHORT"))
@@ -191,6 +263,103 @@ class TestApiCapitalCuenta(unittest.TestCase):
         self.assertEqual(r.status_code, 422, r.text)
         self.assertIn("No cambiar mi capital", r.json()["detail"])
         self.assertEqual((self._capital(), self._pos("c")["pnl_usd_realizado"]), (100.0, 300.0))
+
+    def test_borrar_una_perdida_de_hoy_sin_restarla_sigue_en_el_limite_diario(self):
+        r = self.client.put("/api/ajustes", json={"compartidos": {"limite_perdida_diaria_activo": True}})
+        self.assertEqual(r.status_code, 200, r.text)
+        limites = lambda: [  # noqa: E731
+            (x["pnl_realizado_hoy"], x["limite_usd"], x["alcanzado"])
+            for x in (self.client.get(u).json()["limite_diario"] for u in ("/api/posiciones/vista", "/api/estado-global"))
+        ]
+        for restar, esperado in ((False, (-500.0, 400.0, True)), (True, (0.0, 400.0, False))):
+            with self.subTest(restar=restar):
+                capital_cuenta.olvidar_borradas()
+                config_escritura.sumar_al_capital(20000.0 - self._capital())
+                self._guardar(_abierta("a"))
+                self._cerrar("a", 50.0)
+                self.assertEqual(limites(), [(-500.0, 400.0, True)] * 2)
+                self.client.post(
+                    "/api/posiciones/cerradas/eliminar", json={"ids": ["a"], "confirmar": True, "restar_capital": restar}
+                )
+                self.assertEqual(limites(), [esperado] * 2)
+
+    def test_una_perdida_mayor_que_la_cuenta_la_deja_en_un_dolar(self):
+        config_escritura.sumar_al_capital(-19500.0)
+        self._guardar(_abierta("a"), _abierta("b", "MSFT"))
+        self._cerrar("a", 10.0)  # -900 con 500 de capital
+        self.assertEqual(self._capital(), 1.0)
+        d = self._diario()
+        self.assertEqual((d["capital"]["valor"], d["capital"]["detalle"], d["curva"][-1]["capital"]), ("$1.00", "empezaste con $500.00", 1.0))
+        # Corregir el precio y borrarla cuentan lo que de verdad movió.
+        r = self.client.patch("/api/posiciones/cerradas/a", json={"precio_salida": 90.0})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self._capital(), 400.0)
+        self.client.patch("/api/posiciones/cerradas/a", json={"precio_salida": 10.0})
+        self.assertEqual(self._capital(), 1.0)
+        self.assertEqual(capital_cuenta.eliminar_cerradas(["a"], restar=True), (1, 500.0))
+
+    def _antes(self, *ids: str) -> list[float | None]:
+        return [(self._pos(i).get("capital_cierre") or {}).get("antes") for i in ids]
+
+    def _corregir(self, pid: str, **campos):
+        return self.client.patch(f"/api/posiciones/cerradas/{pid}", json=campos)
+
+    def test_una_correccion_que_hunde_la_cuenta_se_puede_deshacer(self):
+        for campo, malo, bueno in (("precio_salida", 95.0, 110.0), ("capital_cierre", 500.0, 1000.0)):
+            with self.subTest(campo=campo):
+                self._ajustar({"capital": 1000.0})
+                self._guardar(*({**_abierta(i), "cantidad": 100.0} for i in "abc"))
+                for pid, precio in (("a", 110.0), ("b", 85.0), ("c", 101.0)):  # +1000, -1500 y +100
+                    self._cerrar(pid, precio)
+                self.assertEqual(self._corregir("a", **{campo: malo}).status_code, 200)
+                self.assertEqual(self._antes("c"), [1.0], "como al cerrar: una pérdida mayor que la cuenta la deja en $1")
+                self.assertEqual(self._capital(), 101.0)
+                self.assertEqual(self._corregir("a", **{campo: bueno}).status_code, 200)
+                self.assertEqual(self._antes("a", "b", "c"), [1000.0, 2000.0, 500.0])
+                self.assertEqual(self._capital(), 600.0)
+
+    def test_una_correccion_sin_sentido_no_cambia_nada(self):
+        self._guardar(_abierta("a"), _abierta("b"))
+        self._cerrar("a", 110.0)
+        self._ajustar({"capital": 200.0})  # Sacaste casi todo: con una pérdida grande en «a» no habría habido de dónde.
+        self._cerrar("b", 101.0)
+        antes = PositionManager.cargar_posiciones()
+        r = self._corregir("a", precio_salida=60.0, capital_cierre=19000.0, nota="x")
+        self.assertEqual(r.status_code, 422, r.text)
+        self.assertIn("por debajo de $1", r.json()["detail"])
+        self.assertEqual(PositionManager.cargar_posiciones(), antes)
+        self.assertEqual(self._capital(), 210.0)
+        self.assertEqual(self._corregir("a", precio_salida=0.00001).status_code, 422, "se guardaría como 0")
+
+    def test_fuera_del_radar_el_precio_corregido_se_compara_con_el_de_ese_dia(self):
+        self._guardar(_abierta("a"))
+        self._cerrar("a", 110.0)
+        self.yahoo.assert_not_called()  # Cerrar no espera a ninguna descarga.
+        dia = pd.Timestamp(self._pos("a")["salida_ts"]).normalize()
+        self.yahoo.return_value = pd.DataFrame({"Low": [108.0], "High": [112.0], "Close": [110.0]}, index=[dia])
+        for precio in (0.01, 1105.0):
+            r = self._corregir("a", precio_salida=precio)
+            self.assertEqual(r.status_code, 422)
+            self.assertIn("irreal", r.json()["detail"])
+        self.assertEqual(self._capital(), 20100.0)
+        r = self._corregir("a", precio_salida=111.0, motivo_cierre="TP")
+        self.assertEqual(r.status_code, 200, r.text)
+        det = r.json()["detalle"]
+        self.assertEqual((det["precio_salida"], det["pnl_usd_realizado"], det["capital_cierre"]), (111.0, 110.0, 20000.0))
+        self.assertIn("TP · +$110.00", det["etiqueta_selector"])
+        self.assertEqual(det, self._diario()["filas"][0]["detalle"], "lo mismo que en la lista")
+
+    def test_poner_el_capital_a_un_cierre_antiguo_rellena_los_demas(self):
+        self._guardar(
+            *(_cerrada(i, "AAPL", f"2026-12-1{n}T11:00:00-05:00", 100.0 * n) for n, i in enumerate("abc", start=4)), _abierta("z")
+        )
+        self._cerrar("z", 105.0)
+        self.assertEqual(self._corregir("b", capital_cierre=300.0).status_code, 422, "antes de «a» habría sido negativo")
+        self.assertEqual(self._antes("a", "b", "c"), [None, None, None])
+        self.assertEqual(self._corregir("b", capital_cierre=10000.0).status_code, 200)
+        self.assertEqual(self._antes("a", "b", "c", "z"), [9600.0, 10000.0, 10500.0, 20000.0])
+        self.assertEqual(self._capital(), 20050.0)
+        self.assertIsNone(self._diario()["capital"]["pendiente"])
 
     def test_lo_que_metes_o_sacas_no_cuenta_como_ganancia(self):
         self._guardar(_abierta("a"), _abierta("b", "MSFT"))

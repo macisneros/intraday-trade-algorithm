@@ -315,3 +315,14 @@ export function cuentaAtras(cierreMs: number | null, ahoraMs: number): string | 
   const mmss = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   return h ? `${h}:${mmss}` : mmss;
 }
+
+/** Hora de la vela que contiene `hora` en este marco; sin ninguna anterior, ''. Sin horas cargadas, la misma. */
+export function horaDeVela(hora: string, horas: readonly string[]): string {
+  if (!hora || !horas.length || horas.includes(hora)) return hora;
+  return horas.filter((h) => h < hora).at(-1) ?? '';
+}
+
+/** Las sesiones del selector más la elegida, si en este marco aún no tiene velas. */
+export function conFecha(sesiones: readonly string[], elegida: string): string[] {
+  return !elegida || sesiones.includes(elegida) ? [...sesiones] : [elegida, ...sesiones];
+}

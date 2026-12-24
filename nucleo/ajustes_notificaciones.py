@@ -151,13 +151,7 @@ def valores_de_marco(cfg: dict, marco: str) -> dict:
     alc_av = alcances_avisos.normalizar_config(fuente)
     mov = movimientos_fuertes.normalizar_config(fuente)
 
-    vigilados = _marcos_vigilados_cfg(cfg)
-    if "ntfy_alertar_senales" in propio:
-        alertar_senales = bool(propio["ntfy_alertar_senales"])
-    elif marco == marco_vig:
-        alertar_senales = bool(cfg.get("ntfy_alertar_senales", True))
-    else:
-        alertar_senales = bool(cfg.get("ntfy_alertar_senales", True)) and (marco in vigilados)
+    alertar_senales = bool(propio.get("ntfy_alertar_senales", cfg.get("ntfy_alertar_senales", True)))
 
     if "ntfy_mov_activo" in propio:
         mov_activo = bool(propio["ntfy_mov_activo"])
@@ -323,6 +317,17 @@ def recomputar_mov_marcos(cfg: dict) -> list[str]:
             activos.append(m)
     cfg["ntfy_mov_marcos"] = activos
     return activos
+
+
+def fijar_marcos_vigilados(cfg: dict) -> None:
+    """Da entrada propia a los marcos vigilados que aún no la tienen, con lo que la pantalla enseña de ellos. Sin
+    ella seguirían las notificaciones del marco que se esté viendo, y cambiarían al cambiar de marco."""
+    por_marco = config_por_marco.normalizar_ntfy(cfg.get(config_por_marco.CLAVE_NTFY))
+    vigente = str(cfg.get("marco", "5m") or "5m")
+    faltan = [m for m in _marcos_vigilados_cfg(cfg) if m != vigente and not por_marco.get(m)]
+    if faltan:
+        por_marco.update({m: valores_de_marco(cfg, m) for m in faltan})
+        cfg[config_por_marco.CLAVE_NTFY] = por_marco
 
 
 def aplicar_a_config(cfg: dict, marco: str, cambios_marco: dict, *, marco_vigente: str) -> None:

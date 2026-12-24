@@ -28,9 +28,12 @@ class ConfigResponse(BaseModel):
     marcos_validos: list[str]
     ntfy_tema_configurado: bool
     config: dict[str, Any]
-    # Capital ocupado por las posiciones abiertas (reales y ficticias), para «💰 Disponible» en Gestión de Riesgo.
+    # Capital ocupado por las posiciones abiertas (las reales; en el backtesting de Replay, las ficticias), para
+    # «💰 Disponible» en Gestión de Riesgo: el mismo que se mira al registrar.
     capital_invertido: float = 0.0
     n_abiertas: int = 0
+    # Lo que los cierres de hoy ya sumaron al capital: el tope diario en % se mide con el del inicio del día.
+    capital_sumado_hoy: float = 0.0
 
 
 class ConfigMarcoResponse(BaseModel):
@@ -157,6 +160,8 @@ class RadarResponse(BaseModel):
     disponible: bool
     marco: str
     motivo: str = ""
+    # Sin activos en 📡 Activos en Radar: solo van las operaciones abiertas.
+    radar_vacio: bool = False
     marco_interfaz: str | None = None
     origen: str | None = None
     motor_activo: bool = False
@@ -230,19 +235,44 @@ class PortafolioResponse(BaseModel):
     marco: str = "global"
     marco_interfaz: str | None = None
     max_por_sector: int = 1
+    # Cuántos caben en cada sector del Radar, si se eligió uno por uno.
+    por_sector: dict[str, int] | None = None
     incluir_indices: bool = False
+    solo_veredicto: bool = True
+    # Con qué se elige si un sector tiene más de los que caben (varios, con comas), las columnas con sus datos y si se tuvo que usar otro.
+    criterio: str | None = None
+    columnas_criterio: list[str] = Field(default_factory=list)
+    nota_criterio: str = ""
+    # Los que están solo porque se añadieron a mano, y los que se pidieron pero aún no tienen velas.
+    a_mano: list[str] = Field(default_factory=list)
+    a_mano_sin_datos: list[str] = Field(default_factory=list)
+    # Los que se excluyeron.
+    excluidos: list[str] = Field(default_factory=list)
     gestion_riesgo_activa: bool = True
     capital: float = 0.0
-    n_sectores_total: int = 11
+    fraccionadas: bool = False
+    n_sectores_total: int = 14
     resumen: dict[str, Any] = Field(default_factory=dict)
     columnas: list[str] = Field(default_factory=list)
     filas: list[dict[str, Any]] = Field(default_factory=list)
     descartados: list[dict[str, Any]] = Field(default_factory=list)
     radar_por_sector: list[dict[str, Any]] = Field(default_factory=list)
-    sectores_faltantes: list[str] = Field(default_factory=list)
-    sugerencias: list[dict[str, str]] = Field(default_factory=list)
     modo_replay: bool = False
     replay_ts_iso: str = ""
+    # Último día con cierre diario: al cambiar, el reparto y los análisis se calculan otra vez.
+    dia_cierres: str = ""
+    # 💼 Lo que acompaña a la 📸 captura de este portafolio (None con la Gestión de Riesgo apagada).
+    gestion: dict[str, Any] | None = None
+    # Con ella apagada, {filas, gestion} con lo que saldría encendida: la captura lo guarda por si se quiere ver luego.
+    captura: dict[str, Any] | None = None
+    # ⚠️ Los que presentan resultados en los próximos días: {TICKER: texto}.
+    resultados: dict[str, str] = Field(default_factory=dict)
+    # Posiciones abiertas del portafolio guardado que se pide y las que se le podrían enlazar (`suya` False):
+    # [{id, ticker, venta, acciones, precio, suya, compras}]. Solo en «ahora»; None si no se pudieron leer.
+    posiciones: list[dict[str, Any]] | None = None
+    # Las acciones suyas de las que ya saliste: [{ticker, venta, acciones}], y lo que queda del capital para comprar.
+    vendidas: list[dict[str, Any]] = Field(default_factory=list)
+    capital_libre: float | None = None
 
 
 class SectoresResponse(BaseModel):
@@ -251,6 +281,8 @@ class SectoresResponse(BaseModel):
     sectores: dict[str, str] = Field(default_factory=dict)
     # Aún se está pidiendo alguno a Yahoo.
     descargando: bool = False
+    # Ejemplos de activos de cada sector que existe, para cubrir los que falten en el Radar.
+    ejemplos: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class RangoBarrido(BaseModel):
@@ -391,5 +423,6 @@ class GraficoResponse(BaseModel):
     horas_por_sesion: dict[str, list[str]] = Field(default_factory=dict)
     rango_desde_ts: int | None = None
     rango_hasta_ts: int | None = None
+    aviso_rango: str = ""  # sin velas en la ventana Desde/Hasta: se envían las últimas
     espacio_usd: float | None = None
     r_espacio: float | None = None

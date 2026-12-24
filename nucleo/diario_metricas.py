@@ -7,6 +7,7 @@ Funciones puras sobre las posiciones cerradas ya filtradas (mismos filtros del D
 - Grupos: hora de entrada (NY), día de la semana, dirección, marco, activo y motivo de cierre.
 - Señal frente a resultado: la Prob. Éxito que daba la app al registrar (`contexto_entrada`) frente a lo
   que pasó de verdad.
+- ¿Ventaja o suerte?: resultado medio por operación con su margen de error (95 %).
 - MFE/MAE: cuánto fue a favor y en contra cada operación mientras estuvo abierta, con las velas de 5m
   que publica el motor (solo operaciones dentro de las velas disponibles, unos 60 días).
 
@@ -81,6 +82,46 @@ def _r_de(p: dict) -> float | None:
         return None
     signo = 1.0 if str(p.get("direccion", "LONG")).upper() == "LONG" else -1.0
     return (sal - ent) * signo / abs(ent - sl)
+
+
+def _t95(gl: int) -> float:
+    """Valor de la t de Student al 95 % (dos colas); aproximación buena desde 4 operaciones."""
+    if gl < 3:
+        return (12.706, 4.303)[gl - 1]
+    z = 1.959964
+    return (
+        z
+        + (z**3 + z) / (4 * gl)
+        + (5 * z**5 + 16 * z**3 + 3 * z) / (96 * gl**2)
+        + (3 * z**7 + 19 * z**5 + 17 * z**3 - 15 * z) / (384 * gl**3)
+    )
+
+
+def ventaja(ops: list[dict]) -> dict | None:
+    """🎲 ¿Ventaja o suerte?: media por operación y su margen de error. None si ninguna se puede medir.
+
+    En R si todas tenían Stop; si no, en % de lo invertido en cada una. Todas pesan igual."""
+    unidad, xs = "R", [r for r in (_r_de(p) for p in ops) if r is not None]
+    if not xs or len(xs) < len(ops):
+        unidad, xs = "%", [x for x in (pnl_pct_invertido([p]) for p in ops) if x is not None]
+    n = len(xs)
+    if not n:
+        return None
+    media = sum(xs) / n
+    margen = _t95(n - 1) * math.sqrt(sum((x - media) ** 2 for x in xs) / (n - 1) / n) if n > 1 else None
+    if n < MIN_OPERACIONES_FIABLES:
+        estado = "faltan"
+    elif abs(media) <= margen:
+        estado = "suerte"
+    else:
+        estado = "ventaja" if media > 0 else "pierde"
+    return {
+        "unidad": unidad,
+        "media": round(media, 2),
+        "margen": round(margen, 2) if margen is not None else None,
+        "estado": estado,
+        "faltan": max(0, MIN_OPERACIONES_FIABLES - n),
+    }
 
 
 # Los cierres parciales de posiciones abiertas antes de esta fecha pueden no decir de qué posición salieron.
@@ -187,6 +228,7 @@ def _resumen_grupo(nombre: str, ops: list[dict]) -> dict:
         "expectativa_r": round(sum(rs) / len(rs), 2) if rs else None,
         "n_con_r": len(rs),
         "fiabilidad": _fiabilidad(n),
+        "ventaja": ventaja(ops),
     }
 
 
@@ -282,6 +324,7 @@ def totales(ops: list[dict], capital: float | None = None) -> dict:
         "duracion_perdedoras_min": _media(dur_p),
         "pct_con_sl": round(100.0 * con_sl / n, 1) if n else None,
         "n_con_sl": con_sl,
+        "ventaja": ventaja(ops),
     }
 
 

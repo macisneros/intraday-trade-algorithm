@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActionIcon, Badge, Button, Group, Loader, NumberInput, Paper, Slider, Stack, Text, Tooltip } from '@mantine/core';
 import { obtenerVelaFantasma } from '../api/cliente';
 import type { VelaFantasmaResponse } from '../api/tipos';
-import { BarridoFantasma } from './BarridoFantasma';
+import { BarridoFantasma, type SeguirVivo } from './BarridoFantasma';
 import { esMarcoDias, type VelaSupuesta } from './formato';
 
 const SEGUIR_MS = 10_000;
@@ -30,13 +30,17 @@ interface Props {
   /** Se entró desde el barrido del Radar: el 📏 Barrido sigue puesto en todos los activos (cambia con cada entrada); 0 = no. */
   barridoAuto?: number;
   onQuitarBarridoAuto?: () => void;
+  /** 📏 El barrido se repite solo con el «Precio en vivo». */
+  seguir?: SeguirVivo | null;
+  /** Cambia con cada cambio de ajustes. */
+  ajustes?: number;
 }
 
 const conf = (n: number | null) => (n === null ? '' : ` (${n.toFixed(1)})`);
 const redondo = (n: number) => Math.round(n * 100) / 100;
 
 /** 👻 Tú pones el cierre; el resto de la vela en curso lo trae Yahoo. Muestra el veredicto que daría. No guarda nada. */
-export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, onResultado, verOficial, onCerrar, barridoAuto = 0, onQuitarBarridoAuto }: Props) {
+export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, onResultado, verOficial, onCerrar, barridoAuto = 0, onQuitarBarridoAuto, seguir = null, ajustes = 0 }: Props) {
   // Lo último que contestó la API: la vela en curso y el veredicto.
   const [res, setRes] = useState<VelaFantasmaResponse | null>(null);
   // Precio que pusiste tú; null = sigue el de Yahoo.
@@ -44,10 +48,11 @@ export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, on
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [barridoAMano, setBarridoAMano] = useState(false);
-  const barrido = barridoAMano || barridoAuto > 0;
+  // En ⏪ Replay no: la vela ya no se mueve.
+  const barrido = !enReplay && (barridoAMano || barridoAuto > 0);
   const barridoRef = useRef(barrido);
   barridoRef.current = barrido;
-  // Con el barrido abierto, el slider tiene sus mismos límites.
+  // Con el barrido abierto, el slider tiene sus mismos límites (o llega hasta tu precio, si el rango se movió y lo dejó fuera).
   const [rango, setRango] = useState<{ desde: number; hasta: number } | null>(null);
   const caja = useRef<HTMLDivElement | null>(null);
   const ctrlRef = useRef<AbortController | null>(null);
@@ -174,8 +179,8 @@ export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, on
                 style={{ flex: 1, minWidth: 180 }}
                 color="violet"
                 size="sm"
-                min={rango?.desde ?? redondo(Math.min(centro - margen, precio!))}
-                max={rango?.hasta ?? redondo(Math.max(centro + margen, precio!))}
+                min={redondo(Math.min(rango?.desde ?? centro - margen, precio!))}
+                max={redondo(Math.max(rango?.hasta ?? centro + margen, precio!))}
                 step={0.01}
                 value={precio!}
                 onChange={mover}
@@ -210,18 +215,24 @@ export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, on
                 </Tooltip>
               )}
               <Tooltip
-                label="Prueba de una vez todos los cierres de un rango: enseña en qué precio cambia el veredicto y cuánto cambia la confluencia."
+                label={
+                  enReplay
+                    ? 'No disponible en ⏪ Replay: el barrido necesita una vela que aún se mueva.'
+                    : 'Prueba de una vez todos los cierres de un rango: enseña en qué precio cambia el veredicto y cuánto cambia la confluencia.'
+                }
                 multiline
                 w={260}
                 withArrow
                 openDelay={300}
               >
-                <Button size="compact-xs" variant={barrido ? 'filled' : 'light'} color="violet" aria-expanded={barrido} onClick={() => {
-                    setBarridoAMano(!barrido);
-                    onQuitarBarridoAuto?.();
-                  }}>
-                  📏 Barrido
-                </Button>
+                <span>
+                  <Button size="compact-xs" variant={barrido ? 'filled' : 'light'} color="violet" aria-expanded={barrido} disabled={enReplay} onClick={() => {
+                      setBarridoAMano(!barrido);
+                      onQuitarBarridoAuto?.();
+                    }}>
+                    📏 Barrido
+                  </Button>
+                </span>
               </Tooltip>
             </>
           ) : null}
@@ -261,6 +272,8 @@ export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, on
             precio={precio!}
             onElegir={mover}
             onRango={setRango}
+            seguir={seguir}
+            ajustes={ajustes}
           />
         ) : null}
       </Stack>

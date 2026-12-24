@@ -25,13 +25,20 @@ def obtener_configuracion() -> ConfigResponse:
     tema_configurado = bool(str(cfg.get("ntfy_tema") or "").strip())
     marco_activo = str(cfg.get("marco", "5m") or "5m")
     cfg_limpia = sanear_respuesta(cfg)
+    from api.rutas.replay import leer_estado_replay_memoria
+    from nucleo import capital_cuenta
     from positions_manager import PositionManager
 
     posiciones = leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or []
     try:
-        cap = PositionManager.calcular_capital_disponible(posiciones, capital_cuenta=float(cfg.get("capital", 0) or 0))
+        en_replay, _, ficticias = leer_estado_replay_memoria(cfg)
+        cap = PositionManager.calcular_capital_disponible(
+            posiciones, capital_cuenta=float(cfg.get("capital", 0) or 0), solo_ficticias=bool(en_replay and ficticias)
+        )
+        cerradas = [p for p in posiciones if str(p.get("estado", "")).upper() == "CERRADA"]
+        sumado_hoy = PositionManager.sumado_al_capital_hoy(capital_cuenta.con_borradas_hoy(cerradas))
     except Exception:
-        cap = {"capital_invertido": 0.0, "n_abiertas": 0}
+        cap, sumado_hoy = {"capital_invertido": 0.0, "n_abiertas": 0}, 0.0
     return ConfigResponse(
         marco_activo=marco_activo,
         marcos_validos=list(MARCOS_VALIDOS),
@@ -39,6 +46,7 @@ def obtener_configuracion() -> ConfigResponse:
         config=cfg_limpia,
         capital_invertido=float(cap.get("capital_invertido", 0.0) or 0.0),
         n_abiertas=int(cap.get("n_abiertas", 0) or 0),
+        capital_sumado_hoy=sumado_hoy,
     )
 
 

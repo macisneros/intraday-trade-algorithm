@@ -10,6 +10,10 @@ const REINTENTO_MS = 3000;
 const MAX_REINTENTOS = 10;
 
 let guardado: MapaSectores | null = null;
+let ejemplos: Record<string, string[]> = {};
+
+/** Ejemplos de activos de cada sector que existe, en su orden (vacío hasta la primera respuesta). */
+export const ejemplosPorSector = () => ejemplos;
 
 /** Sectores de los activos del Radar (null hasta la primera respuesta). Solo se piden con `activo`; si el servidor
  * aún está descargando alguno, se vuelve a mirar en unos segundos. Con `tickers` (los activos de una tabla, que pueden
@@ -34,6 +38,7 @@ export function useSectores(activo: boolean, tickers?: readonly string[]): MapaS
       try {
         const r = await obtenerSectores(ctrl.signal, faltan);
         guardado = { ...guardado, ...r.sectores };
+        ejemplos = r.ejemplos ?? ejemplos;
         setMapa(guardado);
         repetir = Boolean(r.descargando);
       } catch {

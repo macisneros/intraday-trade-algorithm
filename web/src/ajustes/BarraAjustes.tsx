@@ -34,14 +34,16 @@ import {
   validarTickers,
 } from '../api/cliente';
 import type { AvanzadosMarco, MacroResponse, NotificacionesAjustesResponse } from '../api/tipos';
-import { alTerminarEsperaVelas, iniciarEsperaVelas, useEsperandoVelas } from '../velas/cargaVelas';
+import { alTerminarEsperaVelas, iniciarEsperaVelas, useEsperandoVelas, useVelasSinRespuesta } from '../velas/cargaVelas';
 import { useCargaMarco } from '../marco/cargaMarco';
 import { useCargaReplay } from '../replay/cargaReplay';
 import { useBloqueoUi } from '../util/bloqueoUi';
 import { SeccionMacro } from './SeccionMacro';
-import { MAX_LINEAS_CAMBIOS, lineasDeCambios, type LineaCambio } from './cambiosPendientes';
+import { MAX_LINEAS_CAMBIOS, etiquetaAjuste, lineasDeCambios, type LineaCambio } from './cambiosPendientes';
 import { SeccionAvanzados } from './SeccionAvanzados';
 import { SeccionVistas } from './SeccionVistas';
+import { SectoresRadar } from './SectoresRadar';
+import { COLOR_FEEDBACK, type Feedback } from './feedback';
 import { SeccionNotificaciones } from './SeccionNotificaciones';
 import { SeccionAlertas } from './SeccionAlertas';
 import { SeccionGrabacion } from './SeccionGrabacion';
@@ -49,7 +51,9 @@ import { SeccionReplayRetro } from './SeccionReplayRetro';
 import { SeccionDatos } from './SeccionDatos';
 import { SeccionPresets } from './SeccionPresets';
 import {
+  DEFECTOS_STOP,
   MARCOS,
+  MAX_PCT_STOP,
   METODOS_SL,
   PERIODOS,
   camposDeMetodo,
@@ -63,15 +67,14 @@ import {
 import { esListaTextos, usePersistente } from '../util/usePersistente';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { CampoNumero } from '../util/CampoNumero';
+import { MILES_CON_COMA } from '../tema';
 
 interface Props {
   /** Se llama tras guardar, para que las pantallas vuelvan a pedir sus datos. */
   onGuardado?: () => void;
 }
 
-type Feedback = { nivel: 'success' | 'warning' | 'error' | 'info'; texto: string } | null;
 
-const COLOR_FEEDBACK = { success: 'green', warning: 'yellow', error: 'red', info: 'blue' } as const;
 
 function num(v: unknown, def = 0): number {
   if (v === '' || v === null || v === undefined) return def;
@@ -88,9 +91,57 @@ function Campo({ ayuda, children }: { ayuda?: string; children: ReactNode }) {
   );
 }
 
+/** Los favoritos solo cuentan como cambio de esta barra al quitar activos del Radar o al deshacerlo. */
+const compartidosConFavoritos = (config: Valores): Valores => ({
+  ...leerCompartidos(config),
+  favoritos_ejecucion: (config.favoritos_ejecucion as string[] | undefined) ?? [],
+});
+
+/** Lee varios marcos a la vez; el que falle se queda fuera. */
+async function leerMarcos<T>(marcos: Set<string>, leer: (marco: string) => Promise<T>): Promise<Record<string, T>> {
+  const pares = await Promise.all([...marcos].map(async (m) => [m, await leer(m).catch(() => null)] as const));
+  return Object.fromEntries(pares.filter((p): p is readonly [string, Awaited<T>] => p[1] !== null));
+}
+
+const soloDe = <T,>(todos: Record<string, T>, marcos: Record<string, unknown>): Record<string, T> =>
+  Object.fromEntries(Object.entries(todos).filter(([m]) => m in marcos));
+
+/** Lo editado y sin guardar de cada marco, puesto sobre sus valores nuevos: solo lo que se tocó aquí, para no
+ * deshacer lo que cambió otra pantalla. Si un marco no se pudo leer, se queda como estaba. */
+function rebasarMarcos(
+  editados: Record<string, Valores>,
+  antes: (marco: string) => Valores | undefined,
+  nuevos: (marco: string) => Valores | undefined,
+): Record<string, Valores> {
+  const salida: Record<string, Valores> = {};
+  for (const [m, valores] of Object.entries(editados)) {
+    const base = nuevos(m);
+    const previos = antes(m);
+    if (!base || !previos) {
+      salida[m] = valores;
+      continue;
+    }
+    const tocado = diferencias(previos, valores);
+    if (Object.keys(tocado).length) salida[m] = { ...base, ...tocado };
+  }
+  return salida;
+}
+
+type Quitados = { tks: string[]; todos?: boolean; favs?: string[] };
+const CLAVE_QUITADOS = 'warren.radar.quitados';
+
+function leerQuitados(): Quitados[] {
+  try {
+    const v: unknown = JSON.parse(window.sessionStorage.getItem(CLAVE_QUITADOS) ?? '[]');
+    return Array.isArray(v) ? v.filter((g): g is Quitados => Array.isArray(g?.tks)) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function BarraAjustes({ onGuardado }: Props) {
   const [config, setConfig] = useState<Valores | null>(null);
-  const [capAbierto, setCapAbierto] = useState({ invertido: 0, n: 0 });
+  const [capAbierto, setCapAbierto] = useState({ invertido: 0, n: 0, sumadoHoy: 0 });
   const [error, setError] = useState<string | null>(null);
   const [compartidos, setCompartidos] = useState<Valores>({});
   const [stopPorMarco, setStopPorMarco] = useState<Record<string, Valores>>({});
@@ -106,10 +157,20 @@ export function BarraAjustes({ onGuardado }: Props) {
   const hayCapaBloqueo = cargandoMarco || esperandoVelas || cargandoReplay || Boolean(bloqueoUi);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [erroresCampo, setErroresCampo] = useState<Record<string, string>>({});
+  // Marco cuyo guardado se rechazó: sus errores solo se enseñan en él.
+  const [marcoErrores, setMarcoErrores] = useState<string | null>(null);
   const [textoTickers, setTextoTickers] = useState('');
   const [validandoTk, setValidandoTk] = useState(false);
   const [feedbackTk, setFeedbackTk] = useState<Feedback>(null);
-  const [borradosTk, setBorradosTk] = useState<string[]>([]);
+  // Lo quitado del Radar, del más antiguo al último: un activo o varios de una vez. Se puede deshacer aunque recargues.
+  const [borradosTk, setBorradosTk] = useState<Quitados[]>(leerQuitados);
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(CLAVE_QUITADOS, JSON.stringify(borradosTk));
+    } catch {
+      // Sin almacenamiento: solo se puede deshacer mientras la página siga abierta.
+    }
+  }, [borradosTk]);
   const [tickersSinDatos, setTickersSinDatos] = useState<string[]>([]);
   const [copiarOrigen, setCopiarOrigen] = useState<string>('5m');
   const [copiarDestino, setCopiarDestino] = useState<string>('15m');
@@ -119,7 +180,7 @@ export function BarraAjustes({ onGuardado }: Props) {
   const [marcoAvz, setMarcoAvz] = useState<string>('5m');
   const [avzOriginal, setAvzOriginal] = useState<Record<string, AvanzadosMarco>>({});
   const [avzEditado, setAvzEditado] = useState<Record<string, Valores>>({});
-  const [errorAvz, setErrorAvz] = useState<string | null>(null);
+  const [errorAvz, setErrorAvz] = useState<{ marco: string; texto: string } | null>(null);
   const [macro, setMacro] = useState<MacroResponse | null>(null);
   const [macroEdit, setMacroEdit] = useState<Valores>({});
   const [abiertos, setAbiertos] = usePersistente<string[]>('warren.ajustes.secciones', ['cfg', 'radar', 'riesgo'], esListaTextos);
@@ -129,6 +190,7 @@ export function BarraAjustes({ onGuardado }: Props) {
   const [ntfyGenEdit, setNtfyGenEdit] = useState<Valores>({});
   const [ntfyEditado, setNtfyEditado] = useState<Record<string, Valores>>({});
   const [errorNtfy, setErrorNtfy] = useState<string | null>(null);
+  const [intentoNtfy, setIntentoNtfy] = useState(0);
   const [replayActivo, setReplayActivo] = useState(false);
   const { marco: marcoGlobal } = useMarcoGlobal();
   const marcoGlobalPrevio = useRef<string | null>(null);
@@ -169,8 +231,11 @@ export function BarraAjustes({ onGuardado }: Props) {
   }, []);
 
   // Lo editado y sin guardar, para reaplicarlo encima de la configuración nueva al recargar.
-  const borradorRef = useRef({ config, compartidos, macro, macroEdit, ntfyGenOriginal, ntfyGenEdit });
-  borradorRef.current = { config, compartidos, macro, macroEdit, ntfyGenOriginal, ntfyGenEdit };
+  const borrador = {
+    config, compartidos, macro, macroEdit, stopPorMarco, avzOriginal, avzEditado, ntfyOriginal, ntfyEditado, ntfyGenOriginal, ntfyGenEdit,
+  };
+  const borradorRef = useRef(borrador);
+  borradorRef.current = borrador;
   // true mientras esta barra avisa de su propio guardado (para no recargar dos veces).
   const avisoPropioRef = useRef(false);
   const avisarConfigActualizada = useCallback(() => {
@@ -194,12 +259,19 @@ export function BarraAjustes({ onGuardado }: Props) {
       const mNtfy = marcoNtfyRef.current;
       // Cargar en paralelo Avanzados y Notificaciones si están abiertos para reemplazarlos atómicamente
       // sin colapsar el panel a <Loader /> (evita que el scroll del sidebar salte al guardar/autoguardar).
-      const [r, m, avzResp, ntfyResp] = await Promise.all([
+      // También los marcos con algo editado y sin guardar: lo editado se reaplica sobre sus valores nuevos.
+      const b0 = borradorRef.current;
+      const generalesEditadas = b0.ntfyGenOriginal ? Object.keys(diferencias(b0.ntfyGenOriginal, b0.ntfyGenEdit)).length > 0 : false;
+      const marcosAvz = new Set([...(avzAbiertaRef.current ? [mAvz] : []), ...Object.keys(b0.avzEditado)]);
+      const marcosNtfy = new Set([...(notifAbiertaRef.current || generalesEditadas ? [mNtfy] : []), ...Object.keys(b0.ntfyEditado)]);
+      const [r, m, avzResps, ntfyResps] = await Promise.all([
         obtenerConfig(),
         obtenerMacro(),
-        avzAbiertaRef.current ? obtenerAvanzados(mAvz).catch(() => null) : Promise.resolve(null),
-        notifAbiertaRef.current ? obtenerNotificacionesAjustes(mNtfy).catch(() => null) : Promise.resolve(null),
+        leerMarcos(marcosAvz, obtenerAvanzados),
+        leerMarcos(marcosNtfy, obtenerNotificacionesAjustes),
       ]);
+      // Las generales vienen en todas las respuestas.
+      const ntfyResp = ntfyResps[mNtfy] ?? Object.values(ntfyResps)[0] ?? null;
       preservarScroll();
       obtenerEstadoGlobal()
         .then((eg) => setTickersSinDatos(eg.tickers_sin_datos ?? []))
@@ -210,10 +282,10 @@ export function BarraAjustes({ onGuardado }: Props) {
       const b = borradorRef.current;
       setMacro(m);
       setConfig(r.config);
-      setCapAbierto({ invertido: r.capital_invertido ?? 0, n: r.n_abiertas ?? 0 });
+      setCapAbierto({ invertido: r.capital_invertido ?? 0, n: r.n_abiertas ?? 0, sumadoHoy: r.capital_sumado_hoy ?? 0 });
       if (mantenerBorrador) {
         // Solo lo que se cambió aquí, sobre los valores nuevos del servidor.
-        const baseComp = b.config ? leerCompartidos(b.config) : {};
+        const baseComp: Valores = b.config ? compartidosConFavoritos(b.config) : {};
         const dComp = b.config ? diferencias(baseComp, b.compartidos) : {};
         const nuevosComp = leerCompartidos(r.config);
         if (dComp.vistas && typeof dComp.vistas === 'object') {
@@ -224,20 +296,54 @@ export function BarraAjustes({ onGuardado }: Props) {
           for (const [k, v] of Object.entries(ahora)) if (antes[k] !== v) vistas[k] = v;
           dComp.vistas = vistas;
         }
+        if (dComp.favoritos_ejecucion) {
+          // ⭐ Igual con los favoritos: solo los que entraron o salieron aquí.
+          const antes = baseComp.favoritos_ejecucion as string[];
+          const ahora = dComp.favoritos_ejecucion as string[];
+          const otros = compartidosConFavoritos(r.config).favoritos_ejecucion as string[];
+          dComp.favoritos_ejecucion = Array.from(
+            new Set([...otros.filter((t) => !antes.includes(t) || ahora.includes(t)), ...ahora.filter((t) => !antes.includes(t))]),
+          );
+        }
         setCompartidos({ ...nuevosComp, ...dComp });
         const dMacro = b.macro ? diferencias(b.macro.valores as Valores, b.macroEdit) : {};
         setMacroEdit({ ...(m.valores as Valores), ...dMacro });
+        const dGen = b.ntfyGenOriginal ? diferencias(b.ntfyGenOriginal, b.ntfyGenEdit) : {};
         if (ntfyResp) {
-          const dGen = b.ntfyGenOriginal ? diferencias(b.ntfyGenOriginal, b.ntfyGenEdit) : {};
-          setNtfyGenEdit({ ...(ntfyResp.generales as Valores), ...dGen });
+          const nuevas = ntfyResp.generales as Valores;
+          if (dGen.ntfy_mov_pct) {
+            // % mínimo de cada marco: solo los que se tocaron aquí.
+            dGen.ntfy_mov_pct = {
+              ...(nuevas.ntfy_mov_pct as Valores),
+              ...diferencias((b.ntfyGenOriginal?.ntfy_mov_pct ?? {}) as Valores, dGen.ntfy_mov_pct as Valores),
+            };
+          }
+          setNtfyGenOriginal(nuevas);
+          setNtfyGenEdit({ ...nuevas, ...dGen });
+        } else if (!Object.keys(dGen).length) {
+          setNtfyGenOriginal(null);
+          setNtfyGenEdit({});
         }
-        setAvzOriginal((prev) => (avzResp ? { ...prev, [mAvz]: avzResp } : prev));
-        setNtfyOriginal((prev) => (ntfyResp ? { ...prev, [mNtfy]: ntfyResp } : prev));
+        if (b.config) {
+          const previa = b.config;
+          setStopPorMarco(
+            rebasarMarcos(b.stopPorMarco, (mk) => leerStop(previa, mk), (mk) => leerStop(r.config, mk)),
+          );
+        }
+        // Los marcos sin nada editado que no se acaban de leer se olvidan: se vuelven a leer al abrirlos.
+        setAvzOriginal({ ...soloDe(b.avzOriginal, b.avzEditado), ...avzResps });
+        setAvzEditado(
+          rebasarMarcos(b.avzEditado, (mk) => b.avzOriginal[mk]?.valores as Valores, (mk) => avzResps[mk]?.valores as Valores),
+        );
+        setNtfyOriginal({ ...soloDe(b.ntfyOriginal, b.ntfyEditado), ...ntfyResps });
+        setNtfyEditado(
+          rebasarMarcos(b.ntfyEditado, (mk) => b.ntfyOriginal[mk]?.marco_valores as Valores, (mk) => ntfyResps[mk]?.marco_valores as Valores),
+        );
       } else {
-        setAvzOriginal(avzResp ? { [mAvz]: avzResp } : {});
-        setNtfyOriginal(ntfyResp ? { [mNtfy]: ntfyResp } : {});
+        setAvzOriginal(avzResps);
+        setNtfyOriginal(ntfyResps);
+        setNtfyGenOriginal(ntfyResp ? (ntfyResp.generales as Valores) : null);
       }
-      setNtfyGenOriginal(ntfyResp ? (ntfyResp.generales as Valores) : (mantenerBorrador ? b.ntfyGenOriginal : null));
       if (!mantenerBorrador) {
         setMacroEdit(m.valores as Valores);
         setCompartidos(leerCompartidos(r.config));
@@ -328,7 +434,7 @@ export function BarraAjustes({ onGuardado }: Props) {
           setErrorAvz(null);
         }
       })
-      .catch((e) => vivo && setErrorAvz(e instanceof Error ? e.message : 'No se pudieron leer los ajustes avanzados.'));
+      .catch((e) => vivo && setErrorAvz({ marco: marcoAvz, texto: e instanceof Error ? e.message : 'No se pudieron leer los ajustes avanzados.' }));
     return () => {
       vivo = false;
     };
@@ -351,9 +457,9 @@ export function BarraAjustes({ onGuardado }: Props) {
     return () => {
       vivo = false;
     };
-  }, [config, notifAbierta, marcoNtfy, ntfyOriginal]);
+  }, [config, notifAbierta, marcoNtfy, ntfyOriginal, intentoNtfy]);
 
-  const originalCompartidos = useMemo(() => (config ? leerCompartidos(config) : {}), [config]);
+  const originalCompartidos = useMemo<Valores>(() => (config ? compartidosConFavoritos(config) : {}), [config]);
   const stopActual = useMemo(
     () => stopPorMarco[marcoStop] ?? (config ? leerStop(config, marcoStop) : {}),
     [stopPorMarco, marcoStop, config],
@@ -522,6 +628,7 @@ export function BarraAjustes({ onGuardado }: Props) {
       // Marcos ya guardados en esta pasada: sus valores originales pasan a ser los guardados, para que no sigan
       // contando como «cambios sin guardar» (ni se pierdan los de otros marcos) aunque falle uno posterior.
       const guardados: string[] = [];
+      let enCurso: string | null = null;
       const fijarOriginalesGuardados = () => {
         if (!guardados.length) return;
         setAvzOriginal((prev) => {
@@ -551,6 +658,7 @@ export function BarraAjustes({ onGuardado }: Props) {
           recargandoVelas = Boolean(res.recargando_velas);
         } else {
           for (const [i, m] of marcos.entries()) {
+            enCurso = m;
             const r = await guardarAjustes({
               compartidos: i === 0 ? cambiosCompartidos : {},
               ...(cambiosStop[m] ? { stop: cambiosStop[m], marco_stop: m } : {}),
@@ -581,13 +689,18 @@ export function BarraAjustes({ onGuardado }: Props) {
               ? '✅ Configuración guardada. El motor reevaluará en unos segundos.'
               : '✅ Configuración guardada.',
           });
+        } else {
+          // Ya se guardó lo que antes falló: el error deja de valer.
+          setFeedback((f) => (f?.nivel === 'error' ? null : f));
         }
         avisarConfigActualizada();
         onGuardado?.();
       } catch (e) {
         autoGuardarFalloSigRef.current = firmaCambios;
-        if (e instanceof ErrorApi && Object.keys(e.errores).length) setErroresCampo(e.errores);
-        const msg = e instanceof Error ? e.message : 'No se pudo guardar.';
+        const errores = e instanceof ErrorApi ? e.errores : {};
+        const delMarco = enCurso !== null && Object.keys(errores).some((k) => !(k in cambiosCompartidos));
+        const porAjuste = e instanceof ErrorApi ? Object.entries(e.errores).map(([k, v]) => `${etiquetaAjuste(k)}: ${v}`) : [];
+        const msg = `${delMarco ? `En ${enCurso}: ` : ''}${porAjuste.join(' · ') || (e instanceof Error ? e.message : 'No se pudo guardar.')}`;
         if (guardados.length) {
           // Guardado a medias: lo ya guardado deja de figurar como pendiente; lo que falló sigue editado.
           fijarOriginalesGuardados();
@@ -601,6 +714,9 @@ export function BarraAjustes({ onGuardado }: Props) {
         } else {
           setFeedback({ nivel: 'error', texto: msg });
         }
+        // Después de recargar, que los borra.
+        setErroresCampo(errores);
+        setMarcoErrores(delMarco ? enCurso : null);
       } finally {
         setGuardando(false);
       }
@@ -616,6 +732,11 @@ export function BarraAjustes({ onGuardado }: Props) {
       ),
     [],
   );
+
+  const velasSinRespuesta = useVelasSinRespuesta();
+  useEffect(() => {
+    if (velasSinRespuesta) setFeedback((f) => (f?.nivel === 'info' && f.texto.startsWith('⏳ Descargando velas') ? null : f));
+  }, [velasSinRespuesta]);
 
   // 💾 Guardado automático cuando el interruptor está activo (o al apagarlo para que el cambio persista).
   const autoGuardarOn = Boolean(compartidos.auto_guardar_config);
@@ -651,23 +772,44 @@ export function BarraAjustes({ onGuardado }: Props) {
   };
 
   const tickers = (compartidos.tickers as string[]) ?? [];
+  const pendientesTk = borradosTk.map((g) => ({ ...g, tks: g.tks.filter((t) => !tickers.includes(t)) })).filter((g) => g.tks.length);
+  const ultimoBorrado = pendientesTk[pendientesTk.length - 1];
+  // Un activo que sale del Radar deja de ser favorito; al deshacer vuelve con su marca.
+  const favoritosTk = ((compartidos.favoritos_ejecucion ?? config?.favoritos_ejecucion) as string[] | undefined) ?? [];
+  const quitarTk = (tks: string[], todos = false) => {
+    const favs = favoritosTk.filter((t) => tks.includes(t));
+    setBorradosTk((prev) => [...prev, { tks, todos, favs }]);
+    setC('tickers', tickers.filter((t) => !tks.includes(t)));
+    if (favs.length) setC('favoritos_ejecucion', favoritosTk.filter((t) => !tks.includes(t)));
+  };
+  const deshacerBorrado = () => {
+    if (!ultimoBorrado) return;
+    setBorradosTk(pendientesTk.slice(0, -1));
+    // La lista entera vuelve a su sitio, con lo agregado después detrás.
+    setC('tickers', ultimoBorrado.todos ? [...ultimoBorrado.tks, ...tickers] : [...tickers, ...ultimoBorrado.tks]);
+    const favs = (ultimoBorrado.favs ?? []).filter((t) => ultimoBorrado.tks.includes(t));
+    if (favs.length) {
+      // En el orden en que estaban guardados, para que deshacer sin haber guardado no cuente como cambio.
+      const juntos = [...favoritosTk, ...favs];
+      const guardados = originalCompartidos.favoritos_ejecucion as string[];
+      setC('favoritos_ejecucion', Array.from(new Set([...guardados.filter((t) => juntos.includes(t)), ...juntos])));
+    }
+  };
 
-  const agregarTickers = async () => {
-    const { validos, invalidos } = separarTickers(textoTickers);
-    const nuevos = validos.filter((t) => !tickers.includes(t));
-    const repetidos = validos.filter((t) => tickers.includes(t));
+  /** Comprueba los activos, pone en el Radar los válidos y dice qué pasó con cada uno. */
+  const validarYAgregar = async (tks: string[], invalidos: string[]): Promise<Feedback> => {
+    const nuevos = tks.filter((t) => !tickers.includes(t));
+    const repetidos = tks.filter((t) => tickers.includes(t));
     if (!nuevos.length) {
-      setFeedbackTk({
+      return {
         nivel: 'info',
         texto: invalidos.length
           ? `Formato inválido: ${invalidos.join(', ')}`
           : repetidos.length
             ? `Ya están en el radar: ${repetidos.join(', ')}`
             : 'Escribe uno o más tickers.',
-      });
-      return;
+      };
     }
-    setValidandoTk(true);
     try {
       const res = await validarTickers(nuevos);
       const ok = res.filter((r) => r.valido).map((r) => r.ticker);
@@ -677,13 +819,20 @@ export function BarraAjustes({ onGuardado }: Props) {
       if (ok.length) partes.push(`✅ Agregados: ${ok.join(', ')}`);
       if (malos.length || invalidos.length) partes.push(`No agregados: ${[...malos, ...invalidos].join(', ')}`);
       if (repetidos.length) partes.push(`Ya estaban: ${repetidos.join(', ')}`);
-      setFeedbackTk({ nivel: malos.length || invalidos.length ? 'warning' : 'success', texto: partes.join(' · ') });
-      setTextoTickers('');
+      return { nivel: malos.length || invalidos.length ? 'warning' : 'success', texto: partes.join(' · ') };
     } catch (e) {
-      setFeedbackTk({ nivel: 'error', texto: e instanceof Error ? e.message : 'No se pudieron comprobar.' });
-    } finally {
-      setValidandoTk(false);
+      return { nivel: 'error', texto: e instanceof Error ? e.message : 'No se pudieron comprobar.' };
     }
+  };
+
+  const agregarTickers = async () => {
+    const { validos, invalidos } = separarTickers(textoTickers);
+    setValidandoTk(true);
+    const resultado = await validarYAgregar(validos, invalidos);
+    setFeedbackTk(resultado);
+    // Si no se añadió nada o falló, lo escrito se queda para corregirlo.
+    if (resultado?.nivel === 'success' || resultado?.nivel === 'warning') setTextoTickers('');
+    setValidandoTk(false);
   };
 
   const onCambioReplayEstable = useCallback(() => {
@@ -706,6 +855,23 @@ export function BarraAjustes({ onGuardado }: Props) {
   const riesgoPct = num(compartidos.riesgo_pct, 0.5);
   const ratio = num(stopActual.ratio_rr, 2);
   const exposicion = num(compartidos.exposicion_max_pct, 50);
+  // El capital ya suma los cierres de hoy; el tope diario en % se mide con el del inicio del día.
+  const capitalInicioDia = Math.max(0, capital - capAbierto.sumadoHoy);
+  /** $500 pasa a ser su % del capital, y al revés: con el mismo número, «500 %» no saltaría nunca. */
+  const cambiarUnidadTope = (unidad: string) => {
+    if (unidad === compartidos.limite_perdida_diaria_tipo) return;
+    const valor = num(compartidos.limite_perdida_diaria_valor, 2);
+    if (capitalInicioDia > 0) {
+      const nuevo = unidad === '%' ? Math.min(100, (valor / capitalInicioDia) * 100) : (valor * capitalInicioDia) / 100;
+      setC('limite_perdida_diaria_valor', Math.max(0.1, Math.round(nuevo * 100) / 100));
+    }
+    setC('limite_perdida_diaria_tipo', unidad);
+  };
+  /** Un margen en $ no tiene un % equivalente (depende del precio): si no cabe, vuelve al de por defecto. */
+  const cambiarUnidadStop = (claveUnidad: string, claveValor: string, unidad: string) => {
+    if (unidad === '%' && num(stopActual[claveValor], 0) > MAX_PCT_STOP) setS(claveValor, DEFECTOS_STOP[claveValor]);
+    setS(claveUnidad, unidad);
+  };
   const metodo = String(stopActual.metodo_sl ?? METODOS_SL[0]);
   const vis = camposDeMetodo(metodo);
   const err = (k: string) => erroresCampo[k];
@@ -931,11 +1097,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                       variant="light"
                       onClick={() => {
                         const quitar = tickersSinDatos.filter((t) => tickers.includes(t));
-                        const restantes = tickers.filter((t) => !quitar.includes(t));
-                        if (restantes.length >= 1) {
-                          setBorradosTk((prev) => [...prev, ...quitar]);
-                          setC('tickers', restantes);
-                        }
+                        quitarTk(quitar);
                       }}
                     >
                       🧹 Quitar sin datos ({tickersSinDatos.filter((t) => tickers.includes(t)).length})
@@ -955,19 +1117,18 @@ export function BarraAjustes({ onGuardado }: Props) {
                 <Button
                   size="compact-xs"
                   variant="default"
-                  disabled={borradosTk.filter((t) => !tickers.includes(t)).length === 0}
-                  onClick={() => {
-                    const pendientes = borradosTk.filter((t) => !tickers.includes(t));
-                    if (!pendientes.length) return;
-                    const ultimo = pendientes[pendientes.length - 1];
-                    setBorradosTk((prev) => prev.filter((x) => x !== ultimo));
-                    setC('tickers', [...tickers, ultimo]);
-                  }}
+                  disabled={!ultimoBorrado}
+                  onClick={deshacerBorrado}
                 >
-                  {(() => {
-                    const pend = borradosTk.filter((t) => !tickers.includes(t));
-                    return pend.length ? `↩️ ${pend[pend.length - 1]}` : '↩️ Deshacer';
-                  })()}
+                  {!ultimoBorrado ? '↩️ Deshacer' : ultimoBorrado.tks.length > 1 ? `↩️ ${ultimoBorrado.tks.length} activos` : `↩️ ${ultimoBorrado.tks[0]}`}
+                </Button>
+                <Button
+                  size="compact-xs"
+                  variant="default"
+                  disabled={!tickers.length}
+                  onClick={() => quitarTk(tickers, true)}
+                >
+                  🧹 Quitar todos
                 </Button>
               </Group>
               <Group gap={6}>
@@ -982,11 +1143,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                         variant="transparent"
                         color="gray"
                         aria-label={`Quitar ${t}`}
-                        disabled={tickers.length <= 1}
-                        onClick={() => {
-                          setBorradosTk((prev) => [...prev.filter((x) => x !== t), t]);
-                          setC('tickers', tickers.filter((x) => x !== t));
-                        }}
+                        onClick={() => quitarTk([t])}
                       >
                         ✕
                       </ActionIcon>
@@ -1001,6 +1158,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                   {err('tickers')}
                 </Text>
               )}
+              {abiertos.includes('radar') ? <SectoresRadar tickers={tickers} agregar={(tks) => validarYAgregar(tks, [])} /> : null}
             </Stack>
           </Accordion.Panel>
         </Accordion.Item>
@@ -1032,10 +1190,10 @@ export function BarraAjustes({ onGuardado }: Props) {
               </Campo>
               <CampoNumero
                 label="Capital de Cuenta ($)"
-                min={500}
+                min={1}
                 max={5_000_000}
                 step={500}
-                thousandSeparator=","
+                {...MILES_CON_COMA}
                 prefix="$"
                 disabled={deshabRiesgo}
                 value={capital}
@@ -1067,6 +1225,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 min={10}
                 max={100}
                 step={5}
+                allowDecimal={false}
                 suffix="%"
                 disabled={deshabRiesgo}
                 value={exposicion}
@@ -1120,6 +1279,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 min={0.5}
                 max={10}
                 step={0.5}
+                multiplo={0.5}
                 decimalScale={1}
                 fixedDecimalScale
                 disabled={deshabRiesgo}
@@ -1199,7 +1359,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                     label={stopActual.tipo_piso_sl === '$' ? 'Piso Mínimo SL ($)' : 'Piso Mínimo SL (%)'}
                     description="Piso mínimo aplicado a la distancia del Stop Loss."
                     min={0}
-                    max={10000}
+                    max={stopActual.tipo_piso_sl === '$' ? 10000 : MAX_PCT_STOP}
                     step={stopActual.tipo_piso_sl === '$' ? 0.1 : 0.05}
                     decimalScale={2}
                     disabled={deshabRiesgo}
@@ -1212,7 +1372,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                     label="Tipo"
                     data={['%', '$']}
                     value={String(stopActual.tipo_piso_sl ?? '%')}
-                    onChange={(v) => v && setS('tipo_piso_sl', v)}
+                    onChange={(v) => v && cambiarUnidadStop('tipo_piso_sl', 'piso_sl_pct', v)}
                     allowDeselect={false}
                     disabled={deshabRiesgo}
                     style={{ flex: 1 }}
@@ -1225,7 +1385,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                   label="Delta de Seguridad SL"
                   description="Margen extra sumado a la distancia base del Stop Loss."
                   min={0}
-                  max={10000}
+                  max={stopActual.tipo_delta_sl === '$' ? 10000 : MAX_PCT_STOP}
                   step={stopActual.tipo_delta_sl === '$' ? 0.1 : 0.05}
                   decimalScale={2}
                   disabled={deshabRiesgo}
@@ -1238,7 +1398,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                   label="Tipo"
                   data={['%', '$']}
                   value={String(stopActual.tipo_delta_sl ?? '%')}
-                  onChange={(v) => v && setS('tipo_delta_sl', v)}
+                  onChange={(v) => v && cambiarUnidadStop('tipo_delta_sl', 'delta_sl_valor', v)}
                   allowDeselect={false}
                   disabled={deshabRiesgo}
                   style={{ flex: 1 }}
@@ -1258,7 +1418,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                 <CampoNumero
                   label="Tope diario de pérdida"
                   min={0.1}
-                  max={1_000_000}
+                  max={compartidos.limite_perdida_diaria_tipo === '$' ? 1_000_000 : 100}
                   step={compartidos.limite_perdida_diaria_tipo === '$' ? 50 : 0.5}
                   decimalScale={2}
                   disabled={deshabLimite}
@@ -1271,7 +1431,7 @@ export function BarraAjustes({ onGuardado }: Props) {
                   label="Unidad"
                   data={['%', '$']}
                   value={String(compartidos.limite_perdida_diaria_tipo ?? '%')}
-                  onChange={(v) => v && setC('limite_perdida_diaria_tipo', v)}
+                  onChange={(v) => v && cambiarUnidadTope(v)}
                   allowDeselect={false}
                   disabled={deshabLimite}
                   style={{ flex: 1 }}
@@ -1301,9 +1461,12 @@ export function BarraAjustes({ onGuardado }: Props) {
                     {formatoUsd(
                       compartidos.limite_perdida_diaria_tipo === '$'
                         ? num(compartidos.limite_perdida_diaria_valor, 2)
-                        : (capital * num(compartidos.limite_perdida_diaria_valor, 2)) / 100,
+                        : (capitalInicioDia * num(compartidos.limite_perdida_diaria_valor, 2)) / 100,
                     )}
                   </b>
+                  {compartidos.limite_perdida_diaria_tipo !== '$' && Math.abs(capAbierto.sumadoHoy) >= 0.01
+                    ? ` (sobre los ${formatoUsd(capitalInicioDia)} con los que empezaste el día)`
+                    : null}
                 </Text>
               )}
 
@@ -1397,9 +1560,9 @@ export function BarraAjustes({ onGuardado }: Props) {
         <Accordion.Item value="avanzados">
           <Accordion.Control>🔧 Ajustes Avanzados</Accordion.Control>
           <Accordion.Panel>
-            {errorAvz ? (
-              <Alert color="red" variant="light" p="xs">
-                <Text size="xs">{errorAvz}</Text>
+            {errorAvz?.marco === marcoAvz && !avzOriginal[marcoAvz] ? (
+              <Alert color="red" variant="light" p="xs" mb="xs">
+                <Text size="xs">{errorAvz.texto}</Text>
               </Alert>
             ) : null}
             {avzAbierta ? (
@@ -1411,8 +1574,9 @@ export function BarraAjustes({ onGuardado }: Props) {
                 onCambio={setA}
                 marcosSuperiores={avzOriginal[marcoAvz]?.marcos_superiores ?? []}
                 gestionRiesgo={Boolean(compartidos.gestion_riesgo_activa)}
-                errores={erroresCampo}
-                cargando={!avzOriginal[marcoAvz] && !errorAvz}
+                errores={marcoErrores === null || marcoErrores === marcoAvz ? erroresCampo : {}}
+                cargando={!avzOriginal[marcoAvz]}
+                sinDatos={!avzOriginal[marcoAvz] && errorAvz?.marco === marcoAvz}
               />
             ) : null}
           </Accordion.Panel>
@@ -1421,12 +1585,22 @@ export function BarraAjustes({ onGuardado }: Props) {
         <Accordion.Item value="notif">
           <Accordion.Control>🔔 Notificaciones</Accordion.Control>
           <Accordion.Panel>
-            {errorNtfy ? (
+            {errorNtfy && !ntfyOriginal[marcoNtfy] ? (
               <Alert color="red" variant="light" p="xs">
                 <Text size="xs">{errorNtfy}</Text>
+                <Button
+                  size="compact-xs"
+                  variant="default"
+                  mt={6}
+                  onClick={() => {
+                    setErrorNtfy(null);
+                    setIntentoNtfy((n) => n + 1);
+                  }}
+                >
+                  Reintentar
+                </Button>
               </Alert>
-            ) : null}
-            {notifAbierta ? (
+            ) : notifAbierta ? (
               <SeccionNotificaciones
                 marco={marcoNtfy}
                 onMarco={(m) => {
@@ -1440,8 +1614,13 @@ export function BarraAjustes({ onGuardado }: Props) {
                 onCambioMarco={setNtfyMarco}
                 meta={metaNtfyViva}
                 errores={erroresCampo}
-                cargando={!ntfyOriginal[marcoNtfy] && !errorNtfy}
+                cargando={!ntfyOriginal[marcoNtfy]}
                 replayActivo={replayActivo}
+                onTemaGuardado={() =>
+                  setNtfyOriginal((prev) =>
+                    Object.fromEntries(Object.entries(prev).map(([m, o]) => [m, { ...o, ntfy_tema_configurado: true }])),
+                  )
+                }
               />
             ) : null}
           </Accordion.Panel>

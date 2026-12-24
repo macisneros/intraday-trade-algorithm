@@ -3,6 +3,7 @@ import { Alert, Badge, Button, Divider, Group, Loader, Paper, Stack, Text } from
 import { borrarNotificaciones, marcarNotificacionesVistas, obtenerNotificaciones, obtenerSaludMotor } from '../api/cliente';
 import {
   FECHAS_FILTRO,
+  OTRO_DIA,
   type EstadoWs,
   type FechaFiltro,
   type FiltrosNotificacionesState,
@@ -27,7 +28,7 @@ function leerFiltrosGuardados(): FiltrosNotificacionesState {
     const raw = window.localStorage.getItem(CLAVE_STORAGE_FILTROS);
     if (!raw) return FILTROS_INICIALES;
     const parsed = JSON.parse(raw) as Partial<FiltrosNotificacionesState>;
-    const fecha = FECHAS_FILTRO.includes(parsed.fecha as FechaFiltro)
+    const fecha = FECHAS_FILTRO.includes(parsed.fecha as FechaFiltro) && (parsed.fecha !== OTRO_DIA || parsed.dia)
       ? (parsed.fecha as FechaFiltro)
       : 'Todas';
     return {
@@ -35,6 +36,7 @@ function leerFiltrosGuardados(): FiltrosNotificacionesState {
       marcos: Array.isArray(parsed.marcos) ? parsed.marcos.map(String) : [],
       activos: Array.isArray(parsed.activos) ? parsed.activos.map(String) : [],
       fecha,
+      ...(fecha === OTRO_DIA ? { dia: parsed.dia, hora_desde: parsed.hora_desde, hora_hasta: parsed.hora_hasta } : {}),
     };
   } catch {
     return FILTROS_INICIALES;
@@ -75,6 +77,11 @@ export interface PanelNotificacionesProps {
   onEstadoCambio?: (estado: { total: number; noVistas: number; vistoId: number }) => void;
   /** Se llama cuando llegan notificaciones nuevas por WebSocket con el panel abierto. */
   onNuevasRecibidas?: (items: NotificacionItem[]) => void;
+  /** Se llama al abrir el activo de una notificación en el Gráfico. */
+  onIr?: () => void;
+  /** Los filtros de la última vez que se abrió, para seguir donde estabas tras ir a un activo. */
+  filtrosIniciales?: FiltrosNotificacionesState;
+  onFiltros?: (filtros: FiltrosNotificacionesState) => void;
 }
 
 export function PanelNotificaciones({
@@ -86,9 +93,12 @@ export function PanelNotificaciones({
   vistoAlAbrir = null,
   onEstadoCambio,
   onNuevasRecibidas,
+  onIr,
+  filtrosIniciales = FILTROS_INICIALES,
+  onFiltros,
 }: PanelNotificacionesProps) {
   const [filtros, setFiltros] = useState<FiltrosNotificacionesState>(() =>
-    persistirFiltros ? leerFiltrosGuardados() : FILTROS_INICIALES,
+    persistirFiltros ? leerFiltrosGuardados() : filtrosIniciales,
   );
   const [items, setItems] = useState<NotificacionItem[]>([]);
   const [totalHistorial, setTotalHistorial] = useState(0);
@@ -112,11 +122,12 @@ export function PanelNotificaciones({
   const actualizarFiltros = useCallback(
     (nuevos: FiltrosNotificacionesState) => {
       setFiltros(nuevos);
+      onFiltros?.(nuevos);
       if (persistirFiltros) {
         guardarFiltrosVisuales(nuevos);
       }
     },
-    [persistirFiltros],
+    [persistirFiltros, onFiltros],
   );
 
   const quitarFiltros = useCallback(() => {
@@ -144,10 +155,7 @@ export function PanelNotificaciones({
 
     obtenerNotificaciones(
       {
-        tipos: filtros.tipos,
-        marcos: filtros.marcos,
-        activos: filtros.activos,
-        fecha: filtros.fecha,
+        ...filtros,
         limite: POR_PAGINA,
         offset: 0,
       },
@@ -183,10 +191,7 @@ export function PanelNotificaciones({
     setCargandoMas(true);
     try {
       const res = await obtenerNotificaciones({
-        tipos: filtros.tipos,
-        marcos: filtros.marcos,
-        activos: filtros.activos,
-        fecha: filtros.fecha,
+        ...filtros,
         limite: POR_PAGINA,
         offset: items.length,
       });
@@ -406,6 +411,7 @@ export function PanelNotificaciones({
                   ahoraMs={ahoraMs}
                   onBorrar={borrarUna}
                   borrando={borrando}
+                  onIr={onIr}
                 />
               ))}
             </Stack>

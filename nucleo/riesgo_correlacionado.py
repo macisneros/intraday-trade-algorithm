@@ -11,6 +11,7 @@ de resultados), nunca en las pruebas.
 from __future__ import annotations
 
 import threading
+import time
 
 from nucleo import calendario_resultados as _cr
 from nucleo import portafolio_sectores as ps
@@ -36,16 +37,17 @@ def sectores_conocidos(tickers) -> dict[str, str]:
 
 
 def pedir_sectores_en_fondo(tickers) -> None:
-    """Pide a Yahoo, en un hilo, el sector de los tickers que aún no están en caché (solo en la app real)."""
+    """Pide a Yahoo, en un hilo, el sector de los tickers que faltan o están viejos en la caché (solo en la app real)."""
     if not getattr(_cr, "_descarga_habilitada", False):
         return
     payload = ps.ticker_cache._leer_payload_cache_disco()
     cache = payload.get(ps._CLAVE_CACHE) if isinstance(payload, dict) else None
     cache = cache if isinstance(cache, dict) else {}
+    ahora = time.time()
     faltan = [
         tk
         for tk in dict.fromkeys(str(t).strip().upper() for t in tickers if str(t).strip())
-        if tk not in ps.SECTOR_ETF and tk not in cache
+        if tk not in ps.SECTOR_ETF and ps.hay_que_pedir(cache.get(tk), ahora)
     ]
     with _LOCK:
         faltan = [tk for tk in faltan if tk not in _EN_CURSO]

@@ -27,8 +27,18 @@ def _pnl(p: dict) -> float:
     return float(p.get("pnl_usd_realizado") or 0.0)
 
 
+def _queda(antes: float, pnl: float) -> float:
+    """Capital tras un cierre: una pérdida mayor que la cuenta la deja en $1 (`config_escritura.sumar_al_capital`)."""
+    return max(1.0, round(antes + pnl, 2))
+
+
 def despues(p: dict) -> float:
-    return round(p[CLAVE]["antes"] + _pnl(p), 2)
+    return _queda(p[CLAVE]["antes"], _pnl(p))
+
+
+def efecto(p: dict) -> float:
+    """Lo que ese cierre movió de verdad el capital."""
+    return round(despues(p) - p[CLAVE]["antes"], 2) if p.get(CLAVE) else _usd(p)
 
 
 def _cuenta(p: dict) -> bool:
@@ -53,7 +63,7 @@ def sin_anotar(ops: list[dict] | None) -> list[dict]:
     return sorted((p for p in ops or [] if _cuenta(p) and not p.get(CLAVE)), key=lambda p: _instante(p.get("salida_ts")))
 
 
-def _capital_config() -> float:
+def capital_actual() -> float:
     from nucleo import config_persistencia
 
     return float((config_persistencia.cargar_configuracion() or {}).get("capital") or 0.0)
@@ -74,13 +84,32 @@ def al_cerrar(cerradas: list[dict] | None) -> float | None:
         reales = [por_id[i] for i in ids if i in por_id and _cuenta(por_id[i]) and not por_id[i].get(CLAVE)]
         if not reales:
             return None
-        antes, final = _sumar_a_config(sum(_pnl(p) for p in reales))
+        antes = queda = capital_actual()
         ahora = datetime.now(TZ_NY)
         for i, p in enumerate(reales):
-            p[CLAVE] = {"antes": round(antes, 2), "ts": (ahora + timedelta(microseconds=i)).isoformat(timespec="microseconds")}
-            antes = max(1.0, antes + _pnl(p))
+            p[CLAVE] = {"antes": round(queda, 2), "ts": (ahora + timedelta(microseconds=i)).isoformat(timespec="microseconds")}
+            queda = max(1.0, queda + _pnl(p))
+        final = _sumar_a_config(queda - antes)[1]
         PositionManager.guardar_posiciones(posiciones)
         return final
+
+
+_SIN_CUENTAS = "Con esa corrección tu capital habría quedado por debajo de $1 en algún momento: revisa el número. No se ha cambiado nada."
+
+
+def _reencadenar(cierres: list[dict], movido: list[float]) -> float:
+    """Recalcula los cierres que siguen al primero, que es el corregido. `movido`: lo que metiste o sacaste después de cada uno,
+    que no cambia. Devuelve el capital que queda; ValueError, sin tocar nada, si no salen las cuentas."""
+    queda, nuevos = despues(cierres[0]), []
+    for p, usd in zip(cierres[1:], movido):
+        nuevos.append(round(queda + usd, 2))
+        queda = _queda(nuevos[-1], _pnl(p))
+    final = round(queda + movido[-1], 2)
+    if min([*nuevos, final]) < 1.0:
+        raise ValueError(_SIN_CUENTAS)
+    for p, antes in zip(cierres[1:], nuevos):
+        p[CLAVE] = {**p[CLAVE], "antes": antes}
+    return final
 
 
 def al_corregir_resultado(pos_id: str, pnl_anterior: float | None) -> float | None:
@@ -91,13 +120,30 @@ def al_corregir_resultado(pos_id: str, pnl_anterior: float | None) -> float | No
         i = next((n for n, p in enumerate(lista) if p["id"] == pos_id), None)
         if i is None:
             return None
-        delta = round(_pnl(lista[i]) - float(pnl_anterior or 0.0), 2)
-        if abs(delta) < CENTAVO:
+        quedaba = _queda(lista[i][CLAVE]["antes"], float(pnl_anterior or 0.0))
+        if abs(despues(lista[i]) - quedaba) < CENTAVO:
             return None
-        for p in lista[i + 1 :]:
-            p[CLAVE] = {**p[CLAVE], "antes": round(p[CLAVE]["antes"] + delta, 2)}
+        cierres, capital = lista[i:], capital_actual()
+        quedaban = [quedaba, *(despues(p) for p in cierres[1:])]
+        habia = [*(p[CLAVE]["antes"] for p in cierres[1:]), capital]
+        final = _reencadenar(cierres, [round(a - q, 2) for a, q in zip(habia, quedaban)])
         PositionManager.guardar_posiciones(posiciones)
-        return _sumar_a_config(delta)[1]
+        return _sumar_a_config(final - capital)[1]
+
+
+def _anotar_desde(faltan: list[dict], p: dict, valor: float) -> None:
+    """Pone su capital a un cierre anterior a esta función y, con él, el de los demás que tampoco lo tienen."""
+    n = next(i for i, x in enumerate(faltan) if x is p)
+    antes = {n: valor}
+    for i in range(n - 1, -1, -1):
+        antes[i] = round(antes[i + 1] - _pnl(faltan[i]), 2)
+    for i in range(n + 1, len(faltan)):
+        antes[i] = _queda(antes[i - 1], _pnl(faltan[i - 1]))
+    if min(antes.values()) < 1.0:
+        raise ValueError(_SIN_CUENTAS)
+    for i, x in enumerate(faltan):
+        ts = _instante(x.get("salida_ts")) + pd.Timedelta(microseconds=i)
+        x[CLAVE] = {"antes": antes[i], "ts": ts.isoformat(timespec="microseconds")}
 
 
 def _usd(p: dict) -> float:
@@ -114,15 +160,18 @@ def _mover(ops: list[dict], usd: float) -> bool:
     return True
 
 
+_CAMPOS_LIMITE = ("id", "posicion_origen_id", "ticker", "estado", "entrada_ts", "salida_ts", "pnl_usd_realizado", CLAVE)
+
+
 def _ruta_borradas():
     return motor_estado.carpeta_motor() / "capital_borradas.json"
 
 
 def borradas() -> list[dict]:
-    """Cierres reales borrados del Diario, en el orden en que se borraron: {id, usd, restada, borrada, ts,
-    tras_anterior, hasta_siguiente}.
+    """Cierres reales borrados del Diario, en el orden en que se borraron.
 
-    `restada`: si se restó de tu capital; `borrada`: cuándo se borró; `ts`: None si no guardaba su capital. `tras_anterior` y
+    `usd`: lo que movió tu capital; `pnl`: su resultado; `restada`: si se restó de tu capital; `op`: sus datos, si se cerró el
+    mismo día (para el límite diario); `borrada`: cuándo se borró; `ts`: None si no guardaba su capital. `tras_anterior` y
     `hasta_siguiente`: lo que metiste o sacaste justo antes y después de ese cierre (None si no se sabe)."""
     try:
         lista = json.loads(_ruta_borradas().read_text(encoding="utf-8"))
@@ -133,6 +182,32 @@ def borradas() -> list[dict]:
 
 def _guardar_borradas(lista: list[dict]) -> None:
     escribir_texto_atomico(_ruta_borradas(), json.dumps(lista[-5000:], ensure_ascii=False))
+
+
+def con_borradas_hoy(cerradas: list[dict]) -> list[dict]:
+    """Las del Diario más las que borraste hoy sin restarlas: ese dinero se ganó o se perdió y el límite diario lo cuenta."""
+    estan = {str(p.get("id")) for p in cerradas}
+    return [*cerradas, *(t["op"] for t in borradas() if t.get("op") and not t["restada"] and t["id"] not in estan)]
+
+
+def limite_diario(evaluaciones: list[dict] | None, cerradas: list[dict], params: dict) -> dict:
+    """🛑 Límite diario y disciplina con los ajustes de 💼 Gestión de Riesgo: el mismo en la cabecera, el Radar y Posiciones.
+
+    Con la gestión de riesgo apagada no hay límite, tope de operaciones ni pausa (sus controles están desactivados)."""
+    gestion = bool(params.get("gestion_riesgo_activa", True))
+    return PositionManager.evaluar_limite_perdida_diaria(
+        evaluaciones,
+        con_borradas_hoy(cerradas),
+        capital_cuenta=float(params.get("capital", 25000.0) or 25000.0),
+        activo=gestion and bool(params.get("limite_perdida_diaria_activo", False)),
+        tipo_limite=str(params.get("limite_perdida_diaria_tipo", "%")),
+        valor_limite=float(params.get("limite_perdida_diaria_valor", 2.0)),
+        max_perdidas_seguidas=int(params.get("limite_perdidas_seguidas", 0)),
+        max_operaciones_dia=int(params.get("limite_operaciones_dia", 0) or 0) if gestion else 0,
+        pausa_perdidas_seguidas=int(params.get("pausa_perdidas_seguidas", 0) or 0) if gestion else 0,
+        pausa_minutos=int(params.get("pausa_minutos", 30) or 30),
+        incluir_flotante=bool(params.get("limite_perdida_incluir_flotante", True)),
+    )
 
 
 def olvidar_borradas() -> None:
@@ -149,11 +224,11 @@ def eliminar_cerradas(pos_ids: list[str], *, restar: bool) -> tuple[int, float |
     with PositionManager.bloqueo_posiciones():
         posiciones = PositionManager.cargar_posiciones()
         van = {p["id"] for p in posiciones if p["id"] in set(pos_ids) and _cuenta(p)}
-        capital = queda = _capital_config()
+        capital = queda = capital_actual()
         apuntadas = [t for t in borradas() if t["id"] not in van]
         for p in sorted((p for p in posiciones if p["id"] in van), key=_hora_cierre):
             apunte = _quitar(posiciones, p, queda, restar)
-            queda = round(queda - (_usd(p) if restar else 0.0), 2)
+            queda = round(queda - (apunte["usd"] if restar and apunte else 0.0), 2)
             if apunte:
                 apuntadas.append(apunte)
         if queda < 1.0:
@@ -172,9 +247,11 @@ _SIN_CAPITAL = "Restarlas dejaría tu capital por debajo de $1: elige «No cambi
 
 def _quitar(posiciones: list[dict], p: dict, capital: float, restar: bool) -> dict | None:
     """Saca un cierre de la lista y encaja los demás. Devuelve lo que hay que recordar de él."""
-    lista, usd = anotados(posiciones), _usd(p)
-    apunte = {"id": p["id"], "usd": usd, "restada": restar, "borrada": datetime.now(TZ_NY).isoformat()}
+    lista, usd, ahora = anotados(posiciones), efecto(p), datetime.now(TZ_NY)
+    apunte = {"id": p["id"], "usd": usd, "pnl": _usd(p), "restada": restar, "borrada": ahora.isoformat()}
     apunte.update(ts=None, tras_anterior=None, hasta_siguiente=None)
+    if _instante(p.get("salida_ts")).date() == ahora.date():
+        apunte["op"] = {c: p[c] for c in _CAMPOS_LIMITE if c in p}
     posiciones.remove(p)
     if not p.get(CLAVE):  # Anterior a esta función: todos los anotados son posteriores.
         if restar and not _mover(lista, -usd):
@@ -194,43 +271,56 @@ def _quitar(posiciones: list[dict], p: dict, capital: float, restar: bool) -> di
     return apunte
 
 
-def _devolver(posiciones: list[dict], p: dict, apunte: dict, capital: float, sumar: bool) -> bool:
-    """Lo contrario de `_quitar`: pone `p` donde estaba y encaja `posiciones` (sin él). `capital`: el que queda después.
+def _aporte(p: dict, apunte: dict) -> tuple[float, float]:
+    """Lo que mueve el capital un cierre borrado que vuelve, y cuánto de eso falta por sumar: todo si se restó al borrarlo, y si
+    no, solo la diferencia si llega con otro resultado."""
+    usd = apunte["usd"] if abs(_usd(p) - apunte.get("pnl", apunte["usd"])) < CENTAVO else _usd(p)
+    return usd, round(usd - (0.0 if apunte["restada"] else apunte["usd"]), 2)
 
-    False si con ese capital las cuentas no salen: `p` se queda sin capital anotado."""
-    lista, usd = anotados(posiciones), _usd(p)
+
+def _devolver(posiciones: list[dict], p: dict, apunte: dict, capital: float, suma: float) -> bool:
+    """Lo contrario de `_quitar`: pone `p` donde estaba y encaja `posiciones` (sin él). `suma`: lo que pasa de él al capital;
+    `capital`: el que queda después. False si con ese capital las cuentas no salen: `p` se queda sin capital anotado."""
+    lista, usd = anotados(posiciones), _aporte(p, apunte)[0]
     p.pop(CLAVE, None)
     posiciones.append(p)
     if not apunte["ts"]:
-        return not sumar or _mover(lista, usd)
+        return _mover(lista, suma)
     ts = _instante(apunte["ts"])
     previos = [x for x in lista if _instante(x[CLAVE]["ts"]) < ts]
     siguientes = lista[len(previos) :]
-    if not (_mover(siguientes, usd) if sumar else _mover(previos, -usd)):
+    if not _mover(siguientes, suma):
+        return False
+    if not _mover(previos, suma - usd):
+        _mover(siguientes, -suma)
         return False
     if previos and apunte["tras_anterior"] is not None:
         antes = despues(previos[-1]) + apunte["tras_anterior"]
     else:
         antes = (siguientes[0][CLAVE]["antes"] if siguientes else capital) - (apunte["hasta_siguiente"] or 0.0) - usd
     if antes < 1.0:
-        _mover(siguientes, -usd) if sumar else _mover(previos, usd)
+        _mover(siguientes, -suma)
+        _mover(previos, usd - suma)
         return False
     p[CLAVE] = {"antes": round(antes, 2), "ts": apunte["ts"]}
     return True
 
 
-def recordadas(llegan: list[dict]) -> list[dict]:
-    """De las que borraste del Diario, las que llegan con el mismo resultado."""
-    suyos = {p["id"]: _usd(p) for p in llegan if _cuenta(p)}
-    return [t for t in borradas() if t["id"] in suyos and abs(suyos[t["id"]] - t["usd"]) < CENTAVO]
+def recordadas(llegan: list[dict]) -> tuple[list[dict], dict[str, float]]:
+    """De las que borraste del Diario, las que llegan, y cuánto falta por sumar a tu capital de cada una."""
+    por_id = {p["id"]: p for p in llegan if _cuenta(p)}
+    apuntes = [t for t in borradas() if t["id"] in por_id]
+    return apuntes, {t["id"]: _aporte(por_id[t["id"]], t)[1] for t in apuntes}
 
 
 def con_las_recordadas(propias: list[dict], llegan: list[dict], apuntes: list[dict], capital: float) -> tuple[list[dict], float]:
     """Cómo quedarían las de aquí y el capital con las borradas de vuelta en su sitio (en copia)."""
     base, por_id = copy.deepcopy(propias), {p["id"]: p for p in llegan}
     for t in reversed(apuntes):
-        capital += t["usd"] if t["restada"] else 0.0
-        _devolver(base, copy.deepcopy(por_id[t["id"]]), t, capital, t["restada"])
+        p = copy.deepcopy(por_id[t["id"]])
+        suma = _aporte(p, t)[1]
+        capital += suma
+        _devolver(base, p, t, capital, suma)
     return base, round(capital, 2)
 
 
@@ -300,30 +390,31 @@ def _contados_en(tramo: list[dict], izq: float | None, der: float) -> dict[str, 
 
 
 def encajar_importados(
-    posiciones: list[dict], ids: set[str], *, sumar: bool, contados: dict[str, float | None], apuntes: list[dict]
-) -> set[str]:
+    posiciones: list[dict], ids: set[str], *, sumar: bool | None, contados: dict[str, float | None], apuntes: list[dict]
+) -> dict[str, tuple[float, float]]:
     """📦 Cierres de otra instancia: de allí solo cuenta lo que ganaron o perdieron, y el capital se calcula con el de aquí.
 
     Cada uno entra en su fecha y mueve el que guardaron los de después. Con `sumar` su resultado pasa a tu capital; si no, el
     capital de hoy ya los contaba y lo que baja es el del principio. Los `contados` (`ya_contados`) vuelven a su sitio sin mover
     nada, y los que borraste del Diario (`apuntes` de `recordadas`), deshaciendo lo que hizo el borrado: solo suman si se
-    restaron. Si aquí quedan cierres antiguos sin capital anotado, los que llegan de esas fechas esperan con ellos a la pregunta
-    del Diario (`rellenar`). Cambia `posiciones` (las guarda quien llama). Devuelve los que encajan: si con ese capital las
-    cuentas no salen, los demás se quedan sin capital anotado."""
+    restaron. Con `sumar` None se va a poner el capital del archivo: solo se colocan esos. Si aquí quedan cierres antiguos sin capital anotado, los que llegan de esas fechas esperan con ellos a la pregunta
+    del Diario (`rellenar`). Cambia `posiciones` (las guarda quien llama). Devuelve los que encajan, con lo que mueven el capital
+    y lo que pasaron al de aquí: si las cuentas no salen, los demás se quedan sin capital anotado."""
     por_id = {p["id"]: p for p in posiciones if p["id"] in ids and _cuenta(p)}
-    encajan: set[str] = set()
+    encajan: dict[str, tuple[float, float]] = {}
     if apuntes:
-        base, capital, extra = [p for p in posiciones if p["id"] not in ids], _capital_config(), 0.0
+        base, capital, extra = [p for p in posiciones if p["id"] not in ids], capital_actual(), 0.0
         for t in reversed(apuntes):
-            suma = sumar and t["restada"]
-            extra += t["usd"] if suma else 0.0
+            usd, falta = _aporte(por_id[t["id"]], t)
+            suma = 0.0 if sumar is False else falta
+            extra += suma
             if _devolver(base, por_id[t["id"]], t, capital + extra, suma):
-                encajan.add(t["id"])
+                encajan[t["id"]] = (usd, suma)
         ids = ids - {t["id"] for t in apuntes}
-        if abs(extra) >= CENTAVO:
+        if sumar and abs(extra) >= CENTAVO:
             _sumar_a_config(extra)
     llegan = [p for i, p in por_id.items() if i in ids]
-    if not llegan:
+    if not llegan or sumar is None:
         return encajan
     propios = anotados([p for p in posiciones if p["id"] not in ids])
     viejos = sin_anotar([p for p in posiciones if p["id"] not in ids])
@@ -340,7 +431,7 @@ def encajar_importados(
     con_capital = [p for p in llegan if p["id"] in cuando]
     orden = sorted([*propios, *con_capital], key=lambda p: cuando.get(p["id"]) or _instante(p[CLAVE]["ts"]))
     fijos = {**{p["id"]: p[CLAVE]["antes"] for p in propios}, **{i: v for i, v in contados.items() if v is not None}}
-    previo = next((fijos[p["id"]] for p in orden if p["id"] in fijos), _capital_config()) + corrido
+    previo = next((fijos[p["id"]] for p in orden if p["id"] in fijos), capital_actual()) + corrido
     antes: list[float] = []
     for p in orden:
         antes.append(round(fijos[p["id"]] + corrido if p["id"] in fijos else previo, 2))
@@ -355,13 +446,15 @@ def encajar_importados(
             p.pop(CLAVE, None)
     if sumar and abs(total) >= CENTAVO:
         _sumar_a_config(total)
-    return encajan | ({p["id"] for p in llegan} if cuadra else set())
+    if cuadra:
+        encajan.update({p["id"]: (_usd(p), _usd(p) if sumar else 0.0) for p in llegan if p["id"] not in contados})
+    return encajan
 
 
 def descuadre(posiciones: list[dict]) -> float | None:
     """Capital de hoy menos el que dejó el último cierre anotado: no cambia al cerrar ni al corregir, solo si lo tocas a mano."""
     lista = anotados(posiciones)
-    return round(_capital_config() - despues(lista[-1]), 2) if lista else None
+    return round(capital_actual() - despues(lista[-1]), 2) if lista else None
 
 
 def cambiado_a_mano(posiciones: list[dict], datos: dict) -> bool:
@@ -374,18 +467,18 @@ def cambiado_a_mano(posiciones: list[dict], datos: dict) -> bool:
         if _instante(t["borrada"]) > corte:
             de_despues = bool(t["ts"]) and _instante(t["ts"]) > corte
             esperado += t["usd"] * (de_despues - t["restada"])
-    return abs(_capital_config() - esperado) >= CENTAVO
+    return abs(capital_actual() - esperado) >= CENTAVO
 
 
 def al_deshacer_importacion(
-    posiciones: list[dict], cierres: list[tuple[str, float, bool]], sumado: float, datos: dict, *, a_mano: bool
+    posiciones: list[dict], cierres: list[tuple[str, float, float]], sumado: float, datos: dict, *, a_mano: bool
 ) -> bool:
     """📦 Quita del capital lo que trajo una importación; lo que dejaron los cierres de después se queda.
 
-    `cierres`: (ts, resultado, si se sumó) de los que se van; `sumado`: lo que pasaron al capital; `datos`: capital que dejó la
+    `cierres`: (ts, lo que mueven, lo que se sumó de eso) de los que se van; `sumado`: lo que pasaron al capital; `datos`: capital que dejó la
     importación (`queda`), cuándo (`desde`) y lo que hay que devolver si se puso el del archivo (`vuelve`). False
     si lo cambiaste tú después (`a_mano`): el de hoy no se toca."""
-    corte, ya_contaban = _instante(datos["desde"]), sum(usd for _, usd, suma in cierres if not suma)
+    corte, ya_contaban = _instante(datos["desde"]), sum(usd - suma for _, usd, suma in cierres)
     delta = round(datos["vuelve"] - sumado, 2)
     lista = [(p, _instante(p[CLAVE]["ts"])) for p in anotados(posiciones)]
     movido = abs(delta) < CENTAVO or not a_mano
@@ -401,30 +494,44 @@ def al_deshacer_importacion(
     return movido
 
 
-def deshacer_borradas(cierres: list[tuple[str, str, float, bool]]) -> tuple[list[tuple[str, float, bool]], float]:
-    """📦 De una operación importada que borraste después: lo que hay que quitar al deshacer, como en `al_deshacer_importacion`,
-    y cuánto del capital. Si se restó al borrarla, o no se había sumado, ya no queda nada suyo."""
-    apuntadas = borradas()
-    por_id = {t["id"]: t for t in apuntadas}
-    fuera, sumado = [], 0.0
-    for pid, ts, usd, suma in cierres:
-        t = por_id.get(pid)
-        if t and (t["restada"] or not suma):
+def revertir_borrados(posiciones: list[dict], ids: set[str], desde: str) -> float:
+    """📦 Deja los demás cierres como antes de borrar esos (importados y borrados después de `desde`). Devuelve lo que se restó
+    del capital al borrarlos, que hay que devolverle."""
+    resto = 0.0
+    for t in reversed(borradas()):
+        if t["id"] not in ids or _instante(t["borrada"]) <= _instante(desde):
             continue
-        if t:
-            ts, t["restada"] = "1970-01-01", True  # Al borrarla, los de antes pasaron a contarla también.
-        fuera.append((ts, usd, suma))
-        sumado += usd if suma else 0.0
-    if any(pid in por_id for pid, *_ in cierres):
-        _guardar_borradas(apuntadas)
-    return fuera, sumado
+        lista = anotados(posiciones)
+        previos = [p for p in lista if t["ts"] and _instante(p[CLAVE]["ts"]) < _instante(t["ts"])]
+        if t["restada"]:
+            _mover(lista[len(previos) :], t["usd"])
+            resto += t["usd"]
+        else:
+            _mover(previos, -t["usd"])
+    return round(resto, 2)
+
+
+def recuperar_borradas(antes: list[dict], deshechas: set[str], *, olvidadas: bool) -> None:
+    """📦 Al deshacer: lo apuntado antes de importar más lo que borraste después. `olvidadas`: si vuelve tu capital de antes,
+    vuelven también las que se olvidaron al poner el del archivo."""
+    ahora = {t["id"]: t for t in borradas()}
+    lista = []
+    for t in antes:
+        nueva = ahora.pop(t["id"], None)
+        if t["id"] in deshechas:
+            lista.append(t)
+        elif nueva or olvidadas:
+            lista.append(nueva or t)
+    lista += [t for i, t in ahora.items() if i not in deshechas]
+    if lista != borradas():
+        _guardar_borradas(lista)
 
 
 def corregir_capital(pos_id: str, valor: float) -> float | None:
     """✏️ Corrige el capital que había en un cierre.
 
     El mismo error lo arrastran los cierres siguientes que partían de él, y el capital actual si también viene de ahí: se
-    corrigen juntos. Un cierre posterior con otro capital puesto a mano corta la cadena. Devuelve el capital actual si cambió."""
+    corrigen juntos. Si aún no tenía ninguno guardado, sale también el de los demás que no lo tienen. Un cierre posterior con otro capital puesto a mano corta la cadena. Devuelve el capital actual si cambió."""
     valor = round(float(valor), 2)
     if not 1.0 <= valor <= 50_000_000.0:
         raise ValueError("El capital al cerrar debe estar entre $1 y $50,000,000.")
@@ -434,25 +541,32 @@ def corregir_capital(pos_id: str, valor: float) -> float | None:
         if p is None or not _cuenta(p):
             raise ValueError("Solo las operaciones reales cerradas guardan el capital.")
         if not p.get(CLAVE):
-            p[CLAVE] = {"antes": valor, "ts": _instante(p.get("salida_ts")).isoformat()}
+            _anotar_desde(sin_anotar(posiciones), p, valor)
             PositionManager.guardar_posiciones(posiciones)
             return None
-        delta = round(valor - p[CLAVE]["antes"], 2)
-        if abs(delta) < CENTAVO:
+        if abs(valor - p[CLAVE]["antes"]) < CENTAVO:
             return None
-        lista = anotados(posiciones)
-        esperado = despues(p)
-        p[CLAVE] = {**p[CLAVE], "antes": valor}
+        lista, capital = anotados(posiciones), capital_actual()
+        cadena, esperado, seguidos = [p], despues(p), True
         for q in lista[next(n for n, x in enumerate(lista) if x is p) + 1 :]:
-            if abs(q[CLAVE]["antes"] - esperado) >= CENTAVO:
-                esperado = None
+            seguidos = abs(q[CLAVE]["antes"] - esperado) < CENTAVO
+            if not seguidos:
                 break
+            cadena.append(q)
             esperado = despues(q)
-            q[CLAVE] = {**q[CLAVE], "antes": round(q[CLAVE]["antes"] + delta, 2)}
+        p[CLAVE] = {**p[CLAVE], "antes": valor}
+        final = _reencadenar(cadena, [0.0] * len(cadena))
         PositionManager.guardar_posiciones(posiciones)
-        if esperado is None or abs(_capital_config() - esperado) >= CENTAVO:
+        if not seguidos or abs(capital - esperado) >= CENTAVO:
             return None
-        return _sumar_a_config(delta)[1]
+        return _sumar_a_config(final - capital)[1]
+
+
+def como_estaba(posiciones: list[dict], capital: float) -> None:
+    """Deshace una corrección que falló a medias."""
+    PositionManager.guardar_posiciones(posiciones)
+    if abs(capital - capital_actual()) >= CENTAVO:
+        _sumar_a_config(capital - capital_actual())
 
 
 def pendiente_de_rellenar(ops: list[dict] | None, capital: float) -> dict | None:
@@ -476,7 +590,7 @@ def rellenar(incluye_ultimo: bool) -> tuple[int, float]:
     `incluye_ultimo`: si tu capital ya cuenta el resultado de la última de esas operaciones; si no, se le suma ahora."""
     with PositionManager.bloqueo_posiciones():
         posiciones = PositionManager.cargar_posiciones()
-        capital = _capital_config()
+        capital = capital_actual()
         datos = pendiente_de_rellenar(posiciones, capital)
         if datos is None:
             raise ValueError("Todos tus cierres ya tienen su capital guardado.")
@@ -513,7 +627,7 @@ def crecimiento(ops: list[dict] | None, periodo: list[dict] | None, capital_actu
         if p["id"] in ids:
             puntos.append((p, round(movido, 2)))
             movido = 0.0
-            factor *= 1.0 + _pnl(p) / antes
+            factor *= max(0.0, 1.0 + _pnl(p) / antes)
         previo = despues(p)
     if not puntos:
         return None

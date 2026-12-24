@@ -9,6 +9,7 @@ Un evento con fecha e impacto ALTO o MEDIO, además de su ventana de siempre:
 """
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 
 import pandas as pd
@@ -18,6 +19,7 @@ _MIN_CAUTELA_DESPUES = 120
 _MIN_PAUSA_ANTES = 30
 _MIN_PAUSA_DESPUES = 15
 _IMPACTOS_CAUTELA = ("ALTO", "MEDIO")
+PARA_TODOS = frozenset({"TODOS", "TODO", "TODAS", "ALL"})
 
 
 def _si(v) -> bool:
@@ -25,10 +27,10 @@ def _si(v) -> bool:
 
 
 def fecha_valida(txt) -> str:
-    """«AAAA-MM-DD» si es una fecha real, "" si está vacía o no lo es."""
+    """«AAAA-MM-DD» si es una fecha real (y no un año a medio escribir), "" si está vacía o no lo es."""
     s = str(txt or "").strip()
     try:
-        return s if len(s) == 10 and date.fromisoformat(s) else ""
+        return s if len(s) == 10 and date.fromisoformat(s).year >= 2000 else ""
     except ValueError:
         return ""
 
@@ -37,6 +39,22 @@ def filas(eventos) -> list[dict]:
     if isinstance(eventos, pd.DataFrame):
         eventos = eventos.to_dict(orient="records")
     return [e for e in eventos if isinstance(e, dict)] if isinstance(eventos, (list, tuple)) else []
+
+
+def separar_activos(texto) -> list[str]:
+    """«spy, qqq; aapl» o «spy qqq» → ["SPY", "QQQ", "AAPL"], sin repetir."""
+    return list(dict.fromkeys(t for t in re.split(r"[\s,;]+", str(texto or "").upper()) if t))
+
+
+def solo_informa(ev: dict) -> bool:
+    """Los festivos que agrega la app avisan de que la bolsa no abre; no son un dato que mueva las señales."""
+    return str(ev.get("auto_id") or "").startswith("festivo|")
+
+
+def ventana_de(impacto: str, ventana_min: int) -> int:
+    """Minutos antes y después en que cuenta un evento según su impacto."""
+    v = int(ventana_min or 15)
+    return max(1, v) if impacto == "ALTO" else max(5, v // (2 if impacto == "MEDIO" else 3))
 
 
 def cuenta_ese_dia(ev: dict, fecha_ny: str) -> bool:
@@ -93,9 +111,43 @@ def en_ventana_ahora(params: dict, margen_min: int = 6) -> bool:
     return False
 
 
+def _pesan(eventos, fecha_ny: str, hora_ny: str, ventana_min: int) -> list[tuple]:
+    """(impacto, activos) de los eventos que cambian la evaluación en ese momento."""
+    ahora = _minutos(hora_ny)
+    salida = []
+    for e in activos_del_dia(eventos, fecha_ny):
+        impacto = str(e.get("impacto") or "ALTO").strip().upper()
+        m = _minutos(e.get("hora_ny"))
+        cerca = ahora is not None and m is not None and abs(ahora - m) <= ventana_de(impacto, ventana_min)
+        if not solo_informa(e) and (_si(e.get("todo_el_dia", False)) or cerca):
+            salida.append((impacto, str(e.get("activos") or "TODOS")))
+    return sorted(salida)
+
+
+def cuadro_al_dia(asesor, params: dict) -> bool:
+    """¿El Cuadro que calculó `asesor` contó los mismos eventos que cuentan ahora? No, si lo calculó junto a la hora
+    de uno que ya pasó (el último Cuadro del día se queda así hasta la sesión siguiente), otro día, o antes de que
+    agregaras o recuperaras uno."""
+    fecha, hora = getattr(asesor, "fecha_ref_macro", None), getattr(asesor, "hora_ref_macro", None)
+    if not params.get("contexto_macro_activo", True) or not fecha or not hora:
+        return True
+    t = momento(params)
+    entonces = _pesan(getattr(asesor, "eventos_macro", None), fecha, hora, getattr(asesor, "ventana_macro_min", 15))
+    ahora = _pesan(params.get("eventos_macro"), t.date().isoformat(), t.strftime("%H:%M"), params.get("ventana_macro_min", 15))
+    return entonces == ahora
+
+
+def en_pausa_por_noticia(ticker: str, alcance, tickers) -> bool:
+    """¿La pausa manual por noticia (ya activada) frena este activo? Con «Solo activos indicados» y ninguno elegido, a
+    nadie."""
+    indicados = set(separar_activos(tickers))
+    if str(alcance or "Todos los activos").strip() == "Todos los activos" or indicados & PARA_TODOS:
+        return True
+    return str(ticker or "").strip().upper() in indicados
+
+
 def _afecta(ev: dict, ticker: str) -> bool:
-    objetivos = {t.strip().upper() for t in str(ev.get("activos") or "TODOS").replace(";", ",").split(",") if t.strip()}
-    return bool(objetivos & {"TODOS", "ALL", str(ticker or "").strip().upper()})
+    return bool(set(separar_activos(ev.get("activos") or "TODOS")) & (PARA_TODOS | {str(ticker or "").strip().upper()}))
 
 
 def _con_fecha_de_hoy(params: dict | None, t: datetime) -> list[dict]:
@@ -106,14 +158,18 @@ def _con_fecha_de_hoy(params: dict | None, t: datetime) -> list[dict]:
     return [e for e in activos_del_dia(p.get("eventos_macro"), hoy) if str(e.get("fecha") or "").strip() == hoy]
 
 
+def _lista(partes: list[str]) -> str:
+    return " y ".join([", ".join(partes[:-1]), partes[-1]] if len(partes) > 1 else partes)
+
+
 def _nombres(evs: list[dict]) -> str:
     nombres = list(dict.fromkeys(str(e.get("evento") or "Evento").strip() for e in evs))
-    return nombres[0] if len(nombres) == 1 else ", ".join(nombres[:-1]) + " y " + nombres[-1]
+    return _lista(nombres)
 
 
 def _cuando(evs: list[dict]) -> str:
     horas = sorted({str(e.get("hora_ny") or "") for e in evs if not _si(e.get("todo_el_dia", False))})
-    return " y ".join(horas)
+    return _lista(horas)
 
 
 def motivo_cautela(params: dict | None, ticker: str, ahora: datetime | None = None) -> str:
@@ -134,7 +190,15 @@ def motivo_cautela(params: dict | None, ticker: str, ahora: datetime | None = No
 
 
 def pausa_partes(params: dict | None, ticker: str, ahora: datetime | None = None) -> str:
-    """Motivo para no comprar otra parte ahora mismo por un evento importante a punto de salir o recién salido."""
+    """Motivo para no comprar otra parte ahora mismo: las señales están en pausa por noticia, o hay un evento
+    importante a punto de salir o recién salido."""
+    p = params or {}
+    if p.get("contexto_macro_activo", True):
+        manual = p.get("pausa_inmediata_noticia") and en_pausa_por_noticia(
+            ticker, p.get("alcance_pausa_noticia"), p.get("tickers_pausa_noticia")
+        )
+        if manual or (p.get("modo_macro") == "EVENTO_PROXIMO" and p.get("bloquear_evento_macro")):
+            return "hay una pausa por noticia"
     t = ahora or momento(params)
     minuto = t.hour * 60 + t.minute
     despues = max(_MIN_PAUSA_DESPUES, int((params or {}).get("ventana_macro_min", 15) or 15))
@@ -147,12 +211,16 @@ def pausa_partes(params: dict | None, ticker: str, ahora: datetime | None = None
     return ""
 
 
-def aviso_del_dia(params: dict | None) -> str:
-    """Una línea con lo que queda hoy: «📅 Hoy a las 08:30 (NY): Inflación PCE y PIB.», o ""."""
+def aviso_del_dia(params: dict | None, ya_dicho: str = "") -> str:
+    """Una línea con lo que queda hoy: «📅 Hoy a las 08:30 (NY): Inflación PCE y PIB.», o "".
+
+    `ya_dicho`: el aviso que ya sale en el banner; los eventos que nombra no se repiten."""
     t = momento(params)
     minuto = t.hour * 60 + t.minute
     todo_dia, por_hora = [], {}
     for e in _con_fecha_de_hoy(params, t):
+        if ya_dicho and str(e.get("evento") or "Evento").strip() in ya_dicho:
+            continue
         if _si(e.get("todo_el_dia", False)):
             todo_dia.append(e)
             continue

@@ -2,6 +2,7 @@ import { ActionIcon, Box, Group } from '@mantine/core';
 import type { NotificacionItem } from '../api/tipos';
 import { CuerpoNotificacion } from './CuerpoNotificacion';
 import { formatearHoraNy, iconosCanales } from './formato';
+import { TituloNotificacion } from './TituloNotificacion';
 
 export interface TarjetaNotificacionProps {
   notificacion: NotificacionItem;
@@ -10,6 +11,8 @@ export interface TarjetaNotificacionProps {
   ahoraMs?: number;
   onBorrar?: (id: number) => void;
   borrando?: boolean;
+  /** Tras pulsar el título, que abre el activo en el Gráfico. */
+  onIr?: () => void;
 }
 
 export function TarjetaNotificacion({
@@ -19,6 +22,7 @@ export function TarjetaNotificacion({
   ahoraMs,
   onBorrar,
   borrando = false,
+  onIr,
 }: TarjetaNotificacionProps) {
   const canales = iconosCanales(notificacion.canales);
   const hora = formatearHoraNy(notificacion.creada, ahoraMs);
@@ -32,7 +36,7 @@ export function TarjetaNotificacion({
     >
       <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap">
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div className="notif-titulo">{notificacion.titulo}</div>
+          <TituloNotificacion notificacion={notificacion} onIr={onIr} />
           <CuerpoNotificacion notificacion={notificacion} activosFiltro={activosFiltro} />
           <div className="notif-hora" style={{ marginTop: '0.25rem' }}>
             {esNueva && (

@@ -17,7 +17,7 @@ from api.lectura_segura import limpiar_cache_paquete
 from api.main import app
 from api.rutas import radar
 from api.rutas.radar import limpiar_cache_radar
-from nucleo import motor_estado
+from nucleo import config_persistencia, motor_estado
 from nucleo.cuadro_ejecucion import AYUDA_COLUMNAS_TABLA
 from positions_manager import PositionManager
 
@@ -116,6 +116,56 @@ class TestApiRadar(unittest.TestCase):
             "estado_ui": {},
         }
         self.assertTrue(motor_estado.publicar_datos_vivo(paquete))
+
+    def _vaciar_radar_con_posicion(self) -> dict:
+        self._publicar()
+        PositionManager.guardar_posiciones([
+            {"id": "p1", "ticker": "NVDA", "marco": "5m", "direccion": "COMPRA", "estado": "ABIERTA", "ficticia": False,
+             "cantidad": 10, "precio_entrada": 112.0, "sl": 111.0, "tp": 130.0, "entrada_ts": "2026-04-15T10:00:00-04:00"},
+        ])
+        foto = motor_estado.leer_foto_config()
+        # Al guardar los ajustes la firma cambia: el Cuadro publicado con los activos de antes ya no vale.
+        foto.update(params={**config_persistencia.cargar_configuracion(), **foto["params"], "tickers": []}, firma_eval="f2")
+        config_persistencia.guardar_configuracion(foto["params"])
+        self.assertTrue(motor_estado.guardar_foto_config(foto))
+        return foto
+
+    def test_radar_sin_activos_lo_dice_y_conserva_las_operaciones_abiertas(self):
+        self._vaciar_radar_con_posicion()
+        for url in ("/api/radar/5m", "/api/radar/5m?prob_despues=true&primeros=5"):
+            r = self.client.get(url)
+            self.assertEqual(r.status_code, 200, r.text)
+            d = r.json()
+            self.assertFalse(d["disponible"])
+            self.assertTrue(d["radar_vacio"])
+            self.assertIn("no tiene activos", d["motivo"])
+            self.assertEqual((d["filas"], d["basico_filas"], d["kpis"]), ([], [], None))
+            self.assertEqual([p["ticker"] for p in d["posiciones_basico"]], ["NVDA"])
+        self.assertIn("no tiene activos", self.client.get("/api/volumen/5m").json()["motivo"])
+        # Grabar «todos» con el Radar vacío no graba los activos descargados por otros motivos (posiciones, SPY).
+        r = self.client.post(
+            "/api/replay/retro/iniciar",
+            headers={"Origin": "http://127.0.0.1:8600"},
+            json={"marcos": ["5m"], "alcance": "Todos los activos", "desde_ts_iso": "2026-04-15T10:00:00-04:00"},
+        )
+        self.assertEqual(r.status_code, 422)
+        self.assertIn("no tiene activos", r.json()["detail"])
+
+    def test_el_motor_sin_activos_en_el_radar_sigue_avisando_de_las_posiciones(self):
+        from nucleo import ciclo_vivo as cv
+
+        foto = self._vaciar_radar_con_posicion()
+        self.assertEqual(cv.tickers_requeridos(foto["params"], foto), ["NVDA", "SPY"])
+        datos = {tk: {"5m": _df_velas(), "1D": _df_velas(freq="1D")} for tk in ("NVDA", "SPY")}
+        with patch.object(cv, "descargar_datos", return_value=datos), \
+             patch.object(cv, "_mercado_abierto_para_avisos", return_value=True), \
+             patch("nucleo.ntfy_transporte.requests.post") as post:
+            post.return_value.status_code = 200
+            res = cv.ejecutar_ciclo({})
+        self.assertEqual(res["estado"], "ok")
+        self.assertEqual(res["grabadas"], 0)
+        self.assertEqual(res["ntfy"], 0)
+        self.assertEqual(res["ntfy_posiciones"], 1)
 
     def test_resumen_del_grafico_no_depende_de_las_vistas(self):
         # Como en Streamlit (4️⃣ Gráfico): columnas fijas y en su orden aunque 👁️ Vistas oculte estructura y volumen.

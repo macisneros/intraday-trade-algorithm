@@ -1,8 +1,9 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BarridoFantasma } from './BarridoFantasma';
+import type { VelaFantasmaResponse } from '../api/tipos';
+import { BarridoFantasma, type SeguirVivo } from './BarridoFantasma';
 
 const PUNTOS = [
   { precio: 99, veredicto: 'VENTA', confluencia: -8.5, falta_confirmar: false },
@@ -101,5 +102,172 @@ describe('BarridoFantasma', () => {
     await waitFor(() => expect(screen.getByText(/ya cerró: vuelve a barrer/)).toBeInTheDocument());
     unmount();
     expect(onRango).toHaveBeenLastCalledWith(null);
+  });
+
+  it('siguiendo el precio en vivo barre solo en cada lectura, se pausa con un rango propio y se puede quitar', async () => {
+    let n = 0;
+    const fetchMock = vi.fn(async () => {
+      n += 1;
+      // Cada barrido trae el rango del precio de ese momento.
+      return new Response(
+        JSON.stringify({ disponible: true, motivo: '', ticker: 'AAPL', marco: '5m', time: 1300, horario: '14:55–15:00', precio_actual: 100.2, prob_fuera: 0.06, paso: 1, tramos: TRAMOS, puntos: PUNTOS.map((p) => ({ ...p, precio: p.precio + n })) }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const onCambiar = vi.fn();
+    const lectura = () => ({ time: 1300 }) as VelaFantasmaResponse;
+    const pinta = (seguir: Partial<SeguirVivo>, automatico: { desde: number; hasta: number; paso: number } | null = null, vela = 1300) => (
+      <MantineProvider>
+        <BarridoFantasma ticker="AAPL" marco="5m" sugerido={{ desde: 98, hasta: 102, paso: 0.5 }} automatico={automatico} vela={vela} precio={100} onElegir={vi.fn()} onRango={vi.fn()}
+          seguir={{ puesto: true, posible: true, vivo: null, onCambiar, ...seguir }} />
+      </MantineProvider>
+    );
+    const user = userEvent.setup();
+    let v = lectura();
+    const { rerender } = render(pinta({ vivo: v }));
+    const desde = screen.getByLabelText('Desde (barrido)');
+    // Al abrirse, uno solo aunque ya haya precio en vivo.
+    await waitFor(() => expect(desde).toHaveValue('$100'));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Cada lectura nueva, con su rango; pintar de nuevo la misma no barre.
+    v = lectura();
+    rerender(pinta({ vivo: v }));
+    await waitFor(() => expect(desde).toHaveValue('$101'));
+    rerender(pinta({ vivo: v }, { desde: 50, hasta: 60, paso: 1 }));
+    expect(desde).toHaveValue('$101');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Con un rango escrito por ti no se toca hasta volver al automático.
+    await user.clear(desde);
+    await user.type(desde, '97');
+    await user.click(document.body);
+    rerender(pinta({ vivo: lectura() }));
+    expect(screen.getByText(/en pausa: el rango es tuyo/)).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(desde).toHaveValue('$97');
+    await user.click(screen.getByRole('button', { name: '↻ Automático' }));
+    await waitFor(() => expect(desde).toHaveValue('$102'));
+    rerender(pinta({ vivo: lectura() }));
+    await waitFor(() => expect(desde).toHaveValue('$103'));
+
+    // Quitado, o sin «Precio en vivo», solo barre al pulsar.
+    await user.click(screen.getByLabelText('Seguir el precio en vivo'));
+    expect(onCambiar).toHaveBeenLastCalledWith(false);
+    rerender(pinta({ puesto: false, vivo: lectura() }));
+    rerender(pinta({ puesto: false, vivo: lectura() }));
+    rerender(pinta({ posible: false }));
+    expect(screen.getByLabelText('Seguir el precio en vivo')).toBeDisabled();
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  describe('siguiendo el precio en vivo, cuando algo va mal', () => {
+    let base = 100;
+    let modo: 'bien' | 'falla' | 'colgado' = 'bien';
+    let n = 0;
+    const lectura = () => ({ time: 1300 }) as VelaFantasmaResponse;
+    const onElegir = vi.fn();
+    const pinta = (seguir: Partial<SeguirVivo> = {}, ajustes = 0) => (
+      <MantineProvider>
+        <BarridoFantasma ticker="AAPL" marco="5m" sugerido={{ desde: 98, hasta: 102, paso: 1 }} automatico={null} vela={1300} precio={100} onElegir={onElegir} onRango={vi.fn()}
+          ajustes={ajustes} seguir={{ puesto: true, posible: true, vivo: null, onCambiar: vi.fn(), ...seguir }} />
+      </MantineProvider>
+    );
+    const abrir = async () => {
+      base = 100;
+      modo = 'bien';
+      n = 0;
+      vi.stubGlobal('fetch', vi.fn(async (_u: string, o?: RequestInit) => {
+        n += 1;
+        if (modo === 'colgado') return new Promise<Response>((_, no) => o?.signal?.addEventListener('abort', () => no(new DOMException('', 'AbortError'))));
+        if (modo === 'falla') return new Response('{"detail":"fallo"}', { status: 500 });
+        return new Response(
+          JSON.stringify({ disponible: true, motivo: '', ticker: 'AAPL', marco: '5m', time: 1300, horario: '14:55–15:00', precio_actual: base, prob_fuera: 0, paso: 1, tramos: [], puntos: [-1, 0, 1].map((k) => ({ ...PUNTOS[0], precio: base + k })) }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }));
+      const r = render(pinta());
+      await screen.findByText(/calculado a las/);
+      return r;
+    };
+    const desde = () => screen.getByLabelText('Desde (barrido)');
+    afterEach(() => vi.restoreAllMocks());
+
+    it('si falla, avisa de que es viejo y se repone solo', async () => {
+      const { rerender } = await abrir();
+      modo = 'falla';
+      rerender(pinta({ vivo: lectura() }));
+      expect(await screen.findByText(/No se pudo actualizar: es de las .* Se reintenta solo/)).toBeInTheDocument();
+      modo = 'bien';
+      rerender(pinta({ vivo: lectura() }));
+      expect(await screen.findByText(/calculado a las/)).toBeInTheDocument();
+    });
+
+    it('si se queda colgado, avisa y acaba lanzando otro', async () => {
+      const { rerender } = await abrir();
+      const inicio = Date.now();
+      modo = 'colgado';
+      rerender(pinta({ vivo: lectura() }));
+      const reloj = vi.spyOn(Date, 'now');
+      reloj.mockReturnValue(inicio + 20_000);
+      rerender(pinta({ vivo: lectura() }));
+      expect(screen.getByText(/calculado a las/)).toBeInTheDocument();
+      reloj.mockReturnValue(inicio + 40_000);
+      rerender(pinta({ vivo: lectura() }));
+      expect(await screen.findByText(/No se pudo actualizar/)).toBeInTheDocument();
+      expect(n).toBe(2);
+      modo = 'bien';
+      base = 105;
+      reloj.mockReturnValue(inicio + 70_000);
+      rerender(pinta({ vivo: lectura() }));
+      await waitFor(() => expect(desde()).toHaveValue('$104'));
+      expect(screen.getByText(/calculado a las/)).toBeInTheDocument();
+    });
+
+    it('al cambiar los ajustes barre de nuevo, o avisa si no sigue el precio', async () => {
+      const { rerender } = await abrir();
+      modo = 'colgado';
+      const vivo = lectura();
+      rerender(pinta({ vivo }));
+      modo = 'bien';
+      base = 105;
+      // El que estaba en marcha llevaba los ajustes viejos: se cambia por otro.
+      rerender(pinta({ vivo }, 1));
+      await waitFor(() => expect(desde()).toHaveValue('$104'));
+      expect(n).toBe(3);
+      rerender(pinta({ vivo, puesto: false }, 2));
+      expect(screen.getByText('Cambiaron los ajustes o los datos: vuelve a barrer.')).toBeInTheDocument();
+      expect(n).toBe(3);
+    });
+
+    it('el globo de una barra sigue abierto y al día, y el clic elige el precio que se pulsó', async () => {
+      const user = userEvent.setup();
+      const { rerender } = await abrir();
+      const barra = screen.getByLabelText('Poner la vela fantasma en $101.00');
+      await user.hover(barra);
+      expect(await screen.findByRole('tooltip')).toHaveTextContent('$101.00');
+      fireEvent.pointerDown(barra);
+      base = 105;
+      rerender(pinta({ vivo: lectura() }));
+      await waitFor(() => expect(screen.getByRole('tooltip')).toHaveTextContent('$106.00'));
+      fireEvent.click(barra);
+      expect(onElegir).toHaveBeenLastCalledWith(101);
+      fireEvent.click(barra);
+      expect(onElegir).toHaveBeenLastCalledWith(106);
+    });
+
+    it('con el cursor en un campo dice que está en pausa', async () => {
+      const user = userEvent.setup();
+      const { rerender } = await abrir();
+      await user.click(desde());
+      rerender(pinta({ vivo: lectura() }));
+      expect(screen.getByText(/en pausa mientras estás en el campo/)).toBeInTheDocument();
+      expect(n).toBe(1);
+      await user.click(document.body);
+      expect(screen.queryByText(/en pausa/)).not.toBeInTheDocument();
+      rerender(pinta({ vivo: lectura() }));
+      await waitFor(() => expect(n).toBe(2));
+    });
   });
 });

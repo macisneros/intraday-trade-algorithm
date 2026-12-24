@@ -1,6 +1,7 @@
 import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Button, Group, Pagination, Select, Table, Text, Tooltip, UnstyledButton } from '@mantine/core';
 import type { ColumnaRadar, FilaRadar } from '../api/tipos';
+import { verActivoEnGrafico } from '../grafico/pedirActivo';
 import { renderAyuda } from './AyudaMarkdown';
 import { senalMasProbable } from './barridoTabla';
 import { CeldaBarrido } from './CeldaBarrido';
@@ -23,19 +24,26 @@ interface Props {
   deshabilitarOrdenCabecera?: boolean;
   /** Filas que se ven atenuadas (p. ej. mientras se recalculan). */
   atenuarFila?: (fila: FilaRadar) => boolean;
-  /** 📏 Botón de barrido propio de esta tabla: marco de las filas y clave que cambia con los ajustes o el Replay. */
-  barrido?: { marco: string; clave: string };
+  /** 📏 Botón de barrido propio de esta tabla: marco de las filas y clave que cambia con los ajustes. En ⏪ Replay
+   * no se puede barrer: la vela ya no se mueve. */
+  barrido?: { marco: string; clave: string; enReplay?: boolean };
   /** Pie opcional que recibe las filas visibles en la página actual y todas las filas ordenadas. */
   pieTabla?: (visibles: FilaRadar[], ordenadas: FilaRadar[]) => ReactNode;
   /** Avisa de los activos de la página a la vista cada vez que cambian. */
   onVisibles?: (tickers: string[]) => void;
+  /** ⚠️ junto al ticker, con este texto al pasar el cursor. */
+  avisosTicker?: Record<string, string>;
+  /** El nombre del activo se puede pulsar y lo abre en el Gráfico. */
+  tickerAlGrafico?: boolean;
+  /** Columna junto al ticker («Acción» si no dice otra cosa), con lo que se puede hacer en cada fila. */
+  accion?: { titulo?: string; ayuda: string; celda: (ticker: string) => ReactNode };
 }
 
 const AYUDA_BARRIDO =
   '📏 La señal más probable de cada activo si la vela en curso cerrara a otro precio: a qué precio tendría que cerrar y ' +
   'con qué probabilidad 🎲 (según lo que se movieron tus activos a esa hora). Es la probabilidad de que salga la señal, ' +
   '**no de que ganes**, y no adivina la dirección. Color relleno: 70 % o más; a medias: de 30 % a 70 %; solo el borde: menos de 30 %. Pasa el cursor para ver todos los tramos; pulsa una celda para abrir su barrido en ' +
-  '4️⃣ Gráfico, y esta cabecera para ordenar las filas a la vista. Se atenúa cuando la vela cierra.';
+  'Gráfico, y esta cabecera para ordenar las filas a la vista. Se atenúa cuando la vela cierra.';
 // Yahoo tarda unos 5 s aunque sean pocos activos; después, el cálculo repartido entre procesos.
 const segundosBarrido = (n: number) => Math.round(5 + n * 0.3);
 
@@ -53,6 +61,9 @@ export const TablaRadar = memo(function TablaRadar({
   barrido,
   pieTabla,
   onVisibles,
+  avisosTicker,
+  tickerAlGrafico = false,
+  accion,
 }: Props) {
   const [ordenInterno, setOrdenInterno] = useState<{ col: string | null; dir: DireccionOrden }>({ col: null, dir: 'desc' });
   const orden = ordenExterno ?? ordenInterno;
@@ -87,7 +98,8 @@ export const TablaRadar = memo(function TablaRadar({
   const conBarrido = Boolean(barrido);
   const bar = useBarridoTabla(barrido?.marco ?? '', barrido?.clave ?? '');
   const [ordenBarrido, setOrdenBarrido] = useState<DireccionOrden | null>(null);
-  const verColumna = conBarrido && bar.hay;
+  const enReplay = Boolean(barrido?.enReplay);
+  const verColumna = conBarrido && bar.hay && !enReplay;
   const tickerDe = (f: FilaRadar) => String(f.Ticker ?? '').toUpperCase();
   // Dentro de la página: ordenar todo cambiaría qué activos están a la vista, y los demás no se barrieron.
   const enPantalla = useMemo(() => {
@@ -117,19 +129,27 @@ export const TablaRadar = memo(function TablaRadar({
       {conBarrido ? (
         <Group gap="xs" mb={6} wrap="wrap">
           <Tooltip
-            label="Prueba, en cada activo a la vista de esta tabla, a qué precio tendría que cerrar la vela en curso para dar otra señal, y con qué probabilidad."
+            label={
+              enReplay
+                ? 'No disponible en ⏪ Replay: el barrido necesita una vela que aún se mueva.'
+                : 'Prueba, en cada activo a la vista de esta tabla, a qué precio tendría que cerrar la vela en curso para dar otra señal, y con qué probabilidad.'
+            }
             multiline
             w={280}
             withArrow
             openDelay={300}
           >
-            <Button size="compact-xs" variant="light" color="violet" loading={bar.cargando} onClick={() => void bar.barrer(visibles.map(tickerDe).filter(Boolean))}>
-              📏 Barrer {visibles.length} {visibles.length === 1 ? 'activo' : 'activos'}
-            </Button>
+            <span>
+              <Button size="compact-xs" variant="light" color="violet" disabled={enReplay} loading={bar.cargando && !enReplay} onClick={() => void bar.barrer(visibles.map(tickerDe).filter(Boolean))}>
+                📏 Barrer {visibles.length} {visibles.length === 1 ? 'activo' : 'activos'}
+              </Button>
+            </span>
           </Tooltip>
-          <Text size="xs" c={bar.error ? 'orange' : 'dimmed'}>
-            {bar.error ?? (bar.cargando ? `Calculando… unos ${segundosBarrido(visibles.length)} s` : bar.info)}
-          </Text>
+          {enReplay ? null : (
+            <Text size="xs" c={bar.error ? 'orange' : 'dimmed'}>
+              {bar.error ?? (bar.cargando ? `Calculando… unos ${segundosBarrido(visibles.length)} s` : bar.info)}
+            </Text>
+          )}
         </Group>
       ) : null}
       <Table.ScrollContainer minWidth={900} type="native">
@@ -151,7 +171,7 @@ export const TablaRadar = memo(function TablaRadar({
                   <Fragment key={c.id}>
                   <Table.Th className={c.id === 'Ticker' ? 'col-fija' : undefined}>
                     <Tooltip
-                      label={renderAyuda(c.ayuda || c.etiqueta)}
+                      label={renderAyuda(`${c.ayuda || c.etiqueta}${tickerAlGrafico && c.id === 'Ticker' ? ' Pulsa un nombre para verlo en Gráfico.' : ''}`)}
                       multiline
                       w={320}
                       withArrow
@@ -170,6 +190,15 @@ export const TablaRadar = memo(function TablaRadar({
                       )}
                     </Tooltip>
                   </Table.Th>
+                  {accion && c.id === 'Ticker' ? (
+                    <Table.Th>
+                      <Tooltip label={accion.ayuda} multiline w={320} withArrow openDelay={250} events={{ hover: true, focus: true, touch: true }}>
+                        <span className="th-orden" style={{ cursor: 'default' }}>
+                          {accion.titulo ?? 'Acción'}
+                        </span>
+                      </Tooltip>
+                    </Table.Th>
+                  ) : null}
                   {verColumna && ic === trasColumna ? (
                     <Table.Th>
                       <Tooltip label={renderAyuda(AYUDA_BARRIDO)} multiline w={320} withArrow openDelay={250} events={{ hover: true, focus: true, touch: true }}>
@@ -196,8 +225,22 @@ export const TablaRadar = memo(function TablaRadar({
                     className={c.id === 'Ticker' ? 'col-fija' : undefined}
                     style={estiloCelda(c.id, fila[c.id], umbralEspacioPct, umbralEspacioAtr)}
                   >
-                    {formatearCelda(fila[c.id], c.formato)}
+                    {tickerAlGrafico && c.id === 'Ticker' && tickerDe(fila) ? (
+                      <button type="button" className="ticker-enlace" title={`Ver ${tickerDe(fila)} en el gráfico`} onClick={() => verActivoEnGrafico(tickerDe(fila))}>
+                        {formatearCelda(fila[c.id], c.formato)}
+                      </button>
+                    ) : (
+                      formatearCelda(fila[c.id], c.formato)
+                    )}
+                    {c.id === 'Ticker' && avisosTicker?.[tickerDe(fila)] ? (
+                      <Tooltip label={avisosTicker[tickerDe(fila)]} multiline maw={300} withArrow events={{ hover: true, focus: true, touch: true }}>
+                        <span role="img" aria-label={avisosTicker[tickerDe(fila)]} tabIndex={0} style={{ marginLeft: 4, cursor: 'help' }}>
+                          ⚠️
+                        </span>
+                      </Tooltip>
+                    ) : null}
                   </Table.Td>
+                  {accion && c.id === 'Ticker' ? <Table.Td>{accion.celda(tickerDe(fila))}</Table.Td> : null}
                   {verColumna && ic === trasColumna ? (
                     <Table.Td>
                       <CeldaBarrido res={bar.de(tickerDe(fila))} />

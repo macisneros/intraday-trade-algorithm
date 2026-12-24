@@ -36,6 +36,7 @@ import type {
   AlertaSalidaPos,
   AvisoParteEntrada,
   AvisoSalidaEscalonada,
+  CaidaMercado,
   CapitalDiario,
   DetallePosAbierta,
   DetallePosCerrada,
@@ -46,6 +47,7 @@ import type {
 } from '../api/tipos';
 import { useEventosWs } from '../api/useEventosWs';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
+import { MARCOS_INTRADIA } from '../portafolio/marcos';
 import { BarraGuardarCache, BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache, useTickerCache } from '../cache/useTickerCache';
 import { renderAyuda } from '../radar/AyudaMarkdown';
@@ -55,6 +57,7 @@ import { COL_SECTOR, useSectorEnMenu } from '../sectores/useSectorEnMenu';
 import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
 import { AnalisisDiario } from './AnalisisDiario';
+import { CurvaGanancia } from './CurvaGanancia';
 import { DiarioEdicion } from './DiarioEdicion';
 import { GestionPosicionAbierta } from './GestionPosicionAbierta';
 import { RegistrarPosicion } from './RegistrarPosicion';
@@ -428,86 +431,51 @@ function PreguntaCapital({
   );
 }
 
-/** Curva del Diario: capital de la cuenta o ganancia neta acumulada (verde si se ganó operando, roja si no). */
-export function CurvaGanancia({ puntos, parcial = false }: { puntos: VistaPosiciones['diario']['curva']; parcial?: boolean }) {
-  if (puntos.length < 2) return null;
-  const W = 900;
-  const H = 220;
-  const pad = { l: 64, r: 12, t: 12, b: 28 };
-  // 💰 Si cada cierre guarda su capital, la curva va en capital y parte del que tenías; si no, desde $0.
-  const enCapital = puntos.every((p) => p.capital != null);
-  const ys = puntos.map((p) => (enCapital ? (p.capital as number) : p.acumulado));
-  const base = enCapital ? ys[0] : 0;
-  const yMin = Math.min(base, ...ys);
-  const yMax = Math.max(base, ...ys);
-  const rango = yMax - yMin || 1;
-  const x = (i: number) => pad.l + (i * (W - pad.l - pad.r)) / (puntos.length - 1);
-  const y = (v: number) => pad.t + ((yMax - v) * (H - pad.t - pad.b)) / rango;
-  // El color lo da lo ganado operando (lo que metas o saques de la cuenta no cuenta).
-  const positivo = puntos[puntos.length - 1].acumulado >= 0;
-  const color = positivo ? '#00c853' : '#ff1744';
-  const linea = ys.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
-  const area = `${linea} L${x(puntos.length - 1).toFixed(1)},${y(base).toFixed(1)} L${x(0).toFixed(1)},${y(base).toFixed(1)} Z`;
-  const fmt = (v: number) => `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
-  const usd2 = (v: number) =>
-    `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  const radioHover = Math.max(4, Math.min(18, (x(1) - x(0)) / 2));
+/** 📉 Lo que perderían tus posiciones si cae el SPY (solo llega con el marco global en 4h, 1D o 1W). */
+function TarjetaCaida({ c }: { c: CaidaMercado }) {
+  const usd = (v: number) =>
+    `${v > 0 ? '+' : v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label={enCapital ? 'Capital de la cuenta' : 'Ganancia neta acumulada'}>
-      <line x1={pad.l} x2={W - pad.r} y1={y(base)} y2={y(base)} stroke="rgba(160,170,185,0.5)" strokeDasharray="3 4" />
-      <text x={pad.l - 6} y={y(yMax) + 4} textAnchor="end" fontSize="11" fill="#9aa0a6">
-        {fmt(yMax)}
-      </text>
-      <text x={pad.l - 6} y={y(yMin) + 4} textAnchor="end" fontSize="11" fill="#9aa0a6">
-        {fmt(yMin)}
-      </text>
-      <path d={area} fill={positivo ? 'rgba(0,200,83,0.14)' : 'rgba(255,23,68,0.14)'} />
-      <path d={linea} fill="none" stroke={color} strokeWidth={2.4} />
-      {puntos.map((p, i) => (
-        <Tooltip
-          key={i}
-          multiline
-          withArrow
-          events={{ hover: true, focus: true, touch: true }}
-          label={
-            <>
-              <Text size="sm" fw={700}>
-                {enCapital ? `${parcial && i > 0 ? 'Capital solo con estas operaciones' : 'Capital'}: ${usd2(ys[i])}` : `Acumulado: ${p.acumulado < 0 ? '' : '+'}${usd2(p.acumulado)}`}
-              </Text>
-              {enCapital && i > 0 ? (
-                <Text size="xs">{`Ganado hasta aquí: ${p.acumulado < 0 ? '' : '+'}${usd2(p.acumulado)}${p.acumulado_pct ? ` (${p.acumulado_pct} de la cuenta)` : ''}`}</Text>
-              ) : null}
-              {p.detalle.split(' · ').map((l) => (
-                <Text key={l} size="xs">
-                  {l}
-                </Text>
-              ))}
-            </>
-          }
-        >
-          <g style={{ cursor: 'pointer' }} data-testid="punto-curva">
-            {/* Zona amplia e invisible: no hace falta acertar justo en el punto. */}
-            <circle cx={x(i)} cy={y(ys[i])} r={radioHover} fill="transparent" />
-            <circle cx={x(i)} cy={y(ys[i])} r={4} fill={color} />
-          </g>
-        </Tooltip>
-      ))}
-      {puntos.length <= 12
-        ? puntos.map((p, i) => (
-            <text key={i} x={x(i)} y={H - 8} textAnchor={i === 0 ? 'start' : i === puntos.length - 1 ? 'end' : 'middle'} fontSize="10" fill="#9aa0a6">
-              {p.etiqueta}
-            </text>
-          ))
-        : null}
-    </svg>
+    <Tooltip
+      multiline
+      w={320}
+      withArrow
+      label={
+        <>
+          <Text size="xs">
+            Estimación con la beta de cada activo: cuánto suele moverse cuando se mueve el SPY, según su último año. No cuenta
+            tus Stops, que podrían cortar antes la pérdida.
+          </Text>
+          {c.filas.map((f) => (
+            <Text key={f.ticker} size="xs">
+              <b>{f.ticker}</b>: {usd(f.usd)} (beta {f.beta.toFixed(2)})
+            </Text>
+          ))}
+          {c.sin_datos.length ? <Text size="xs">Sin historial suficiente, no cuentan: {c.sin_datos.join(', ')}</Text> : null}
+        </>
+      }
+    >
+      <Paper withBorder p="xs" radius="md" style={{ cursor: 'help' }}>
+        <Text size="xs" c="dimmed">
+          Si el SPY cae {c.caida} %
+        </Text>
+        <Text fw={700} size="xl" c={c.usd < 0 ? 'red' : c.usd > 0 ? 'teal' : undefined}>
+          {usd(c.usd)}
+        </Text>
+        <Text size="xs" c="dimmed">
+          {c.sin_datos.length ? `sin contar ${c.sin_datos.join(', ')}` : `aprox., en tus posiciones ${c.ficticias ? 'ficticias' : 'reales'}`}
+        </Text>
+      </Paper>
+    </Tooltip>
   );
 }
 
 export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: number }) {
-  const { autoRefresh } = useMarcoGlobal();
+  const { autoRefresh, marco } = useMarcoGlobal();
   const [filtros, setFiltros] = useState<FiltrosDiario>(filtrosIniciales);
   const [datos, setDatos] = useState<VistaPosiciones | null>(null);
   const [cargando, setCargando] = useState(true);
+  const [lecturas, setLecturas] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ nivel: 'success' | 'info' | 'warning' | 'error'; mensaje: string } | null>(null);
   const [ocupadoAccion, setOcupadoAccion] = useState(false);
@@ -545,17 +513,18 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   };
 
   const cargar = useCallback(
-    async (silencioso = false) => {
-      if (silencioso && enCursoRef.current) return;
+    async (silencioso = false, cortar = false) => {
+      if (silencioso && enCursoRef.current && !cortar) return;
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
       enCursoRef.current = true;
       if (!silencioso) setCargando(true);
       try {
-        const r = await obtenerVistaPosiciones(filtros, ctrl.signal);
+        const r = await obtenerVistaPosiciones(filtros, ctrl.signal, silencioso && !cortar);
         if (!ctrl.signal.aborted) {
           setDatos(r);
+          setLecturas((n) => n + 1);
           setError(null);
           if (pendienteSyncCondRef.current) {
             pendienteSyncCondRef.current = false;
@@ -590,9 +559,10 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
       if (autoRefresh) void cargar(true);
     },
   });
-  // Posición registrada o cambiada desde otra pestaña: al día sin esperar al auto-refresco.
+  // Posición registrada o cambiada desde otra pestaña: al día sin esperar al auto-refresco. Se corta la recarga en curso, si
+  // la hay: puede traer aún las de antes.
   useEffect(() => {
-    const onPosiciones = () => void cargar(true);
+    const onPosiciones = () => void cargar(true, true);
     window.addEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
     return () => window.removeEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
   }, [cargar]);
@@ -603,8 +573,9 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [versionAjustes]);
 
+  /** Sin mensaje, solo recarga: quien lo llama ya enseña el suyo. */
   const alExito = (mensaje: string, nivel: 'success' | 'info' | 'warning' = 'success') => {
-    setFeedback({ nivel, mensaje });
+    setFeedback(mensaje ? { nivel, mensaje } : null);
     window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
     avisarPosicionesCambiadas();
     void cargar(true);
@@ -650,6 +621,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
         salida_ts: a.ultima_vela_ts || null,
         nota: notaSalida(a),
         cantidad_cerrar: acciones,
+        tenia: a.cantidad,
       });
       // Si cerraste todo, ya no queda Stop que subir.
       const r = acciones >= a.cantidad - 1e-6 ? cierre : await subirStopSalida(a);
@@ -673,6 +645,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
         cantidad: acciones,
         promediar_pos_id: a.id,
         parte_plan: a.parte,
+        tenia: a.tenia,
         ficticia: a.ficticia,
         entrada_ts: a.ficticia && datos?.replay_ts_iso ? datos.replay_ts_iso : null,
         permitir_fuera_mercado: true,
@@ -771,6 +744,10 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
     () => vistaDiario(d?.filas ?? [], sectorCerradas.reglas(menuCerradas), sectorCerradas.de),
     [d, menuCerradas, sectorCerradas],
   );
+  const detallesEnTabla = useMemo(
+    () => cerradasVista.map((f) => f.detalle).filter((det): det is DetallePosCerrada => Boolean(det)),
+    [cerradasVista],
+  );
   const valorCerrada = useCallback(
     (f: FilaPos, col: string) => (col === COL_SECTOR ? sectorCerradas.de(f.fila.Ticker) : f.fila[col]),
     [sectorCerradas],
@@ -820,7 +797,8 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   );
   const motivosValidos = datos?.motivos_cierre_validos?.length ? datos.motivos_cierre_validos : MOTIVOS_CIERRE_DEFECTO;
   const marcosCondicion = datos?.marcos_condicion?.length ? datos.marcos_condicion : MARCOS_CONDICION;
-  const eod = datos?.eod;
+  // El cierre del día es de las operaciones intradía: en 4h, 1D y 1W no sale.
+  const eod = MARCOS_INTRADIA.includes(marco) ? datos?.eod : undefined;
 
   return (
     <Stack gap="sm">
@@ -915,11 +893,18 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
             </Stack>
           ) : null}
 
-          <SimpleGrid cols={{ base: 2, md: 4 }}>
+          <SimpleGrid cols={{ base: 2, md: datos.caida_mercado ? 5 : 4 }}>
             {datos.kpis.map((m) => (
               <Metrica key={m.titulo} m={m} />
             ))}
+            {datos.caida_mercado ? <TarjetaCaida c={datos.caida_mercado} /> : null}
           </SimpleGrid>
+          {datos.caida_mercado?.parecidas.map((g) => (
+            <Text key={g.tickers.join()} size="xs" c="yellow">
+              🔗 {g.tickers.join(', ')} se mueven muy parecido: juntas son el {g.peso.toFixed(0)} % de lo que tienes abierto, casi
+              una sola apuesta.
+            </Text>
+          ))}
 
           <Title order={5}>📌 Posiciones Abiertas</Title>
           {datos.abiertas.length ? (
@@ -999,7 +984,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                     <Text size="xs" c="dimmed">
                       {eod.solo_ficticias_replay
                         ? 'En Modo Replay, este cierre masivo solo cierra tus posiciones 🧪 Ficticias al precio y hora de la vela del Replay, sin tocar posiciones reales.'
-                        : <>Cierra todas las posiciones abiertas con cotización vigente usando su <b>precio actual de mercado</b> y las registra automáticamente en el Diario.</>}
+                        : <>Cierra todas las posiciones abiertas con cotización vigente usando su <b>precio actual de mercado</b> y las registra automáticamente en el Diario.{eod.n_portafolio ? ` No toca las ${eod.n_portafolio} de tus 💾 portafolios guardados.` : ''}</>}
                     </Text>
                     {eod.sin_precio.length > 0 ? (
                       <Alert color="orange" variant="light" py={6}>
@@ -1064,6 +1049,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                 syncCondToken={syncCondToken}
                 ocupadoParte={ocupadoAccion}
                 limiteDiario={motivoLimite}
+                portafolios={datos.portafolios}
                 onEntreParte={entreParte}
                 onDescartarParte={(av) => void descartarParte(av)}
                 onExito={(msg) => alExito(msg, 'success')}
@@ -1092,6 +1078,9 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
             replayOperacionesFicticias={datos.replay_operaciones_ficticias}
             replayTsIso={datos.replay_ts_iso}
             syncCondToken={syncCondToken}
+            marcoGlobal={datos.marco}
+            version={lecturas}
+            portafolios={datos.portafolios}
             defaultAbierto={datos.abiertas.length === 0 && (d?.total ?? 0) === 0}
             onExito={(msg) => alExito(msg, 'success')}
             onError={alError}
@@ -1222,7 +1211,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                     ))}
                   </SimpleGrid>
                   <AnalisisDiario est={d.estadisticas} capital={d.capital} />
-                  <CurvaGanancia puntos={d.curva} parcial={d.capital?.parcial} />
+                  <CurvaGanancia puntos={d.curva} parcial={d.capital?.parcial} conSpy />
                   <MenuTabla
                     tablaKey="pos_cerradas"
                     columnas={sectorCerradas.columnas(colsCerradas)}
@@ -1285,10 +1274,10 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
 
                   <DiarioEdicion
                     detalles={detallesCerradas}
+                    enTabla={detallesEnTabla}
                     capitalCuenta={datos.params_riesgo?.capital}
                     motivosValidos={motivosValidos}
                     onExito={(msg) => alExito(msg, 'success')}
-                    onError={alError}
                   />
                 </>
               )}

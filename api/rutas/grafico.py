@@ -170,6 +170,8 @@ def _posiciones(ticker: str) -> list[dict]:
                 "ficticia": bool(p.get("ficticia", False)),
                 "entrada": _num(p.get("precio_entrada")),
                 "sl": _num(p.get("sl")),
+                # Lo que arriesgabas por acción al entrar: la R se mide con él aunque hayas movido el Stop.
+                "riesgo_unitario": PositionManager.calcular_riesgo_unitario_inicial(p),
                 "tp": _num(p.get("tp")),
                 # Para el bloque «Tu operación» del modo básico.
                 "id": str(p.get("id", "") or ""),
@@ -286,6 +288,7 @@ def obtener_grafico(
     # Ventana visible solicitada (solo marcos intradía, igual que `recortar_velas_visibles` en Streamlit).
     rango_desde_ts: int | None = None
     rango_hasta_ts: int | None = None
+    aviso_rango = ""
     hasta_seleccionado = (not es_swing) and bool(hasta_fecha.strip())
     df_rango = df
     if (not es_swing) and (desde_fecha.strip() or hasta_seleccionado) and isinstance(df.index, pd.DatetimeIndex) and not df.empty:
@@ -308,6 +311,8 @@ def obtener_grafico(
             df_rango = sub
             rango_desde_ts = _segundos_ny(sub.index[0])
             rango_hasta_ts = _segundos_ny(sub.index[-1])
+        else:
+            aviso_rango = f"No hay velas de {marco_norm} entre «Desde» y «Hasta»: se ven las últimas."
     hay_rango = rango_desde_ts is not None or rango_hasta_ts is not None
     n_velas_eff = len(df_rango) if hay_rango else n_velas
     # Como Streamlit (`recortar_velas_visibles`): con Desde/Hasta solo se dibujan las velas de esa ventana.
@@ -530,6 +535,7 @@ def obtener_grafico(
         horas_por_sesion=horas_por_sesion,
         rango_desde_ts=rango_desde_ts,
         rango_hasta_ts=rango_hasta_ts,
+        aviso_rango=aviso_rango,
         espacio_usd=espacio_usd,
         r_espacio=r_espacio,
         **base,

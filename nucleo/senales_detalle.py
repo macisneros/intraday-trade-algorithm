@@ -7,6 +7,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from nucleo.macro_automatico import REGIMENES
 from signal_history import _ETIQUETAS_MODO_MACRO, _ETIQUETAS_SESGO_MACRO
 
 ESTADOS_EVALUADOS = ("A favor", "En contra", "Plano")
@@ -57,8 +58,16 @@ def texto_contexto_macro(cm_obj: dict) -> str:
     sesgo_etq = _ETIQUETAS_SESGO_MACRO.get(
         str(cm_obj.get("sesgo", "-")).upper(), str(cm_obj.get("sesgo", "-"))
     )
+    regimen = REGIMENES.get(str(cm_obj.get("regimen") or ""))
+    escena = str(cm_obj.get("escena", "-"))
+    if regimen:
+        # «Automático»: el mercado que había al grabarla.
+        escena += f" · {regimen[2]}"
+        sesgo_auto = str(cm_obj.get("regimen_sesgo") or regimen[1])
+        modo_etq = _ETIQUETAS_MODO_MACRO.get(regimen[0], regimen[0])
+        sesgo_etq = _ETIQUETAS_SESGO_MACRO.get(sesgo_auto, sesgo_auto)
     return (
-        f"- **Escena:** {cm_obj.get('escena', '-')}\n"
+        f"- **Escena:** {escena}\n"
         f"- **Entorno / Dirección:** {modo_etq} / {sesgo_etq}\n"
         f"- **Multiplicador aplicado:** {cm_obj.get('mult_macro', '-')}\n"
         f"- **Pausa inmediata noticia:** {'Sí' if cm_obj.get('pausa_inmediata_noticia') else 'No'}"
