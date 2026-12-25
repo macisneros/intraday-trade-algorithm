@@ -15,6 +15,7 @@ import { FiltrosNotificaciones } from './FiltrosNotificaciones';
 import { TarjetaNotificacion } from './TarjetaNotificacion';
 import {
   FILTROS_INICIALES,
+  HORAS_BOLSA,
   coincideConFiltros,
   fusionarSinDuplicados,
   hayFiltrosActivos,
@@ -36,7 +37,7 @@ function leerFiltrosGuardados(): FiltrosNotificacionesState {
       marcos: Array.isArray(parsed.marcos) ? parsed.marcos.map(String) : [],
       activos: Array.isArray(parsed.activos) ? parsed.activos.map(String) : [],
       fecha,
-      ...(fecha === OTRO_DIA ? { dia: parsed.dia, hora_desde: parsed.hora_desde, hora_hasta: parsed.hora_hasta } : {}),
+      ...(fecha === OTRO_DIA ? { dia: parsed.dia, hora_desde: parsed.hora_desde || HORAS_BOLSA.desde, hora_hasta: parsed.hora_hasta || HORAS_BOLSA.hasta } : {}),
     };
   } catch {
     return FILTROS_INICIALES;

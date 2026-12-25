@@ -142,10 +142,11 @@ export function formatearCelda(valor: Valor, formato: string | null | undefined)
   if (typeof valor === 'boolean') return valor ? 'Sí' : 'No';
   if (!formato || typeof valor !== 'number' || !Number.isFinite(valor)) return String(valor);
   if (formato === '%d') return String(Math.round(valor));
-  const m = /^(.*?)%(\+?)\.(\d+)f(.*)$/.exec(formato);
+  const m = /^(.*?)%(\+?)(,?)\.(\d+)f(.*)$/.exec(formato);
   if (!m) return String(valor);
-  const [, antes, signo, decimales, despues] = m;
-  const num = valor.toFixed(Number(decimales));
+  const [, antes, signo, miles, decimales, despues] = m;
+  const d = Number(decimales);
+  const num = miles ? valor.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }) : valor.toFixed(d);
   const conSigno = signo && valor >= 0 ? `+${num}` : num;
   return `${antes}${conSigno}${despues.replace('%%', '%')}`;
 }

@@ -1,5 +1,6 @@
-import { Alert, Checkbox, NumberInput, Select, SimpleGrid, Stack, Text } from '@mantine/core';
+import { Alert, Checkbox, Select, SimpleGrid, Stack, Text } from '@mantine/core';
 import type { CondicionesCierre } from '../api/tipos';
+import { CampoNumero } from '../util/CampoNumero';
 import { advertenciasCondicionesCierre, validarCondicionesCierre } from './formato';
 
 const OPC_LOGICA = [
@@ -81,15 +82,15 @@ export function EditorCondicionesCierre({
                 onChange={(e) => actualizar({ usar_confluencia_min: e.currentTarget.checked })}
                 size="xs"
               />
-              <NumberInput
+              <CampoNumero
                 label="Umbral Confluencia (Score)"
-                min={-10}
-                max={20}
+                min={-9.75}
+                max={10}
                 step={0.25}
                 decimalScale={2}
                 disabled={!valor.usar_confluencia_min}
                 value={valor.confluencia_min}
-                onChange={(v) => actualizar({ confluencia_min: typeof v === 'number' ? v : 4.0 })}
+                onChange={(v) => actualizar({ confluencia_min: v })}
                 size="xs"
               />
             </Stack>
@@ -100,7 +101,7 @@ export function EditorCondicionesCierre({
                 onChange={(e) => actualizar({ usar_impulso_min: e.currentTarget.checked })}
                 size="xs"
               />
-              <NumberInput
+              <CampoNumero
                 label="Umbral Impulso (%)"
                 min={1}
                 max={100}
@@ -108,7 +109,7 @@ export function EditorCondicionesCierre({
                 decimalScale={0}
                 disabled={!valor.usar_impulso_min}
                 value={valor.impulso_min}
-                onChange={(v) => actualizar({ impulso_min: typeof v === 'number' ? v : 40 })}
+                onChange={(v) => actualizar({ impulso_min: v })}
                 size="xs"
               />
             </Stack>

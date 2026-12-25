@@ -23,7 +23,7 @@ import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { renderAyuda } from '../radar/AyudaMarkdown';
 import { ActivosAMano, ExcluirActivos } from './ActivosAMano';
 import { CandidatosPortafolio } from './CandidatosPortafolio';
-import { cantidadesDe, INDICES, leerCantidades, radarDe } from './cantidades';
+import { cantidadesDe, INDICES, leerCantidades, radarDe, SIN_NINGUNO } from './cantidades';
 import { CantidadPorSector } from './CantidadPorSector';
 import { CapturasPortafolio } from './CapturasPortafolio';
 import { CargarConfiguracion } from './CargarConfiguracion';
@@ -32,7 +32,6 @@ import { AYUDA_CRITERIO, criterioDe, gruposCriterio, leerCriterios, porQueNo } f
 import { guardarPrefs, leerPrefs, prefsEfectivas } from './optimizar';
 import { OptimizarPortafolio } from './OptimizarPortafolio';
 import { cambiosDesde, type Calculado } from './cambios';
-import { cuantas, esPartesDe, partesDeCaptura } from './partes';
 import { PruebaHistorica } from './PruebaHistorica';
 import { RadiografiaRiesgo } from './RadiografiaRiesgo';
 import { esListaTextos, usePersistente } from '../util/usePersistente';
@@ -56,12 +55,12 @@ const ANALISIS = [
   { id: 'prueba', titulo: '🧪 Prueba histórica contra el SPY', Panel: PruebaHistorica },
 ];
 
-/** Lo que se eligió para armar un portafolio guardado, con sus mismos activos: van todos a mano y sin criterio, que con el
- * radar o los datos de hoy elegiría otros. */
+/** Lo que se eligió para armar un portafolio guardado, con sus mismos activos: van todos a mano, sin criterio (con el
+ * radar o los datos de hoy elegiría otros) y con 0 en cada sector, para que elegir uno después no meta ninguno por sorpresa. */
 const eleccionDe = (c: CapturaPortafolio): ParametrosPortafolio => ({
   max_por_sector: c.max_por_sector,
-  por_sector: Boolean(c.por_sector),
-  cantidades: leerCantidades(c.por_sector),
+  por_sector: true,
+  cantidades: SIN_NINGUNO,
   criterio: '',
   incluir_indices: c.incluir_indices,
   a_mano: c.filas.map((f) => String(f.Ticker)),
@@ -139,8 +138,6 @@ export function Portafolio({ versionAjustes = 0 }: Props) {
     setPrefsOpt(nuevo);
     guardarPrefs(nuevo);
   };
-  // En cuántas partes se entra en cada activo: el que no sale, de una vez.
-  const [deCadaUno, setDeCadaUno] = usePersistente<Record<string, number>>('warren.portafolio.partes_activo', {}, esPartesDe);
   const alCapturar = useCallback(() => setNCapturas((n) => n + 1), []);
   const abortRef = useRef<AbortController | null>(null);
   // Petición en curso: una recarga automática no la corta (en Replay, un instante nuevo tarda unos segundos).
@@ -232,16 +229,11 @@ export function Portafolio({ versionAjustes = 0 }: Props) {
       antes: () => {
         cambiar(prefs);
         cambiarOpt(prefsOpt);
-        setDeCadaUno(deCadaUno);
       },
     });
     // El capital no va aquí: al construir es siempre el de 💼 Gestión de Riesgo, que no se toca.
     cambiar(nueva);
-    if (c.optimizacion) {
-      cambiarOpt(c.optimizacion.params);
-      const partes = partesDeCaptura(c.optimizacion);
-      setDeCadaUno(Object.fromEntries(nueva.a_mano.map((t) => [t, cuantas(partes, t)])));
-    }
+    if (c.optimizacion) cambiarOpt(c.optimizacion.params);
   };
   const sinDatos = (datos?.a_mano_sin_datos ?? []).filter((t) => prefs.a_mano.includes(t));
   const r = datos?.resumen ?? {};
@@ -263,6 +255,40 @@ export function Portafolio({ versionAjustes = 0 }: Props) {
         ? 'No entra ningún activo: pon al menos 1 en algún sector.'
         : 'Ningún activo de tu radar puede entrar. Si solo tienes índices, activa «Incluir índices»; si no, añade activos al radar.';
 
+  const avisoCargada = cargada ? (
+    <Alert color={cambios ? 'yellow' : 'green'} variant="light" p="xs" withCloseButton closeButtonLabel="Cerrar" onClose={() => setCargada(null)}>
+      <Group gap="sm">
+        <Text size="sm">
+          Configuración de «{cargada.captura.nombre}» cargada, con sus mismos activos en «Añadir activos». Para que entren más, añádelos ahí, o elige un criterio en «Elegir por» y sube la cantidad de algún sector.
+          {!cambios && faltan.length ? ` ${faltan.join(', ')} ya no ${faltan.length === 1 ? 'está' : 'están'} en tu radar y no ${faltan.length === 1 ? 'entra' : 'entran'}.` : ''}
+        </Text>
+        <Button
+          size="compact-xs"
+          variant="default"
+          onClick={() => {
+            cargada.antes();
+            setCargada(null);
+          }}
+        >
+          ↩️ Deshacer
+        </Button>
+      </Group>
+      {cambios ? (
+        <Stack gap={2} mt={6} data-testid="cambios-guardado">
+          <Text size="sm" fw={600}>
+            ⚠️ El reparto no es igual al que guardaste
+          </Text>
+          {cambios.pesos.length ? <Text size="sm">{cambios.pesos.join(' · ')}</Text> : null}
+          {cambios.motivos.length ? (
+            <Text size="sm" c="dimmed">
+              Por qué: {cambios.motivos.join(' ')}
+            </Text>
+          ) : null}
+        </Stack>
+      ) : null}
+    </Alert>
+  ) : null;
+
   return (
     <Stack gap="md">
       <Group justify="space-between" align="flex-start" gap="md" wrap="wrap">
@@ -283,39 +309,8 @@ export function Portafolio({ versionAjustes = 0 }: Props) {
       </Group>
 
       <Stack gap="md" style={enGuardados ? { display: 'none' } : undefined}>
-        {cargada ? (
-          <Alert color={cambios ? 'yellow' : 'green'} variant="light" p="xs" withCloseButton closeButtonLabel="Cerrar" onClose={() => setCargada(null)}>
-            <Group gap="sm">
-              <Text size="sm">
-                Configuración de «{cargada.captura.nombre}» cargada, con sus mismos activos en «Añadir activos». Si pones algo en «Elegir por», entrarán más.
-                {!cambios && faltan.length ? ` ${faltan.join(', ')} ya no ${faltan.length === 1 ? 'está' : 'están'} en tu radar y no ${faltan.length === 1 ? 'entra' : 'entran'}.` : ''}
-              </Text>
-              <Button
-                size="compact-xs"
-                variant="default"
-                onClick={() => {
-                  cargada.antes();
-                  setCargada(null);
-                }}
-              >
-                ↩️ Deshacer
-              </Button>
-            </Group>
-            {cambios ? (
-              <Stack gap={2} mt={6} data-testid="cambios-guardado">
-                <Text size="sm" fw={600}>
-                  ⚠️ El reparto no es igual al que guardaste
-                </Text>
-                {cambios.pesos.length ? <Text size="sm">{cambios.pesos.join(' · ')}</Text> : null}
-                {cambios.motivos.length ? (
-                  <Text size="sm" c="dimmed">
-                    Por qué: {cambios.motivos.join(' ')}
-                  </Text>
-                ) : null}
-              </Stack>
-            ) : null}
-          </Alert>
-        ) : null}
+        {/* Sin datos no hay sección donde ponerlo, y hace falta para deshacer. */}
+        {datos?.disponible ? null : avisoCargada}
         <Group align="flex-end" gap="md" wrap="wrap">
           <Tooltip label={AYUDA_MODO} multiline w={300} withArrow openDelay={300}>
             <Input.Wrapper label="Activos de cada sector" labelElement="div">
@@ -449,8 +444,9 @@ export function Portafolio({ versionAjustes = 0 }: Props) {
                     <Total n={sectores.length} resto={`de ${datos.n_sectores_total} sectores`} />
                   </Group>
                 </Tooltip>
+                {suficientes ? null : avisoCargada}
                 {suficientes ? (
-                  <OptimizarPortafolio datos={datos} prefs={prefsOpt} cambiar={cambiarOpt} partes={deCadaUno} cambiarPartes={setDeCadaUno} onCapturada={alCapturar} onCalculado={setCalculado} />
+                  <OptimizarPortafolio datos={datos} prefs={prefsOpt} cambiar={cambiarOpt} onCapturada={alCapturar} onCalculado={setCalculado} aviso={avisoCargada} />
                 ) : leyendo ? (
                   <Loader size="xs" />
                 ) : (

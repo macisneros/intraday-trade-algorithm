@@ -254,8 +254,10 @@ def _construir_estado_global() -> dict:
     evaluaciones_pos: list[dict] = []
     if pos_abiertas_todas and datos_mtf_raw:
         try:
+            from api.rutas.radar import asesor_de_marco
             from nucleo.market_service import MarketDataService
 
+            params_eval = {**params, "modo_replay": bool(en_replay), "replay_ts_iso": replay_ts_iso or ""}
             motor_por = None
             motor_por_fict = None
             if advisor_global is not None and isinstance(cuadro_est_global, pd.DataFrame):
@@ -267,6 +269,7 @@ def _construir_estado_global() -> dict:
                             datos_mtf_raw=datos_mtf,
                             cuadro_est_activo=cuadro_est_global,
                             marco_activo=marco,
+                            asesor_de_marco=asesor_de_marco(params_eval, foto, datos_mtf),
                         )
                 else:
                     motor_por = MarketDataService.evaluar_motor_para_posiciones(
@@ -275,10 +278,12 @@ def _construir_estado_global() -> dict:
                         datos_mtf_raw=datos_mtf_raw,
                         cuadro_est_activo=cuadro_est_global,
                         marco_activo=marco,
+                        asesor_de_marco=asesor_de_marco(params_eval, foto, datos_mtf_raw),
                     )
             kwargs_eval: dict = {
                 "cuadro_est": (None if en_replay else cuadro_est_global),
                 "motor_por_tk_marco": motor_por,
+                "marco_cuadro": marco,
                 "tickers_radar": tickers_cfg,
             }
             if en_replay:

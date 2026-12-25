@@ -135,6 +135,18 @@ describe('🔔 Notificaciones', () => {
     await waitFor(() => expect(screen.queryByLabelText('Cambios sin guardar')).toBeNull());
   };
 
+  it('con las señales apagadas se esconden sus opciones, y al encenderlas vuelven como estaban', async () => {
+    const user = await abrir();
+    const casilla = await screen.findByLabelText('Alertar señales de COMPRA y VENTA en 4h');
+    await user.click(radio('ntfy_tipo_senal_', 'Solo COMPRA'));
+    await user.click(casilla);
+    expect(radio('ntfy_alc_senal_', 'General')).toBeNull();
+    expect(radio('ntfy_tipo_senal_', 'Solo COMPRA')).toBeNull();
+    await user.click(casilla);
+    expect(radio('ntfy_alc_senal_', 'General')).toBeInTheDocument();
+    expect(radio('ntfy_tipo_senal_', 'Solo COMPRA').checked).toBe(true);
+  });
+
   it('guardar un cambio no deshace lo que otra pantalla cambió en ese marco mientras tanto', async () => {
     const user = await abrir();
     await screen.findByText('Alertar señales de COMPRA y VENTA en 4h');

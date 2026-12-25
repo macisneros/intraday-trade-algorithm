@@ -270,8 +270,10 @@ class PortafolioResponse(BaseModel):
     # Posiciones abiertas del portafolio guardado que se pide y las que se le podrían enlazar (`suya` False):
     # [{id, ticker, venta, acciones, precio, suya, compras}]. Solo en «ahora»; None si no se pudieron leer.
     posiciones: list[dict[str, Any]] | None = None
-    # Las acciones suyas de las que ya saliste: [{ticker, venta, acciones}], y lo que queda del capital para comprar.
+    # Las acciones suyas de las que ya saliste: [{ticker, venta, acciones}], lo que ganaron o perdieron sus ventas (se suma a su
+    # capital) y lo que queda del capital de la cuenta para comprar.
     vendidas: list[dict[str, Any]] = Field(default_factory=list)
+    ganado: float = 0.0
     capital_libre: float | None = None
 
 

@@ -29,9 +29,9 @@ import { EditorCondicionesCierre } from './EditorCondicionesCierre';
 import { PlanEntradaLinea } from './PlanEntradaLinea';
 import { accionesDeMonto, ajustarPlanEntrada, esEntradaDeAhora, senalEnContra } from './planEntrada';
 import { PlantillaCierre } from './PlantillaCierre';
-import { publicarCondicionesVivas } from './condicionesVivas';
+import { limpiarCondicionesVivas, publicarCondicionesVivas } from './condicionesVivas';
 import { SelectorPortafolio } from './SelectorPortafolio';
-import { marcoEn, portafoliosCon } from './portafolioElegible';
+import { marcoEn, noCabeEn, portafoliosCon } from './portafolioElegible';
 import {
   CONDICIONES_CIERRE_DEFECTO,
   MARCOS_CONDICION,
@@ -206,12 +206,21 @@ export function RegistrarPosicion({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bloquearRadarReplay, tickersRadar.length, origen]);
 
-  // Sincronizar plantilla por defecto de condiciones cuando se guarda/desactiva o se aplica un Chunckie.
+  // Las condiciones siguen a la plantilla por defecto mientras no las toques; un Chunckie que la cambia sí las sustituye.
+  const condTocadasRef = useRef(false);
+  const ponerPlantilla = () => {
+    condTocadasRef.current = false;
+    setCondiciones({ ...(condDefault ?? CONDICIONES_CIERRE_DEFECTO), marco_eval: '' });
+  };
   const sigCondDef = JSON.stringify(condDefault ?? null);
   useEffect(() => {
-    if (condDefault) setCondiciones({ ...condDefault, marco_eval: '' });
+    if (condDefault && !condTocadasRef.current) ponerPlantilla();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sigCondDef, syncCondToken]);
+  }, [sigCondDef]);
+  useEffect(() => {
+    if (condDefault && syncCondToken) ponerPlantilla();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncCondToken]);
 
   // Fix: al elegir "Cargar desde caché", rellenar tickerManual con el primero si está vacío.
   useEffect(() => {
@@ -405,6 +414,7 @@ export function RegistrarPosicion({
     : (paramsRiesgo?.capital_disponible_real ?? paramsRiesgo?.capital ?? 25000);
   const topeOp = paramsRiesgo ? paramsRiesgo.capital * (paramsRiesgo.exposicion_max_pct / 100) : 12500;
 
+  const noCabe = noCabeEn(portafolio, precioEntrada * qtyEfectiva);
   const superaCapital = precioEntrada * qtyEfectiva > capDisp + 0.01;
 
   const cambiarDireccion = (dirNueva: 'LONG' | 'SHORT') => {
@@ -489,6 +499,10 @@ export function RegistrarPosicion({
         setTickerManual('');
       }
       setNota('');
+      if (!esPromediar) {
+        if (condTocadasRef.current) limpiarCondicionesVivas();
+        ponerPlantilla(); // Las reglas eran de esta posición, no de la siguiente.
+      }
       setPortafolioId('');
       setModoExistente('separada');
       olvidarTocado();
@@ -512,6 +526,7 @@ export function RegistrarPosicion({
     precioEntrada <= 0 ||
     (modoTamano === 'Monto ($)' ? Boolean(calcMonto?.error) || montoUsd <= 0 : cantidad <= 0) ||
     erroresCond.length > 0 ||
+    noCabe ||
     (requiereFueraMercado && !fueraMercado) ||
     (limiteDiarioAlcanzado && !forzarLimiteDiario);
 
@@ -787,6 +802,8 @@ export function RegistrarPosicion({
                 direccion={direccion}
                 valor={portafolio?.id ?? ''}
                 marco={marco}
+                precio={precioEntrada}
+                cantidad={qtyEfectiva}
                 onChange={setPortafolioId}
               />
             ) : null}
@@ -880,6 +897,7 @@ export function RegistrarPosicion({
               <EditorCondicionesCierre
                 valor={condiciones}
                 onChange={(nuevo) => {
+                  condTocadasRef.current = true;
                   setCondiciones(nuevo);
                   publicarCondicionesVivas(nuevo);
                 }}
@@ -893,7 +911,10 @@ export function RegistrarPosicion({
                 condiciones={condiciones}
                 plantilla={condDefault}
                 hayErrores={erroresCond.length > 0}
-                onGuardada={(m) => onExito(m)}
+                onGuardada={(m) => {
+                  condTocadasRef.current = false;
+                  onExito(m);
+                }}
               />
             ) : null}
 

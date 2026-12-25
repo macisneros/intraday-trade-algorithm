@@ -626,7 +626,9 @@ def _crear_notificador(foto: dict, params: dict):
     )
 
 
-def _avisar_posiciones(notificador, params: dict, advisor, cuadro_est, marco: str, datos_mtf: dict) -> int:
+def _avisar_posiciones(
+    notificador, params: dict, advisor, cuadro_est, marco: str, datos_mtf: dict, foto: dict | None = None
+) -> int:
     """SL, TP, +1R, condición de salida y desaceleración de las posiciones abiertas reales. Solo avisa: no
     cierra ni modifica ninguna."""
     if not notificador.alertar_posiciones or not notificador.puede_entregar_senales:
@@ -642,6 +644,11 @@ def _avisar_posiciones(notificador, params: dict, advisor, cuadro_est, marco: st
     ]
     if not abiertas:
         return 0
+
+    def asesor_de_marco(marco_p: str):
+        ev = evaluacion_de_marco(params, foto or {}, marco_p)
+        return None if ev is None else MarketDataService.construir_advisor(ev[0], ev[1], datos_mtf=datos_mtf)
+
     evaluaciones = PositionManager.evaluar_posiciones_abiertas(
         abiertas,
         datos_mtf,
@@ -652,7 +659,9 @@ def _avisar_posiciones(notificador, params: dict, advisor, cuadro_est, marco: st
             datos_mtf_raw=datos_mtf,
             cuadro_est_activo=cuadro_est,
             marco_activo=marco,
+            asesor_de_marco=asesor_de_marco,
         ),
+        marco_cuadro=marco,
         tickers_radar=[str(t).strip().upper() for t in (params.get("tickers") or []) if str(t).strip()],
     )
     from nucleo import salida_escalonada
@@ -819,7 +828,7 @@ def ejecutar_ciclo(memoria: dict) -> dict:
         _log.exception("Avisos de movimientos fuertes (ntfy) con error")
     try:
         resumen["ntfy_posiciones"] = _avisar_posiciones(
-            notificador, params, advisor, cuadro_est, marco, datos_mtf
+            notificador, params, advisor, cuadro_est, marco, datos_mtf, foto
         )
     except Exception:
         _log.exception("Avisos de posiciones (ntfy) con error")

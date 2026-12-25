@@ -371,9 +371,14 @@ export async function renombrarPortafolio(id: string, nombre: string): Promise<{
   return enviarJson(`/api/portafolio/capturas/${id}/nombre`, 'PUT', { nombre });
 }
 
-/** En cuántas partes se entra en un activo de ese portafolio. */
-export async function cambiarPartesPortafolio(id: string, ticker: string, partes: number): Promise<{ ok: boolean }> {
-  return enviarJson(`/api/portafolio/capturas/${id}/partes`, 'PUT', { ticker, partes });
+/** En cuántas partes se entra en un activo de ese portafolio: desde ahora o, con `enTotal`, contando las compras que ya lleva. */
+export async function cambiarPartesPortafolio(id: string, ticker: string, partes: number, enTotal: boolean): Promise<{ ok: boolean }> {
+  return enviarJson(`/api/portafolio/capturas/${id}/partes`, 'PUT', { ticker, partes, en_total: enTotal });
+}
+
+/** 🏁 Cierra un portafolio sin posiciones abiertas, o lo reabre. */
+export async function cerrarPortafolio(id: string, cerrado: boolean): Promise<{ ok: boolean }> {
+  return enviarJson(`/api/portafolio/capturas/${id}/cerrado`, 'PUT', { cerrado });
 }
 
 /** 💰 Con cuánto dinero trabaja ese portafolio. */
@@ -653,6 +658,7 @@ export function consultaDiario(f: FiltrosDiario): string {
   if (f.alcance === 'Activos específicos') for (const t of f.tickers) q.append('tickers', t);
   if (f.alcance === 'Por sector') for (const s of f.sectores) q.append('sectores', s);
   for (const m of f.motivos) q.append('motivos', m);
+  if (f.portafolio) q.set('portafolio', f.portafolio);
   return q.toString();
 }
 
@@ -756,9 +762,14 @@ export async function eliminarPosicionesAbiertasApi(ids: string[], confirmar: bo
   return enviarJson<RespuestaAccionPos>('/api/posiciones/abiertas/eliminar', 'POST', { ids, confirmar });
 }
 
+/** ↩️ Devuelve las posiciones abiertas del último borrado, tal como estaban. */
+export async function deshacerBorradoApi(): Promise<RespuestaAccionPos> {
+  return enviarJson<RespuestaAccionPos>('/api/posiciones/abiertas/deshacer-borrado', 'POST', {});
+}
+
 export async function editarPosicionCerradaApi(
   posId: string,
-  payload: { motivo_cierre?: string; nota?: string; precio_salida?: number; capital_cierre?: number },
+  payload: { motivo_cierre?: string; nota?: string; precio_entrada?: number; precio_salida?: number; capital_cierre?: number },
 ): Promise<RespuestaAccionPos> {
   return enviarJson<RespuestaAccionPos>(`/api/posiciones/cerradas/${encodeURIComponent(posId)}`, 'PATCH', payload);
 }

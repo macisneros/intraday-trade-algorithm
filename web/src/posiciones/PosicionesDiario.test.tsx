@@ -612,6 +612,46 @@ describe('PosicionesDiario', () => {
     expect(await opciones('Columna de orden (pos_cerradas)')).toContain('Ticker');
   });
 
+  it('↩️ lo borrado se puede devolver desde el aviso y, al volver, desde el título', async () => {
+    const user = userEvent.setup();
+    const base = fetchMock.getMockImplementation()!;
+    let pendiente: string | null = null;
+    let aviso = false;
+    fetchMock.mockImplementation(async (u: RequestInfo | URL, o?: RequestInit) => {
+      const url = String(u);
+      if (url.startsWith('/api/posiciones/vista')) return new Response(JSON.stringify({ ...VISTA, borrado_deshacer: pendiente }), { status: 200 });
+      if (url.endsWith('/abiertas/eliminar')) {
+        pendiente = 'AAPL · 10 acciones';
+        return new Response(JSON.stringify({ mensaje: '🗑️ Borraste AAPL · 10 acciones.', eliminadas: 1, deshacer: true }), { status: 200 });
+      }
+      if (url.endsWith('/abiertas/deshacer-borrado')) {
+        pendiente = null;
+        return new Response(JSON.stringify({ mensaje: '↩️ Recuperaste AAPL · 10 acciones.', aviso }), { status: 200 });
+      }
+      return base(u, o);
+    });
+    const pintar = () => render(<MantineProvider forceColorScheme="dark"><PosicionesDiario /></MantineProvider>);
+    const { unmount } = pintar();
+    // Desde «Gestionar Posición Abierta»: el botón va en su mismo aviso.
+    await user.click(await screen.findByRole('textbox', { name: 'Selecciona una posición abierta:' }));
+    await user.click(await screen.findByText(/AAPL · LONG/));
+    await user.click(screen.getByRole('button', { name: '🗑️ Eliminar' }));
+    await user.click(screen.getByRole('button', { name: 'Confirmar borrado' }));
+    expect(await screen.findByText(/🗑️ Borraste AAPL/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Deshacer borrado/ })).toBeNull();
+    await user.click(screen.getByRole('button', { name: '↩️ Deshacer' }));
+    expect(await screen.findByText(/↩️ Recuperaste AAPL/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Deshacer/ })).toBeNull();
+    unmount();
+    // Al volver a la pestaña el aviso ya no está.
+    pendiente = 'AAPL · 10 acciones';
+    aviso = true;
+    pintar();
+    await user.click(await screen.findByRole('button', { name: '↩️ Deshacer borrado: AAPL · 10 acciones' }));
+    expect(await screen.findByText(/↩️ Recuperaste AAPL/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Deshacer/ })).toBeNull());
+  });
+
   it('permite borrar abiertas seleccionadas con confirmación y ejecutar cierre masivo Flat EOD', async () => {
     const user = userEvent.setup();
     render(
@@ -626,7 +666,7 @@ describe('PosicionesDiario', () => {
     expect(btnDel).toBeDisabled();
     await user.click(screen.getByLabelText('Seleccionar AAPL'));
     expect(btnDel).toBeDisabled();
-    await user.click(screen.getByLabelText(/Confirmo borrar permanentemente 1 posición/));
+    await user.click(screen.getByLabelText(/Confirmo borrar 1 posición/));
     expect(btnDel).toBeEnabled();
     await user.click(btnDel);
     await waitFor(() =>
@@ -727,9 +767,9 @@ describe('PosicionesDiario', () => {
   describe('💾 elegir portafolio guardado', () => {
     const conPortafolios = () => {
       const base = fetchMock.getMockImplementation()!;
-      const portafolio = (id: string, objetivo: string, ticker: string, venta = false) => ({ id, etiqueta: `💾 ${id}`, objetivo, marco: '1D', activos: [{ ticker, venta }] });
+      const portafolio = (id: string, objetivo: string, ticker: string, venta = false, libre = 500_000) => ({ id, etiqueta: `💾 ${id}`, objetivo, marco: '1D', libre, activos: [{ ticker, venta }] });
       const vista = structuredClone(VISTA) as Record<string, unknown> & typeof VISTA;
-      vista.portafolios = [portafolio('p1', 'sharpe', 'AAPL'), portafolio('p2', 'sortino', 'AAPL'), portafolio('p3', 'sharpe', 'AAPL', true)];
+      vista.portafolios = [portafolio('p1', 'sharpe', 'AAPL', false, 0), portafolio('p2', 'sortino', 'AAPL'), portafolio('p3', 'sharpe', 'AAPL', true)];
       (vista.abiertas[0].detalle as Record<string, unknown>).portafolio_id = 'p1';
       fetchMock.mockImplementation((u: RequestInfo | URL, i?: RequestInit) =>
         String(u).startsWith('/api/posiciones/vista') ? Promise.resolve(new Response(JSON.stringify(vista), { status: 200 })) : base(u, i),
@@ -756,6 +796,8 @@ describe('PosicionesDiario', () => {
       await user.type(ticker, 'AAPL');
       await user.click(screen.getByRole('textbox', { name: etiqueta }));
       expect(screen.queryByRole('option', { name: /p3/ })).toBeNull();
+      // Sin capital para ella, sale apagado y dice lo que le queda.
+      expect(screen.getByRole('option', { name: /p1.*No cabe: le quedan \$0.00/ })).toHaveAttribute('data-combobox-disabled', 'true');
       await user.click(await screen.findByRole('option', { name: /p2/ }));
       expect(screen.getByText('Se vigilará en 1D, el marco del portafolio.')).toBeInTheDocument();
       // Una ficticia no es de ninguno; al quitar la marca vuelve lo elegido.
@@ -768,7 +810,17 @@ describe('PosicionesDiario', () => {
       await user.click(screen.getByLabelText('Añadir como posición separada'));
       const fuera = screen.queryByLabelText('🕒 Habilitar operación fuera de mercado');
       if (fuera) await user.click(fuera);
-      await user.click(screen.getByRole('button', { name: '📌 Registrar posición manual' }));
+      // Si subes la cantidad después de elegirlo, tampoco deja.
+      const boton = screen.getByRole('button', { name: '📌 Registrar posición manual' });
+      const cantidad = screen.getAllByLabelText('Cantidad')[0];
+      const antes = (cantidad as HTMLInputElement).value;
+      await user.clear(cantidad);
+      await user.type(cantidad, '90000');
+      expect(screen.getByText(/y le quedan \$500,000.00 de su capital por invertir/)).toBeInTheDocument();
+      expect(boton).toBeDisabled();
+      await user.clear(cantidad);
+      await user.type(cantidad, antes || '1');
+      await user.click(boton);
       await waitFor(() => expect(enviado('/api/posiciones', 'POST')).toMatchObject({ ticker: 'AAPL', portafolio_id: 'p2', marco: '1D' }));
     });
 
@@ -787,6 +839,37 @@ describe('PosicionesDiario', () => {
       await user.click(screen.getByRole('button', { name: '💾 Actualizar' }));
       await waitFor(() => expect(enviado('/api/posiciones/t1', 'PATCH').portafolio_id).toBeNull());
     });
+  });
+
+  it('lo que haces en «Gestionar posición abierta» se avisa ahí mismo, no arriba, y al elegir otra se quita', async () => {
+    const base = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    let falla = false;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      !url.endsWith('/cerrar') ? base(url, init)
+      : falla ? new Response(JSON.stringify({ detail: 'Ya no tienes esas acciones.' }), { status: 409, headers: { 'Content-Type': 'application/json' } })
+      : new Response(JSON.stringify({ mensaje: '✂️ Cierre parcial en AAPL' }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    );
+    const user = userEvent.setup();
+    render(<MantineProvider forceColorScheme="dark"><PosicionesDiario /></MantineProvider>);
+    const selector = await screen.findByRole('textbox', { name: 'Selecciona una posición abierta:' });
+    await user.click(selector);
+    await user.click(await screen.findByText(/AAPL · LONG/));
+    const cerrar = () => screen.getByRole('button', { name: /Cerrar (parcial )?AAPL/ });
+    const enSuSitio = (texto: string) => {
+      const aviso = screen.getByText(texto); // Una sola vez.
+      expect(selector.compareDocumentPosition(aviso) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(aviso.compareDocumentPosition(cerrar()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    };
+    await user.click(cerrar());
+    await screen.findByText('✂️ Cierre parcial en AAPL');
+    enSuSitio('✂️ Cierre parcial en AAPL');
+    falla = true;
+    await user.click(cerrar());
+    await screen.findByText('Ya no tienes esas acciones.');
+    enSuSitio('Ya no tienes esas acciones.');
+    await user.click(selector);
+    await user.click(await screen.findByText('— Ninguna posición seleccionada —'));
+    expect(screen.queryByText('Ya no tienes esas acciones.')).toBeNull();
   });
 
   it('un SL o TP borrado cuenta como «sin SL/TP», no como lo último que se escribió', async () => {
@@ -887,6 +970,23 @@ describe('PosicionesDiario', () => {
     });
   });
 
+  it('guardar otro ajuste no pisa las condiciones de cierre que hay en pantalla', async () => {
+    const user = userEvent.setup();
+    const ver = (n: number) => <MantineProvider forceColorScheme="dark"><PosicionesDiario versionAjustes={n} /></MantineProvider>;
+    const r = render(ver(0));
+    await screen.findByText('⚙️ Gestionar Posición Abierta');
+    await user.click(screen.getByRole('textbox', { name: 'Selecciona una posición abierta:' }));
+    await user.click(await screen.findByText(/AAPL · LONG/));
+    const casilla = () => screen.getAllByLabelText(/Activar cierre por condiciones del motor Warren/)[0];
+    await user.click(casilla());
+    const lecturas = () => fetchMock.mock.calls.filter(([u]) => String(u).startsWith('/api/posiciones/vista')).length;
+    const antes = lecturas();
+    r.rerender(ver(1));
+    await waitFor(() => expect(lecturas()).toBeGreaterThan(antes));
+    await new Promise((k) => setTimeout(k, 50));
+    expect(casilla()).toBeChecked();
+    expect(screen.queryByText(/Plantilla cargada en este editor/)).not.toBeInTheDocument();
+  });
   it('elige los activos del Diario con un solo selector', async () => {
     const user = userEvent.setup();
     render(
@@ -916,6 +1016,39 @@ describe('PosicionesDiario', () => {
     await elegir('Por sector');
     await waitFor(() => expect(ultima()).toContain('sectores=Energ%C3%ADa'));
     expect(ultima()).not.toContain('usar_favoritos');
+  });
+
+  it('filtra el Diario por portafolio, y la lista solo sale si hay algo que separar', async () => {
+    const user = userEvent.setup();
+    const original = fetchMock.getMockImplementation()!;
+    let opciones: { value: string; label: string }[] = [];
+    fetchMock.mockImplementation(async (...a: Parameters<typeof original>) => {
+      const r = (await original(...a)) as Response;
+      if (!String(a[0]).startsWith('/api/posiciones/vista')) return r;
+      const c = await r.json();
+      return new Response(JSON.stringify({ ...c, diario: { ...c.diario, opciones_portafolios: opciones } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    const pantalla = (
+      <MantineProvider forceColorScheme="dark">
+        <PosicionesDiario />
+      </MantineProvider>
+    );
+    const { unmount } = render(pantalla);
+    await screen.findByRole('textbox', { name: 'Activos:' });
+    expect(screen.queryByRole('textbox', { name: 'Portafolio:' })).not.toBeInTheDocument();
+    unmount();
+    opciones = [{ value: 'ninguno', label: 'Sin portafolio' }, { value: 'p1', label: '💾 Jubilación' }];
+    render(pantalla);
+    const lista = await screen.findByRole('textbox', { name: 'Portafolio:' });
+    expect(lista).toHaveValue('Todas las operaciones');
+    await user.click(lista);
+    await user.click(await screen.findByRole('option', { name: '💾 Jubilación' }));
+    const ultima = () => String(fetchMock.mock.calls.filter(([u]) => String(u).startsWith('/api/posiciones/vista')).at(-1)?.[0]);
+    await waitFor(() => expect(ultima()).toContain('portafolio=p1'));
+    expect(JSON.parse(window.localStorage.getItem('warren.posiciones') ?? '{}').portafolio).toBe('p1');
   });
 
   it('recuerda los filtros del Diario de cuando iban por separado', () => {

@@ -4,6 +4,9 @@ export const LINEAS_SIN_COLAPSAR = 8;
 export const LINEAS_VISIBLES = 6;
 export const CANAL_SIN_MOVIL = 'sin_movil';
 
+/** «Desde» y «Hasta» de «Otro día» mientras no se elijan otras: la sesión regular y sus avisos de cierre (hora de NY). */
+export const HORAS_BOLSA = { desde: '09:30', hasta: '16:05' };
+
 export const FILTROS_INICIALES: FiltrosNotificacionesState = {
   tipos: [],
   marcos: [],

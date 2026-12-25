@@ -411,8 +411,14 @@ describe('PanelNotificaciones', () => {
     await screen.findByTestId('notif-item-1');
     expect(screen.queryByLabelText('Día (NY)')).toBeNull();
     await user.click(screen.getByRole('radio', { name: 'Otro día' }));
-    // Empieza en hoy, sin horas.
+    // Empieza en hoy, en horario de bolsa; una hora borrada vuelve a la suya al salir del campo.
     expect(screen.getByLabelText('Día (NY)')).toHaveValue(claveDiaNy(new Date()));
+    await waitFor(() => expect(urls.at(-1)).toContain('hora_desde=09:30&hora_hasta=16:05'));
+    const hasta = screen.getByLabelText('Hasta');
+    fireEvent.change(hasta, { target: { value: '' } });
+    expect(hasta).toHaveValue('');
+    fireEvent.blur(hasta);
+    expect(hasta).toHaveValue('16:05');
     fireEvent.change(screen.getByLabelText('Día (NY)'), { target: { value: '2026-04-15' } });
     fireEvent.change(screen.getByLabelText('Desde'), { target: { value: '09:30' } });
     fireEvent.change(screen.getByLabelText('Hasta'), { target: { value: '09:00' } });

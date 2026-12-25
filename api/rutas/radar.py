@@ -455,6 +455,18 @@ def _params_de_marco(params: dict, foto: dict, marco: str) -> tuple[dict, dict] 
     return params_m, {**estado_ui, **ent["estado_ui"]}
 
 
+def asesor_de_marco(params: dict, foto: dict, datos_mtf: dict):
+    """Para `evaluar_motor_para_posiciones`: el evaluador de cada marco con sus propios ajustes (None si no los tiene)."""
+
+    def _de(marco: str):
+        from nucleo.market_service import MarketDataService
+
+        sel = _params_de_marco(params, foto, marco)
+        return None if sel is None else MarketDataService.construir_advisor(sel[0], sel[1], datos_mtf=datos_mtf)
+
+    return _de
+
+
 def _tiene_evento_macro_horario(params_m: dict) -> bool:
     if not bool(params_m.get("contexto_macro_activo", True)):
         return False
@@ -1131,6 +1143,7 @@ def obtener_radar(
         # Igual que Streamlit: en Replay las reales se evalúan con datos_mtf_raw y solo las ficticias con Replay.
         kwargs_eval_pos: dict = {
             "cuadro_est": (None if en_replay else cuadro_est),
+            "marco_cuadro": marco_norm,
             "tickers_radar": tickers_vis,
         }
         if en_replay:

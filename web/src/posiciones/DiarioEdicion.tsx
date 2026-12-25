@@ -78,6 +78,8 @@ export function DiarioEdicion({
   // Lo que se ve en cada campo: si se borra queda vacío y no deja guardar, en vez de contar como 0.
   const [precioCampo, setPrecioSalida] = useState<number | string>('');
   const precioSalida = Number(precioCampo) || 0;
+  const [entradaCampo, setPrecioEntrada] = useState<number | string>('');
+  const precioEntrada = Number(entradaCampo) || 0;
   const [capitalCampo, setCapital] = useState<number | string>('');
   const capital = Number(capitalCampo) || 0;
   const [confirmarUna, setConfirmarUna] = useState<boolean>(false);
@@ -106,11 +108,12 @@ export function DiarioEdicion({
     setBulkSel((prev) => prev.filter((id) => idsValidos.has(id)));
   }, [detalles, selId, guardada]);
 
-  const sigSel = sel ? `${sel.id}|${sel.motivo_cierre ?? ''}|${sel.nota ?? ''}|${sel.precio_salida ?? ''}|${sel.capital_cierre ?? ''}` : '';
+  const sigSel = sel ? `${sel.id}|${sel.motivo_cierre ?? ''}|${sel.nota ?? ''}|${sel.precio_entrada ?? ''}|${sel.precio_salida ?? ''}|${sel.capital_cierre ?? ''}` : '';
   useEffect(() => {
     if (!sel) return;
     setMotivo(sel.motivo_cierre || 'Manual');
     setNota(sel.nota || '');
+    setPrecioEntrada(sel.precio_entrada ?? '');
     setPrecioSalida(sel.precio_salida ?? '');
     setCapital(sel.capital_cierre ?? '');
     setConfirmarUna(false);
@@ -130,6 +133,7 @@ export function DiarioEdicion({
   const bulkConfirm = idsBorrar.length > 0 && confirmadas === claveBorrar;
   // Lo que nunca tuvo guardado puede seguir vacío.
   const faltaPrecio = precioSalida <= 0 && !(precioCampo === '' && sel.precio_salida == null);
+  const faltaEntrada = precioEntrada <= 0 && !(entradaCampo === '' && sel.precio_entrada == null);
   const faltaCapital = !sel.ficticia && capital < 1 && !(capitalCampo === '' && sel.capital_cierre == null);
 
   const ejecutar = async (donde: 'una' | 'lote', fn: () => Promise<{ mensaje: string }>, borradas: string[] = []) => {
@@ -186,17 +190,30 @@ export function DiarioEdicion({
                   allowDeselect={false}
                   size="xs"
                 />
-                <NumberInput
-                  label="Precio de salida ($)"
-                  value={precioCampo}
-                  min={0}
-                  step={0.01}
-                  decimalScale={4}
-                  allowNegative={false}
-                  onChange={setPrecioSalida}
-                  error={faltaPrecio ? 'Escribe el precio al que saliste.' : undefined}
-                  size="xs"
-                />
+                <Group grow gap="xs" align="flex-start">
+                  <NumberInput
+                    label="Precio de entrada ($)"
+                    value={entradaCampo}
+                    min={0}
+                    step={0.01}
+                    decimalScale={4}
+                    allowNegative={false}
+                    onChange={setPrecioEntrada}
+                    error={faltaEntrada ? 'Escribe el precio al que entraste.' : undefined}
+                    size="xs"
+                  />
+                  <NumberInput
+                    label="Precio de salida ($)"
+                    value={precioCampo}
+                    min={0}
+                    step={0.01}
+                    decimalScale={4}
+                    allowNegative={false}
+                    onChange={setPrecioSalida}
+                    error={faltaPrecio ? 'Escribe el precio al que saliste.' : undefined}
+                    size="xs"
+                  />
+                </Group>
                 {sel.ficticia ? null : (
                   <NumberInput
                     label="Capital al cerrar ($)"
@@ -225,13 +242,14 @@ export function DiarioEdicion({
                   <Button
                     size="xs"
                     loading={ocupado}
-                    disabled={faltaPrecio || faltaCapital}
+                    disabled={faltaEntrada || faltaPrecio || faltaCapital}
                     onClick={() =>
                       void ejecutar('una', async () => {
                         const r = await editarPosicionCerradaApi(sel.id, {
                           motivo_cierre: motivo,
                           nota,
                           // Solo si lo cambiaste: con otro precio se recalcula la ganancia.
+                          ...(precioEntrada > 0 && precioEntrada !== sel.precio_entrada ? { precio_entrada: precioEntrada } : {}),
                           ...(precioSalida > 0 && precioSalida !== sel.precio_salida ? { precio_salida: precioSalida } : {}),
                           ...(!sel.ficticia && capital > 0 && capital !== sel.capital_cierre ? { capital_cierre: capital } : {}),
                         });

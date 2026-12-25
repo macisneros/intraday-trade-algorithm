@@ -61,6 +61,18 @@ describe('DiarioEdicion', { timeout: 60000 }, () => {
     expect(envios[0].cuerpo).toEqual({ motivo_cierre: 'Manual', nota: '', precio_salida: 27.15 });
   });
 
+  it('la entrada también se corrige, y solo se envía si la cambiaste', async () => {
+    await abrir([op('1', { precio_entrada: 130 })]);
+    const entrada = screen.getByLabelText<HTMLInputElement>(/Precio de entrada/);
+    expect(entrada.value).toBe('130');
+    await u.clear(entrada);
+    expect(guardar()).toBeDisabled();
+    expect(screen.getByText('Escribe el precio al que entraste.')).toBeInTheDocument();
+    await u.type(entrada, '103.5');
+    await u.click(guardar());
+    expect(envios[0].cuerpo).toEqual({ motivo_cierre: 'Manual', nota: '', precio_entrada: 103.5 });
+  });
+
   it('sin capital no dice que se ha guardado, salvo si nunca lo tuvo', async () => {
     await abrir([op('1')]);
     await u.clear(capital());

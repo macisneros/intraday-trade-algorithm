@@ -634,6 +634,32 @@ class NtfyEventosMixin:
             p_act_txt = f"${float(p_act):,.2f}" if p_act is not None else "-"
             crit = str(ev.get("evento_critico", "OK"))
 
+            # Veredicto y condición de salida son del marco de la posición, no del que está a la vista.
+            marco_c = str(ev.get("condicion_marco") or ev.get("marco") or marco)
+            vela_c = str(ev.get("vela_motor_ts") or ev.get("ultima_vela_ts") or "")
+
+            # ⚡ La condición de salida se avisa una vez y no se repite mientras se siga cumpliendo; vuelve a avisar si
+            # deja de cumplirse («|fin») y reaparece en otra vela, o si cambias las reglas.
+            clave_cond, base_cond = f"{pid}|COND", f"COND:{marco_c}:{ev.get('condicion_resumen')}|"
+            previo_cond = str(historial.get(clave_cond) or "")
+            avisar_cond = True
+            if previo_cond.startswith(base_cond):
+                if not previo_cond.endswith("|fin"):
+                    avisar_cond = False
+                elif crit == "CONDICION_CIERRE" and previo_cond == f"{base_cond}{vela_c}|fin":
+                    avisar_cond = False
+                    historial[clave_cond] = f"{base_cond}{vela_c}"
+                    hubo_cambios = True
+            if (
+                previo_cond
+                and not previo_cond.endswith("|fin")
+                and not ev.get("condicion_cumplida_bruta")
+                and crit != "CONDICION_CIERRE"
+                and str(ev.get("veredicto_motor") or "-") != "-"
+            ):
+                historial[clave_cond] = f"{base_cond}{vela_c}|fin"
+                hubo_cambios = True
+
             eventos_enviar: list[tuple[str, str, str, str, str, str]] = []
             if crit == "SL_Y_TP_MISMA_VELA":
                 fp = f"AMBOS:{ev.get('sl')}:{ev.get('tp')}:{ev.get('sl_tocado_ts')}"
@@ -699,11 +725,10 @@ class NtfyEventosMixin:
                         "dart,moneybag",
                     )
                 )
-            elif crit == "CONDICION_CIERRE":
+            elif crit == "CONDICION_CIERRE" and avisar_cond:
                 motivos_c = list(ev.get("condicion_motivos") or [])
                 detalle_c = " · ".join(motivos_c) if motivos_c else str(ev.get("condicion_resumen", "Condición"))
-                marco_c = ev.get("condicion_marco") or ev.get("marco", marco)
-                fp = f"COND:{marco_c}:{ev.get('ultima_vela_ts')}:{detalle_c}"
+                fp = f"{base_cond}{vela_c}"
                 eventos_enviar.append(
                     (
                         f"{pid}|COND",
@@ -740,17 +765,16 @@ class NtfyEventosMixin:
                 )
 
             if ev.get("desacelerando_en_mi_dir"):
-                dia_vela = str(ev.get("ultima_vela_ts") or "")[:13]
                 eventos_enviar.append(
                     (
                         f"{pid}|DESAC",
-                        f"DESAC:{marco}:{dia_vela}",
+                        f"DESAC:{marco_c}:{vela_c[:13]}",
                         f"⚠️ Posición desacelerando · {tk} ({dir_txt})",
                         _con_vela(
-                            f"⚠️ {tk} ({dir_txt}) entró en {ev.get('veredicto_motor')} ({marco})\n"
+                            f"⚠️ {tk} ({dir_txt}) entró en {ev.get('veredicto_motor')} ({marco_c})\n"
                             f"Actual: {p_act_txt} | Impulso: {ev.get('impulso_motor', '-')} · Revisar salida/SL",
-                            marco,
-                            ev.get("ultima_vela_ts"),
+                            marco_c,
+                            vela_c or None,
                         ),
                         "default",
                         "warning",

@@ -4,6 +4,8 @@ Solo apunta en la app lo que ya se hizo en el bróker: no compra ni vende nada.
 """
 from __future__ import annotations
 
+import sqlite3
+
 from fastapi import APIRouter, HTTPException, Query, Request
 import pandas as pd
 from pydantic import BaseModel, Field
@@ -32,6 +34,12 @@ def ultimo_precio(datos_mtf: dict, tk: str, marco: str) -> float | None:
     return None
 
 
+def precio_actual(datos_mtf: dict, tk: str) -> float | None:
+    """El mismo «Actual» que enseña Posiciones. En un portafolio guardado todo va con él (no con el cierre de su marco, que
+    con la bolsa cerrada es otro): si no, una compra recién apuntada ya saldría ganando o perdiendo."""
+    return PositionManager.precio_actual_de(datos_mtf.get(tk)) if isinstance(datos_mtf, dict) else None
+
+
 def _en_replay() -> bool:
     from api.rutas.replay import leer_estado_replay_memoria
     from nucleo import config_persistencia
@@ -44,17 +52,21 @@ def _sin_replay() -> None:
         raise HTTPException(status_code=409, detail="No disponible en ⏪ Replay: son posiciones reales.")
 
 
-def lo_que_tienes(ident: str, activos: set[tuple[str, bool]], datos_mtf: dict, marco: str, capital: float) -> dict:
+def lo_que_tienes(ident: str, activos: set[tuple[str, bool]], datos_mtf: dict, capital: float) -> dict:
     """`posiciones`: las de ese portafolio y las que se le podrían enlazar (`suya` False), a su último precio. `vendidas`: las
-    acciones suyas de las que ya saliste. `capital_libre`: lo que no usan tus posiciones reales. Vacío si no se pueden leer."""
+    acciones suyas de las que ya saliste. `ganado`: lo que dejaron sus ventas. `capital_libre`: lo que no usan tus posiciones
+    reales. Vacío si no se pueden leer."""
     try:
         todas = PositionManager.cargar_posiciones()
     except Exception:
         return {}
     suyas = [p for p in sp.posiciones_de(ident, todas) if p["estado"] == "ABIERTA"]
     guardados = {c["id"]: c for c in capturas_portafolio.listar()}
-    if ident in guardados:
-        activos = activos & sp.activos_de(guardados[ident])
+    captura = guardados.get(ident)
+    if captura:
+        activos = activos & sp.activos_de(captura)
+    suyo = capturas_portafolio.capital_de(captura) if captura else None
+    desde = ((captura or {}).get("optimizacion") or {}).get("partes_desde") or {}
     libres = sp.para_enlazar(ident, activos, todas, set(guardados))
     usado = sum(p["precio_entrada"] * p["cantidad"] for p in todas if p["estado"] == "ABIERTA" and not p.get("ficticia"))
     return {
@@ -66,16 +78,40 @@ def lo_que_tienes(ident: str, activos: set[tuple[str, bool]], datos_mtf: dict, m
                 "acciones": p["cantidad"],
                 # Lo que pagaste por ellas.
                 "coste": p["precio_entrada"] * p["cantidad"],
-                "precio": ultimo_precio(datos_mtf, p["ticker"], marco) or p["precio_entrada"],
+                "precio": precio_actual(datos_mtf, p["ticker"]) or p["precio_entrada"],
                 "suya": p.get("portafolio_id") == ident,
-                # En cuántas veces se compró: entrando por partes, dice cuántas faltan.
-                "compras": 1 + len(p.get("historial_scale_in") or []),
+                # Las partes que ya se hicieron: entrando por partes, dice cuántas faltan.
+                "compras": sp.compras_hechas(p, desde.get(p["ticker"])),
+                # Todas, también las de antes de elegir las partes.
+                "hechas": sp.compras_hechas(p, None),
             }
             for p in {p["id"]: p for p in [*suyas, *libres]}.values()
         ],
-        "vendidas": [{"ticker": t, "venta": v, "acciones": n} for (t, v), n in sp.vendidas(ident, todas).items()],
+        "vendidas": [{"ticker": t, "venta": v, "acciones": n} for (t, v), n in sp.vendidas(ident, todas, captura, suyo, lambda t: precio_actual(datos_mtf, t)).items()],
+        "ganado": round(sp.ganado(ident, todas), 2),
         "capital_libre": max(0.0, capital - usado),
     }
+
+
+def invertido_en(ident: str, posiciones: list[dict] | None = None) -> float:
+    """Lo que pagaste por las posiciones abiertas de ese portafolio."""
+    suyas = sp.posiciones_de(ident, PositionManager.cargar_posiciones() if posiciones is None else posiciones)
+    return sum(p["precio_entrada"] * p["cantidad"] for p in suyas if p["estado"] == "ABIERTA")
+
+
+def capital_minimo(ident: str) -> float:
+    """El capital con el que caben justo las posiciones que ya tiene: lo que ganaron sus ventas también las paga."""
+    posiciones = PositionManager.cargar_posiciones()
+    return max(0.0, invertido_en(ident, posiciones) - sp.ganado(ident, posiciones))
+
+
+def le_queda(captura: dict, posiciones: list[dict] | None = None) -> float | None:
+    """Lo que queda por invertir de su capital, con lo que ganaron o perdieron sus ventas. None si no se sabe cuál es."""
+    capital = capturas_portafolio.capital_de(captura)
+    if capital is None:
+        return None
+    posiciones = PositionManager.cargar_posiciones() if posiciones is None else posiciones
+    return max(0.0, capital + sp.ganado(captura["id"], posiciones) - invertido_en(captura["id"], posiciones))
 
 
 @router.get("/capturas/como-va")
@@ -93,20 +129,22 @@ def obtener_como_va(ids: str = Query("", description="Portafolios guardados, sep
     spy = diarios.get("SPY")
     if spy is None:
         return {}
-    faltan = {t for c in capturas for t in sp.tickers_de(c) if not sp.llega_hasta(diarios.get(t), c["creada"])}
-    if faltan:
-        # Donde lo publicado empieza después de guardarlo, o ya no se publica.
-        diarios.update(historico_largo.cierres(sorted(faltan)))
     try:
         posiciones = PositionManager.cargar_posiciones()
     except Exception:
         posiciones = []
+    hoy = pd.Timestamp.now(tz="America/New_York").date()
+    faltan = {t for c in capturas for t in sp.tickers_de(c) if not sp.llega_hasta(diarios.get(t), c["creada"])}
+    faltan |= {t for c in capturas for t in sp.cierres_que_faltan(c, posiciones, diarios, hoy)}
+    if faltan:
+        # Donde lo publicado empieza después de guardarlo (o de comprarlo), o ya no se publica.
+        diarios.update(historico_largo.cierres(sorted(faltan)))
 
     def precio(t: str) -> float | None:
-        # Sin velas de 5m, su último cierre diario: con el de entrada parecería que no se ha movido.
-        return ultimo_precio(datos, t, "5m") or (float(diarios[t].iloc[-1]) if len(diarios.get(t, ())) else None)
+        # Si ya no se publica, su último cierre diario: con el de entrada parecería que no se ha movido.
+        return precio_actual(datos, t) or (float(diarios[t].iloc[-1]) if len(diarios.get(t, ())) else None)
 
-    return sanear_json({c["id"]: sp.como_va(c, posiciones, diarios, spy, precio) for c in capturas})
+    return sanear_json({c["id"]: sp.como_va(c, posiciones, diarios, spy, precio, capturas_portafolio.capital_de(c)) for c in capturas})
 
 
 class Compra(BaseModel):
@@ -132,12 +170,44 @@ def _captura(ident: str) -> dict:
     return c
 
 
+def captura_sin_cerrar(ident: str) -> dict:
+    c = _captura(ident)
+    if c.get("cerrado"):
+        raise HTTPException(status_code=409, detail="Ese portafolio está cerrado. Para cambiarlo, reábrelo antes.")
+    return c
+
+
+class CerradoBody(BaseModel):
+    cerrado: bool
+
+
+@router.put("/capturas/{ident}/cerrado")
+def cerrar_portafolio(ident: str, cuerpo: CerradoBody, request: Request) -> dict:
+    """🏁 Da por terminado un portafolio, o lo reabre. Solo se cierra sin posiciones abiertas; no vende ni apunta nada."""
+    _exigir_origen_local(request)
+    _sin_replay()
+    _captura(ident)
+    try:
+        if not cuerpo.cerrado:
+            capturas_portafolio.reabrir(ident)
+            return {"ok": True}
+        with PositionManager.bloqueo_posiciones():
+            if abiertas := sp.abiertas_de(ident, PositionManager.cargar_posiciones()):
+                raise HTTPException(status_code=409, detail=f"Primero cierra sus posiciones abiertas: {', '.join(abiertas)}.")
+            esta = capturas_portafolio.cerrar(ident)
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(status_code=500, detail="No se pudo guardar. Inténtalo de nuevo.") from exc
+    if not esta:
+        raise HTTPException(status_code=404, detail=_NO_ESTA)
+    return {"ok": True}
+
+
 @router.post("/capturas/{ident}/compras")
 def registrar_compras(ident: str, cuerpo: ComprasBody, request: Request) -> dict:
     """✅ Apunta todas esas compras como posiciones reales del portafolio, o ninguna si alguna no es válida."""
     _exigir_origen_local(request)
     _sin_replay()
-    captura = _captura(ident)
+    captura = captura_sin_cerrar(ident)
     activos = sp.activos_de(captura)
     params = dict((leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None) or {}).get("params") or {})
     enteras = bool(params.get("gestion_riesgo_activa")) and not params.get("permitir_fraccionadas")
@@ -158,7 +228,7 @@ def registrar_compras(ident: str, cuerpo: ComprasBody, request: Request) -> dict
                         raise ValueError("las acciones fraccionadas están desactivadas en 💼 Gestión de Riesgo.")
                     # Lo mismo que al registrar una posición: un cero de más no entra.
                     irreal, _ = PositionManager.validar_coherencia_precio_mercado(
-                        precio_entrada=c.precio, precio_ref=ultimo_precio(datos, tk, captura["marco"])
+                        precio_entrada=c.precio, precio_ref=precio_actual(datos, tk)
                     )
                     if irreal:
                         raise ValueError(irreal[0])
@@ -237,29 +307,44 @@ def _aviso_exposicion(abiertas: list[dict], params: dict) -> str:
 
 
 def opciones_para_enlazar(guardados: list[dict]) -> list[dict]:
-    """Los portafolios que se pueden elegir al crear o editar una posición en Posiciones, con sus activos."""
+    """Los portafolios que se pueden elegir al crear o editar una posición en Posiciones, con sus activos y lo que les
+    queda por invertir."""
+    posiciones = PositionManager.cargar_posiciones() if guardados else []
     return [
         {
             "id": c["id"],
             "etiqueta": capturas_portafolio.etiqueta(c),
             "objetivo": str((c["optimizacion"].get("params") or {}).get("objetivo") or ""),
             "marco": c["marco"],
+            "libre": le_queda(c, posiciones),
             "activos": [{"ticker": t, "venta": v} for t, v in sorted(sp.activos_de(c))],
         }
         for c in guardados
-        if c.get("optimizacion")
+        if c.get("optimizacion") and not c.get("cerrado")
     ]
 
 
-def exigir_enlazable(ident: str, ticker: str, direccion: str, ficticia: bool, marco: str) -> tuple[str, str]:
+def _exigir_que_quepa(captura: dict, ticker: str, coste: float) -> None:
+    """Que esa posición quepa en lo que queda del capital del portafolio (con un 1 % de margen, como al registrar compras)."""
+    queda = le_queda(captura)
+    if queda is not None and coste > queda * 1.01 + 0.01:
+        raise HTTPException(
+            status_code=422,
+            detail=f"No se puede añadir {ticker}: son ${coste:,.2f} y a este portafolio le quedan ${queda:,.2f} de su capital por invertir. "
+            "Para incluirla, sube antes el capital del portafolio.",
+        )
+
+
+def exigir_enlazable(ident: str, ticker: str, direccion: str, ficticia: bool, marco: str, coste: float) -> tuple[str, str]:
     """Comprueba que esa posición puede ser de ese portafolio. Devuelve cómo se llama este y el marco en que se vigilará:
     un portafolio es a varios días, así que una posición de un marco intradía pasa al suyo."""
     _sin_replay()
-    captura = _captura(ident)
+    captura = captura_sin_cerrar(ident)
     if ficticia:
         raise HTTPException(status_code=422, detail="Una posición ficticia no puede ser de un portafolio: solo cuentan las reales.")
     if (ticker, direccion == "SHORT") not in sp.activos_de(captura):
         raise HTTPException(status_code=422, detail=f"{ticker} ({direccion}) no está en ese portafolio o tiene un 0 % en él.")
+    _exigir_que_quepa(captura, ticker, coste)
     suyo = captura["marco"] if marco not in sp.MARCOS_LARGOS and captura.get("marco") in sp.MARCOS_LARGOS else marco
     return capturas_portafolio.etiqueta(captura), suyo
 
@@ -274,7 +359,8 @@ def enlazar_posicion(ident: str, cuerpo: EnlaceBody, request: Request) -> dict:
     """🔗 Dice que una posición abierta es de este portafolio, o que ya no lo es. La posición no cambia en nada más."""
     _exigir_origen_local(request)
     _sin_replay()
-    activos = sp.activos_de(_captura(ident))
+    captura = captura_sin_cerrar(ident) if cuerpo.enlazar else _captura(ident)
+    activos = sp.activos_de(captura)
     guardados = {c["id"] for c in capturas_portafolio.listar()}
     with PositionManager.bloqueo_posiciones():
         todas = PositionManager.cargar_posiciones()
@@ -283,5 +369,7 @@ def enlazar_posicion(ident: str, cuerpo: EnlaceBody, request: Request) -> dict:
         p = next((p for p in posibles if p["id"] == cuerpo.posicion), None)
         if p is None:
             raise HTTPException(status_code=404, detail="Esa posición ya no está abierta o es de otro portafolio.")
+        if cuerpo.enlazar and p.get("portafolio_id") != ident:
+            _exigir_que_quepa(captura, p["ticker"], p["precio_entrada"] * p["cantidad"])
         PositionManager.enlazar_portafolio(p["id"], ident if cuerpo.enlazar else None)
     return {"ok": True}

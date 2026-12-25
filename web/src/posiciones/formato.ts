@@ -34,7 +34,7 @@ export function resumirCondicionesCierre(c: CondicionesCierre | null | undefined
   if (c.en_neutral) partes.push('Neutral');
   if (c.en_senal_contraria) partes.push('Contraria');
   if (c.en_quiebre_brusco) partes.push('Quiebre');
-  if (c.usar_confluencia_min) partes.push(`Score<${Number(c.confluencia_min).toFixed(1)}`);
+  if (c.usar_confluencia_min) partes.push(`Score<${Number(c.confluencia_min).toFixed(2).replace(/0$/, '')}`);
   if (c.usar_impulso_min) partes.push(`Imp<${Number(c.impulso_min).toFixed(0)}%`);
   if (!partes.length) return '-';
   const marco = c.marco_eval || marcoFallback.trim();
@@ -85,6 +85,11 @@ export function validarCondicionesCierre(cond: CondicionesCierre): string[] {
   }
   if (cond.usar_impulso_min && cond.impulso_min <= 0) {
     errores.push("El umbral de Impulso % debe ser mayor a 0% (el mínimo posible es 0%, por lo que '< 0%' nunca se cumpliría).");
+  }
+  if (cond.usar_confluencia_min && cond.confluencia_min <= -10) {
+    errores.push(
+      "El umbral de Confluencia debe ser mayor a -10 (la confluencia nunca baja de -10, por lo que '< -10' nunca se cumpliría).",
+    );
   }
   if (cond.logica === 'Y') {
     const estados: string[] = [];
@@ -154,6 +159,7 @@ export const FILTROS_DIARIO_DEFECTO: FiltrosDiario = {
   tickers: [],
   sectores: [],
   motivos: [],
+  portafolio: '',
   tipo: 'Todas',
 };
 

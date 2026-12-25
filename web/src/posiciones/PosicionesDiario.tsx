@@ -23,6 +23,7 @@ import {
   cerrarMasivoEodApi,
   cerrarPosicionApi,
   rellenarCapitalApi,
+  deshacerBorradoApi,
   eliminarPosicionesAbiertasApi,
   ignorarAlertaPosicion,
   moverSlBreakevenApi,
@@ -79,6 +80,7 @@ import {
   vistaDiario,
   sinEscapes,
 } from './formato';
+import { PortafoliosCerrados } from './PortafoliosCerrados';
 import { usePagina } from '../util/usePagina';
 
 const CLAVE_PREFS = 'warren.posiciones';
@@ -96,6 +98,8 @@ function leerTamanoCerradas(): string {
   return '10';
 }
 const COLOR_ALERTA = { error: 'red', success: 'teal', warning: 'orange' } as const;
+/** Dónde sale el aviso de lo que se acaba de hacer: donde lo hiciste, para verlo sin subir. */
+type Sitio = 'arriba' | 'gestion';
 const COLOR_FEEDBACK = { success: 'teal', info: 'blue', warning: 'orange', error: 'red' } as const;
 
 function filtrosIniciales(): FiltrosDiario {
@@ -110,6 +114,7 @@ function filtrosIniciales(): FiltrosDiario {
       tickers: Array.isArray(p.tickers) ? p.tickers.map(String) : [],
       motivos: Array.isArray(p.motivos) ? p.motivos.map(String) : [],
       sectores: Array.isArray(p.sectores) ? p.sectores.map(String) : [],
+      portafolio: typeof p.portafolio === 'string' ? p.portafolio : '',
     };
   } catch {
     return FILTROS_DIARIO_DEFECTO;
@@ -477,7 +482,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   const [cargando, setCargando] = useState(true);
   const [lecturas, setLecturas] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{ nivel: 'success' | 'info' | 'warning' | 'error'; mensaje: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ nivel: 'success' | 'info' | 'warning' | 'error'; mensaje: string; en: Sitio; deshacer?: boolean } | null>(null);
   const [ocupadoAccion, setOcupadoAccion] = useState(false);
 
   // Selección para borrar abiertas en lote
@@ -498,6 +503,9 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   // Petición en curso: una recarga automática no la corta (en Replay, un instante nuevo tarda unos segundos).
   const enCursoRef = useRef(false);
   const pendienteSyncCondRef = useRef(false);
+  // Plantilla de condiciones de la última lectura: solo si un Chunckie la cambió se lleva a los editores (guardar otro ajuste no
+  // puede pisar las reglas de una posición).
+  const plantillaRef = useRef<string | null>(null);
 
   const cambiar = (parcial: Partial<FiltrosDiario>) => {
     setPagCerr(1);
@@ -526,9 +534,12 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
           setDatos(r);
           setLecturas((n) => n + 1);
           setError(null);
+          const plantilla = JSON.stringify(r.condiciones_cierre_default ?? null);
+          const cambioPlantilla = plantillaRef.current !== null && plantillaRef.current !== plantilla;
+          plantillaRef.current = plantilla;
           if (pendienteSyncCondRef.current) {
             pendienteSyncCondRef.current = false;
-            setSyncCondToken((t) => t + 1);
+            if (cambioPlantilla) setSyncCondToken((t) => t + 1);
           }
           const idsVig = new Set(r.abiertas.map((a) => a.id));
           setIdsAbSel((prev) => prev.filter((id) => idsVig.has(id)));
@@ -574,15 +585,15 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   }, [versionAjustes]);
 
   /** Sin mensaje, solo recarga: quien lo llama ya enseña el suyo. */
-  const alExito = (mensaje: string, nivel: 'success' | 'info' | 'warning' = 'success') => {
-    setFeedback(mensaje ? { nivel, mensaje } : null);
+  const alExito = (mensaje: string, nivel: 'success' | 'info' | 'warning' = 'success', en: Sitio = 'arriba', deshacer = false) => {
+    setFeedback(mensaje ? { nivel, mensaje, en, deshacer } : null);
     window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
     avisarPosicionesCambiadas();
     void cargar(true);
   };
 
-  const alError = (mensaje: string) => {
-    setFeedback({ nivel: 'error', mensaje });
+  const alError = (mensaje: string, en: Sitio = 'arriba') => {
+    setFeedback({ nivel: 'error', mensaje, en });
   };
 
   const cerrarDesdeAlerta = async (a: AlertaSalidaPos, precio: number) => {
@@ -634,7 +645,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   };
 
   /** Suma la parte a la posición. Devuelve el motivo si falla, para mostrarlo en la propia tarjeta. */
-  const entreParte = async (a: AvisoParteEntrada, acciones: number, precio: number): Promise<string | null> => {
+  const entreParte = async (a: AvisoParteEntrada, acciones: number, precio: number, en: Sitio = 'arriba'): Promise<string | null> => {
     setOcupadoAccion(true);
     try {
       const r = await registrarPosicion({
@@ -650,7 +661,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
         entrada_ts: a.ficticia && datos?.replay_ts_iso ? datos.replay_ts_iso : null,
         permitir_fuera_mercado: true,
       });
-      alExito(r.mensaje, 'success');
+      alExito(r.mensaje, 'success', en);
       return null;
     } catch (e) {
       return e instanceof Error ? e.message : 'No se pudo sumar la parte a la posición.';
@@ -663,13 +674,13 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
     ? (datos.limite_diario.motivos ?? []).join(' · ') || 'no abras más operaciones hoy'
     : null;
 
-  const descartarParte = async (a: AvisoParteEntrada) => {
+  const descartarParte = async (a: AvisoParteEntrada, en: Sitio = 'arriba') => {
     setOcupadoAccion(true);
     try {
       const r = await terminarEntradaApi(a.id);
-      alExito(r.mensaje, 'info');
+      alExito(r.mensaje, 'info', en);
     } catch (e) {
-      alError(e instanceof Error ? e.message : 'No se pudo terminar la entrada.');
+      alError(e instanceof Error ? e.message : 'No se pudo terminar la entrada.', en);
     } finally {
       setOcupadoAccion(false);
     }
@@ -692,7 +703,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
     try {
       const r = await ignorarAlertaPosicion(a.id, {
         nivel: a.nivel_ignorar,
-        hasta_ts: a.ultima_vela_ts || null,
+        hasta_ts: a.hasta_ts_ignorar || a.ultima_vela_ts || null,
       });
       alExito(r.mensaje, 'info');
     } catch (e) {
@@ -709,9 +720,21 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
       const r = await eliminarPosicionesAbiertasApi(idsAbVisibles, true);
       setIdsAbSel([]);
       setConfirmarBorrarAb(false);
-      alExito(r.mensaje, 'info');
+      alExito(r.mensaje, 'info', 'arriba', r.deshacer);
     } catch (e) {
       alError(e instanceof Error ? e.message : 'No se pudieron borrar las posiciones.');
+    } finally {
+      setOcupadoAccion(false);
+    }
+  };
+
+  const deshacerBorrado = async (en: Sitio) => {
+    setOcupadoAccion(true);
+    try {
+      const r = await deshacerBorradoApi();
+      alExito(r.mensaje, r.aviso ? 'warning' : 'success', en);
+    } catch (e) {
+      alError(e instanceof Error ? e.message : 'No se pudo recuperar la posición.', en);
     } finally {
       setOcupadoAccion(false);
     }
@@ -756,6 +779,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   const totalPag = Math.max(1, Math.ceil(cerradasVista.length / porPag));
   const pagSegura = Math.min(pagCerr, totalPag);
   const filasPag: FilaPos[] = cerradasVista.slice((pagSegura - 1) * porPag, pagSegura * porPag);
+  const opcionesPortafolio = d?.opciones_portafolios ?? [];
   const opcionesTickers = useMemo(() => [...new Set([...(d?.opciones_tickers ?? []), ...filtros.tickers])].sort(), [d, filtros.tickers]);
   const cacheCtx = useTickerCache();
   const tickersCacheVivos =
@@ -800,6 +824,18 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   // El cierre del día es de las operaciones intradía: en 4h, 1D y 1W no sale.
   const eod = MARCOS_INTRADIA.includes(marco) ? datos?.eod : undefined;
 
+  const aviso = feedback ? (
+    <Alert color={COLOR_FEEDBACK[feedback.nivel]} variant="light" withCloseButton closeButtonLabel="Cerrar aviso" onClose={() => setFeedback(null)}>
+      {feedback.mensaje}
+      {feedback.deshacer ? (
+        <Button size="compact-xs" variant="default" ml="xs" loading={ocupadoAccion} onClick={() => void deshacerBorrado(feedback.en)}>
+          ↩️ Deshacer
+        </Button>
+      ) : null}
+    </Alert>
+  ) : null;
+  const avisoGestion = feedback?.en === 'gestion' ? aviso : null;
+
   return (
     <Stack gap="sm">
       <Group justify="space-between" align="center">
@@ -807,16 +843,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
         {cargando ? <Loader size="xs" /> : null}
       </Group>
 
-      {feedback ? (
-        <Alert
-          color={COLOR_FEEDBACK[feedback.nivel]}
-          variant="light"
-          withCloseButton
-          onClose={() => setFeedback(null)}
-        >
-          {feedback.mensaje}
-        </Alert>
-      ) : null}
+      {avisoGestion ? null : aviso}
 
       {error ? (
         <Alert color="red" variant="light" title="No se pudo cargar">
@@ -906,7 +933,15 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
             </Text>
           ))}
 
-          <Title order={5}>📌 Posiciones Abiertas</Title>
+          <Group justify="space-between" align="center" gap="xs">
+            <Title order={5}>📌 Posiciones Abiertas</Title>
+            {/* Mientras el aviso del borrado está a la vista, el botón va en él. */}
+            {datos.borrado_deshacer && !feedback?.deshacer ? (
+              <Button size="compact-xs" variant="subtle" color="gray" loading={ocupadoAccion} onClick={() => void deshacerBorrado('arriba')}>
+                ↩️ Deshacer borrado: {datos.borrado_deshacer}
+              </Button>
+            ) : null}
+          </Group>
           {datos.abiertas.length ? (
             <Stack gap="sm">
               <MenuTabla
@@ -944,13 +979,13 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                 {idsAbVisibles.length > 0 ? (
                   <Checkbox
                     size="xs"
-                    label={`Confirmo borrar permanentemente ${idsAbVisibles.length} posición(es) abierta(s) seleccionada(s) (sin registrar en el diario)`}
+                    label={`Confirmo borrar ${idsAbVisibles.length} posición(es) abierta(s) seleccionada(s) (sin registrar en el diario)`}
                     checked={confirmarBorrarAb}
                     onChange={(e) => setConfirmarBorrarAb(e.currentTarget.checked)}
                   />
                 ) : (
                   <Text size="xs" c="dimmed">
-                    Marca una o varias filas en la tabla superior para borrarlas permanentemente (sin registrar en el diario).
+                    Marca una o varias filas en la tabla superior para borrarlas (sin registrar en el diario).
                   </Text>
                 )}
                 <Button
@@ -1050,16 +1085,22 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                 ocupadoParte={ocupadoAccion}
                 limiteDiario={motivoLimite}
                 portafolios={datos.portafolios}
-                onEntreParte={entreParte}
-                onDescartarParte={(av) => void descartarParte(av)}
-                onExito={(msg) => alExito(msg, 'success')}
-                onError={alError}
+                aviso={avisoGestion}
+                onElegir={() => avisoGestion && setFeedback(null)}
+                onEntreParte={(av, acciones, precio) => entreParte(av, acciones, precio, 'gestion')}
+                onDescartarParte={(av) => void descartarParte(av, 'gestion')}
+                onExito={(msg, deshacer) => alExito(msg, deshacer ? 'info' : 'success', 'gestion', deshacer)}
+                onError={(msg) => alError(msg, 'gestion')}
               />
             </Stack>
           ) : (
-            <Alert variant="light">
-              No tienes posiciones abiertas en este momento. Puedes registrar una abajo desde una señal del radar o de forma manual.
-            </Alert>
+            <>
+              {/* Al cerrar la última, la gestión desaparece y su aviso se queda en su sitio. */}
+              {avisoGestion}
+              <Alert variant="light">
+                No tienes posiciones abiertas en este momento. Puedes registrar una abajo desde una señal del radar o de forma manual.
+              </Alert>
+            </>
           )}
 
           <Divider my="xs" />
@@ -1186,6 +1227,17 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                   clearable
                   w={300}
                 />
+                {/* Solo si sirve para separar algo: con todas las operaciones de la misma clase no hay qué elegir. */}
+                {opcionesPortafolio.length > 1 ? (
+                  <Select
+                    label="Portafolio:"
+                    data={[{ value: '', label: 'Todas las operaciones' }, ...opcionesPortafolio]}
+                    value={opcionesPortafolio.some((o) => o.value === filtros.portafolio) ? filtros.portafolio : ''}
+                    onChange={(v) => cambiar({ portafolio: v ?? '' })}
+                    allowDeselect={false}
+                    w={260}
+                  />
+                ) : null}
               </Group>
               {d.rango_invertido ? (
                 <Alert color="yellow" variant="light">
@@ -1212,6 +1264,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                   </SimpleGrid>
                   <AnalisisDiario est={d.estadisticas} capital={d.capital} />
                   <CurvaGanancia puntos={d.curva} parcial={d.capital?.parcial} conSpy />
+                  <PortafoliosCerrados filas={d.portafolios_cerrados ?? []} elegido={filtros.portafolio} onElegir={(portafolio) => cambiar({ portafolio })} />
                   <MenuTabla
                     tablaKey="pos_cerradas"
                     columnas={sectorCerradas.columnas(colsCerradas)}

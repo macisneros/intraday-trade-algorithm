@@ -267,7 +267,6 @@ export function SeccionNotificaciones({
   const sinAjustes = (meta?.marcos_sin_ajustes ?? []).filter((x) => vigilados.includes(x));
 
   const alertarSenales = Boolean(m.ntfy_alertar_senales ?? true);
-  const deshabAlcance = deshabMarco || !alertarSenales;
   const alcanceSenal = String(m.ntfy_alcance ?? 'General');
   const tipoSenal = String(m.ntfy_tipo_senal ?? 'Ambas');
   const reglas = (m.ntfy_reglas_tickers as Record<string, string> | undefined) ?? {};
@@ -323,7 +322,7 @@ export function SeccionNotificaciones({
 
   usePrecargarCache(`ntfy_ambas_${marco}`, {
     opciones: disponibles,
-    disabled: deshabAlcance || alcanceSenal !== 'Activos específicos',
+    disabled: deshabMarco || alcanceSenal !== 'Activos específicos',
     onAplicar: (tks) => actualizarCaja('Ambas', tks),
   });
   usePrecargarCache(`ntfy_mov_${marco}`, {
@@ -588,7 +587,6 @@ export function SeccionNotificaciones({
         </>
       )}
 
-      <Divider />
       <Ayuda
         texto={`Avisa cuando un activo pasa a COMPRA o VENTA en ${marco}. Cada marco vigilado decide si avisa sus señales; los activos y el tipo de abajo son solo para este aviso.`}
       >
@@ -599,114 +597,115 @@ export function SeccionNotificaciones({
           onChange={(e) => onCambioMarco({ ntfy_alertar_senales: e.currentTarget.checked })}
         />
       </Ayuda>
-      <Radio.Group
-        label="Enviar notificaciones a:"
-        aria-label={`Enviar notificaciones a (${marco})`}
-        value={alcanceSenal}
-        onChange={(v) => onCambioMarco({ ntfy_alcance: v })}
-        size="xs"
-        name={`ntfy_alc_senal_${marco}`}
-      >
-        <Stack gap={4} mt={4}>
-          {ALCANCES_AVISO.map((op) => (
-            <Radio key={op} value={op} label={op} size="xs" disabled={deshabAlcance} />
-          ))}
-        </Stack>
-      </Radio.Group>
-
-      {alcanceSenal === POR_SECTOR ? (
-        <SelectorSectores
-          tickers={radar}
-          sectores={(m.ntfy_sectores as string[] | undefined) ?? []}
-          onCambio={(v) => onCambioMarco({ ntfy_sectores: v })}
-          disabled={deshabAlcance}
-          ariaLabel={`Sectores (${marco})`}
-          detalle
-        />
-      ) : null}
       {alertarSenales && (
-        <AvisoSinActivos alcance={alcanceSenal} tickers={Object.keys(reglas)} favoritos={favoritos} vivos={radar} />
-      )}
-      {alcanceSenal === 'Activos específicos' ? (
-        <Stack gap={6}>
-          <Group gap={6} align="flex-end" wrap="nowrap">
-            <MultiSelect
-              label="Solo COMPRA:"
-              data={Array.from(new Set([...disponibles, ...soloCompra]))}
-              value={soloCompra}
-              onChange={(v) => actualizarCaja('Solo COMPRA', v)}
-              searchable
+        <>
+          <Radio.Group
+            label="Enviar notificaciones a:"
+            aria-label={`Enviar notificaciones a (${marco})`}
+            value={alcanceSenal}
+            onChange={(v) => onCambioMarco({ ntfy_alcance: v })}
+            size="xs"
+            name={`ntfy_alc_senal_${marco}`}
+          >
+            <Stack gap={4} mt={4}>
+              {ALCANCES_AVISO.map((op) => (
+                <Radio key={op} value={op} label={op} size="xs" disabled={deshabMarco} />
+              ))}
+            </Stack>
+          </Radio.Group>
+
+          {alcanceSenal === POR_SECTOR ? (
+            <SelectorSectores
+              tickers={radar}
+              sectores={(m.ntfy_sectores as string[] | undefined) ?? []}
+              onCambio={(v) => onCambioMarco({ ntfy_sectores: v })}
+              disabled={deshabMarco}
+              ariaLabel={`Sectores (${marco})`}
+              detalle
+            />
+          ) : null}
+          <AvisoSinActivos alcance={alcanceSenal} tickers={Object.keys(reglas)} favoritos={favoritos} vivos={radar} />
+          {alcanceSenal === 'Activos específicos' ? (
+            <Stack gap={6}>
+              <Group gap={6} align="flex-end" wrap="nowrap">
+                <MultiSelect
+                  label="Solo COMPRA:"
+                  data={Array.from(new Set([...disponibles, ...soloCompra]))}
+                  value={soloCompra}
+                  onChange={(v) => actualizarCaja('Solo COMPRA', v)}
+                  searchable
+                  size="xs"
+                  disabled={deshabMarco}
+                  style={{ flex: 1 }}
+                />
+                <BotonCargarCache
+                  opciones={disponibles}
+                  disabled={deshabMarco}
+                  onCargar={(tks) => actualizarCaja('Solo COMPRA', tks)}
+                  ariaLabel="Cargar Solo COMPRA desde caché"
+                />
+              </Group>
+              <Group gap={6} align="flex-end" wrap="nowrap">
+                <MultiSelect
+                  label="Solo VENTA:"
+                  data={Array.from(new Set([...disponibles, ...soloVenta]))}
+                  value={soloVenta}
+                  onChange={(v) => actualizarCaja('Solo VENTA', v)}
+                  searchable
+                  size="xs"
+                  disabled={deshabMarco}
+                  style={{ flex: 1 }}
+                />
+                <BotonCargarCache
+                  opciones={disponibles}
+                  disabled={deshabMarco}
+                  onCargar={(tks) => actualizarCaja('Solo VENTA', tks)}
+                  ariaLabel="Cargar Solo VENTA desde caché"
+                />
+              </Group>
+              <Group gap={6} align="flex-end" wrap="nowrap">
+                <MultiSelect
+                  label="Ambas:"
+                  data={Array.from(new Set([...disponibles, ...ambas]))}
+                  value={ambas}
+                  onChange={(v) => actualizarCaja('Ambas', v)}
+                  searchable
+                  size="xs"
+                  disabled={deshabMarco}
+                  style={{ flex: 1 }}
+                />
+                <BotonCargarCache
+                  opciones={disponibles}
+                  disabled={deshabMarco}
+                  onCargar={(tks) => actualizarCaja('Ambas', tks)}
+                  ariaLabel="Cargar Ambas desde caché"
+                />
+              </Group>
+              {avisoDuplicado && (
+                <Alert color="yellow" variant="light" p="xs">
+                  <Text size="xs">{avisoDuplicado}</Text>
+                </Alert>
+              )}
+            </Stack>
+          ) : (
+            <Radio.Group
+              label="Tipo de señal a notificar:"
+              aria-label={`Tipo de señal a notificar (${marco})`}
+              value={tipoSenal}
+              onChange={(v) => onCambioMarco({ ntfy_tipo_senal: v })}
               size="xs"
-              disabled={deshabAlcance}
-              style={{ flex: 1 }}
-            />
-            <BotonCargarCache
-              opciones={disponibles}
-              disabled={deshabAlcance}
-              onCargar={(tks) => actualizarCaja('Solo COMPRA', tks)}
-              ariaLabel="Cargar Solo COMPRA desde caché"
-            />
-          </Group>
-          <Group gap={6} align="flex-end" wrap="nowrap">
-            <MultiSelect
-              label="Solo VENTA:"
-              data={Array.from(new Set([...disponibles, ...soloVenta]))}
-              value={soloVenta}
-              onChange={(v) => actualizarCaja('Solo VENTA', v)}
-              searchable
-              size="xs"
-              disabled={deshabAlcance}
-              style={{ flex: 1 }}
-            />
-            <BotonCargarCache
-              opciones={disponibles}
-              disabled={deshabAlcance}
-              onCargar={(tks) => actualizarCaja('Solo VENTA', tks)}
-              ariaLabel="Cargar Solo VENTA desde caché"
-            />
-          </Group>
-          <Group gap={6} align="flex-end" wrap="nowrap">
-            <MultiSelect
-              label="Ambas:"
-              data={Array.from(new Set([...disponibles, ...ambas]))}
-              value={ambas}
-              onChange={(v) => actualizarCaja('Ambas', v)}
-              searchable
-              size="xs"
-              disabled={deshabAlcance}
-              style={{ flex: 1 }}
-            />
-            <BotonCargarCache
-              opciones={disponibles}
-              disabled={deshabAlcance}
-              onCargar={(tks) => actualizarCaja('Ambas', tks)}
-              ariaLabel="Cargar Ambas desde caché"
-            />
-          </Group>
-          {avisoDuplicado && (
-            <Alert color="yellow" variant="light" p="xs">
-              <Text size="xs">{avisoDuplicado}</Text>
-            </Alert>
+              name={`ntfy_tipo_senal_${marco}`}
+            >
+              <Group gap="sm" mt={4}>
+                {TIPOS_SENAL.map((op) => (
+                  <Radio key={op} value={op} label={op} size="xs" disabled={deshabMarco} />
+                ))}
+              </Group>
+            </Radio.Group>
           )}
-        </Stack>
-      ) : (
-        <Radio.Group
-          label="Tipo de señal a notificar:"
-          aria-label={`Tipo de señal a notificar (${marco})`}
-          value={tipoSenal}
-          onChange={(v) => onCambioMarco({ ntfy_tipo_senal: v })}
-          size="xs"
-          name={`ntfy_tipo_senal_${marco}`}
-        >
-          <Group gap="sm" mt={4}>
-            {TIPOS_SENAL.map((op) => (
-              <Radio key={op} value={op} label={op} size="xs" disabled={deshabAlcance} />
-            ))}
-          </Group>
-        </Radio.Group>
+        </>
       )}
 
-      <Divider />
       <Ayuda
         texto={
           `Avisa cuando una acción sube o cae al menos el porcentaje que elijas, medido en ${marco}. Se mide en cada marco ` +

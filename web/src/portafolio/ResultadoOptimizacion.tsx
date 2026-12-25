@@ -6,8 +6,8 @@ import { TablaRadar } from '../radar/TablaRadar';
 import { esVenta, repartoDeAhora, type DatosActivos } from './ahora';
 import { AYUDAS, COLS_COMPARACION, columnasPortafolio, fmtDinero, medida, sinDireccionUnica } from './formato';
 import { GraficoReparto } from './GraficoReparto';
-import { cuantas, lasMismas, tickersConPeso, type Partes } from './partes';
-import { comprasSinProponer, seguir, type CompraPropuesta } from './seguimiento';
+import type { Partes } from './partes';
+import { comprasSinProponer, opcionesPartes, seguir, type CompraPropuesta, type OpcionesPartes, type Seguimiento } from './seguimiento';
 
 const pct = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} %`;
 
@@ -29,11 +29,11 @@ function Prueba({ p }: { p: NonNullable<OptimizacionResponse['prueba']> }) {
   );
 }
 
-/** Lo que hace falta para decidir o para comprar, pero no para ver un portafolio ya guardado. */
-const SOLO_AL_CONSTRUIR = ['Precio', 'Precio al capturar', 'SL', 'TP', 'Riesgo $'];
+/** Son de cada compra, no del reparto: se ven en «Registrar compras». */
+const DE_CADA_COMPRA = ['Precio', 'Precio al capturar', 'SL', 'TP', 'Riesgo $'];
 
 /** ⚖️ El reparto óptimo y qué mejora. Lo usan el menú de optimizar y sus capturas. `accion` va junto al título.
- * El precio y el Stop son los de `ahora`; `capital`, el del portafolio guardado. */
+ * El precio y el Stop son los de `ahora`; `capital`, el dinero que se reparte. */
 export function ResultadoOptimizacion({
   r,
   ahora,
@@ -48,32 +48,28 @@ export function ResultadoOptimizacion({
   ahora: PortafolioResponse | null;
   capital?: number | null;
   activos?: DatosActivos;
-  /** En cuántas compras se entra: la tabla enseña lo de cada una. */
+  /** En cuántas compras se entra en cada activo de un guardado: cuenta para «Qué hacer». */
   partes?: Partes;
   /** Solo en los guardados: la tabla enseña el total, con lo que ya tienes y qué hacer para llegar a estos pesos. Pinta junto
-   * al título lo que se puede hacer con lo que toca comprar o, si no toca nada o no se sabe, con todos sus activos. */
-  seguimiento?: (compras: CompraPropuesta[]) => ReactNode;
+   * al título lo que se puede hacer con lo que toca comprar o, si no se sabe cuánto, con todos sus activos; con todo comprado, nada. `suyo`: cómo va el portafolio, null si no se sabe. */
+  seguimiento?: (compras: CompraPropuesta[], suyo: Seguimiento | null) => ReactNode;
   accion?: ReactNode;
-  /** Columna de más junto al ticker, para cambiar algo de cada activo. */
-  columna?: ComponentProps<typeof TablaRadar>['accion'];
+  /** Columna de más, para cambiar algo de cada activo. `opciones`: las formas de contar unas partes nuevas. */
+  columna?: (opciones: (ticker: string, n: number) => OpcionesPartes | null) => NonNullable<ComponentProps<typeof TablaRadar>['accion']>;
 }) {
-  const n = seguimiento ? 1 : partes;
-  const de = (f: { Ticker?: unknown }) => cuantas(n, String(f.Ticker));
-  const mismas = lasMismas(n, tickersConPeso(r.filas));
-  const porPartes = mismas !== 1;
-  const { columnas: todas, filas, total, monto, sinLlegar, sobran } = repartoDeAhora(r, ahora, capital, activos, n);
+  const { columnas: todas, filas, total, monto } = repartoDeAhora(r, ahora, capital, activos);
   // Con la dirección con la que se guardó: el veredicto de ahora puede ser otro.
   const conLado = filas.map((f, i) => ({ ...f, Dirección: esVenta(r.filas[i]) ? 'Venta' : 'Compra' }));
   const conPosiciones = seguimiento && ahora ? seguir(conLado, ahora, monto, partes) : null;
-  const compras = conPosiciones?.compras.length ? conPosiciones.compras : ahora ? comprasSinProponer(conLado, ahora, partes) : [];
+  const compras = conPosiciones?.completo ? [] : conPosiciones?.compras.length ? conPosiciones.compras : ahora ? comprasSinProponer(conLado, ahora, partes) : [];
   const enTabla = conPosiciones?.filas ?? filas;
-  // Sin la señal: no decide el reparto. En los guardados, solo el reparto y qué falta: lo demás está en «Registrar compras».
-  const fuera = ['Veredicto', 'Confluencia', ...(seguimiento ? SOLO_AL_CONSTRUIR : []), ...(conPosiciones ? ['Acciones'] : [])];
+  const deMas = columna?.((t, n) => (conPosiciones && ahora ? opcionesPartes(conLado, ahora, monto, partes, t, n) : null));
+  // Sin la señal, que no decide el reparto. Al construir, el dinero de cada uno ya está junto al gráfico. Las acciones solo si no hay otro sitio donde verlas: un guardado sin datos de ahora.
+  const fuera = ['Veredicto', 'Confluencia', ...DE_CADA_COMPRA, ...(seguimiento ? [] : ['Monto $']), ...(!seguimiento || conPosiciones ? ['Acciones'] : [])];
+  // Lo que quieres tener, lo que tienes y lo que falta; detrás, los datos de cada activo.
   const columnas = todas.filter((c) => !fuera.includes(c)).flatMap((c) =>
-    conPosiciones && c === 'Peso óptimo' ? [c, 'Tienes', 'Qué hacer'] : [c],
+    conPosiciones && c === (todas.includes('Monto $') ? 'Monto $' : 'Peso óptimo') ? [c, 'Tienes', 'Qué hacer'] : [c],
   );
-  // El gráfico es del portafolio entero, no de una parte.
-  const enGrafico = porPartes ? filas.map((f) => ({ ...f, 'Monto $': typeof f['Monto $'] === 'number' ? f['Monto $'] * de(f) : null })) : filas;
   const optimo = r.comparacion[0] ?? {};
   // Si los límites solo dejan un reparto, los demás dan lo mismo: no se repiten.
   const otros = r.comparacion.slice(1).filter((o) => COLS_COMPARACION.some((id) => medida(o, id) !== medida(optimo, id)));
@@ -83,7 +79,7 @@ export function ResultadoOptimizacion({
     <Stack gap="sm">
       <Group justify="space-between" wrap="wrap">
         <Text fw={600}>⚖️ Cuánto poner en cada activo</Text>
-        {seguimiento ? seguimiento(compras) : accion}
+        {seguimiento ? seguimiento(compras, conPosiciones) : accion}
       </Group>
       {r.sin_margen ? (
         <Alert color="yellow" variant="light" p="xs">
@@ -98,20 +94,21 @@ export function ResultadoOptimizacion({
           </Text>
         </Alert>
       ) : null}
-      <GraficoReparto filas={enGrafico} meses={r.meses} />
+      <GraficoReparto filas={filas} meses={r.meses} />
       <TablaRadar
-        columnas={columnasPortafolio(sinDireccionUnica(columnas, enTabla), porPartes)}
+        columnas={columnasPortafolio(sinDireccionUnica(columnas, enTabla))}
         filas={enTabla}
         avisosTicker={ahora?.resultados}
         umbralEspacioPct={50}
         umbralEspacioAtr={1.5}
         etiqueta="Reparto óptimo"
-        accion={columna}
+        // Donde toca vender no hay partes que elegir.
+        accion={deMas && conPosiciones ? { ...deMas, celda: (t) => (conPosiciones.pasados.includes(t) ? '-' : deMas.celda(t)) } : deMas}
         tickerAlGrafico
       />
       {total ? (
         <Text size="sm">
-          {seguimiento ? 'Con todo comprado inviertes' : !porPartes ? 'Comprando esas acciones inviertes' : mismas ? 'En cada parte inviertes' : 'En la primera parte de cada uno inviertes'}{' '}
+          {seguimiento ? 'Al completarlo tendrás invertidos' : 'En total inviertes'}{' '}
           <b>{fmtDinero(total.inversion)}</b>
           {seguimiento ? '' : ` de los ${fmtDinero(total.monto)} a repartir`}
           {total.riesgo !== null ? (
@@ -121,19 +118,18 @@ export function ResultadoOptimizacion({
               {total.pct !== null ? ` (${total.pct.toFixed(2)}% de la cuenta)` : ''}
             </>
           ) : null}
-          .{sobran ? ' Las acciones sueltas que faltan, en las últimas partes.' : ''}
+          .
         </Text>
       ) : null}
-      {sinLlegar.length ? (
-        <Alert color="yellow" variant="light" p="xs">
-          <Text size="sm">
-            No llega para una acción en cada parte de <b>{sinLlegar.join(', ')}</b>: compra las que tocan de una en una, o ponles menos partes.
-          </Text>
-        </Alert>
+      {conPosiciones?.deMas ? (
+        <Text size="sm" c="yellow">
+          Has puesto <b>{fmtDinero(conPosiciones.deMas)}</b> más que el capital de este portafolio ({fmtDinero(monto)}). Si es a propósito, súbelo arriba con ✏️.
+        </Text>
       ) : null}
-      {ahora && !ahora.gestion_riesgo_activa && !seguimiento ? (
-        <Text size="xs" c="dimmed">
-          Activa 💼 Gestión de Riesgo para elegir en cuántas partes entrar y ver cuánto dinero, cuántas acciones, SL, TP y riesgo tocan a cada activo.
+      {conPosiciones?.noCabe && !conPosiciones.deMas ? (
+        <Text size="sm" c="yellow">
+          Las compras están ajustadas a los <b>{fmtDinero(conPosiciones.libre)}</b> que le quedan por invertir a este portafolio; para llegar a todos los pesos harían falta <b>{fmtDinero(conPosiciones.noCabe)}</b>.{' '}
+          {conPosiciones.vender.length ? `Cuando vendas lo que sobra de ${conPosiciones.vender.join(', ')} y lo apuntes en Posiciones, subirán solas.` : 'Si quieres llegar, sube su capital arriba con ✏️.'}
         </Text>
       ) : null}
       {r.avisos.map((a) => (

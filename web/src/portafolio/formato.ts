@@ -3,16 +3,16 @@ import { formatearCelda } from '../radar/formato';
 
 const FORMATOS: Record<string, string> = {
   Confluencia: '%+.2f',
-  Precio: '$%.2f',
-  'Precio al capturar': '$%.2f',
-  'Inversión $': '$%.2f',
-  SL: '$%.2f',
-  TP: '$%.2f',
-  'Riesgo $': '$%.2f',
+  Precio: '$%,.2f',
+  'Precio al capturar': '$%,.2f',
+  'Inversión $': '$%,.2f',
+  SL: '$%,.2f',
+  TP: '$%,.2f',
+  'Riesgo $': '$%,.2f',
   'Peso del riesgo': '%.0f %',
   'Peso óptimo': '%.1f %',
   Tienes: '%.1f %',
-  'Monto $': '$%.2f',
+  'Monto $': '$%,.2f',
   'Aporte al riesgo': '%.1f %',
   'Rend. anual': '%+.1f %',
   Volatilidad: '%.1f %',
@@ -70,9 +70,9 @@ export const AYUDAS: Record<string, string> = {
     'que tienes guardado en ella (capital, riesgo por operación y Stop).',
   'Peso óptimo': 'Parte del dinero que toca al activo según el objetivo elegido.',
   Tienes:
-    'Parte del capital del portafolio que ya tienes en este activo. Solo cuentan las posiciones de este portafolio: las que apuntas con «📝 Registrar compras» y las que le enlazas.',
+    'Parte del portafolio que ya tienes en este activo, a su precio de ahora y contando el dinero que queda por poner. Solo cuentan las posiciones de este portafolio: las que apuntas con «📝 Registrar compras» y las que le enlazas.',
   'Qué hacer':
-    'Qué comprar o vender, al precio de ahora, para tener el peso que guardaste del capital del portafolio. Solo avisa si te alejas más de 5 puntos (o de una cuarta parte del peso, si es pequeño): ajustar por menos cuesta más de lo que aporta. **Vendiste** (o **Recompraste**): saliste de esas acciones, por el Stop o por tu cuenta, y no te pide volver a entrar; si vuelves a comprar, lo tiene en cuenta otra vez. **Sobra** es una posición suya de un activo al que el reparto no le da dinero. No abre ni cierra nada.',
+    'Qué comprar o vender, al precio de ahora, para tener el peso que guardaste del capital del portafolio. Las compras se ajustan al dinero que de verdad queda por invertir: si no llega para todas, suben al vender lo que sobra; **No alcanza todavía** es que a ese activo no le toca nada hasta entonces. Solo avisa si te alejas más de 5 puntos (o de una cuarta parte del peso, si es pequeño): ajustar por menos cuesta más de lo que aporta. **Vendiste** (o **Recompraste**): saliste de esas acciones, por el Stop o por tu cuenta, y no te pide volver a entrar; si vuelves a comprar, lo tiene en cuenta otra vez. **Sobra** es una posición suya de un activo al que el reparto no le da dinero. No abre ni cierra nada.',
   'Monto $': 'Dinero que le toca, según su peso, del capital del portafolio.',
   'Aporte al riesgo': 'Parte de los vaivenes del portafolio óptimo que viene de este activo. En negativo, los reduce.',
   'Rend. anual': 'Rendimiento medio al año en el histórico, sin comisiones. En una VENTA es positivo si el activo bajó.',
@@ -152,13 +152,10 @@ const UN_ANO = ' (1 año)';
 export const datoCriterio = (id: string) => (DEL_ANO.includes(id) ? id + UN_ANO : id);
 const AYUDA_ANO = ' Del último año: es con lo que se eligen los activos, y no cambia con el «Histórico» de ⚖️ Optimizar.';
 
-const POR_PARTE = ['Monto $', 'Acciones', 'Riesgo $'];
-
-export function columnasPortafolio(ids: string[], porPartes = false): ColumnaRadar[] {
-  const etiqueta = (id: string) => `${ETIQUETAS[id] ?? id}${porPartes && POR_PARTE.includes(id) ? ' por parte' : ''}`;
+export function columnasPortafolio(ids: string[]): ColumnaRadar[] {
   return ids.map((id) => {
     const base = id.replace(UN_ANO, '');
-    return { id, etiqueta: etiqueta(id), ayuda: (AYUDAS[base] ?? '') + (base === id ? '' : AYUDA_ANO), formato: FORMATOS[base] ?? null };
+    return { id, etiqueta: ETIQUETAS[id] ?? id, ayuda: (AYUDAS[base] ?? '') + (base === id ? '' : AYUDA_ANO), formato: FORMATOS[base] ?? null };
   });
 }
 

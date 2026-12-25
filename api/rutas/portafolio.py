@@ -21,10 +21,10 @@ from api.esquemas import PortafolioResponse, SectoresResponse
 from api.lectura_segura import leer_con_reintento, leer_paquete_datos_vivo_seguro
 from api.rutas.ajustes import _exigir_origen_local
 from api.rutas.portafolio_analisis import OptimizarBody, cierres_diarios, preparar_analisis
-from api.rutas.portafolio_seguimiento import _en_replay, lo_que_tienes, ultimo_precio
+from api.rutas.portafolio_seguimiento import _en_replay, capital_minimo, captura_sin_cerrar, lo_que_tienes, precio_actual, ultimo_precio
 from api.rutas.radar import _cuadro_de_marco, _silenciar_avisos_streamlit, _unir_marcos
 from api.seguridad import sanear_json
-from nucleo import calendario_resultados, capturas_portafolio, criterios_portafolio, motor_estado, optimizar_portafolio
+from nucleo import calendario_resultados, capturas_portafolio, criterios_portafolio, motor_estado, optimizar_portafolio, seguimiento_portafolio
 from nucleo import portafolio_sectores as ps
 
 router = APIRouter(prefix="/api", tags=["portafolio"])
@@ -129,7 +129,7 @@ def obtener_portafolio_ahora(
         d.gestion_riesgo_activa = bool(params.get("gestion_riesgo_activa", True))
         d.fraccionadas = bool(params.get("permitir_fraccionadas", False))
         d.capital = float(params.get("capital") or 0.0)
-        suyo = lo_que_tienes(captura, {(t, v == "VENTA") for t, v in lado.items()}, datos, d.marco, d.capital)
+        suyo = lo_que_tienes(captura, {(t, v == "VENTA") for t, v in lado.items()}, datos, d.capital)
         for k, v in sanear_json(suyo).items():
             setattr(d, k, v)
     return d
@@ -137,10 +137,14 @@ def obtener_portafolio_ahora(
 
 @router.get("/portafolio/capturas")
 def obtener_capturas(limite: int = Query(10, ge=1, le=100), desde: int = Query(0, ge=0)) -> dict:
-    """📸 Capturas de portafolios, de la más nueva a la más vieja."""
+    """📸 Capturas de portafolios, de la más nueva a la más vieja, y detrás las cerradas. `abiertas`: los activos en los que aún
+    tiene posiciones (sin ninguna se puede cerrar); `vendidas`: cuántas ventas lleva."""
+    from positions_manager import PositionManager
+
     n = capturas_portafolio.total()
     # Si ya no hay tantas (se borró alguna), la última página que quede.
     desde = min(desde, max(0, (n - 1) // limite * limite))
+    posiciones = leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or []
     return {
         "total": n,
         "desde": desde,
@@ -151,6 +155,8 @@ def obtener_capturas(limite: int = Query(10, ge=1, le=100), desde: int = Query(0
                 "nombre_defecto": capturas_portafolio.nombre_defecto(c),
                 "capital": capturas_portafolio.capital_de(c),
                 "fecha": capturas_portafolio.fecha_ny(c["creada"]),
+                "abiertas": seguimiento_portafolio.abiertas_de(c["id"], posiciones),
+                "vendidas": sum(p["estado"] != "ABIERTA" for p in seguimiento_portafolio.posiciones_de(c["id"], posiciones)),
                 "columnas": [k for k in COLS_FILA if any(k in f for f in c["filas"])],
             }
             for c in capturas_portafolio.listar(limite, desde)
@@ -234,14 +240,16 @@ def renombrar_captura(ident: str, cuerpo: NombreCapturaBody, request: Request) -
 class PartesCapturaBody(BaseModel):
     ticker: str = Field(..., min_length=1, max_length=20)
     partes: int = Field(..., ge=1, le=capturas_portafolio.MAX_PARTES)
+    en_total: bool = False
 
 
 @router.put("/portafolio/capturas/{ident}/partes")
 def cambiar_partes_captura(ident: str, cuerpo: PartesCapturaBody, request: Request) -> dict:
-    """En cuántas partes se entra en ese activo: cada uno puede llevar las suyas."""
+    """En cuántas partes se entra en ese activo: cada uno puede llevar las suyas. `en_total`: contando las compras que ya lleva."""
     _exigir_origen_local(request)
+    captura_sin_cerrar(ident)
     try:
-        esta = capturas_portafolio.cambiar_partes(ident, cuerpo.ticker.strip().upper(), cuerpo.partes)
+        esta = capturas_portafolio.cambiar_partes(ident, cuerpo.ticker.strip().upper(), cuerpo.partes, cuerpo.en_total)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (sqlite3.Error, OSError) as exc:
@@ -257,8 +265,14 @@ class CapitalCapturaBody(BaseModel):
 
 @router.put("/portafolio/capturas/{ident}/capital")
 def cambiar_capital_captura(ident: str, cuerpo: CapitalCapturaBody, request: Request) -> dict:
-    """💰 Con cuánto dinero trabaja ese portafolio. No toca el capital de 💼 Gestión de Riesgo."""
+    """💰 Con cuánto dinero trabaja ese portafolio. No toca el capital de 💼 Gestión de Riesgo.
+
+    No puede ser menos de lo que ya tiene invertido (sin contar lo que pusieron o quitaron sus ventas)."""
     _exigir_origen_local(request)
+    minimo = capital_minimo(ident)
+    if cuerpo.capital < minimo - 0.01:
+        raise HTTPException(status_code=422, detail=f"No puede ser menos de ${minimo:,.2f}: es lo que necesitan las posiciones que ya tiene.")
+    captura_sin_cerrar(ident)
     try:
         esta = capturas_portafolio.cambiar_capital(ident, cuerpo.capital)
     except (sqlite3.Error, OSError) as exc:
@@ -399,7 +413,8 @@ def _portafolio(
         hay = Counter(sectores.get(tk, ps.SIN_SECTOR) for tk in tickers)
         caben = ps.cupos(max_por_sector, por_sector, incluir_indices, hay)
         base["por_sector"] = {s: min(n, hay[s]) for s, n in caben.items()}
-    precios = {tk: ultimo_precio(datos_mtf, tk, marco_ef) for tk in tickers}
+    # Un guardado se compara con tus posiciones: con su mismo precio.
+    precios = {tk: precio_actual(datos_mtf, tk) if id_captura else ultimo_precio(datos_mtf, tk, marco_ef) for tk in tickers}
     params_plan = {**params, "gestion_riesgo_activa": True}
 
     diario = {tk: (datos_mtf.get(tk) or {}).get("1D") for tk in tickers}
@@ -493,7 +508,7 @@ def _portafolio(
         **(
             sanear_json(
                 lo_que_tienes(
-                    id_captura, {(t, v == "VENTA") for t, v in (activos or {}).items()}, datos_mtf, marco_ef, float(params.get("capital") or 0.0)
+                    id_captura, {(t, v == "VENTA") for t, v in (activos or {}).items()}, datos_mtf, float(params.get("capital") or 0.0)
                 )
             )
             if id_captura and not en_replay

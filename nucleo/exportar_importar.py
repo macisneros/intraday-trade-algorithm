@@ -930,6 +930,8 @@ def importar(
                 hecho["senales"] = [s["id"] for s in nuevas]
             if "portafolios" in elegidas:
                 hecho["portafolios"] = capturas_portafolio.importar(planes["portafolios"][1])
+            # Uno cerrado no puede tener nada abierto.
+            capturas_portafolio.reabrir(*(p["portafolio_id"] for p in PositionManager.cargar_posiciones() if p.get("portafolio_id") and p["estado"] == "ABIERTA"))
             if "notificaciones" in elegidas:
                 hecho["notificaciones"] = historial_notificaciones.importar(planes["notificaciones"][1])
             if planes.get("chunckies"):

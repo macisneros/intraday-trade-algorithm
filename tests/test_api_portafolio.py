@@ -559,14 +559,25 @@ class TestApiPortafolio(unittest.TestCase):
         pone = lambda t, n, i=c["id"]: self.client.put(f"{ruta}/{i}/partes", json={"ticker": t, "partes": n}).status_code  # noqa: E731
         self.assertEqual([pone(a, 4), pone(b, 3), pone(a, 1), pone("OTRO", 2), pone(a, 13), pone(a, 2, "no-esta")], [200, 200, 200, 422, 422, 404])
         cambiada = self._capturas()["capturas"][0]
-        self.assertEqual(cambiada["optimizacion"], {**c["optimizacion"], "partes_activo": {b: 3}})
+        desde = cambiada["optimizacion"]["partes_desde"]
+        self.assertEqual(cambiada["optimizacion"], {**c["optimizacion"], "partes_activo": {b: 3}, "partes_desde": desde})
+        self.assertIn(b, desde)
+        o = capturas_portafolio._optimizacion({"params": elegido, "resultado": r, "partes_desde": {**desde, "OTRO": desde[b], a: "ayer"}})
+        self.assertEqual(o["partes_desde"], {b: desde[b]})
         self.assertEqual({**cambiada, "optimizacion": None}, {**c, "optimizacion": None})
+        # Contando las compras que ya lleva, sin fecha: valen todas. Los demás activos conservan la suya.
+        r_total = self.client.put(f"{ruta}/{c['id']}/partes", json={"ticker": b, "partes": 3, "en_total": True})
+        self.assertEqual((r_total.status_code, self._capturas()["capturas"][0]["optimizacion"]["partes_desde"]), (200, {a: desde[a]}))
+        self.assertEqual(pone(b, 3), 200)
+        cambiada = self._capturas()["capturas"][0]
         # 💰 Al guardarlo se copia el capital de la gestión; luego va por su cuenta y no toca lo demás.
         self.assertEqual(c["capital"], d["gestion"]["capital"])
         capital = lambda n, i=c["id"], **kw: self.client.put(f"{ruta}/{i}/capital", json={"capital": n}, **kw).status_code  # noqa: E731
         self.assertEqual([capital(n) for n in (0, 0.5, -5, 5_000_001, "x", None)], [422] * 6)
         self.assertEqual([capital(8000, "no-esta"), capital(8000, headers={"Origin": "https://otra.web"}), capital(7500.254)], [404, 403, 200])
-        self.assertEqual(self._capturas()["capturas"][0], {**cambiada, "capital": 7500.25})
+        # El que tenía queda apuntado, para que lo ganado hasta hoy se siga midiendo con él.
+        antes = [{"hasta": pd.Timestamp.now(tz="America/New_York").date().isoformat(), "capital": c["capital"]}]
+        self.assertEqual(self._capturas()["capturas"][0], {**cambiada, "capital": 7500.25, "capital_antes": antes})
         self.assertEqual(capturas_portafolio._normalizar(capturas_portafolio.listar()[0])["capital"], 7500.25)
         self.assertEqual(self.client.get("/api/portafolio").json()["capital"], d["capital"])
         # Al pasarlo a otra instancia se conservan.

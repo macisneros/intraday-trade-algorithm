@@ -214,12 +214,14 @@ def detalle_alerta_salida(ev: dict, marco_activo_cfg: str) -> dict:
         "nivel_ignorar": nivel_ignorar,
         "salida_ts_sugerido": salida_ts_sug,
         "ultima_vela_ts": ult_ts,
+        "hasta_ts_ignorar": (str(ev.get("vela_motor_ts") or "") if es_cond else "") or ult_ts,
         "nota_cierre": nota_cierre,
         "etiqueta_ignorar": (
             "👁️ Mantener abierta (ignorar vela)" if es_cond else "👁️ Mantener abierta (ignorar toque)"
         ),
         "ayuda_ignorar": (
-            "Ignora esta alerta de condición en la vela actual; volverá a avisarte si persiste en una vela nueva."
+            f"Quita esta alerta hasta la siguiente vela de {ev.get('condicion_marco') or ev.get('marco', marco_activo_cfg)}; "
+            "entonces vuelve a salir aquí si se sigue cumpliendo."
             if es_cond
             else "Marca este toque previo como revisado; volverá a avisarte solo si una nueva vela cruza el nivel."
         ),

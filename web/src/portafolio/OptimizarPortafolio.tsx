@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Alert, Button, Group, Loader, Select, Stack, Text, Tooltip } from '@mantine/core';
 import { guardarCapturaPortafolio, optimizarPortafolio } from '../api/cliente';
 import type { OptimizacionResponse, ParametrosOptimizar, PortafolioResponse } from '../api/tipos';
@@ -11,8 +11,6 @@ import { EditorOpiniones } from './EditorOpiniones';
 import { esSimple, gruposObjetivo, LIMITES, OBJETIVOS, PERIODOS, prefsEfectivas, rangosPeso, SIN_GESTION, sinOpiniones, usaTasa } from './optimizar';
 import { ResultadoOptimizacion } from './ResultadoOptimizacion';
 import type { Calculado } from './cambios';
-import { cuantas, tickersConPeso, type Partes } from './partes';
-import { columnaPartes } from './SelectorPartes';
 import { ESPERA_MS } from './useAnalisis';
 
 interface Resultado {
@@ -28,23 +26,20 @@ interface Props {
   /** Lo elegido por el usuario. */
   prefs: Required<ParametrosOptimizar>;
   cambiar: (parcial: Partial<ParametrosOptimizar>) => void;
-  /** En cuántas partes se entra en cada activo; los que no salen, de una vez. */
-  partes: Record<string, number>;
-  cambiarPartes: (p: Record<string, number>) => void;
   onCapturada: () => void;
   /** El reparto a la vista, o null mientras se calcula. */
   onCalculado: (c: Calculado | null) => void;
+  /** Va debajo de la descripción. */
+  aviso?: ReactNode;
 }
 
 /** ⚖️ Qué parte del dinero poner en cada activo del portafolio a la vista (2 o más), según el objetivo elegido. Se calcula solo. */
-export function OptimizarPortafolio({ datos, prefs: elegidas, cambiar, partes: deCadaUno, cambiarPartes, onCapturada, onCalculado }: Props) {
+export function OptimizarPortafolio({ datos, prefs: elegidas, cambiar, onCapturada, onCalculado, aviso }: Props) {
   const gestion = datos.gestion_riesgo_activa;
   const prefs = prefsEfectivas(elegidas, datos);
   const rangos = rangosPeso(prefs, datos.filas.map((f) => String(f.Sector ?? '')));
   const con = `Con ${datos.filas.length} activos`;
   const [res, setRes] = useState<Resultado | null>(null);
-  // Sin 💼 Gestión de Riesgo no hay dinero que partir.
-  const partes: Partes = gestion ? { todos: 1, de: deCadaUno } : 1;
   const [fallo, setFallo] = useState<{ clave: string; texto: string } | null>(null);
 
   // Los precios cambian cada minuto; el resultado solo deja de valer si cambian los activos o lo que elegiste.
@@ -88,7 +83,6 @@ export function OptimizarPortafolio({ datos, prefs: elegidas, cambiar, partes: d
 
   const objetivo = OBJETIVOS.find((o) => o.value === prefs.objetivo) ?? OBJETIVOS[0];
   const r = res?.datos;
-  const dentro = tickersConPeso(r?.filas ?? []);
   return (
     <Stack gap="sm">
       <Text size="xs" c="dimmed">
@@ -96,6 +90,7 @@ export function OptimizarPortafolio({ datos, prefs: elegidas, cambiar, partes: d
         mantienes las posiciones varios días o más; tu Stop solo cuenta en «Mismo riesgo». Se basa en el pasado, que no se repite: no es recomendación de
         inversión.
       </Text>
+      {aviso}
       <Group align="flex-end" gap="sm" wrap="wrap">
         <Tooltip label={renderAyuda(OBJETIVOS.map((o) => `- **${o.label}** · ${o.ayuda}`).join('\n'))} multiline w={420} withArrow openDelay={500} position="top-start">
           <Select
@@ -181,8 +176,8 @@ export function OptimizarPortafolio({ datos, prefs: elegidas, cambiar, partes: d
           <ResultadoOptimizacion
             r={r}
             ahora={datos}
-            partes={partes}
-            columna={gestion ? columnaPartes(partes, dentro, (t, n) => cambiarPartes({ ...deCadaUno, [t]: n })) : undefined}
+            // El que se copia al guardarlo, también con 💼 Gestión de Riesgo apagada.
+            capital={datos.capital}
             activos={{ filas: [...datos.descartados, ...res.portafolio.filas, ...datos.filas], criterios: datos.columnas_criterio ?? [] }}
             accion={
               <BotonCaptura
@@ -190,12 +185,12 @@ export function OptimizarPortafolio({ datos, prefs: elegidas, cambiar, partes: d
                 ayuda={
                   datos.modo_replay
                     ? SIN_CAPTURA_REPLAY
-                    : 'Guarda este reparto y lo que elegiste en 💾 Portafolios, con el capital que tienes ahora en 💼 Gestión de Riesgo. Allí puedes cambiarlo.'
+                    : 'Guarda este reparto y lo que elegiste en 💾 Portafolios, con el capital que tienes ahora en 💼 Gestión de Riesgo. Allí puedes cambiarlo y elegir en cuántas partes entrar.'
                 }
                 desactivado={viejo || Boolean(datos.modo_replay)}
                 guardar={async () => {
                   // Con el marco, los precios y el dinero de ahora: el reparto pudo calcularse hace horas.
-                  await guardarCapturaPortafolio(datos, { params: res.params, resultado: conDineroDeAhora(r, datos), ...(gestion ? { partes_activo: Object.fromEntries(dentro.map((t) => [t, cuantas(partes, t)])) } : {}) });
+                  await guardarCapturaPortafolio(datos, { params: res.params, resultado: conDineroDeAhora(r, datos) });
                   onCapturada();
                 }}
               />

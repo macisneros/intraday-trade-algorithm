@@ -20,7 +20,7 @@ from api.esquemas import PosicionesResponse
 from api.lectura_segura import leer_con_reintento
 from api.rutas.ajustes import _exigir_origen_local
 from api.seguridad import sanear_respuesta
-from nucleo import capital_cuenta, capturas_portafolio, config_persistencia, config_schema, eventos_macro, frente_al_mercado, motor_estado, sesion_bolsa
+from nucleo import capital_cuenta, capturas_portafolio, config_persistencia, config_schema, eventos_macro, frente_al_mercado, motor_estado, posiciones_borradas, sesion_bolsa
 from nucleo.market_service import MarketDataService, _REGEX_TICKER_VALIDO
 from nucleo.posiciones_logica import (
     _estilo_estado_col,
@@ -53,6 +53,7 @@ from positions_manager import (
     TZ_NY,
     PositionManager,
     normalizar_condiciones_cierre,
+    resumir_condiciones_cierre,
 )
 from stop_loss_calculator import es_veredicto_accionable
 
@@ -178,6 +179,7 @@ class EliminarCerradasRequest(EliminarLoteRequest):
 class EditarPosicionCerradaRequest(BaseModel):
     motivo_cierre: str | None = None
     nota: str | None = None
+    precio_entrada: float | None = None
     precio_salida: float | None = None
     capital_cierre: float | None = None
 
@@ -211,8 +213,8 @@ def _exigir_misma_cantidad(pos: dict, tenia: float | None, que: str) -> None:
         )
 
 
-def _error_precio_salida(pos: dict, precio: float, salida_ts, *, descargar: bool = False) -> str:
-    """Motivo si el precio de salida no puede ser real (más de un 50 % lejos del mercado ese día), o "".
+def _error_precio_salida(pos: dict, precio: float, salida_ts, *, descargar: bool = False, operacion: str = "salida") -> str:
+    """Motivo si el precio de salida (o de entrada, según `operacion`) no puede ser real (más de un 50 % lejos del mercado ese día), o "".
 
     Con `descargar`, si el activo no está entre los publicados (fuera del Radar y sin posición), se pide a Yahoo."""
     try:
@@ -238,11 +240,41 @@ def _error_precio_salida(pos: dict, precio: float, salida_ts, *, descargar: bool
             high_dia=ref.get("high"),
             ticker=tk,
             fecha_txt=str(ref.get("fecha", "") or ""),
-            operacion="salida",
+            operacion=operacion,
         )
         return errores[0] if errores else ""
     except Exception:
         return ""
+
+
+def _corregir_entrada_de_ventas(raiz: str, previo: float, nuevo: float) -> tuple[list[dict], float | None]:
+    """Corrige la entrada de las ventas ya hechas de esa posición que se calcularon con el precio `previo`, y pasa la
+    diferencia al capital. Devuelve cómo quedan y el capital, si cambió. Bajo `PositionManager.bloqueo_posiciones()`."""
+    corregidas, capital = [], None
+    for v in PositionManager.cargar_posiciones():
+        suya = raiz in (v["id"], v.get("posicion_origen_id")) and str(v.get("estado", "")).upper() == "CERRADA"
+        if not suya or abs(float(v.get("precio_entrada") or 0.0) - previo) > 1e-4:
+            continue
+        # De una en una: el capital de cada cierre parte del que dejó el anterior.
+        corregidas.append(PositionManager.actualizar_posicion_cerrada(v["id"], precio_entrada=nuevo))
+        tras = capital_cuenta.al_corregir_resultado(v["id"], v.get("pnl_usd_realizado"))
+        capital = capital if tras is None else tras
+    return corregidas, capital
+
+
+def _txt_ventas_corregidas(corregidas: list[dict], capital: float | None, antes: list[dict], pos_id: str) -> str:
+    """Lo que pasó con las ventas ya hechas de una posición al corregir su entrada."""
+    txt = ""
+    if corregidas:
+        n, usd = sum(v["cantidad"] for v in corregidas), sum(v.get("pnl_usd_realizado") or 0.0 for v in corregidas)
+        txt = f" También en lo que ya vendiste ({_fmt_qty(n)} acc): {'perdiste' if usd < 0 else 'ganaste'} ${abs(usd):,.2f}."
+        if capital is not None:
+            txt += f" 💰 Tu capital: ${capital:,.2f}."
+    otras = sum(1 for p in antes if p.get("posicion_origen_id") == pos_id) - len(corregidas)
+    if otras > 0:
+        # Se vendieron a otro precio medio: no se sabe si el error ya estaba entonces.
+        txt += f" {'Una venta' if otras == 1 else f'{otras} ventas'} de antes de añadir acciones se {'queda' if otras == 1 else 'quedan'} como estaba{'' if otras == 1 else 'n'}: si también está mal, corrige su entrada en el Diario."
+    return txt
 
 
 def _detalle_cerrada(p: dict, etiquetas: dict[str, str]) -> dict:
@@ -256,6 +288,7 @@ def _detalle_cerrada(p: dict, etiquetas: dict[str, str]) -> dict:
         "nota": str(p.get("nota", "") or ""),
         "salida_ts": str(p.get("salida_ts", "") or ""),
         "pnl_usd_realizado": p.get("pnl_usd_realizado"),
+        "precio_entrada": p.get("precio_entrada"),
         "precio_salida": p.get("precio_salida"),
         "capital_cierre": (p.get("capital_cierre") or {}).get("antes"),
         "etiqueta_selector": etiquetas.get(p["id"], p["ticker"]),
@@ -315,7 +348,13 @@ def _evaluar_contexto(
     Devuelve (evaluaciones, datos_mtf_raw, datos_mtf_replay, cuadro_est, en_replay, replay_fict, replay_ts_iso).
     """
     from api.lectura_segura import leer_paquete_datos_vivo_seguro
-    from api.rutas.radar import _params_de_marco, _silenciar_avisos_streamlit, _tableros_de_marco, _unir_marcos
+    from api.rutas.radar import (
+        _params_de_marco,
+        _silenciar_avisos_streamlit,
+        _tableros_de_marco,
+        _unir_marcos,
+        asesor_de_marco,
+    )
 
     _silenciar_avisos_streamlit()
     meta, paquete = leer_paquete_datos_vivo_seguro()
@@ -339,16 +378,13 @@ def _evaluar_contexto(
     abiertas_todas = [p for p in todas if str(p.get("estado", "")).upper() == "ABIERTA"]
     hay_abiertas = bool(abiertas_todas)
     if datos_mtf_rep:
-        sel = _params_de_marco(
-            {
-                **params,
-                "modo_replay": en_replay,
-                "replay_ts_iso": replay_ts_iso or "",
-                "replay_operaciones_ficticias": replay_fict,
-            },
-            foto,
-            marco,
-        )
+        params_eval = {
+            **params,
+            "modo_replay": en_replay,
+            "replay_ts_iso": replay_ts_iso or "",
+            "replay_operaciones_ficticias": replay_fict,
+        }
+        sel = _params_de_marco(params_eval, foto, marco)
         if sel is not None:
             try:
                 advisor, _, cuadro_est, _ = _tableros_de_marco(paquete, foto, sel[0], sel[1], datos_mtf_rep, marco)
@@ -362,6 +398,7 @@ def _evaluar_contexto(
                                 datos_mtf_raw=datos_mtf_rep,
                                 cuadro_est_activo=cuadro_est,
                                 marco_activo=marco,
+                                asesor_de_marco=asesor_de_marco(params_eval, foto, datos_mtf_rep),
                             )
                     else:
                         motor_por = MarketDataService.evaluar_motor_para_posiciones(
@@ -370,6 +407,7 @@ def _evaluar_contexto(
                             datos_mtf_raw=datos_mtf_raw,
                             cuadro_est_activo=cuadro_est,
                             marco_activo=marco,
+                            asesor_de_marco=asesor_de_marco(params_eval, foto, datos_mtf_raw),
                         )
             except Exception:
                 motor_por = None
@@ -377,6 +415,7 @@ def _evaluar_contexto(
     kwargs_eval: dict[str, Any] = {
         "cuadro_est": (None if en_replay else cuadro_est),
         "motor_por_tk_marco": motor_por,
+        "marco_cuadro": marco,
         "tickers_radar": tickers,
     }
     if en_replay:
@@ -601,6 +640,57 @@ def _solo_sectores(cerradas: list[dict], sectores: list[str], mapa: dict[str, st
     return [p for p in cerradas if mapa.get(str(p.get("ticker", "")).strip().upper()) in elegidos]
 
 
+SIN_PORTAFOLIO = "ninguno"
+
+
+def _opciones_portafolio(cerradas: list[dict], portafolios: dict[str, str]) -> list[dict[str, str]]:
+    """💾 Portafolios guardados con alguna operación cerrada, y «Sin portafolio» si hay de las dos clases."""
+    con = {p.get("portafolio_id") for p in cerradas}
+    ops = [{"value": i, "label": nombre} for i, nombre in portafolios.items() if i in con]
+    if ops and any(p.get("portafolio_id") not in portafolios for p in cerradas):
+        ops.insert(0, {"value": SIN_PORTAFOLIO, "label": "Sin portafolio"})
+    return ops
+
+
+def _solo_portafolio(cerradas: list[dict], elegido: str, opciones: list[dict[str, str]], portafolios: dict[str, str]) -> list[dict]:
+    """Las del portafolio elegido; uno que ya no es una opción (se borró) no filtra."""
+    if elegido not in {o["value"] for o in opciones}:
+        return cerradas
+    if elegido == SIN_PORTAFOLIO:
+        return [p for p in cerradas if p.get("portafolio_id") not in portafolios]
+    return [p for p in cerradas if p.get("portafolio_id") == elegido]
+
+
+def _portafolios_cerrados(guardados: list[dict], cerradas: list[dict], desde, hasta) -> list[dict]:
+    """🏁 Una fila por portafolio cerrado cuya última venta cae en el periodo. El % y el SPY los da `como-va`, que puede
+    necesitar cierres más antiguos: aquí no se esperan."""
+    from nucleo import rentabilidad_portafolio, seguimiento_portafolio as sp
+
+    filas = []
+    for c in guardados:
+        suyas = sp.posiciones_de(c["id"], cerradas) if c.get("cerrado") else []
+        entradas = [t for p in suyas if (t := rentabilidad_portafolio.momento(p.get("entrada_ts"))) is not None]
+        if not entradas:
+            continue
+        fin, inicio = sp.fin_de(c, suyas), min(entradas).date()
+        if (desde is not None and fin < desde) or (hasta is not None and fin > hasta):
+            continue
+        r = PositionManager.resumir_portafolio([], suyas)
+        filas.append({
+            "id": c["id"],
+            "nombre": capturas_portafolio.etiqueta(c),
+            "desde": inicio.isoformat(),
+            "hasta": fin.isoformat(),
+            "dias": max(0, (fin - inicio).days),
+            "capital": capturas_portafolio.capital_de(c),
+            "ganancia": round(sp.ganado(c["id"], suyas), 2),
+            "operaciones": int(r.get("n_cerradas", 0)),
+            "ganadoras": int(r.get("n_ganadoras", 0)),
+            "perdedoras": int(r.get("n_perdedoras", 0)),
+        })  # fmt: skip
+    return sorted(filas, key=lambda f: f["hasta"], reverse=True)
+
+
 @router.get("/posiciones/vista")
 def vista_posiciones(
     periodo: str = Query(default="Todo el historial"),
@@ -609,6 +699,7 @@ def vista_posiciones(
     tickers: list[str] = Query(default=[]),
     motivos: list[str] = Query(default=[]),
     sectores: list[str] = Query(default=[]),
+    portafolio: str = Query(default="", max_length=64, description="Id de un portafolio guardado, «ninguno» o vacío (todas)."),
     tipo: str = Query(default="Todas"),
     usar_favoritos: bool = Query(default=False),
 ) -> dict:
@@ -908,6 +999,8 @@ def vista_posiciones(
     )
     mapa_sectores = _sectores_de(cerradas)
     filtradas = _solo_sectores(filtradas, sectores, mapa_sectores)
+    opciones_portafolio = _opciones_portafolio(cerradas, portafolios)
+    filtradas = _solo_portafolio(filtradas, portafolio, opciones_portafolio, portafolios)
     rd = PositionManager.resumir_portafolio([], filtradas, capital_cuenta=capital)
     if d_desde is not None and d_hasta is not None:
         rango_txt = d_desde.isoformat() if d_desde == d_hasta else f"{d_desde.isoformat()} → {d_hasta.isoformat()}"
@@ -983,7 +1076,7 @@ def vista_posiciones(
                 f"Salida: {ts_corto} NY · Motivo: {p.get('motivo_cierre', '-')} · PnL: {_pnl_con_pct(p)}",
             }
         )
-    # 💰 Capital de la cuenta. Con filtros de activo, sector o motivo, el crecimiento y la curva son los de esas operaciones.
+    # 💰 Capital de la cuenta. Con filtros de activo, sector, motivo o portafolio, el crecimiento y la curva son los de esas operaciones.
     capital_diario, crec = (None, None)
     if "fictic" not in str(tipo or "").lower():
         capital_diario, crec = _capital_diario(
@@ -1027,6 +1120,7 @@ def vista_posiciones(
     cond_tpl = config_schema._parsear_condiciones_cierre_default(params.get("condiciones_cierre_default"))
     payload_cache = leer_con_reintento(_leer_payload_cache_disco, por_defecto={}) or {}
     tickers_cache = normalizar_lista_tickers(payload_cache.get("tickers") if isinstance(payload_cache, dict) else [])
+    borrado = posiciones_borradas.ultimo(PositionManager.cargar_posiciones())
 
     return sanear_respuesta(
         {
@@ -1076,6 +1170,8 @@ def vista_posiciones(
             # Los que se pueden elegir al crear o editar una posición (en Replay no se enlaza nada).
             "portafolios": [] if en_replay else opciones_para_enlazar(guardados),
             "abiertas": abiertas,
+            # ↩️ Lo del último borrado que se puede devolver.
+            "borrado_deshacer": posiciones_borradas.texto(borrado["posiciones"]) if borrado else None,
             "aviso_eod": aviso_eod,
             "eod": eod_info,
             "diario": {
@@ -1099,7 +1195,10 @@ def vista_posiciones(
                     {str(p.get("ticker", "")).strip().upper() for p in cerradas if str(p.get("ticker", "")).strip()}
                 ),
                 "opciones_sectores": sorted(set(mapa_sectores.values()), key=lambda s: (s == SIN_SECTOR, s)),
-            "opciones_motivos": sorted(
+                "opciones_portafolios": opciones_portafolio,
+                # Son siempre reales y de ahora: ni con «ficticias» ni en ⏪ Replay.
+                "portafolios_cerrados": [] if en_replay or "fictic" in tipo.lower() else _portafolios_cerrados(guardados, cerradas, d_desde, d_hasta),
+                "opciones_motivos": sorted(
                     {str(p.get("motivo_cierre", "")).strip() for p in cerradas if str(p.get("motivo_cierre", "")).strip()}
                 ),
                 "favoritos": favoritos,
@@ -1594,7 +1693,9 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
             raise HTTPException(status_code=422, detail="Al promediar no se elige portafolio: es el que ya tenga la posición.")
         from api.rutas.portafolio_seguimiento import exigir_enlazable
 
-        cual, marco_eff = exigir_enlazable(req.portafolio_id, tk, dir_norm, bool(req.ficticia), marco_eff)
+        cual, marco_eff = exigir_enlazable(
+            req.portafolio_id, tk, dir_norm, bool(req.ficticia), marco_eff, float(req.precio_entrada) * cantidad_eff
+        )
         portafolio = f" Es del portafolio {cual}."
 
     # 📊 Señal frente a resultado: lo que la app decía del activo en ese marco al entrar (una entrada antigua apuntada
@@ -1642,6 +1743,14 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                 )
                 return sanear_respuesta({"posicion": upd, "promediada": True, "mensaje": msg})
 
+            # Desde el Radar o «✅ Entré» no hay editor de condiciones: la posición lleva las de tu plantilla por defecto.
+            condiciones, texto_cond = req.condiciones_cierre, ""
+            if condiciones is None:
+                plantilla = config_schema._parsear_condiciones_cierre_default(params.get("condiciones_cierre_default"))
+                if plantilla["activa"] and not PositionManager.validar_condiciones_cierre(plantilla):
+                    condiciones = plantilla
+                    texto_cond = f" ⚡ Con tu cierre por condiciones: {resumir_condiciones_cierre(plantilla)}."
+
             nueva = PositionManager.abrir_posicion(
                 ticker=tk,
                 direccion=dir_norm,
@@ -1653,7 +1762,7 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                 setup=str(req.setup or "-").strip() or "-",
                 entrada_ts=entrada_ts_eff,
                 nota=req.nota,
-                condiciones_cierre=req.condiciones_cierre,
+                condiciones_cierre=condiciones,
                 params_riesgo=params_riesgo,
                 ignorar_limites_riesgo=bool(req.ignorar_limites_riesgo),
                 permitir_duplicado=bool(req.permitir_duplicado),
@@ -1676,7 +1785,7 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
     pref_tag = "🧪 Posición FICTICIA" if nueva.get("ficticia") else "📌 Posición"
     msg = (
         f"{pref_tag} {tk} ({dir_norm}) abierta: {_fmt_qty(cantidad_eff)} acc @ {_fmt_precio(req.precio_entrada)} "
-        f"(SL {_fmt_precio(sl_val)} · TP {_fmt_precio(tp_val)}).{portafolio}"
+        f"(SL {_fmt_precio(sl_val)} · TP {_fmt_precio(tp_val)}).{portafolio}{texto_cond}"
     )
     return sanear_respuesta({"posicion": nueva, "promediada": False, "mensaje": msg})
 
@@ -1735,11 +1844,64 @@ def eliminar_abiertas_lote(req: EliminarLoteRequest, request: Request) -> dict:
     ids = [str(i).strip() for i in req.ids if str(i).strip()]
     if not ids:
         raise HTTPException(status_code=422, detail="Selecciona al menos una posición abierta.")
+    from api.rutas.portafolio_seguimiento import le_queda
+
     with PositionManager.bloqueo_posiciones():
+        todas = PositionManager.cargar_posiciones()
+        abiertas = [p for p in todas if p["estado"] == "ABIERTA"]
+        borradas = [p for p in abiertas if p["id"] in ids]
+        siguen = [p for p in abiertas if p["id"] not in ids]
+        if borradas:
+            # Antes de borrar: si no se pudieran guardar, no se borra nada.
+            quedan = [p for p in todas if p not in borradas]
+            suyos = {p.get("portafolio_id") for p in borradas}
+            libres = {c["id"]: le_queda(c, quedan) for c in capturas_portafolio.listar() if c["id"] in suyos}
+            posiciones_borradas.recordar(borradas, siguen, {k: v for k, v in libres.items() if v is not None})
         n_del = PositionManager.eliminar_posiciones_abiertas(ids)
+    if not n_del:
+        return {"eliminadas": 0, "mensaje": "Esas posiciones ya no estaban abiertas."}
     return {
         "eliminadas": n_del,
-        "mensaje": f"🗑️ Se eliminaron {n_del} posición(es) abierta(s) seleccionada(s).",
+        "deshacer": True,
+        "mensaje": f"🗑️ Borraste {posiciones_borradas.texto(borradas)}.",
+    }
+
+
+@router.post("/posiciones/abiertas/deshacer-borrado", dependencies=[Depends(_exigir_origen_local)])
+def deshacer_borrado_abiertas(request: Request) -> dict:
+    """↩️ Devuelve las posiciones abiertas del último borrado tal como estaban, con su portafolio, su nota y su plan."""
+    _exigir_origen_local(request)
+    from api.rutas.portafolio_seguimiento import le_queda
+
+    with PositionManager.bloqueo_posiciones():
+        todas = PositionManager.cargar_posiciones()
+        borrado = posiciones_borradas.ultimo(todas)
+        if borrado is None:
+            raise HTTPException(status_code=404, detail="No hay ninguna posición borrada que recuperar.")
+        vuelven = borrado["posiciones"]
+        avisos: list[str] = []
+        # Si mientras tanto ese dinero del portafolio se usó en otra cosa, vuelve sin él: no puede pasar de su capital.
+        for c in capturas_portafolio.listar():
+            suyas = [p for p in vuelven if p.get("portafolio_id") == c["id"]]
+            queda = le_queda(c, todas) if suyas else None
+            if queda is None or queda >= borrado.get("libres", {}).get(c["id"], float("inf")) - 0.01:
+                continue
+            if sum(p["precio_entrada"] * p["cantidad"] for p in suyas) > queda * 1.01 + 0.01:
+                vuelven = [{**p, "portafolio_id": ""} if p in suyas else p for p in vuelven]
+                tks = ", ".join(dict.fromkeys(p["ticker"] for p in suyas))
+                avisos.append(f"{tks} ya no cabe en el capital de {capturas_portafolio.etiqueta(c)} y vuelve sin portafolio.")
+        nuevas = {(p["ticker"], p["direccion"], bool(p.get("ficticia"))) for p in todas if p["estado"] == "ABIERTA" and p["id"] not in borrado["siguen"]}
+        repetidas = [p["ticker"] for p in vuelven if (p["ticker"], p["direccion"], bool(p.get("ficticia"))) in nuevas]
+        if repetidas:
+            avisos.append(f"Ahora {', '.join(dict.fromkeys(repetidas))} sale dos veces: si la volviste a apuntar, borra la nueva.")
+        PositionManager.recuperar_posiciones(vuelven)
+        # Uno cerrado no puede tener nada abierto.
+        for c in capturas_portafolio.reabrir(*(p["portafolio_id"] for p in vuelven if p.get("portafolio_id"))):
+            avisos.append(f"{capturas_portafolio.etiqueta(c)} estaba cerrado y vuelve a estar abierto.")
+    texto = posiciones_borradas.texto(vuelven)
+    return {
+        "aviso": bool(avisos),
+        "mensaje": f"↩️ Recuperaste {texto}." + "".join(f" ⚠️ {a}" for a in avisos),
     }
 
 
@@ -1765,12 +1927,14 @@ def eliminar_cerradas_lote(req: EliminarCerradasRequest, request: Request) -> di
 
 @router.patch("/posiciones/cerradas/{pos_id}", dependencies=[Depends(_exigir_origen_local)])
 def editar_posicion_cerrada(pos_id: str, req: EditarPosicionCerradaRequest, request: Request) -> dict:
-    """Edita motivo de cierre, nota, precio de salida y/o capital al cerrar de una operación cerrada en el Diario."""
+    """Edita motivo de cierre, nota, precios de entrada y de salida y/o capital al cerrar de una operación cerrada del Diario.
+
+    La entrada se corrige también en las demás ventas de la misma posición que llevaban el mismo precio."""
     _exigir_origen_local(request)
-    if req.motivo_cierre is None and req.nota is None and req.precio_salida is None and req.capital_cierre is None:
+    if all(v is None for v in (req.motivo_cierre, req.nota, req.precio_entrada, req.precio_salida, req.capital_cierre)):
         raise HTTPException(status_code=422, detail="Nada que actualizar.")
     _exigir_valores_razonables(nota=req.nota)
-    capital_nuevo = None
+    capital_nuevo, tambien = None, []
 
     def _la_cerrada(posiciones: list[dict]) -> dict:
         obj = next((p for p in posiciones if p["id"] == pos_id), None)
@@ -1778,12 +1942,13 @@ def editar_posicion_cerrada(pos_id: str, req: EditarPosicionCerradaRequest, requ
             raise HTTPException(status_code=404, detail="Operación cerrada no encontrada.")
         return obj
 
-    if req.precio_salida is not None and req.precio_salida > 0:
-        # Antes del bloqueo: puede tener que descargar el precio de ese día.
-        obj = _la_cerrada(PositionManager.cargar_posiciones())
-        error = _error_precio_salida(obj, req.precio_salida, obj.get("salida_ts"), descargar=True)
-        if error:
-            raise HTTPException(status_code=422, detail=error)
+    for precio, cuando, operacion in ((req.precio_salida, "salida_ts", "salida"), (req.precio_entrada, "entrada_ts", "entrada")):
+        if precio is not None and precio > 0:
+            # Antes del bloqueo: puede tener que descargar el precio de ese día.
+            obj = _la_cerrada(PositionManager.cargar_posiciones())
+            error = _error_precio_salida(obj, precio, obj.get(cuando), descargar=True, operacion=operacion)
+            if error:
+                raise HTTPException(status_code=422, detail=error)
     with PositionManager.bloqueo_posiciones():
         como_estaban = PositionManager.cargar_posiciones()
         capital_antes = capital_cuenta.capital_actual()
@@ -1800,6 +1965,12 @@ def editar_posicion_cerrada(pos_id: str, req: EditarPosicionCerradaRequest, requ
             if req.precio_salida is not None:
                 tras_precio = capital_cuenta.al_corregir_resultado(pos_id, obj.get("pnl_usd_realizado"))
                 capital_nuevo = capital_nuevo if tras_precio is None else tras_precio
+            if req.precio_entrada is not None:
+                if req.precio_entrada <= 0:
+                    raise ValueError("El precio de entrada debe ser mayor a 0.")
+                raiz = str(obj.get("posicion_origen_id") or pos_id)
+                tambien, tras_precio = _corregir_entrada_de_ventas(raiz, float(obj["precio_entrada"]), float(req.precio_entrada))
+                capital_nuevo = capital_nuevo if tras_precio is None else tras_precio
         except ValueError as exc:
             capital_cuenta.como_estaba(como_estaban, capital_antes)
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1807,6 +1978,8 @@ def editar_posicion_cerrada(pos_id: str, req: EditarPosicionCerradaRequest, requ
         raise HTTPException(status_code=404, detail="Operación cerrada no encontrada.")
     upd = next((p for p in PositionManager.cargar_posiciones() if p["id"] == pos_id), upd)
     txt_capital = f" 💰 Tu capital: ${capital_nuevo:,.2f}." if capital_nuevo is not None else ""
+    if len(tambien) > 1:
+        txt_capital = f" La entrada se corrigió en las {len(tambien)} ventas de esa posición.{txt_capital}"
     return sanear_respuesta(
         {
             "posicion": upd,
@@ -1879,8 +2052,9 @@ def editar_posicion_abierta(pos_id: str, req: EditarPosicionAbiertaRequest, requ
                 # Antes de tocar nada: si no puede ser de ese portafolio, tampoco se cambia lo demás.
                 from api.rutas.portafolio_seguimiento import exigir_enlazable
 
+                coste = float(kwargs.get("precio_entrada", obj["precio_entrada"])) * float(kwargs.get("cantidad", obj["cantidad"]))
                 cual, marco_eff = exigir_enlazable(
-                    req.portafolio_id, obj["ticker"], obj["direccion"], bool(obj.get("ficticia")), marco_eff
+                    req.portafolio_id, obj["ticker"], obj["direccion"], bool(obj.get("ficticia")), marco_eff, coste
                 )
                 portafolio = f" Es del portafolio {cual}."
             elif enlazar:
@@ -1916,7 +2090,16 @@ def editar_posicion_abierta(pos_id: str, req: EditarPosicionAbiertaRequest, requ
                     raise
                 except Exception:
                     pass
+            capital_antes, ventas = capital_cuenta.capital_actual(), ""
             upd = PositionManager.actualizar_posicion(pos_id, **kwargs)
+            previo = float(obj["precio_entrada"])
+            if upd is not None and abs(float(upd["precio_entrada"]) - previo) > 1e-4:
+                try:
+                    corregidas, capital_nuevo = _corregir_entrada_de_ventas(pos_id, previo, float(upd["precio_entrada"]))
+                except ValueError:
+                    capital_cuenta.como_estaba(existentes, capital_antes)
+                    raise
+                ventas = _txt_ventas_corregidas(corregidas, capital_nuevo, existentes, pos_id)
             if enlazar and upd is not None:
                 PositionManager.enlazar_portafolio(pos_id, req.portafolio_id or None, marco=marco_eff)
                 upd = next((p for p in PositionManager.cargar_posiciones() if p["id"] == pos_id), upd)
@@ -1924,7 +2107,7 @@ def editar_posicion_abierta(pos_id: str, req: EditarPosicionAbiertaRequest, requ
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if upd is None:
         raise HTTPException(status_code=404, detail="Posición abierta no encontrada.")
-    return sanear_respuesta({"posicion": upd, "mensaje": f"💾 Posición {upd['ticker']} actualizada.{portafolio}"})
+    return sanear_respuesta({"posicion": upd, "mensaje": f"💾 Posición {upd['ticker']} actualizada.{portafolio}{ventas}"})
 
 
 @router.post("/posiciones/{pos_id}/cerrar", dependencies=[Depends(_exigir_origen_local)])
@@ -1993,7 +2176,7 @@ def ignorar_alerta_posicion(pos_id: str, req: IgnorarAlertaRequest, request: Req
             raise HTTPException(status_code=404, detail="Posición abierta no encontrada.")
         if nivel == "CONDICION":
             upd = PositionManager.ignorar_condicion_cierre(pos_id, hasta_ts_iso=req.hasta_ts)
-            msg = f"👁️ Alerta de condición en {obj['ticker']} ignorada para la vela actual. Volverá a evaluarse en la siguiente vela."
+            msg = f"👁️ Alerta de condición en {obj['ticker']} quitada hasta la siguiente vela de su marco. Volverá a salir si se sigue cumpliendo."
         else:
             upd = PositionManager.ignorar_toque_nivel(pos_id, nivel=nivel, hasta_ts_iso=req.hasta_ts)
             msg = f"👁️ Toque previo de {obj['ticker']} ignorado. Se vigilarán solo las velas nuevas posteriores."
@@ -2054,11 +2237,12 @@ def guardar_plantilla_condiciones(req: PlantillaCondicionesRequest, request: Req
     Solo escribe `condiciones_cierre_default` y avisa a Streamlit para que la recargue sin pisar otros ajustes.
     """
     _exigir_origen_local(request)
-    from positions_manager import resumir_condiciones_cierre
-
     from nucleo import config_escritura
 
     cond = normalizar_condiciones_cierre(req.condiciones)
+    errores = PositionManager.validar_condiciones_cierre(cond)
+    if errores:
+        raise HTTPException(status_code=422, detail=" ".join(errores))
     # Mismo lock que el resto de escrituras de user_config.csv y de la foto del motor.
     with config_escritura._LOCK:
         config_persistencia.guardar_claves({"condiciones_cierre_default": dict(cond)})

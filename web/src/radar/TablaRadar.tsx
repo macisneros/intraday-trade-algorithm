@@ -35,8 +35,9 @@ interface Props {
   avisosTicker?: Record<string, string>;
   /** El nombre del activo se puede pulsar y lo abre en el Gráfico. */
   tickerAlGrafico?: boolean;
-  /** Columna junto al ticker («Acción» si no dice otra cosa), con lo que se puede hacer en cada fila. */
-  accion?: { titulo?: string; ayuda: string; celda: (ticker: string) => ReactNode };
+  /** Columna junto al ticker («Acción» si no dice otra cosa), con lo que se puede hacer en cada fila. `tras`: la
+   * columna detrás de la que va, si está. */
+  accion?: { titulo?: string; ayuda: string; tras?: string; celda: (ticker: string) => ReactNode };
 }
 
 const AYUDA_BARRIDO =
@@ -114,6 +115,7 @@ export const TablaRadar = memo(function TablaRadar({
   // Junto al veredicto, para compararlos de un vistazo.
   const posVeredicto = columnas.findIndex((c) => c.id === 'Veredicto');
   const trasColumna = posVeredicto >= 0 ? posVeredicto : columnas.length - 1;
+  const trasAccion = columnas.some((c) => c.id === accion?.tras) ? accion?.tras : 'Ticker';
 
   const alternarOrden = (col: string) => {
     if (deshabilitarOrdenCabecera) return;
@@ -190,7 +192,7 @@ export const TablaRadar = memo(function TablaRadar({
                       )}
                     </Tooltip>
                   </Table.Th>
-                  {accion && c.id === 'Ticker' ? (
+                  {accion && c.id === trasAccion ? (
                     <Table.Th>
                       <Tooltip label={accion.ayuda} multiline w={320} withArrow openDelay={250} events={{ hover: true, focus: true, touch: true }}>
                         <span className="th-orden" style={{ cursor: 'default' }}>
@@ -240,7 +242,7 @@ export const TablaRadar = memo(function TablaRadar({
                       </Tooltip>
                     ) : null}
                   </Table.Td>
-                  {accion && c.id === 'Ticker' ? <Table.Td>{accion.celda(tickerDe(fila))}</Table.Td> : null}
+                  {accion && c.id === trasAccion ? <Table.Td>{accion.celda(tickerDe(fila))}</Table.Td> : null}
                   {verColumna && ic === trasColumna ? (
                     <Table.Td>
                       <CeldaBarrido res={bar.de(tickerDe(fila))} />

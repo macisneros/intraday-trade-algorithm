@@ -6,7 +6,7 @@ guarda siempre, con `gestion_activa` para saber si estaba encendida: apagada, es
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import datetime
+from datetime import date, datetime
 import json
 import math
 from pathlib import Path
@@ -97,17 +97,41 @@ def capital_de(c: dict) -> float | None:
     return _capital(monto) if monto > 0 and abs(monto - propuesto) > 1 else _capital(capital)
 
 
+def _capital_antes(v) -> dict:
+    """`capital_antes`: [{hasta, capital}], el que tenía hasta ese día (incluido) cada vez que lo cambiaste, para que lo
+    ganado entonces se siga midiendo con él. Nada, si nunca se cambió."""
+    van = {}
+    for c in v if isinstance(v, list) else []:
+        try:
+            dia, capital = date.fromisoformat(c["hasta"]).isoformat(), _capital(c["capital"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if capital:
+            van[dia] = capital
+    return {"capital_antes": [{"hasta": d, "capital": van[d]} for d in sorted(van)]} if van else {}
+
+
 def _es_partes(n) -> bool:
     return isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= MAX_PARTES
 
 
+def _es_fecha(v) -> bool:
+    try:
+        return isinstance(v, str) and datetime.fromisoformat(v).tzinfo is not None
+    except ValueError:
+        return False
+
+
 def _partes(o: dict, tickers: set[str]) -> dict:
-    """En cuántas partes se entra (no se dice si es de una vez) y, en `partes_activo`, los activos que llevan otras."""
+    """En cuántas partes se entra (no se dice si es de una vez); en `partes_activo`, los activos que llevan otras, y en
+    `partes_desde`, cuándo se eligieron las de cada uno: solo las compras de después cuentan como partes hechas."""
     n = o.get("partes")
     n = n if _es_partes(n) else 1
     de = o.get("partes_activo")
     otras = {t: v for t, v in de.items() if t in tickers and _es_partes(v) and v != n} if isinstance(de, dict) else {}
-    return {**({"partes": n} if n > 1 else {}), **({"partes_activo": otras} if otras else {})}
+    cuando = o.get("partes_desde")
+    desde = {t: v for t, v in cuando.items() if t in tickers and _es_fecha(v)} if isinstance(cuando, dict) else {}
+    return {**({"partes": n} if n > 1 else {}), **({"partes_activo": otras} if otras else {}), **({"partes_desde": desde} if desde else {})}
 
 
 def _optimizacion(o: dict) -> dict:
@@ -191,6 +215,9 @@ def _normalizar(c: dict) -> dict | None:
         "nombre": _limpio(c.get("nombre")),
         # El dinero con el que trabaja (None: guardado antes de tenerlo, ver `capital_de`).
         "capital": _capital(c.get("capital")),
+        **_capital_antes(c.get("capital_antes")),
+        # 🏁 Cuándo se cerró; si sigue abierto, no va.
+        **({"cerrado": c["cerrado"]} if _es_fecha(c.get("cerrado")) else {}),
         "marco": c["marco"],
         "direccion": c["direccion"],
         "max_por_sector": maximo,
@@ -228,16 +255,16 @@ def guardar(captura: dict) -> dict:
 
 
 def listar(limite: int | None = None, desde: int = 0) -> list[dict]:
-    """De la más nueva a la más vieja."""
+    """De la más nueva a la más vieja; detrás, los 🏁 cerrados, del último que se cerró al primero."""
     try:
         with closing(_conectar()) as con:
-            filas = con.execute(
-                "SELECT id, creada, datos FROM capturas ORDER BY creada DESC, id LIMIT ? OFFSET ?",
-                (-1 if limite is None else int(limite), int(desde)),
-            ).fetchall()
-        return [{"id": i, "creada": t, **json.loads(d)} for i, t, d in filas]
+            filas = con.execute("SELECT id, creada, datos FROM capturas ORDER BY creada DESC, id").fetchall()
+        todas = [{"id": i, "creada": t, **json.loads(d)} for i, t, d in filas]
     except (*_ERRORES, ValueError):
         return []
+    abiertos = [c for c in todas if not c.get("cerrado")]
+    cerrados = sorted((c for c in todas if c.get("cerrado")), key=lambda c: datetime.fromisoformat(c["cerrado"]), reverse=True)
+    return [*abiertos, *cerrados][int(desde) : None if limite is None else int(desde) + int(limite)]
 
 
 def total() -> int:
@@ -303,8 +330,9 @@ def renombrar(ident: str, nombre: str) -> str | None:
     return nuevo or nombre_defecto(c)
 
 
-def cambiar_partes(ident: str, ticker: str, partes: int) -> bool:
-    """En cuántas partes se entra en ese activo del portafolio. False si ya no está; ValueError si el activo no es suyo; un
+def cambiar_partes(ident: str, ticker: str, partes: int, en_total: bool = False) -> bool:
+    """En cuántas partes se compra lo que falta de ese activo desde ahora o, con `en_total`, contando como hechas las compras
+    que ya lleva (sin fecha en `partes_desde`, cuentan todas). False si ya no está; ValueError si el activo no es suyo; un
     fallo del disco se propaga."""
     with closing(_conectar()) as con, con:
         con.execute("BEGIN IMMEDIATE")
@@ -316,23 +344,70 @@ def cambiar_partes(ident: str, ticker: str, partes: int) -> bool:
         tickers = {f.get("Ticker") for f in (o.get("resultado") or {}).get("filas") or [] if (f.get("Peso óptimo") or 0) >= 0.05}
         if ticker not in tickers or not _es_partes(partes):
             raise ValueError(f"{ticker} no está en ese portafolio o tiene un 0 % en él.")
-        nuevas = _partes({**o, "partes_activo": {**(o.get("partes_activo") or {}), ticker: partes}}, tickers)
-        c["optimizacion"] = {**{k: v for k, v in o.items() if k not in ("partes", "partes_activo")}, **nuevas}
+        desde = {t: v for t, v in (o.get("partes_desde") or {}).items() if t != ticker}
+        if not en_total:
+            desde[ticker] = datetime.now(_TZ_NY).isoformat()
+        nuevas = _partes(
+            {
+                **o,
+                "partes_activo": {**(o.get("partes_activo") or {}), ticker: partes},
+                "partes_desde": desde,
+            },
+            tickers,
+        )
+        c["optimizacion"] = {**{k: v for k, v in o.items() if k not in ("partes", "partes_activo", "partes_desde")}, **nuevas}
         con.execute("UPDATE capturas SET datos = ? WHERE id = ?", (json.dumps(c, ensure_ascii=False, allow_nan=False), ident))
     return True
 
 
 def cambiar_capital(ident: str, capital: float) -> bool:
-    """Con cuánto dinero trabaja ese portafolio; el de 💼 Gestión de Riesgo no cambia. False si ya no está; un fallo del
-    disco se propaga."""
+    """Con cuánto dinero trabaja ese portafolio desde ahora; el de 💼 Gestión de Riesgo no cambia. Se apunta el que tenía. False
+    si ya no está; un fallo del disco se propaga."""
     with closing(_conectar()) as con, con:
         con.execute("BEGIN IMMEDIATE")
         fila = con.execute("SELECT datos FROM capturas WHERE id = ?", (ident,)).fetchone()
         if fila is None:
             return False
-        c = {**json.loads(fila[0]), "capital": _capital(capital)}
+        c = json.loads(fila[0])
+        tenia, hoy = capital_de(c), datetime.now(_TZ_NY).date().isoformat()
+        antes = _capital_antes(c.get("capital_antes")).get("capital_antes", [])
+        # De varios cambios el mismo día cuenta el que había al empezarlo.
+        if tenia and tenia != _capital(capital) and all(a["hasta"] != hoy for a in antes):
+            c["capital_antes"] = [*antes, {"hasta": hoy, "capital": tenia}]
+        c["capital"] = _capital(capital)
         con.execute("UPDATE capturas SET datos = ? WHERE id = ?", (json.dumps(c, ensure_ascii=False, allow_nan=False), ident))
     return True
+
+
+def cerrar(ident: str) -> bool:
+    """🏁 Lo da por terminado: se conserva con su resultado, pero ya no propone ni admite compras. Que no le queden posiciones
+    abiertas lo comprueba quien llama. False si ya no está; un fallo del disco se propaga."""
+    with closing(_conectar()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        fila = con.execute("SELECT datos FROM capturas WHERE id = ?", (ident,)).fetchone()
+        if fila is None:
+            return False
+        c = json.loads(fila[0])
+        if not c.get("cerrado"):
+            c["cerrado"] = datetime.now(_TZ_NY).isoformat()
+            con.execute("UPDATE capturas SET datos = ? WHERE id = ?", (json.dumps(c, ensure_ascii=False, allow_nan=False), ident))
+    return True
+
+
+def reabrir(*ids: str) -> list[dict]:
+    """Los de estos que estaban cerrados vuelven a estar abiertos; devuelve cuáles. Un fallo del disco se propaga."""
+    vueltos = []
+    if not ids:
+        return vueltos
+    with closing(_conectar()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        for ident in dict.fromkeys(ids):
+            fila = con.execute("SELECT creada, datos FROM capturas WHERE id = ?", (ident,)).fetchone()
+            c = json.loads(fila[1]) if fila else {}
+            if c.pop("cerrado", None):
+                con.execute("UPDATE capturas SET datos = ? WHERE id = ?", (json.dumps(c, ensure_ascii=False, allow_nan=False), ident))
+                vueltos.append({"id": ident, "creada": fila[0], **c})
+    return vueltos
 
 
 def borrar(*ids: str) -> int:

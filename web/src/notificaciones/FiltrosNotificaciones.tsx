@@ -1,4 +1,4 @@
-import { Button, Chip, Group, MultiSelect, Radio, Stack, Text, TextInput, Tooltip } from '@mantine/core';
+import { Button, Chip, Group, MultiSelect, Radio, SimpleGrid, Stack, Text, TextInput, Tooltip } from '@mantine/core';
 import {
   FECHAS_FILTRO,
   MARCOS_TEMPORALES,
@@ -7,7 +7,7 @@ import {
   type FechaFiltro,
   type FiltrosNotificacionesState,
 } from '../api/tipos';
-import { claveDiaNy, hayFiltrosActivos } from './formato';
+import { claveDiaNy, hayFiltrosActivos, HORAS_BOLSA } from './formato';
 
 export interface FiltrosNotificacionesProps {
   filtros: FiltrosNotificacionesState;
@@ -105,7 +105,7 @@ export function FiltrosNotificaciones({
       <Radio.Group
         label="Fecha:"
         value={filtros.fecha}
-        onChange={(valor) => onChange({ ...filtros, fecha: valor as FechaFiltro, ...(valor === OTRO_DIA ? { dia: filtros.dia || claveDiaNy(new Date()) } : {}) })}
+        onChange={(valor) => onChange({ ...filtros, fecha: valor as FechaFiltro, ...(valor === OTRO_DIA ? { dia: filtros.dia || claveDiaNy(new Date()), hora_desde: filtros.hora_desde || HORAS_BOLSA.desde, hora_hasta: filtros.hora_hasta || HORAS_BOLSA.hasta } : {}) })}
         size="xs"
       >
         <Group mt={6} gap="md">
@@ -115,7 +115,7 @@ export function FiltrosNotificaciones({
         </Group>
       </Radio.Group>
       {filtros.fecha === OTRO_DIA ? (
-        <Group gap="xs" align="flex-end" wrap="wrap">
+        <SimpleGrid cols={3} spacing={6} verticalSpacing="xs">
           <TextInput
             type="date"
             size="xs"
@@ -132,6 +132,8 @@ export function FiltrosNotificaciones({
             label="Desde"
             value={filtros.hora_desde ?? ''}
             onChange={(e) => onChange({ ...filtros, hora_desde: e.currentTarget.value })}
+            // Vacía mientras se escribe; al salir, la de la bolsa.
+            onBlur={() => filtros.hora_desde || onChange({ ...filtros, hora_desde: HORAS_BOLSA.desde })}
           />
           <TextInput
             type="time"
@@ -139,11 +141,12 @@ export function FiltrosNotificaciones({
             label="Hasta"
             value={filtros.hora_hasta ?? ''}
             onChange={(e) => onChange({ ...filtros, hora_hasta: e.currentTarget.value })}
+            onBlur={() => filtros.hora_hasta || onChange({ ...filtros, hora_hasta: HORAS_BOLSA.hasta })}
           />
-          <Text size="xs" c={horasAlReves ? 'red' : 'dimmed'} w="100%">
-            {horasAlReves ? '«Hasta» va antes que «Desde».' : 'Hora de Nueva York. Sin horas, el día entero.'}
+          <Text size="xs" c={horasAlReves ? 'red' : 'dimmed'} style={{ gridColumn: '1 / -1' }}>
+            {horasAlReves ? '«Hasta» va antes que «Desde».' : 'Hora de Nueva York, en horario de bolsa. Para ver el día entero, pon de 12:00 a.m. a 11:59 p.m.'}
           </Text>
-        </Group>
+        </SimpleGrid>
       ) : null}
 
       {filtrando && !ocultarQuitarFiltros && (

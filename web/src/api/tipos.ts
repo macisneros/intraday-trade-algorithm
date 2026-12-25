@@ -493,8 +493,10 @@ export interface PortafolioResponse {
   resultados?: Record<string, string>;
   /** Las posiciones abiertas del portafolio guardado que se pide y las que se le podrían enlazar (`suya` false). */
   posiciones?: PosicionEnlazable[] | null;
-  /** Las acciones suyas de las que ya saliste desde tu última compra de ese activo. */
+  /** Las acciones suyas de las que ya saliste desde tu última compra de ese activo (no las que vendiste para volver a su peso). */
   vendidas?: { ticker: string; venta: boolean; acciones: number }[];
+  /** Lo que ganaron o perdieron las ventas del portafolio guardado: se suma a su capital. */
+  ganado?: number;
   /** Lo que no usan tus posiciones reales abiertas. */
   capital_libre?: number | null;
   solo_veredicto?: boolean;
@@ -507,8 +509,9 @@ export interface PosicionEnlazable {
   acciones: number;
   precio: number;
   suya: boolean;
-  /** En cuántas veces se compró. */
+  /** En cuántas veces se compró desde que se eligieron sus partes; `hechas`, contando también las de antes. */
   compras?: number;
+  hechas?: number;
   /** Lo que se pagó por ellas. */
   coste?: number;
 }
@@ -525,10 +528,15 @@ export interface CompraPortafolio {
   tenia: number;
 }
 
-/** 📈 Cómo va un portafolio guardado, en %. `plan`: sus pesos desde ese día; `real`: tus posiciones (`spy`, con tus mismas fechas). */
+/** 📈 Cómo va un portafolio guardado, en %. `plan`: sus pesos desde ese día; `real`: tus posiciones, sobre el capital del
+ * portafolio (`spy`, con tu mismo dinero y fechas); `vendido` y `abierto`, de dónde sale lo ganado. */
 export interface ComoVa {
-  plan: { dias: number; desde: string; pct: number | null; iguales: number | null; spy: number | null; faltan: string[] } | null;
-  real: { usd: number; pct: number; spy: number | null; abiertas: number; cerradas: number } | null;
+  /** `hasta`: solo en uno cerrado. */
+  plan: { dias: number; desde: string; hasta?: string; pct: number | null; iguales: number | null; spy: number | null; faltan: string[] } | null;
+  real: { usd: number; pct: number; vendido: number; abierto: number; spy: number | null; abiertas: number; cerradas: number; ventas?: { ticker: string; venta: boolean; acciones: number; usd: number }[];
+    /** Lo ganado en cada mes («2026-12») y año, en % del dinero que había al empezarlo, del último al primero. Vacíos si falta algún cierre. */
+    meses?: { mes: string; pct: number }[];
+    anos?: { ano: number; pct: number }[] } | null;
 }
 
 /** ⚖️ Lo que se elige para optimizar el portafolio (los porcentajes, en %). */
@@ -657,6 +665,8 @@ export interface OptimizacionGuardada {
   /** En cuántas partes se entra, si no es de una vez, y los activos que llevan otras. */
   partes?: number;
   partes_activo?: Record<string, number>;
+  /** Cuándo se eligieron las de cada activo: lo comprado antes no gasta ninguna. */
+  partes_desde?: Record<string, string>;
 }
 
 export interface CapturaPortafolio {
@@ -668,6 +678,11 @@ export interface CapturaPortafolio {
   fecha: string;
   /** El dinero con el que trabaja: se copia de 💼 Gestión de Riesgo al guardarlo y luego va por su cuenta. */
   capital?: number | null;
+  /** 🏁 Cuándo se cerró; sin él, sigue abierto. */
+  cerrado?: string;
+  /** Activos en los que aún tiene posiciones abiertas, y cuántas ventas lleva. */
+  abiertas?: string[];
+  vendidas?: number;
   marco: string;
   direccion: string;
   max_por_sector: number;
@@ -933,6 +948,8 @@ export interface AlertaSalidaPos {
   nivel_ignorar: 'SL' | 'TP' | 'AMBOS' | 'CONDICION';
   salida_ts_sugerido: string;
   ultima_vela_ts: string;
+  /** Hasta qué vela vale «Mantener abierta»: en una condición, la del marco de la posición. */
+  hasta_ts_ignorar?: string;
   nota_cierre: string | null;
   etiqueta_ignorar: string;
   ayuda_ignorar: string;
@@ -987,6 +1004,8 @@ export interface PortafolioElegible {
   etiqueta: string;
   objetivo: string;
   marco: string;
+  /** Lo que queda por invertir de su capital; null si no se sabe. */
+  libre?: number | null;
   activos: { ticker: string; venta: boolean }[];
 }
 
@@ -999,6 +1018,7 @@ export interface DetallePosCerrada {
   nota: string;
   salida_ts: string;
   pnl_usd_realizado: number | null;
+  precio_entrada?: number | null;
   precio_salida?: number | null;
   /** 💰 Capital de la cuenta que había al cerrar (solo reales). */
   capital_cierre?: number | null;
@@ -1025,6 +1045,20 @@ export interface FilaPos {
   estilos: Record<string, string>;
 }
 
+/** 🏁 Un portafolio guardado ya cerrado, en el Diario. `hasta`: su última venta. */
+export interface PortafolioCerrado {
+  id: string;
+  nombre: string;
+  desde: string;
+  hasta: string;
+  dias: number;
+  capital: number | null;
+  ganancia: number;
+  operaciones: number;
+  ganadoras: number;
+  perdedoras: number;
+}
+
 export interface FiltrosDiario {
   periodo: string;
   desde: string;
@@ -1034,6 +1068,8 @@ export interface FiltrosDiario {
   tickers: string[];
   sectores: string[];
   motivos: string[];
+  /** 💾 Id de un portafolio guardado, «ninguno» (las que no son de ninguno) o '' (todas). */
+  portafolio: string;
   tipo: string;
 }
 
@@ -1130,6 +1166,8 @@ export interface VistaPosiciones {
   /** 💾 Los que se pueden elegir al crear o editar una posición. */
   portafolios?: PortafolioElegible[];
   abiertas: FilaPosAbierta[];
+  /** Lo del último borrado que aún se puede devolver, para el botón «Deshacer borrado». */
+  borrado_deshacer?: string | null;
   aviso_eod: string | null;
   eod?: InfoEodPos;
   diario: {
@@ -1164,6 +1202,8 @@ export interface VistaPosiciones {
     opciones_tickers: string[];
     opciones_motivos: string[];
     opciones_sectores?: string[];
+    opciones_portafolios?: { value: string; label: string }[];
+    portafolios_cerrados?: PortafolioCerrado[];
     favoritos: string[];
   };
 }
@@ -1255,6 +1295,8 @@ export interface EditarPosicionAbiertaPayload {
 
 export interface RespuestaAccionPos {
   mensaje: string;
+  /** Lo que se acaba de borrar se puede devolver. */
+  deshacer?: boolean;
   /** Al editar una operación cerrada: cómo ha quedado. */
   detalle?: DetallePosCerrada;
   [k: string]: unknown;

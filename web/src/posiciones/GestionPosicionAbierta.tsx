@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Alert,
   Button,
@@ -28,6 +28,7 @@ import { PlantillaCierre } from './PlantillaCierre';
 import { TarjetaParteEntrada } from './TarjetaParteEntrada';
 import { publicarCondicionesVivas } from './condicionesVivas';
 import { SelectorPortafolio } from './SelectorPortafolio';
+import { noCabeEn } from './portafolioElegible';
 import {
   CONDICIONES_CIERRE_DEFECTO,
   MOTIVOS_CIERRE_DEFECTO,
@@ -63,6 +64,8 @@ export function GestionPosicionAbierta({
   ocupadoParte = false,
   limiteDiario = null,
   portafolios = [],
+  aviso = null,
+  onElegir,
   onEntreParte,
   onDescartarParte,
   onExito,
@@ -78,9 +81,14 @@ export function GestionPosicionAbierta({
   ocupadoParte?: boolean;
   limiteDiario?: string | null;
   portafolios?: PortafolioElegible[];
+  /** El resultado de lo último que se hizo aquí, junto al selector. */
+  aviso?: ReactNode;
+  /** Al elegir otra posición a mano. */
+  onElegir?: () => void;
   onEntreParte: (aviso: AvisoParteEntrada, acciones: number, precio: number) => Promise<string | null>;
   onDescartarParte: (aviso: AvisoParteEntrada) => void;
-  onExito: (mensaje: string) => void;
+  /** `deshacer`: se borró una posición y se puede devolver. */
+  onExito: (mensaje: string, deshacer?: boolean) => void;
   onError: (mensaje: string) => void;
 }) {
   const [selId, setSelId] = useState<string>('');
@@ -185,7 +193,7 @@ export function GestionPosicionAbierta({
 
   // Al aplicar un Chunckie con condiciones desde el sidebar, reflejarlo en el editor de la posición seleccionada.
   useEffect(() => {
-    if (!syncCondToken || !pos || !plantillaCondiciones) return;
+    if (!syncCondToken || !pos || !plantillaCondiciones?.activa) return;
     setCondEdit({ ...plantillaCondiciones, marco_eval: '' });
     setTplPendienteAviso(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -199,11 +207,11 @@ export function GestionPosicionAbierta({
     [detalles],
   );
 
-  const ejecutar = async (fn: () => Promise<{ mensaje: string }>) => {
+  const ejecutar = async (fn: () => Promise<{ mensaje: string; deshacer?: boolean }>) => {
     setOcupado(true);
     try {
       const r = await fn();
-      onExito(r.mensaje);
+      onExito(r.mensaje, r.deshacer);
     } catch (e) {
       onError(e instanceof Error ? e.message : 'No se pudo completar la acción.');
     } finally {
@@ -249,6 +257,7 @@ export function GestionPosicionAbierta({
       : null;
 
   const erroresCond = validarCondicionesCierre(condEdit);
+  const noCabeNuevo = portafolioEdit !== (pos?.portafolio_id ?? '') && noCabeEn(portafolios.find((p) => p.id === portafolioEdit), pxEdit * qtyEdit);
   const permitirFrac = Boolean(paramsRiesgo?.permitir_fraccionadas);
 
   const aplicarFraccion = (frac: number) => {
@@ -269,9 +278,13 @@ export function GestionPosicionAbierta({
         label="Selecciona una posición abierta:"
         data={opciones}
         value={selId}
-        onChange={(v) => setSelId(v ?? '')}
+        onChange={(v) => {
+          setSelId(v ?? '');
+          onElegir?.();
+        }}
         allowDeselect={false}
       />
+      {aviso}
 
       {!pos ? (
         <Text size="xs" c="dimmed">
@@ -498,6 +511,9 @@ export function GestionPosicionAbierta({
                     direccion={pos.direccion}
                     valor={portafolioEdit}
                     marco={portafolioEdit === (pos.portafolio_id ?? '') ? undefined : pos.marco}
+                    precio={pxEdit}
+                    cantidad={qtyEdit}
+                    yaEs={pos.portafolio_id}
                     onChange={setPortafolioEdit}
                   />
                 )}
@@ -550,7 +566,7 @@ export function GestionPosicionAbierta({
                   <Button
                     size="xs"
                     loading={ocupado}
-                    disabled={erroresCond.length > 0 || pxEdit <= 0 || qtyEdit <= 0}
+                    disabled={erroresCond.length > 0 || pxEdit <= 0 || qtyEdit <= 0 || noCabeNuevo}
                     onClick={() =>
                       void ejecutar(() =>
                         editarPosicionAbierta(pos.id, {

@@ -1,6 +1,10 @@
 import type { FilaRadar, ParametrosPortafolio, PortafolioResponse } from '../api/tipos';
+import { COLOR_SECTOR } from './reparto';
 
 export const INDICES = 'Índices';
+
+/** 0 en todos los sectores que existen, también en los que hoy no hay en el radar: así no entra ninguno si aparecen después. */
+export const SIN_NINGUNO: Record<string, number> = Object.fromEntries([...Object.keys(COLOR_SECTOR), 'Sin sector'].map((s) => [s, 0]));
 
 export interface Cantidad {
   sector: string;
@@ -20,12 +24,12 @@ export function cantidadesDe(prefs: ParametrosPortafolio, radar: FilaRadar[]): C
   });
 }
 
-/** «Tecnología 3 · Salud 1», sin los que van a 0. */
+/** «Tecnología 3 · Salud 1», sin los que van a 0; «0 en todos» si no queda ninguno. */
 export const textoCantidades = (c: Record<string, number>) =>
   Object.entries(c)
     .filter(([, n]) => n > 0)
     .map(([s, n]) => `${s} ${n}`)
-    .join(' · ');
+    .join(' · ') || '0 en todos';
 
 export function leerCantidades(v: unknown): Record<string, number> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return {};

@@ -117,7 +117,8 @@ def normalizar_condiciones_cierre(raw: dict | None) -> dict:
     conf_min = _a_float_opt(raw.get("confluencia_min"))
     if conf_min is None:
         conf_min = float(CONDICIONES_CIERRE_DEFAULT["confluencia_min"])
-    conf_min = round(max(-10.0, min(20.0, float(conf_min))), 2)
+    # La confluencia va de −10 a +10.
+    conf_min = round(max(-10.0, min(10.0, float(conf_min))), 2)
 
     imp_min = _a_float_opt(raw.get("impulso_min"))
     if imp_min is None:
@@ -160,7 +161,8 @@ def resumir_condiciones_cierre(cond_raw: dict | None, marco_fallback: str = "") 
     if cond["en_quiebre_brusco"]:
         partes.append("Quiebre")
     if cond["usar_confluencia_min"]:
-        partes.append(f"Score<{cond['confluencia_min']:.1f}")
+        umbral = f"{cond['confluencia_min']:.2f}"
+        partes.append(f"Score<{umbral[:-1] if umbral.endswith('0') else umbral}")
     if cond["usar_impulso_min"]:
         partes.append(f"Imp<{cond['impulso_min']:.0f}%")
     if not partes:
@@ -170,6 +172,11 @@ def resumir_condiciones_cierre(cond_raw: dict | None, marco_fallback: str = "") 
     sep = f" {cond['logica']} "
     suf = " (+PnL)" if cond["solo_en_ganancia"] else ""
     return f"{pref}{sep.join(partes)}{suf}"
+
+
+def _sin_direccion(ver_up: str) -> bool:
+    """El motor no dice ni COMPRA ni VENTA: NEUTRAL o un «ESPERAR (…)» de cualquier filtro."""
+    return ver_up in VEREDICTOS_NEUTRALES or ver_up.startswith("ESPERAR")
 
 
 def _a_float_opt(val) -> float | None:
@@ -713,6 +720,11 @@ class PositionManager:
                 "El umbral de Impulso % debe ser mayor a 0% (el mínimo posible es 0%, por lo que '< 0%' nunca se cumpliría)."
             )
 
+        if cond["usar_confluencia_min"] and float(cond["confluencia_min"]) <= -10.0:
+            errores.append(
+                "El umbral de Confluencia debe ser mayor a -10 (la confluencia nunca baja de -10, por lo que '< -10' nunca se cumpliría)."
+            )
+
         if cond["logica"] == "Y":
             estados_veredicto = []
             if cond["en_desacelerando"]:
@@ -873,7 +885,7 @@ class PositionManager:
             evaluaciones_reglas.append((hit_desac, f"Veredicto {veredicto_motor}"))
 
         if cond["en_neutral"]:
-            hit_neu = ver_up in VEREDICTOS_NEUTRALES
+            hit_neu = _sin_direccion(ver_up)
             evaluaciones_reglas.append((hit_neu, f"Veredicto {veredicto_motor}"))
 
         if cond["en_senal_contraria"]:
@@ -2292,15 +2304,20 @@ class PositionManager:
         motivo_cierre: str | None = None,
         nota: str | None = None,
         precio_salida: float | None = None,
+        precio_entrada: float | None = None,
     ) -> dict | None:
-        """Permite corregir el motivo de cierre, la nota y el precio de salida de una operación ya cerrada.
+        """Permite corregir el motivo de cierre, la nota y los precios de entrada y de salida de una operación ya cerrada.
 
-        Con otro precio de salida se recalculan su ganancia o pérdida y su R."""
-        p_sal = None
+        Con otro precio se recalculan su ganancia o pérdida y su R."""
+        p_sal, p_ent_n = None, None
         if precio_salida is not None:
             p_sal = _a_float_opt(precio_salida)
             if p_sal is None or round(p_sal, 4) <= 0.0:
                 raise ValueError("El precio de salida debe ser mayor a 0.")
+        if precio_entrada is not None:
+            p_ent_n = _a_float_opt(precio_entrada)
+            if p_ent_n is None or round(p_ent_n, 4) <= 0.0:
+                raise ValueError("El precio de entrada debe ser mayor a 0.")
         posiciones = cls.cargar_posiciones()
         actualizada = None
         for p in posiciones:
@@ -2310,6 +2327,9 @@ class PositionManager:
                 p["motivo_cierre"] = str(motivo_cierre).strip()
             if nota is not None:
                 p["nota"] = str(nota).strip()
+            if p_ent_n is not None:
+                p["precio_entrada"] = round(p_ent_n, 4)
+                p_sal = p_sal or _a_float_opt(p.get("precio_salida"))
             if p_sal is not None:
                 p_ent = float(p["precio_entrada"])
                 diff = (p_sal - p_ent) if _normalizar_direccion(p.get("direccion")) == "LONG" else (p_ent - p_sal)
@@ -2359,6 +2379,17 @@ class PositionManager:
         if eliminadas > 0:
             cls.guardar_posiciones(nuevas)
         return eliminadas
+
+    @classmethod
+    @_con_bloqueo_pos
+    def recuperar_posiciones(cls, borradas: list[dict]) -> int:
+        """Devuelve a la lista posiciones que se borraron, tal como estaban (las que ya están no se tocan)."""
+        posiciones = cls.cargar_posiciones()
+        estan = {p["id"] for p in posiciones}
+        nuevas = [p for p in borradas if p["id"] not in estan]
+        if nuevas:
+            cls.guardar_posiciones([*posiciones, *nuevas])
+        return len(nuevas)
 
     @classmethod
     @_con_bloqueo_pos
@@ -2453,6 +2484,12 @@ class PositionManager:
 
         return pd.DataFrame(), ""
 
+    @classmethod
+    def precio_actual_de(cls, info_tk: dict | None) -> float | None:
+        """El «Actual» de una posición de ese activo, con sus velas por marco. None si no hay ninguna."""
+        serie, _ = cls._construir_serie_velas_barrido(info_tk or {}, None)
+        return None if serie.empty else _redondear_precio(float(serie["Close"].iloc[-1]))
+
     @staticmethod
     def _pnl_del_dia(pos: dict, serie: pd.DataFrame, precio_actual: float, pnl_total: float) -> float:
         """Lo que ganó o perdió la posición el día de la última vela (sin lo que traía de días anteriores)."""
@@ -2482,12 +2519,14 @@ class PositionManager:
         cuadro_est: pd.DataFrame | None = None,
         motor_por_tk_marco: dict | None = None,
         tickers_radar: set[str] | list[str] | None = None,
+        marco_cuadro: str | None = None,
     ) -> dict:
         """
         Evalúa una posición abierta contra el histórico real de velas:
         - Calcula PnL flotante ($ / % / R), riesgo abierto real, MFE/MAE y distancias.
         - Barre TODAS las velas posteriores a la entrada (y cursores de vigilancia SL/TP)
           para detectar toques de SL o TP aunque el precio haya rebotado después.
+        `marco_cuadro` es el marco de `cuadro_est`: el veredicto de otro marco no vale para esta posición.
         """
         tk = str(pos.get("ticker", "")).strip().upper()
         direccion = _normalizar_direccion(pos.get("direccion"))
@@ -2731,7 +2770,13 @@ class PositionManager:
                 or motor_por_tk_marco.get((tk, marco_pos))
                 or motor_por_tk_marco.get(tk)
             )
-        if fila_m is None and isinstance(cuadro_est, pd.DataFrame) and not cuadro_est.empty and "Ticker" in cuadro_est.columns:
+        if (
+            fila_m is None
+            and marco_cuadro in (None, marco_eval_motor)
+            and isinstance(cuadro_est, pd.DataFrame)
+            and not cuadro_est.empty
+            and "Ticker" in cuadro_est.columns
+        ):
             coinc = cuadro_est[cuadro_est["Ticker"].astype(str).str.upper() == tk]
             if not coinc.empty:
                 fila_m = coinc.iloc[0].to_dict()
@@ -2788,6 +2833,13 @@ class PositionManager:
                     impulso_pct_motor = max(0.0, min(100.0, 100.0 - float(decel_raw)))
             elif ver_up in VEREDICTOS_NEUTRALES:
                 impulso_pct_motor = 0.0
+            elif _sin_direccion(ver_up):
+                # Un filtro frena la señal: a tu favor conserva su impulso; si no, no te queda ninguno.
+                a_favor = (confluencia_motor or 0.0) * (1 if direccion == "LONG" else -1) > 0.0
+                if not a_favor:
+                    impulso_pct_motor = 0.0
+                elif imp_raw is not None:
+                    impulso_pct_motor = max(0.0, min(100.0, float(imp_raw)))
 
         # Evaluar condiciones de salida basadas en el motor Warren
         cond_eval = cls.evaluar_condiciones_cierre_motor(
@@ -2801,11 +2853,16 @@ class PositionManager:
             estado_previo_motor=estado_previo_motor,
             precio_actual=precio_actual,
         )
+        # «Mantener abierta» vale hasta la siguiente vela del marco que decide, no hasta la próxima de 5m.
+        idx_motor = _normalizar_indice_ny(
+            info_tk.get(marco_eval_motor) if isinstance(info_tk, dict) else None, marco_eval_motor
+        )
+        vela_motor_ts = idx_motor.max() if idx_motor is not None else ultima_vela_ts
         ts_cond_ign = _normalizar_ts_ny(pos.get("condicion_ignorada_ts"))
         cond_ignorada = bool(
             ts_cond_ign is not None
-            and ultima_vela_ts is not None
-            and ultima_vela_ts <= ts_cond_ign
+            and vela_motor_ts is not None
+            and vela_motor_ts <= ts_cond_ign
         )
         condicion_cumplida = bool(cond_eval["cumplida"] and not cond_ignorada)
 
@@ -2845,6 +2902,7 @@ class PositionManager:
             "velas_barridas": velas_barridas,
             "precio_actual": round(precio_actual, 4) if precio_actual is not None else None,
             "ultima_vela_ts": ultima_vela_ts.isoformat() if ultima_vela_ts is not None else "",
+            "vela_motor_ts": vela_motor_ts.isoformat() if vela_motor_ts is not None else "",
             "inversion_usd": round(inversion_usd, 2),
             "riesgo_abierto_usd": riesgo_abierto_usd,
             "pnl_usd": pnl_usd,
@@ -2901,6 +2959,7 @@ class PositionManager:
         datos_mtf_ficticias: dict | None = None,
         cuadro_est_ficticias: pd.DataFrame | None = None,
         motor_por_tk_marco_ficticias: dict | None = None,
+        marco_cuadro: str | None = None,
     ) -> list[dict]:
         abiertas = [
             p for p in (posiciones or []) if str(p.get("estado", "")).upper() == "ABIERTA"
@@ -2917,6 +2976,7 @@ class PositionManager:
                         motor_por_tk_marco_ficticias if usar_fict else motor_por_tk_marco
                     ),
                     tickers_radar=tickers_radar,
+                    marco_cuadro=marco_cuadro,
                 )
             )
         return resultado

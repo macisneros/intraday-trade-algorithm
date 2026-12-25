@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { avisarPosicionesCambiadas } from '../basico/recargaSenales';
 import { tomarPeticionActivo } from '../grafico/pedirActivo';
 import { MarcoContext } from '../marco/useMarcoGlobal';
 import { Portafolio } from './Portafolio';
@@ -111,7 +112,6 @@ describe('Portafolio', () => {
     );
     const antes = {
       'warren.portafolio': { max_por_sector: 1, por_sector: false, cantidades: {}, criterio: 'sharpe', incluir_indices: true, a_mano: [], excluidos: ['AMD'] },
-      'warren.portafolio.partes_activo': { NVDA: 2 },
     };
     for (const [k, v] of Object.entries(antes)) window.localStorage.setItem(k, JSON.stringify(v));
     window.localStorage.setItem('warren.optimizar', JSON.stringify({ objetivo: 'min_volatilidad', opiniones: [{ activo: 'NVDA', contra: '', rendimiento: 5, confianza: 50 }] }));
@@ -135,10 +135,18 @@ describe('Portafolio', () => {
     // Con sus mismos activos, no los que elegiría hoy su criterio.
     expect(await screen.findByText(/Configuración de «Jubilación» cargada.* ZZZ ya no está en tu radar y no entra\./)).toBeInTheDocument();
     expect(lista()).toHaveValue('');
-    await waitFor(() => expect(leido('warren.portafolio')).toEqual({ max_por_sector: 1, por_sector: true, cantidades: { Tecnología: 2 }, criterio: '', incluir_indices: false, a_mano: ['NVDA', 'AMD'], excluidos: [] }));
+    // Dentro de ⚖️ Optimizar, entre la descripción y los campos.
+    expect(screen.getByText(/Configuración de «Jubilación»/).closest('.mantine-Paper-root:not([role=alert])')).toHaveTextContent(/⚖️ Optimizar portafolio.*Qué parte del dinero poner.*Configuración de «Jubilación».*Objetivo/);
+    await waitFor(() => expect(leido('warren.portafolio')).toMatchObject({ max_por_sector: 1, por_sector: true, criterio: '', incluir_indices: false, a_mano: ['NVDA', 'AMD'], excluidos: [] }));
+    // «Sector por sector» con 0 en todos, también en los que hoy no hay en el radar.
+    const { cantidades } = leido('warren.portafolio') as { cantidades: Record<string, number> };
+    expect(cantidades).toMatchObject({ Tecnología: 0, Energía: 0, Índices: 0, 'Sin sector': 0 });
+    expect(Object.values(cantidades).every((n) => n === 0)).toBe(true);
+    expect(screen.getByRole('textbox', { name: 'Tecnología (hay 2)' })).toHaveValue('0');
+    expect(screen.queryByRole('textbox', { name: 'Máx. por sector' })).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Elegir por' })).toHaveValue('');
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => /^\/api\/portafolio\?.*mano=NVDA(%2C|,)AMD/.test(String(u)))).toBe(true));
     expect(leido('warren.optimizar')).toMatchObject({ ...params, opiniones: [{ activo: 'NVDA' }] });
-    expect(leido('warren.portafolio.partes_activo')).toEqual({ NVDA: 6, AMD: 4, ZZZ: 6 });
     // Ni se guarda nada en los ajustes ni se reparte su capital: sigue siendo el de la gestión.
     await waitFor(() => expect(fetchMock.mock.calls.some(([u, i]) => u === '/api/portafolio/optimizar' && String((i as RequestInit).body).includes('max_rendimiento'))).toBe(true));
     const [, envio] = fetchMock.mock.calls.filter(([u]) => u === '/api/portafolio/optimizar').at(-1)!;
@@ -160,7 +168,7 @@ describe('Portafolio', () => {
     expect(screen.queryByText(/Configuración de/)).toBeNull();
     // Uno antiguo, sin reparto: solo cambian los activos.
     await cargar(/^Antiguo/);
-    expect(leido('warren.portafolio')).toMatchObject({ max_por_sector: 4, por_sector: false, criterio: '' });
+    expect(leido('warren.portafolio')).toMatchObject({ max_por_sector: 4, por_sector: true, criterio: '' });
     expect(leido('warren.optimizar').objetivo).toBe('min_volatilidad');
   });
 
@@ -350,7 +358,7 @@ describe('Portafolio', () => {
     expect(screen.getByText('$30,000.00')).toBeInTheDocument();
     expect(screen.queryByText(/Riesgo por operación/)).toBeNull();
     expect(screen.getByText(/de ahora en 1h, salvo KO, que ya no está en tu radar/)).toBeInTheDocument();
-    for (const t of ['$18000.00', '150']) expect(reparto).toHaveTextContent(t); // 60 % de $30,000 a $120.
+    for (const t of ['$18,000.00', '150']) expect(reparto).toHaveTextContent(t); // 60 % de $30,000 a $120.
     expect(screen.getByText(/si todas tocan su SL/)).toHaveTextContent('$862.50');
     // Al apagarla, su dinero sigue; solo se va lo que depende del Stop.
     activa = false;
@@ -358,7 +366,7 @@ describe('Portafolio', () => {
     rerender(app(1));
     await waitFor(() => expect(screen.queryByText(/si todas tocan su SL/)).toBeNull());
     expect(screen.getByText('$30,000.00')).toBeInTheDocument();
-    expect(screen.getByRole('table', { name: 'Reparto óptimo' })).toHaveTextContent('$18000.00');
+    expect(screen.getByRole('table', { name: 'Reparto óptimo' })).toHaveTextContent('$18,000.00');
     expect(screen.queryByText(/Activa 💼 Gestión de Riesgo/)).toBeNull();
   });
 
@@ -637,7 +645,7 @@ describe('Portafolio', () => {
     await waitFor(() => expect(screen.getByTestId('totales-portafolio')).toHaveTextContent('2 de 3 activos'));
   });
 
-  it('entra en partes, guarda en cuántas y en el guardado dice qué hacer con lo que ya tienes', async () => {
+  it('al construir solo salen los pesos, y el guardado dice en cuántas partes entrar y qué hacer con lo que ya tienes', async () => {
     const user = userEvent.setup();
     const base = fetchMock.getMockImplementation()!;
     const filas = ['ORCL', 'KO'].map((Ticker) => ({ Ticker, Sector: 'Salud', Veredicto: 'COMPRA', Dirección: 'Compra', Precio: 100, SL: 90, TP: 130 }));
@@ -653,9 +661,10 @@ describe('Portafolio', () => {
       { id: 'd', ticker: 'KO', venta: false, acciones: 3, precio: 100, suya: false },
     ];
     let falla = true;
+    let cabe = false;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.startsWith('/api/portafolio/capturas/como-va')) {
-        return json({ c1: { plan: { dias: 5, desde: '2026-12-15', pct: 3.14, iguales: 2.6, spy: 1.8, faltan: [] }, real: { usd: -312.4, pct: -3.1, spy: 0.4, abiertas: 2, cerradas: 0 } } });
+        return json({ c1: { plan: { dias: 5, desde: '2026-12-15', pct: 3.14, iguales: 2.6, spy: 1.8, faltan: [] }, real: { usd: -312.4, pct: -3.1, vendido: 87.6, abierto: -400, spy: 0.4, abiertas: 2, cerradas: 1, ventas: [{ ticker: 'KO', venta: false, acciones: 9, usd: 88 }] } } });
       }
       if (url === '/api/portafolio/capturas/c1/compras') {
         if (falla) {
@@ -665,13 +674,20 @@ describe('Portafolio', () => {
         return json({ mensaje: '✅ Registrado: 1 compra sumada a las que ya tenías.', aviso: 'Te pasas de tu máximo.' });
       }
       if (url === '/api/portafolio/capturas/c1/posiciones') {
+        if (!cabe) {
+          cabe = true;
+          return json({ detail: 'No se puede añadir KO: son $300.00.' }, 422);
+        }
         posiciones[2].suya = true;
         return json({ ok: true });
       }
       if (url.startsWith('/api/portafolio?')) return json(vivo);
       if (url.startsWith('/api/portafolio/ahora')) return json({ ...vivo, posiciones });
       if (url === '/api/portafolio/capturas') {
-        capturas = [{ ...CAPTURA, ...JSON.parse(String(init?.body)), columnas: RESPUESTA.columnas }];
+        const { optimizacion, ...resto } = JSON.parse(String(init?.body)) as { optimizacion: object };
+        expect(optimizacion).not.toHaveProperty('partes_activo');
+        // Como si después se eligieran 3 partes en el guardado.
+        capturas = [{ ...CAPTURA, ...resto, optimizacion: { ...optimizacion, partes: 3 }, columnas: RESPUESTA.columnas }];
         return json({ ok: true, id: 'c1' });
       }
       return url === '/api/portafolio/optimizar' ? json(resultado) : base(url, init);
@@ -682,14 +698,10 @@ describe('Portafolio', () => {
       </MantineProvider>,
     );
     const tabla = await screen.findByRole('table', { name: 'Reparto óptimo' });
-    expect(tabla).toHaveTextContent('$700.00');
+    expect(tabla).toHaveTextContent('70.0 %');
     expect(screen.getByRole('img', { name: 'Presenta resultados mañana' })).toBeInTheDocument();
-    for (const t of ['ORCL', 'KO']) {
-      await user.click(screen.getByRole('textbox', { name: `Partes de ${t}` }));
-      await user.click((await screen.findAllByRole('option', { name: '3 partes' })).at(-1)!);
-    }
-    for (const x of ['Acciones por parte', '$233.33', '$100.00']) expect(tabla).toHaveTextContent(x);
-    // El gráfico sigue siendo del portafolio entero, y no hay nada que calcular otra vez.
+    // El dinero de cada uno está junto al gráfico; las partes se eligen en el guardado.
+    for (const x of ['Monto $', '$700.00', 'Partes']) expect(tabla).not.toHaveTextContent(x);
     expect(screen.getByRole('img', { name: /dona: ORCL: 70.0 % · \$700.00/ })).toBeInTheDocument();
     expect(fetchMock.mock.calls.filter(([u]) => u === '/api/portafolio/optimizar')).toHaveLength(1);
     await user.click(screen.getByRole('button', { name: '💾 Guardar portafolio' }));
@@ -697,16 +709,20 @@ describe('Portafolio', () => {
     await user.click(await screen.findByText('Portafolio 2026-12-22 10:35'));
     expect(await screen.findByText(/Entrar en 3 partes/)).toBeInTheDocument();
     const guardado = screen.getAllByRole('table', { name: 'Reparto óptimo' }).at(-1)!;
-    // Al construir hacen falta; en el guardado, «Qué hacer» ya dice las acciones.
+    // Son de cada compra, no del reparto: se ven al registrarlas.
     for (const t of ['Acciones', 'SL', 'TP']) {
-      expect(tabla).toHaveTextContent(t);
+      expect(tabla).not.toHaveTextContent(t);
       expect(guardado).not.toHaveTextContent(t);
     }
-    for (const x of ['Comprar 5 (2 por parte)', 'Comprar 3 (1 por parte)', 'Sobra: vender 4', '$700.00']) expect(guardado).toHaveTextContent(x);
+    expect(within(guardado).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Ticker', 'Peso', 'Monto $', 'Tienes', 'Partes', 'Qué hacer']);
+    for (const x of ['Comprar 5 · $500 (2 por parte)', 'Comprar 3 · $300 (1 por parte)', 'Sobra: vender 4 · $80', '$700.00']) expect(guardado).toHaveTextContent(x);
     expect(tabla).not.toHaveTextContent('Qué hacer');
 
     // 📈 Cómo va: en la cabecera lo tuyo y dentro el reparto tal como se guardó.
     expect(screen.getByText('-$312 (-3.1 %)').closest('button')).toHaveTextContent('Tú -$312 (-3.1 %) · SPY +0.4 %');
+    expect(screen.getByText(/^💵 Rentabilidad/)).toHaveTextContent('💵 Rentabilidad -3.1 %');
+    expect(screen.queryByText(/Este mes/)).toBeNull();
+    expect(screen.getByText(/Ya vendiste/)).toHaveTextContent('🧾 Ya vendiste 9 acciones de KO: ganaste $88.00. Cada venta, en el Diario de Posiciones.');
     expect(screen.getByText(/Este reparto, desde el cierre del 15\/12/)).toHaveTextContent('+3.1 % · SPY +1.8 % · Pesos iguales +2.6 % (5 días de bolsa');
 
     // 📝 Registrar compras: solo se registra lo que se marca, cada activo en su parte y, si falla, no se pierde lo escrito.
@@ -740,8 +756,14 @@ describe('Portafolio', () => {
     expect(JSON.parse(String((envio as RequestInit).body))).toEqual({ compras: [{ ticker: 'ORCL', venta: false, acciones: 2, precio: 101.5, sl: 90, tp: 130, tenia: 2 }] });
 
     // 🔗 Una que ya tenías pasa a ser de este portafolio con una pulsación.
-    await user.click(screen.getByRole('button', { name: 'KO · 3' }));
-    expect(await screen.findByRole('button', { name: '✓ KO · 3' })).toHaveAttribute('aria-pressed', 'true');
+    // Si no cabe en su capital, lo dice y se queda fuera.
+    await user.click(screen.getByRole('button', { name: 'KO · 3 acciones' }));
+    expect(await screen.findByText(/No se puede añadir KO/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'KO · 3 acciones' }));
+    await waitFor(() => expect(screen.queryByText(/No se puede añadir KO/)).toBeNull());
+    // Ya dentro, solo es texto: no se saca de ahí sin querer.
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'KO · 3 acciones' })).toBeNull());
+    expect(screen.getByText('KO · 3 acciones')).toBeInTheDocument();
     await waitFor(() => expect(guardado).toHaveTextContent('✓ Bien'));
   });
 
@@ -771,7 +793,7 @@ describe('Portafolio', () => {
     const { unmount } = pintar();
     await verGuardados(user);
     await user.click(await screen.findByText('Portafolio 2026-12-22 10:35'));
-    expect(await screen.findByRole('button', { name: '✓ ORCL · 6' })).toBeInTheDocument();
+    expect(await screen.findByText('ORCL · 6 acciones')).toBeInTheDocument();
     expect(screen.getAllByRole('table', { name: 'Reparto óptimo' }).at(-1)).toHaveTextContent('✓ Bien');
     unmount();
 
@@ -782,6 +804,10 @@ describe('Portafolio', () => {
     await user.click(await screen.findByRole('button', { name: '📝 Registrar compras' }));
     await user.click(await screen.findByLabelText('Ya compré KO'));
     expect(await screen.findByText(/más de lo que te queda libre \(\$100.00\)/)).toHaveTextContent('Son $300.00 más');
+    // Bloqueada hasta que quepa.
+    expect(screen.getByRole('button', { name: 'Registrar 1 compra' })).toBeDisabled();
+    await user.clear(screen.getByLabelText('Acciones de KO'));
+    await user.type(screen.getByLabelText('Acciones de KO'), '2');
     await user.click(screen.getByRole('button', { name: 'Registrar 1 compra' }));
     expect(await screen.findByText(/No llegó la respuesta de la app/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Registrar 1 compra' }));
@@ -791,14 +817,12 @@ describe('Portafolio', () => {
     ahora = { ...deAhora, disponible: true, filas: [{ Ticker: 'KO', Precio: 50 }], posiciones: [orcl, { ...orcl, id: 'b', ticker: 'KO', acciones: 8, precio: 50 }] };
     await waitFor(() => expect(responder).not.toBeNull());
     responder!();
-    expect(await screen.findByRole('button', { name: '✓ KO · 8', hidden: true })).toBeInTheDocument();
-    // Con todo en su peso se puede seguir apuntando, sin acciones propuestas.
-    await user.click(screen.getByRole('button', { name: '📝 Registrar compras', hidden: true }));
-    await user.click(await screen.findByLabelText('Ya compré KO'));
-    expect(screen.getByLabelText('Acciones de KO')).toHaveValue('');
+    expect(await screen.findByText('KO · 8 acciones')).toBeInTheDocument();
+    // Con todo comprado ya no hay nada que registrar.
+    expect(screen.queryByRole('button', { name: '📝 Registrar compras', hidden: true })).toBeNull();
   });
 
-  it('cada activo puede entrar en sus propias partes, al optimizar y ya guardado', async () => {
+  it('cada activo puede entrar en sus propias partes, que se eligen en el guardado', async () => {
     const user = userEvent.setup();
     const base = fetchMock.getMockImplementation()!;
     const filas = [{ Ticker: 'ORCL', Dirección: 'Compra', 'Peso óptimo': 70 }, { Ticker: 'KO', Dirección: 'Compra', 'Peso óptimo': 30 }];
@@ -808,6 +832,7 @@ describe('Portafolio', () => {
       filas: [{ Ticker: 'ORCL', Sector: 'Tecnología', Dirección: 'Compra', Precio: 100 }, { Ticker: 'KO', Sector: 'Consumo básico', Dirección: 'Compra', Precio: 50 }],
     };
     let falla = false;
+    let posiciones: object[] = [];
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url === '/api/portafolio/capturas/c1/partes') {
         if (falla) return json({ detail: 'No se pudieron cambiar las partes.' }, 500);
@@ -818,7 +843,7 @@ describe('Portafolio', () => {
       }
       if (url.includes('/como-va')) return json({});
       if (url.startsWith('/api/portafolio?')) return json(vivo);
-      if (url.startsWith('/api/portafolio/ahora')) return json({ ...vivo, posiciones: [], capital_libre: 1000 });
+      if (url.startsWith('/api/portafolio/ahora')) return json({ ...vivo, posiciones, capital_libre: 1000 });
       if (url === '/api/portafolio/capturas') {
         capturas = [{ ...CAPTURA, ...JSON.parse(String(init?.body)), columnas: RESPUESTA.columnas }];
         return json({ ok: true, id: 'c1' });
@@ -833,27 +858,38 @@ describe('Portafolio', () => {
     const tabla = await screen.findByRole('table', { name: 'Reparto óptimo' });
     await user.click(within(tabla).getByRole('button', { name: 'ORCL' }));
     expect(tomarPeticionActivo()).toBe('ORCL');
-    await elegir('Partes de ORCL', '7 partes');
-    expect(screen.getByRole('textbox', { name: 'Partes de KO' })).toHaveValue('Una vez');
-    // El gráfico sigue siendo del total.
-    for (const x of ['Acciones por parte', '$100.00', '$300.00']) expect(tabla).toHaveTextContent(x);
-    expect(screen.getByText(/En la primera parte de cada uno inviertes/)).toHaveTextContent('$400.00 de los $400.00');
+    expect(screen.queryByRole('textbox', { name: 'Partes de ORCL' })).toBeNull();
+    expect(screen.getByText(/En total inviertes/)).toHaveTextContent('$1,000.00 de los $1,000.00');
     expect(screen.getByRole('img', { name: /dona: ORCL: 70.0 % · \$700.00/ })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '💾 Guardar portafolio' }));
     await verGuardados(user);
     await user.click(await screen.findByText('Portafolio 2026-12-22 10:35'));
     const guardado = () => screen.getAllByRole('table', { name: 'Reparto óptimo' }).at(-1)!;
-    await waitFor(() => expect(guardado()).toHaveTextContent('Comprar 7 (1 por parte)'));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Partes de KO' })).toHaveValue('Una vez'));
+    await elegir('Partes de ORCL', '7 partes');
+    await waitFor(() => expect(guardado()).toHaveTextContent('Comprar 7 · $700 (1 por parte)'));
     expect(guardado()).toHaveTextContent('Comprar 6');
     expect(screen.getByText(/ · Entrar por partes/)).toBeInTheDocument();
-    // Ya guardado también se cambia, y si falla se dice.
+    // Si falla se dice.
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Partes de KO' })).toBeEnabled());
     await elegir('Partes de KO', '3 partes');
-    await waitFor(() => expect(guardado()).toHaveTextContent('Comprar 6 (2 por parte)'));
+    await waitFor(() => expect(guardado()).toHaveTextContent('Comprar 6 · $300 (2 por parte)'));
     falla = true;
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Partes de KO' })).toBeEnabled());
     await elegir('Partes de KO', '2 partes');
     expect(await screen.findByText('No se pudieron cambiar las partes.')).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Partes de KO' })).toHaveValue('3 partes');
+    // Con una compra de KO ya hecha, pregunta cómo contar las nuevas, y se guarda lo elegido.
+    falla = false;
+    posiciones = [{ id: 'k', ticker: 'KO', venta: false, acciones: 2, precio: 50, coste: 100, suya: true, compras: 1, hechas: 1 }];
+    avisarPosicionesCambiadas();
+    await waitFor(() => expect(guardado()).toHaveTextContent('Comprar 4 · $200 (2 por parte)'));
+    await elegir('Partes de KO', '4 partes');
+    expect(await screen.findByRole('button', { name: '4 compras más · 1 acción cada una' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '4 en total, quedan 3 · 1 o 2 acciones cada una' }));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Partes de KO' })).toHaveValue('4 partes'));
+    const enviado = fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/partes')).at(-1)!;
+    expect(JSON.parse(String((enviado[1] as RequestInit).body))).toEqual({ ticker: 'KO', partes: 4, en_total: true });
   });
 
   it('un guardado trabaja con su capital, que se edita, aunque la gestión de riesgo esté apagada: solo faltan el Stop y el objetivo', async () => {
@@ -863,7 +899,7 @@ describe('Portafolio', () => {
     capturas = [{ ...CAPTURA, capital: 1000, gestion: null, gestion_activa: false, optimizacion: { params: { objetivo: 'sharpe', periodo: '2a' }, partes: 3, resultado: { columnas: ['Ticker', 'Peso óptimo'], filas, comparacion: [], avisos: [], dias: 252, desde: '2025-12-20', hasta: '2026-12-22' } } }];
     ahora = {
       ...AHORA, gestion_riesgo_activa: false, capital: 77, capital_libre: 10, filas: [{ Ticker: 'ORCL', Dirección: 'Compra', Precio: 100 }, { Ticker: 'KO', Dirección: 'Compra', Precio: 50 }],
-      posiciones: [{ id: 'a', ticker: 'ORCL', venta: false, acciones: 2, precio: 100, suya: true, compras: 1 }],
+      posiciones: [{ id: 'a', ticker: 'ORCL', venta: false, acciones: 2, precio: 100, coste: 190, suya: true, compras: 1 }],
     };
     let falla = true;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
@@ -878,8 +914,8 @@ describe('Portafolio', () => {
     await verGuardados(user);
     await user.click(await screen.findByText('Portafolio 2026-12-22 10:35'));
     const reparto = () => screen.getByRole('table', { name: 'Reparto óptimo' });
-    await waitFor(() => expect(reparto()).toHaveTextContent('Comprar 8 (2 por parte)'));
-    for (const x of ['$600.00', '$400.00', '20.0 %', 'Comprar 4 (2 por parte)']) expect(reparto()).toHaveTextContent(x);
+    await waitFor(() => expect(reparto()).toHaveTextContent(/Comprar 8 · \$\d+ \(2 por parte\)/));
+    for (const x of ['$600.00', '$400.00', '19.8 %', /Comprar 4 · \$\d+ \(2 por parte\)/]) expect(reparto()).toHaveTextContent(x);
     // Escape, vacío o el mismo no cambian nada; fuera de los límites o con un fallo se dice sin perder lo escrito.
     const envios = () => fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/capital')).map(([, i]) => JSON.parse(String((i as RequestInit).body)));
     const editar = async (texto: string) => {
@@ -894,13 +930,17 @@ describe('Portafolio', () => {
     await editar('9000000{Enter}');
     expect(screen.getByText('Entre $1.00 y $5,000,000.00.')).toBeInTheDocument();
     await user.clear(screen.getByLabelText('Capital del portafolio'));
+    await user.type(screen.getByLabelText('Capital del portafolio'), '189{Enter}');
+    expect(screen.getByText('No puede ser menos de $190.00: es lo que necesitan las posiciones que ya tiene.')).toBeInTheDocument();
+    expect(envios()).toEqual([]);
+    await user.clear(screen.getByLabelText('Capital del portafolio'));
     await user.type(screen.getByLabelText('Capital del portafolio'), '2,000{Enter}');
     expect(await screen.findByText('No se pudo cambiar el capital.')).toBeInTheDocument();
     falla = false;
     await user.type(screen.getByLabelText('Capital del portafolio'), '{Enter}');
     await waitFor(() => expect(linea()).toHaveTextContent('$2,000.00'));
     expect(envios()).toEqual([{ capital: 2000 }, { capital: 2000 }]);
-    for (const x of ['$1200.00', '$800.00', 'Comprar 16 (5 por parte)']) await waitFor(() => expect(reparto()).toHaveTextContent(x));
+    for (const x of ['$1,200.00', '$800.00', /Comprar 16 · \$[\d,]+ \(5 por parte\)/]) await waitFor(() => expect(reparto()).toHaveTextContent(x));
     await user.click(await screen.findByRole('button', { name: '📝 Registrar compras' }));
     const tabla = await screen.findByRole('table', { name: 'Compras del portafolio' });
     for (const x of ['Parte 2 de 3', 'Parte 1 de 3']) expect(tabla).toHaveTextContent(x);
@@ -912,8 +952,7 @@ describe('Portafolio', () => {
     expect(screen.getByLabelText('Precio pagado de KO')).toHaveValue('$50');
     // Sin gestión de riesgo no hay capital que vigilar.
     expect(screen.queryByText(/más de lo que te queda libre/)).toBeNull();
-    await user.click(screen.getByRole('button', { name: '✏️ Poner Stop y objetivo' }));
-    expect(screen.getByLabelText('Stop de KO')).toHaveValue('');
+    expect(screen.queryByRole('button', { name: /Stop y objetivo/ })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Registrar 1 compra' }));
     expect(await screen.findByText('✅ Registrado.')).toBeInTheDocument();
     const [, envio] = fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/compras')).at(-1)!;
@@ -1015,7 +1054,8 @@ describe('Portafolio', () => {
     await screen.findByRole('button', { name: '💾 Guardar portafolio' });
     de = { ...de, marco: '1D', precio: 130 };
     rerender(app(1));
-    await waitFor(() => expect(screen.getByRole('table', { name: 'Reparto óptimo' })).toHaveTextContent('$130.00'));
+    // $1,000 a repartir: a $130, 3 acciones de cada uno (a $100 eran 5).
+    expect(await screen.findByText('$780.00', { selector: 'b' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '💾 Guardar portafolio' }));
     const guardada = () => fetchMock.mock.calls.find(([u, i]) => u === '/api/portafolio/capturas' && (i as RequestInit)?.method === 'POST');
     await waitFor(() => expect(guardada()).toBeTruthy());
@@ -1053,8 +1093,10 @@ describe('Portafolio', () => {
     expect(await screen.findByText('$60.00', { selector: 'b' })).toBeInTheDocument();
     expect(screen.getByText(/Cómo habría ido/)).toBeInTheDocument();
     expect(screen.getByText(/de los \$1,000\.00 a repartir/)).toBeInTheDocument();
-    // Por qué se eligió cada activo y su precio van en la misma tabla.
-    for (const t of ['0.12', '0.34', '$100.00']) expect(screen.getByRole('table', { name: 'Reparto óptimo' })).toHaveTextContent(t);
+    // Por qué se eligió cada activo va en la misma tabla; el precio, no.
+    const tabla = screen.getByRole('table', { name: 'Reparto óptimo' });
+    for (const t of ['0.12', '0.34']) expect(tabla).toHaveTextContent(t);
+    for (const t of ['Precio', 'Acciones', '$100.00']) expect(tabla).not.toHaveTextContent(t);
     const [, init] = fetchMock.mock.calls.filter(([u]) => u === '/api/portafolio/optimizar').at(-1)!;
     expect(JSON.parse(String((init as RequestInit).body))).toMatchObject({ objetivo: 'mismo_riesgo', activos: [{ inversion: 10 }, { inversion: 20 }] });
   });
@@ -1086,6 +1128,9 @@ describe('Portafolio', () => {
     const selector = await screen.findByRole('textbox', { name: 'Objetivo' });
     expect(selector).toHaveValue('Pesos iguales');
     await waitFor(() => expect(pedido()).toMatchObject({ objetivo: 'iguales', activos: [{ inversion: null }, { inversion: null }] }), { timeout: 2000 });
+    // El dinero de cada uno sale igual con ella apagada; lo que depende del Stop, no.
+    expect(await screen.findByRole('img', { name: /dona: NVDA: 50.0 % · \$500.00/ })).toBeInTheDocument();
+    expect(screen.queryByText(/si todas tocan su SL/)).toBeNull();
     await user.click(selector);
     expect(await screen.findByText('Necesita 💼 Gestión de Riesgo activada')).toBeInTheDocument();
     await user.click(screen.getByText('Mismo riesgo hasta el Stop'));

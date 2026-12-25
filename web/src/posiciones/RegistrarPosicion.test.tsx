@@ -3,6 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RegistrarPosicion } from './RegistrarPosicion';
+import { CONDICIONES_CIERRE_DEFECTO } from './formato';
 import { ajustarPlanEntrada } from './planEntrada';
 
 type Resp = { ms?: number; status?: number; body: unknown };
@@ -182,6 +183,24 @@ describe('RegistrarPosicion', () => {
     await waitFor(() => expect(val('Nota (opcional)')).toBe(''));
   });
 
+  it('las condiciones de cierre vuelven a la plantilla en la siguiente posición, y otra plantilla no pisa lo tuyo', async () => {
+    const u = userEvent.setup();
+    planes = (url) => ({ body: plan(url.includes('WMT') ? 'WMT' : 'PG', url.includes('WMT') ? 90 : 100) });
+    const base = { ...CONDICIONES_CIERRE_DEFECTO };
+    const r = render(ui({ condDefault: base }));
+    await cargado('100');
+    const activa = () => (screen.getByLabelText(/Activar cierre por condiciones/) as HTMLInputElement).checked;
+    await u.click(screen.getByLabelText(/Activar cierre por condiciones/));
+    await u.click(screen.getByLabelText('Veredicto NEUTRAL'));
+    r.rerender(ui({ condDefault: { ...base, impulso_min: 55 } }));
+    expect(activa()).toBe(true);
+    expect((await enviado(u)).condiciones_cierre).toMatchObject({ activa: true, en_neutral: true, impulso_min: 40 });
+    await waitFor(() => expect(activa()).toBe(false));
+    // Un Chunckie que cambia la plantilla sí la lleva al formulario.
+    await u.click(screen.getByLabelText(/Activar cierre por condiciones/));
+    r.rerender(ui({ condDefault: { ...base, activa: true, en_quiebre_brusco: true }, syncCondToken: 1 }));
+    await waitFor(() => expect(screen.getByLabelText('Quiebre brusco de tendencia')).toBeChecked());
+  });
   it('si quitas del Radar el activo elegido pasa a otro', async () => {
     planes = (url) => ({ body: url.includes('WMT') ? plan('WMT', 95) : plan('PG', 175.15) });
     const { rerender } = render(ui());

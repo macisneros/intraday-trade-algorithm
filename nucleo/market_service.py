@@ -4,6 +4,7 @@ Este módulo NO importa streamlit ni ui/.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 import re
 import sys as _sys
@@ -690,11 +691,15 @@ class MarketDataService:
         cuadro_est_activo: pd.DataFrame | None = None,
         marco_activo: str | None = None,
         pares_extra: list[tuple[str, str]] | None = None,
+        asesor_de_marco: Callable[[str], MultiTimeframeIntradayAdvisor | None] | None = None,
     ) -> dict[tuple[str, str], dict]:
         """
         Evalúa el motor Warren en el marco propio de cada posición abierta (y pares extra opcionales).
         Reutiliza filas de `cuadro_est_activo` cuando el ticker y marco coinciden; solo calcula
         bajo demanda marcos distintos o tickers fuera del radar actual.
+
+        `advisor` lleva los ajustes del marco a la vista; los de otro marco los da `asesor_de_marco` (None si aún no
+        tiene ajustes propios: se usan los del marco a la vista).
         """
         salida: dict[tuple[str, str], dict] = {}
         if not isinstance(datos_mtf_raw, dict):
@@ -741,7 +746,8 @@ class MarketDataService:
 
         for m_p, tks_m in faltantes_por_marco.items():
             try:
-                _, df_est_m = advisor.generar_tableros(datos_mtf_raw, tks_m, marco=m_p)
+                asesor = asesor_de_marco(m_p) if asesor_de_marco is not None and m_p != marco_act else None
+                _, df_est_m = (asesor or advisor).generar_tableros(datos_mtf_raw, tks_m, marco=m_p)
                 if (
                     isinstance(df_est_m, pd.DataFrame)
                     and not df_est_m.empty
