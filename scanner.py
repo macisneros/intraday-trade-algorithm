@@ -1,5 +1,7 @@
 import pandas as pd
 
+from nucleo import pares
+
 
 UNIVERSO_PREMARKET_DEFAULT: tuple[str, ...] = (
     "SPY",
@@ -369,7 +371,7 @@ class IntradayScanner:
             filas.append({
                 "Ticker": ticker,
                 "Sesion": str(ultima_fecha),
-                "Precio": round(precio_actual, 2),
+                "Precio": pares.redondear(precio_actual, ticker),
                 "Var_Dia_%": round(cambio_dia_pct, 2),
                 "RVOL_Apertura": round(rvol_apertura, 2),
                 "RVOL_Actual": round(rvol_actual, 2),

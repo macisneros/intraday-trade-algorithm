@@ -22,6 +22,7 @@ import {
 } from '../api/cliente';
 import type { AlertaPrecioItem, AlertasPrecioResponse } from '../api/tipos';
 import { CampoNumero } from '../util/CampoNumero';
+import { campoPrecio, clasePar, textoPrecio } from '../util/pares';
 
 interface Props {
   activasOn: boolean;
@@ -29,10 +30,7 @@ interface Props {
   navegadorOn: boolean;
   marcoRef: string;
   replayActivo?: boolean;
-  onCambioInterruptor: (
-    clave: 'ntfy_alertas_precio' | 'ntfy_movil_alertas' | 'browser_notif_alertas',
-    valor: boolean,
-  ) => void;
+  onActivar: (valor: boolean) => void;
   onListaCambiada?: () => void;
 }
 
@@ -42,7 +40,7 @@ export function SeccionAlertas({
   navegadorOn,
   marcoRef,
   replayActivo = false,
-  onCambioInterruptor,
+  onActivar,
   onListaCambiada,
 }: Props) {
   const [estado, setEstado] = useState<AlertasPrecioResponse | null>(null);
@@ -104,7 +102,7 @@ export function SeccionAlertas({
     try {
       await crearAlertaPrecio({ ticker, condicion, precio_objetivo: precioObj });
       await cargar(ticker);
-      setAviso({ nivel: 'success', texto: `✅ Alerta creada: ${ticker} ${condicion} $${precioObj.toFixed(2)}` });
+      setAviso({ nivel: 'success', texto: `✅ Alerta creada: ${ticker} ${condicion} ${textoPrecio(precioObj, ticker)}` });
       onListaCambiada?.();
     } catch (e) {
       setAviso({ nivel: 'warning', texto: e instanceof Error ? e.message : 'No se pudo crear la alerta.' });
@@ -212,23 +210,11 @@ export function SeccionAlertas({
       <Switch
         label="Activar alertas"
         checked={activasOn}
-        onChange={(e) => onCambioInterruptor('ntfy_alertas_precio', e.currentTarget.checked)}
-      />
-      <Checkbox
-        label="📱 Notificar en la app móvil"
-        checked={movilOn}
-        disabled={deshab}
-        onChange={(e) => onCambioInterruptor('ntfy_movil_alertas', e.currentTarget.checked)}
-      />
-      <Checkbox
-        label="🌐 Notificar alertas en el navegador"
-        checked={navegadorOn}
-        disabled={deshab}
-        onChange={(e) => onCambioInterruptor('browser_notif_alertas', e.currentTarget.checked)}
+        onChange={(e) => onActivar(e.currentTarget.checked)}
       />
       {activasOn && !movilOn && !navegadorOn && (
         <Text size="xs" c="dimmed">
-          ℹ️ Activa al menos un canal (app móvil o navegador) para recibir alertas.
+          ℹ️ Enciende 📱 o 🌐 en la cabecera para recibir alertas.
         </Text>
       )}
 
@@ -262,7 +248,7 @@ export function SeccionAlertas({
 
           {estado?.precio_actual !== null && estado?.precio_actual !== undefined && (
             <Text size="xs" c="dimmed">
-              Precio actual de <b>{ticker}</b>: <b>${estado.precio_actual.toFixed(2)}</b>
+              Precio actual de <b>{ticker}</b>: <b>{textoPrecio(estado.precio_actual, ticker)}</b>
             </Text>
           )}
 
@@ -273,8 +259,9 @@ export function SeccionAlertas({
               step={0.5}
               decimalScale={2}
               fixedDecimalScale
+              {...campoPrecio(ticker, estado?.precio_actual ?? precioObj)}
               value={precioObj}
-              onChange={(v) => setPrecioObj(Number(v) || 0.01)}
+              onChange={(v) => setPrecioObj(Number(v) || (clasePar(ticker) ? 0 : 0.01))}
               disabled={deshab}
               size="xs"
               style={{ flex: 1.5 }}
@@ -336,7 +323,7 @@ export function SeccionAlertas({
                     <Text size="xs" style={{ flex: 1 }}>
                       <code>{a.ticker}</code>{' '}
                       <b>
-                        {a.condicion} ${Number(a.precio_objetivo).toFixed(2)}
+                        {a.condicion} {textoPrecio(Number(a.precio_objetivo), a.ticker)}
                       </b>
                       {a.nivel ? ` · ${a.nivel}` : ''}
                       {pausadas.has(a.id) ? ' (pausada)' : ''}
@@ -381,8 +368,9 @@ export function SeccionAlertas({
                           step={0.5}
                           decimalScale={2}
                           fixedDecimalScale
+                          {...campoPrecio(a.ticker, editPrecio)}
                           value={editPrecio}
-                          onChange={(v) => setEditPrecio(Number(v) || 0.01)}
+                          onChange={(v) => setEditPrecio(Number(v) || (clasePar(a.ticker) ? 0 : 0.01))}
                           size="xs"
                           style={{ flex: 1 }}
                         />
@@ -420,7 +408,7 @@ export function SeccionAlertas({
                   <Group justify="space-between" gap="xs" wrap="nowrap">
                     <Text size="xs" c="dimmed" style={{ flex: 1 }}>
                       <s>
-                        <code>{d.ticker}</code> {d.condicion} ${Number(d.precio_objetivo).toFixed(2)}
+                        <code>{d.ticker}</code> {d.condicion} {textoPrecio(Number(d.precio_objetivo), d.ticker)}
                       </s>
                       {d.disparada_en ? ` · ${d.disparada_en}` : ''}
                     </Text>
@@ -475,8 +463,9 @@ export function SeccionAlertas({
                           step={0.5}
                           decimalScale={2}
                           fixedDecimalScale
+                          {...campoPrecio(d.ticker, editPrecio)}
                           value={editPrecio}
-                          onChange={(v) => setEditPrecio(Number(v) || 0.01)}
+                          onChange={(v) => setEditPrecio(Number(v) || (clasePar(d.ticker) ? 0 : 0.01))}
                           size="xs"
                           style={{ flex: 1 }}
                         />

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { verActivoEnGrafico } from './grafico/pedirActivo';
 
-vi.mock('./EncabezadoGlobal', () => ({ EncabezadoGlobal: () => null }));
+vi.mock('./EncabezadoGlobal', () => ({ EncabezadoGlobal: ({ huecoReplay }: { huecoReplay: HTMLElement | null }) => <p>{huecoReplay ? 'con hueco para Replay' : ''}</p> }));
 vi.mock('./eventos/SidebarEventos', () => ({ SidebarEventos: () => null }));
 vi.mock('./notificaciones/SidebarNotificaciones', () => ({ SidebarNotificaciones: () => null }));
 vi.mock('./radar/RadarDecision', () => ({ RadarDecision: () => <p>pantalla radar</p> }));
@@ -34,6 +34,15 @@ describe('App', () => {
     );
   });
   afterEach(() => vi.unstubAllGlobals());
+
+  it('deja sitio al botón de Replay en la fila del marco', async () => {
+    render(
+      <MantineProvider forceColorScheme="dark">
+        <App />
+      </MantineProvider>,
+    );
+    expect(await screen.findByText('con hueco para Replay')).toBeInTheDocument();
+  });
 
   it('el activo de una notificación abre la pestaña del gráfico', async () => {
     vi.stubGlobal('scrollTo', vi.fn());

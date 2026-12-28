@@ -6,6 +6,7 @@ import pandas as pd
 from advisor.desaceleracion import _construir_series_historicas
 from advisor import factores_probabilidad as fp
 import config
+from nucleo import pares
 from signal_history import SignalHistoryManager
 from stop_loss_calculator import (
     calcular_distancia_stop_loss,
@@ -813,19 +814,18 @@ class CalibradorProbabilidad:
                                     orb_low=orb_l_i,
                                     metodo_sl=metodo_sl,
                                     mult_atr_sl=mult_atr_eff,
-                                    piso_sl_pct=piso_sl_pct,
-                                    tipo_piso_sl=tipo_piso_sl,
                                     sl_pct_fijo=sl_pct_fijo,
                                     lookback_estructura_sl=lookback_sl,
                                     mult_rango_sl=mult_rango_sl,
-                                    delta_sl_valor=delta_sl_val,
-                                    tipo_delta_sl=tipo_delta_sl,
-                                    delta_sl_pct=delta_sl_pct,
+                                    **pares.sin_montos_fijos({
+                                        "piso_sl_pct": piso_sl_pct, "tipo_piso_sl": tipo_piso_sl,
+                                        "delta_sl_valor": delta_sl_val, "tipo_delta_sl": tipo_delta_sl, "delta_sl_pct": delta_sl_pct,
+                                    }, str(tk)),
                                 )
                             )
                         except Exception:
                             r_unit = max(p_ent * 0.002, mult_atr_eff * atr_i)
-                        if not np.isfinite(r_unit) or r_unit <= 1e-6:
+                        if not np.isfinite(r_unit) or r_unit <= 1e-12:
                             r_unit = max(p_ent * 0.002, mult_atr_eff * atr_i)
                         post_df = df_win.iloc[i + 1 :]
                         res_1r = SignalHistoryManager.evaluar_resultado_1r_en_velas(

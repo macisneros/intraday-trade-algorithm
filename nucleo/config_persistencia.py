@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 import config
 from escritura_atomica import escribir_texto_atomico
-from nucleo import alcance_sector, alcances_avisos, config_por_marco, movimientos_fuertes
+from nucleo import alcance_sector, alcances_avisos, canales_avisos, config_por_marco, movimientos_fuertes, pares
 from nucleo.config_schema import (
     ALCANCES_NTFY_VALIDOS,
     CONDICIONES_ALERTA_VALIDAS,
@@ -36,9 +36,11 @@ from nucleo.config_schema import (
     _parsear_reglas_ntfy_tickers,
     _valores_por_defecto,
 )
+from nucleo import columnas_radar
 from nucleo.esquema_heatmaps_macro import (
     OPCIONES_ORDEN_HEATMAPS,
     escena_desde_cfg,
+    menu_desde_filtros_hm,
     normalizar_subconjuntos_hm,
 )
 from nucleo.esquema_tablas import (
@@ -171,14 +173,18 @@ def configuracion_desde_mapa(mapa: dict[str, str]) -> dict:
         _k_tc = _meta_tc["clave_cfg"]
         if _k_tc in mapa:
             cfg[_k_tc] = normalizar_estado_menu_tabla(mapa[_k_tc])
-    if "vistas" in mapa and mapa["vistas"]:
-        parsed_vistas = json.loads(mapa["vistas"])
-        if isinstance(parsed_vistas, dict):
-            cfg["vistas"] = {**cfg["vistas"], **parsed_vistas}
-    if "ocultar_favoritos" in mapa:
-        cfg["vistas"]["ocultar_favoritos"] = _parsear_bool(
-            mapa["ocultar_favoritos"], cfg["vistas"].get("ocultar_favoritos", False)
-        )
+    if "tc_mapas_calor" not in mapa:
+        cfg["tc_mapas_calor"] = menu_desde_filtros_hm(cfg)
+    if columnas_radar.CLAVE in mapa:
+        cfg[columnas_radar.CLAVE] = columnas_radar.normalizar(mapa[columnas_radar.CLAVE])
+    elif mapa.get("vistas"):
+        try:
+            _vistas_antes = dict(json.loads(mapa["vistas"]))
+        except (ValueError, TypeError):
+            _vistas_antes = {}
+        if "ocultar_favoritos" in mapa:
+            _vistas_antes["ocultar_favoritos"] = _parsear_bool(mapa["ocultar_favoritos"], False)
+        cfg[columnas_radar.CLAVE] = columnas_radar.desde_vistas(_vistas_antes)
     if "gestion_riesgo_activa" in mapa:
         cfg["gestion_riesgo_activa"] = _parsear_bool(
             mapa["gestion_riesgo_activa"], cfg["gestion_riesgo_activa"]
@@ -198,6 +204,8 @@ def configuracion_desde_mapa(mapa: dict[str, str]) -> dict:
         cfg["permitir_fraccionadas"] = _parsear_bool(
             mapa["permitir_fraccionadas"], cfg["permitir_fraccionadas"]
         )
+    if mapa.get("apalancamiento_divisas"):
+        cfg["apalancamiento_divisas"] = float(np.clip(float(mapa["apalancamiento_divisas"]), 1.0, 1000.0))
     if "metodo_sl" in mapa and mapa["metodo_sl"]:
         cfg["metodo_sl"] = normalizar_metodo_sl(mapa["metodo_sl"])
     if "mult_atr_sl" in mapa and mapa["mult_atr_sl"]:
@@ -247,8 +255,9 @@ def configuracion_desde_mapa(mapa: dict[str, str]) -> dict:
                 cfg[clave_int] = max(minimo_int, int(float(mapa[clave_int])))
             except (TypeError, ValueError):
                 pass
-    if "escalonar_con_probabilidad" in mapa:
-        cfg["escalonar_con_probabilidad"] = _parsear_bool(mapa["escalonar_con_probabilidad"], True)
+    for clave_b in ("entrada_por_partes", "salida_por_partes", "escalonar_con_probabilidad"):
+        if clave_b in mapa:
+            cfg[clave_b] = _parsear_bool(mapa[clave_b], True)
     if "pct_riesgo_correlacionado" in mapa:
         try:
             cfg["pct_riesgo_correlacionado"] = max(0, min(100, int(float(mapa["pct_riesgo_correlacionado"]))))
@@ -451,6 +460,7 @@ def configuracion_desde_mapa(mapa: dict[str, str]) -> dict:
     ):
         if _k_bn in mapa:
             cfg[_k_bn] = _parsear_bool(mapa[_k_bn], cfg[_k_bn])
+    canales_avisos.emparejar(cfg, mapa)
     if "ntfy_tema" in mapa:
         cfg["ntfy_tema"] = mapa["ntfy_tema"]
     if "ntfy_alcance" in mapa and mapa["ntfy_alcance"] in ALCANCES_NTFY_VALIDOS:
@@ -545,6 +555,11 @@ def configuracion_desde_mapa(mapa: dict[str, str]) -> dict:
         "Ventas",
     ):
         cfg["grabar_direccion"] = str(mapa["grabar_direccion"]).strip()
+    # Antes era la misma para las dos grabaciones: la del pasado empieza con la que hubiera.
+    _dir_retro = str(mapa.get("grabar_retro_direccion", "")).strip()
+    cfg["grabar_retro_direccion"] = (
+        _dir_retro if _dir_retro in ("Ambos", "Compras", "Ventas") else cfg["grabar_direccion"]
+    )
     for _k_tks in ("grabar_vivo_tickers", "grabar_retro_tickers"):
         if _k_tks in mapa:
             cfg[_k_tks] = _parsear_lista_tickers(mapa[_k_tks])
@@ -891,12 +906,6 @@ def filas_configuracion(params: dict, efectos: bool = True, *, session_state=Non
     else:
         eventos_json = "[]"
 
-    vistas_raw = params.get("vistas", {})
-    vistas_dict = dict(vistas_raw) if isinstance(vistas_raw, dict) else {}
-    ocultar_fav = bool(vistas_dict.get("ocultar_favoritos", False))
-    vistas_dict["ocultar_favoritos"] = ocultar_fav
-    vistas_json = json.dumps(vistas_dict, ensure_ascii=False)
-
     marcos_mtf = _parsear_marcos_consenso(
         params.get("marcos_consenso_mtf", ["5m", "15m", "1h"])
     )
@@ -1139,8 +1148,10 @@ def filas_configuracion(params: dict, efectos: bool = True, *, session_state=Non
             }
             for _tkey_tc, _meta_tc in TABLAS_CON_MENU.items()
         ],
-        {"parametro": "vistas", "valor": vistas_json},
-        {"parametro": "ocultar_favoritos", "valor": str(ocultar_fav)},
+        {
+            "parametro": columnas_radar.CLAVE,
+            "valor": json.dumps(columnas_radar.normalizar(params.get(columnas_radar.CLAVE)), ensure_ascii=False),
+        },
         {
             "parametro": "gestion_riesgo_activa",
             "valor": str(
@@ -1157,6 +1168,7 @@ def filas_configuracion(params: dict, efectos: bool = True, *, session_state=Non
         {"parametro": "ratio_rr", "valor": str(float(params["ratio_rr"]))},
         {"parametro": "exposicion_max_pct", "valor": str(exposicion_max_pct_val)},
         {"parametro": "permitir_fraccionadas", "valor": str(permitir_frac_val)},
+        {"parametro": "apalancamiento_divisas", "valor": str(float(params.get("apalancamiento_divisas") or pares.APALANCAMIENTO))},
         {"parametro": "metodo_sl", "valor": metodo_sl_val},
         {"parametro": "mult_atr_sl", "valor": str(mult_atr_sl_val)},
         {"parametro": "piso_sl_pct", "valor": str(piso_sl_pct_val)},
@@ -1217,6 +1229,14 @@ def filas_configuracion(params: dict, efectos: bool = True, *, session_state=Non
         {
             "parametro": "pausa_minutos",
             "valor": str(int(params.get("pausa_minutos", 30) or 30)),
+        },
+        {
+            "parametro": "entrada_por_partes",
+            "valor": str(bool(params.get("entrada_por_partes", True))),
+        },
+        {
+            "parametro": "salida_por_partes",
+            "valor": str(bool(params.get("salida_por_partes", True))),
         },
         {
             "parametro": "escalonar_con_probabilidad",
@@ -2034,6 +2054,10 @@ def filas_configuracion(params: dict, efectos: bool = True, *, session_state=Non
                 )
                 or "Ambos"
             ),
+        },
+        {
+            "parametro": "grabar_retro_direccion",
+            "valor": str(params.get("grabar_retro_direccion", params.get("grabar_direccion")) or "Ambos"),
         },
         {
             "parametro": "modo_replay",

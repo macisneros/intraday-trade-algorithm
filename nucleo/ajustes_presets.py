@@ -14,6 +14,7 @@ import copy
 import threading
 
 from nucleo import (
+    canales_avisos,
     ajustes_avanzados,
     ajustes_notificaciones,
     config_escritura,
@@ -223,12 +224,12 @@ def aplicar_presets_a_config(
             else:
                 comp_parche[k] = copy.deepcopy(v)
 
+        # 📱 🌐 Los canales son comunes: un Chunckie que solo lleva uno de los dos tipos de aviso los cambia igual.
+        canales_avisos.emparejar(comp_parche)
+
         # Aplica a user_config.csv
         for k, v in comp_parche.items():
-            if k == "vistas" and isinstance(v, dict):
-                base_v = cfg.get("vistas") if isinstance(cfg.get("vistas"), dict) else {}
-                cfg["vistas"] = {**base_v, **v}
-            elif k == "ntfy_mov_pct" and isinstance(v, dict):
+            if k == "ntfy_mov_pct" and isinstance(v, dict):
                 base_p = cfg.get("ntfy_mov_pct") if isinstance(cfg.get("ntfy_mov_pct"), dict) else {}
                 cfg["ntfy_mov_pct"] = {**base_p, **v}
             elif k == "eventos_macro":

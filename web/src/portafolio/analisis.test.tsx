@@ -199,6 +199,48 @@ describe('Análisis del portafolio', () => {
     expect(screen.queryByText('sin datos')).toBeNull();
   });
 
+  it('los que quedaron fuera se filtran y ordenan con su menú, y un filtro sin datos no deja la tabla vacía', async () => {
+    const user = userEvent.setup();
+    const base = fetchMock.getMockImplementation()!;
+    const descartados = ['AMD', 'KO', 'PEP'].map((t) => ({ ...fila(t, t === 'AMD' ? 'Tecnología' : 'Consumo básico'), Motivo: 'No cabe', PER: t === 'PEP' ? 20 : 30 }));
+    const filas = [
+      { Ticker: 'KO', Sector: 'Consumo básico', 'Qué aporta': '🛡️ Baja bastante el riesgo', 'Cambio de volatilidad': -2.1 },
+      { Ticker: 'PEP', Sector: 'Consumo básico', 'Qué aporta': '🛡️ Baja bastante el riesgo', 'Cambio de volatilidad': -1.8 },
+      { Ticker: 'AMD', Sector: 'Tecnología', 'Qué aporta': '➖ No baja el riesgo', 'Cambio de volatilidad': 1.4 },
+    ];
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.startsWith('/api/portafolio?')) return json({ ...PORTAFOLIO, descartados, columnas_criterio: ['PER'] });
+      if (url === '/api/portafolio/candidatos') return json({ ...(RESPUESTAS.candidatos as object), filas });
+      return base(url, init);
+    });
+    // Un filtro de un criterio que ya no está elegido no actúa.
+    window.localStorage.setItem('warren.tc.portafolio_fuera', JSON.stringify({ ord: [], flt: [{ col: 'ROE', op: '>=', val: 10 }] }));
+    const { unmount } = pintar();
+    await user.click(await screen.findByText('🔄 Qué añadir o quitar'));
+    const orden = () => [...screen.getByRole('table', { name: 'Fuera del portafolio' }).querySelectorAll('tbody tr')].map((tr) => tr.querySelector('td')?.textContent);
+    await waitFor(() => expect(orden()).toEqual(['KO', 'PEP', 'AMD']));
+    await user.click(screen.getByRole('button', { name: 'Quitar filtro 1' }));
+
+    await user.click(screen.getByRole('button', { name: 'Filtros y ordenamiento (portafolio_fuera)' }));
+    await user.click(screen.getByRole('textbox', { name: 'Columna de filtro (portafolio_fuera)' }));
+    const ofrece = (await screen.findAllByRole('option')).map((o) => o.textContent);
+    expect(ofrece).toEqual(['Ticker', 'Sector', 'PER', 'Qué aporta', 'Cambio de volatilidad', 'Correlación con el portafolio', 'Cambio de Sharpe']);
+    await user.keyboard('{Escape}');
+
+    // El orden y los filtros se recuerdan en el navegador, sin enviarse a los ajustes.
+    window.localStorage.setItem(
+      'warren.tc.portafolio_fuera',
+      JSON.stringify({ ord: [{ col: 'PER', asc: true }], flt: [{ col: 'Sector', op: 'es', val: ['Consumo básico'] }] }),
+    );
+    unmount();
+    pintar();
+    await waitFor(() => expect(orden()).toEqual(['PEP', 'KO']), { timeout: 3000 });
+    await user.click(screen.getByRole('button', { name: 'Limpiar todo' }));
+    await waitFor(() => expect(orden()).toEqual(['KO', 'PEP', 'AMD']));
+    expect(fetchMock.mock.calls.some(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT')).toBe(false);
+    window.localStorage.removeItem('warren.tc.portafolio_fuera');
+  });
+
   it('con 3 activos o más dice cuáles convendría quitar, también si no quedó ninguno fuera', async () => {
     const user = userEvent.setup();
     const base = fetchMock.getMockImplementation()!;

@@ -140,8 +140,8 @@ class TestApiDatos(unittest.TestCase):
         self.propuesto = r.json()["capital"]
         return {s["id"]: s for s in r.json()["secciones"]}
 
-    def _importar(self, texto: str, secciones=tuple(exportar_importar.SECCIONES), modo: str = "reemplazar", sumar: bool = False) -> dict:
-        cuerpo = {"contenido": texto, "secciones": list(secciones), "modo_activos": modo, "sumar_capital": sumar}
+    def _importar(self, texto: str, secciones=tuple(exportar_importar.SECCIONES), modo: str = "reemplazar", sumar: bool = False, modo_fav: str = "") -> dict:
+        cuerpo = {"contenido": texto, "secciones": list(secciones), "modo_activos": modo, "modo_favoritos": modo_fav or modo, "sumar_capital": sumar}
         r = self.client.post("/api/datos/importar", json=cuerpo, headers=_ORIGEN)
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()
@@ -177,7 +177,8 @@ class TestApiDatos(unittest.TestCase):
             self.assertEqual(set(resumen), set(exportar_importar.SECCIONES))
             self.assertTrue(all(s["cambia"] for s in resumen.values()))
             self.assertEqual(resumen["capital"]["detalle"], "Pasa de $10,000.00 a $31,234.50")
-            self.assertEqual(resumen["activos"]["detalle"], "Activos: entran 3 y salen 1 · Favoritos: entran 1")
+            self.assertEqual(resumen["activos"]["detalle"], "Entran 3 y sale 1")
+            self.assertEqual(resumen["favoritos"]["detalle"], "Entra 1")
 
             r = self._importar(texto)
             self.assertTrue(r["deshacer"]["partes"].startswith("Posiciones abiertas, Diario de operaciones cerradas, Capital"))
@@ -218,6 +219,7 @@ class TestApiDatos(unittest.TestCase):
             self.assertEqual(set(partes), set(exportar_importar.SECCIONES))
             self.assertEqual((partes["operaciones"]["detalle"], partes["senales"]["detalle"]), ("1 operación", "2 señales"))
             self.assertEqual((partes["activos"]["detalle"], partes["ajustes"]["detalle"]), ("3 activos", ""))
+            self.assertEqual(partes["favoritos"]["detalle"], "1 favorito")
             # Entre todas suman el archivo entero, salvo la cabecera y las 2 filas de identificación.
             self.assertLess(abs(len(entero.encode()) - sum(p["bytes"] for p in partes.values())), 120)
             r = self.client.get("/api/datos/exportar", params={"secciones": ["operaciones", "capital"]})
@@ -267,10 +269,11 @@ class TestApiDatos(unittest.TestCase):
             config_persistencia.guardar_configuracion(cfg)
             ticker_cache_disco.guardar_lista_ui_en_disco("grafico", ["SPY"], activo="SPY")
             antes = self._estado()
-            modos = self._analizar(texto)["activos"]["modos"]
-            self.assertEqual(modos["anadir"]["detalle"], "Activos: entran 2 · Favoritos: entran 1")
-            self.assertEqual(modos["reemplazar"]["detalle"], "Activos: entran 2 y salen 1 · Favoritos: entran 1 y salen 1")
-            self._importar(texto, ["activos"], modo="anadir")
+            partes = self._analizar(texto)
+            detalles = lambda modos: [modos[m]["detalle"] for m in ("anadir", "reemplazar")]  # noqa: E731
+            self.assertEqual(detalles(partes["activos"]["modos"]), ["Entran 2", "Entran 2 y sale 1"])
+            self.assertEqual(detalles(partes["favoritos"]["con_activos"]["anadir"]), ["Entra 1", "Entra 1 y sale 1"])
+            self._importar(texto, ["activos", "favoritos"], modo="anadir")
             tras = self._estado()
             self.assertEqual(tras["cfg"]["tickers"], ["SPY", "AAPL", "NVDA", "ORCL"])
             self.assertEqual(tras["cfg"]["favoritos_ejecucion"], ["SPY", "ORCL"])
@@ -279,6 +282,45 @@ class TestApiDatos(unittest.TestCase):
             self.assertEqual((modos["anadir"]["cambia"], modos["reemplazar"]["cambia"]), (False, True))
             self.client.post("/api/datos/deshacer", headers=_ORIGEN)
             self.assertEqual(self._estado(), antes)
+
+    def test_activos_y_favoritos_van_cada_uno_por_su_lado(self):
+        self._llenar_a()
+        with self.en("a"):
+            self._cfg(favoritos_ejecucion=["ORCL", "AAPL"])
+            texto = self._exportar("activos", "favoritos")
+            solo_act, solo_fav = self._exportar("activos"), self._exportar("favoritos")
+        listas = lambda: tuple(config_persistencia.cargar_configuracion()[k] for k in ("tickers", "favoritos_ejecucion"))  # noqa: E731
+        with self.en("b"):
+            self._preparar_b()
+            self._cfg(tickers=["SPY", "AAPL", "QQQ"], favoritos_ejecucion=["SPY", "QQQ"])
+            antes = self._estado()
+            self.assertEqual((list(self._analizar(solo_act)), list(self._analizar(solo_fav))), (["activos"], ["favoritos"]))
+            partes = self._analizar(texto)
+            self.assertEqual(partes["favoritos"]["modos"]["anadir"]["detalle"], "Entra 1 · 1 no está en tu Radar")
+            self.assertEqual(partes["favoritos"]["modos"]["reemplazar"]["detalle"], "Entra 1 y salen 2 · 1 no está en tu Radar")
+            self.assertEqual(partes["activos"]["modos"]["anadir"]["sin_favoritos"], "")
+            self.assertEqual(partes["activos"]["modos"]["reemplazar"]["sin_favoritos"], "2 dejan de ser favoritos")
+            spy, mios, suyos = ["SPY", "QQQ"], ["SPY", "AAPL", "QQQ"], ["NVDA", "AAPL", "ORCL"]
+            for elegidas, modo, modo_fav, sale in (
+                # Solo una de las dos: la otra no se toca, salvo el favorito que se queda sin su activo.
+                (["activos"], "anadir", "", ([*mios, "NVDA", "ORCL"], spy)),
+                (["activos"], "reemplazar", "", (suyos, [])),
+                (["favoritos"], "", "anadir", (mios, [*spy, "AAPL"])),
+                (["favoritos"], "", "reemplazar", (mios, ["AAPL"])),
+                # Las dos, cada una a su manera.
+                (["activos", "favoritos"], "anadir", "reemplazar", ([*mios, "NVDA", "ORCL"], ["ORCL", "AAPL"])),
+                (["activos", "favoritos"], "reemplazar", "anadir", (suyos, ["ORCL", "AAPL"])),
+            ):
+                with self.subTest(elegidas=elegidas, modo=modo, modo_fav=modo_fav):
+                    self._importar(texto, elegidas, modo=modo or "anadir", modo_fav=modo_fav)
+                    self.assertEqual(listas(), sale)
+                    self._deshacer()
+                    self.assertEqual(self._estado(), antes)
+            # Marcar como favorito uno que llegó y deshacer: se va del todo.
+            self._importar(solo_act, ["activos"], modo="anadir")
+            self._cfg(favoritos_ejecucion=["SPY", "NVDA"])
+            self._deshacer()
+            self.assertEqual(listas(), (mios, ["SPY"]))
 
     def test_operacion_posterior_se_pone_al_dia_y_la_anterior_no(self):
         texto = self._llenar_a()
@@ -343,6 +385,70 @@ class TestApiDatos(unittest.TestCase):
         r = self.client.post("/api/datos/deshacer", headers=_ORIGEN)
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()["mensaje"]
+
+    def test_los_filtros_de_los_mapas_de_calor_de_antes_pasan_a_su_menu(self):
+        viejos = {
+            "filtro_filas_modo": "Por sector", "filtro_filas_sectores": ["Energía"], "filtro_filas_especificos": ["NVDA"],
+            "hm_subconjuntos_estados": [["LONG_ALCISTA"], ["NEUTRAL", "LONG_ALCISTA"]], "hm_orden_metricas": "Menor cantidad de métricas en gris",
+        }  # fmt: skip
+        menu = {
+            "ord": [{"col": "Gris", "asc": True}],
+            "flt": [{"col": "Sector", "op": "es", "val": ["Energía"]}, {"col": "Combinacion", "op": "es", "val": ["Solo verde", "Verde + gris"]}],
+        }  # fmt: skip
+        vacio = {"ord": [], "flt": []}
+        with self.en("a"):
+            self._cfg(**viejos)
+            with open(config_persistencia.ruta_csv(), encoding="utf-8", newline="") as fh:
+                filas = [f for f in csv.reader(fh) if f[0] != "tc_mapas_calor"]
+            with open(config_persistencia.ruta_csv(), "w", encoding="utf-8", newline="") as fh:
+                csv.writer(fh).writerows(filas)  # Como lo dejó la versión anterior.
+            self.assertEqual(config_persistencia.cargar_configuracion()["tc_mapas_calor"], menu)
+            PresetManager._escribir_presets({"Mapas": {"secciones": ["filtros_hm"], "datos": viejos, "actualizado_en": ""}})
+            self.assertEqual(PresetManager.cargar_presets()["Mapas"]["datos"], {"tc_mapas_calor": menu})
+            self.assertEqual(PresetManager.componer_presets(["Mapas"])[0], {"tc_mapas_calor": menu})
+            # Un archivo exportado con la versión anterior.
+            texto = "\n".join(x for x in self._exportar("ajustes").splitlines() if "tc_mapas_calor" not in x)
+            texto += "\n" + self._fila_csv("chunckie", "Mapas", {"secciones": ["filtros_hm"], "datos": viejos})
+        with self.en("b"):
+            self._cfg(tc_mapas_calor={"ord": [], "flt": [{"col": "Favorito", "op": "es", "val": ["Sí"]}]})
+            self._importar(texto, ("ajustes", "chunckies"))
+            self.assertEqual(config_persistencia.cargar_configuracion()["tc_mapas_calor"], menu)
+            self.assertEqual(PresetManager.cargar_presets()["Mapas"]["datos"], {"tc_mapas_calor": menu})
+            # Con el menú ya guardado mandan sus reglas, aunque queden los de antes.
+            self._cfg(tc_mapas_calor=vacio)
+            self.assertEqual(config_persistencia.cargar_configuracion()["tc_mapas_calor"], vacio)
+
+    def test_las_vistas_de_antes_pasan_a_columnas(self):
+        vistas = {"ticker": True, "contexto": True, "mtf": False, "estructura": True, "gestion_riesgo": True, "volumen": True,
+                  "veredicto": True, "metricas": True, "ocultar_cuadro_ejecucion": True, "ocultar_favoritos": False}  # fmt: skip
+        sale = {"ocultas": ["MTF_Corto", "MTF_Largo"], "plegadas": ["cuadro"]}
+        ruta = config_persistencia.ruta_csv
+        with self.en("a"):
+            self._cfg(ratio_rr=3.0)
+            with open(ruta(), encoding="utf-8", newline="") as fh:
+                filas = [f for f in csv.reader(fh) if f[0] != "radar_vista"]
+            with open(ruta(), "w", encoding="utf-8", newline="") as fh:
+                csv.writer(fh).writerows([*filas, ["vistas", json.dumps(vistas)], ["ocultar_favoritos", "False"]])
+            self.assertEqual(config_persistencia.cargar_configuracion()["radar_vista"], sale)
+            PresetManager._escribir_presets({"V": {"secciones": ["vistas"], "datos": {"vistas": vistas}, "actualizado_en": ""}})
+            self.assertEqual(PresetManager.componer_presets(["V"])[0], {"radar_vista": sale})
+            # Un archivo exportado con la versión anterior.
+            texto = "\n".join(x for x in self._exportar("ajustes").splitlines() if "radar_vista" not in x)
+            cortado = texto + "\n" + self._fila_csv("ajuste", "vistas", json.dumps(vistas)[:-4])
+            texto += "\n" + self._fila_csv("ajuste", "vistas", vistas) + self._fila_csv("ajuste", "ocultar_favoritos", "False")
+            texto += self._fila_csv("chunckie", "V", {"secciones": ["vistas"], "datos": {"vistas": vistas}})
+        with self.en("b"):
+            self._preparar_b()
+            self.assertFalse(self._analizar(cortado)["ajustes"]["cambia"])
+            self._importar(texto, ("ajustes", "chunckies"))
+            self.assertEqual(config_persistencia.cargar_configuracion()["radar_vista"], sale)
+            self.assertEqual(PresetManager.cargar_presets()["V"]["datos"], {"radar_vista": sale})
+
+    @staticmethod
+    def _fila_csv(*campos) -> str:
+        f = io.StringIO()
+        csv.writer(f).writerow([c if isinstance(c, str) else json.dumps(c, ensure_ascii=False) for c in campos])
+        return f.getvalue()
 
     def test_ajustes_cortados_se_rechazan_y_lo_demas_se_puede_traer(self):
         with self.en("a"):

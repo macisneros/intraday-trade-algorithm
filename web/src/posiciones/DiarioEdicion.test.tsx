@@ -47,6 +47,41 @@ describe('DiarioEdicion', { timeout: 60000 }, () => {
   const guardar = () => screen.getByRole<HTMLButtonElement>('button', { name: /Guardar cambios/ });
   const eliminar = () => screen.getByRole<HTMLButtonElement>('button', { name: /Eliminar seleccionadas/ });
 
+  it('desde la tabla: a las marcadas se les cambia el motivo a la vez, y la pulsada se edita sola', async () => {
+    function Tabla() {
+      const [marcadas, setMarcadas] = useState<string[]>(['1', '2']);
+      const [elegida, setElegida] = useState<string | null>(null);
+      return (
+        <>
+          <button onClick={() => setElegida('2')}>pulsar 2</button>
+          <DiarioEdicion
+            detalles={[op('1'), op('2')]}
+            capitalCuenta={22797.4}
+            onExito={alPadre}
+            elegida={elegida}
+            onCambiarElegida={setElegida}
+            marcadas={marcadas}
+            onCambiarMarcadas={setMarcadas}
+          />
+        </>
+      );
+    }
+    render(<MantineProvider theme={tema} forceColorScheme="dark"><Tabla /></MantineProvider>);
+    expect(screen.queryByText(/Editar o limpiar/)).toBeNull();
+    expect(screen.queryByText('✏️ Editar operación cerrada')).toBeNull();
+    expect(screen.getByText('☑️ 2 operación(es) marcada(s)')).toBeInTheDocument();
+    const aplicar = screen.getByRole('button', { name: /Aplicar a las 2/ });
+    expect(aplicar).toBeDisabled();
+    await u.click(screen.getByRole('textbox', { name: 'Motivo de cierre' }));
+    await u.click(await screen.findByRole('option', { name: 'SL' }));
+    await u.click(aplicar);
+    await waitFor(() => expect(envios.map((e) => e.url)).toEqual(['/api/posiciones/cerradas/1', '/api/posiciones/cerradas/2']));
+    expect(envios.every((e) => JSON.stringify(e.cuerpo) === JSON.stringify({ motivo_cierre: 'SL' }))).toBe(true);
+    await u.click(screen.getByRole('button', { name: 'pulsar 2' }));
+    expect(screen.getByText('op 2')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: /Operación cerrada/ })).toBeNull();
+  });
+
   it('sin precio no deja guardar, y al escribirlo de nuevo se envía el que escribiste', async () => {
     await abrir([op('1')]);
     await u.click(precio());

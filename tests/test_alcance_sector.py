@@ -83,6 +83,17 @@ class TestAlcanceSector(unittest.TestCase):
         }
         self.assertEqual({c: ps.sector_de_etf(c) for c in esperado}, esperado)
 
+    def test_las_criptos_van_a_su_grupo_aunque_se_guardaran_sin_sector(self) -> None:
+        self._sectores(**{"BTC-USD": "Sin sector", "BRK-B": "Finanzas"})
+        esperado = {"BTC-USD": "Cripto", "ETH-EUR": "Cripto", "IBIT": "Cripto", "BRK-B": "Finanzas"}
+        # Sin preguntar a Yahoo, y lo mismo en Portafolio, en los avisos y en el riesgo por sector.
+        with patch.object(ps, "hay_que_pedir", return_value=False):
+            self.assertEqual(ps.obtener_sectores(esperado, consultar=self.fail), esperado)
+        self.assertEqual({t: asec.sector_de(t) for t in esperado}, esperado)
+        self.assertEqual(rc.sectores_conocidos(esperado), esperado)
+        self.assertEqual(asec.filtrar(["BTC-USD", "IBIT", "BRK-B"], ["Cripto"]), ["BTC-USD", "IBIT"])
+        self.assertEqual(asec.filtrar(["BTC-USD", "BRK-B"], ["Finanzas"]), ["BRK-B"])
+
     def test_los_etf_guardados_como_indice_se_corrigen_una_vez(self) -> None:
         ahora = 1_800_000_000.0
         datos = {t: {"sector": s, "t": ahora - 86400} for t, s in (("PDBC", "Índices"), ("EEM", "Índices"), ("NVDA", "Tecnología"))}
@@ -204,6 +215,13 @@ class TestAlcanceSector(unittest.TestCase):
         r = cliente.put("/api/replay/estado", json={"grabar_retro_alcance": "Por sector", "grabar_retro_sectores": ["Energía"]}, headers=_H)
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual((r.json()["grabar_retro_alcance"], r.json()["grabar_retro_sectores"]), ("Por sector", ["Energía"]))
+        # La dirección de cada grabación va por su lado; la del pasado empieza con la que había para las dos.
+        self.assertEqual(config_persistencia.configuracion_desde_mapa({"grabar_direccion": "Compras"})["grabar_retro_direccion"], "Compras")
+        r = cliente.put("/api/replay/estado", json={"grabar_retro_direccion": "Ventas"}, headers=_H)
+        self.assertEqual(r.json()["grabar_retro_direccion"], "Ventas")
+        leida = config_persistencia.cargar_configuracion()
+        self.assertEqual((leida["grabar_direccion"], leida["grabar_retro_direccion"]), ("Ambos", "Ventas"))
+        self.assertEqual(motor_estado.leer_foto_config()["params"].get("grabar_direccion", "Ambos"), "Ambos")
         for malo in ("Energía", ["a,b"], [3]):
             self.assertEqual(cliente.put("/api/ajustes", json={"compartidos": {"grabar_vivo_sectores": malo}}, headers=_H).status_code, 422, malo)
 

@@ -3,13 +3,13 @@ import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, expect, it } from 'vitest';
 import type { ComoVa } from '../api/tipos';
-import { DetalleComoVa } from './LineaComoVa';
+import { Rentabilidad } from './LineaComoVa';
 
 afterEach(cleanup);
 
 const pinta = (real: object) => {
   const va = { plan: null, real: { usd: 42, pct: 4.2, vendido: 10, abierto: 32, spy: null, abiertas: 1, cerradas: 1, ...real } } as ComoVa;
-  render(<MantineProvider><DetalleComoVa va={va} /></MantineProvider>);
+  render(<MantineProvider><Rentabilidad va={va} cerrado={false} /></MantineProvider>);
   return screen.getByText(/^💵 Rentabilidad/).parentElement!;
 };
 
@@ -27,6 +27,13 @@ it('enseña este mes y este año, y los anteriores al pasar el cursor', async ()
   expect(await screen.findByText('2026: +3.4 %')).toBeInTheDocument();
   await u.hover(screen.getByText(/^💵 Rentabilidad/));
   expect(await screen.findByText('+$10 al vender · +$32 en las abiertas')).toBeInTheDocument();
+});
+
+it('lo que ganaste o perdiste al vender cada activo está en su globo', async () => {
+  pinta({ ventas: [{ ticker: 'LLY', venta: false, acciones: 20.5, usd: -14.04 }, { ticker: 'KO', venta: true, acciones: 1, usd: 1088 }, { ticker: 'PG', venta: false, acciones: 1.5554, usd: 0 }] });
+  await userEvent.setup().hover(screen.getByText(/^💵 Rentabilidad/));
+  expect(await screen.findByText('LLY: vendiste 20.5 acciones, -$14.04')).toBeInTheDocument();
+  for (const t of ['KO: recompraste 1 acción, +$1,088.00', 'PG: vendiste 1.5554 acciones, $0.00']) expect(screen.getByText(t)).toBeInTheDocument();
 });
 
 it('mientras dirían lo mismo que el total, no salen', () => {

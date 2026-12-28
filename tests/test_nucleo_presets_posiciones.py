@@ -142,12 +142,10 @@ class TestNucleoPresetsPosiciones(unittest.TestCase):
             "mod_confluencia_regimen_guardado": True,
             "mod_confluencia_setup": False,
             "mod_confluencia_setup_guardado": False,
-            "vistas": {"gestion_riesgo": False, "contexto": False, "flujo": True},
+            "radar_vista": {"ocultas": ["SL"], "plegadas": []},
             "alertas_precio_activas": [{"id": "old"}],
         }
         ss = {
-            "mem_vista_col_gestion_riesgo": True,
-            "mem_vista_col_contexto": True,
             "alertas_precio_activas": [{"id": "al_1", "ticker": "NVDA", "precio_objetivo": 140.0}],
         }
 
@@ -172,8 +170,7 @@ class TestNucleoPresetsPosiciones(unittest.TestCase):
         self.assertTrue(extraido["deteccion_desaceleracion_activa"])
         self.assertTrue(extraido["confirmacion_entrada_activa"])
         self.assertTrue(extraido["mult_estructura_activo"])
-        self.assertTrue(extraido["vistas"]["gestion_riesgo"])
-        self.assertTrue(extraido["vistas"]["contexto"])
+        self.assertEqual(extraido["radar_vista"], {"ocultas": ["SL"], "plegadas": []})
         self.assertEqual(extraido["alertas_precio_activas"][0]["id"], "al_1")
 
         # Fallback de riesgo_pct como fracción (< 0.1 -> porcentaje) y mult_estructura_activo en False.

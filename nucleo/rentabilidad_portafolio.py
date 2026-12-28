@@ -3,7 +3,8 @@ venta, más lo que valían cada día las acciones que quedaban. De ahí salen lo
 el SPY con el mismo dinero en las mismas fechas.
 
 - `real`: lo ganado con sus posiciones. Los % son sobre el capital del portafolio; si lo cambias, lo de antes se queda medido
-  con el que había (`capital_antes`, `capturas_portafolio.py`), sin que meter o sacar dinero parezca ganar o perder.
+  con el que había (`capital_antes`, `capturas_portafolio.py`), sin que meter o sacar dinero parezca ganar o perder. Si falta
+  un cierre y no se puede medir por tramos, sobre el que tenía al empezar (nunca el de hoy).
 - Nada se guarda: sale siempre de las posiciones y de los cierres diarios ajustados. Solo informa. NO importa streamlit.
 """
 from __future__ import annotations
@@ -14,9 +15,12 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from nucleo import pares
+
 TZ_NY = ZoneInfo("America/New_York")
 MAX_ATRASO_DIAS = 7  # un activo sin cierres desde hace más ya no cotiza
 _CENTAVO = 1e-4
+_NADA = 1e-9  # de una cripto se puede tener muy poco: 0.0001 BTC no es un redondeo
 # Lo que puede separarse un precio de verdad del cierre de su día: con las compras corregidas a mano, y sin tocar (los
 # cierres de hace años llevan los dividendos descontados).
 _CERCA, _LEJOS = 1.10, 1.40
@@ -108,7 +112,7 @@ def _compras(entrada: pd.Timestamp, despues: list[Movimiento], ventas: list[Movi
 
     def con(adic: list[Movimiento], vend: list[Movimiento], margen: float) -> list[Movimiento] | None:
         n = quedan - sum(m.acciones for m in vend) - sum(m.acciones for m in adic)
-        if n <= _CENTAVO:
+        if n <= (_NADA if quedan - sum(m.acciones for m in vend) < 1 else _CENTAVO):
             return None
         precio = (coste - sum(m.acciones * m.precio for m in adic)) / n
         if _parecido(precio, _cierre(serie, entrada.date()), margen):
@@ -137,7 +141,7 @@ def _compras(entrada: pd.Timestamp, despues: list[Movimiento], ventas: list[Movi
     total = quedan - sum(m.acciones for m in ventas)
     n = total - sum(m.acciones for m in despues)
     van = [(entrada, n), *((m.cuando, m.acciones) for m in despues)]
-    if n <= _CENTAVO:
+    if n <= (_NADA if total < 1 else _CENTAVO):
         # No se sabe cuántas fueron en cada compra: a partes iguales, y en la primera las que hagan falta para lo vendido.
         ultima = max(m.cuando for m in despues)
         n = min(total, max(total / len(van), -sum(m.acciones for m in ventas if m.cuando <= ultima)))
@@ -167,7 +171,8 @@ def movimientos(filas: list[dict], serie: pd.Series) -> list[Movimiento] | None:
     apuntadas = [a for a in apuntadas if a[0] is not None and a[1] > 0 and a[2] > 0]
     # Sin tocar nada, el precio de la posición es la media que quedó en su última compra.
     media = (_num(apuntadas[-1][3].get("precio_promedio")) or ultima["precio_entrada"]) if apuntadas else min(p["precio_entrada"] for p in filas)
-    corregida = abs(media - ultima["precio_entrada"]) > _CENTAVO or (not apuntadas and any(abs(p["precio_entrada"] - media) > _CENTAVO for p in filas))
+    igual = pares.tolerancia(media, ultima["ticker"], _CENTAVO)
+    corregida = abs(media - ultima["precio_entrada"]) > igual or (not apuntadas and any(abs(p["precio_entrada"] - media) > igual for p in filas))
     compras = _compras(
         entrada,
         [Movimiento(t, n, precio) for t, n, precio, _ in apuntadas],
@@ -185,7 +190,7 @@ def _ganado_hasta(movs: list[Movimiento], signo: float, dia: date, serie: pd.Ser
     """Lo que llevaba ganado al acabar ese día. `ahora`: su último precio. None si falta el cierre."""
     van = [m for m in movs if m.dia <= dia]
     quedan, dinero = sum(m.acciones for m in van), -sum(m.acciones * m.precio for m in van)
-    if abs(quedan) <= _CENTAVO:
+    if abs(quedan) <= (_NADA if max((abs(m.acciones) for m in van), default=0.0) < 1 else _CENTAVO):
         return signo * dinero
     precio = _cierre(serie, dia)
     if precio is None:
@@ -268,7 +273,7 @@ def _ventas(suyas: list[dict]) -> list[dict]:
             v = van.setdefault((p["ticker"], p["direccion"] == "SHORT"), {"acciones": 0.0, "usd": 0.0})
             v["acciones"] += p["cantidad"]
             v["usd"] += _num(p.get("pnl_usd_realizado"))
-    return [{"ticker": t, "venta": s, "acciones": round(v["acciones"], 4), "usd": round(v["usd"], 2)} for (t, s), v in van.items()]
+    return [{"ticker": t, "venta": s, "acciones": pares.redondear_cantidad(v["acciones"], t), "usd": round(v["usd"], 2)} for (t, s), v in van.items()]
 
 
 def real(suyas: list[dict], precio_de, spy: pd.Series, capital: float | None, series: dict[str, pd.Series], hoy: date, capital_antes=None) -> dict | None:
@@ -284,10 +289,14 @@ def real(suyas: list[dict], precio_de, spy: pd.Series, capital: float | None, se
     abierto = sum(_signo(p) * ((precios[p["ticker"]] or p["precio_entrada"]) - p["precio_entrada"]) * p["cantidad"] for p in suyas if abierta(p))
     vendido = sum(_num(p.get("pnl_usd_realizado")) for p in suyas if not abierta(p))
     total, sobre = abierto + vendido, capital or invertido
+    # Si no se puede encadenar por tramos (falta algún cierre), con el que tenía al empezar, no con el de hoy: cambiar el
+    # capital después no mueve el %.
+    entradas = [t.date() for p in suyas if (t := momento(p.get("entrada_ts"))) is not None]
+    inicial = next((c for _, c in _cambios(capital_antes, min(entradas), hoy)), sobre) if capital and entradas else sobre
 
     vacia = pd.Series(dtype=float)
     libretas = [(movimientos(g, series.get(g[0]["ticker"], vacia)), g[0]) for g in _grupos(suyas)]
-    pct, contra, meses, anos = 100.0 * total / sobre, None, [], []
+    pct, contra, meses, anos = 100.0 * total / inicial, None, [], []
     if all(movs for movs, _ in libretas):
 
         def suma(cuanto):
@@ -304,7 +313,7 @@ def real(suyas: list[dict], precio_de, spy: pd.Series, capital: float | None, se
         spy_total = en_spy(hoy)
         if spy_total is not None:
             t = _tramos(por_capital, primera, en_spy, spy_total, sobre, cambios) if cambios else None
-            contra = _junto(t) if t else round(100.0 * spy_total / sobre, 2)
+            contra = _junto(t) if t else round(100.0 * spy_total / inicial, 2)
         fines, inicio = set(), primera.replace(day=1)
         while (inicio := (inicio + timedelta(days=32)).replace(day=1)) <= hoy:
             fines.add(inicio - timedelta(days=1))

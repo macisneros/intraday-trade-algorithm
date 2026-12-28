@@ -5,7 +5,8 @@ import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TickerCacheProvider } from '../cache/TickerCache';
 import { MenuTabla } from './MenuTabla';
-import { aplicarFiltrosYOrden, extraerValorNumerico, type EstadoMenuTabla } from './motorFiltros';
+import { columnasUtiles } from './columnasUtiles';
+import { aplicarFiltrosYOrden, detectarTipoColumna, extraerValorNumerico, valoresUnicosColumna, type EstadoMenuTabla } from './motorFiltros';
 
 interface FilaEjemplo {
   Ticker: string;
@@ -90,6 +91,46 @@ describe('motorFiltros y MenuTabla', () => {
     };
     expect(await alAbrir(['AAPL'])).toBe(1);
     expect(await alAbrir(['NVDA', 'TSLA'])).toBe(0);
+  });
+
+  it('cada menú ofrece solo lo útil, y una regla guardada con algo quitado sigue actuando', async () => {
+    const user = userEvent.setup();
+    const cols = [...COLUMNAS, { id: 'SL', etiqueta: 'SL' }, { id: 'Regimen', etiqueta: 'Régimen' }];
+    const ids = (para: 'filtro' | 'orden', tabla = 'tab1_ejecucion') => columnasUtiles(tabla, cols, para).map((c) => c.id);
+    expect(ids('filtro')).toEqual(['Ticker', 'Veredicto', 'Confluencia', 'Regimen']);
+    expect(ids('orden')).toEqual(['Ticker', 'Veredicto', 'Confluencia']);
+    expect(ids('orden', 'otra')).toHaveLength(cols.length);
+    const onChange = vi.fn();
+    render(
+      <MantineProvider>
+        <TickerCacheProvider>
+          <MenuTabla tablaKey="tab1_ejecucion" columnas={cols} filas={FILAS} obtenerValor={(f, c) => f[c as keyof FilaEjemplo]} estado={{ ord: [], flt: [{ col: 'Precio', op: '>=', val: 200 }] }} onChange={onChange} />
+        </TickerCacheProvider>
+      </MantineProvider>,
+    );
+    expect(screen.getByText('🔎 Precio >= 200')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Quitar filtro 1' }));
+    expect(onChange).toHaveBeenCalledWith({ ord: [], flt: [] });
+  });
+
+  it('Prob. Éxito y Espacio van por número, y un sí o no se filtra por lo que se elige', () => {
+    const filas = [
+      { t: 'A', Prob_1R: '⏳ Muestra baja (1/20)', Espacio: 'Cerca: 0.12R (Máx. semana)', operada: true },
+      { t: 'B', Prob_1R: '33% (N=16 · 🟠 baja) · EV -0.34R', Espacio: 'Libre', operada: false },
+      { t: 'C', Prob_1R: '60% (N=10 · 🔴 muy baja) · EV +0.20R', Espacio: '1.2R (Mín. semana)', operada: false },
+      { t: 'D', Prob_1R: '⏳ Muestra baja (9/20)', Espacio: 'Libre', operada: false },
+    ];
+    const valor = (f: (typeof filas)[number], c: string) => f[c as keyof typeof f];
+    const ver = (estado: Partial<EstadoMenuTabla>) => aplicarFiltrosYOrden(filas, { ord: [], flt: [], ...estado }, valor).map((f) => f.t).join('');
+    expect(detectarTipoColumna(filas, valor, 'Prob_1R')).toBe('numerico');
+    expect(ver({ flt: [{ col: 'Prob_1R', op: '>=', val: 50 }] })).toBe('C');
+    expect(ver({ ord: [{ col: 'Prob_1R', asc: true }] })).toBe('BCAD'); // Sin calcular, al final.
+    expect(ver({ ord: [{ col: 'Prob_1R', asc: false }] })).toBe('CBAD');
+    expect(ver({ flt: [{ col: 'Espacio', op: '>=', val: 1 }] })).toBe('BCD');
+    expect(ver({ flt: [{ col: 'Espacio', op: 'es', val: ['Libre'] }] })).toBe('BD'); // Una guardada de antes.
+    expect(ver({ ord: [{ col: 'Espacio', asc: false }] })).toBe('BDCA');
+    expect(valoresUnicosColumna(filas, valor, 'operada')).toEqual(['No', 'Sí']);
+    expect(ver({ flt: [{ col: 'operada', op: 'es', val: ['Sí'] }] })).toBe('A');
   });
 
   it('extrae valores numéricos desde strings con formato de moneda o porcentaje', () => {

@@ -20,11 +20,11 @@ from pydantic import BaseModel, Field
 from api.esquemas import PortafolioResponse, SectoresResponse
 from api.lectura_segura import leer_con_reintento, leer_paquete_datos_vivo_seguro
 from api.rutas.ajustes import _exigir_origen_local
-from api.rutas.portafolio_analisis import OptimizarBody, cierres_diarios, preparar_analisis
+from api.rutas.portafolio_analisis import Contexto, OptimizarBody, cierres_diarios, preparar_analisis
 from api.rutas.portafolio_seguimiento import _en_replay, capital_minimo, captura_sin_cerrar, lo_que_tienes, precio_actual, ultimo_precio
 from api.rutas.radar import _cuadro_de_marco, _silenciar_avisos_streamlit, _unir_marcos
 from api.seguridad import sanear_json
-from nucleo import calendario_resultados, capturas_portafolio, criterios_portafolio, motor_estado, optimizar_portafolio, seguimiento_portafolio
+from nucleo import calendario_resultados, capturas_portafolio, criterios_portafolio, estrategia_entrada, motor_estado, nombre_en_filtros, optimizar_portafolio, pares, seguimiento_portafolio
 from nucleo import portafolio_sectores as ps
 
 router = APIRouter(prefix="/api", tags=["portafolio"])
@@ -132,21 +132,185 @@ def obtener_portafolio_ahora(
         suyo = lo_que_tienes(captura, {(t, v == "VENTA") for t, v in lado.items()}, datos, d.capital)
         for k, v in sanear_json(suyo).items():
             setattr(d, k, v)
+    if captura:
+        d.meses = _campana(captura)
+        d.bolsa = _bolsa()
+        _con_estrategia(d, captura)
     return d
 
 
-@router.get("/portafolio/capturas")
-def obtener_capturas(limite: int = Query(10, ge=1, le=100), desde: int = Query(0, ge=0)) -> dict:
-    """📸 Capturas de portafolios, de la más nueva a la más vieja, y detrás las cerradas. `abiertas`: los activos en los que aún
-    tiene posiciones (sin ninguna se puede cerrar); `vendidas`: cuántas ventas lleva."""
+def _con_estrategia(d: PortafolioResponse, ident: str) -> None:
+    """⏳ La estrategia de entrada de ese guardado, qué activos esperan y 📏 lo que costó o ahorró esperar."""
     from positions_manager import PositionManager
 
-    n = capturas_portafolio.total()
+    c = next((x for x in capturas_portafolio.listar() if x["id"] == ident), None)
+    if c is None:
+        return
+    cfg = estrategia_entrada.normalizar(c.get("entrada"))
+    d.estrategia = cfg
+    try:
+        suyas = seguimiento_portafolio.posiciones_de(ident, PositionManager.cargar_posiciones())
+    except Exception:
+        return
+    _, paquete = leer_paquete_datos_vivo_seguro()
+    paquete = paquete if isinstance(paquete, dict) else {}
+    datos = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
+    diarios = {t: (v or {}).get("1D") for t, v in datos.items() if isinstance(v, dict)}
+    senales = {str(f.get("Ticker")): f.get("Veredicto") for f in d.filas or [] if isinstance(f, dict)}
+    d.coste_espera = sanear_json(estrategia_entrada.coste_de_esperar(suyas, diarios))
+    if not c.get("cerrado"):
+        resultados = calendario_resultados.fechas_proximas([str(f.get("Ticker")) for f in c.get("filas") or []]) if estrategia_entrada.usa(cfg, "resultados") else {}
+        d.espera = sanear_json(estrategia_entrada.estado(cfg, c, suyas, diarios, lambda t: precio_actual(datos, t), senales.get, resultados_de=resultados.get))
+
+
+_N = estrategia_entrada.NUMEROS
+
+
+def _num(clave: str):
+    minimo, maximo, defecto, entero = _N[clave]
+    return Field(int(defecto) if entero else defecto, ge=minimo, le=maximo, **({} if entero else {"allow_inf_nan": False}))
+
+
+class CondicionEntradaBody(BaseModel):
+    """Una condición de la ⏳ estrategia de entrada (`estrategia_entrada.MODOS`) con sus números."""
+
+    modo: str = Field(..., pattern="^(" + "|".join(estrategia_entrada.MODOS) + ")$")
+    dias: int = _num("dias")
+    pct: float = _num("pct")
+    atr: float = _num("atr")
+    sube_pct: float = _num("sube_pct")
+    precio: float = _num("precio")
+    ema: int = _num("ema")
+    soporte_dias: int = _num("soporte_dias")
+    soporte_pct: float = _num("soporte_pct")
+    rsi: float = _num("rsi")
+    dia_mes: int = _num("dia_mes")
+    resultados_dias: int = _num("resultados_dias")
+    referencia: str = Field("compra", pattern="^(compra|maximo)$")
+
+
+class EntradaCapturaBody(CondicionEntradaBody):
+    # Las de más, combinadas con la primera: con `union` «o», toca con cualquiera; con «y», con todas.
+    mas: list[CondicionEntradaBody] = Field(default_factory=list, max_length=estrategia_entrada.MAX_MAS)
+    union: str = Field("o", pattern="^(o|y)$")
+    max_espera: int = Field(0, ge=0, le=estrategia_entrada.MAX_DIAS)
+    primera: bool = False
+    # Solo la de ese activo; con `general`, le quita la suya y vuelve a seguir la del portafolio.
+    ticker: str | None = Field(None, min_length=1, max_length=20)
+    general: bool = False
+
+
+@router.put("/portafolio/capturas/{ident}/entrada")
+def cambiar_entrada_captura(ident: str, cuerpo: EntradaCapturaBody, request: Request) -> dict:
+    """⏳ Cuándo se propone la siguiente parte de sus activos, o de uno (`ticker`). No apunta ni cambia ninguna compra."""
+    _exigir_origen_local(request)
+    captura_sin_cerrar(ident)
+    if cuerpo.general and not cuerpo.ticker:
+        raise HTTPException(status_code=422, detail="Volver a la general es de un activo: falta cuál.")
+    ticker = cuerpo.ticker.strip().upper() if cuerpo.ticker else None
+    nueva = None if cuerpo.general else cuerpo.model_dump(exclude={"ticker", "general"})
+    try:
+        hecha = capturas_portafolio.cambiar_entrada(ident, nueva, ticker)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(status_code=500, detail="No se pudo cambiar la estrategia. Inténtalo de nuevo.") from exc
+    if hecha is None:
+        raise HTTPException(status_code=404, detail="Ese portafolio ya no está guardado.")
+    return {"ok": True, "estrategia": hecha}
+
+
+class AvisosCapturaBody(BaseModel):
+    avisar: bool
+
+
+@router.put("/portafolio/capturas/{ident}/avisos")
+def cambiar_avisos_captura(ident: str, cuerpo: AvisosCapturaBody, request: Request) -> dict:
+    """🔔 Si el motor avisa cuando toca la siguiente parte de sus activos (solo en uno en marcha)."""
+    _exigir_origen_local(request)
+    captura_sin_cerrar(ident)
+    try:
+        hecho = capturas_portafolio.cambiar_avisos(ident, cuerpo.avisar)
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(status_code=500, detail="No se pudo cambiar el aviso. Inténtalo de nuevo.") from exc
+    if not hecho:
+        raise HTTPException(status_code=404, detail="Ese portafolio ya no está guardado.")
+    return {"ok": True, "avisar": cuerpo.avisar}
+
+
+def _bolsa() -> dict:
+    """Festivos y cierres tempranos conocidos y si el horario es el extendido (como el formulario de Posiciones)."""
+    from nucleo import sesion_bolsa
+
+    cal = sesion_bolsa.leer_archivo()
+    festivos, cierres = cal.get("festivos"), cal.get("cierres")
+    params = (leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None) or {}).get("params") or {}
+    return {
+        "festivos": sorted(festivos) if isinstance(festivos, dict) else [],
+        "cierres": dict(cierres) if isinstance(cierres, dict) else {},
+        "extendido": bool(params.get("horario_extendido", False)),
+    }
+
+
+def _campana(ident: str) -> dict | None:
+    """🔔 La de un portafolio guardado, con los cierres publicados. Nunca deja sin lo demás."""
+    try:
+        c = next((c for c in capturas_portafolio.listar() if c["id"] == ident), None)
+        _, paquete = leer_paquete_datos_vivo_seguro()
+        if c is None or not isinstance(paquete, dict):
+            return None
+        datos = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
+        return sanear_json(seguimiento_portafolio.campana(c, cierres_diarios(datos, [f["Ticker"] for f in c["filas"]], paquete)))
+    except Exception:
+        return None
+
+
+@router.get("/portafolio/capturas/{ident}/campana")
+def obtener_campana_cerrado(ident: str) -> dict:
+    """🔔 {meses} de uno ya cerrado, con los cierres hasta su última venta: así no cambia cada día. Con los de 5 años, porque los
+    publicados dejan atrás los más viejos. Vacío si no se puede dar (en ⏪ Replay, tampoco)."""
+    from positions_manager import PositionManager
+
+    c = next((c for c in capturas_portafolio.listar() if c["id"] == ident), None)
+    if c is None or not c.get("cerrado") or _en_replay():
+        return {}
+    try:
+        fin = seguimiento_portafolio.fin_de(c, seguimiento_portafolio.posiciones_de(ident, PositionManager.cargar_posiciones()))
+        tickers = [f["Ticker"] for f in c["filas"]]
+        _, paquete = leer_paquete_datos_vivo_seguro()
+        paquete = paquete if isinstance(paquete, dict) else {}
+        datos = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
+        cierres, _ = Contexto({}, [], datos, False, paquete).cierres_largos(tickers)
+        return sanear_json({"meses": seguimiento_portafolio.campana(c, cierres, fin)})
+    except Exception:
+        return {}
+
+
+@router.get("/portafolio/capturas")
+def obtener_capturas(
+    limite: int = Query(10, ge=1, le=100),
+    desde: int = Query(0, ge=0),
+    abiertos: bool = Query(False, description="Solo los que siguen en marcha."),
+    ident: str = Query("", max_length=64, description="Solo ese."),
+) -> dict:
+    """📸 Capturas de portafolios, de la más nueva a la más vieja, y detrás las cerradas. `abiertas`: los activos en los que aún
+    tiene posiciones (sin ninguna se puede cerrar); `vendidas`: cuántas ventas lleva. `cerrados`: cuántos cerrados hay, que
+    se ven en el Diario de Posiciones."""
+    from positions_manager import PositionManager
+
+    todas = capturas_portafolio.listar()
+    cerrados = sum(bool(c.get("cerrado")) for c in todas)
+    if abiertos:
+        todas = [c for c in todas if not c.get("cerrado")]
+    if ident:
+        todas = [c for c in todas if c["id"] == ident]
+    n = len(todas)
     # Si ya no hay tantas (se borró alguna), la última página que quede.
     desde = min(desde, max(0, (n - 1) // limite * limite))
     posiciones = leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or []
     return {
         "total": n,
+        "cerrados": cerrados,
         "desde": desde,
         "capturas": [
             {
@@ -159,7 +323,7 @@ def obtener_capturas(limite: int = Query(10, ge=1, le=100), desde: int = Query(0
                 "vendidas": sum(p["estado"] != "ABIERTA" for p in seguimiento_portafolio.posiciones_de(c["id"], posiciones)),
                 "columnas": [k for k in COLS_FILA if any(k in f for f in c["filas"])],
             }
-            for c in capturas_portafolio.listar(limite, desde)
+            for c in todas[desde : desde + limite]
         ],
     }
 
@@ -224,8 +388,11 @@ class NombreCapturaBody(BaseModel):
 
 @router.put("/portafolio/capturas/{ident}/nombre")
 def renombrar_captura(ident: str, cuerpo: NombreCapturaBody, request: Request) -> dict:
-    """✏️ Cambia el nombre de un portafolio guardado; vacío vuelve al de por defecto."""
+    """✏️ Cambia el nombre de un portafolio guardado; vacío vuelve al de por defecto.
+
+    `filtros`: también cambió en los filtros puestos en las tablas de Posiciones, que hay que volver a leer."""
     _exigir_origen_local(request)
+    antes = captura_sin_cerrar(ident)
     try:
         nombre = capturas_portafolio.renombrar(ident, cuerpo.nombre)
     except ValueError as exc:
@@ -234,13 +401,20 @@ def renombrar_captura(ident: str, cuerpo: NombreCapturaBody, request: Request) -
         raise HTTPException(status_code=500, detail="No se pudo cambiar el nombre. Inténtalo de nuevo.") from exc
     if nombre is None:
         raise HTTPException(status_code=404, detail="Ese portafolio ya no está guardado.")
-    return {"ok": True, "nombre": nombre}
+    ahora = next((c for c in capturas_portafolio.listar() if c["id"] == ident), antes)
+    try:
+        filtros = nombre_en_filtros.renombrar(capturas_portafolio.etiqueta(antes), capturas_portafolio.etiqueta(ahora))
+    except Exception:  # El nombre ya está cambiado: un filtro sin poner al día no lo deshace.
+        filtros = False
+    return {"ok": True, "nombre": nombre, "filtros": filtros}
 
 
 class PartesCapturaBody(BaseModel):
     ticker: str = Field(..., min_length=1, max_length=20)
     partes: int = Field(..., ge=1, le=capturas_portafolio.MAX_PARTES)
     en_total: bool = False
+    # Con `en_total`: lo que falta, en partes iguales, en vez de completar primero la parte empezada.
+    iguales: bool = False
 
 
 @router.put("/portafolio/capturas/{ident}/partes")
@@ -249,11 +423,31 @@ def cambiar_partes_captura(ident: str, cuerpo: PartesCapturaBody, request: Reque
     _exigir_origen_local(request)
     captura_sin_cerrar(ident)
     try:
-        esta = capturas_portafolio.cambiar_partes(ident, cuerpo.ticker.strip().upper(), cuerpo.partes, cuerpo.en_total)
+        esta = capturas_portafolio.cambiar_partes(ident, cuerpo.ticker.strip().upper(), cuerpo.partes, cuerpo.en_total, cuerpo.iguales)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (sqlite3.Error, OSError) as exc:
         raise HTTPException(status_code=500, detail="No se pudieron cambiar las partes. Inténtalo de nuevo.") from exc
+    if not esta:
+        raise HTTPException(status_code=404, detail="Ese portafolio ya no está guardado.")
+    return {"ok": True}
+
+
+class VolverBody(BaseModel):
+    ticker: str = Field(..., min_length=1, max_length=20)
+
+
+@router.put("/portafolio/capturas/{ident}/volver")
+def volver_a_comprar_captura(ident: str, cuerpo: VolverBody, request: Request) -> dict:
+    """Vuelve a proponer las compras de un activo del que saliste. No apunta ninguna."""
+    _exigir_origen_local(request)
+    captura_sin_cerrar(ident)
+    try:
+        esta = capturas_portafolio.volver_a_comprar(ident, cuerpo.ticker.strip().upper())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(status_code=500, detail="No se pudo cambiar. Inténtalo de nuevo.") from exc
     if not esta:
         raise HTTPException(status_code=404, detail="Ese portafolio ya no está guardado.")
     return {"ok": True}
@@ -376,6 +570,8 @@ def _portafolio(
     base.update(marco_interfaz=marco_ui, marco=marco_ef)
 
     tickers = [str(t).strip().upper() for t in (params.get("tickers") or []) if str(t).strip()]
+    # Los del portafolio pedido se quedan, aunque hoy no pudieran entrar.
+    tickers = [t for t in tickers if pares.en_portafolio(t) or t in (activos or {})]
     if not tickers:
         return PortafolioResponse(
             disponible=False, motivo="Agrega activos a 📡 Activos en Radar para armar un portafolio.", **base
@@ -408,6 +604,10 @@ def _portafolio(
             disponible=False, motivo=f"No se pudieron evaluar los veredictos en {marco_ef}: {exc}", **base
         )
 
+    if isinstance(cuadro, pd.DataFrame) and "Ticker" in cuadro.columns:
+        # El Cuadro es el del Radar, con sus divisas.
+        dentro = [pares.en_portafolio(t) or t in tickers for t in cuadro["Ticker"].astype(str).str.upper()]
+        cuadro = cuadro if all(dentro) else cuadro[dentro]
     sectores = ps.obtener_sectores(tickers)
     if por_sector is not None:
         hay = Counter(sectores.get(tk, ps.SIN_SECTOR) for tk in tickers)
@@ -455,7 +655,7 @@ def _portafolio(
             precios=precios,
             capital=params.get("capital"),
             solo_veredicto=solo_veredicto,
-            plan=lambda tk, hacia: ps.plan_supuesto(datos_mtf.get(tk) or {}, marco_ef, hacia, params_plan),
+            plan=lambda tk, hacia: ps.plan_supuesto(datos_mtf.get(tk) or {}, marco_ef, hacia, params_plan, tk),
             plan_en_todos=en_todos,
             activos=activos,
             elegir=elegir,
@@ -491,7 +691,7 @@ def _portafolio(
         captura=captura,
         capital=float(params.get("capital") or 0.0),
         fraccionadas=bool(params.get("permitir_fraccionadas", False)),
-        n_sectores_total=len(ps.EJEMPLOS_POR_SECTOR),
+        n_sectores_total=len(ps.SECTORES),
         resumen=sanear_json(dict(r)),
         columnas=[c for c in cols if c in df.columns],
         filas=_registros(df, cols),

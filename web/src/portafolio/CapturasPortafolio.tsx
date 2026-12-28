@@ -1,17 +1,20 @@
-import { Fragment, memo, useCallback, useEffect, useRef, useState } from 'react';
-import { Accordion, ActionIcon, Alert, Badge, Button, Divider, Group, Loader, Pagination, Stack, Text, Tooltip } from '@mantine/core';
-import { cambiarPartesPortafolio, enlazarPosicionPortafolio, obtenerCapturasPortafolio, obtenerComoVa, obtenerPortafolioAhora } from '../api/cliente';
-import type { CapturaPortafolio, CapturasPortafolioResponse, ComoVa, GestionPortafolio, PortafolioResponse, PosicionEnlazable } from '../api/tipos';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { Accordion, ActionIcon, Alert, Badge, Button, Group, Loader, Pagination, Stack, Text, Tooltip } from '@mantine/core';
+import { cambiarPartesPortafolio, enlazarPosicionPortafolio, obtenerCapturasPortafolio, obtenerComoVa, obtenerPortafolioAhora, volverAComprarPortafolio } from '../api/cliente';
+import type { CapturaPortafolio, CapturasPortafolioResponse, ComoVa, GestionPortafolio, MesesReparto, PortafolioResponse, PosicionEnlazable } from '../api/tipos';
 import { TablaRadar } from '../radar/TablaRadar';
 import { usePagina } from '../util/usePagina';
+import { esListaTextos, usePersistente } from '../util/usePersistente';
+import { AvisosPortafolio } from './AvisosPortafolio';
 import { BorrarPortafolio } from './BorrarPortafolio';
 import { esVenta, filasDeAhora, riesgoDesigual } from './ahora';
 import { textoCantidades } from './cantidades';
 import { columnasCriterios, criterioDe } from './criterios';
 import { COLS_GESTION, columnasPortafolio, fmtDinero, sinDireccionUnica } from './formato';
 import { avisarPosicionesCambiadas, EVENTO_POSICIONES_CAMBIADAS } from '../basico/recargaSenales';
-import { DetalleComoVa, ResumenComoVa } from './LineaComoVa';
+import { DelReparto, Rentabilidad, ResumenComoVa } from './LineaComoVa';
 import { CapitalPortafolio } from './CapitalPortafolio';
+import { CosteEsperar, EntradaActivo, EstrategiaEntrada } from './EstrategiaEntrada';
 import { CerrarPortafolio } from './CerrarPortafolio';
 import { columnaPartes } from './columnaPartes';
 import { NombrePortafolio } from './NombrePortafolio';
@@ -19,6 +22,7 @@ import { nombreObjetivo, textoParametros } from './optimizar';
 import { lasMismas, partesDeCaptura, tickersConPeso } from './partes';
 import { RegistrarCompras } from './RegistrarCompras';
 import { ResultadoOptimizacion } from './ResultadoOptimizacion';
+import { cuantasTexto } from '../util/pares';
 
 const POR_PAGINA = 10;
 const COLS_CAPTURA = [
@@ -26,11 +30,15 @@ const COLS_CAPTURA = [
 ];
 
 /** De cuándo es lo que se ve en una captura. */
+function fueraDelRadar(c: CapturaPortafolio, ahora: PortafolioResponse): string[] {
+  const estan = new Set(ahora.filas.map((f) => String(f.Ticker)));
+  return c.filas.map((f) => String(f.Ticker)).filter((t) => !estan.has(t));
+}
+
 function origenDatos(c: CapturaPortafolio, ahora: PortafolioResponse | null): string {
   if (c.cerrado) return 'Todo es del momento en que lo guardaste.';
   if (!ahora) return 'Todo es del momento en que lo guardaste: ahora mismo no hay datos al día.';
-  const estan = new Set(ahora.filas.map((f) => String(f.Ticker)));
-  const faltan = c.filas.map((f) => String(f.Ticker)).filter((t) => !estan.has(t));
+  const faltan = fueraDelRadar(c, ahora);
   const salvo = faltan.length ? `, salvo ${faltan.join(', ')}, que ya no ${faltan.length === 1 ? 'está' : 'están'} en tu radar` : '';
   return `Precios${c.optimizacion ? '' : ' y Gestión de Riesgo'} de ahora en ${c.marco}${salvo}.`;
 }
@@ -58,9 +66,9 @@ function LineaGestion({ g }: { g: GestionPortafolio }) {
   );
 }
 
-const etiquetaPosicion = (p: PosicionEnlazable) => `${p.ticker} · ${Number(p.acciones.toFixed(4))} ${p.acciones === 1 ? 'acción' : 'acciones'}`;
+const etiquetaPosicion = (p: PosicionEnlazable) => `${p.ticker} · ${cuantasTexto(p.acciones, p.ticker)}`;
 
-/** 🔗 Las posiciones abiertas de estos activos: las de este portafolio y, para añadirlas con una pulsación, las que no. */
+/** ➕ Tus posiciones abiertas de estos activos que no son de este portafolio, para añadirlas con una pulsación. */
 function Enlaces({ posiciones, enlazar }: { posiciones: PosicionEnlazable[]; enlazar: (p: PosicionEnlazable) => Promise<void> }) {
   const [enviando, setEnviando] = useState<string | null>(null);
   const pulsar = async (p: PosicionEnlazable) => {
@@ -68,40 +76,25 @@ function Enlaces({ posiciones, enlazar }: { posiciones: PosicionEnlazable[]; enl
     await enlazar(p);
     setEnviando(null);
   };
-  const suyas = posiciones.filter((p) => p.suya);
   const otras = posiciones.filter((p) => !p.suya);
+  if (!otras.length) return null;
   return (
-    <>
-      {suyas.length ? (
-        <Group gap={6}>
-          <Text size="sm">🔗 En este portafolio tienes:</Text>
-          {suyas.map((p) => (
-            <Tooltip key={p.id} label="Para sacarla de este portafolio: pestaña Posiciones, en «Gestionar Posición Abierta»." multiline w={260} withArrow openDelay={300}>
-              <Badge variant="light" tt="none">
-                {etiquetaPosicion(p)}
-              </Badge>
-            </Tooltip>
-          ))}
-        </Group>
-      ) : null}
-      {otras.length ? (
-        <Group gap={6}>
-          <Text size="sm">➕ Otras posiciones tuyas de estos activos, sin contar aquí:</Text>
-          {otras.map((p) => (
-            <Tooltip key={p.id} label="No cuenta en este portafolio. Pulsa para añadirla a él." multiline w={260} withArrow openDelay={300}>
-              <Button size="compact-xs" radius="xl" variant="default" loading={enviando === p.id} disabled={enviando !== null && enviando !== p.id} onClick={() => void pulsar(p)}>
-                {etiquetaPosicion(p)}
-              </Button>
-            </Tooltip>
-          ))}
-        </Group>
-      ) : null}
-    </>
+    <Group gap={6}>
+      <Text size="sm">➕ Otras posiciones tuyas de estos activos, sin contar aquí:</Text>
+      {otras.map((p) => (
+        <Tooltip key={p.id} label="No cuenta en este portafolio. Pulsa para añadirla a él." multiline w={260} withArrow openDelay={300}>
+          <Button size="compact-xs" radius="xl" variant="default" loading={enviando === p.id} disabled={enviando !== null && enviando !== p.id} onClick={() => void pulsar(p)}>
+            {etiquetaPosicion(p)}
+          </Button>
+        </Tooltip>
+      ))}
+    </Group>
   );
 }
 
-function Captura({
+export function Captura({
   c,
+  meses,
   refresco,
   va,
   gestionActiva,
@@ -109,6 +102,8 @@ function Captura({
   onCambio,
 }: {
   c: CapturaPortafolio;
+  /** 🔔 La campana de uno cerrado; la de los demás viene con los datos de ahora. */
+  meses?: MesesReparto | null;
   refresco: unknown;
   va: ComoVa | undefined;
   /** Sube cada vez que cambia alguna posición. */
@@ -151,11 +146,11 @@ function Captura({
   };
   const [error, setError] = useState<string | null>(null);
   const [poniendo, setPoniendo] = useState(false);
-  const ponerPartes = async (ticker: string, n: number, enTotal: boolean) => {
+  const cambiar = async (pedir: () => Promise<unknown>) => {
     setError(null);
     setPoniendo(true);
     try {
-      await cambiarPartesPortafolio(c.id, ticker, n, enTotal);
+      await pedir();
       await onCambio();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'No se pudo cambiar.');
@@ -172,10 +167,11 @@ function Captura({
   const dinero = capital === null ? null : Math.max(0, capital + ganado);
   const partes = c.optimizacion ? partesDeCaptura(c.optimizacion) : 1;
   const dentro = tickersConPeso(optimo?.filas ?? []);
+  // ⏳ Solo las compras esperan a la siguiente parte: las ventas en corto no.
+  const compran = tickersConPeso((optimo?.filas ?? []).filter((f) => String(f.Dirección ?? 'Compra') !== 'Venta'));
   const mismas = lasMismas(partes, dentro);
-  // Con datos de ahora, la tabla del reparto ya lo lleva todo.
-  const enReparto = Boolean(optimo && ahora);
-  const comparacion = (optimo?.comparacion ?? []).map((f) => (f.Reparto === 'Actual' ? { ...f, Reparto: 'Mismo riesgo' } : f));
+  // Con datos de ahora, la tabla del reparto ya lo lleva todo; en uno cerrado ya no hay nada más que mirar de sus activos.
+  const enReparto = Boolean(optimo && (ahora || cerrado));
   const gestion = gestionActiva ? (ahora?.gestion ?? c.gestion) : null;
   const filas = ahora ? filasDeAhora(c.filas, ahora) : c.filas;
   const criterios = (c.criterio ?? '').split(',').filter((k) => criterioDe(k));
@@ -190,8 +186,13 @@ function Captura({
             Cómo se calculó: <b>{nombreObjetivo(c.optimizacion.params.objetivo)}</b> · {textoParametros(c.optimizacion.params)}
             {mismas === 1 ? '' : mismas ? ` · Entrar en ${mismas} partes` : ' · Entrar por partes'}
           </Text>
-          <CapitalPortafolio id={c.id} capital={capital} ganado={ganado} invertido={(ahora?.posiciones ?? []).reduce((s, p) => s + (p.suya ? (p.coste ?? 0) : 0), 0)} fijo={cerrado} onCambio={onCambio} />
-          <DetalleComoVa va={va} objetivo={c.optimizacion.params.objetivo} cerrado={cerrado} />
+          <Group gap="4px 32px">
+            <CapitalPortafolio id={c.id} capital={capital} ganado={ganado} invertido={(ahora?.posiciones ?? []).reduce((s, p) => s + (p.suya ? (p.coste ?? 0) : 0), 0)} fijo={cerrado} onCambio={onCambio} />
+            <Rentabilidad va={va} cerrado={cerrado} />
+            {ahora ? <EstrategiaEntrada id={c.id} estrategia={ahora.estrategia} fijo={cerrado} onCambio={onCambio} /> : null}
+            <CosteEsperar c={ahora?.coste_espera} />
+          </Group>
+          <DelReparto va={va} objetivo={c.optimizacion.params.objetivo} />
           <Enlaces posiciones={ahora?.posiciones ?? []} enlazar={enlazar} />
           {noEnlazada ? (
             <Alert color="red" variant="light" p="xs" withCloseButton closeButtonLabel="Cerrar" onClose={() => setNoEnlazada(null)}>
@@ -208,7 +209,8 @@ function Captura({
               <Text size="sm">Los Stops han cambiado desde que lo guardaste: con estos pesos ya no pierdes lo mismo en cada activo.</Text>
             </Alert>
           ) : null}
-          <ResultadoOptimizacion r={{ ...optimo, comparacion }} ahora={ahora} capital={dinero} activos={{ filas, criterios: columnasCriterios(criterios) }} seguimiento={(compras, suyo) => cerrado ? null : <RegistrarCompras id={c.id} compras={compras} suyo={suyo} libre={ahora?.gestion_riesgo_activa ? (ahora.capital_libre ?? null) : null} conGestion={Boolean(ahora?.gestion_riesgo_activa)} alDia={!ahora || registrado !== ahora} onHecho={(t) => { setHecho(t); setRegistrado(ahora); avisarPosicionesCambiadas(); window.dispatchEvent(new CustomEvent('warren:config-actualizada')); }} />} partes={partes} columna={ahora ? (opciones) => columnaPartes(partes, dentro, (t, n, enTotal) => void ponerPartes(t, n, enTotal), opciones, poniendo) : undefined} />
+          {/* Sin los datos del criterio con el que se eligieron: todos los guardados llevan las mismas columnas. */}
+          <ResultadoOptimizacion id={c.id} r={optimo} ahora={ahora} meses={cerrado ? meses : ahora?.meses} cerrado={cerrado} capital={dinero} activos={{ filas, criterios: [] }} seguimiento={(compras, suyo, solo, cerrarSolo) => cerrado ? null : <RegistrarCompras id={c.id} compras={compras} suyo={suyo} solo={solo} cerrarSolo={cerrarSolo} libre={ahora?.gestion_riesgo_activa ? (ahora.capital_libre ?? null) : null} conGestion={Boolean(ahora?.gestion_riesgo_activa)} fraccionadas={Boolean(ahora?.fraccionadas)} bolsa={ahora?.bolsa} alDia={!ahora || registrado !== ahora} onHecho={(t) => { setHecho(t); setRegistrado(ahora); avisarPosicionesCambiadas(); window.dispatchEvent(new CustomEvent('warren:config-actualizada')); }} />} partes={partes} columna={ahora ? (opciones) => columnaPartes(partes, dentro, (t, n, enTotal, iguales) => void cambiar(() => cambiarPartesPortafolio(c.id, t, n, enTotal, iguales)), opciones, poniendo, (t) => compran.includes(t) ? <EntradaActivo id={c.id} ticker={t} estrategia={ahora.estrategia} ocupado={poniendo} onCambio={onCambio} /> : null) : undefined} volver={(t) => void cambiar(() => volverAComprarPortafolio(c.id, t))} />
           {enReparto ? null : (
             <Text fw={600} mt="xs">
               📋 Activos elegidos
@@ -216,13 +218,22 @@ function Captura({
           )}
         </>
       ) : null}
-      <Text size="xs" c="dimmed">
-        {origenDatos(c, ahora)} {c.por_sector ? `Por sector: ${textoCantidades(c.por_sector)}` : `Máx. por sector: ${c.max_por_sector}`}
-        {criterios.length ? ` · Elegidos por: ${criterios.map((k) => criterioDe(k)?.label).join(' + ')}` : ''}
-        {c.a_mano?.length ? ` · Añadidos: ${c.a_mano.join(', ')}` : ''}
-        {c.excluidos?.length ? ` · Excluidos: ${c.excluidos.join(', ')}` : ''}
-        {c.por_sector ? '' : ` · Índices: ${c.incluir_indices ? 'incluidos' : 'no'}`}
-      </Text>
+      {/* Con reparto, solo si algo no está al día: cómo se eligieron ya no hace falta. */}
+      {optimo ? (
+        !cerrado && (!ahora || fueraDelRadar(c, ahora).length) ? (
+          <Text size="xs" c="dimmed">
+            {origenDatos(c, ahora)}
+          </Text>
+        ) : null
+      ) : (
+        <Text size="xs" c="dimmed">
+          {origenDatos(c, ahora)} {c.por_sector ? `Por sector: ${textoCantidades(c.por_sector)}` : `Máx. por sector: ${c.max_por_sector}`}
+          {criterios.length ? ` · Elegidos por: ${criterios.map((k) => criterioDe(k)?.label).join(' + ')}` : ''}
+          {c.a_mano?.length ? ` · Añadidos: ${c.a_mano.join(', ')}` : ''}
+          {c.excluidos?.length ? ` · Excluidos: ${c.excluidos.join(', ')}` : ''}
+          {c.por_sector ? '' : ` · Índices: ${c.incluir_indices ? 'incluidos' : 'no'}`}
+        </Text>
+      )}
       {gestion && !optimo ? <LineaGestion g={gestion} /> : null}
       {enReparto ? null : (
         <TablaRadar
@@ -232,6 +243,7 @@ function Captura({
           umbralEspacioAtr={1.5}
           etiqueta={c.nombre}
           tickerAlGrafico
+          deshabilitarOrdenCabecera
         />
       )}
       {error ? (
@@ -252,11 +264,13 @@ export const CapturasPortafolio = memo(function CapturasPortafolio({
   refresco,
   gestionActiva,
   onTotal,
+  onRenombrado,
 }: {
   version: string;
   refresco: unknown;
   gestionActiva: boolean;
-  onTotal: (n: number) => void;
+  onTotal: (n: number, cerrados: number) => void;
+  onRenombrado?: (id: string, nombre: string) => void;
 }) {
   const [pagina, setPagina] = usePagina('capturas_portafolio');
   const [datos, setDatos] = useState<CapturasPortafolioResponse | null>(null);
@@ -269,9 +283,9 @@ export const CapturasPortafolio = memo(function CapturasPortafolio({
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     try {
-      const r = await obtenerCapturasPortafolio(POR_PAGINA, (pagina - 1) * POR_PAGINA, ctrl.signal);
+      const r = await obtenerCapturasPortafolio(POR_PAGINA, (pagina - 1) * POR_PAGINA, ctrl.signal, true);
       setDatos(r);
-      onTotal(r.total);
+      onTotal(r.total, r.cerrados ?? 0);
       setError(null);
     } catch (e) {
       if ((e as Error).name !== 'AbortError') setError(e instanceof Error ? e.message : 'No se pudieron cargar.');
@@ -294,7 +308,6 @@ export const CapturasPortafolio = memo(function CapturasPortafolio({
   const ids = (datos?.capturas ?? []).filter((c) => c.optimizacion).map((c) => c.id).join(',');
   // Su rentabilidad es sobre su capital: al cambiarlo, se pide otra vez.
   const capitales = (datos?.capturas ?? []).map((c) => c.capital ?? '').join(',');
-  const cerrados = (datos?.capturas ?? []).map((c) => c.cerrado ?? '').join(',');
   useEffect(() => {
     if (!ids) return;
     const ctrl = new AbortController();
@@ -305,10 +318,11 @@ export const CapturasPortafolio = memo(function CapturasPortafolio({
       // Si falla, se queda lo último que se supo.
       .catch(() => undefined);
     return () => ctrl.abort();
-  }, [ids, capitales, cerrados, refresco, cambios]);
+  }, [ids, capitales, refresco, cambios]);
 
-  const [abiertas, setAbiertas] = useState<string[]>([]);
+  const [abiertas, setAbiertas] = usePersistente('warren.portafolio.guardados_abiertos', [], esListaTextos);
   const [renombrando, setRenombrando] = useState<string | null>(null);
+  const [cerrado, setCerrado] = useState<string | null>(null);
   const paginas = Math.ceil((datos?.total ?? 0) / POR_PAGINA);
   return (
     <Stack gap="xs">
@@ -317,73 +331,71 @@ export const CapturasPortafolio = memo(function CapturasPortafolio({
           {error}
         </Alert>
       ) : null}
+      {cerrado ? (
+        <Alert color="green" variant="light" p="xs" withCloseButton closeButtonLabel="Cerrar aviso" onClose={() => setCerrado(null)}>
+          🏁 <b>{cerrado}</b> está cerrado. Lo tienes en Posiciones, en «Portafolios» del Diario.
+        </Alert>
+      ) : null}
       {datos && !datos.total ? (
         <Text size="sm" c="dimmed">
-          Todavía no hay ninguno.
+          {datos.cerrados ? 'No hay ninguno en marcha. Los que cerraste están en el Diario de Posiciones.' : 'Todavía no hay ninguno.'}
         </Text>
       ) : null}
       {datos?.total ? (
         <Accordion variant="separated" multiple value={abiertas} onChange={setAbiertas}>
-          {datos.capturas.map((c, i) => (
-            <Fragment key={c.id}>
-              {c.cerrado && !datos.capturas[i - 1]?.cerrado ? <Divider label="🏁 Cerrados" labelPosition="left" mt="md" mb="xs" /> : null}
-              <Accordion.Item value={c.id}>
-                <Group gap={0} wrap="nowrap">
-                  {renombrando === c.id ? (
-                    <NombrePortafolio
-                      c={c}
-                      onListo={(cambiado) => {
-                        setRenombrando(null);
-                        if (!cambiado) return;
-                        void cargar();
-                        avisarPosicionesCambiadas(); // Sus posiciones dicen de qué portafolio son.
-                      }}
-                    />
-                  ) : (
-                    <>
-                      <Accordion.Control>
-                        <Group gap="xs" wrap="wrap">
-                          <Text size="sm" fw={600}>
-                            {c.nombre}
-                          </Text>
-                          {c.nombre === c.nombre_defecto ? null : (
-                            <Text size="sm" c="dimmed">
-                              {c.fecha} NY
-                            </Text>
-                          )}
-                          <Badge variant="light" color={c.optimizacion ? 'orange' : 'gray'} tt="none">
-                            {c.optimizacion ? `⚖️ ${nombreObjetivo(c.optimizacion.params.objetivo)}` : '📋 Activos'}
-                          </Badge>
-                          {c.cerrado ? (
-                            <Badge variant="light" color="gray" tt="none">
-                              🏁 Cerrado el {c.cerrado.slice(0, 10).split('-').reverse().join('/')}
-                            </Badge>
-                          ) : null}
-                          <ResumenComoVa va={van[c.id]} objetivo={c.optimizacion?.params.objetivo} />
-                          {c.direccion === 'Solo compras' ? null : <Text size="sm">{c.direccion}</Text>}
+          {datos.capturas.map((c) => (
+            <Accordion.Item key={c.id} value={c.id}>
+              <Group gap={0} wrap="nowrap">
+                {renombrando === c.id ? (
+                  <NombrePortafolio
+                    c={c}
+                    onListo={(nombre) => {
+                      setRenombrando(null);
+                      if (nombre === null) return;
+                      void cargar();
+                      onRenombrado?.(c.id, nombre);
+                    }}
+                  />
+                ) : (
+                  <>
+                    <Accordion.Control>
+                      <Group gap="xs" wrap="wrap">
+                        <Text size="sm" fw={600}>
+                          {c.nombre}
+                        </Text>
+                        {c.nombre === c.nombre_defecto ? null : (
                           <Text size="sm" c="dimmed">
-                            {c.filas.length} {c.filas.length === 1 ? 'activo' : 'activos'}: {c.filas.map((f) => String(f.Ticker)).join(', ')}
+                            {c.fecha} NY
                           </Text>
-                        </Group>
-                      </Accordion.Control>
-                      <Tooltip label="Cambiar el nombre" withArrow openDelay={300}>
-                        <ActionIcon variant="subtle" color="gray" mx={6} aria-label={`Cambiar el nombre de ${c.nombre}`} onClick={() => setRenombrando(c.id)}>
-                          ✏️
-                        </ActionIcon>
-                      </Tooltip>
-                      {c.cerrado || c.abiertas?.length || c.vendidas ? <CerrarPortafolio c={c} onAbrir={() => void cargar()} onCambio={() => void cargar()} /> : null}
-                      <BorrarPortafolio c={c} conPosiciones={Boolean(van[c.id]?.real)} onEliminado={() => void cargar()} />
-                    </>
-                  )}
-                </Group>
-                <Accordion.Panel>
-                  {/* Solo se calcula con la captura abierta. */}
-                  {abiertas.includes(c.id) ? (
-                    <Captura c={c} refresco={refresco} va={van[c.id]} gestionActiva={gestionActiva} cambios={cambios} onCambio={cargar} />
-                  ) : null}
-                </Accordion.Panel>
-              </Accordion.Item>
-            </Fragment>
+                        )}
+                        <Badge variant="light" color={c.optimizacion ? 'orange' : 'gray'} tt="none">
+                          {c.optimizacion ? `⚖️ ${nombreObjetivo(c.optimizacion.params.objetivo)}` : '📋 Activos'}
+                        </Badge>
+                        <ResumenComoVa va={van[c.id]} objetivo={c.optimizacion?.params.objetivo} />
+                        {c.direccion === 'Solo compras' ? null : <Text size="sm">{c.direccion}</Text>}
+                        <Text size="sm" c="dimmed">
+                          {c.filas.length} {c.filas.length === 1 ? 'activo' : 'activos'}: {c.filas.map((f) => String(f.Ticker)).join(', ')}
+                        </Text>
+                      </Group>
+                    </Accordion.Control>
+                    <Tooltip label="Cambiar el nombre" withArrow openDelay={300}>
+                      <ActionIcon variant="subtle" color="gray" mx={6} aria-label={`Cambiar el nombre de ${c.nombre}`} onClick={() => setRenombrando(c.id)}>
+                        ✏️
+                      </ActionIcon>
+                    </Tooltip>
+                    {c.cerrado ? null : <AvisosPortafolio c={c} onCambio={() => void cargar()} />}
+                    {c.abiertas?.length || c.vendidas ? <CerrarPortafolio c={c} onAbrir={() => void cargar()} onCambio={() => { setCerrado(c.nombre); void cargar(); }} /> : null}
+                    <BorrarPortafolio c={c} conPosiciones={Boolean(van[c.id]?.real)} onEliminado={() => void cargar()} />
+                  </>
+                )}
+              </Group>
+              <Accordion.Panel>
+                {/* Solo se calcula con la captura abierta. */}
+                {abiertas.includes(c.id) ? (
+                  <Captura c={c} refresco={refresco} va={van[c.id]} gestionActiva={gestionActiva} cambios={cambios} onCambio={cargar} />
+                ) : null}
+              </Accordion.Panel>
+            </Accordion.Item>
           ))}
         </Accordion>
       ) : null}

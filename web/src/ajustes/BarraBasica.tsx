@@ -12,6 +12,7 @@ import {
   Text,
   Title,
 } from '@mantine/core';
+import { simboloYahoo } from '../util/pares';
 import {
   ErrorApi,
   guardarAjustes,
@@ -222,7 +223,8 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
   const vigilados = Array.isArray(gen.ntfy_marcos_vigilados) ? (gen.ntfy_marcos_vigilados as string[]) : [];
   const avisosOn = gen.ntfy_activo !== false && vigilados.includes(marco) && mv.ntfy_alertar_senales === true;
   const tipo = String(mv.ntfy_tipo_senal ?? 'Ambas');
-  const movil = gen.ntfy_movil_senales === true;
+  // 📱 🌐 Los botones de la cabecera: por dónde llegan.
+  const conCanal = gen.browser_notif_senales === true || (gen.ntfy_movil_senales === true && notif?.ntfy_tema_configurado === true);
   const alcance = String(mv.ntfy_alcance ?? 'General');
   const tickersCambiados = JSON.stringify(tickers) !== JSON.stringify(tickersOrig);
   const dineroCambiado = capital !== dineroOrig[0] || riesgo !== dineroOrig[1];
@@ -249,7 +251,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
       <Bloque titulo="1. Tus activos" ayuda="Las acciones que la app vigila. Escribe un ticker (p. ej. AAPL) y pulsa Enter. Es la misma lista que «📡 Activos en Radar» del modo avanzado: cambiarla aquí la cambia allí.">
         <TagsInput
           value={tickers}
-          onChange={(v) => setTickers(Array.from(new Set(v.map((t) => t.trim().toUpperCase()).filter(Boolean))))}
+          onChange={(v) => setTickers(Array.from(new Set(v.map(simboloYahoo).filter(Boolean))))}
           splitChars={[',', ' ']}
           placeholder="AAPL"
           clearable
@@ -460,7 +462,7 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
       <Bloque
         bloqueado={hayCapaBloqueo}
         titulo="4. Avisos"
-        ayuda={`Te avisamos cuando aparezca una señal nueva en ${marco}. Son los mismos avisos que «🔔 Notificaciones» del modo avanzado: cambiarlos aquí los cambia allí.`}
+        ayuda={`Te avisamos cuando aparezca una señal nueva en ${marco}, por donde elijas con 📱 y 🌐 en la cabecera. Son los mismos avisos que «🔔 Notificaciones» del modo avanzado: cambiarlos aquí los cambia allí.`}
       >
         <Switch
           checked={avisosOn}
@@ -473,7 +475,8 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
                 ? {
                     compartidos: {
                       ntfy_activo: true,
-                      browser_notif_senales: true,
+                      // Sin ningún canal encendido no llegaría nada; si ya elegiste uno, se respeta.
+                      ...(conCanal ? {} : { browser_notif_senales: true }),
                       ntfy_marcos_vigilados: Array.from(new Set([...vigilados, marco])),
                     },
                     notificaciones: { ntfy_alertar_senales: true },
@@ -519,18 +522,11 @@ export function BarraBasica({ onGuardado }: { onGuardado?: () => void }) {
                 Solo se avisa de {alcance === 'Solo favoritos' ? 'tus favoritos' : alcance === 'Por sector' ? 'algunos sectores' : 'algunos activos'} (elegido en modo avanzado).
               </Text>
             ) : null}
-            <Switch
-              checked={movil}
-              disabled={guardando || hayCapaBloqueo || !notif?.ntfy_tema_configurado}
-              label="También en el móvil (ntfy)"
-              description={notif?.ntfy_tema_configurado ? undefined : 'Primero configura tu topic de ntfy en modo avanzado.'}
-              onChange={(e) =>
-                void guardar('avisos',
-                  { compartidos: { ntfy_movil_senales: e.currentTarget.checked } },
-                  e.currentTarget.checked ? 'Avisos al móvil activados.' : 'Avisos al móvil apagados.',
-                )
-              }
-            />
+            {conCanal ? null : (
+              <Text size="xs" c="orange">
+                Ahora no te llegaría ninguno: enciende 📱 o 🌐 en la cabecera.
+              </Text>
+            )}
           </>
         ) : null}
         {mensaje('avisos')}

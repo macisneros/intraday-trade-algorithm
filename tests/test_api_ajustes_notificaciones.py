@@ -1,4 +1,4 @@
-"""Pruebas de 👁️ Vistas, 🔔 Notificaciones por marco, 🎯 Alertas y 📹 Registro de Señales desde la API."""
+"""Pruebas de 👁️ Columnas del Radar, 🔔 Notificaciones por marco, 🎯 Alertas y 📹 Registro de Señales desde la API."""
 from __future__ import annotations
 
 import os
@@ -181,12 +181,12 @@ class TestApiAjustesNotificacionesYAlertas(unittest.TestCase):
         self.assertTrue(self._pantalla("5m")["ntfy_alertar_senales"])
         self.assertTrue(self._motor("5m")["ntfy_alertar_senales"])
 
-    def test_vistas_y_grabacion_en_compartidos(self):
+    def test_columnas_del_radar_y_grabacion_en_compartidos(self):
         r = self.client.put(
             "/api/ajustes",
             json={
                 "compartidos": {
-                    "vistas": {"metricas": False, "ocultar_favoritos": True},
+                    "radar_vista": {"ocultas": ["Sesgo", "SL"], "plegadas": ["favoritos"]},
                     "grabar_senales": True,
                     "grabar_direccion": "Compras",
                     "grabar_vivo_alcance": "Activos específicos",
@@ -197,9 +197,7 @@ class TestApiAjustesNotificacionesYAlertas(unittest.TestCase):
         )
         self.assertEqual(r.status_code, 200, r.text)
         cfg = config_persistencia.cargar_configuracion()
-        self.assertFalse(cfg["vistas"]["metricas"])
-        self.assertTrue(cfg["vistas"]["ocultar_favoritos"])
-        self.assertTrue(cfg["vistas"]["ticker"])  # conserva las demás vistas
+        self.assertEqual(cfg["radar_vista"], {"ocultas": ["SL", "Sesgo"], "plegadas": ["favoritos"]})
         self.assertTrue(cfg["grabar_senales"])
         self.assertEqual(cfg["grabar_direccion"], "Compras")
         self.assertEqual(cfg["grabar_vivo_tickers"], ["NVDA", "AAPL"])

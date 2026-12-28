@@ -1,4 +1,5 @@
 import type { FilaRadar, GraficoResponse, InferiorVela, PerfilVolumen, PuntoSerie, VelaGrafico } from '../api/tipos';
+import { pasoPrecio, textoPrecio } from '../util/pares';
 
 /** Estilos de línea de lightweight-charts (LineStyle): 0 sólida, 1 punteada, 2 guiones, 3 guiones largos. */
 export const ESTILO = { solida: 0, punteada: 1, guiones: 2, guionesLargos: 3 } as const;
@@ -56,10 +57,6 @@ const ESTILOS_NIVELES: Record<string, [string, number]> = {
   'Mín. 12 sem.': ['#4db6ac', ESTILO.punteada],
 };
 
-function usd(v: number): string {
-  return `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
-
 function valido(v: number | null | undefined): v is number {
   return typeof v === 'number' && Number.isFinite(v) && v > 0;
 }
@@ -76,6 +73,7 @@ export function lineasDePrecio(
   d: GraficoResponse,
   opciones: { nivelesHtf: boolean; perfil: boolean; basico?: boolean; senal?: SenalGrafico | null },
 ): LineaPrecio[] {
+  const usd = (v: number) => textoPrecio(v, d.ticker);
   const lineas: LineaPrecio[] = [];
   // Modo básico: solo tus operaciones y el plan de la señal actual (sin ORB ni niveles técnicos).
   // Con una o más posiciones abiertas en el activo mandan sus líneas: el plan de la señal no se dibuja.
@@ -104,7 +102,7 @@ export function lineasDePrecio(
     for (const nv of d.niveles_htf) {
       if (!valido(nv.nivel)) continue;
       const esRes = nv.tipo === 'Resistencia';
-      const coincide = ya.some((v) => Math.abs(nv.nivel - v) <= Math.max(0.01, nv.nivel * 0.0005));
+      const coincide = ya.some((v) => Math.abs(nv.nivel - v) <= Math.max(pasoPrecio(nv.nivel, d.ticker), nv.nivel * 0.0005));
       lineas.push({
         precio: nv.nivel,
         color: esRes ? '#ef5350' : '#26a69a',
@@ -123,7 +121,7 @@ export function lineasDePrecio(
       [p.val, 'VAL', '#5c8dff', ESTILO.punteada],
     ];
     for (const [v, nombre, color, estilo] of niveles) {
-      if (valido(v)) lineas.push({ precio: v, color, estilo, ancho: 1, titulo: `${nombre} ${v.toFixed(2)}`, lineaVisible: true });
+      if (valido(v)) lineas.push({ precio: v, color, estilo, ancho: 1, titulo: `${nombre} ${textoPrecio(v, d.ticker).replace('$', '')}`, lineaVisible: true });
     }
   }
   return lineas.concat(lineasPosiciones(d));
@@ -131,6 +129,7 @@ export function lineasDePrecio(
 
 /** Entrada, SL y TP de tus posiciones abiertas en este activo. */
 function lineasPosiciones(d: GraficoResponse): LineaPrecio[] {
+  const usd = (v: number) => textoPrecio(v, d.ticker);
   const lineas: LineaPrecio[] = [];
   for (const pos of d.posiciones) {
     const f = pos.ficticia;
@@ -217,16 +216,17 @@ export function pctProb(p: number): string {
 }
 
 /** Fila del resumen con el Espacio en dólares por acción y la columna «R» (1R en $). */
-export function filaConEspacio(fila: FilaRadar, espUsd: number | null | undefined, rEsp: number | null | undefined): FilaRadar {
+export function filaConEspacio(fila: FilaRadar, espUsd: number | null | undefined, rEsp: number | null | undefined, precio?: number | null): FilaRadar {
   const f = { ...fila };
+  const usd = (v: number) => textoPrecio(v, String(fila.Ticker ?? ''), precio);
   if (typeof espUsd === 'number' && espUsd > 0 && typeof f.Espacio === 'string' && f.Espacio.trim() && f.Espacio !== '-') {
     let txt = f.Espacio;
     if (typeof rEsp === 'number' && rEsp > 0 && /\d+(?:\.\d+)?R \(/.test(txt)) {
       txt = txt.replace(/\d+(?:\.\d+)?R \(/, `${(espUsd / rEsp).toFixed(3)}R (`);
     }
-    f.Espacio = `${txt} - $${espUsd.toFixed(2)}`;
+    f.Espacio = `${txt} - ${usd(espUsd)}`;
   }
-  f.R_Espacio = typeof rEsp === 'number' && rEsp > 0 ? `$${rEsp.toFixed(2)}` : '-';
+  f.R_Espacio = typeof rEsp === 'number' && rEsp > 0 ? usd(rEsp) : '-';
   return f;
 }
 

@@ -45,6 +45,7 @@ import numpy as np
 import pandas as pd
 import config
 from advisor.contexto_evaluador import ContextoMercadoMixin
+from nucleo import pares
 from stop_loss_calculator import normalizar_direccion_veredicto
 
 
@@ -1123,7 +1124,7 @@ class SignalHistoryManager:
             if not (np.isfinite(sl_senal) and sl_senal > 0.0):
                 from stop_loss_calculator import calcular_distancia_stop_loss
 
-                sl_cfg_sig = cfg_r_sig.get("sl_cfg") or {}
+                sl_cfg_sig = pares.sin_montos_fijos(cfg_r_sig.get("sl_cfg") or {}, ticker)
                 df_m_sl = (
                     datos_mtf.get(ticker, {}).get(marco_str)
                     if isinstance(datos_mtf, dict) and isinstance(datos_mtf.get(ticker), dict)
@@ -1153,9 +1154,9 @@ class SignalHistoryManager:
                     )
                 except Exception:
                     dist_sig = max(precio_senal * 0.002, 1.50 * atr_ref_sig)
-                if np.isfinite(dist_sig) and float(dist_sig) > 1e-6:
+                if np.isfinite(dist_sig) and float(dist_sig) > 1e-12:
                     sl_senal = (
-                        max(0.01, precio_senal - float(dist_sig))
+                        max(pares.paso_precio(precio_senal, ticker), precio_senal - float(dist_sig))
                         if direccion == "COMPRA"
                         else precio_senal + float(dist_sig)
                     )
@@ -1186,7 +1187,7 @@ class SignalHistoryManager:
                     "marco": marco_str,
                     "veredicto": direccion,
                     "origen": origen_norm,
-                    "precio_senal": round(float(precio_senal), 4),
+                    "precio_senal": pares.exacto(precio_senal, ticker),
                     "confluencia": round(float(confluencia), 2) if np.isfinite(confluencia) else np.nan,
                     "setup": setup,
                     "regimen": regimen,
@@ -1199,9 +1200,9 @@ class SignalHistoryManager:
                     "config_snapshot": cfg_json,
                     "operada": False,
                     "nota": "",
-                    "atr_senal": round(float(atr_senal), 4) if (np.isfinite(atr_senal) and atr_senal > 0.0) else np.nan,
-                    "sl_senal": round(float(sl_senal), 4) if (np.isfinite(sl_senal) and sl_senal > 0.0) else np.nan,
-                    "tp_senal": round(float(tp_senal), 4) if (np.isfinite(tp_senal) and tp_senal > 0.0) else np.nan,
+                    "atr_senal": pares.exacto(atr_senal, ticker) if (np.isfinite(atr_senal) and atr_senal > 0.0) else np.nan,
+                    "sl_senal": pares.exacto(sl_senal, ticker) if (np.isfinite(sl_senal) and sl_senal > 0.0) else np.nan,
+                    "tp_senal": pares.exacto(tp_senal, ticker) if (np.isfinite(tp_senal) and tp_senal > 0.0) else np.nan,
                     "exito_1r": "",
                     "mfe_r_final": np.nan,
                     "mae_r_final": np.nan,
@@ -1350,6 +1351,15 @@ class SignalHistoryManager:
             if tk in datos_mtf_eval and (permitidos_set is None or tk in permitidos_set)
         ]
         marco_str = str(marco or "5m").strip()
+        # Con la bolsa cerrada solo se mueven las criptos y las divisas: las acciones ya se evaluaron en su última vela.
+        de_bolsa: set[pd.Timestamp] | None = None
+        if any(pares.clase(tk) for tk in universo) and not all(pares.clase(tk) for tk in universo):
+            from replay_engine import obtener_instantes_disponibles
+
+            acciones = [tk for tk in universo if not pares.clase(tk)]
+            de_bolsa = set(
+                obtener_instantes_disponibles({t: v for t, v in datos_mtf_raw.items() if not pares.clase(t)}, marco_str, acciones)
+            )
         firma_cfg_actual = (
             cls._firma_config_actual(p_base, marco_str)
             if isinstance(p_base, dict) and p_base
@@ -1399,8 +1409,8 @@ class SignalHistoryManager:
                 pendientes = [
                     tk
                     for tk in universo
-                    if not fecha_obj
-                    or any((fecha_obj, marco_str, tk, d) not in claves_ya for d in dirs_permitidas)
+                    if (de_bolsa is None or pares.clase(tk) or ts_obj in de_bolsa)
+                    and (not fecha_obj or any((fecha_obj, marco_str, tk, d) not in claves_ya for d in dirs_permitidas))
                 ]
                 if not pendientes:
                     # Todas las señales posibles de ese día ya están grabadas: no hace falta evaluar la vela.
@@ -1585,7 +1595,7 @@ class SignalHistoryManager:
             if np.isfinite(p_senal) and p_senal > 0.0:
                 if np.isfinite(sl_s) and sl_s > 0.0:
                     d_sl = (p_senal - sl_s) if direccion == "COMPRA" else (sl_s - p_senal)
-                    if d_sl > 1e-6:
+                    if d_sl > 1e-12:
                         r_unit = float(d_sl)
                 if not np.isfinite(r_unit) and np.isfinite(atr_s) and atr_s > 0.0:
                     r_unit = max(p_senal * 0.002, 1.5 * atr_s)
@@ -1651,7 +1661,7 @@ class SignalHistoryManager:
                     if not s_a_fb.empty and float(s_a_fb.iloc[-1]) > 0.0:
                         r_unit = max(p_senal * 0.002, 1.5 * float(s_a_fb.iloc[-1]))
                 if not np.isfinite(r_unit):
-                    r_unit = max(0.01, p_senal * 0.005)
+                    r_unit = max(pares.paso_precio(p_senal, ticker), p_senal * 0.005)
 
                 if post_df.empty:
                     estado = "Reciente"
@@ -1700,7 +1710,7 @@ class SignalHistoryManager:
                         else:
                             estado = "Plano"
 
-            precios_actuales.append(round(precio_act, 2) if np.isfinite(precio_act) else np.nan)
+            precios_actuales.append(pares.redondear(precio_act, ticker) if np.isfinite(precio_act) else np.nan)
             vars_pct.append(round(var_pct, 2) if np.isfinite(var_pct) else np.nan)
             max_favor_list.append(round(max_fav, 2) if np.isfinite(max_fav) else np.nan)
             max_contra_list.append(round(max_con, 2) if np.isfinite(max_con) else np.nan)
@@ -1927,22 +1937,21 @@ class SignalHistoryManager:
                         orb_low=orb_l,
                         metodo_sl=metodo_sl,
                         mult_atr_sl=mult_atr_sl,
-                        piso_sl_pct=piso_sl_pct,
-                        tipo_piso_sl=tipo_piso_sl,
                         sl_pct_fijo=sl_pct_fijo,
                         lookback_estructura_sl=lookback_sl,
                         mult_rango_sl=mult_rango_sl,
-                        delta_sl_valor=delta_sl_val,
-                        tipo_delta_sl=tipo_delta_sl,
-                        delta_sl_pct=delta_sl_pct,
+                        **pares.sin_montos_fijos({
+                            "piso_sl_pct": piso_sl_pct, "tipo_piso_sl": tipo_piso_sl,
+                            "delta_sl_valor": delta_sl_val, "tipo_delta_sl": tipo_delta_sl, "delta_sl_pct": delta_sl_pct,
+                        }, ticker),
                     )
-                    if np.isfinite(d_calc) and float(d_calc) > 1e-6:
+                    if np.isfinite(d_calc) and float(d_calc) > 1e-12:
                         r_unit = float(d_calc)
                 except Exception:
                     pass
                 if not np.isfinite(r_unit) and np.isfinite(sl_s) and sl_s > 0.0:
                     d_sl = (p_senal - sl_s) if direccion == "COMPRA" else (sl_s - p_senal)
-                    if d_sl > 1e-6:
+                    if d_sl > 1e-12:
                         r_unit = float(d_sl)
                 if not np.isfinite(r_unit):
                     r_unit = max(p_senal * 0.002, mult_atr_sl * atr_ref)

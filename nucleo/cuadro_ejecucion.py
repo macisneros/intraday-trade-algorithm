@@ -15,6 +15,7 @@ from advisor.calibracion_probabilidad import (
 )
 from nucleo import calendario_resultados as cr
 from nucleo import entrada_escalonada as ee
+from nucleo import pares
 from nucleo import salida_escalonada as se
 from positions_manager import PositionManager
 from sl_live_sync import (
@@ -398,40 +399,6 @@ def calcular_expectativa_r(prob_pct: float, objetivo_r) -> float:
     return p * r_val - (1.0 - p)
 
 
-def obtener_columnas_visibles(vistas: dict) -> list[str]:
-    cols: list[str] = []
-    if vistas.get("ticker", True):
-        cols.append("Ticker")
-    if vistas.get("metricas", True):
-        cols.extend(["Est_Neto", "Ind_Neto", "Flujo_Inst", "Sesgo"])
-    if vistas.get("mtf", True):
-        cols.extend(["MTF_Corto", "MTF_Largo"])
-    if vistas.get("contexto", True):
-        cols.extend(["Contexto", "Resultados"])
-    if vistas.get("volumen", True):
-        cols.extend(["RVOL", "Rango_ORB_%", "ATR"])
-    if vistas.get("estructura", True):
-        cols.extend(
-            ["Regimen", "Setup", "Divergencia", "Ext_ATR", "Espacio", "Objetivo_R", "Metodo_R", "Impulso"]
-        )
-    if vistas.get("gestion_riesgo", True):
-        cols.extend(["Acciones", "Entrada", "Salida", "Inversion_$", "R", "SL", "TP", "Riesgo_$"])
-    if vistas.get("veredicto", True):
-        cols.extend(["Confluencia", "Confluencia_EMA", "Prob_1R", "Veredicto"])
-    return cols
-
-# Columnas para decidir, en este orden, justo después del Ticker (el contexto queda a la derecha).
-COLUMNAS_DECISION_PRIMERO = (
-    "Veredicto", "Prob_1R", "Confluencia", "Confluencia_EMA",
-    "R", "Riesgo_$", "Inversion_$", "Acciones", "Entrada", "Salida", "SL", "TP",
-)
-
-def priorizar_columnas_decision(cols: list[str]) -> list[str]:
-    """Reordena para ver primero lo que hace falta para decidir sin desplazarse a la derecha."""
-    primero = [c for c in ("Ticker",) + COLUMNAS_DECISION_PRIMERO if c in cols]
-    return primero + [c for c in cols if c not in primero]
-
-
 def construir_tabla_ejecucion(
     params: dict,
     datos_mtf: dict,
@@ -586,6 +553,7 @@ def construir_tabla_ejecucion(
             orb_low=orb_l_fila,
             params=params,
             capital_disponible=capital_disponible_tab1,
+            ticker=tk_fila,
         )
         if (
             calc_vivo["acciones"] is None
@@ -610,7 +578,8 @@ def construir_tabla_ejecucion(
         else:
             acc_val = calc_vivo["acciones"]
             df_ejecucion.at[idx_fila, "Acciones"] = (
-                float(acc_val) if permitir_frac else int(acc_val)
+                pares.cantidad_texto(acc_val, tk_fila) if pares.clase(tk_fila)
+                else float(acc_val) if permitir_frac else int(acc_val)
             )
             datos_entrada[idx_fila] = {
                 "precio": precio_fila,
@@ -622,14 +591,14 @@ def construir_tabla_ejecucion(
                 "ema9": ee.ultimo_valor(df_m_fila, "EMA_9"),
             }
             tp_entrada[idx_fila] = calc_vivo.get("tp")
-            df_ejecucion.at[idx_fila, "SL"] = f"${float(calc_vivo['sl']):,.2f}"
+            df_ejecucion.at[idx_fila, "SL"] = pares.texto(calc_vivo['sl'], tk_fila)
             stop_dist_val = calc_vivo.get("stop_dist")
             r_reales[idx_fila] = (
-                f"${float(stop_dist_val):,.2f}"
+                pares.texto(stop_dist_val, tk_fila, precio_fila)
                 if stop_dist_val is not None and float(stop_dist_val) > 0.0
                 else "-"
             )
-            df_ejecucion.at[idx_fila, "TP"] = f"${float(calc_vivo['tp']):,.2f}"
+            df_ejecucion.at[idx_fila, "TP"] = pares.texto(calc_vivo['tp'], tk_fila)
             inv_val = calc_vivo.get("inversion_usd")
             inversiones_reales[idx_fila] = (
                 f"${float(inv_val):,.2f}" if inv_val is not None else "-"
@@ -686,6 +655,8 @@ def construir_tabla_ejecucion(
     def _fmt_acciones(v) -> str:
         if v == "-" or pd.isna(v):
             return "-"
+        if isinstance(v, str):
+            return v
         num = float(v)
         if permitir_frac:
             return f"{num:.2f}" if num >= 1.0 else f"{num:.4f}"
@@ -745,11 +716,13 @@ def construir_tabla_ejecucion(
                 impulso=str(fila_c.get("Impulso", "") or ""),
                 prob_pct=ee.leer_prob_pct(df_ejecucion.at[idx_fila, "Prob_1R"]),
                 contar_probabilidad=bool(params.get("escalonar_con_probabilidad", True)),
+                por_partes=bool(params.get("entrada_por_partes", True)),
                 mercado=macro_automatico.motivo_cautela(regimen_auto, direccion_e),
                 evento=eventos_macro.motivo_cautela(params, str(fila_c.get("Ticker", ""))),
                 resultados=str(
                     (resultados_proximos or {}).get(str(fila_c.get("Ticker", "")).strip().upper(), {}).get("cuando", "")
                 ),
+                ticker=str(fila_c.get("Ticker", "") or ""),
                 **d_ent,
             )
         except Exception:
@@ -764,6 +737,8 @@ def construir_tabla_ejecucion(
                     acciones=d_ent.get("acciones"),
                     tp=tp_entrada.get(idx_fila),
                     fraccionadas=permitir_frac,
+                    por_partes=bool(params.get("salida_por_partes", True)),
+                    ticker=str(fila_c.get("Ticker", "") or ""),
                 )
             except Exception:
                 planes_entrada[idx_fila]["salida"] = None
@@ -870,6 +845,7 @@ def calcular_kpis(
                     orb_low=orb_l_ac,
                     params=params,
                     capital_disponible=cap_disp_kpi,
+                    ticker=tk_ac,
                 )
                 if calc_ac.get("accionable") and calc_ac.get("riesgo_usd") is not None:
                     riesgo_total += float(calc_ac["riesgo_usd"])

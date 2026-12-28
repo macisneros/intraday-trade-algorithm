@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   ActionIcon,
   Badge,
@@ -15,6 +15,7 @@ import {
 } from '@mantine/core';
 import { BotonCargarCache } from '../cache/TickerCache';
 import { usePrecargarCache } from '../cache/useTickerCache';
+import { columnasUtiles } from './columnasUtiles';
 import {
   OPS_CATEGORICOS,
   OPS_NUMERICOS,
@@ -29,6 +30,7 @@ import {
 
 interface Props<T> {
   tablaKey: string;
+  /** Todas las de la tabla: el menú ofrece solo las útiles (`columnasUtiles.ts`). */
   columnas: readonly ColumnaMenu[];
   filas: readonly T[];
   obtenerValor: (fila: T, col: string) => unknown;
@@ -37,8 +39,8 @@ interface Props<T> {
   /** Con «Tickers precargados (caché)», agrega automáticamente regla Ticker contiene <caché>. */
   autofiltroCache?: boolean;
   tickersCacheFallback?: readonly string[];
-  /** Columnas que solo se ordenan, porque la pantalla ya tiene su propio filtro para ellas. */
-  sinFiltro?: readonly string[];
+  /** Otro botón de la tabla, al lado de «Filtros y orden». */
+  junto?: ReactNode;
 }
 
 export function MenuTabla<T>({
@@ -50,7 +52,7 @@ export function MenuTabla<T>({
   onChange,
   autofiltroCache = false,
   tickersCacheFallback,
-  sinFiltro,
+  junto,
 }: Props<T>) {
   const [abierto, setAbierto] = useState(false);
   const [colOrd, setColOrd] = useState<string>(columnas[0]?.id ?? '');
@@ -67,20 +69,22 @@ export function MenuTabla<T>({
     return m;
   }, [columnas]);
 
-  const colOrdSegura = mapaEtiquetas.has(colOrd) ? colOrd : (columnas[0]?.id ?? '');
-  const colsFiltro = columnas.filter((c) => !sinFiltro?.includes(c.id));
+  const colsOrden = columnasUtiles(tablaKey, columnas, 'orden');
+  const colOrdSegura = colsOrden.some((c) => c.id === colOrd) ? colOrd : (colsOrden[0]?.id ?? '');
+  const colsFiltro = columnasUtiles(tablaKey, columnas, 'filtro');
   const colFltSegura = colsFiltro.some((c) => c.id === colFlt) ? colFlt : (colsFiltro[0]?.id ?? '');
+  const opcionesFijas = columnas.find((c) => c.id === colFltSegura)?.opciones;
   const tipoFlt = useMemo(
-    () => (colFltSegura ? detectarTipoColumna(filas, obtenerValor, colFltSegura) : 'texto'),
-    [filas, obtenerValor, colFltSegura],
+    () => (opcionesFijas ? 'categorico' : colFltSegura ? detectarTipoColumna(filas, obtenerValor, colFltSegura) : 'texto'),
+    [filas, obtenerValor, colFltSegura, opcionesFijas],
   );
   const opsDisponibles: readonly string[] =
     tipoFlt === 'numerico' ? OPS_NUMERICOS : tipoFlt === 'categorico' ? OPS_CATEGORICOS : OPS_TEXTO;
   const opSegura = opsDisponibles.includes(opFlt) ? opFlt : opsDisponibles[0];
 
   const opcionesCat = useMemo(
-    () => (tipoFlt === 'categorico' && colFltSegura ? valoresUnicosColumna(filas, obtenerValor, colFltSegura) : []),
-    [tipoFlt, filas, obtenerValor, colFltSegura],
+    () => opcionesFijas ?? (tipoFlt === 'categorico' && colFltSegura ? valoresUnicosColumna(filas, obtenerValor, colFltSegura) : []),
+    [tipoFlt, filas, obtenerValor, colFltSegura, opcionesFijas],
   );
 
   // Al cambiar de columna de filtro, reinicia los borradores.
@@ -141,7 +145,6 @@ export function MenuTabla<T>({
 
   const esColTicker = colFltSegura.toLowerCase() === 'ticker';
   const totalReglas = estado.flt.length + estado.ord.length;
-  const opcionesCols = columnas.map((c) => ({ value: c.id, label: c.etiqueta }));
 
   return (
     <Stack gap={6}>
@@ -151,10 +154,11 @@ export function MenuTabla<T>({
           variant={abierto || totalReglas > 0 ? 'light' : 'default'}
           onClick={() => setAbierto((v) => !v)}
           aria-expanded={abierto}
-          aria-label={`Filtros y ordenamiento (${tablaKey})`}
+          aria-label={`${colsFiltro.length ? 'Filtros y ordenamiento' : 'Ordenamiento'} (${tablaKey})`}
         >
-          🎛️ Filtros y orden{totalReglas > 0 ? ` (${totalReglas})` : ''} {abierto ? '▴' : '▾'}
+          🎛️ {colsFiltro.length ? 'Filtros y orden' : 'Orden'}{totalReglas > 0 ? ` (${totalReglas})` : ''} {abierto ? '▴' : '▾'}
         </Button>
+        {junto}
 
         {estado.flt.map((r, i) => (
           <Badge
@@ -225,14 +229,16 @@ export function MenuTabla<T>({
       <Collapse in={abierto}>
         {abierto ? (
           <Paper withBorder p="xs" radius="md">
-            <Stack gap="xs">
-              <Group gap="xs" align="flex-end" wrap="wrap">
-                <Text size="xs" fw={600} w={74}>
+            {/* En una sola línea; si no cabe, el orden pasa debajo entero. */}
+            <Group gap="xs" style={{ columnGap: 24 }}>
+              {/* Hay tablas cortas que solo se ordenan. */}
+              {colsFiltro.length ? <Group gap="xs">
+                <Text size="xs" fw={600}>
                   Filtrar:
                 </Text>
                 <Select
                   size="xs"
-                  w={170}
+                  w={155}
                   aria-label={`Columna de filtro (${tablaKey})`}
                   data={colsFiltro.map((c) => ({ value: c.id, label: c.etiqueta }))}
                   value={colFltSegura}
@@ -242,7 +248,7 @@ export function MenuTabla<T>({
                 />
                 <Select
                   size="xs"
-                  w={115}
+                  w={110}
                   aria-label={`Operador de filtro (${tablaKey})`}
                   data={[...opsDisponibles]}
                   value={opSegura}
@@ -300,17 +306,17 @@ export function MenuTabla<T>({
                 >
                   ➕ Filtrar
                 </Button>
-              </Group>
+              </Group> : null}
 
-              <Group gap="xs" align="flex-end" wrap="wrap">
-                <Text size="xs" fw={600} w={74}>
+              <Group gap="xs">
+                <Text size="xs" fw={600}>
                   Ordenar:
                 </Text>
                 <Select
                   size="xs"
-                  w={170}
+                  w={155}
                   aria-label={`Columna de orden (${tablaKey})`}
-                  data={opcionesCols}
+                  data={colsOrden.map((c) => ({ value: c.id, label: c.etiqueta }))}
                   value={colOrdSegura}
                   onChange={(v) => v && setColOrd(v)}
                   searchable
@@ -318,7 +324,7 @@ export function MenuTabla<T>({
                 />
                 <Select
                   size="xs"
-                  w={125}
+                  w={140}
                   aria-label={`Dirección de orden (${tablaKey})`}
                   data={[
                     { value: 'desc', label: '↓ Mayor a menor' },
@@ -337,7 +343,7 @@ export function MenuTabla<T>({
                   ➕ Ordenar
                 </Button>
               </Group>
-            </Stack>
+            </Group>
           </Paper>
         ) : null}
       </Collapse>

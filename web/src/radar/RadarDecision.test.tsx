@@ -44,15 +44,13 @@ function respuesta(overrides: Partial<RadarResponse> = {}): RadarResponse {
     columnas: [
       { id: 'Ticker', etiqueta: 'Ticker', ayuda: 'Símbolo del activo.', formato: null },
       { id: 'Veredicto', etiqueta: 'Veredicto', ayuda: 'Decisión final.', formato: null },
-      { id: 'ATR', etiqueta: 'ATR', ayuda: 'Rango medio.', formato: '$%.2f' },
+      { id: 'ATR', etiqueta: 'ATR', ayuda: 'Rango medio.', formato: '$%.2f', grupo: '📐 Precio y volumen' },
     ],
     filas: [
       { Ticker: 'NVDA', Veredicto: 'COMPRA', ATR: 3.456 },
       { Ticker: 'AAPL', Veredicto: 'VENTA', ATR: 1.2 },
     ],
     favoritos: ['NVDA'],
-    mostrar_favoritos: true,
-    mostrar_cuadro: true,
     umbral_espacio_pct: 50,
     umbral_espacio_atr: 1.5,
     aviso_capital: null,
@@ -386,21 +384,73 @@ describe('RadarDecision', () => {
     expect(screen.queryByLabelText(/Sumar a la que tengo/)).toBeNull();
   });
 
+  it('elige las columnas de las dos tablas al momento, por grupo o una a una, y pliega cada tabla', async () => {
+    const user = userEvent.setup();
+    const base = respuesta();
+    const columnas = [...base.columnas, { id: 'RVOL', etiqueta: 'RVOL', ayuda: 'Volumen relativo.', formato: '%.2f', grupo: '📐 Precio y volumen' }];
+    const previo = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      url.startsWith('/api/radar/') ? jsonResponse(respuesta({ columnas })) : previo(url, init),
+    );
+    const { unmount } = renderRadar();
+    const cuadro = () => screen.getByRole('table', { name: /Cuadro Detallado/ });
+    const favoritos = () => screen.getByRole('table', { name: 'Favoritos' });
+    const cabeceras = (t: HTMLElement) => within(t).getAllByRole('columnheader').map((h) => h.textContent);
+    await screen.findByRole('table', { name: 'Favoritos' });
+    await user.click(screen.getByRole('button', { name: 'Columnas de las tablas del Radar' }));
+    const grupo = await screen.findByRole('checkbox', { name: '📐 Precio y volumen' });
+    expect(grupo).toBeChecked();
+    // El Ticker y el Veredicto no se pueden quitar.
+    expect(screen.getAllByRole('checkbox')).toHaveLength(3);
+
+    await user.click(screen.getByRole('checkbox', { name: 'ATR' }));
+    for (const t of [cuadro(), favoritos()]) {
+      expect(cabeceras(t).join()).not.toContain('ATR');
+      expect(cabeceras(t).join()).toContain('RVOL');
+    }
+    expect(screen.getByRole('button', { name: 'Columnas de las tablas del Radar' })).toHaveTextContent('(1 oculta)');
+    await user.click(grupo); // A medias: el primer toque las enseña todas.
+    expect(cabeceras(cuadro()).join()).toContain('ATR');
+    await user.click(grupo);
+    expect(cabeceras(cuadro())).toHaveLength(2);
+    await waitFor(() => {
+      const puts = fetchMock.mock.calls.filter(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
+      expect(JSON.parse(String(puts.at(-1)?.[1].body ?? '{}')).compartidos).toEqual({ radar_vista: { ocultas: ['ATR', 'RVOL'], plegadas: [] } });
+    });
+    await user.click(screen.getByRole('button', { name: 'Mostrar todas' }));
+
+    // Plegar el Cuadro deja el botón en Favoritos, y se recuerda.
+    await user.click(screen.getByRole('button', { name: /^Cuadro Detallado/ }));
+    expect(screen.queryByRole('table', { name: /Cuadro Detallado/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Columnas de las tablas del Radar' })).toBeInTheDocument();
+    unmount();
+    renderRadar();
+    await screen.findByRole('table', { name: 'Favoritos' });
+    expect(screen.queryByRole('table', { name: /Cuadro Detallado/ })).toBeNull();
+    await user.click(screen.getByRole('button', { name: /^⭐ Favoritos/ }));
+    expect(screen.queryByRole('table', { name: 'Favoritos' })).toBeNull();
+  });
+
   it('los mapas de calor se filtran por sector', async () => {
     const user = userEvent.setup();
     renderRadar();
     const matriz = () => screen.getByRole('table', { name: 'Matriz de Votos de Estrategias' });
     await screen.findByText('Matriz de Votos de Estrategias');
     expect(matriz()).toHaveTextContent('AAPL');
-    await user.click(screen.getByRole('textbox', { name: 'Mostrar filas de:' }));
-    await user.click(await screen.findByRole('option', { name: 'Por sector' }));
-    expect(await screen.findByText('Selecciona al menos un sector en el filtro de los mapas de calor.')).toBeInTheDocument();
-    await user.click(screen.getByRole('textbox', { name: 'Sectores de los mapas de calor' }));
-    await user.click(await screen.findByRole('option', { name: 'Tecnología (1)' }));
+    await user.click(screen.getByRole('button', { name: 'Filtros y ordenamiento (mapas_calor)' }));
+    await user.click(screen.getByRole('textbox', { name: 'Columna de filtro (mapas_calor)' }));
+    const columnas = (await screen.findAllByRole('option')).map((o) => o.textContent);
+    expect(columnas).toEqual(expect.arrayContaining(['Favorito', 'Métricas en gris', 'Combinación de colores', 'E1_ORB', 'I2_ADX']));
+    await user.click(screen.getByRole('option', { name: 'Sector' }));
+    await user.click(screen.getByRole('textbox', { name: 'Valores filtro (mapas_calor)' }));
+    await user.click(await screen.findByRole('option', { name: 'Tecnología' }));
+    await user.click(screen.getByRole('button', { name: 'Agregar filtro (mapas_calor)' }));
     await waitFor(() => expect(matriz()).toHaveTextContent('NVDA'));
     expect(matriz()).not.toHaveTextContent('AAPL');
-    const puts = fetchMock.mock.calls.filter(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
-    expect(JSON.parse(String(puts.at(-1)![1].body)).compartidos).toMatchObject({ filtro_filas_modo: 'Por sector', filtro_filas_sectores: ['Tecnología'] });
+    await waitFor(() => {
+      const puts = fetchMock.mock.calls.filter(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
+      expect(JSON.parse(String(puts.at(-1)?.[1].body ?? '{}')).compartidos).toEqual({ tc_mapas_calor: { ord: [], flt: [{ col: 'Sector', op: 'es', val: ['Tecnología'] }] } });
+    });
   });
 
   it('guarda en caché solo los tickers visibles de la página actual del Cuadro Detallado', async () => {

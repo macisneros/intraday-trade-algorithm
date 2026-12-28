@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 import config
-from nucleo import ticker_cache_disco
+from nucleo import pares, ticker_cache_disco
 
 _COLS_EST = ("E1_ORB", "E2_VWAP", "E3_ST", "E4_SQZ", "E5_VOL", "E6_PB")
 _COLS_IND = ("I1_EMA", "I2_ADX", "I3_RSI", "I4_BB")
@@ -124,8 +124,12 @@ def calcular_votos_por_vela(
     es_swing: bool,
     n_velas: int = 120,
     df_vis: pd.DataFrame | None = None,
+    ticker: str = "",
 ) -> list[dict]:
-    """Recalcula, vela a vela, los votos de 6 estrategias + 4 indicadores para las velas visibles."""
+    """Recalcula, vela a vela, los votos de 6 estrategias + 4 indicadores para las velas visibles.
+    Con `ticker`, con el asesor de ese activo (en criptos y divisas, su propia confluencia)."""
+    if ticker and hasattr(advisor, "para"):
+        advisor = advisor.para(ticker)
     if not isinstance(df_marco, pd.DataFrame) or df_marco.empty or not isinstance(df_marco.index, pd.DatetimeIndex):
         return []
     df_v = (
@@ -423,7 +427,7 @@ def construir_avisos_grafico(
             dia = _DIAS_ES[ts.weekday()]
             cuando = f"{dia} {ts.strftime('%d/%m/%Y')}" if av["swing"] else f"{dia} {ts.strftime('%d/%m/%Y')} · {ts.strftime('%H:%M')}"
             sentido = "a la baja" if av["dir"] == "↓" else "al alza"
-            nivel_txt = f" en ${av['nivel']:,.2f}" if av.get("nivel") is not None else ""
+            nivel_txt = f" en {pares.texto(av['nivel'], av['ticker'])}" if av.get("nivel") is not None else ""
             m_niv = re.search(r"\(nivel ([^)]*)\)", str(av.get("texto", "")))
             if m_niv:
                 nivel_txt += f" (nivel {m_niv.group(1)})"
@@ -510,7 +514,7 @@ def construir_avisos_grafico(
                             "marco": marco,
                             "color": "#f97316",
                             "texto": (
-                                f"🐢 {tk} ({marco}) · Impulso frenando: {flecha_d} {texto_est} en ${precio_d:,.2f} · "
+                                f"🐢 {tk} ({marco}) · Impulso frenando: {flecha_d} {texto_est} en {pares.texto(precio_d, tk)} · "
                                 f"{cuando}{hace}{etq_est}{etq_act}"
                             ),
                         }
@@ -569,7 +573,7 @@ def construir_avisos_grafico(
                     dist_txt = "el precio está en el nivel"
                 else:
                     arriba_abajo = "arriba" if es_res else "abajo"
-                    dist_txt = f"a ${nv['distancia']:,.2f} {arriba_abajo} ({nv['distancia_pct']:.2f}% · {nv['distancia_atr']:.1f} ATR)"
+                    dist_txt = f"a {pares.texto(nv['distancia'], tk, nv['nivel'])} {arriba_abajo} ({nv['distancia_pct']:.2f}% · {nv['distancia_atr']:.1f} ATR)"
                 avisos.append(
                     {
                         "id": f"nivel_htf|{clave}",
@@ -579,7 +583,7 @@ def construir_avisos_grafico(
                         "ticker": tk,
                         "marco": marco,
                         "color": "#ef5350" if es_res else "#26a69a",
-                        "texto": f"🧱 {tk} ({marco}) · {nv['tipo']} {marcos_txt} cerca en ${nv['nivel']:,.2f} ({nombres_txt}) · {dist_txt}",
+                        "texto": f"🧱 {tk} ({marco}) · {nv['tipo']} {marcos_txt} cerca en {pares.texto(nv['nivel'], tk)} ({nombres_txt}) · {dist_txt}",
                     }
                 )
 

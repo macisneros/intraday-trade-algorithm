@@ -1,4 +1,5 @@
 import type { BarridoActivo, TramoBarrido } from '../api/tipos';
+import { clasePar, textoPrecio } from '../util/pares';
 
 export const esSenal = (t: TramoBarrido) => !t.veredicto.startsWith('ESPERAR');
 
@@ -12,10 +13,9 @@ export function senalMasProbable(a: BarridoActivo): TramoBarrido | null {
   return mejor;
 }
 
-const usd = (n: number) => `$${n.toFixed(2)}`;
-
 /** «$117.06 o menos», «$184.20 o más» o «$10.00 a $10.40». */
 export function textoTramo(a: BarridoActivo, t: TramoBarrido): string {
+  const usd = (n: number) => (clasePar(a.ticker) ? textoPrecio(n, a.ticker) : `$${n.toFixed(2)}`);
   const abajo = t === a.tramos[0];
   const arriba = t === a.tramos[a.tramos.length - 1];
   if (abajo && arriba) return 'cualquier precio';

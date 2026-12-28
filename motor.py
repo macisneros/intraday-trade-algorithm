@@ -202,12 +202,23 @@ def _mercado_en_ventana(foto: dict | None = None) -> bool:
     return es_mercado_abierto_ny(datetime.now(TZ_NY), incluir_extendido=extendido)
 
 
-def _correr_ciclo(memoria: dict, estado: dict) -> None:
+def _pares_en_marcha(foto: dict | None) -> bool:
+    """Con la bolsa cerrada, ¿hay criptos o divisas que seguir ahora? Se mueven de noche y, las criptos, en fin de semana."""
+    from nucleo.ciclo_vivo import pares_en_marcha
+
+    params = (foto or {}).get("params")
+    try:
+        return isinstance(params, dict) and bool(pares_en_marcha(params, foto))
+    except Exception:
+        return False
+
+
+def _correr_ciclo(memoria: dict, estado: dict, solo_pares: bool = False) -> None:
     from nucleo.ciclo_vivo import ejecutar_ciclo
 
     t0 = time.time()
     try:
-        res = ejecutar_ciclo(memoria)
+        res = ejecutar_ciclo(memoria, solo_pares=True) if solo_pares else ejecutar_ciclo(memoria)
     except Exception as exc:  # el motor nunca se cae por un ciclo fallido
         log.error("Ciclo con error: %s\n%s", exc, traceback.format_exc())
         with _ESTADO_LOCK:
@@ -283,7 +294,7 @@ def _esperar_cierre_o_cambio(detener: threading.Event, hasta: float, firma_ciclo
                 cambio_en is not None
                 and firma_vista != firma_ciclo
                 and ahora - cambio_en >= _SEG_CALMA_AJUSTES
-                and _mercado_en_ventana(foto_actual)
+                and (_mercado_en_ventana(foto_actual) or _pares_en_marcha(foto_actual))
             ):
                 log.info("Ajustes de evaluación o de notificaciones cambiados en la interfaz: se reevalúa ahora.")
                 return
@@ -329,6 +340,10 @@ def main() -> int:
 
     # El motor es la app real: puede descargar el VIX diario para el Contexto Macro automático.
     macro_automatico.habilitar_descarga()
+    from nucleo import coinbase
+
+    # 🪙 Y las velas de las criptos de Coinbase.
+    coinbase.habilitar()
 
     lat = motor_estado.leer_latido()
     if not args.una_vez and motor_estado.motor_activo() and lat and int(lat.get("pid", 0)) != os.getpid():
@@ -382,6 +397,8 @@ def main() -> int:
                         )
                     except Exception as exc:
                         log.error("Error al completar velas fuera de horario: %s", exc)
+                if _pares_en_marcha(foto):
+                    _correr_ciclo(memoria, estado, solo_pares=True)
                 with _ESTADO_LOCK:
                     estado["ultimo_ciclo"] = {"estado": "mercado_cerrado", "ts": time.time()}
             hasta = proximo_cierre_epoch(time.time(), intervalo, buffer_seg)

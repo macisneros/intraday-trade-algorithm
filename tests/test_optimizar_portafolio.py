@@ -171,8 +171,8 @@ class TestOptimizarPortafolio(unittest.TestCase):
         # El que se queda a 0 % no acorta el histórico de los demás; el que tiene peso, sí.
         corto = {**self.cierres, "D": self.cierres["D"].iloc[-90:]}
         activos = _activos(self.tks)
-        self.assertIsNone(op._meses(activos, corto, np.array([0.3, 0.3, 0.3, 0.1])))
-        self.assertIsNotNone(op._meses(activos, corto, np.array([0.4, 0.3, 0.3, 0.0])))
+        self.assertIsNone(op.meses_de(activos, corto, np.array([0.3, 0.3, 0.3, 0.1])))
+        self.assertIsNotNone(op.meses_de(activos, corto, np.array([0.4, 0.3, 0.3, 0.0])))
 
     def test_la_prueba_no_ve_los_dias_en_que_se_mide(self):
         """Cambiar el final del histórico no cambia los pesos con los que se hace la prueba, solo el resultado."""

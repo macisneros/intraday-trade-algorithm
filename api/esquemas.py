@@ -135,6 +135,8 @@ class ColumnaRadar(BaseModel):
     etiqueta: str
     ayuda: str = ""
     formato: str | None = None
+    # Apartado de «👁️ Columnas»; vacío en las que no se pueden ocultar.
+    grupo: str = ""
 
 
 class AvisoRadar(BaseModel):
@@ -170,7 +172,7 @@ class RadarResponse(BaseModel):
     kpis: KpisRadar | None = None
     columnas: list[ColumnaRadar] = Field(default_factory=list)
     filas: list[dict[str, Any]] = Field(default_factory=list)
-    # Resumen del activo de 4️⃣ Gráfico (columnas fijas, sin depender de 👁️ Vistas).
+    # Resumen del activo de 4️⃣ Gráfico (columnas fijas).
     resumen_columnas: list[ColumnaRadar] = Field(default_factory=list)
     resumen_filas: list[dict[str, Any]] = Field(default_factory=list)
     # La Prob. Éxito (y la «Entrada», que depende de ella) aún se calcula: solo si se pidió con `prob_despues`.
@@ -178,15 +180,13 @@ class RadarResponse(BaseModel):
     # Solo están calculados los activos a la vista (si se pidió con `visibles` o `primeros`): los demás van sin
     # datos, sin KPIs ni mapas de calor.
     parcial: bool = False
-    # Modo básico: mismas filas con columnas fijas para decidir (sin depender de 👁️ Vistas).
+    # Modo básico: mismas filas con columnas fijas para decidir.
     basico_filas: list[dict[str, Any]] = Field(default_factory=list)
     # 🪜 Modo básico: posiciones abiertas por activo con su plan escalonado (En curso / siguiente parte).
     posiciones_basico: list[dict[str, Any]] = Field(default_factory=list)
     # Activos con alguna operación abierta (real o de prueba), para marcarlos en el modo básico.
     tickers_con_posicion: list[str] = Field(default_factory=list)
     favoritos: list[str] = Field(default_factory=list)
-    mostrar_favoritos: bool = True
-    mostrar_cuadro: bool = True
     umbral_espacio_pct: float = 50.0
     umbral_espacio_atr: float = 1.5
     aviso_capital: AvisoRadar | None = None
@@ -251,7 +251,9 @@ class PortafolioResponse(BaseModel):
     gestion_riesgo_activa: bool = True
     capital: float = 0.0
     fraccionadas: bool = False
-    n_sectores_total: int = 14
+    # 🏛️ Festivos, cierres tempranos y horario elegido, para saber si una fecha y hora escritas eran de mercado abierto.
+    bolsa: dict[str, Any] | None = None
+    n_sectores_total: int = 11
     resumen: dict[str, Any] = Field(default_factory=dict)
     columnas: list[str] = Field(default_factory=list)
     filas: list[dict[str, Any]] = Field(default_factory=list)
@@ -275,6 +277,14 @@ class PortafolioResponse(BaseModel):
     vendidas: list[dict[str, Any]] = Field(default_factory=list)
     ganado: float = 0.0
     capital_libre: float | None = None
+    # 🔔 Cómo le habría ido cada mes con sus pesos (None sin cierres para tanto).
+    meses: dict[str, Any] | None = None
+    # ⏳ La estrategia de entrada del portafolio guardado, y qué activos esperan para la siguiente parte
+    # ({ticker: {espera, forzada, dias, texto}}, `estrategia_entrada.estado`).
+    estrategia: dict[str, Any] | None = None
+    espera: dict[str, Any] | None = None
+    # 📏 Precio medio frente a haberlo comprado todo en la primera compra (`estrategia_entrada.coste_de_esperar`).
+    coste_espera: dict[str, Any] | None = None
 
 
 class SectoresResponse(BaseModel):
@@ -306,6 +316,8 @@ class VelaFantasmaResponse(BaseModel):
     horario: str = ""
     # La vela trae lo que Yahoo lleva de ella; si no, parte del último cierre.
     en_vivo: bool = False
+    # Cripto o divisa con la bolsa cerrada: el motor no publica sus velas y el gráfico se pide otra vez con cada una.
+    sin_motor: bool = False
     open: float | None = None
     high: float | None = None
     low: float | None = None
@@ -361,6 +373,8 @@ class BarridoResponse(BaseModel):
     marco: str
     time: int | None = None
     horario: str = ""
+    # Cuándo cierra esa vela (segundos desde 1970): después, el barrido ya no vale.
+    cierra_en: float | None = None
     # Precio desde el que se calculan las probabilidades y la de cerrar fuera del rango.
     precio_actual: float | None = None
     prob_fuera: float | None = None

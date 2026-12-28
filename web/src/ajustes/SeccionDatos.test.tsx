@@ -15,13 +15,25 @@ const ANALISIS = {
     { id: 'senales', etiqueta: '📹 Señales grabadas', detalle: 'Ya lo tienes todo', cambia: false, propuesta: false },
     {
       id: 'activos',
-      etiqueta: '📡 Activos en Radar y favoritos',
-      detalle: 'Activos: salen 2',
+      etiqueta: '📡 Activos en Radar',
+      detalle: 'Salen 2',
       cambia: true,
       propuesta: false,
       modos: {
         anadir: { detalle: 'Ya los tienes todos', cambia: false },
-        reemplazar: { detalle: 'Activos: salen 2', cambia: true },
+        reemplazar: { detalle: 'Salen 2', cambia: true, sin_favoritos: '1 deja de ser favorito' },
+      },
+    },
+    {
+      id: 'favoritos',
+      etiqueta: '⭐ Favoritos',
+      detalle: 'Entra 1',
+      cambia: true,
+      propuesta: false,
+      modos: { anadir: { detalle: '1 no está en tu Radar', cambia: false }, reemplazar: { detalle: 'Sale 1', cambia: true } },
+      con_activos: {
+        anadir: { anadir: { detalle: 'Entra 1', cambia: true }, reemplazar: { detalle: 'Entra 1 y sale 1', cambia: true } },
+        reemplazar: { anadir: { detalle: 'Entran 3', cambia: true }, reemplazar: { detalle: 'Entran 3 y sale 1', cambia: true } },
       },
     },
   ],
@@ -118,6 +130,7 @@ describe('SeccionDatos', () => {
       contenido: 'seccion,clave,valor',
       secciones: ['diario'],
       modo_activos: 'anadir',
+      modo_favoritos: 'anadir',
       sumar_capital: false,
     });
     expect(onImportado).toHaveBeenCalledTimes(1);
@@ -139,7 +152,7 @@ describe('SeccionDatos', () => {
     expect(screen.getByRole('button', { name: /Deshacer la importación/ })).toBeInTheDocument();
   });
 
-  it('deja elegir entre añadir y reemplazar los activos', async () => {
+  it('deja elegir entre añadir y reemplazar los activos, y aparte los favoritos', async () => {
     const { llamadas } = montar({
       '/api/datos/analizar': { cuerpo: ANALISIS },
       '/api/datos/importar': { cuerpo: { mensaje: 'ok', deshacer: POR_DESHACER, recargando_velas: false } },
@@ -148,14 +161,23 @@ describe('SeccionDatos', () => {
     // Añadiendo no entra ninguno nuevo: no viene marcado.
     expect(await screen.findByRole('checkbox', { name: /Activos/ })).not.toBeChecked();
     expect(screen.getByText('Ya los tienes todos')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('radio', { name: 'Reemplazar los míos' }));
+    expect(screen.getByText('1 no está en tu Radar')).toBeInTheDocument();
+    const [activos, favoritos] = screen.getAllByRole('radio', { name: 'Reemplazar los míos' });
+    fireEvent.click(activos);
     expect(screen.getByRole('checkbox', { name: /Activos/ })).toBeChecked();
-    expect(screen.getByText('Activos: salen 2')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /Favoritos/ })).not.toBeChecked();
+    // Lo que pasa con cada uno depende de si se trae también el otro.
+    expect(screen.getByText('Salen 2 · 1 deja de ser favorito')).toBeInTheDocument();
+    expect(screen.getByText('Entran 3')).toBeInTheDocument();
+    fireEvent.click(favoritos);
+    expect(screen.getByText('Salen 2')).toBeInTheDocument();
+    expect(screen.getByText('Entran 3 y sale 1')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Importar' }));
     await waitFor(() =>
       expect(llamadas.find((l) => l.url === '/api/datos/importar')?.cuerpo).toMatchObject({
-        secciones: ['diario', 'capital', 'activos'],
+        secciones: ['diario', 'capital', 'activos', 'favoritos'],
         modo_activos: 'reemplazar',
+        modo_favoritos: 'reemplazar',
       }),
     );
   });

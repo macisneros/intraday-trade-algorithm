@@ -100,14 +100,6 @@ class TestApiSenales(unittest.TestCase):
             self.client.patch("/api/senales/s1", json={"nota": "x"}, headers={"origin": "https://otra.web"}).status_code, 403
         )
 
-    def test_csv_con_las_columnas_de_streamlit_y_el_orden_pedido(self):
-        r = self.client.post("/api/senales/csv", json={"ids": ["s1", "s2", "zz"]})
-        self.assertEqual(r.status_code, 200)
-        lineas = r.text.strip().splitlines()
-        self.assertTrue(lineas[0].startswith("fecha_ny,hora_ny,ticker,marco,veredicto,origen,precio_senal"))
-        self.assertTrue(lineas[0].endswith("config_snapshot,operada,nota"))
-        self.assertEqual([ln.split(",")[2] for ln in lineas[1:]], ["AAPL", "NVDA"])
-
     def test_resumen_por_setup(self):
         df = pd.DataFrame(
             [

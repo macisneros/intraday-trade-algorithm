@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Accordion,
   Alert,
@@ -29,13 +29,16 @@ import { CapturasPortafolio } from './CapturasPortafolio';
 import { CargarConfiguracion } from './CargarConfiguracion';
 import { CompararMetodos } from './CompararMetodos';
 import { AYUDA_CRITERIO, criterioDe, gruposCriterio, leerCriterios, porQueNo } from './criterios';
+import { GuiaActivos } from './GuiaActivos';
 import { guardarPrefs, leerPrefs, prefsEfectivas } from './optimizar';
 import { OptimizarPortafolio } from './OptimizarPortafolio';
 import { cambiosDesde, type Calculado } from './cambios';
 import { PruebaHistorica } from './PruebaHistorica';
 import { RadiografiaRiesgo } from './RadiografiaRiesgo';
 import { esListaTextos, usePersistente } from '../util/usePersistente';
-import { avisosPortafolio } from './formato';
+import { avisosPortafolio, N_TIPOS, sectoresYTipos } from './formato';
+import { tamanoDe } from './tamano';
+import { useRecargaVisible } from '../util/pestanaActiva';
 
 const CLAVE_PREFS = 'warren.portafolio';
 const REFRESCO_MS = 60_000;
@@ -101,14 +104,22 @@ function soloAMano(d: PortafolioResponse, aMano: string[]): PortafolioResponse {
 }
 
 /** «**5** de 10 activos», con el número en grande. */
-function Total({ n, resto }: { n: number; resto: string }) {
+function Total({ n, antes, resto, ayuda, ancho = 320 }: { n: ReactNode; antes?: string; resto?: string; ayuda?: ReactNode; ancho?: number }) {
   return (
-    <Text size="lg">
-      <Text span fz={30} fw={700} lh={1.2} c="blue.4">
-        {n}
-      </Text>{' '}
-      {resto}
-    </Text>
+    <Tooltip label={ayuda} disabled={!ayuda} multiline w={ancho} withArrow openDelay={300} position="bottom-start" events={{ hover: true, focus: true, touch: true }}>
+      <Text size="lg" tabIndex={ayuda ? 0 : undefined} style={ayuda ? { cursor: 'help' } : undefined}>
+        {antes ? `${antes} ` : ''}
+        <Text span fz={30} fw={700} lh={1.2} c="blue.4">
+          {n}
+        </Text>{' '}
+        {resto}
+        {ayuda ? (
+          <Text span size="sm" c="dimmed" aria-hidden>
+            {' ⓘ'}
+          </Text>
+        ) : null}
+      </Text>
+    </Tooltip>
   );
 }
 
@@ -127,7 +138,9 @@ export function Portafolio({ versionAjustes = 0 }: Props) {
   // Qué se ve: el portafolio que se está armando o los 💾 guardados. El otro queda montado, para no recalcular al volver.
   const [vista, setVista] = usePersistente<'optimizar' | 'guardados'>('warren.portafolio.vista', 'optimizar', esVista);
   const enGuardados = vista === 'guardados';
-  const [totalGuardados, setTotalGuardados] = useState(0);
+  // En marcha y, aparte, los cerrados: esos se ven en el Diario, pero su configuración también se puede cargar.
+  const [[totalGuardados, nCerrados], setTotales] = useState([0, 0]);
+  const alContar = useCallback((n: number, cerrados: number) => setTotales([n, cerrados]), []);
   const guardados = `💾 Portafolios${totalGuardados ? ` (${totalGuardados})` : ''}`;
   // Secciones abiertas, recordadas en el navegador.
   const [abiertas, setAbiertas] = usePersistente<string[]>('warren.portafolio.abiertas', [], esListaTextos);
@@ -173,11 +186,13 @@ export function Portafolio({ versionAjustes = 0 }: Props) {
     };
   }, [cargar]);
 
+  // Oculta, no recarga sola: al volver a ella, una vez.
+  const siVisible = useRecargaVisible(() => void cargar(true));
   useEffect(() => {
     if (!autoRefresh) return;
-    const id = window.setInterval(() => void cargar(true), REFRESCO_MS);
+    const id = window.setInterval(() => siVisible(() => void cargar(true)), REFRESCO_MS);
     return () => window.clearInterval(id);
-  }, [cargar, autoRefresh]);
+  }, [cargar, autoRefresh, siVisible]);
 
   useEffect(() => {
     if (!versionAjustes) return;
@@ -187,7 +202,7 @@ export function Portafolio({ versionAjustes = 0 }: Props) {
 
   useEventosWs({
     onCuadroActualizado: () => {
-      if (autoRefresh) void cargar(true);
+      if (autoRefresh) siVisible(() => void cargar(true));
     },
   });
 
@@ -217,6 +232,10 @@ export function Portafolio({ versionAjustes = 0 }: Props) {
   }, [recibidos, prefs.a_mano, prefs.excluidos, cambiar]);
   // Lo que había antes de cargar la configuración de un guardado, para poder volver.
   const [cargada, setCargada] = useState<{ captura: CapturaPortafolio; antes: () => void } | null>(null);
+  const alRenombrar = useCallback(
+    (id: string, nombre: string) => setCargada((x) => (x?.captura.id === id ? { ...x, captura: { ...x.captura, nombre } } : x)),
+    [],
+  );
   const enRadar = recibidos?.disponible ? radarDe(recibidos).flatMap((g) => g.items) : [];
   const faltan = cargada && enRadar.length ? cargada.captura.filas.map((f) => String(f.Ticker)).filter((t) => !enRadar.includes(t)) : [];
   const [calculado, setCalculado] = useState<Calculado | null>(null);
@@ -236,11 +255,11 @@ export function Portafolio({ versionAjustes = 0 }: Props) {
     if (c.optimizacion) cambiarOpt(c.optimizacion.params);
   };
   const sinDatos = (datos?.a_mano_sin_datos ?? []).filter((t) => prefs.a_mano.includes(t));
-  const r = datos?.resumen ?? {};
-  const sectores = r.sectores_cubiertos ?? [];
+  const { sectores, tipos } = sectoresYTipos(datos?.filas ?? []);
   const gestion = datos?.gestion_riesgo_activa ?? true;
   // Con 0 o 1 activos no hay nada que repartir ni que comparar: se ve lo mismo, y solo cambia lo que hay que hacer.
   const suficientes = (datos?.filas.length ?? 0) > 1;
+  const tamano = tamanoDe(datos?.filas.length ?? 0);
   const avisos = useMemo(() => (datos?.disponible && suficientes ? avisosPortafolio(datos) : []), [datos, suficientes]);
   // `criterio` vacío: aún no ha llegado la lectura con el que se acaba de elegir.
   const leyendo = !sinCriterio && datos?.criterio === '';
@@ -301,7 +320,7 @@ export function Portafolio({ versionAjustes = 0 }: Props) {
           </Text>
         </div>
         <Group gap="sm">
-          {totalGuardados && !enGuardados ? <CargarConfiguracion onCargar={cargarConfiguracion} /> : null}
+          {totalGuardados + nCerrados && !enGuardados ? <CargarConfiguracion onCargar={cargarConfiguracion} /> : null}
           <Button variant="default" onClick={() => setVista(enGuardados ? 'optimizar' : 'guardados')}>
             {enGuardados ? CONSTRUIR : guardados}
           </Button>
@@ -431,19 +450,20 @@ export function Portafolio({ versionAjustes = 0 }: Props) {
             <Paper withBorder p="md" radius="sm">
               <Stack gap="xs">
                 <Title order={5}>⚖️ Optimizar portafolio</Title>
-                <Tooltip
-                  label={`${sectores.length ? `${sectores.join(' · ')}. ` : ''}Sectores distintos no siempre se mueven distinto: en una caída general del mercado, las compras de todos los sectores suelen bajar juntas.`}
-                  multiline
-                  w={320}
-                  withArrow
-                  openDelay={300}
-                  position="bottom-start"
-                >
-                  <Group gap="xl" w="fit-content" data-testid="totales-portafolio">
-                    <Total n={datos.filas.length} resto={`de ${recibidos?.resumen.n_candidatos ?? datos.filas.length} activos`} />
-                    <Total n={sectores.length} resto={`de ${datos.n_sectores_total} sectores`} />
-                  </Group>
-                </Tooltip>
+                <Group gap="xl" w="fit-content" data-testid="totales-portafolio">
+                  <Total n={datos.filas.length} resto={`de ${recibidos?.resumen.n_candidatos ?? datos.filas.length} activos`} />
+                  <Total
+                    n={sectores.length}
+                    resto={`de ${datos.n_sectores_total} sectores`}
+                    ayuda={`${sectores.length ? `${sectores.join(' · ')}. ` : ''}Sectores distintos no siempre se mueven distinto: en una caída general del mercado, las compras de todos los sectores suelen bajar juntas.`}
+                  />
+                  <Total
+                    n={tipos.length}
+                    resto={`de ${N_TIPOS} tipos de activo`}
+                    ayuda={`${tipos.length ? `Tienes: ${tipos.join(' · ')}. ` : ''}Hay ${N_TIPOS}: acciones, índices (juntan empresas de muchos sectores), materias primas, bonos y criptos. Las divisas no entran en un portafolio.`}
+                  />
+                  {tamano ? <Total antes="Tamaño del portafolio:" n={tamano.nombre} ayuda={<GuiaActivos n={datos.filas.length} />} ancho={520} /> : null}
+                </Group>
                 {suficientes ? null : avisoCargada}
                 {suficientes ? (
                   <OptimizarPortafolio datos={datos} prefs={prefsOpt} cambiar={cambiarOpt} onCapturada={alCapturar} onCalculado={setCalculado} aviso={avisoCargada} />
@@ -481,7 +501,7 @@ export function Portafolio({ versionAjustes = 0 }: Props) {
       </Stack>
 
       <div style={enGuardados ? undefined : { display: 'none' }}>
-        <CapturasPortafolio version={`${nCapturas}|${versionAjustes}`} refresco={datos} gestionActiva={gestion} onTotal={setTotalGuardados} />
+        <CapturasPortafolio version={`${nCapturas}|${versionAjustes}`} refresco={datos} gestionActiva={gestion} onTotal={alContar} onRenombrado={alRenombrar} />
       </div>
     </Stack>
   );

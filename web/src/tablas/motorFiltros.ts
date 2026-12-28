@@ -26,6 +26,8 @@ export interface EstadoMenuTabla {
 export interface ColumnaMenu {
   id: string;
   etiqueta: string;
+  /** Los valores que puede tener, si se pueden elegir aunque ahora no los tenga ninguna fila. */
+  opciones?: readonly string[];
 }
 
 export type TipoColumna = 'numerico' | 'categorico' | 'texto';
@@ -34,11 +36,19 @@ const RE_NUM =
   /^\s*([+-]?)\s*\$?\s*([+-]?)\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:%|R|ATR|x)?(?:\s*\([^)]*\))?(?:\s*·\s*EV\s*[+-]?\d+(?:\.\d+)?R)?\s*$/i;
 const VACIOS = new Set(['', '-', '—', 'n/a', 'na', 'none', 'nan', 'sin calibrar', 'reciente', 'sin sector']);
 
+/** Vacía para filtrar por número, para el tipo de columna y al ordenar (va al final); «⏳ …» es una probabilidad sin calcular. */
+const esVacio = (s: string) => VACIOS.has(s.toLowerCase()) || s.startsWith('⏳');
+
+/** Siempre de número, aunque en ese momento casi ninguna fila lo tenga. */
+const NUMERICAS = new Set(['prob_1r', 'espacio']);
+
 export function extraerValorNumerico(val: unknown): number | null {
   if (val === null || val === undefined || typeof val === 'boolean') return null;
   if (typeof val === 'number') return Number.isFinite(val) ? val : null;
-  const txt = String(val).trim();
-  if (!txt || VACIOS.has(txt.toLowerCase())) return null;
+  // Espacio: «Cerca: 0.12R (Máx. semana)» y «Libre», que es más que cualquier número.
+  const txt = String(val).trim().replace(/^cerca:\s*/i, '');
+  if (esVacio(txt)) return null;
+  if (txt.toLowerCase() === 'libre') return Infinity;
   const m = RE_NUM.exec(txt);
   if (!m) return null;
   const [, sig1, sig2, numTxt] = m;
@@ -54,6 +64,7 @@ export function detectarTipoColumna<T>(
   col: string,
 ): TipoColumna {
   if (['ticker', 'sector'].includes(col.toLowerCase())) return 'categorico';
+  if (NUMERICAS.has(col.toLowerCase())) return 'numerico';
   let noVacios = 0;
   let numericos = 0;
   const unicos = new Set<string>();
@@ -61,7 +72,7 @@ export function detectarTipoColumna<T>(
     const v = obtenerValor(fila, col);
     if (v === null || v === undefined) continue;
     const s = String(v).trim();
-    if (!s || VACIOS.has(s.toLowerCase())) continue;
+    if (esVacio(s)) continue;
     noVacios += 1;
     if (extraerValorNumerico(v) !== null) numericos += 1;
     unicos.add(s);
@@ -70,6 +81,9 @@ export function detectarTipoColumna<T>(
   if (unicos.size > 0 && unicos.size <= 30) return 'categorico';
   return 'texto';
 }
+
+/** Un sí o no se lee así, y se filtra por lo mismo que se elige. */
+const textoCelda = (v: unknown) => (typeof v === 'boolean' ? (v ? 'Sí' : 'No') : String(v ?? '').trim());
 
 export function valoresUnicosColumna<T>(
   filas: readonly T[],
@@ -80,7 +94,7 @@ export function valoresUnicosColumna<T>(
   for (const fila of filas) {
     const v = obtenerValor(fila, col);
     if (v === null || v === undefined) continue;
-    const s = String(v).trim();
+    const s = textoCelda(v);
     if (s) set.add(s);
   }
   return Array.from(set).sort((a, b) => a.localeCompare(b));
@@ -113,8 +127,7 @@ function cumpleRegla(valorCelda: unknown, regla: ReglaFiltro): boolean {
     }
   }
 
-  const txtBase = typeof valorCelda === 'boolean' ? (valorCelda ? 'sí' : 'no') : String(valorCelda ?? '');
-  const txt = txtBase.trim().toLowerCase();
+  const txt = textoCelda(valorCelda).toLowerCase();
   const esLista = Array.isArray(val);
   const objetivos = esLista
     ? val.map((x) => String(x).trim().toLowerCase()).filter(Boolean)
@@ -177,13 +190,13 @@ export function aplicarFiltrosYOrden<T>(
         else {
           const ra = Math.round(na * 1e6) / 1e6;
           const rb = Math.round(nb * 1e6) / 1e6;
-          cmp = ra - rb;
+          cmp = ra === rb ? 0 : ra - rb; // Dos «Libre» también empatan.
         }
       } else {
         const sa = String(va ?? '').trim();
         const sb = String(vb ?? '').trim();
-        const vacA = !sa || VACIOS.has(sa.toLowerCase());
-        const vacB = !sb || VACIOS.has(sb.toLowerCase());
+        const vacA = esVacio(sa);
+        const vacB = esVacio(sb);
         if (vacA && vacB) cmp = 0;
         else if (vacA) return 1;
         else if (vacB) return -1;

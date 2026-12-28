@@ -5,7 +5,11 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 
-from sync_scheduler import filtrar_velas_cerradas_intradia
+from nucleo import coinbase, pares
+from sync_scheduler import asegurar_hora_ny, filtrar_velas_cerradas_intradia
+
+# Días de cada periodo de Yahoo, para pedir lo mismo a Coinbase (las criptos cotizan todos los días).
+_DIAS_PERIODO = {"5d": 5, "1mo": 31, "60d": 60}
 
 _MARKET_DATA_REV = 2
 # Si Yahoo no devuelve nada: pausa antes de repetir el lote y tope de la descarga uno a uno.
@@ -64,7 +68,7 @@ class YFinanceMultiTimeframeHandler:
 
         limpio: dict[str, dict[str, pd.DataFrame]] = {}
         for ticker, marcos in datos_mtf.items():
-            if not isinstance(marcos, dict):
+            if not isinstance(marcos, dict) or pares.clase(ticker):
                 limpio[ticker] = marcos
                 continue
             nuevos_marcos: dict[str, pd.DataFrame] = {}
@@ -153,9 +157,10 @@ class YFinanceMultiTimeframeHandler:
     @staticmethod
     def _descargar_yf(tickers: list[str], kwargs: dict) -> pd.DataFrame:
         try:
-            raw = yf.download(**{**kwargs, "tickers": tickers}, threads=len(tickers) > 1)
+            en_yahoo = {pares.yahoo(t): t for t in tickers}
+            raw = yf.download(**{**kwargs, "tickers": list(en_yahoo)}, threads=len(tickers) > 1)
             if isinstance(raw, pd.DataFrame) and not raw.dropna(how="all").empty:
-                return raw
+                return raw.rename(columns={y: t for y, t in en_yahoo.items() if y != t})
         except Exception:
             pass
         return pd.DataFrame()
@@ -215,8 +220,14 @@ class YFinanceMultiTimeframeHandler:
 
         min_velas = 15 if usar_prepost else 25
         for ticker in tickers_req:
+            # Las criptos y las divisas se mueven todo el día: sus velas no se recortan a la sesión de la bolsa.
+            clase = pares.clase(ticker)
+            # 🪙 Las criptos, de Coinbase (sin los huecos de Yahoo); si no está o no responde, de Yahoo.
+            de_coinbase = coinbase.velas_5m(ticker, _DIAS_PERIODO.get(periodo_yf, 5)) if clase == pares.CRIPTO else None
             df_5m = self._preparar_intradia(
-                self._obtener_df_con_respaldo(
+                de_coinbase
+                if de_coinbase is not None and not de_coinbase.empty
+                else self._obtener_df_con_respaldo(
                     raw_5m,
                     ticker,
                     len(tickers_req) == 1,
@@ -225,7 +236,10 @@ class YFinanceMultiTimeframeHandler:
                     usar_prepost,
                 ),
                 usar_prepost=usar_prepost,
+                recortar=not clase,
             )
+            df_5m = pares.con_volumen(df_5m, clase)
+            hasta = pares.hora_de_datos(df_5m, asegurar_hora_ny(ahora_ny), clase) if clase else ahora_ny
             if recortar_10d and not df_5m.empty:
                 fechas_unicas = sorted(pd.Index(df_5m.index.date).unique())
                 ultimas_10 = set(fechas_unicas[-10:])
@@ -235,32 +249,30 @@ class YFinanceMultiTimeframeHandler:
                 df_5m, _ = filtrar_velas_cerradas_intradia(
                     df_5m,
                     marco="5m",
-                    ahora_ny=ahora_ny,
+                    ahora_ny=hasta,
                     incluir_extendido=usar_prepost,
                 )
 
             if df_5m.empty or len(df_5m) < min_velas:
                 continue
 
-            df_15m = self._remuestrear_intradia(df_5m, "15min")
-            df_1h = self._remuestrear_intradia(df_5m, "60min")
-            df_4h = self._remuestrear_4h(df_1h)
+            df_15m, df_1h, df_4h = self.velas_mayores(df_5m, clase)
 
             if solo_velas_cerradas:
                 # La vela de 15m/1h/4h en curso se arma con las 5m ya cerradas y cambia hasta cerrar:
                 # se evalúa solo la última vela cerrada del marco (como el Replay), así el veredicto y
                 # los avisos no cambian a mitad de vela.
                 df_15m, _ = filtrar_velas_cerradas_intradia(
-                    df_15m, marco="15m", ahora_ny=ahora_ny, incluir_extendido=usar_prepost
+                    df_15m, marco="15m", ahora_ny=hasta, incluir_extendido=usar_prepost, clase=clase
                 )
                 df_1h, _ = filtrar_velas_cerradas_intradia(
-                    df_1h, marco="1h", ahora_ny=ahora_ny, incluir_extendido=usar_prepost
+                    df_1h, marco="1h", ahora_ny=hasta, incluir_extendido=usar_prepost, clase=clase
                 )
                 df_4h, _ = filtrar_velas_cerradas_intradia(
-                    df_4h, marco="4h", ahora_ny=ahora_ny, incluir_extendido=usar_prepost
+                    df_4h, marco="4h", ahora_ny=hasta, incluir_extendido=usar_prepost, clase=clase
                 )
 
-            if not usar_prepost:
+            if not usar_prepost and not clase:
                 df_5m = df_5m.between_time("09:30", "15:59").copy()
                 df_15m = df_15m.between_time("09:30", "15:59").copy()
                 df_1h = df_1h.between_time("09:30", "15:59").copy()
@@ -269,25 +281,38 @@ class YFinanceMultiTimeframeHandler:
             marcos_ticker: dict[str, pd.DataFrame] = {}
             if not df_5m.empty:
                 marcos_ticker["5m"] = self._calcular_indicadores(
-                    df_5m, ventana_rvol=78, reiniciar_vwap_diario=True
+                    df_5m, ventana_rvol=78, reiniciar_vwap_diario=True, clase=pares.clase(ticker)
                 )
             if not df_15m.empty:
                 marcos_ticker["15m"] = self._calcular_indicadores(
-                    df_15m, ventana_rvol=20, reiniciar_vwap_diario=True
+                    df_15m, ventana_rvol=20, reiniciar_vwap_diario=True, clase=pares.clase(ticker)
                 )
             if not df_1h.empty:
                 marcos_ticker["1h"] = self._calcular_indicadores(
-                    df_1h, ventana_rvol=20, reiniciar_vwap_diario=True
+                    df_1h, ventana_rvol=20, reiniciar_vwap_diario=True, clase=pares.clase(ticker)
                 )
             if not df_4h.empty:
                 marcos_ticker["4h"] = self._calcular_indicadores(
-                    df_4h, ventana_rvol=20, reiniciar_vwap_diario=False
+                    df_4h, ventana_rvol=20, reiniciar_vwap_diario=False, clase=pares.clase(ticker)
                 )
 
             if marcos_ticker:
                 datos_intradia[ticker] = marcos_ticker
 
         return datos_intradia
+
+    @staticmethod
+    def con_diarias(ticker: str, df: pd.DataFrame, periodo: str) -> pd.DataFrame:
+        """Sus velas diarias o, si es un futuro del que Yahoo casi no da (el cacao), las armadas con las de 1h."""
+        clase = pares.clase(ticker)
+        if not pares.es_futuro(clase) or len(df) >= 10:
+            return df
+        try:
+            h = yf.Ticker(pares.yahoo(ticker)).history(period=periodo, interval="1h", auto_adjust=True, actions=False, timeout=8)
+            armadas = pares.diarias(h[["Open", "High", "Low", "Close", "Volume"]].astype(float).dropna(), clase)
+        except Exception:
+            return df
+        return armadas if len(armadas) > len(df) else df
 
     def descargar_diario_semanal(
         self,
@@ -341,17 +366,30 @@ class YFinanceMultiTimeframeHandler:
                 es_semanal=True,
             )
 
+            # 🪙 Las criptos, de Coinbase (las semanales, armadas con sus diarias); si no está o no responde, de Yahoo.
+            dias_cb = coinbase.velas_dia(ticker, 5 * 366) if pares.clase(ticker) == pares.CRIPTO else None
+            if dias_cb is not None and len(dias_cb) >= 30:
+                df_1d_raw = self._preparar_diario_o_semanal(dias_cb[dias_cb.index >= dias_cb.index[-1] - pd.Timedelta(days=730)])
+                df_1wk_raw = self._preparar_diario_o_semanal(coinbase.semanales(dias_cb), es_semanal=True)
+            propias = len(df_1d_raw)
+            df_1d_raw = self.con_diarias(ticker, df_1d_raw, "2y")
+            if len(df_1d_raw) > propias:
+                # Si no da las diarias, tampoco las semanales: se arman con estas, con la fecha del lunes como las suyas.
+                df_1wk_raw = self._remuestrear_semanal_desde_diario(df_1d_raw)
+                df_1wk_raw.index = df_1wk_raw.index - pd.DateOffset(days=4)
+            df_1d_raw = pares.con_volumen(df_1d_raw, pares.clase(ticker))
+            df_1wk_raw = pares.con_volumen(df_1wk_raw, pares.clase(ticker))
             if df_1wk_raw.empty and not df_1d_raw.empty:
                 df_1wk_raw = self._remuestrear_semanal_desde_diario(df_1d_raw)
 
             marcos_ticker: dict[str, pd.DataFrame] = {}
             if not df_1d_raw.empty:
                 marcos_ticker["1D"] = self._calcular_indicadores(
-                    df_1d_raw, ventana_rvol=20, reiniciar_vwap_diario=False
+                    df_1d_raw, ventana_rvol=20, reiniciar_vwap_diario=False, clase=pares.clase(ticker)
                 )
             if not df_1wk_raw.empty:
                 marcos_ticker["1W"] = self._calcular_indicadores(
-                    df_1wk_raw, ventana_rvol=12, reiniciar_vwap_diario=False
+                    df_1wk_raw, ventana_rvol=12, reiniciar_vwap_diario=False, clase=pares.clase(ticker)
                 )
 
             if marcos_ticker:
@@ -414,7 +452,7 @@ class YFinanceMultiTimeframeHandler:
                 }
                 if intervalo in ("5m", "15m", "1h"):
                     kwargs["prepost"] = bool(usar_prepost)
-                df = yf.Ticker(ticker).history(**kwargs)
+                df = yf.Ticker(pares.yahoo(ticker)).history(**kwargs)
             except Exception:
                 df = pd.DataFrame()
         return df if df is not None else pd.DataFrame()
@@ -439,7 +477,7 @@ class YFinanceMultiTimeframeHandler:
 
     @staticmethod
     def _preparar_intradia(
-        df: pd.DataFrame, usar_prepost: bool = False
+        df: pd.DataFrame, usar_prepost: bool = False, recortar: bool = True
     ) -> pd.DataFrame:
         cols_req = ["Open", "High", "Low", "Close", "Volume"]
         if df is None or df.empty or not all(c in df.columns for c in cols_req):
@@ -455,6 +493,8 @@ class YFinanceMultiTimeframeHandler:
 
         out = out[~out.index.duplicated(keep="last")].sort_index()
 
+        if not recortar:
+            return out
         if bool(usar_prepost):
             out = out.between_time("04:00", "20:00").copy()
         else:
@@ -479,6 +519,14 @@ class YFinanceMultiTimeframeHandler:
             out.index = idx.tz_convert("America/New_York")
         out = out[~out.index.duplicated(keep="last")].sort_index()
         return out
+
+    @classmethod
+    def velas_mayores(cls, df_5m: pd.DataFrame, clase: str = "") -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        """Las de 15m, 1h y 4h armadas con las de 5m; las de criptos y divisas, a las horas en punto (`pares.remuestrear`)."""
+        if clase:
+            return tuple(pares.remuestrear(df_5m, m, clase) for m in (15, 60, 240))
+        df_1h = cls._remuestrear_intradia(df_5m, "60min")
+        return cls._remuestrear_intradia(df_5m, "15min"), df_1h, cls._remuestrear_4h(df_1h)
 
     @staticmethod
     def _remuestrear_intradia(df: pd.DataFrame, regla: str) -> pd.DataFrame:
@@ -533,17 +581,29 @@ class YFinanceMultiTimeframeHandler:
         df: pd.DataFrame,
         ventana_rvol: int = 20,
         reiniciar_vwap_diario: bool = True,
+        clase: str = "",
     ) -> pd.DataFrame:
         d = df.copy()
         d["Fecha"] = d.index.date
+        # 🧮 Criptos y divisas: su VWAP y su volumen relativo, a su manera (`pares.confluencia`); las acciones, como siempre.
+        cfg = pares.confluencia(clase)
+        dias_propios = (
+            pd.Series(pares.dias_de(d.index, clase), index=d.index) if clase and isinstance(d.index, pd.DatetimeIndex) else None
+        )
+        dia_vwap = dias_propios if cfg["vwap_dia_propio"] and dias_propios is not None else d["Fecha"]
+        if cfg["sesion_dia_propio"] and dias_propios is not None:
+            # Desde cuándo cuenta «lo que se movió en la sesión» (`_retorno_sesion_hoy`).
+            d["Dia_Propio"] = dias_propios
+        if clase:
+            d.attrs["clase"] = clase  # Para recalcular igual al añadir velas (👻 vela fantasma).
 
         tp = (d["High"] + d["Low"] + d["Close"]) / 3.0
         pv = tp * d["Volume"]
         pv2 = (tp ** 2) * d["Volume"]
         if reiniciar_vwap_diario:
-            cum_pv = pv.groupby(d["Fecha"]).cumsum()
-            cum_pv2 = pv2.groupby(d["Fecha"]).cumsum()
-            cum_vol = d["Volume"].groupby(d["Fecha"]).cumsum().replace(0, np.nan)
+            cum_pv = pv.groupby(dia_vwap).cumsum()
+            cum_pv2 = pv2.groupby(dia_vwap).cumsum()
+            cum_vol = d["Volume"].groupby(dia_vwap).cumsum().replace(0, np.nan)
             d["VWAP"] = (cum_pv / cum_vol).fillna(d["Close"])
             var_vwap = ((cum_pv2 / cum_vol) - (d["VWAP"] ** 2)).clip(lower=0.0)
             d["VWAP_Std"] = np.sqrt(var_vwap).fillna(0.0)
@@ -665,16 +725,29 @@ class YFinanceMultiTimeframeHandler:
         vol_sum20 = d["Volume"].rolling(20, min_periods=5).sum().replace(0, np.nan)
         d["CMF_20"] = (mfv.rolling(20, min_periods=5).sum() / vol_sum20).fillna(0.0)
 
-        vol_prom_roll = (
-            d["Volume"]
-            .shift(1)
-            .rolling(ventana_rvol, min_periods=3)
-            .mean()
-            .fillna(
-                d["Volume"].rolling(ventana_rvol, min_periods=1).mean()
-            )
-            .replace(0, np.nan)
+        # Criptos: el fin de semana tiene menos volumen, así que cada vela se compara solo con las de su mismo tipo de día.
+        tipo_dia = (
+            np.asarray([dd.weekday() >= 5 for dd in dias_propios], dtype=int)
+            if cfg["rvol_por_tipo_dia"] and dias_propios is not None
+            else None
         )
+        if tipo_dia is None:
+            vol_prom_roll = (
+                d["Volume"]
+                .shift(1)
+                .rolling(ventana_rvol, min_periods=3)
+                .mean()
+                .fillna(
+                    d["Volume"].rolling(ventana_rvol, min_periods=1).mean()
+                )
+                .replace(0, np.nan)
+            )
+        else:
+            vol_t = pd.Series(d["Volume"].to_numpy(dtype=float), index=pd.RangeIndex(len(d)))
+            por_tipo = vol_t.groupby(tipo_dia)
+            previas = por_tipo.shift(1).groupby(tipo_dia).rolling(ventana_rvol, min_periods=3).mean().reset_index(level=0, drop=True)
+            todas = por_tipo.rolling(ventana_rvol, min_periods=1).mean().reset_index(level=0, drop=True)
+            vol_prom_roll = pd.Series(previas.sort_index().fillna(todas.sort_index()).to_numpy(), index=d.index).replace(0, np.nan)
         if (
             reiniciar_vwap_diario
             and isinstance(d.index, pd.DatetimeIndex)
@@ -683,6 +756,8 @@ class YFinanceMultiTimeframeHandler:
             # Time-of-Day RVOL: compara cada vela con la misma franja HH:MM de sesiones previas
             # Clave numérica HH*60+MM (equivale a la franja "HH:MM") y cálculo vectorizado por grupo
             franja_min = np.asarray(d.index.hour * 60 + d.index.minute)
+            if tipo_dia is not None:  # La misma franja, pero solo de días del mismo tipo.
+                franja_min = franja_min + 10_000 * tipo_dia
             vol_pos = pd.Series(d["Volume"].to_numpy(dtype=float), index=pd.RangeIndex(len(d)))
             vol_prev_franja = vol_pos.groupby(franja_min).shift(1)
             prom_pos = (

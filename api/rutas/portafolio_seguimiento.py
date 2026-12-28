@@ -4,7 +4,9 @@ Solo apunta en la app lo que ya se hizo en el bróker: no compra ni vende nada.
 """
 from __future__ import annotations
 
+from datetime import datetime
 import sqlite3
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Query, Request
 import pandas as pd
@@ -14,7 +16,7 @@ from api.lectura_segura import leer_con_reintento, leer_paquete_datos_vivo_segur
 from api.rutas.ajustes import _exigir_origen_local
 from api.rutas.radar import _unir_marcos
 from api.seguridad import sanear_json
-from nucleo import capturas_portafolio, historico_largo, motor_estado, seguimiento_portafolio as sp
+from nucleo import capturas_portafolio, historico_largo, motor_estado, pares, rentabilidad_portafolio, seguimiento_portafolio as sp
 from positions_manager import PositionManager
 
 router = APIRouter(prefix="/api/portafolio", tags=["portafolio"])
@@ -37,7 +39,7 @@ def ultimo_precio(datos_mtf: dict, tk: str, marco: str) -> float | None:
 def precio_actual(datos_mtf: dict, tk: str) -> float | None:
     """El mismo «Actual» que enseña Posiciones. En un portafolio guardado todo va con él (no con el cierre de su marco, que
     con la bolsa cerrada es otro): si no, una compra recién apuntada ya saldría ganando o perdiendo."""
-    return PositionManager.precio_actual_de(datos_mtf.get(tk)) if isinstance(datos_mtf, dict) else None
+    return PositionManager.precio_actual_de(datos_mtf.get(tk), tk) if isinstance(datos_mtf, dict) else None
 
 
 def _en_replay() -> bool:
@@ -68,7 +70,7 @@ def lo_que_tienes(ident: str, activos: set[tuple[str, bool]], datos_mtf: dict, c
     suyo = capturas_portafolio.capital_de(captura) if captura else None
     desde = ((captura or {}).get("optimizacion") or {}).get("partes_desde") or {}
     libres = sp.para_enlazar(ident, activos, todas, set(guardados))
-    usado = sum(p["precio_entrada"] * p["cantidad"] for p in todas if p["estado"] == "ABIERTA" and not p.get("ficticia"))
+    usado = sum(pares.ocupa_posicion(p) for p in todas if p["estado"] == "ABIERTA" and not p.get("ficticia"))
     return {
         "posiciones": [
             {
@@ -77,13 +79,18 @@ def lo_que_tienes(ident: str, activos: set[tuple[str, bool]], datos_mtf: dict, c
                 "venta": p["direccion"] == "SHORT",
                 "acciones": p["cantidad"],
                 # Lo que pagaste por ellas.
-                "coste": p["precio_entrada"] * p["cantidad"],
+                "coste": pares.ocupa_posicion(p),
                 "precio": precio_actual(datos_mtf, p["ticker"]) or p["precio_entrada"],
                 "suya": p.get("portafolio_id") == ident,
+                # Su Stop y su objetivo: una compra que se le suma los enseña, y se pueden cambiar ahí.
+                "sl": p.get("sl"),
+                "tp": p.get("tp"),
                 # Las partes que ya se hicieron: entrando por partes, dice cuántas faltan.
                 "compras": sp.compras_hechas(p, desde.get(p["ticker"])),
                 # Todas, también las de antes de elegir las partes.
                 "hechas": sp.compras_hechas(p, None),
+                # Las acciones compradas desde que se eligieron: las partes puestas se cuentan con ellas, no con las compras.
+                "nuevas": sp.acciones_desde(p, desde.get(p["ticker"])),
             }
             for p in {p["id"]: p for p in [*suyas, *libres]}.values()
         ],
@@ -96,7 +103,7 @@ def lo_que_tienes(ident: str, activos: set[tuple[str, bool]], datos_mtf: dict, c
 def invertido_en(ident: str, posiciones: list[dict] | None = None) -> float:
     """Lo que pagaste por las posiciones abiertas de ese portafolio."""
     suyas = sp.posiciones_de(ident, PositionManager.cargar_posiciones() if posiciones is None else posiciones)
-    return sum(p["precio_entrada"] * p["cantidad"] for p in suyas if p["estado"] == "ABIERTA")
+    return sum(pares.ocupa_posicion(p) for p in suyas if p["estado"] == "ABIERTA")
 
 
 def capital_minimo(ident: str) -> float:
@@ -121,6 +128,11 @@ def obtener_como_va(ids: str = Query("", description="Portafolios guardados, sep
     capturas = [c for c in capturas_portafolio.listar() if c["id"] in pedidos]
     if not capturas or _en_replay():
         return {}
+    return sanear_json(_como_van(capturas))
+
+
+def _como_van(capturas: list[dict]) -> dict:
+    """{id: {plan, real}} de esos portafolios; vacío si no hay datos publicados."""
     _, paquete = leer_paquete_datos_vivo_seguro()
     if not isinstance(paquete, dict):
         return {}
@@ -144,7 +156,28 @@ def obtener_como_va(ids: str = Query("", description="Portafolios guardados, sep
         # Si ya no se publica, su último cierre diario: con el de entrada parecería que no se ha movido.
         return precio_actual(datos, t) or (float(diarios[t].iloc[-1]) if len(diarios.get(t, ())) else None)
 
-    return sanear_json({c["id"]: sp.como_va(c, posiciones, diarios, spy, precio, capturas_portafolio.capital_de(c)) for c in capturas})
+    return {c["id"]: sp.como_va(c, posiciones, diarios, spy, precio, capturas_portafolio.capital_de(c)) for c in capturas}
+
+
+def _resultado_al_cerrar(captura: dict) -> dict | None:
+    """🏁 Lo que lleva ganado, medido hasta su última venta, para guardarlo al cerrarlo; None si ahora no se puede calcular
+    (entonces se sigue calculando con sus operaciones, también las borradas del Diario)."""
+    try:
+        cerrado = {**{k: v for k, v in captura.items() if k != "resultado"}, "cerrado": datetime.now(ZoneInfo("America/New_York")).isoformat()}
+        real = (_como_van([cerrado]).get(captura["id"]) or {}).get("real")
+        return sanear_json(real) if real else None
+    except Exception:
+        return None
+
+
+def refotografiar(ident: str) -> None:
+    """Tras corregir una de sus operaciones: si el portafolio está cerrado, su resultado guardado se vuelve a calcular."""
+    c = next((c for c in capturas_portafolio.listar() if c["id"] == ident), None)
+    if c and c.get("cerrado"):
+        try:
+            capturas_portafolio.fijar_resultado(ident, _resultado_al_cerrar(c))
+        except (sqlite3.Error, OSError):
+            pass
 
 
 class Compra(BaseModel):
@@ -152,15 +185,33 @@ class Compra(BaseModel):
     venta: bool = False
     acciones: float = Field(..., gt=0, le=1e9)
     precio: float = Field(..., gt=0, le=1e9)
-    # Vacíos, no se vigila ninguno. En una posición que ya está abierta se quedan los que tenga.
+    # Vacíos, no se vigila ninguno. En una posición que ya está abierta se quedan los que tenga, salvo con `cambia_stop`.
     sl: float | None = Field(None, ge=0, le=1e9)
     tp: float | None = Field(None, ge=0, le=1e9)
+    # Al sumarla a una posición abierta: los cambiaste en el pop-up, y pasan a ser los de la posición.
+    cambia_stop: bool = False
     # Las que tenía el portafolio al abrir el pop-up: si ya no son esas, no se apunta (puede que ya se apuntara antes).
     tenia: float | None = Field(None, ge=0, le=1e9)
 
 
 class ComprasBody(BaseModel):
     compras: list[Compra] = Field(..., min_length=1, max_length=1000)
+    # Cuándo se hicieron (hora de Nueva York, «AAAA-MM-DDTHH:MM»); sin ella, ahora.
+    entrada_ts: str | None = Field(None, max_length=40)
+
+
+def _momento_compras(texto: str | None):
+    """La fecha y hora escritas, en Nueva York; None si no se escribió. No puede estar en el futuro."""
+    if not texto:
+        return None
+    try:
+        ts = pd.Timestamp(texto)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail="La fecha y hora de las compras no son válidas.") from exc
+    ts = ts.tz_localize("America/New_York") if ts.tzinfo is None else ts.tz_convert("America/New_York")
+    if ts > pd.Timestamp.now(tz="America/New_York") + pd.Timedelta(minutes=2):
+        raise HTTPException(status_code=422, detail="La fecha y hora de las compras no pueden estar en el futuro.")
+    return ts
 
 
 def _captura(ident: str) -> dict:
@@ -186,15 +237,17 @@ def cerrar_portafolio(ident: str, cuerpo: CerradoBody, request: Request) -> dict
     """🏁 Da por terminado un portafolio, o lo reabre. Solo se cierra sin posiciones abiertas; no vende ni apunta nada."""
     _exigir_origen_local(request)
     _sin_replay()
-    _captura(ident)
+    c = _captura(ident)
+    # Antes del bloqueo: puede tener que leer cierres largos.
+    resultado = None if not cuerpo.cerrado or c.get("cerrado") else _resultado_al_cerrar(c)
     try:
         if not cuerpo.cerrado:
-            capturas_portafolio.reabrir(ident)
+            capturas_portafolio.reabrir(ident, de_nuevo=True)
             return {"ok": True}
         with PositionManager.bloqueo_posiciones():
             if abiertas := sp.abiertas_de(ident, PositionManager.cargar_posiciones()):
                 raise HTTPException(status_code=409, detail=f"Primero cierra sus posiciones abiertas: {', '.join(abiertas)}.")
-            esta = capturas_portafolio.cerrar(ident)
+            esta = capturas_portafolio.cerrar(ident, resultado)
     except (sqlite3.Error, OSError) as exc:
         raise HTTPException(status_code=500, detail="No se pudo guardar. Inténtalo de nuevo.") from exc
     if not esta:
@@ -208,6 +261,7 @@ def registrar_compras(ident: str, cuerpo: ComprasBody, request: Request) -> dict
     _exigir_origen_local(request)
     _sin_replay()
     captura = captura_sin_cerrar(ident)
+    momento = _momento_compras(cuerpo.entrada_ts)
     activos = sp.activos_de(captura)
     params = dict((leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None) or {}).get("params") or {})
     enteras = bool(params.get("gestion_riesgo_activa")) and not params.get("permitir_fraccionadas")
@@ -224,7 +278,12 @@ def registrar_compras(ident: str, cuerpo: ComprasBody, request: Request) -> dict
                 try:
                     if (tk, c.venta) not in activos:
                         raise ValueError("no está en este portafolio.")
-                    if enteras and abs(c.acciones - round(c.acciones)) > 1e-4:
+                    # Con la fecha escrita, el mercado tenía que estar abierto entonces (con la de ahora no se mira: ya compraste).
+                    if momento is not None and (cerrado := PositionManager.motivo_mercado_cerrado(
+                        tk, momento, horario_extendido=bool(params.get("horario_extendido", False))
+                    )):
+                        raise ValueError(cerrado)
+                    if enteras and not pares.clase(tk) and abs(c.acciones - round(c.acciones)) > 1e-4:
                         raise ValueError("las acciones fraccionadas están desactivadas en 💼 Gestión de Riesgo.")
                     # Lo mismo que al registrar una posición: un cero de más no entra.
                     irreal, _ = PositionManager.validar_coherencia_precio_mercado(
@@ -243,9 +302,26 @@ def registrar_compras(ident: str, cuerpo: ComprasBody, request: Request) -> dict
                     )
                     # Ya está comprado: los límites de capital y el horario no tienen nada que impedir.
                     if abierta:
+                        if momento is not None and (desde := rentabilidad_portafolio.momento(abierta.get("entrada_ts"))) is not None and momento < desde:
+                            raise ValueError(
+                                f"la fecha es anterior a la entrada de la posición que ya tienes ({desde.strftime('%d/%m/%Y %H:%M')} NY)."
+                            )
                         PositionManager.anadir_a_posicion(
-                            abierta["id"], cantidad_extra=c.acciones, precio_extra=c.precio, ignorar_limites_riesgo=True
+                            abierta["id"],
+                            cantidad_extra=c.acciones,
+                            precio_extra=c.precio,
+                            ignorar_limites_riesgo=True,
+                            ts_referencia_iso=momento,
                         )
+                        if c.cambia_stop:
+                            # Como en Posiciones: un Stop que el precio ya pasó no se acepta.
+                            PositionManager.actualizar_posicion(
+                                abierta["id"],
+                                sl=c.sl or None,
+                                tp=c.tp or None,
+                                ignorar_limites_riesgo=True,
+                                precio_actual_ref=precio_actual(datos, tk),
+                            )
                         sumadas += 1
                     else:
                         PositionManager.abrir_posicion(
@@ -261,6 +337,10 @@ def registrar_compras(ident: str, cuerpo: ComprasBody, request: Request) -> dict
                             permitir_duplicado=True,
                             permitir_fuera_mercado=True,
                             portafolio_id=ident,
+                            salida_por_partes=bool(params.get("salida_por_partes", True)),
+                            entrada_ts=momento,
+                            # La hora la escribiste tú: la vela de 5m que empieza a esa hora ya vigila el Stop y el objetivo.
+                            contar_vela_de_entrada=momento is not None,
                         )
                         nuevas += 1
                 except ValueError as exc:
@@ -283,7 +363,7 @@ def _exigir_sin_cambios(ident: str, compras: list[Compra], posiciones: list[dict
             clave = (p["ticker"], p["direccion"] == "SHORT")
             tienes[clave] = tienes.get(clave, 0.0) + p["cantidad"]
     otras = [
-        tk for c in compras if c.tenia is not None and abs(tienes.get((tk := c.ticker.strip().upper(), c.venta), 0.0) - c.tenia) > 1e-3
+        tk for c in compras if c.tenia is not None and abs(tienes.get((tk := c.ticker.strip().upper(), c.venta), 0.0) - c.tenia) > pares.tolerancia_cantidad(tk)
     ]
     if otras:
         raise HTTPException(
@@ -297,7 +377,7 @@ def _aviso_exposicion(abiertas: list[dict], params: dict) -> str:
     capital, tope = float(params.get("capital") or 0.0), float(params.get("exposicion_max_pct") or 0.0)
     if not params.get("gestion_riesgo_activa") or capital <= 0 or tope <= 0:
         return ""
-    pct = 100.0 * sum(p["precio_entrada"] * p["cantidad"] for p in abiertas) / capital
+    pct = 100.0 * sum(pares.ocupa_posicion(p) for p in abiertas) / capital
     if pct <= tope:
         return ""
     return (
@@ -370,6 +450,6 @@ def enlazar_posicion(ident: str, cuerpo: EnlaceBody, request: Request) -> dict:
         if p is None:
             raise HTTPException(status_code=404, detail="Esa posición ya no está abierta o es de otro portafolio.")
         if cuerpo.enlazar and p.get("portafolio_id") != ident:
-            _exigir_que_quepa(captura, p["ticker"], p["precio_entrada"] * p["cantidad"])
+            _exigir_que_quepa(captura, p["ticker"], pares.ocupa_posicion(p))
         PositionManager.enlazar_portafolio(p["id"], ident if cuerpo.enlazar else None)
     return {"ok": True}

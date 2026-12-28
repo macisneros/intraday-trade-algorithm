@@ -3,6 +3,7 @@
  * 💼 Gestión de Riesgo). Mismos nombres, límites y valores por defecto que la barra lateral de Streamlit
  * y que la validación de la API (`nucleo/config_escritura.py`).
  */
+import { simboloYahoo } from '../util/pares';
 
 export const MARCOS = ['5m', '15m', '1h', '4h', '1D', '1W'] as const;
 
@@ -19,20 +20,6 @@ export const METODOS_SL = [
 
 export type Valores = Record<string, unknown>;
 
-/** Valores por defecto de 👁️ Vistas. */
-export const DEFECTOS_VISTAS: Record<string, boolean> = {
-  ticker: true,
-  contexto: true,
-  mtf: true,
-  estructura: true,
-  gestion_riesgo: true,
-  volumen: true,
-  veredicto: true,
-  metricas: true,
-  ocultar_cuadro_ejecucion: false,
-  ocultar_favoritos: false,
-};
-
 /** Ajustes tuyos (no del marco), con su valor por defecto si el archivo no lo tiene. */
 export const DEFECTOS_COMPARTIDOS: Valores = {
   auto_refresh: true,
@@ -43,11 +30,11 @@ export const DEFECTOS_COMPARTIDOS: Valores = {
   cache_precargada: false,
   periodo: '10d',
   tickers: [],
-  vistas: { ...DEFECTOS_VISTAS },
   gestion_riesgo_activa: true,
   capital: 25000,
   riesgo_pct: 0.5,
   exposicion_max_pct: 50,
+  apalancamiento_divisas: 30,
   permitir_fraccionadas: false,
   limite_perdida_diaria_activo: false,
   limite_perdida_diaria_tipo: '%',
@@ -56,12 +43,12 @@ export const DEFECTOS_COMPARTIDOS: Valores = {
   limite_operaciones_dia: 0,
   pausa_perdidas_seguidas: 0,
   pausa_minutos: 30,
+  entrada_por_partes: true,
+  salida_por_partes: true,
   escalonar_con_probabilidad: true,
   pct_riesgo_correlacionado: 60,
   limite_perdida_incluir_flotante: true,
   ntfy_alertas_precio: true,
-  ntfy_movil_alertas: true,
-  browser_notif_alertas: false,
   browser_sonido_alertas: true,
   grabar_senales: false,
   grabar_vivo_alcance: 'Todos los activos',
@@ -91,16 +78,7 @@ export function leerCompartidos(config: Valores): Valores {
   const salida: Valores = {};
   for (const [k, def] of Object.entries(DEFECTOS_COMPARTIDOS)) {
     const v = config[k];
-    if (k === 'vistas') {
-      const raw = v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-      const merged: Record<string, boolean> = {};
-      for (const [vk, vdef] of Object.entries(DEFECTOS_VISTAS)) {
-        merged[vk] = typeof raw[vk] === 'boolean' ? (raw[vk] as boolean) : vdef;
-      }
-      salida.vistas = merged;
-    } else {
-      salida[k] = v === undefined || v === null ? def : v;
-    }
+    salida[k] = v === undefined || v === null ? def : v;
   }
   if (!Array.isArray(salida.tickers)) salida.tickers = [];
   if (!Array.isArray(salida.grabar_vivo_tickers)) salida.grabar_vivo_tickers = [];
@@ -165,7 +143,7 @@ export function separarTickers(texto: string): { validos: string[]; invalidos: s
   const validos: string[] = [];
   const invalidos: string[] = [];
   for (const crudo of texto.split(/[\s,;]+/)) {
-    const tk = crudo.trim().toUpperCase();
+    const tk = simboloYahoo(crudo);
     if (!tk) continue;
     if (!REGEX_TICKER.test(tk)) {
       if (!invalidos.includes(tk)) invalidos.push(tk);

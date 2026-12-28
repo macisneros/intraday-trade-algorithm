@@ -79,6 +79,14 @@ TABLAS_CON_MENU: dict[str, dict] = {
         "nombre_corto": "Portafolio",
         "permitir_tickers_extra": False,
     },
+    # Mismo apartado de los Chunckies que cuando tenía sus propios filtros (`menu_desde_filtros_hm`).
+    "mapas_calor": {
+        "sec_id": "filtros_hm",
+        "clave_cfg": "tc_mapas_calor",
+        "etiqueta_chunckie": "🗺️ Filtros de Mapas de Calor",
+        "nombre_corto": "Mapas de calor",
+        "permitir_tickers_extra": False,
+    },
 }
 
 SEC_ID_A_TABLA_KEY: dict[str, str] = {

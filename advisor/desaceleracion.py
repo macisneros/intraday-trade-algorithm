@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+from nucleo import pares
 from stop_loss_calculator import calcular_distancia_stop_loss
 
 
@@ -312,6 +313,8 @@ def _construir_series_historicas(
     superiores que ya habían CERRADO al cierre de esa vela. Sin esto, una vela de 10:05 usaría la vela
     de 1h de 10:00 (que cierra a las 11:00) o la vela diaria de hoy completa: información del futuro.
     """
+    if hasattr(advisor, "para"):
+        advisor = advisor.para(ticker)
     # Dejamos 25 velas extra para ventanas rolling (BB_Width median 20, canales 20, etc.)
     n_total = len(df_m)
     recorte_inicio = max(0, n_total - (max_velas + 25))
@@ -427,9 +430,9 @@ def _construir_series_historicas(
     vwap = df_win["VWAP"].to_numpy(dtype=float)
     ema9 = df_win["EMA_9"].to_numpy(dtype=float)
     ema21 = df_win["EMA_21"].to_numpy(dtype=float)
-    atr = np.maximum(df_win["ATR"].to_numpy(dtype=float), 1e-6)
+    atr = np.maximum(df_win["ATR"].to_numpy(dtype=float), 1e-12)
     atr14 = (
-        np.maximum(df_win["ATR_14"].to_numpy(dtype=float), 1e-6)
+        np.maximum(df_win["ATR_14"].to_numpy(dtype=float), 1e-12)
         if "ATR_14" in df_win.columns
         else atr
     )
@@ -545,7 +548,7 @@ def _construir_series_historicas(
             ret_spy = np.zeros(n, dtype=float)
 
     alpha_pct = np.round(
-        (ret_tk * 100.0) if ticker == "SPY" else ((ret_tk - ret_spy) * 100.0), 2
+        (ret_tk * 100.0) if ticker == "SPY" or pares.clase(ticker) else ((ret_tk - ret_spy) * 100.0), 2
     )
 
     # Estrategias E1..E6 vectorizadas (consistentes con IndicadoresEstrategiasMixin._evaluar_estrategias)
@@ -764,7 +767,7 @@ def _construir_series_historicas(
     espacio_min_tp_pct = float(getattr(advisor, "espacio_min_tp_pct", 50.0))
     espacio_min_atr = float(getattr(advisor, "espacio_min_atr", 1.50))
     niveles_clave_actual = (
-        advisor.extraer_niveles_clave(dfs_prep, marco) if usar_ext_esp_mod else {}
+        advisor.extraer_niveles_clave(dfs_prep, marco, ticker=ticker) if usar_ext_esp_mod else {}
     )
     fechas_arr = fechas_m.to_numpy()
     ultima_fecha_niv = fechas_arr[-1] if n > 0 else None
@@ -919,6 +922,7 @@ def _construir_series_historicas(
                 modo_atr=False,
                 atr=float(atr[i]),
                 espacio_min_tp_pct=espacio_min_tp_pct,
+                ticker=ticker,
             )
             mult_esp_i = advisor._calcular_multiplicador_espacio(
                 score_base=sb,

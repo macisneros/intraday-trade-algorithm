@@ -4,6 +4,7 @@ import { TickerCacheProvider } from './cache/TickerCache';
 import { EncabezadoGlobal } from './EncabezadoGlobal';
 import { ErrorBoundary } from './ErrorBoundary';
 import { SidebarEventos } from './eventos/SidebarEventos';
+import { BotonesCanales } from './notificaciones/BotonesCanales';
 import { SidebarNotificaciones } from './notificaciones/SidebarNotificaciones';
 import { MarcoGlobalProvider, SelectorMarcoGlobal } from './marco/MarcoGlobal';
 import { useMarcoGlobal } from './marco/useMarcoGlobal';
@@ -16,6 +17,7 @@ import { CapaCargaVelas } from './velas/CapaCargaVelas';
 import { CapaCargaMarco } from './marco/CapaCargaMarco';
 import { CapaBloqueoUi } from './util/CapaBloqueoUi';
 import { terminarAlCalmarse } from './util/bloqueoUi';
+import { PestanaActivaContext } from './util/pestanaActiva';
 import { EVENTO_VER_GRAFICO } from './basico/seleccionGrafico';
 import { EVENTO_VER_ACTIVO } from './grafico/pedirActivo';
 import { EVENTO_VER_BARRIDO } from './grafico/pedirBarrido';
@@ -165,10 +167,12 @@ function PanelPestana({
     >
       {tapada ? <CubiertaCargaPestana nombre={nombre} /> : null}
       <ErrorBoundary nombre={nombre}>
-        <Suspense fallback={cubrirAlIniciar ? null : <Loader size="sm" my="md" />}>
-          {render(versionRender)}
-          <AlMontar onMontado={alMontarPestana} />
-        </Suspense>
+        <PestanaActivaContext.Provider value={activa}>
+          <Suspense fallback={cubrirAlIniciar ? null : <Loader size="sm" my="md" />}>
+            {render(versionRender)}
+            <AlMontar onMontado={alMontarPestana} />
+          </Suspense>
+        </PestanaActivaContext.Provider>
       </ErrorBoundary>
     </div>
   );
@@ -203,6 +207,7 @@ function AppContenido({
   const [visitadas, setVisitadas] = useState<Set<Pestana>>(() => new Set([pestanaInicial()]));
   const [ajustesAbiertos, setAjustesAbiertos] = useState(false);
   const [ajustesMontados, setAjustesMontados] = useState(false);
+  const [huecoReplay, setHuecoReplay] = useState<HTMLElement | null>(null);
 
   const cambiar = (valor: string | null) => {
     const p = (valor ?? 'radar') as Pestana;
@@ -273,18 +278,27 @@ function AppContenido({
               <SelectorModoInterfaz />
             </Group>
             {/* Modo básico: el marco se elige en ⚙️ Ajustes → «Cómo operas». */}
-            {basico ? null : (
+            <Group gap="md" align="center">
+              {basico ? null : (
+                <Group gap={6} align="center">
+                  <Text size="sm" fw={500}>
+                    ⏱️ Marco
+                  </Text>
+                  <SelectorMarcoGlobal />
+                </Group>
+              )}
               <Group gap={6} align="center">
-                <Text size="sm" fw={500}>
-                  ⏱️ Marco
-                </Text>
-                <SelectorMarcoGlobal />
+                <BotonesCanales versionAjustes={versionAjustes} />
+                {/* ⏪ Replay lo pinta EncabezadoGlobal, que sabe si ya está activado. */}
+                <span ref={setHuecoReplay} style={{ display: 'contents' }} />
               </Group>
-            )}
+            </Group>
           </Group>
 
           <EncabezadoGlobal
             versionAjustes={versionAjustes}
+            conReplay={!basico}
+            huecoReplay={huecoReplay}
             onRefrescado={() => setVersionAjustes((v) => v + 1)}
             onIrAPosiciones={() => cambiar('posiciones')}
           />

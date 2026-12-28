@@ -20,13 +20,14 @@ from nucleo.posiciones_logica import (
     _fmt_signed_pct,
     _fmt_signed_usd,
 )
+from nucleo import pares
 from nucleo.partes_entrada import tolerancia
 from positions_manager import TZ_NY, PositionManager
 
 EVENTOS_ALERTA = ("SL_TOCADO", "TP_TOCADO", "SL_Y_TP_MISMA_VELA", "CONDICION_CIERRE")
 
 
-def texto_plan(estado: dict | None) -> str:
+def texto_plan(estado: dict | None, ticker: str = "") -> str:
     """Columna «Plan»: cuánto llevas de la entrada por partes y cuál es el siguiente paso de la salida.
 
     `estado` es el de la tarjeta del modo básico (`_posiciones_basico`), para que ambos modos digan lo mismo."""
@@ -40,7 +41,7 @@ def texto_plan(estado: dict | None) -> str:
                 trozos.append("🪜 completa")
         elif estado.get("siguiente"):
             pausa = estado["siguiente"].get("pausa")
-            trozos.append(f"🪜 {_fmt_qty(compradas)} de {_fmt_qty(total)}" + (f" (⏸️ {pausa})" if pausa else ""))
+            trozos.append(f"🪜 {_fmt_qty(compradas, ticker)} de {_fmt_qty(total, ticker)}" + (f" (⏸️ {pausa})" if pausa else ""))
         else:
             trozos.append("🪜 terminada")
     tramos = (estado.get("salida") or {}).get("tramos") or []
@@ -67,6 +68,15 @@ def setup_con_portafolio(p: dict, portafolios: dict[str, str]) -> str:
     return suyo if setup in ("", "-", "Portafolio") else f"{setup} · {suyo}"
 
 
+def texto_apalancamiento(p: dict) -> str:
+    """«×10» si la operación va apalancada; «» si no."""
+    try:
+        lev = float(p.get("apalancamiento") or 1.0)
+    except (TypeError, ValueError):
+        return ""
+    return f"×{lev:g}" if lev > 1.0 else ""
+
+
 def fila_abierta(ev: dict, plan: str | None = "-") -> dict:
     """Fila de la tabla «📌 Posiciones Abiertas». Con `plan` None no lleva la columna «Plan»."""
     mfe_txt = _fmt_signed_pct(ev.get("mfe_pct")) if ev.get("mfe_pct") is not None else "-"
@@ -77,11 +87,11 @@ def fila_abierta(ev: dict, plan: str | None = "-") -> dict:
         "Dir.": ev["direccion"],
         "Entrada NY": _fmt_fecha_ny(ev.get("entrada_ts", "")),
         "Setup": ev.get("setup", "-"),
-        "Cant.": _fmt_qty(ev.get("cantidad")),
-        "Entrada": _fmt_precio(ev.get("precio_entrada")),
-        "Actual": _fmt_precio(ev.get("precio_actual")),
-        "SL": _fmt_precio(ev.get("sl")),
-        "TP": _fmt_precio(ev.get("tp")),
+        "Cant.": " · ".join(x for x in (_fmt_qty(ev.get("cantidad"), ev["ticker"]), texto_apalancamiento(ev)) if x),
+        "Entrada": _fmt_precio(ev.get("precio_entrada"), ev["ticker"]),
+        "Actual": _fmt_precio(ev.get("precio_actual"), ev["ticker"]),
+        "SL": _fmt_precio(ev.get("sl"), ev["ticker"]),
+        "TP": _fmt_precio(ev.get("tp"), ev["ticker"]),
         "Plan": plan,
         "PnL $": _fmt_signed_usd(ev.get("pnl_usd")),
         "PnL %": _fmt_signed_pct(ev.get("pnl_pct")),
@@ -108,9 +118,9 @@ def fila_cerrada(p: dict) -> dict:
         "Dir.": p["direccion"],
         "Setup": p.get("setup", "-"),
         "Marco": p.get("marco", "-"),
-        "Entrada": _fmt_precio(p.get("precio_entrada")),
-        "Salida": _fmt_precio(p.get("precio_salida")),
-        "Cant.": _fmt_qty(p.get("cantidad")),
+        "Entrada": _fmt_precio(p.get("precio_entrada"), p["ticker"]),
+        "Salida": _fmt_precio(p.get("precio_salida"), p["ticker"]),
+        "Cant.": " · ".join(x for x in (_fmt_qty(p.get("cantidad"), p["ticker"]), texto_apalancamiento(p)) if x),
         "Motivo": mot_ui_d,
         "PnL $": _fmt_signed_usd(p.get("pnl_usd_realizado")),
         "PnL %": _fmt_signed_pct(p.get("pnl_pct_realizado")),
@@ -119,10 +129,10 @@ def fila_cerrada(p: dict) -> dict:
     }
 
 
-def _detalle_extremo(extr_txt: str, ext_vela, ext_global) -> str:
-    if ext_vela is not None and ext_global is not None and abs(float(ext_vela) - float(ext_global)) >= 0.005:
-        return f"{extr_txt} vela {_fmt_precio_md(ext_vela)} · {extr_txt} posterior {_fmt_precio_md(ext_global)}"
-    return f"{extr_txt} vela {_fmt_precio_md(ext_vela if ext_vela is not None else ext_global)}"
+def _detalle_extremo(extr_txt: str, ext_vela, ext_global, ticker: str) -> str:
+    if ext_vela is not None and ext_global is not None and abs(float(ext_vela) - float(ext_global)) >= pares.tolerancia(ext_vela, ticker, 0.005):
+        return f"{extr_txt} vela {_fmt_precio_md(ext_vela, ticker)} · {extr_txt} posterior {_fmt_precio_md(ext_global, ticker)}"
+    return f"{extr_txt} vela {_fmt_precio_md(ext_vela if ext_vela is not None else ext_global, ticker)}"
 
 
 def alerta_salida(ev: dict, marco_activo_cfg: str) -> tuple[str, str]:
@@ -134,27 +144,27 @@ def alerta_salida(ev: dict, marco_activo_cfg: str) -> tuple[str, str]:
     p_act = ev.get("precio_actual")
     if crit == "SL_Y_TP_MISMA_VELA":
         return "error", (
-            f"⚠️ {pref_fict_al}**{tk} ({dir_txt})** cruzó tanto tu **SL ({_fmt_precio_md(ev.get('sl'))})** como tu "
-            f"**TP ({_fmt_precio_md(ev.get('tp'))})** en la misma vela **{ev.get('sl_tocado_etq')}** "
-            f"(precio actual: {_fmt_precio_md(p_act)}). Verifica tu ejecución real en el bróker."
+            f"⚠️ {pref_fict_al}**{tk} ({dir_txt})** cruzó tanto tu **SL ({_fmt_precio_md(ev.get('sl'), tk)})** como tu "
+            f"**TP ({_fmt_precio_md(ev.get('tp'), tk)})** en la misma vela **{ev.get('sl_tocado_etq')}** "
+            f"(precio actual: {_fmt_precio_md(p_act, tk)}). Verifica tu ejecución real en el bróker."
         )
     if crit == "SL_TOCADO":
         extr_txt = "mínimo" if dir_txt == "LONG" else "máximo"
         reb_txt = " — **el precio rebotó después**" if ev.get("reboto_tras_sl") else ""
-        detalle_ext = _detalle_extremo(extr_txt, ev.get("sl_extremo_vela"), ev.get("sl_extremo"))
+        detalle_ext = _detalle_extremo(extr_txt, ev.get("sl_extremo_vela"), ev.get("sl_extremo"), tk)
         return "error", (
-            f"🚨 {pref_fict_al}**{tk} ({dir_txt})** cruzó tu **SL ({_fmt_precio_md(ev.get('sl'))})** en la vela "
+            f"🚨 {pref_fict_al}**{tk} ({dir_txt})** cruzó tu **SL ({_fmt_precio_md(ev.get('sl'), tk)})** en la vela "
             f"**{ev.get('sl_tocado_etq')}** ({detalle_ext} · "
-            f"precio actual {_fmt_precio_md(p_act)}{reb_txt})."
+            f"precio actual {_fmt_precio_md(p_act, tk)}{reb_txt})."
         )
     if crit == "TP_TOCADO":
         extr_txt = "máximo" if dir_txt == "LONG" else "mínimo"
         ret_txt = " — **el precio retrocedió después**" if ev.get("retrocedio_tras_tp") else ""
-        detalle_ext = _detalle_extremo(extr_txt, ev.get("tp_extremo_vela"), ev.get("tp_extremo"))
+        detalle_ext = _detalle_extremo(extr_txt, ev.get("tp_extremo_vela"), ev.get("tp_extremo"), tk)
         return "success", (
-            f"🎯 {pref_fict_al}**{tk} ({dir_txt})** alcanzó tu **TP ({_fmt_precio_md(ev.get('tp'))})** en la vela "
+            f"🎯 {pref_fict_al}**{tk} ({dir_txt})** alcanzó tu **TP ({_fmt_precio_md(ev.get('tp'), tk)})** en la vela "
             f"**{ev.get('tp_tocado_etq')}** ({detalle_ext} · "
-            f"precio actual {_fmt_precio_md(p_act)}{ret_txt})."
+            f"precio actual {_fmt_precio_md(p_act, tk)}{ret_txt})."
         )
     motivos_c = list(ev.get("condicion_motivos") or [])
     detalle_c = " · ".join(motivos_c) if motivos_c else str(ev.get("condicion_resumen", "Condición"))
@@ -162,7 +172,7 @@ def alerta_salida(ev: dict, marco_activo_cfg: str) -> tuple[str, str]:
     return "warning", (
         f"⚡ {pref_fict_al}**{tk} ({dir_txt})** cumplió tu condición de salida en **{marco_c}** "
         f"(`{ev.get('condicion_logica', 'O')}`): **{detalle_c}** "
-        f"(precio actual {_fmt_precio_md(p_act)})."
+        f"(precio actual {_fmt_precio_md(p_act, tk)})."
     )
 
 
@@ -210,7 +220,7 @@ def detalle_alerta_salida(ev: dict, marco_activo_cfg: str) -> dict:
         "nivel": nivel,
         "texto": texto,
         "motivo_sugerido": motivo_sug,
-        "precio_sugerido": max(0.01, round(precio_sug, 2)),
+        "precio_sugerido": pares.redondear(precio_sug, ev["ticker"]) if pares.clase(ev["ticker"]) else max(0.01, round(precio_sug, 2)),
         "nivel_ignorar": nivel_ignorar,
         "salida_ts_sugerido": salida_ts_sug,
         "ultima_vela_ts": ult_ts,
@@ -242,7 +252,7 @@ def extraer_plan_ticker_desde_tablero(
     ts_ult, precio_ult = PositionManager.obtener_ultima_vela_ny(
         datos_mtf, tk, marco_preferido=marco
     )
-    p_base = round(float(precio_ult), 2) if precio_ult is not None else 100.0
+    p_base = pares.redondear(precio_ult, tk) if precio_ult is not None else 100.0
     plan = {
         "ticker": tk,
         "direccion": "LONG",
@@ -345,6 +355,7 @@ def extraer_plan_ticker_desde_tablero(
             orb_low=orb_l,
             params=params,
             capital_disponible=cap_disp_plan,
+            ticker=tk,
         )
         if cap_disp_plan is not None and calc.get("acciones") is None:
             # Sin capital libre (o tu riesgo no da ni para una acción): se enseñan los niveles, sin inventar acciones.
@@ -358,16 +369,17 @@ def extraer_plan_ticker_desde_tablero(
                 orb_low=orb_l,
                 params={**params, "permitir_fraccionadas": True},
                 capital_disponible=None,
+                ticker=tk,
             )
             if calc_ref.get("sl") is not None:
-                plan["sl"] = round(float(calc_ref["sl"]), 2)
+                plan["sl"] = float(calc_ref["sl"])
             if calc_ref.get("tp") is not None:
-                plan["tp"] = round(float(calc_ref["tp"]), 2)
+                plan["tp"] = float(calc_ref["tp"])
         else:
             if calc.get("sl") is not None:
-                plan["sl"] = round(float(calc["sl"]), 2)
+                plan["sl"] = float(calc["sl"])
             if calc.get("tp") is not None:
-                plan["tp"] = round(float(calc["tp"]), 2)
+                plan["tp"] = float(calc["tp"])
             if calc.get("acciones") is not None and float(calc["acciones"]) > 0.0:
                 plan["cantidad"] = float(calc["acciones"])
 
@@ -376,44 +388,46 @@ def extraer_plan_ticker_desde_tablero(
     elif (
         cap_disp_plan is not None
         and plan["precio_entrada"] > 0.0
-        and plan["cantidad"] * plan["precio_entrada"] > cap_disp_plan
+        and plan["cantidad"] * (coste := pares.ocupa(tk, plan["precio_entrada"], 1.0, sl_cfg_plan["apalancamiento_divisas"], orden=params.get("apalancamiento_orden"))) > cap_disp_plan
     ):
-        raw_acc = cap_disp_plan / plan["precio_entrada"]
-        if bool(sl_cfg_plan.get("permitir_fraccionadas", False)):
+        raw_acc = cap_disp_plan / coste
+        if pares.clase(tk):
+            plan["cantidad"] = pares.caben(raw_acc, tk, True)
+        elif bool(sl_cfg_plan.get("permitir_fraccionadas", False)):
             plan["cantidad"] = max(0.01, math.floor(raw_acc * 100.0) / 100.0)
         else:
             plan["cantidad"] = float(math.floor(raw_acc))
-    _separar_niveles(plan, float(sl_cfg_plan["ratio_rr"]))
+    _separar_niveles(plan, float(sl_cfg_plan["ratio_rr"]), tk)
     if cap_disp_plan is not None:
-        _ajustar_al_riesgo(plan, sl_cfg_plan)
+        _ajustar_al_riesgo(plan, sl_cfg_plan, tk)
     return plan
 
 
-def _separar_niveles(plan: dict, ratio: float) -> None:
+def _separar_niveles(plan: dict, ratio: float, ticker: str = "") -> None:
     """En un activo muy barato, el Stop redondeado a centavos puede caer en el mismo precio de entrada: se pone a un
     centavo, y el objetivo a su R:R."""
     px, sl, tp = plan["precio_entrada"], plan["sl"], plan["tp"]
     signo = 1.0 if plan["direccion"] == "LONG" else -1.0
-    if px <= 0.0 or sl <= 0.0 or (px - sl) * signo >= 0.005:
+    paso, dec = pares.paso_precio(px, ticker), pares.decimales(px, ticker)
+    if px <= 0.0 or sl <= 0.0 or (px - sl) * signo >= paso / 2:
         return
-    plan["sl"] = max(0.0, round(px - signo * 0.01, 2))
+    plan["sl"] = max(0.0, round(px - signo * paso, dec))
     if tp > 0.0:
-        plan["tp"] = max(0.0, round(px + signo * max(0.01, 0.01 * ratio), 2))
+        plan["tp"] = max(0.0, round(px + signo * max(paso, paso * ratio), dec))
 
 
-def _ajustar_al_riesgo(plan: dict, sl_cfg: dict) -> None:
+def _ajustar_al_riesgo(plan: dict, sl_cfg: dict, ticker: str = "") -> None:
     """Las acciones se calculan con el Stop exacto, pero se registra el redondeado a centavos: si con ese se pasan de tu
     riesgo máximo, se proponen las que caben, para que la app no rechace su propia propuesta."""
-    distancia = abs(plan["precio_entrada"] - plan["sl"])
+    precio = plan["precio_entrada"]
+    distancia = abs(precio - plan["sl"])
     tope = float(sl_cfg["capital"]) * float(sl_cfg["riesgo_pct"])
-    if plan["sl"] <= 0.0 or distancia < 0.005 or tope <= 0.0 or plan["cantidad"] * distancia <= tope:
+    if plan["sl"] <= 0.0 or distancia < pares.paso_precio(precio, ticker) / 2 or tope <= 0.0:
         return
-    caben = tope / distancia
-    if not bool(sl_cfg.get("permitir_fraccionadas", False)):
-        plan["cantidad"] = float(math.floor(caben + 1e-9))
-    else:
-        paso = 100.0 if caben >= 1.0 else 10000.0
-        plan["cantidad"] = math.floor(caben * paso + 1e-9) / paso
+    distancia *= pares.cambio(ticker, precio) or 1.0
+    if plan["cantidad"] * distancia <= tope:
+        return
+    plan["cantidad"] = pares.caben(tope / distancia, ticker, bool(sl_cfg.get("permitir_fraccionadas", False)))
 
 
 def etiquetas_selector_abiertas(evaluaciones: list[dict]) -> dict[str, str]:
@@ -421,9 +435,9 @@ def etiquetas_selector_abiertas(evaluaciones: list[dict]) -> dict[str, str]:
     base = [
         (
             ev["id"],
-            f"{'🧪 [Ficticia] ' if ev.get('ficticia') else ''}{ev['ticker']} · {ev['direccion']} ({_fmt_qty(ev['cantidad'])} @ "
-            f"{_fmt_precio(ev['precio_entrada'])} · SL {_fmt_precio(ev.get('sl'))} · "
-            f"TP {_fmt_precio(ev.get('tp'))} · {_fmt_fecha_ny(ev.get('entrada_ts', ''))})",
+            f"{'🧪 [Ficticia] ' if ev.get('ficticia') else ''}{ev['ticker']} · {ev['direccion']} ({_fmt_qty(ev['cantidad'], ev['ticker'])} @ "
+            f"{_fmt_precio(ev['precio_entrada'], ev['ticker'])} · SL {_fmt_precio(ev.get('sl'), ev['ticker'])} · "
+            f"TP {_fmt_precio(ev.get('tp'), ev['ticker'])} · {_fmt_fecha_ny(ev.get('entrada_ts', ''))})",
         )
         for ev in evaluaciones
     ]

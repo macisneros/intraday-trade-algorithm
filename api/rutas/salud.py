@@ -29,7 +29,7 @@ from api.rutas.radar import (
     obtener_ranking_actividad_cacheado,
 )
 from api.seguridad import sanear_json, sanear_respuesta
-from nucleo import capital_cuenta, capturas_portafolio, config_persistencia, motor_estado
+from nucleo import capital_cuenta, capturas_portafolio, config_persistencia, motor_estado, pares
 
 TZ_NY = ZoneInfo("America/New_York")
 
@@ -321,12 +321,12 @@ def _construir_estado_global() -> dict:
         if crit == "SL_TOCADO":
             reb = " (rebotó después)" if ev.get("reboto_tras_sl") else ""
             alertas_pos.append(
-                f"{pref}{ev['ticker']} ({ev['direccion']}) cruzó tu SL (${float(ev.get('sl') or 0):,.2f}) en {ev.get('sl_tocado_etq')}{reb}"
+                f"{pref}{ev['ticker']} ({ev['direccion']}) cruzó tu SL ({pares.texto(ev.get('sl') or 0, ev['ticker'])}) en {ev.get('sl_tocado_etq')}{reb}"
             )
         elif crit == "TP_TOCADO":
             ret = " (retrocedió después)" if ev.get("retrocedio_tras_tp") else ""
             alertas_pos.append(
-                f"{pref}{ev['ticker']} ({ev['direccion']}) alcanzó tu TP (${float(ev.get('tp') or 0):,.2f}) en {ev.get('tp_tocado_etq')}{ret}"
+                f"{pref}{ev['ticker']} ({ev['direccion']}) alcanzó tu TP ({pares.texto(ev.get('tp') or 0, ev['ticker'])}) en {ev.get('tp_tocado_etq')}{ret}"
             )
         elif crit == "SL_Y_TP_MISMA_VELA":
             alertas_pos.append(

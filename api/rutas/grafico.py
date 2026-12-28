@@ -3,7 +3,8 @@
 Velas e indicadores ya calculados que publicó el motor (`datos_vivo.pkl`), más lo que la pestaña de
 Streamlit dibuja encima: rango ORB, niveles clave, máx./mín. 1D·1W·1M cercanos, perfil de volumen y las
 líneas de las posiciones abiertas del activo. Solo lectura: nunca escribe, y solo la 👻 vela fantasma y el precio en vivo
-(`GET /api/grafico/{ticker}/{marco}/fantasma` y `/barrido`) pide a Yahoo las velas de hoy del activo.
+(`GET /api/grafico/{ticker}/{marco}/fantasma` y `/barrido`) pide a Yahoo las velas de hoy del activo; en criptos y divisas,
+también el gráfico si la bolsa está cerrada, porque el motor no descarga.
 
 Las horas se envían como «hora de Nueva York escrita como si fuera UTC» (segundos), que es como
 lightweight-charts muestra la hora local de la bolsa sin convertirla a la zona del navegador.
@@ -33,7 +34,7 @@ from api.rutas.radar import (
     _unir_marcos,
 )
 from api.seguridad import sanear_json
-from nucleo import grafico_calculos, motor_estado, ticker_cache_disco
+from nucleo import grafico_calculos, motor_estado, pares, ticker_cache_disco
 from sync_scheduler import calcular_fin_vela_ny
 
 router = APIRouter(prefix="/api", tags=["grafico"])
@@ -71,9 +72,9 @@ _DURACION = {
 _PERIODO_SEG = {"5m": 300, "15m": 900, "1h": 3600, "4h": 14400}
 
 
-def _cierre_vela_ms(inicio, marco: str, extendido: bool) -> int | None:
+def _cierre_vela_ms(inicio, marco: str, extendido: bool, clase: str = "") -> int | None:
     """Hora a la que cierra la vela (ms), también si la sesión acaba antes que ella."""
-    fin = calcular_fin_vela_ny(inicio, marco, incluir_extendido=extendido)
+    fin = calcular_fin_vela_ny(inicio, marco, incluir_extendido=extendido, clase=clase)
     return int(fin.timestamp() * 1000) if fin is not None else None
 
 
@@ -119,7 +120,7 @@ def _orb(datos_tk: dict) -> tuple[float | None, float | None]:
     return _num(orb_df["High"].max()), _num(orb_df["Low"].min())
 
 
-def _perfil(datos_tk: dict, df_marco: pd.DataFrame, marco: str, n_velas: int) -> dict | None:
+def _perfil(datos_tk: dict, df_marco: pd.DataFrame, marco: str, n_velas: int, todo_el_dia: bool = False) -> dict | None:
     """Perfil de volumen de las últimas `n_velas` velas, con el mismo criterio que la pestaña de Streamlit."""
     from advisor.perfil_volumen import perfil_volumen_sesion
 
@@ -135,7 +136,7 @@ def _perfil(datos_tk: dict, df_marco: pd.DataFrame, marco: str, n_velas: int) ->
         and not df5.empty
         and df5.index[0] <= inicio
     )
-    perfil = perfil_volumen_sesion(df5 if usa_5m else df_marco, inicio=inicio, fin=fin, horario_normal=usa_5m)
+    perfil = perfil_volumen_sesion(df5 if usa_5m else df_marco, inicio=inicio, fin=fin, horario_normal=usa_5m and not todo_el_dia)
     if not isinstance(perfil, dict):
         return None
     try:
@@ -172,6 +173,7 @@ def _posiciones(ticker: str) -> list[dict]:
                 "sl": _num(p.get("sl")),
                 # Lo que arriesgabas por acción al entrar: la R se mide con él aunque hayas movido el Stop.
                 "riesgo_unitario": PositionManager.calcular_riesgo_unitario_inicial(p),
+                "cambio_usd": pares.cambio(p.get("ticker"), p.get("precio_entrada")),
                 "tp": _num(p.get("tp")),
                 # Para el bloque «Tu operación» del modo básico.
                 "id": str(p.get("id", "") or ""),
@@ -261,6 +263,14 @@ def obtener_grafico(
 
     datos_mtf, en_replay, replay_ts_iso, _ = aplicar_replay_a_datos(datos_mtf, marco_norm)
     datos_tk = datos_mtf.get(tk)
+    if datos_tk and not en_replay:
+        from datetime import datetime
+
+        from nucleo import config_persistencia, vela_fantasma as vf
+
+        if pares.clase(tk):
+            cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
+            datos_tk = vf.al_dia(tk, datos_tk, marco_norm, datetime.now(vf.TZ_NY), bool(cfg.get("horario_extendido", False)))
     df = (datos_tk or {}).get(marco_norm)
     if not isinstance(df, pd.DataFrame) or df.empty:
         return GraficoResponse(
@@ -351,7 +361,7 @@ def obtener_grafico(
 
     orb_h, orb_l = _orb(datos_tk) if not es_swing else (None, None)
     try:
-        niveles = MultiTimeframeIntradayAdvisor.extraer_niveles_clave(datos_tk, marco=marco_norm) or {}
+        niveles = MultiTimeframeIntradayAdvisor.extraer_niveles_clave(datos_tk, marco=marco_norm, ticker=tk) or {}
     except Exception:
         niveles = {}
     niveles_clave = [
@@ -433,6 +443,7 @@ def obtener_grafico(
                         es_swing,
                         n_velas=n_velas_eff,
                         df_vis=df_vis,
+                        ticker=tk,
                     )
                     _graf_cache_put(_CACHE_VOTOS, clave_v, votos_out)
             else:
@@ -521,12 +532,12 @@ def obtener_grafico(
         niveles_clave=niveles_clave,
         niveles_htf=htf,
         niveles_htf_disponible=(not es_swing and marco_norm in NIVELES_HTF_MARCOS),
-        perfil=_perfil(datos_tk, df_rango, marco_norm, n_velas_eff) if perfil_volumen else None,
+        perfil=_perfil(datos_tk, df_rango, marco_norm, n_velas_eff, bool(pares.clase(tk))) if perfil_volumen else None,
         posiciones=_posiciones(tk),
         ultimo_cierre=_num(ult["Close"]),
         ultima_alcista=bool(_num(ult["Close"]) is not None and _num(ult["Close"]) >= (_num(ult["Open"]) or 0.0)),
         cierre_vela_ms=(
-            _cierre_vela_ms(df.index[-1], marco_norm, bool(params_cfg.get("horario_extendido", False))) if periodo else None
+            _cierre_vela_ms(df.index[-1], marco_norm, bool(params_cfg.get("horario_extendido", False)), pares.clase(tk)) if periodo else None
         ),
         votos=sanear_json(votos_out),
         confluencia=sanear_json(confluencia_out) if confluencia_out is not None else None,
@@ -586,21 +597,29 @@ def _preparar_activo(comun: SimpleNamespace, tk: str, leidas: tuple[pd.DataFrame
     `leidas`: las velas de hoy de Yahoo, si ya se pidieron."""
     from nucleo import vela_fantasma as vf
 
+    clase = pares.clase(tk)
     marco, ahora, extendido, datos_mtf = comun.marco, comun.ahora, comun.extendido, comun.datos_mtf
 
     def _no(motivo: str) -> SimpleNamespace:
         return SimpleNamespace(motivo=motivo, tk=tk, marco=marco)
 
     datos_tk = datos_mtf.get(tk) or {}
+    if ahora is not None and pares.es_futuro(clase):
+        # Yahoo los da con retraso: la vela en curso es la de sus precios, no la del reloj.
+        try:
+            leidas = leidas or vf.leer_hoy(tk, extendido)
+            ahora = pares.hora_de_datos(leidas[0], ahora, clase)
+        except Exception:
+            leidas = None
     if ahora is not None:
-        datos_tk = vf.solo_cerradas(datos_tk, ahora, extendido)
+        datos_tk = vf.al_dia(tk, vf.solo_cerradas(datos_tk, ahora, extendido, clase), marco, ahora, extendido)
     df = datos_tk.get(marco)
     if not isinstance(df, pd.DataFrame) or df.empty:
         return _no(f"No hay velas de {tk} en {marco}.")
-    inicio, motivo = vf.inicio_vela(df.index[-1], marco, ahora, extendido)
+    inicio, motivo = vf.inicio_vela(df.index[-1], marco, ahora, extendido, clase)
     if inicio is None:
         return _no(motivo)
-    fin = vf.fin_vela(inicio, marco, extendido)
+    fin = vf.fin_vela(inicio, marco, extendido, clase)
 
     ultimo = float(df["Close"].iloc[-1])
     viva = lleva = None
@@ -611,9 +630,9 @@ def _preparar_activo(comun: SimpleNamespace, tk: str, leidas: tuple[pd.DataFrame
         except Exception:
             leidas = None
         de_hoy = leidas[0] if leidas else None
-        lleva = vf.en_curso_dias(datos_tk, marco, inicio, ahora, de_hoy)
+        lleva = vf.en_curso_dias(datos_tk, marco, inicio, ahora, de_hoy, clase)
         # «En vivo» solo con la bolsa abierta y velas de hoy; si no, lo último publicado.
-        if lleva and vf.abierta(ahora) and de_hoy is not None and len(de_hoy) and de_hoy.index[-1] >= pd.Timestamp(ahora).normalize():
+        if lleva and vf.se_mueve(de_hoy, ahora, clase):
             viva = {**lleva, "antiguedad_seg": leidas[1]}
     elif ahora is not None:
         try:
@@ -631,9 +650,24 @@ def _preparar_activo(comun: SimpleNamespace, tk: str, leidas: tuple[pd.DataFrame
     if viva is not None and marco != "5m" and not en_dias and isinstance(datos_tk.get("5m"), pd.DataFrame):
         hoy = leidas[0] if leidas else vf.velas_de_hoy(tk, extendido)
     return SimpleNamespace(
-        **{**vars(comun), "motivo": ""}, tk=tk, datos_tk=datos_tk, df=df, inicio=inicio, fin=fin, ultimo=ultimo, viva=viva, real=real,
+        **{**vars(comun), "motivo": "", "ahora": ahora}, tk=tk, datos_tk=datos_tk, df=df, inicio=inicio, fin=fin, ultimo=ultimo, viva=viva, real=real,
         referencia=referencia, hoy=hoy, habitual=vf.volumen_habitual(df[df.index < inicio], inicio, marco),
     )
+
+
+def con_precio_vivo(ctx: SimpleNamespace, precio: float | None) -> SimpleNamespace:
+    """La vela en curso con ese último precio en vivo ya leído, para que todos los marcos de un barrido partan del mismo.
+
+    Solo con la vela en vivo (no en Replay ni con la bolsa parada) y si el precio está cerca del leído aquí (un 3 %): si no,
+    es de otro momento y se queda el de aquí."""
+    if precio is None or ctx.viva is None or ctx.ahora is None:
+        return ctx
+    leido = float(ctx.real["close"])
+    if not leido > 0 or abs(precio - leido) > leido * 0.03:
+        return ctx
+    precio = pares.redondear(float(precio), ctx.tk)
+    vela = {**ctx.real, "close": precio, "high": max(float(ctx.real["high"]), precio), "low": min(float(ctx.real["low"]), precio)}
+    return SimpleNamespace(**{**vars(ctx), "real": vela, "viva": {**ctx.viva, **vela}})
 
 
 def _preparar_fantasma(ticker: str, marco: str) -> SimpleNamespace:
@@ -678,7 +712,7 @@ def obtener_vela_fantasma(
     df_vela = velas_tk[marco_norm]
     try:
         votos = grafico_calculos.calcular_votos_por_vela(
-            asesor, df_vela, velas_tk.get("5m"), estilo_activo(marco_norm) == "Swing Trading", df_vis=df_vela.tail(1)
+            asesor, df_vela, velas_tk.get("5m"), estilo_activo(marco_norm) == "Swing Trading", df_vis=df_vela.tail(1), ticker=tk
         )
     except Exception:
         votos = []
@@ -715,12 +749,13 @@ def obtener_vela_fantasma(
     return VelaFantasmaResponse(
         disponible=True,
         # En 1W, fuera de sesión, la vela sigue abierta pero el precio no se mueve.
-        motivo="La bolsa está cerrada: la vela sigue abierta, con el último cierre." if marco_norm == "1W" and not en_replay and not vf.abierta(ctx.ahora) else "",
+        motivo="La bolsa está cerrada: la vela sigue abierta, con el último cierre." if marco_norm == "1W" and not en_replay and not vf.abierta(ctx.ahora, pares.clase(tk)) else "",
         ticker=tk,
         marco=marco_norm,
         time=_segundos_ny(ctx.inicio),
         horario=vf.texto_horario(ctx.inicio, ctx.fin, ctx.marco),
         en_vivo=viva is not None,
+        sin_motor=bool(pares.clase(tk)) and not en_replay and vf.atrasadas(datos_mtf.get(tk), ctx.ahora, pares.clase(tk)),
         antiguedad_seg=round(viva["antiguedad_seg"], 1) if viva else None,
         abajo=sanear_json(abajo),
         open=real["open"],
@@ -775,7 +810,9 @@ def obtener_barrido(
     marco: str,
     desde: float | None = Query(None, gt=0, description="Primer precio de cierre."),
     hasta: float | None = Query(None, gt=0, description="Último precio de cierre (siempre se incluye)."),
-    paso: float | None = Query(None, ge=0.01, description="Distancia entre precios."),
+    paso: float | None = Query(None, gt=0, description="Distancia entre precios."),
+    en_proceso: bool = Query(False, description="Calcula en un proceso auxiliar: para barrer varios marcos a la vez."),
+    precio: float | None = Query(None, gt=0, description="Precio en vivo ya leído (el del barrido de la cabecera), para que todos los marcos partan del mismo."),
 ) -> BarridoResponse:
     """📏 El veredicto y la confluencia que daría la vela en curso en cada precio de cierre de un rango. No guarda nada.
 
@@ -789,35 +826,30 @@ def obtener_barrido(
             raise HTTPException(status_code=422, detail="Escribe «Desde», «Hasta» y «Paso», o ninguno.")
         if hasta <= desde:
             raise HTTPException(status_code=422, detail="«Hasta» debe ser mayor que «Desde».")
+        tk = str(ticker or "").strip().upper()
+        if paso < pares.paso_precio(desde, tk) * (1 - 1e-9):
+            raise HTTPException(status_code=422, detail=f"El paso mínimo es {pares.paso_precio(desde, tk):.{pares.decimales(desde, tk)}f}.")
         if (hasta - desde) / paso > MAX_PRECIOS_BARRIDO + 1e-6:
             raise HTTPException(status_code=422, detail=f"Son demasiados precios (máximo {MAX_PRECIOS_BARRIDO}). Sube el paso o acorta el rango.")
         n = int((hasta - desde) / paso + 1e-6)
-        precios = sorted({round(desde + k * paso, 2) for k in range(n + 1)} | {round(hasta, 2)})
+        precios = sorted({pares.redondear(desde + k * paso, tk) for k in range(n + 1)} | {pares.redondear(hasta, tk)})
     ctx = _preparar_fantasma(ticker, marco)
     if ctx.motivo:
         return BarridoResponse(disponible=False, motivo=ctx.motivo, ticker=ctx.tk, marco=ctx.marco)
+    ctx = con_precio_vivo(ctx, precio)
     if precios and (desde < ctx.ultimo * 0.5 or hasta > ctx.ultimo * 1.5):
-        raise HTTPException(status_code=422, detail=f"El rango está muy lejos del precio actual (${ctx.ultimo:,.2f}).")
+        raise HTTPException(status_code=422, detail=f"El rango está muy lejos del precio actual ({pares.texto(ctx.ultimo, ctx.tk)}).")
     base = ba.base(ctx, _desde_ahora(ctx), _atr_5m(ctx))
     if precios is None:
         precios, paso = base.precios, base.paso
-    puntos = []
-    for precio in precios:
-        fila = ba.fila_en(ctx, precio)
-        if fila is None:
-            return BarridoResponse(
-                disponible=False, motivo=f"No hay velas suficientes de {ctx.tk} para evaluar el marco {ctx.marco}.", ticker=ctx.tk, marco=ctx.marco
-            )
-        puntos.append(
-            PuntoBarrido(
-                precio=precio,
-                veredicto=str(fila.get("Veredicto") or ""),
-                confluencia=_num(fila.get("Score_Total")),
-                falta_confirmar=vf.falta_confirmar(ctx.params_m, fila),
-            )
+    res = (ba.puntos_en_proceso if en_proceso else ba.puntos_y_cortes)(ctx, precios)
+    if res is None:
+        return BarridoResponse(
+            disponible=False, motivo=f"No hay velas suficientes de {ctx.tk} para evaluar el marco {ctx.marco}.", ticker=ctx.tk, marco=ctx.marco
         )
+    crudos, cortes = res
+    puntos = [PuntoBarrido(precio=p, veredicto=v, confluencia=c, falta_confirmar=f) for p, v, c, f in crudos]
     veredictos = [p.veredicto for p in puntos]
-    cortes = ba.fronteras(ctx, precios, [ba.clase(v) for v in veredictos])
     tramos, fuera = ba.tramos(base, precios, veredictos, cortes, [p.confluencia for p in puntos])
     return BarridoResponse(
         disponible=True,
@@ -825,6 +857,7 @@ def obtener_barrido(
         marco=ctx.marco,
         time=_segundos_ny(ctx.inicio),
         horario=vf.texto_horario(ctx.inicio, ctx.fin, ctx.marco),
+        cierra_en=ctx.fin.timestamp(),
         precio_actual=base.precio,
         prob_fuera=fuera,
         paso=paso,

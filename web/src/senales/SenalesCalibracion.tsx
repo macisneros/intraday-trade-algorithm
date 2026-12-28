@@ -19,7 +19,6 @@ import {
 } from '@mantine/core';
 import {
   cambiarSenal,
-  descargarCsvSenales,
   eliminarSenalesApi,
   obtenerDetalleSenal,
   obtenerSenales,
@@ -48,6 +47,7 @@ import {
   type FilaResumenSetup,
 } from './formato';
 import { usePagina } from '../util/usePagina';
+import { useRecargaVisible } from '../util/pestanaActiva';
 
 const REFRESCO_MS = 60_000;
 const TAMANOS = ['10', '25', '50', '100'];
@@ -216,7 +216,6 @@ export function SenalesCalibracion({
   const [menuTabla, setMenuTabla] = useEstadoMenuTabla('hist_senales');
   const [pagina, setPagina] = usePagina('senales');
   const [tamano, setTamano] = useState(leerTamanoSenales);
-  const [descargando, setDescargando] = useState(false);
   const [idsBorrar, setIdsBorrar] = useState<string[]>([]);
   const [confirmarVaciar, setConfirmarVaciar] = useState(false);
   const [ocupadoBorrado, setOcupadoBorrado] = useState(false);
@@ -253,14 +252,16 @@ export function SenalesCalibracion({
       abortRef.current?.abort();
     };
   }, [cargar, versionAjustes]);
+  // Oculta, no recarga sola: al volver a ella, una vez.
+  const siVisible = useRecargaVisible(() => void cargar(true));
   useEffect(() => {
     if (!autoRefresh) return;
-    const id = window.setInterval(() => void cargar(true), REFRESCO_MS);
+    const id = window.setInterval(() => siVisible(() => void cargar(true)), REFRESCO_MS);
     return () => window.clearInterval(id);
-  }, [cargar, autoRefresh]);
+  }, [cargar, autoRefresh, siVisible]);
   useEventosWs({
     onCuadroActualizado: () => {
-      if (autoRefresh) void cargar(true);
+      if (autoRefresh) siVisible(() => void cargar(true));
     },
   });
 
@@ -297,23 +298,6 @@ export function SenalesCalibracion({
       setAviso(null);
     } catch (e) {
       setAviso(`No se pudo guardar: ${e instanceof Error ? e.message : 'error desconocido'}`);
-    }
-  };
-
-  const descargar = async () => {
-    setDescargando(true);
-    try {
-      const blob = await descargarCsvSenales((vista.length ? vista : filas).map((s) => s.id));
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'historial_senales.csv';
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      setAviso(`No se pudo descargar: ${e instanceof Error ? e.message : 'error desconocido'}`);
-    } finally {
-      setDescargando(false);
     }
   };
 
@@ -375,8 +359,7 @@ export function SenalesCalibracion({
           </Alert>
         ) : (
           <Alert color="blue" variant="light">
-            ⏸️ <b>Grabación apagada:</b> activa <b>🔴 Grabar señales en vivo</b> en <i>⚙️ Ajustes → 📹 Registro de Señales</i> o lanza una{' '}
-            <b>📼 Grabación retrospectiva</b> en <i>⚙️ Ajustes → ⏪ Modo Replay y Retrospectiva</i>.
+            ⏸️ <b>Grabación apagada:</b> en <i>⚙️ Ajustes → 📹 Grabar señales</i> puedes grabar las que vayan saliendo en vivo o las del pasado.
           </Alert>
         )
       ) : null}
@@ -507,9 +490,6 @@ export function SenalesCalibracion({
                 onClick={() => void eliminarSeleccionadas()}
               >
                 🗑️ Eliminar seleccionadas{idsBorrarVisibles.length > 0 ? ` (${idsBorrarVisibles.length})` : ''}
-              </Button>
-              <Button size="xs" variant="light" onClick={() => void descargar()} loading={descargando}>
-                ⬇️ Descargar CSV
               </Button>
               <Checkbox
                 size="xs"

@@ -366,28 +366,6 @@ export function SeccionNotificaciones({
         </Text>
       )}
 
-      <Ayuda texto="Envía las notificaciones a tu app móvil mediante ntfy (requiere topic configurado).">
-        <Checkbox
-          label="📱 Notificar en la app móvil"
-          checked={movilOn}
-          disabled={deshabSenales}
-          onChange={(e) => onCambioGeneral({ ntfy_movil_senales: e.currentTarget.checked })}
-        />
-      </Ayuda>
-      <Ayuda
-        texto={
-          'Muestra tarjetas de notificación al lado derecho (una por cada activo, cerrables con ✕) y reproduce un tono ' +
-          'distinto por evento (Compra, Venta, Desaceleración, SL/TP) mientras esta pestaña esté abierta. Funciona ' +
-          'incluso sin topic de ntfy configurado.'
-        }
-      >
-        <Checkbox
-          label="🌐 Notificar en el navegador"
-          checked={navOn}
-          disabled={deshabSenales}
-          onChange={(e) => onCambioGeneral({ browser_notif_senales: e.currentTarget.checked })}
-        />
-      </Ayuda>
       <Ayuda
         texto={
           'Envía un resumen consolidado de señales vigentes (y las que dejaron de estarlo) al abrir la sesión, ' +
@@ -404,7 +382,7 @@ export function SeccionNotificaciones({
       </Ayuda>
       {ntfyActivo && !movilOn && !navOn && (
         <Text size="xs" c="dimmed">
-          ℹ️ Activa al menos un canal (app móvil o navegador) para recibir notificaciones.
+          ℹ️ Enciende 📱 o 🌐 en la cabecera para recibir notificaciones.
         </Text>
       )}
 

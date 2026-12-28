@@ -23,6 +23,8 @@ from typing import Callable
 
 import pandas as pd
 
+from nucleo import pares
+
 ZONA_NY = "America/New_York"
 
 # Por debajo de esto las cifras son solo orientativas.
@@ -153,9 +155,9 @@ def unir_parciales(ops: list[dict] | None) -> list[dict]:
         total = sum(cants)
 
         def media(valores: list[float | None], partes_cant: list[float] = cants) -> float | None:
-            pares = [(v, c) for v, c in zip(valores, partes_cant) if v is not None and c > 0]
-            peso = sum(c for _, c in pares)
-            return sum(v * c for v, c in pares) / peso if peso > 0 else None
+            juntos = [(v, c) for v, c in zip(valores, partes_cant) if v is not None and c > 0]
+            peso = sum(c for _, c in juntos)
+            return sum(v * c for v, c in juntos) / peso if peso > 0 else None
 
         pnls = [x for x in (_num(p.get("pnl_usd_realizado")) for p in partes) if x is not None]
         r = media([_r_de(p) for p in partes])
@@ -163,7 +165,7 @@ def unir_parciales(ops: list[dict] | None) -> list[dict]:
         pct = media([_num(p.get("pnl_pct_realizado")) for p in partes])
         unida = {
             **ultima,
-            "cantidad": round(total, 4),
+            "cantidad": pares.redondear_cantidad(total, ultima.get("ticker")),
             "precio_entrada": entrada if entrada is not None else ultima.get("precio_entrada"),
             "precio_salida": salida_px if salida_px is not None else ultima.get("precio_salida"),
             "pnl_usd_realizado": round(sum(pnls), 2) if pnls else None,
@@ -186,7 +188,7 @@ def pnl_pct_invertido(ops: list[dict] | None, sobre: list[dict] | None = None) -
             if pnl is None or not precio or not cant:
                 continue
             ganado += pnl
-            invertido += abs(precio * cant)
+            invertido += abs(pares.ocupa_posicion(p))
         return ganado, invertido
 
     base = suma(ops if sobre is None else sobre)[1]
@@ -462,13 +464,14 @@ def excursion(p: dict, velas: pd.DataFrame | None) -> dict | None:
         movido = None
     sl = _num(p.get("sl_inicial"))
     riesgo = abs(ent - sl) if sl and sl > 0 and abs(ent - sl) > 1e-12 else None
-    qty = _num(p.get("cantidad")) or 0.0
+    tk = str(p.get("ticker") or "")
+    qty = (_num(p.get("cantidad")) or 0.0) * (pares.cambio(tk, ent) or 1.0)
     return {
         "id": p.get("id"),
         "ticker": str(p.get("ticker") or "").upper(),
         "salida": str(p.get("salida_ts") or "")[:16].replace("T", " "),
-        "mfe_usd_accion": round(mfe, 4),
-        "mae_usd_accion": round(mae, 4),
+        "mfe_usd_accion": pares.exacto(mfe, tk),
+        "mae_usd_accion": pares.exacto(mae, tk),
         "mfe_pct": round(100.0 * mfe / ent, 2),
         "mae_pct": round(100.0 * mae / ent, 2),
         "mfe_r": round(mfe / riesgo, 2) if riesgo else None,

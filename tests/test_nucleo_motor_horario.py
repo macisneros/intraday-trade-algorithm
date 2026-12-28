@@ -71,7 +71,7 @@ class TestNucleoMotorHorario(unittest.TestCase):
         base_params = {
             "marco": "5m",
             "capital": 25000.0,
-            "vistas": {"score": True},
+            "radar_vista": {"ocultas": []},
             "ntfy_marcos_vigilados": ["5m", "15m"],
             "ntfy_alertar_senales": True,
             "ntfy_alertar_desaceleracion": True,
@@ -89,9 +89,9 @@ class TestNucleoMotorHorario(unittest.TestCase):
         foto_base = {"params": dict(base_params), "favoritos_ntfy": ["NVDA"]}
         firma_0 = cv.firma_notificaciones(foto_base)
 
-        # Cambios ajenos (capital, vistas, o favoritos cuando nadie usa "Solo favoritos") -> misma firma
+        # Cambios ajenos (capital, columnas a la vista, o favoritos cuando nadie usa "Solo favoritos") -> misma firma
         foto_ajena = {
-            "params": {**base_params, "capital": 99000.0, "vistas": {"score": False}},
+            "params": {**base_params, "capital": 99000.0, "radar_vista": {"ocultas": ["SL"]}},
             "favoritos_ntfy": ["NVDA", "AAPL", "MSFT"],
         }
         self.assertEqual(cv.firma_notificaciones(foto_ajena), firma_0)
@@ -186,7 +186,7 @@ class TestNucleoMotorHorario(unittest.TestCase):
         self.assertEqual(fe.estilo_de_marco("15m"), "Day Trading")
 
         # Claves de UI/notificaciones presentes en CLAVES_IGNORAR_EVAL
-        for k in ("vistas", "ntfy_activo", "ntfy_tema", "config_por_marco", "eval_por_marco", "ntfy_por_marco"):
+        for k in ("radar_vista", "ntfy_activo", "ntfy_tema", "config_por_marco", "eval_por_marco", "ntfy_por_marco"):
             self.assertIn(k, fe.CLAVES_IGNORAR_EVAL)
         # Claves de evaluación NO están en CLAVES_IGNORAR_EVAL
         for k in ("umbral_veredicto", "marco", "tickers", "filtro_anti_chasing"):

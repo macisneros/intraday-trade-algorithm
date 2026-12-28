@@ -190,7 +190,7 @@ const VISTA = {
     filas: [
       {
         id: 'c1',
-        fila: { 'Salida NY': '09/12 14:23', Ticker: 'SKYD', 'PnL $': '+$10.00' },
+        fila: { 'Salida NY': '09/12 14:23', Ticker: 'SKYD', Marco: '5m', 'PnL $': '+$10.00' },
         estilos: {},
         detalle: {
           id: 'c1',
@@ -212,6 +212,20 @@ const VISTA = {
     favoritos: ['AAPL'],
   },
 };
+
+/** ✏️ Abre la edición de la primera operación cerrada de la tabla pulsando su fila. */
+async function abrirCerrada(user: ReturnType<typeof userEvent.setup>) {
+  const tabla = await screen.findByRole('table', { name: 'Operaciones cerradas' });
+  await user.click(within(tabla).getAllByRole('row')[1].querySelectorAll('td')[2]);
+  await screen.findByText('✏️ Editar operación cerrada');
+}
+
+/** ⚙️ Abre la gestión de una posición abierta pulsando su fila en la tabla. */
+async function abrirGestion(user: ReturnType<typeof userEvent.setup>, ticker = 'AAPL') {
+  const tabla = await screen.findByRole('table', { name: 'Posiciones abiertas' });
+  await user.click(within(tabla).getAllByText(ticker)[0]);
+  await screen.findByText('⚙️ Gestionar Posición Abierta');
+}
 
 describe('formato de posiciones', () => {
   it('convierte estilos, quita escapes y valida condiciones de cierre', () => {
@@ -256,6 +270,9 @@ describe('tablas del Diario', () => {
     expect(ids({ flt: [], ord: [{ col: 'Salida NY', asc: true }] })).toEqual(['NOV', 'DIC', 'ENE']);
     expect(ids({ flt: [{ col: 'Salida NY', op: 'contiene', val: '22/12' }], ord: [] })).toEqual(['DIC']);
     expect(ids({ flt: [{ col: 'PnL $', op: '>', val: 0 }], ord: [{ col: 'PnL $', asc: false }] })).toEqual(['NOV', 'ENE']);
+    // En las abiertas, la entrada también.
+    const abiertas = filas.map((f) => ({ id: f.id, fila: { 'Entrada NY': f.fila['Salida NY'] }, detalle: { entrada_ts: f.detalle.salida_ts } }));
+    expect(vistaDiario(abiertas, { flt: [], ord: [{ col: 'Entrada NY', asc: true }] }).map((f) => f.id)).toEqual(['NOV', 'DIC', 'ENE']);
   });
 
   it('filtra y ordena por sector, con los que no lo tienen al final', () => {
@@ -410,8 +427,8 @@ describe('PosicionesDiario', () => {
     await user.click(screen.getByRole('button', { name: 'No, súmalo' }));
     await waitFor(() => expect(cuerpo('/api/posiciones/cerradas/rellenar-capital')).toEqual({ incluye_ultimo: false }));
 
-    await user.click(screen.getByRole('button', { name: /Editar o limpiar operaciones cerradas/ }));
-    const campo = await screen.findByLabelText('Capital al cerrar ($)');
+    await abrirCerrada(user);
+    const campo = await screen.findByLabelText(/^Capital al cerrar \(\$\)/);
     expect(campo).toHaveValue('20,000');
     await user.clear(campo);
     await user.type(campo, '21000');
@@ -526,27 +543,39 @@ describe('PosicionesDiario', () => {
 
   it('con más de 150 operaciones el globo va por día y la línea las sigue dibujando todas', async () => {
     const user = userEvent.setup();
-    // 20 días con 10 cierres de $5 cada uno; el último día se metieron $100.
-    const puntos = Array.from({ length: 201 }, (_, i) => ({
+    // 20 días con 10 cierres de $5 cada uno; el último día se metieron $100 (su propio punto).
+    const puntos: Parameters<typeof CurvaGanancia>[0]['puntos'] = Array.from({ length: 201 }, (_, i) => ({
       etiqueta: i ? `#${i} AAPL` : 'Inicio',
       acumulado: i * 5,
-      capital: 20000 + i * 5,
+      capital: 20000 + i * 5 + (i > 195 ? 100 : 0),
       fecha: i ? `2026-11-${String(Math.ceil(i / 10)).padStart(2, '0')}` : undefined,
-      detalle: i ? `#${i} AAPL · PnL: +$5.00${i === 195 ? ' · Antes metiste o ajustaste +$100.00' : ''}` : 'Inicio del periodo',
+      detalle: i ? `#${i} AAPL · PnL: +$5.00` : 'Inicio del periodo',
     }));
+    puntos.splice(196, 0, { etiqueta: '💵 Depósito', acumulado: 975, capital: 21075, fecha: '2026-11-20', detalle: '💵 Depósito: +$100.00', movimiento: 100 });
     const { container } = render(
       <MantineProvider forceColorScheme="dark">
         <CurvaGanancia puntos={puntos} />
       </MantineProvider>,
     );
     expect(screen.getAllByTestId('punto-curva')).toHaveLength(21);
-    expect(container.querySelector('path[fill="none"]')?.getAttribute('d')?.match(/[ML]/g)).toHaveLength(201);
+    expect(container.querySelector('path[fill="none"]')?.getAttribute('d')?.match(/[ML]/g)).toHaveLength(202);
     await user.hover(screen.getAllByTestId('punto-curva')[20]);
-    expect(await screen.findByText('Capital: $21,000.00')).toBeInTheDocument();
+    expect(await screen.findByText('Capital: $21,100.00')).toBeInTheDocument();
     expect(screen.getByText('20 nov 26: 10 operaciones, +$50.00')).toBeInTheDocument();
     expect(screen.getByText('#191 AAPL: +$5.00')).toBeInTheDocument();
     expect(screen.getByText('y 2 más')).toBeInTheDocument();
-    expect(screen.getByText('Antes metiste o ajustaste +$100.00')).toBeInTheDocument();
+    expect(screen.getByText('💵 Depósito: +$100.00')).toBeInTheDocument();
+  });
+
+  it('si no se ganó ni se perdió nada, la curva va por el centro y no pegada arriba', () => {
+    const punto = (etiqueta: string) => ({ etiqueta, acumulado: 0, capital: 22768.72, detalle: etiqueta, fecha: '2026-12-25' });
+    const { container } = render(
+      <MantineProvider>
+        <CurvaGanancia puntos={[punto('Inicio'), punto('#1 SNDK')] as never} />
+      </MantineProvider>,
+    );
+    expect(screen.getAllByText('$22,768.72')).toHaveLength(1);
+    expect(container.querySelector('path[stroke]')?.getAttribute('d')).toBe('M78.0,102.0 L888.0,102.0');
   });
 
   it('con años de operaciones el globo va por semana y después por mes', async () => {
@@ -593,10 +622,15 @@ describe('PosicionesDiario', () => {
     );
     expect(await screen.findByText(/Ninguna operación cerrada cumple/)).toBeInTheDocument();
     expect(screen.getByText('0 de 1 operaciones')).toBeInTheDocument();
-    expect(screen.getByText(/Seleccionar todas las 0/)).toBeInTheDocument(); // Borrar en lote respeta el filtro de la tabla.
     await user.click(screen.getByRole('button', { name: 'Quitar filtro 1' }));
     const tabla = await screen.findByRole('table', { name: 'Operaciones cerradas' });
+    // La casilla de la cabecera marca las de la tabla, y sale lo que se puede hacer con todas.
+    await user.click(screen.getByLabelText('Seleccionar todas en Operaciones cerradas'));
+    expect(screen.getByText('☑️ 1 operación(es) marcada(s)')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Desmarcar' }));
+    expect(screen.queryByText(/operación\(es\) marcada/)).toBeNull();
     expect(tabla).toHaveTextContent('SKYD');
+    expect(within(tabla).queryByText('Marco')).toBeNull(); // Solo está en el menú.
     expect(within(tabla).queryByRole('button')).not.toBeInTheDocument();
     const abiertas = screen.getByRole('table', { name: 'Posiciones abiertas' });
     expect(within(abiertas).queryByRole('button')).not.toBeInTheDocument();
@@ -608,8 +642,12 @@ describe('PosicionesDiario', () => {
       await user.keyboard('{Escape}');
       return textos;
     };
-    expect(await opciones('Columna de filtro (pos_cerradas)')).not.toContain('Ticker');
-    expect(await opciones('Columna de orden (pos_cerradas)')).toContain('Ticker');
+    const paraFiltrar = await opciones('Columna de filtro (pos_cerradas)');
+    expect(paraFiltrar).not.toContain('Ticker');
+    expect(paraFiltrar).toContain('Marco');
+    const paraOrdenar = await opciones('Columna de orden (pos_cerradas)');
+    expect(paraOrdenar).toContain('Ticker');
+    expect(paraOrdenar).not.toContain('Marco');
   });
 
   it('↩️ lo borrado se puede devolver desde el aviso y, al volver, desde el título', async () => {
@@ -633,8 +671,7 @@ describe('PosicionesDiario', () => {
     const pintar = () => render(<MantineProvider forceColorScheme="dark"><PosicionesDiario /></MantineProvider>);
     const { unmount } = pintar();
     // Desde «Gestionar Posición Abierta»: el botón va en su mismo aviso.
-    await user.click(await screen.findByRole('textbox', { name: 'Selecciona una posición abierta:' }));
-    await user.click(await screen.findByText(/AAPL · LONG/));
+    await abrirGestion(user);
     await user.click(screen.getByRole('button', { name: '🗑️ Eliminar' }));
     await user.click(screen.getByRole('button', { name: 'Confirmar borrado' }));
     expect(await screen.findByText(/🗑️ Borraste AAPL/)).toBeInTheDocument();
@@ -675,7 +712,9 @@ describe('PosicionesDiario', () => {
       ).toBe(true),
     );
 
-    // Flat EOD con confirmación
+    // Flat EOD con confirmación: sale al marcar todas las filas
+    expect(screen.queryByRole('button', { name: /Cerrar todas las abiertas/ })).toBeNull();
+    await user.click(screen.getByLabelText('Seleccionar todas en Posiciones abiertas'));
     const btnEod = screen.getByRole('button', { name: /Cerrar todas las abiertas \(2\)/ });
     expect(btnEod).toBeDisabled();
     await user.click(screen.getByLabelText(/Confirmo cerrar 2 posición\(es\) abierta\(s\)/));
@@ -728,6 +767,7 @@ describe('PosicionesDiario', () => {
     );
     const { rerender } = render(con('5m'));
     await screen.findByRole('table', { name: 'Posiciones abiertas' });
+    await userEvent.setup().click(screen.getByLabelText('Seleccionar todas en Posiciones abiertas'));
     for (const m of ['5m', '4h', '15m', '1D', '1h', '1W']) {
       rerender(con(m));
       expect(screen.queryAllByRole('button', { name: /Cerrar todas las abiertas/ })).toHaveLength(m.endsWith('m') || m === '1h' ? 1 : 0);
@@ -741,8 +781,9 @@ describe('PosicionesDiario', () => {
         <PosicionesDiario />
       </MantineProvider>,
     );
-    await screen.findByText('➕ Registrar Nueva Posición');
-    await user.click(screen.getByText('➕ Registrar Nueva Posición'));
+    // El «+» junto al título abre el pop-up.
+    await user.click(await screen.findByRole('button', { name: 'Registrar nueva posición' }));
+    expect(await screen.findByText('➕ Registrar Nueva Posición')).toBeInTheDocument();
     await user.click(screen.getByLabelText('Entrada manual (ticker y fecha/hora)'));
     await user.click(screen.getByLabelText(/Marcar como posición Ficticia/));
     await user.type(screen.getByLabelText('Ticker'), 'PLTR');
@@ -762,6 +803,9 @@ describe('PosicionesDiario', () => {
       expect(body.ficticia).toBe(true);
       expect(body.monto_usd).toBeGreaterThan(0);
     });
+    // Registrada: el pop-up se cierra y el aviso sale arriba, en la sección.
+    expect(await screen.findByText('✅ Posición registrada')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('➕ Registrar Nueva Posición')).toBeNull());
   });
 
   describe('💾 elegir portafolio guardado', () => {
@@ -785,7 +829,7 @@ describe('PosicionesDiario', () => {
       conPortafolios();
       const user = userEvent.setup();
       render(<MantineProvider forceColorScheme="dark"><PosicionesDiario /></MantineProvider>);
-      await user.click(await screen.findByText('➕ Registrar Nueva Posición'));
+      await user.click(await screen.findByRole('button', { name: 'Registrar nueva posición' }));
       await user.click(screen.getByLabelText('Entrada manual (ticker y fecha/hora)'));
       const ticker = screen.getByLabelText('Ticker');
       // Sin activo, o con uno que no está en ningún portafolio, no sale.
@@ -828,8 +872,7 @@ describe('PosicionesDiario', () => {
       conPortafolios();
       const user = userEvent.setup();
       render(<MantineProvider forceColorScheme="dark"><PosicionesDiario /></MantineProvider>);
-      await user.click(await screen.findByRole('textbox', { name: 'Selecciona una posición abierta:' }));
-      await user.click(await screen.findByText(/AAPL · LONG/));
+      await abrirGestion(user);
       const campo = screen.getAllByRole('textbox', { name: etiqueta })[0];
       expect(campo).toHaveValue('💾 p1 · Máximo ratio de Sharpe');
       await user.click(screen.getByRole('button', { name: '💾 Actualizar' }));
@@ -851,9 +894,8 @@ describe('PosicionesDiario', () => {
     );
     const user = userEvent.setup();
     render(<MantineProvider forceColorScheme="dark"><PosicionesDiario /></MantineProvider>);
-    const selector = await screen.findByRole('textbox', { name: 'Selecciona una posición abierta:' });
-    await user.click(selector);
-    await user.click(await screen.findByText(/AAPL · LONG/));
+    await abrirGestion(user);
+    const selector = screen.getByText('⚙️ Gestionar Posición Abierta');
     const cerrar = () => screen.getByRole('button', { name: /Cerrar (parcial )?AAPL/ });
     const enSuSitio = (texto: string) => {
       const aviso = screen.getByText(texto); // Una sola vez.
@@ -867,8 +909,8 @@ describe('PosicionesDiario', () => {
     await user.click(cerrar());
     await screen.findByText('Ya no tienes esas acciones.');
     enSuSitio('Ya no tienes esas acciones.');
-    await user.click(selector);
-    await user.click(await screen.findByText('— Ninguna posición seleccionada —'));
+    // Volver a pulsar su fila la cierra, y con ella el aviso.
+    await user.click(within(screen.getByRole('table', { name: 'Posiciones abiertas' })).getAllByText('AAPL')[0]);
     expect(screen.queryByText('Ya no tienes esas acciones.')).toBeNull();
   });
 
@@ -879,7 +921,7 @@ describe('PosicionesDiario', () => {
         <PosicionesDiario />
       </MantineProvider>,
     );
-    await user.click(await screen.findByText('➕ Registrar Nueva Posición'));
+    await user.click(await screen.findByRole('button', { name: 'Registrar nueva posición' }));
     await user.click(screen.getByLabelText('Entrada manual (ticker y fecha/hora)'));
     await user.click(screen.getByLabelText(/Marcar como posición Ficticia/));
     await user.type(screen.getByLabelText('Ticker'), 'PLTR');
@@ -912,8 +954,12 @@ describe('PosicionesDiario', () => {
         <PosicionesDiario />
       </MantineProvider>,
     );
-    await screen.findByText('🛠️ Editar o limpiar operaciones cerradas');
-    await user.click(screen.getByText('🛠️ Editar o limpiar operaciones cerradas'));
+    // Pulsar la fila abre su edición y volver a pulsarla la cierra.
+    await abrirCerrada(user);
+    const fila = within(screen.getByRole('table', { name: 'Operaciones cerradas' })).getAllByRole('row')[1];
+    await user.click(fila.querySelectorAll('td')[2]);
+    expect(screen.queryByText('✏️ Editar operación cerrada')).toBeNull();
+    await abrirCerrada(user);
 
     const inputNota = screen.getByLabelText('Nota');
     await user.clear(inputNota);
@@ -945,11 +991,12 @@ describe('PosicionesDiario', () => {
         <PosicionesDiario />
       </MantineProvider>,
     );
-    await screen.findByText('⚙️ Gestionar Posición Abierta');
-
-    // Seleccionar AAPL en el selector de Gestionar Posición Abierta
-    await user.click(screen.getByRole('textbox', { name: 'Selecciona una posición abierta:' }));
-    await user.click(await screen.findByText(/AAPL · LONG/));
+    // Abrir la gestión de AAPL pulsando su fila; volver a pulsarla la cierra.
+    await abrirGestion(user);
+    const tabla = screen.getByRole('table', { name: 'Posiciones abiertas' });
+    await user.click(within(tabla).getAllByText('AAPL')[0]);
+    expect(screen.queryByText('⚙️ Gestionar Posición Abierta')).toBeNull();
+    await abrirGestion(user);
 
     // Activar condiciones de cierre y guardar con Actualizar
     const cbCond = screen.getAllByLabelText(/Activar cierre por condiciones del motor Warren/)[0];
@@ -974,9 +1021,7 @@ describe('PosicionesDiario', () => {
     const user = userEvent.setup();
     const ver = (n: number) => <MantineProvider forceColorScheme="dark"><PosicionesDiario versionAjustes={n} /></MantineProvider>;
     const r = render(ver(0));
-    await screen.findByText('⚙️ Gestionar Posición Abierta');
-    await user.click(screen.getByRole('textbox', { name: 'Selecciona una posición abierta:' }));
-    await user.click(await screen.findByText(/AAPL · LONG/));
+    await abrirGestion(user);
     const casilla = () => screen.getAllByLabelText(/Activar cierre por condiciones del motor Warren/)[0];
     await user.click(casilla());
     const lecturas = () => fetchMock.mock.calls.filter(([u]) => String(u).startsWith('/api/posiciones/vista')).length;
@@ -1049,6 +1094,72 @@ describe('PosicionesDiario', () => {
     const ultima = () => String(fetchMock.mock.calls.filter(([u]) => String(u).startsWith('/api/posiciones/vista')).at(-1)?.[0]);
     await waitFor(() => expect(ultima()).toContain('portafolio=p1'));
     expect(JSON.parse(window.localStorage.getItem('warren.posiciones') ?? '{}').portafolio).toBe('p1');
+  });
+
+  it('alterna entre las operaciones y los portafolios cerrados, donde siempre hay uno elegido', async () => {
+    const user = userEvent.setup();
+    const original = fetchMock.getMockImplementation()!;
+    let cerrados: unknown[] = [];
+    fetchMock.mockImplementation(async (...a: Parameters<typeof original>) => {
+      if (String(a[0]).includes('/como-va')) return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      const r = (await original(...a)) as Response;
+      if (!String(a[0]).startsWith('/api/posiciones/vista')) return r;
+      const c = await r.json();
+      return new Response(JSON.stringify({ ...c, diario: { ...c.diario, portafolios_cerrados: cerrados } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    const pantalla = (
+      <MantineProvider forceColorScheme="dark">
+        <PosicionesDiario />
+      </MantineProvider>
+    );
+    const operaciones = () => screen.queryByRole('table', { name: 'Operaciones cerradas' });
+    const portafolios = () => screen.queryByRole('table', { name: 'Portafolios cerrados' });
+    const { unmount } = render(pantalla);
+    await screen.findByRole('table', { name: 'Operaciones cerradas' });
+    expect(screen.queryByRole('radio', { name: 'Portafolios' })).toBeNull(); // Sin ninguno no hay portafolios que ver.
+    expect(screen.getByRole('radio', { name: 'Depósitos y retiros' })).toBeInTheDocument();
+    unmount();
+    const uno = { id: 'p1', nombre: 'Uno', cerrado: '2026-12-23T10:00:00-05:00', desde: '2026-11-03', hasta: '2026-12-22', dias: 49, capital: 10000, ganancia: 640, operaciones: 7, ganadoras: 5, perdedoras: 2 };
+    // El primero no tiene operaciones en el Diario: también se puede elegir (aquí se empieza por el que se pulsó).
+    window.localStorage.setItem('warren.posiciones.portafolio', JSON.stringify('p1'));
+    window.localStorage.setItem('warren.posiciones', JSON.stringify({ tipo: 'Solo reales', motivos: ['TP'] }));
+    cerrados = [{ ...uno, id: 'p0', nombre: 'Vacío', desde: null, dias: null, ganancia: null, operaciones: 0 }, uno, { ...uno, id: 'p2', nombre: 'Dos' }];
+    render(pantalla);
+    await screen.findByRole('table', { name: 'Operaciones cerradas' });
+    expect(portafolios()).toBeNull();
+    const consulta = () => new URL(String(fetchMock.mock.calls.filter(([u]) => String(u).startsWith('/api/posiciones/vista')).at(-1)?.[0]), 'http://x').searchParams;
+    const ultima = () => consulta().get('portafolio');
+    expect(ultima()).toBeNull();
+    await user.click(screen.getByRole('radio', { name: 'Portafolios' }));
+    expect(portafolios()).toBeInTheDocument();
+    expect(operaciones()).toBeNull();
+    expect(screen.getByRole('button', { name: 'Uno', pressed: true })).toBeInTheDocument();
+    await waitFor(() => expect(ultima()).toBe('p1'));
+    // Los filtros son de las operaciones: aquí ni salen ni cuentan.
+    expect(screen.queryByRole('textbox', { name: 'Tipo de operación:' })).toBeNull();
+    expect(consulta().get('tipo')).toBe('Todas');
+    expect(consulta().getAll('motivos')).toEqual([]);
+    await user.dblClick(screen.getByRole('button', { name: 'Dos' }));
+    expect(screen.getByRole('button', { name: 'Dos', pressed: true })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Uno', pressed: false })).toBeInTheDocument();
+    await waitFor(() => expect(ultima()).toBe('p2'));
+    // Al recargar la página sigue ahí, y lo pide de primeras.
+    cleanup();
+    fetchMock.mockClear();
+    render(pantalla);
+    expect(await screen.findByRole('button', { name: 'Dos', pressed: true })).toBeInTheDocument();
+    const vistas = fetchMock.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith('/api/posiciones/vista'));
+    expect(vistas.every((u) => u.includes('portafolio=p2'))).toBe(true);
+    // Las operaciones siguen con su propio filtro.
+    await user.click(screen.getByRole('radio', { name: 'Operaciones' }));
+    expect(operaciones()).toBeInTheDocument();
+    await waitFor(() => expect(ultima()).toBeNull());
+    expect(screen.getByRole('textbox', { name: 'Tipo de operación:' })).toHaveValue('Solo reales');
+    expect(consulta().get('tipo')).toBe('Solo reales');
+    expect(JSON.parse(window.localStorage.getItem('warren.posiciones') ?? '{}').portafolio ?? '').toBe('');
   });
 
   it('recuerda los filtros del Diario de cuando iban por separado', () => {

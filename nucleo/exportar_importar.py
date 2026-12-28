@@ -1,8 +1,8 @@
 """📦 Pasar la información de la app de una instancia a otra con un solo CSV (`seccion,clave,valor`).
 
 Al exportar y al importar se elige qué partes. Las listas (operaciones, señales, Chunckies, alertas, eventos, capturas y avisos) se
-combinan: se añade lo que falta y lo que ya había se queda. Los ajustes se reemplazan, y con los activos y favoritos se elige
-si añadirlos o reemplazarlos. Con las operaciones se elige si lo que ganaron o perdieron se suma al capital de aquí, y el
+combinan: se añade lo que falta y lo que ya había se queda. Los ajustes se reemplazan, y con los activos y con los favoritos, cada
+uno por su lado, se elige si añadirlos o reemplazarlos. Con las operaciones se elige si lo que ganaron o perdieron se suma al capital de aquí, y el
 capital del archivo es una parte más; si no se trae, la curva se recalcula con el de aquí. Todo se puede deshacer hasta la
 siguiente importación, aunque se reinicie la app, y lo que cambies después de importar se queda.
 
@@ -30,14 +30,18 @@ from nucleo import (
     ajustes_presets,
     capital_cuenta,
     capturas_portafolio,
+    columnas_radar,
     config_escritura,
     config_persistencia,
     config_por_marco,
     eventos_macro,
     historial_notificaciones,
     motor_estado,
+    movimientos_capital,
+    pares,
     ticker_cache_disco,
 )
+from nucleo.esquema_heatmaps_macro import con_menu_de_mapas, menu_desde_filtros_hm
 from nucleo.presets_manager import SECCIONES_PRESET, PresetManager
 from nucleo.seguimiento_portafolio import MARCOS_LARGOS
 from positions_manager import TZ_NY, PositionManager
@@ -51,7 +55,8 @@ SECCIONES: dict[str, str] = {
     "operaciones": "💼 Posiciones abiertas",
     "diario": "📒 Diario de operaciones cerradas",
     "capital": "💰 Capital de la cuenta",
-    "activos": "📡 Activos en Radar y favoritos",
+    "activos": "📡 Activos en Radar",
+    "favoritos": "⭐ Favoritos",
     "ajustes": "⚙️ Ajustes",
     "chunckies": "🧩 Chunckies",
     "alertas": "🎯 Alertas de precio",
@@ -168,6 +173,7 @@ _UNIDADES = {
     "operaciones": ("operación", "operaciones"),
     "diario": ("operación", "operaciones"),
     "activos": ("activo", "activos"),
+    "favoritos": ("favorito", "favoritos"),
     "chunckies": ("Chunckie", "Chunckies"),
     "alertas": ("alerta", "alertas"),
     "eventos": ("evento", "eventos"),
@@ -186,11 +192,16 @@ def _filas_exportar(elegidas: set[str]) -> dict[str, list[tuple[str, str, str]]]
         for p in posiciones:
             sec = "operaciones" if _raiz(p) in abiertas else "diario"
             partes.setdefault(sec, []).append(("posicion", p["id"], _json(p)))
+    if "diario" in elegidas:
+        # 💵 Los depósitos y retiros van con el Diario, donde se ven.
+        partes["diario"] = partes.get("diario", []) + [("movimiento", m["id"], _json(m)) for m in movimientos_capital.listar()]
 
     cfg = config_persistencia.cargar_configuracion()
     mapa = _mapa_config(cfg)
     partes["capital"] = [("capital", "capital", mapa.get("capital", ""))]
-    partes["activos"] = [("activos", k, mapa.get(k, "")) for k in _CLAVES_ACTIVOS]
+    partes["activos"] = [("activos", "tickers", mapa.get("tickers", ""))]
+    if favoritos := mapa.get("favoritos_ejecucion"):
+        partes["favoritos"] = [("activos", "favoritos_ejecucion", favoritos)]
     listas = ticker_cache_disco._leer_payload_cache_disco().get("listas_ui")
     if isinstance(listas, dict):
         partes["activos"] += [("lista", str(k), _json(v)) for k, v in listas.items() if isinstance(v, dict)]
@@ -254,10 +265,10 @@ def partes_exportables() -> list[dict]:
     for sec, filas in partes.items():
         n, enlazadas = len(filas), 0
         if sec in ("operaciones", "diario"):
-            grupos = _por_operacion([json.loads(v) for _, _, v in filas])
+            grupos = _por_operacion([json.loads(v) for t, _, v in filas if t == "posicion"])
             n, enlazadas = len(grupos), _enlaces(list(grupos.values()), guardados)
-        elif sec == "activos":
-            n = len([t for t in dict((k, v) for s, k, v in filas if s == "activos")["tickers"].split(",") if t.strip()])
+        elif sec in ("activos", "favoritos"):
+            n = len([t for t in filas[0][2].split(",") if t.strip()])
         todo = medida(sec, n, filas)
         parte = {"id": sec, "etiqueta": SECCIONES[sec], **todo}
         if enlazadas:
@@ -315,8 +326,8 @@ def _leer(texto: str) -> dict[str, list[tuple[str, str]]]:
 
 
 def _objetos(datos: dict, seccion: str) -> list[tuple[str, dict]]:
-    pares = ((k, _leer_objeto(v)) for k, v in datos.get(seccion) or [])
-    return [(k, o) for k, o in pares if o is not None]
+    leidos = ((k, _leer_objeto(v)) for k, v in datos.get(seccion) or [])
+    return [(k, o) for k, o in leidos if o is not None]
 
 
 def _datos_danados(datos: dict) -> int:
@@ -324,6 +335,7 @@ def _datos_danados(datos: dict) -> int:
     malas = sum(_leer_objeto(v) is None for s in ("lista", "chunckie", "alerta", "evento", "notificacion") for _, v in datos.get(s) or [])
     malas += sum(_posicion_valida(_leer_objeto(v) or {}) is None for _, v in datos.get("posicion") or [])
     malas += sum(not capturas_portafolio.valida(_leer_objeto(v) or {}) for _, v in datos.get("portafolio") or [])
+    malas += sum(not movimientos_capital.valido(_leer_objeto(v)) for _, v in datos.get("movimiento") or [])
     return malas + sum(not _senal_valida(_leer_objeto(v) or {}) for _, v in datos.get("senal") or [])
 
 
@@ -407,8 +419,8 @@ def _huella(grupo: dict[str, dict]) -> tuple:
     return tuple(
         sorted(
             (
-                p["ticker"], p["direccion"], str(bool(p.get("ficticia"))), p["estado"], round(p["cantidad"], 4),
-                round(p["precio_entrada"], 2), dia(p["entrada_ts"]), round(p.get("precio_salida") or 0.0, 2), dia(p.get("salida_ts")),
+                p["ticker"], p["direccion"], str(bool(p.get("ficticia"))), p["estado"], pares.redondear_cantidad(p["cantidad"], p["ticker"]),
+                pares.redondear(p["precio_entrada"], p["ticker"]), dia(p["entrada_ts"]), pares.redondear(p.get("precio_salida") or 0.0, p["ticker"]), dia(p.get("salida_ts")),
             )
             for p in grupo.values()
         )
@@ -506,6 +518,13 @@ def _plan_ajustes(datos: dict, mapa: dict[str, str]) -> dict[str, str]:
     cambios = {
         k: v for k, v in datos.get("ajuste") or [] if k in mapa and _es_ajuste(k) and _texto_sin_secretos(v) == v
     }
+    antes = dict(datos.get("ajuste") or [])
+    if columnas_radar.CLAVE not in antes and antes.get("vistas"):
+        # De una versión en la que las columnas del Radar se elegían por bloques.
+        if (vistas := _leer_objeto(antes["vistas"])) is None:
+            raise ErrorImportacion("Los ajustes del archivo están dañados.")
+        vistas["ocultar_favoritos"] = antes.get("ocultar_favoritos") == "True"
+        cambios[columnas_radar.CLAVE] = _json(columnas_radar.desde_vistas(vistas))
     for k, v in cambios.items():
         # Un ajuste cortado se leería como vacío y borraría los de aquí.
         if v[:1] in ("{", "[") or mapa[k][:1] in ("{", "["):
@@ -519,7 +538,12 @@ def _plan_ajustes(datos: dict, mapa: dict[str, str]) -> dict[str, str]:
         return {}
     try:
         # Con los valores ya normalizados: lo que esta versión no acepte no cuenta como cambio.
-        final = _mapa_config(config_persistencia.configuracion_desde_mapa({**mapa, **cambios}))
+        final_cfg = config_persistencia.configuracion_desde_mapa({**mapa, **cambios})
+        if "hm_orden_metricas" in cambios and "tc_mapas_calor" not in cambios:
+            # De una versión en la que los mapas de calor tenían sus propios filtros.
+            final_cfg["tc_mapas_calor"] = menu_desde_filtros_hm(final_cfg)
+            cambios["tc_mapas_calor"] = ""
+        final = _mapa_config(final_cfg)
     except Exception as exc:
         raise ErrorImportacion("El archivo tiene un ajuste con un valor que no es válido.") from exc
     return {k: final[k] for k in cambios if _texto_sin_secretos(final[k]) != _texto_sin_secretos(mapa[k])}
@@ -529,31 +553,33 @@ def _lista(texto: str) -> list[str]:
     return list(dict.fromkeys(t for t in (x.strip().upper() for x in texto.split(",")) if t))
 
 
+def _tickers_del_archivo(datos: dict, clave: str) -> list[str] | None:
+    """Los de esa lista, o None si el archivo no la trae."""
+    return next(([t for t in _lista(v) if _TICKER.match(t)] for k, v in datos.get("activos") or [] if k == clave), None)
+
+
+def _juntar(modo: str, mios: list[str], vienen: list[str]) -> list[str]:
+    """«anadir» deja los de aquí en su orden y pone detrás los que faltan."""
+    return list(dict.fromkeys([*mios, *vienen])) if modo == "anadir" else vienen
+
+
+def _entran_y_salen(mios: list[str], final: list[str]) -> str:
+    entran, salen = len(set(final) - set(mios)), len(set(mios) - set(final))
+    partes = [f"{verbo}{'n' if n > 1 else ''} {n}" for verbo, n in (("entra", entran), ("sale", salen)) if n]
+    return " y ".join(partes).capitalize()
+
+
 def _plan_activos(datos: dict, mapa: dict[str, str], modo: str) -> dict:
-    """Radar, favoritos y listas del gráfico. «anadir» deja los de aquí en su orden y pone detrás los que faltan."""
-
-    def juntar(mios: list[str], vienen: list[str]) -> list[str]:
-        return list(dict.fromkeys([*mios, *vienen])) if modo == "anadir" else vienen
-
-    vienen = {k: [t for t in _lista(v) if _TICKER.match(t)] for k, v in datos.get("activos") or [] if k in _CLAVES_ACTIVOS}
-    cambios, movs = {}, []
-    for k, nombre in zip(_CLAVES_ACTIVOS, ("Activos", "Favoritos")):
-        # Un archivo sin activos no vacía tu Radar; los favoritos sí se pueden quedar sin ninguno.
-        if k not in vienen or (k == "tickers" and not vienen[k]):
-            continue
-        mios = _lista(mapa.get(k, ""))
-        final = juntar(mios, vienen[k])
-        if k == "favoritos_ejecucion" and "tickers" in cambios:
-            # Un favorito que no está en el Radar no se ve: no se queda guardado.
-            quedan, estaban = set(_lista(cambios["tickers"])), set(_lista(mapa.get("tickers", "")))
-            final = [t for t in final if t in quedan and (t in estaban or t in vienen[k])]
-        if final == mios:
-            continue
-        cambios[k] = ", ".join(final)
-        entran, salen = len(set(final) - set(mios)), len(set(mios) - set(final))
-        partes = [f"entran {entran}" if entran else "", f"salen {salen}" if salen else ""]
-        if any(partes):
-            movs.append(f"{nombre}: {' y '.join(x for x in partes if x)}")
+    """Radar y listas del gráfico. `favoritos`: cómo quedan los de aquí si no se traen los del archivo (el que sale del Radar
+    deja de serlo)."""
+    mios, favoritos = _lista(mapa.get("tickers", "")), _lista(mapa.get("favoritos_ejecucion", ""))
+    # Un archivo sin activos no vacía tu Radar.
+    vienen = _tickers_del_archivo(datos, "tickers")
+    final = _juntar(modo, mios, vienen) if vienen else mios
+    cambios = {"tickers": ", ".join(final)} if final != mios else {}
+    n = len({*favoritos} & {*mios} - {*final})
+    # Uno que quedó guardado sin estar en el Radar tampoco aparece como favorito porque ahora llegue el activo.
+    quedan = [t for t in favoritos if (t in final) == (t in mios)]
     actuales = ticker_cache_disco._leer_payload_cache_disco().get("listas_ui")
     actuales = actuales if isinstance(actuales, dict) else {}
     listas = {}
@@ -562,16 +588,39 @@ def _plan_activos(datos: dict, mapa: dict[str, str], modo: str) -> dict:
         tickers = [t for t in normalizar(obj.get("tickers") or []) if _TICKER.match(t)]
         mia = actuales.get(nombre) if isinstance(actuales.get(nombre), dict) else {}
         limpia = {
-            "tickers": juntar(normalizar(mia.get("tickers") or []), tickers),
+            "tickers": _juntar(modo, normalizar(mia.get("tickers") or []), tickers),
             "activo": str((mia.get("activo") if modo == "anadir" else "") or obj.get("activo") or "").strip().upper(),
         }
         if nombre and tickers and mia != limpia:
             listas[nombre] = limpia
     if cambios or listas:
-        detalle = " · ".join(movs) or "Cambia el orden o la lista del gráfico"
+        detalle = _entran_y_salen(mios, final) or "Cambia el orden o la lista del gráfico"
     else:
         detalle = "Ya los tienes todos" if modo == "anadir" else "Ya son los mismos"
-    return {"cambios": cambios, "listas": listas, "detalle": detalle}
+    return {
+        "cambios": cambios,
+        "listas": listas,
+        "detalle": detalle,
+        "favoritos": {"favoritos_ejecucion": ", ".join(quedan)} if quedan != favoritos else {},
+        "sin_favoritos": _plural(n, "deja de ser favorito", "dejan de ser favoritos") if n else "",
+    }
+
+
+def _plan_favoritos(datos: dict, mapa: dict[str, str], modo: str, radar: dict | None = None) -> dict:
+    """`radar`: el plan de los activos, si también se traen. Un favorito que no está en el Radar no se ve: no se guarda."""
+    antes, mios = set(_lista(mapa.get("tickers", ""))), _lista(mapa.get("favoritos_ejecucion", ""))
+    quedan = set(_lista(((radar or {}).get("cambios") or {}).get("tickers", mapa.get("tickers", ""))))
+    vienen = _tickers_del_archivo(datos, "favoritos_ejecucion") or []
+    caben = [t for t in vienen if t in quedan]
+    final = _juntar(modo, [t for t in mios if (t in quedan) == (t in antes)], caben)
+    fuera = len(vienen) - len(caben)
+    detalle = _entran_y_salen(mios, final) or ("Cambia el orden" if final != mios else "")
+    if fuera:
+        detalle = " · ".join([*([detalle] if detalle else []), _plural(fuera, "no está en tu Radar", "no están en tu Radar")])
+    return {
+        "cambios": {"favoritos_ejecucion": ", ".join(final)} if final != mios else {},
+        "detalle": detalle or ("Ya los tienes todos" if modo == "anadir" else "Ya son los mismos"),
+    }
 
 
 def _plan_capital(datos: dict, mapa: dict[str, str]) -> float | None:
@@ -593,7 +642,7 @@ def _plan_chunckies(datos: dict) -> dict[str, dict]:
             continue
         info = {
             "secciones": secs,
-            "datos": {k: v for k, v in _sin_secretos(obj["datos"]).items() if k in claves},
+            "datos": {k: v for k, v in columnas_radar.en_chunckie(con_menu_de_mapas(secs, _sin_secretos(obj["datos"]))).items() if k in claves},
             "actualizado_en": str(obj.get("actualizado_en") or "").strip(),
         }
         final, n = nombre, 1
@@ -738,8 +787,11 @@ def _planes(datos: dict, precios_de: PreciosDe | None = None, secciones: set[str
         planes.update(_plan_operaciones(datos, PositionManager.cargar_posiciones(), float(planes["cfg"].get("capital") or 0.0)))
     if pide("capital"):
         planes["capital"] = _plan_capital(datos, mapa)
-    if pide("activos"):
+    if pide("activos") or pide("favoritos"):
         planes["activos"] = {m: _plan_activos(datos, mapa, m) for m in MODOS_ACTIVOS}
+        # Según se traigan o no los activos, y cómo.
+        radares = {None: None, **planes["activos"]}
+        planes["favoritos"] = {r: {m: _plan_favoritos(datos, mapa, m, plan) for m in MODOS_ACTIVOS} for r, plan in radares.items()}
     if pide("ajustes"):
         try:
             planes["ajustes"] = _plan_ajustes(datos, mapa)
@@ -758,6 +810,7 @@ def _planes(datos: dict, precios_de: PreciosDe | None = None, secciones: set[str
     if pide("portafolios"):
         vienen = [c for _, c in _objetos(datos, "portafolio")]
         planes["portafolios"] = (len(vienen), capturas_portafolio.las_que_faltan(vienen))
+        planes["portafolios_archivo"] = vienen
     if pide("notificaciones"):
         vienen = [n for _, n in _objetos(datos, "notificacion")]
         planes["notificaciones"] = (len(vienen), historial_notificaciones.las_que_faltan(vienen))
@@ -795,6 +848,11 @@ def _propone_capital_del_archivo(planes: dict) -> bool:
     return not planes["cierres_aqui"] or bool(_cierres_que_suman(planes, ("operaciones", "diario")))
 
 
+def _movimientos_del_archivo(datos: dict) -> list[dict]:
+    """💵 Depósitos y retiros que trae el archivo (no tocan el capital al importarlos: el capital viaja aparte)."""
+    return [o for _, o in _objetos(datos, "movimiento") if movimientos_capital.valido(o)]
+
+
 def _resumen(planes: dict, datos: dict) -> list[dict]:
     """Una línea por parte que trae el archivo, con lo que cambiaría aquí."""
     filas: list[dict] = []
@@ -829,7 +887,14 @@ def _resumen(planes: dict, datos: dict) -> list[dict]:
         p = planes[sec]
         n, suman = len(p["al_dia"]), _cierres_que_suman(planes, (sec,))
         extra = _plural(n, "se pone al día", "se ponen al día") if n else ""
-        suma(sec, p["total"], len(p["nuevas"]), extra, p["distintas"], p["repetidas"], _avisos_capital(planes, p, suman))
+        total = p["total"]
+        if sec == "diario":
+            movs = _movimientos_del_archivo(datos)
+            hay = {m["id"] for m in movimientos_capital.listar()}
+            if nuevos := [m for m in movs if m["id"] not in hay]:
+                extra = " · ".join(x for x in (extra, _plural(len(nuevos), "depósito o retiro nuevo", "depósitos o retiros nuevos")) if x)
+            total = total or len(movs)
+        suma(sec, total, len(p["nuevas"]), extra, p["distintas"], p["repetidas"], _avisos_capital(planes, p, suman))
         if suman:
             filas[-1]["suma"] = _resultado(planes, suman)
         if enlazadas := _enlaces(p["con_portafolio"], {c["id"] for c in planes["portafolios"][1]}):
@@ -841,12 +906,22 @@ def _resumen(planes: dict, datos: dict) -> list[dict]:
         if cambia and n:
             detalle += f" · no cuenta {_plural(n, 'cierre', 'cierres')} de aquí"
         fila("capital", detalle, cambia, cambia and _propone_capital_del_archivo(planes))
-    act = planes["activos"]
-    if datos.get("activos"):
+    # Aquí se elige entre añadir y reemplazar: qué pasaría con cada una. Se propone añadir.
+    act, con_activos = planes["activos"], False
+    if datos.get("lista") or _tickers_del_archivo(datos, "tickers") is not None:
         cambia = {m: bool(a["cambios"] or a["listas"]) for m, a in act.items()}
-        # Aquí se elige entre añadir y reemplazar: qué pasaría con cada una. Se propone añadir.
-        modos = {m: {"detalle": a["detalle"], "cambia": cambia[m]} for m, a in act.items()}
-        fila("activos", act["reemplazar"]["detalle"], any(cambia.values()), cambia["anadir"], modos=modos)
+        modos = {m: {"detalle": a["detalle"], "cambia": cambia[m], "sin_favoritos": a["sin_favoritos"]} for m, a in act.items()}
+        con_activos = cambia["anadir"]
+        fila("activos", act["reemplazar"]["detalle"], any(cambia.values()), con_activos, modos=modos)
+    if _tickers_del_archivo(datos, "favoritos_ejecucion") is not None:
+        solos, *juntos = [
+            {m: {"detalle": f["detalle"], "cambia": bool(f["cambios"])} for m, f in planes["favoritos"][r].items()}
+            for r in (None, *MODOS_ACTIVOS)
+        ]
+        propuesta = (juntos[0] if con_activos else solos)["anadir"]
+        cambia_alguno = any(x["cambia"] for d in (solos, *juntos) for x in d.values())
+        extra = {"modos": solos, "con_activos": dict(zip(MODOS_ACTIVOS, juntos))}
+        fila("favoritos", propuesta["detalle"], cambia_alguno, propuesta["cambia"], **extra)
     if planes["ajustes"] is None:
         fila("ajustes", "Están dañados en el archivo: se quedan los tuyos", False)
     elif datos.get("ajuste"):
@@ -858,7 +933,9 @@ def _resumen(planes: dict, datos: dict) -> list[dict]:
     ev, se = planes["eventos"], planes["senales"]
     suma("eventos", len(_objetos(datos, "evento")), len(ev["nuevos"]), distintas=ev["distintas"])
     suma("senales", se["total"], len(se["nuevas"]), distintas=se["distintas"])
-    suma("portafolios", planes["portafolios"][0], len(planes["portafolios"][1]))
+    recordadas = capturas_portafolio.memoria_que_falta(planes.get("portafolios_archivo") or [])
+    suma("portafolios", planes["portafolios"][0], len(planes["portafolios"][1]),
+         extra=f"{_plural(recordadas, 'operación borrada que recuerdan', 'operaciones borradas que recuerdan')} y aquí no" if recordadas else "")  # fmt: skip
     suma("notificaciones", planes["notificaciones"][0], len(planes["notificaciones"][1]))
     orden = list(SECCIONES)
     return sorted(filas, key=lambda f: orden.index(f["id"]))
@@ -892,9 +969,10 @@ def importar(
     precios_de: PreciosDe | None = None,
     modo_activos: str = "anadir",
     sumar_capital: bool = False,
+    modo_favoritos: str = "anadir",
 ) -> dict:
     """Trae solo esas partes del archivo. `precios_de(tickers)` da los últimos precios (alertas de precio).
-    `modo_activos`: «anadir» los activos y favoritos a los de aquí o «reemplazar» los de aquí.
+    `modo_activos` y `modo_favoritos`: «anadir» los del archivo a los de aquí o «reemplazar» los de aquí.
     `sumar_capital`: sumar al de aquí lo que ganaron o perdieron las operaciones que entran (si no se trae el del archivo)."""
     elegidas = {s for s in secciones if s in SECCIONES}
     if not elegidas:
@@ -904,9 +982,15 @@ def importar(
         # Se comprueba todo el archivo antes de escribir nada.
         planes = _planes(datos, precios_de, elegidas)
         if "activos" in planes:
-            planes["activos"] = planes["activos"][modo_activos]
+            act = planes["activos"][modo_activos] if "activos" in elegidas else {}
+            favoritos = act.get("favoritos") or {}
+            if "favoritos" in elegidas:
+                favoritos = planes["favoritos"][modo_activos if act else None][modo_favoritos]["cambios"]
+            planes["activos"] = {"cambios": {**(act.get("cambios") or {}), **favoritos}, "listas": act.get("listas")}
         hecho: dict = {"operaciones": {}, "senales": [], "notificaciones": [], "chunckies": {}, "config": {}, "listas": {}}
-        hecho.update(portafolios=[], borradas=capital_cuenta.borradas(), desde=datetime.now(TZ_NY).isoformat())
+        hecho.update(portafolios=[], movimientos=[], borradas=capital_cuenta.borradas(), desde=datetime.now(TZ_NY).isoformat())
+        # 🧠 Lo que ya recordaba cada portafolio: al deshacer, solo se olvida lo que llegó o se recordó después.
+        hecho.update(memoria=capturas_portafolio.ids_en_memoria(), memoria_traida={})
         partes = hecho["partes"] = ", ".join(etiqueta.split(" ", 1)[1] for s, etiqueta in SECCIONES.items() if s in elegidas)
         if planes.get("capital") is not None and abs(planes["capital"] - float(planes["cfg"].get("capital") or 0.0)) < 0.005:
             planes["capital"] = None  # Ya es el mismo.
@@ -921,6 +1005,8 @@ def importar(
         with _recordando(hecho):
             if elegidas & {"operaciones", "diario"}:
                 _importar_operaciones(datos, elegidas, hecho, sumar=None if reemplaza_capital else sumar)
+            if "diario" in elegidas:
+                hecho["movimientos"] = movimientos_capital.importar(_movimientos_del_archivo(datos))
             nuevas = planes["senales"]["nuevas"] if "senales" in elegidas else []
             if nuevas:
                 with SignalHistoryManager.bloqueo_historial():
@@ -930,6 +1016,8 @@ def importar(
                 hecho["senales"] = [s["id"] for s in nuevas]
             if "portafolios" in elegidas:
                 hecho["portafolios"] = capturas_portafolio.importar(planes["portafolios"][1])
+                # Los que ya estaban aquí reciben lo que el archivo recuerda de ellos y aquí no.
+                hecho["memoria_traida"] = capturas_portafolio.juntar_memoria(planes.get("portafolios_archivo") or [])
             # Uno cerrado no puede tener nada abierto.
             capturas_portafolio.reabrir(*(p["portafolio_id"] for p in PositionManager.cargar_posiciones() if p.get("portafolio_id") and p["estado"] == "ABIERTA"))
             if "notificaciones" in elegidas:
@@ -1090,7 +1178,7 @@ def _leer_deshacer() -> dict | None:
     except (OSError, ValueError, TypeError):
         return None
     # Lo demás solo sirve para deshacer esto.
-    return d if any(v for k, v in d.items() if k not in ("desde", "borradas", "partes")) else None
+    return d if any(v for k, v in d.items() if k not in ("desde", "borradas", "partes", "memoria")) else None
 
 
 def pendiente_de_deshacer() -> dict | None:
@@ -1154,6 +1242,10 @@ def _deshacer_operaciones(d: dict) -> bool:
         if resto and not a_mano:
             capital_cuenta._sumar_a_config(resto)
         capital_cuenta.recuperar_borradas(d["borradas"], ids, olvidadas=movido)
+        # 🧠 Las importadas que borraste después dejan también la memoria de su portafolio (con la versión de antes, si la había).
+        capturas_portafolio.olvidar(
+            ids, salvo=d.get("memoria"), volver={i: p for x in fuera for g in (x["antes"],) for i, p in g.items() if i in ids}
+        )
         return not movido or bool(resto and a_mano)
 
 
@@ -1170,6 +1262,8 @@ def deshacer() -> dict:
         SignalHistoryManager.eliminar_senales_por_id(d["senales"])
         historial_notificaciones.borrar(*d["notificaciones"])
         capturas_portafolio.borrar(*d["portafolios"])
+        capturas_portafolio.olvidar({i for v in (d.get("memoria_traida") or {}).values() for i in v}, salvo=d.get("memoria"))
+        movimientos_capital.quitar(*(d.get("movimientos") or []))
         if d["chunckies"]:
             with ajustes_presets._LOCK:
                 mios = PresetManager.cargar_presets()
@@ -1181,6 +1275,10 @@ def deshacer() -> dict:
             k: x["antes"] if ahora[k] == x["puesto"] else _volver_texto(k, *(x.get("fijados") or (x["antes"], x["puesto"])), ahora[k])
             for k, x in d["config"].items()
         }
+        if "tickers" in vuelta and "favoritos_ejecucion" not in vuelta:
+            # Los que marcaste después entre los que se van dejan de ser favoritos, como al quitarlos del Radar.
+            se_van = set(_lista(ahora["tickers"])) - set(_lista(vuelta["tickers"]))
+            vuelta["favoritos_ejecucion"] = ", ".join(t for t in _lista(ahora["favoritos_ejecucion"]) if t not in se_van)
         tocados = any(ahora[k] != x["puesto"] for k, x in d["config"].items())
 
         def quitar(cfg: dict) -> None:

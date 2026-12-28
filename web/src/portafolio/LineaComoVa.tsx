@@ -1,5 +1,6 @@
 import { Text, Tooltip } from '@mantine/core';
 import type { ComoVa } from '../api/tipos';
+import { cuantasTexto } from '../util/pares';
 
 // Lo que se quedaría en 0.0 va sin signo de pérdida.
 const pct = (v: number) => `${v > -0.05 ? '+' : '-'}${Math.abs(v).toFixed(1)} %`;
@@ -46,22 +47,9 @@ export function ResumenComoVa({ va, objetivo }: { va: ComoVa | undefined; objeti
   );
 }
 
-/** Lo que ya vendiste de cada activo, junto. */
-function Ventas({ ventas }: { ventas: NonNullable<NonNullable<ComoVa['real']>['ventas']> }) {
-  return (
-    <Text size="sm">
-      🧾 Ya vendiste{' '}
-      {ventas.map((v, i) => (
-        <span key={`${v.ticker}${v.venta}`}>
-          {i ? ' · ' : ''}
-          {v.acciones} {v.acciones === 1 ? 'acción' : 'acciones'} de {v.ticker}
-          {v.venta ? ' (en corto)' : ''}: {v.usd < 0 ? 'perdiste' : 'ganaste'} <Cifra v={v.usd}>{`$${Math.abs(v.usd).toFixed(2)}`}</Cifra>
-        </span>
-      ))}
-      . Cada venta, en el Diario de Posiciones.
-    </Text>
-  );
-}
+/** Lo que ya vendiste de cada activo: «LLY: vendiste 20.5 acciones, -$14.04». */
+const venta = (v: NonNullable<NonNullable<ComoVa['real']>['ventas']>[number]) =>
+  `${v.ticker}: ${v.venta ? 'recompraste' : 'vendiste'} ${cuantasTexto(v.acciones, v.ticker)}, ${Math.abs(v.usd) < 0.005 ? '' : v.usd > 0 ? '+' : '-'}$${Math.abs(v.usd).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 const MESES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 
@@ -86,9 +74,12 @@ function mesesAntes(meses: { mes: string; pct: number }[]): string[] {
   return anos.map((a) => `${a}: ${meses.filter((m) => m.mes.startsWith(a)).map((m) => `${MESES[Number(m.mes.slice(5)) - 1]} ${pct(m.pct)}`).join(' · ')}`);
 }
 
-/** Dentro del portafolio: tu rentabilidad (de dónde sale, en su globo), la de este mes y la de este año. Cada una solo sale
+/** Dentro del portafolio, junto a su capital: tu rentabilidad (de dónde sale, también activo por activo, en su globo), la de este mes y la de este año. Cada una solo sale
  * cuando ya hay otro mes u otro año: antes diría lo mismo que el total. */
-function Rentabilidad({ real, cerrado }: { real: NonNullable<ComoVa['real']>; cerrado: boolean }) {
+export function Rentabilidad({ va, cerrado }: { va: ComoVa | undefined; cerrado: boolean }) {
+  const real = va?.real;
+  // Hasta reiniciar la app, el servidor de antes no manda estas dos cifras.
+  if (!real || real.vendido === undefined) return null;
   const { meses = [], anos = [] } = real;
   const n = cerrado ? 0 : 1;
   return (
@@ -100,6 +91,7 @@ function Rentabilidad({ real, cerrado }: { real: NonNullable<ComoVa['real']>; ce
               {real.cerradas ? `${usd(real.vendido)} al vender` : 'Aún no has vendido nada'}
               {real.abiertas ? ` · ${usd(real.abierto)} en las abiertas` : ' · No queda nada abierto'}
             </div>
+            {real.ventas?.map((v) => <div key={`${v.ticker}${v.venta}`}>{venta(v)}</div>)}
             Lo ganado o perdido sobre el capital del portafolio. Lo de las ventas ya es tuyo y se suma solo al dinero con el que trabaja; lo de las abiertas cambia con el precio hasta que las vendas. Sin dividendos ni comisiones.
           </>
         }
@@ -118,19 +110,8 @@ function Rentabilidad({ real, cerrado }: { real: NonNullable<ComoVa['real']>; ce
   );
 }
 
-export function DetalleComoVa({ va, objetivo, cerrado = false }: { va: ComoVa | undefined; objetivo?: string; cerrado?: boolean }) {
-  return (
-    <>
-      {/* Hasta reiniciar la app, el servidor de antes no manda estas dos cifras. */}
-      {va?.real && va.real.vendido !== undefined ? <Rentabilidad real={va.real} cerrado={cerrado} /> : null}
-      {va?.real?.ventas?.length ? <Ventas ventas={va.real.ventas} /> : null}
-      <DelReparto va={va} objetivo={objetivo} />
-    </>
-  );
-}
-
 /** El reparto tal como se guardó, para compararlo con lo tuyo. */
-function DelReparto({ va, objetivo }: { va: ComoVa | undefined; objetivo?: string }) {
+export function DelReparto({ va, objetivo }: { va: ComoVa | undefined; objetivo?: string }) {
   const plan = va?.plan;
   if (!plan?.dias) return null; // Hasta el siguiente cierre de la bolsa no hay nada que contar.
   return (

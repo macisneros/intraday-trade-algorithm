@@ -5,6 +5,7 @@
  */
 import type { CSSProperties } from 'react';
 import type { FilaRadar } from '../api/tipos';
+import { clasePar, textoPrecio } from '../util/pares';
 
 type Valor = FilaRadar[string];
 
@@ -134,6 +135,16 @@ export function estiloCelda(
     default:
       return {};
   }
+}
+
+const COLS_PRECIO = new Set(['Precio', 'Precio al capturar', 'SL', 'TP', 'ATR', 'VWAP', 'EMA_9', 'EMA_21']);
+
+/** Una celda de una tabla de activos: los precios de criptos y divisas, con sus decimales. */
+export function celdaDe(fila: FilaRadar, columna: string, formato: string | null | undefined): string {
+  const [v, tk] = [fila[columna], String(fila.Ticker ?? '')];
+  if (typeof v !== 'number' || !Number.isFinite(v) || !COLS_PRECIO.has(columna) || !clasePar(tk)) return formatearCelda(v, formato);
+  // El ATR es una distancia: con los decimales del precio, si está.
+  return textoPrecio(v, tk, typeof fila.Precio === 'number' ? fila.Precio : null).replace('$', formato?.startsWith('$') ? '$' : '');
 }
 
 /** Aplica los formatos tipo printf de `st.column_config` usados en la tabla ("%.2f", "$%.2f", "%+.2f ATR"). */

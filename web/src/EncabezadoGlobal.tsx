@@ -1,13 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Badge, Button, Group, Stack, Text } from '@mantine/core';
-import { obtenerEstadoGlobal, refrescarDatosAhoraApi } from './api/cliente';
+import { createPortal } from 'react-dom';
+import { Alert, Badge, Button, Group, Stack, Text, Tooltip } from '@mantine/core';
+import { actualizarEstadoReplay, obtenerEstadoGlobal, refrescarDatosAhoraApi } from './api/cliente';
 import type { EstadoGlobalResponse } from './api/tipos';
 import { useEventosWs } from './api/useEventosWs';
 import { BarraReplay } from './BarraReplay';
+import { useMarcoGlobal } from './marco/useMarcoGlobal';
 import { renderAyuda } from './radar/AyudaMarkdown';
+import { iniciarBloqueoUi, terminarAlCalmarse } from './util/bloqueoUi';
+import { useHayCapaBloqueo } from './util/useHayCapaBloqueo';
 
 interface Props {
   versionAjustes: number;
+  /** Modo avanzado: ofrece entrar en ⏪ Modo Replay. */
+  conReplay?: boolean;
+  /** Dónde va su botón: en la fila del marco, junto a 📱 y 🌐. */
+  huecoReplay?: HTMLElement | null;
   onRefrescado: () => void;
   onIrAPosiciones: () => void;
 }
@@ -56,11 +64,14 @@ function calcularProximoCierre(ahoraSeg: number, intervaloSeg: number, bufferSeg
  * Barra de estado global + botón de refresco manual (cuando auto_refresh está apagado) +
  * banners transversales (límite de pérdida diaria, alertas de posiciones abiertas y riesgo simultáneo).
  */
-export function EncabezadoGlobal({ versionAjustes, onRefrescado, onIrAPosiciones }: Props) {
+export function EncabezadoGlobal({ versionAjustes, conReplay = false, huecoReplay = null, onRefrescado, onIrAPosiciones }: Props) {
   const [estado, setEstado] = useState<EstadoGlobalResponse | null>(null);
   const [ahoraSeg, setAhoraSeg] = useState(() => Date.now() / 1000);
   const [refrescando, setRefrescando] = useState(false);
   const [msgRefresco, setMsgRefresco] = useState<string | null>(null);
+  const { marco } = useMarcoGlobal();
+  const hayCapaBloqueo = useHayCapaBloqueo();
+  const [errorReplay, setErrorReplay] = useState<string | null>(null);
 
   // Solo en Replay las tablas esperan a esta barra (necesita el Cuadro entero).
   const enReplayRef = useRef(false);
@@ -124,9 +135,27 @@ export function EncabezadoGlobal({ versionAjustes, onRefrescado, onIrAPosiciones
     }
   };
 
+  // Empieza en la vela en la que lo dejaste la última vez o, si nunca lo usaste, en la última. Las pestañas y los
+  // selectores de la cabecera quedan bloqueados hasta que las pantallas cargan esa vela.
+  const entrarEnReplay = async () => {
+    setErrorReplay(null);
+    const finBloqueo = iniciarBloqueoUi('⏪ Activando el Modo Replay…');
+    try {
+      await actualizarEstadoReplay({ modo_replay: true, marco });
+      window.dispatchEvent(new CustomEvent('warren:replay-cambiado'));
+      await cargar();
+      onRefrescado();
+    } catch (e) {
+      setErrorReplay(e instanceof Error ? e.message : 'No se pudo activar el Modo Replay.');
+    } finally {
+      terminarAlCalmarse(finBloqueo);
+    }
+  };
+
   if (!estado) return null;
 
   const lim = estado.limite_diario ?? {};
+  const ofrecerReplay = conReplay && !estado.modo_replay;
   const mostrarRefrescoManual = !estado.auto_refresh && !estado.modo_replay;
   const prox = calcularProximoCierre(
     ahoraSeg,
@@ -140,8 +169,30 @@ export function EncabezadoGlobal({ versionAjustes, onRefrescado, onIrAPosiciones
       : 'Pausado';
   const desfase = estado.desfase_velas_5m ?? 0;
 
+  const botonReplay = ofrecerReplay ? (
+    <>
+      {errorReplay ? (
+        <Text size="xs" c="red" role="alert">
+          ⚠️ {errorReplay}
+        </Text>
+      ) : null}
+      <Tooltip
+        label="Lleva toda la app a una fecha pasada, sin ver lo que vino después, para practicar vela a vela. Las notificaciones y la grabación en vivo quedan en pausa."
+        multiline
+        w={300}
+        withArrow
+        openDelay={400}
+      >
+        <Button size="xs" h={30} px="sm" variant="default" disabled={hayCapaBloqueo} onClick={() => void entrarEnReplay()}>
+          ⏪ Replay
+        </Button>
+      </Tooltip>
+    </>
+  ) : null;
+
   return (
     <Stack gap="xs">
+      {huecoReplay ? createPortal(botonReplay, huecoReplay) : botonReplay}
       <Group justify="space-between" align="center" wrap="wrap" gap="xs">
         <Group gap="xs" wrap="wrap" align="center">
           {!(estado.motor.activo && estado.motor.sano) && (

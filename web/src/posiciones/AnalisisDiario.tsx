@@ -334,7 +334,8 @@ export function AnalisisDiario({ est, capital }: { est: EstadisticasDiario | nul
       </SimpleGrid>
 
       <Accordion variant="contained">
-        <Accordion.Item value="analisis">
+        {/* Siempre con el gris que Mantine solo pone al abrirla o al pasar el ratón. */}
+        <Accordion.Item value="analisis" bg="var(--item-filled-color)">
           <Accordion.Control>📊 Análisis del diario (por hora, día, dirección, señal, MFE/MAE…)</Accordion.Control>
           <Accordion.Panel>
             <Stack gap="sm">

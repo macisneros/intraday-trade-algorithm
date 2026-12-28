@@ -22,6 +22,9 @@ import type { AvisoSalidaEscalonada, DetallePosAbierta, FiltrosDiario, VistaPosi
 import { useEventosWs } from '../api/useEventosWs';
 import { nivelAviso, notaSalida } from '../posiciones/formato';
 import { CurvaGanancia } from '../posiciones/CurvaGanancia';
+import { CampoCantidad } from '../util/CampoCantidad';
+import { cabenPar, cambioUsd, campoPrecio, clasePar, cuantasTexto, nombreTamano, pasoPrecio, textoCantidadPar, textoPrecio } from '../util/pares';
+import { useRecargaVisible } from '../util/pestanaActiva';
 
 /**
  * 💼 Mis operaciones (modo básico): lo abierto con un botón «Cerrar» y el resultado de lo cerrado en
@@ -48,7 +51,8 @@ const usd = (n: number | null | undefined) =>
     ? '—'
     : `${n < 0 ? '-' : ''}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-const acciones = (n: number) => `${Number(n.toFixed(4))} ${n === 1 ? 'acción' : 'acciones'}`;
+/** Un precio de ese activo. */
+const px = (n: number | null | undefined, ticker: string) => (n != null && clasePar(ticker) ? textoPrecio(n, ticker) : usd(n));
 
 const conSigno = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '—' : `${n > 0 ? '+' : ''}${usd(n)}`);
 
@@ -95,6 +99,7 @@ export interface PosParaCerrar {
   cantidad: number;
   precio_entrada: number;
   precio_actual?: number | null;
+  cambio_usd?: number | null;
 }
 
 const destinoStop = (a: AvisoSalidaEscalonada) => (a.nivel === '2R' ? '+1R' : 'breakeven');
@@ -143,7 +148,7 @@ function AvisoSalida({ aviso, onCerrarParte }: { aviso: AvisoSalidaEscalonada; o
               openDelay={250}
             >
               <Button size="xs" color="teal" disabled={enviando} onClick={onCerrarParte}>
-                💰 Cerrar {Number(aviso.acciones_vender.toFixed(4))} acc. y Stop a {destinoStop(aviso)}
+                💰 Cerrar {clasePar(aviso.ticker) ? textoCantidadPar(aviso.acciones_vender, aviso.ticker) : `${Number(aviso.acciones_vender.toFixed(4))} acc.`} y Stop a {destinoStop(aviso)}
               </Button>
             </Tooltip>
           ) : null}
@@ -169,10 +174,11 @@ function AvisoSalida({ aviso, onCerrarParte }: { aviso: AvisoSalidaEscalonada; o
   );
 }
 
+const igual = (p: DetallePosAbierta) => (clasePar(p.ticker) ? pasoPrecio(p.precio_entrada, p.ticker) / 2 : 1e-4);
 /** Stop en tu precio de entrada o mejor: si salta, ya no pierdes. */
 const stopProtegido = (p: DetallePosAbierta) =>
   p.en_breakeven ||
-  (p.sl != null && (p.direccion === 'LONG' ? p.sl >= p.precio_entrada - 1e-4 : p.sl <= p.precio_entrada + 1e-4));
+  (p.sl != null && (p.direccion === 'LONG' ? p.sl >= p.precio_entrada - igual(p) : p.sl <= p.precio_entrada + igual(p)));
 
 /** «🛡️ Stop a breakeven» en cualquier momento en que vayas ganando (sin esperar al aviso de +1R). */
 function BotonBreakeven({ pos, onError }: { pos: DetallePosAbierta; onError: (mensaje: string | null) => void }) {
@@ -193,7 +199,7 @@ function BotonBreakeven({ pos, onError }: { pos: DetallePosAbierta; onError: (me
     <Tooltip
       label={
         pos.puede_be
-          ? `Pone el Stop en tu precio de entrada (${usd(pos.precio_entrada)}): si salta, sales sin perder. Muévelo también en tu broker. Si te quedaban partes por entrar, la entrada se da por terminada.`
+          ? `Pone el Stop en tu precio de entrada (${px(pos.precio_entrada, pos.ticker)}): si salta, sales sin perder. Muévelo también en tu broker. Si te quedaban partes por entrar, la entrada se da por terminada.`
           : 'Disponible cuando vayas ganando: con el precio en tu contra, el Stop saltaría al momento.'
       }
       multiline
@@ -237,13 +243,14 @@ export function CerrarModal({
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const signo = pos.direccion === 'LONG' ? 1 : -1;
-  const resultado = (precio - pos.precio_entrada) * cantidad * signo;
+  const resultado = (precio - pos.precio_entrada) * cantidad * signo * cambioUsd(pos.ticker, precio, pos.cambio_usd);
   const quedan = pos.cantidad - cantidad;
-  const parcial = quedan > 1e-6;
-  const cantidadValida = cantidad > 0 && quedan >= -1e-6;
+  const nada = clasePar(pos.ticker) ? 1e-9 : 1e-6;
+  const parcial = quedan > nada;
+  const cantidadValida = cantidad > 0 && quedan >= -nada;
   // Fracción en acciones enteras si la posición es entera (0 = no alcanza: no se ofrece el botón).
   const fraccion = (n: number) =>
-    Number.isInteger(pos.cantidad) ? Math.floor(pos.cantidad / n) : Number((pos.cantidad / n).toFixed(4));
+    clasePar(pos.ticker) ? cabenPar(pos.cantidad / n, pos.ticker) : Number.isInteger(pos.cantidad) ? Math.floor(pos.cantidad / n) : Number((pos.cantidad / n).toFixed(4));
   const mitad = fraccion(2);
   const tercio = fraccion(3);
   const cerrar = async () => {
@@ -277,13 +284,14 @@ export function CerrarModal({
     <Modal opened onClose={onCerrar} title={`Cerrar ${pos.ticker}`} size="sm">
       <Stack gap="sm">
         <Text size="sm">
-          {pos.direccion === 'LONG' ? 'Compraste' : 'Vendiste'} {acciones(pos.cantidad)} a {usd(pos.precio_entrada)}.
+          {pos.direccion === 'LONG' ? 'Compraste' : 'Vendiste'} {cuantasTexto(pos.cantidad, pos.ticker)} a {px(pos.precio_entrada, pos.ticker)}.
         </Text>
         {soloTodo ? null : (
           <Stack gap="xs">
-            <NumberInput
-              label="Acciones que cierras"
-              description={`Tienes ${acciones(pos.cantidad)}. Pon menos para cerrar solo una parte.`}
+            <CampoCantidad
+              ticker={pos.ticker}
+              label={`${nombreTamano(pos.ticker)} que cierras`}
+              description={`Tienes ${cuantasTexto(pos.cantidad, pos.ticker)}. Pon menos para cerrar solo una parte.`}
               value={cantidad}
               min={0}
               max={pos.cantidad}
@@ -315,6 +323,7 @@ export function CerrarModal({
           min={0.01}
           step={0.01}
           decimalScale={4}
+          {...campoPrecio(pos.ticker, precio)}
           onChange={(v) => setPrecio(Number(v) || 0)}
         />
         <Text size="sm" fw={600} c={resultado >= 0 ? 'teal' : 'red'}>
@@ -322,8 +331,8 @@ export function CerrarModal({
         </Text>
         {parcial && cantidadValida ? (
           <Text size="xs" c="dimmed">
-            Te quedan {acciones(quedan)} abiertas{' '}
-            {salida ? `y su Stop pasa a ${usd(precioStop(salida))} (${destinoStop(salida)}).` : 'con el mismo Stop y objetivo.'}
+            Te quedan {cuantasTexto(quedan, pos.ticker)} abiertas{' '}
+            {salida ? `y su Stop pasa a ${px(precioStop(salida), pos.ticker)} (${destinoStop(salida)}).` : 'con el mismo Stop y objetivo.'}
           </Text>
         ) : null}
         {error ? (
@@ -336,7 +345,7 @@ export function CerrarModal({
             Cancelar
           </Button>
           <Button color={resultado >= 0 ? 'teal' : 'red'} loading={enviando} disabled={precio <= 0 || !cantidadValida} onClick={() => void cerrar()}>
-            {parcial && cantidadValida ? `Cerrar ${acciones(cantidad)}` : 'Cerrar operación'}
+            {parcial && cantidadValida ? `Cerrar ${cuantasTexto(cantidad, pos.ticker)}` : 'Cerrar operación'}
           </Button>
         </Group>
       </Stack>
@@ -371,19 +380,21 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
     return () => abortRef.current?.abort();
   }, [cargar, versionAjustes]);
 
+  // Oculta, no recarga sola: al volver a ella, una vez.
+  const siVisible = useRecargaVisible(() => void cargar());
   useEffect(() => {
-    const id = window.setInterval(() => void cargar(), REFRESCO_MS);
+    const id = window.setInterval(() => siVisible(() => void cargar()), REFRESCO_MS);
     return () => window.clearInterval(id);
-  }, [cargar]);
+  }, [cargar, siVisible]);
 
-  useEventosWs({ onCuadroActualizado: () => void cargar() });
+  useEventosWs({ onCuadroActualizado: () => siVisible(() => void cargar()) });
 
   // La pestaña sigue montada al cambiar de tab: se pone al día en cuanto abres, amplías o cierras una posición.
   useEffect(() => {
-    const onPosiciones = () => void cargar();
+    const onPosiciones = () => siVisible(() => void cargar());
     window.addEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
     return () => window.removeEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
-  }, [cargar]);
+  }, [cargar, siVisible]);
 
   const abiertas = useMemo(
     () =>
@@ -450,11 +461,11 @@ export function MisOperaciones({ versionAjustes = 0 }: { versionAjustes?: number
                   </Text>
                 </Group>
                 <Text size="sm" c="dimmed">
-                  {acciones(p.cantidad)} · entrada {usd(p.precio_entrada)} · ahora {usd(p.precio_actual)}
+                  {cuantasTexto(p.cantidad, p.ticker)} · entrada {px(p.precio_entrada, p.ticker)} · ahora {px(p.precio_actual, p.ticker)}
                 </Text>
                 <Text size="sm" c="dimmed">
-                  Stop {p.sl != null ? usd(p.sl) : 'sin definir'}
-                  {stopProtegido(p) ? ' 🛡️ sin pérdida' : ''} · Objetivo {p.tp != null ? usd(p.tp) : 'sin definir'}
+                  Stop {p.sl != null ? px(p.sl, p.ticker) : 'sin definir'}
+                  {stopProtegido(p) ? ' 🛡️ sin pérdida' : ''} · Objetivo {p.tp != null ? px(p.tp, p.ticker) : 'sin definir'}
                 </Text>
                 {p.sl == null ? (
                   <Text size="xs" c="orange">

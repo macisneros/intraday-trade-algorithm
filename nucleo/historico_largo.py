@@ -18,7 +18,7 @@ import time
 
 import pandas as pd
 
-from nucleo import calendario_resultados, motor_estado
+from nucleo import calendario_resultados, motor_estado, pares
 
 _HILOS = 4
 _ESPERA_REINTENTO_S = 5 * 60
@@ -78,7 +78,7 @@ def _bajar(ticker: str) -> pd.Series:
     """Cierres ajustados de 5 años. Con `Ticker.history` y no `yf.download`, que no admite dos descargas a la vez."""
     import yfinance as yf
 
-    df = yf.Ticker(ticker).history(period="5y", interval="1d", auto_adjust=True)
+    df = yf.Ticker(pares.yahoo(ticker)).history(period="5y", interval="1d", auto_adjust=True)
     return df["Close"] if isinstance(df, pd.DataFrame) and "Close" in df.columns else pd.Series(dtype=float)
 
 

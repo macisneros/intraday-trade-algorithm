@@ -102,6 +102,38 @@ class TestApiMigracionExtra(unittest.TestCase):
         self.assertEqual(rd.status_code, 200, rd.text)
         self.assertEqual(rd.json()["total"], 0)
 
+    def test_dias_y_horas_para_grabar_segun_los_marcos_marcados(self):
+        def velas(inicio, n, freq):
+            idx = pd.date_range(inicio, periods=n, freq=freq, tz="America/New_York")
+            return pd.DataFrame({c: 100.0 for c in ("Open", "High", "Low", "Close", "Volume")}, index=idx)
+
+        isos = {
+            "5m": list(velas("2026-12-22 09:30", 3, "5min").index),
+            "4h": list(velas("2026-12-21 09:30", 2, "4h").index) + list(velas("2026-12-22 09:30", 2, "4h").index),
+            "1D": list(velas("2026-12-18", 5, "D").index),
+        }
+        with mock.patch.object(rutas_replay, "leer_paquete_datos_vivo_seguro", return_value=(None, {"x": 1})), mock.patch.object(
+            rutas_replay, "_unir_velas_paquete", return_value={}
+        ), mock.patch("replay_engine.obtener_instantes_disponibles", side_effect=lambda _d, marco, tickers: isos.get(marco, [])):
+            def pedir(marcos):
+                r = self.client.get("/api/replay/retro/velas", params={"marcos": marcos})
+                self.assertEqual(r.status_code, 200, r.text)
+                return r.json()
+
+            solo = pedir("5m")
+            self.assertEqual(solo["fechas_disponibles"], ["2026-12-22"])
+            self.assertEqual(solo["horas_por_fecha"], {"2026-12-22": ["09:30", "09:35", "09:40"]})
+            # Los días de todos; en cada uno, las horas del más pequeño que lo tenga.
+            varios = pedir("1D,4h,5m")
+            self.assertEqual(varios["fechas_disponibles"], [f"2026-12-{d}" for d in (22, 21, 20, 19, 18)])
+            self.assertEqual(varios["horas_por_fecha"], {"2026-12-22": ["09:30", "09:35", "09:40"], "2026-12-21": ["09:30", "13:30"]})
+            self.assertEqual(varios["instantes_iso"], sorted(varios["instantes_iso"]))
+            self.assertEqual({m: v[:10] for m, v in varios["primeras"].items()}, {"5m": "2026-12-22", "4h": "2026-12-21", "1D": "2026-12-18"})
+            dia = pedir("1D")
+            self.assertFalse(dia["es_intradia"])
+            self.assertEqual(dia["horas_por_fecha"], {})
+        self.assertEqual(self.client.get("/api/replay/retro/velas", params={"marcos": "7m"}).status_code, 404)
+
     def test_grafico_cerrar_aviso_persiste_en_ticker_cache(self):
         r = self.client.post(
             "/api/grafico/avisos/cerrar",

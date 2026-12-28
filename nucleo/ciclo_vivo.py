@@ -10,18 +10,20 @@ import logging
 import time
 import types
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from nucleo import alcance_sector, motor_estado
+from nucleo import alcance_sector, motor_estado, pares
 
 TZ_NY = ZoneInfo("America/New_York")
 _log = logging.getLogger("motor")
 
 _ENTORNO_LISTO = False
 _SESION_MOTOR: dict = {}
+# Las señales de criptos y divisas se siguen aparte: van a todas horas y no deben mover la cuenta de las acciones.
+_SESION_PARES: dict = {}
 
 
 class _SesionSinInterfaz(dict):
@@ -108,7 +110,19 @@ def tickers_requeridos(params: dict, foto: dict | None = None) -> list[str]:
         }
         - {""}
     )
-    return list(dict.fromkeys(tickers + extras + _tickers_con_posicion() + alertas + ["SPY"]))
+    todos = tickers + extras + _tickers_con_posicion() + alertas
+    return list(dict.fromkeys(todos + pares.para_el_cambio(todos) + ["SPY"]))
+
+
+def pares_en_marcha(params: dict, foto: dict | None = None, ahora: datetime | None = None) -> list[str]:
+    """Las criptos y divisas que se siguen y cuyo mercado se mueve ahora: las criptos siempre; las divisas, de domingo a
+    viernes por la tarde; los futuros, en su horario y 15 minutos más, que es lo que tardan en llegar sus últimas velas."""
+    ahora = ahora or datetime.now(TZ_NY)
+
+    def _sigue(cls: str) -> bool:
+        return not pares.descansa(ahora, cls) or (pares.es_futuro(cls) and not pares.descansa(ahora - timedelta(minutes=15), cls))
+
+    return [t for t in tickers_requeridos(params, foto) if pares.clase(t) and _sigue(pares.clase(t))]
 
 
 # Respaldo de velas intradía: cuánto pueden ir por detrás de los demás activos (6 velas de 5m = 30 min).
@@ -138,7 +152,15 @@ def _completar_intradia(intra: dict, requeridos, previa: dict, config_desc: list
     nuevas = [m["5m"] for m in intra.values() if isinstance(m.get("5m"), pd.DataFrame) and not m["5m"].empty]
     if not nuevas:
         return intra
-    referencia = max(nuevas, key=lambda d: d.index[-1])
+    general = max(nuevas, key=lambda d: d.index[-1])
+
+    def _referencia(tk: str) -> pd.DataFrame:
+        # Cada activo se compara con los de su clase: de noche, las acciones van horas por detrás de las criptos.
+        suyas = [
+            m["5m"] for t, m in intra.items()
+            if pares.clase(t) == pares.clase(tk) and isinstance(m.get("5m"), pd.DataFrame) and not m["5m"].empty
+        ]
+        return max(suyas, key=lambda d: d.index[-1]) if suyas else general
 
     elegidas: dict[str, tuple[int, dict]] = {}
 
@@ -147,7 +169,7 @@ def _completar_intradia(intra: dict, requeridos, previa: dict, config_desc: list
             return
         for t in faltan:
             marcos = fuente["intra"].get(t)
-            atraso = _atraso_velas(marcos, referencia)
+            atraso = _atraso_velas(marcos, _referencia(t))
             if atraso is not None and atraso <= MAX_VELAS_RESPALDO and (t not in elegidas or atraso < elegidas[t][0]):
                 elegidas[t] = (atraso, marcos)
 
@@ -315,6 +337,7 @@ def publicar_velas_silencioso(
     datos_mtf = descargar_datos(params, mem, requeridos=requeridos, slot=None)
     if not datos_mtf:
         return {"ok": False, "n_tickers": 0, "datos_id": None}
+    pares.guardar_cambios(datos_mtf)
 
     estado_ui = dict(foto_eff.get("estado_ui") or {})
     try:
@@ -554,11 +577,16 @@ def motor_envia_alertas_precio(params: dict, tema: str) -> bool:
     )
 
 
-def _avisar_alertas_precio(notificador, foto: dict, params: dict, marco: str, datos_mtf: dict, cuadro_ind) -> int:
+def _avisar_alertas_precio(
+    notificador, foto: dict, params: dict, marco: str, datos_mtf: dict, cuadro_ind, solo: list[str] | None = None
+) -> int:
     """Alertas de precio aunque la interfaz esté cerrada. Usa la lista que guardó la interfaz; las ya
     disparadas quedan en el historial compartido y la interfaz las pasa a «disparadas»."""
     ss = notificador._sesion()
-    ss["alertas_precio_activas"] = list(params.get("alertas_precio_activas") or [])
+    ss["alertas_precio_activas"] = [
+        a for a in params.get("alertas_precio_activas") or []
+        if solo is None or str(a.get("ticker") or "").strip().upper() in solo
+    ]
     ss["alertas_precio_disparadas"] = []
     ss["alertas_pausadas_ids"] = list(foto.get("alertas_pausadas_ids") or [])
     ss["alerta_editando_id"] = foto.get("alerta_editando_id")
@@ -589,7 +617,7 @@ def navegador_sin_movil(params: dict, tema: str) -> tuple[bool, bool]:
     return senales, alertas
 
 
-def _crear_notificador(foto: dict, params: dict):
+def _crear_notificador(foto: dict, params: dict, de_pares: bool = False):
     from nucleo.notificador_ntfy import NtfyNotifierBase
 
     nav_senales, nav_alertas = navegador_sin_movil(params, str(foto.get("ntfy_tema") or ""))
@@ -620,14 +648,15 @@ def _crear_notificador(foto: dict, params: dict):
         browser_senales=nav_senales,
         browser_alertas=nav_alertas,
         navegador_en_historial=True,
-        ruta_historial=str(motor_estado.ruta_historial_ntfy_motor()),
+        ruta_historial=str(motor_estado.ruta_historial_ntfy_pares() if de_pares else motor_estado.ruta_historial_ntfy_motor()),
         ruta_historial_posiciones=str(motor_estado.ruta_historial_posiciones_movil()),
-        sesion=_SESION_MOTOR,
+        sesion=_SESION_PARES if de_pares else _SESION_MOTOR,
     )
 
 
 def _avisar_posiciones(
-    notificador, params: dict, advisor, cuadro_est, marco: str, datos_mtf: dict, foto: dict | None = None
+    notificador, params: dict, advisor, cuadro_est, marco: str, datos_mtf: dict, foto: dict | None = None,
+    solo: list[str] | None = None,
 ) -> int:
     """SL, TP, +1R, condición de salida y desaceleración de las posiciones abiertas reales. Solo avisa: no
     cierra ni modifica ninguna."""
@@ -641,6 +670,7 @@ def _avisar_posiciones(
         p
         for p in todas
         if str(p.get("estado", "")).upper() == "ABIERTA" and not p.get("ficticia")
+        and (solo is None or str(p.get("ticker") or "").strip().upper() in solo)
     ]
     if not abiertas:
         return 0
@@ -680,8 +710,67 @@ def _avisar_posiciones(
     return int(notificador.procesar_posiciones_abiertas(evaluaciones, marco=marco, estado_key=clave) or 0)
 
 
-def ejecutar_ciclo(memoria: dict) -> dict:
-    """Corre un ciclo completo. Devuelve un resumen (para el registro del motor)."""
+def _avisar_partes(notificador, params: dict, foto: dict, datos_mtf: dict, cuadros: dict) -> int:
+    """🪜 «Toca otra parte» de los portafolios guardados de 4h, 1D y 1W con su 🔔 encendido (`nucleo/aviso_partes.py`).
+    La señal de un marco que no se ha evaluado en este ciclo se calcula solo si algún portafolio la necesita."""
+    from nucleo import aviso_partes
+    from nucleo.market_service import MarketDataService
+    from positions_manager import PositionManager
+
+    marcos = list(aviso_partes.MARCOS)
+    todas = PositionManager.cargar_posiciones()
+    diarios = {t: d.get("1D") for t, d in (datos_mtf or {}).items() if isinstance(d, dict)}
+
+    def precio_de(t: str):
+        return PositionManager.precio_actual_de((datos_mtf or {}).get(t), t)
+
+    def senales_de(m: str) -> dict:
+        if m not in cuadros:
+            ev = evaluacion_de_marco(params, foto or {}, m)
+            cuadros[m] = None if ev is None else MarketDataService.construir_advisor_y_tableros(params=ev[0], datos_mtf=datos_mtf, estado_ui=ev[1])[2]
+        c = cuadros[m]
+        if not isinstance(c, pd.DataFrame) or c.empty or "Ticker" not in c.columns or "Veredicto" not in c.columns:
+            return {}
+        return dict(zip(c["Ticker"].astype(str).str.strip().str.upper(), c["Veredicto"].astype(str)))
+
+    lista = aviso_partes.avisos(marcos, todas, diarios, precio_de, senales_de, fraccionadas=bool(params.get("permitir_fraccionadas", False)))
+    return int(notificador.procesar_partes_portafolio(lista) or 0)
+
+
+def _separar_pares(cuadro, de_pares: bool, solo: list[str] | None = None):
+    """Las filas del Cuadro de criptos y divisas (solo las de `solo`, si se da), o las de los demás activos."""
+    if not isinstance(cuadro, pd.DataFrame) or cuadro.empty or "Ticker" not in cuadro.columns:
+        return cuadro
+    tks = cuadro["Ticker"].astype(str).str.strip().str.upper()
+    son = tks.map(lambda t: bool(pares.clase(t)))
+    if not de_pares and not son.any():
+        return cuadro
+    return cuadro[son & (tks.isin(solo) if solo is not None else True)] if de_pares else cuadro[~son]
+
+
+def _descargar_solo_pares(params: dict, memoria: dict, vivos: list[str], slot: int) -> tuple[dict, dict]:
+    """(velas de todos, lo que hay que publicar): las nuevas de esos pares sobre lo ya publicado de los demás activos, que
+    con la bolsa cerrada no cambia. Vacíos si Yahoo no respondió."""
+    meta = motor_estado.leer_meta_datos_vivo() or {}
+    previo = motor_estado.leer_datos_vivo(str(meta["id"])) if meta.get("id") else None
+    if not isinstance(previo, dict) or previo.get("config") != _config_descarga(params):
+        return {}, {}
+    # Memoria aparte: la de siempre es la de todos los activos.
+    propia = memoria.setdefault("pares", {})
+    if not descargar_datos(params, propia, vivos, slot=slot):
+        return {}, {}
+    desc = propia["ultima_descarga"]
+    intra = {**(previo.get("intra") or {}), **desc["intra"]}
+    diario = {**(previo.get("diario") or {}), **{t: m for t, m in desc["diario"].items() if m}}
+    publicar = {**previo, "intra": intra, "diario": diario}
+    return _unir_marcos(list(dict.fromkeys([*(previo.get("tickers") or []), *vivos])), intra, diario), publicar
+
+
+def ejecutar_ciclo(memoria: dict, solo_pares: bool = False) -> dict:
+    """Corre un ciclo completo. Devuelve un resumen (para el registro del motor).
+
+    `solo_pares`: con la bolsa cerrada, solo las criptos y divisas que se estén moviendo; de los demás activos no se
+    descarga, graba ni avisa nada."""
     from signal_history import SignalHistoryManager
     from nucleo.market_service import MarketDataService
 
@@ -700,9 +789,18 @@ def ejecutar_ciclo(memoria: dict) -> dict:
     buffer_seg = max(0, min(buffer_seg, intervalo - 1))
     slot = calcular_slot_sincronizacion(time.time(), intervalo_seg=intervalo, buffer_seg=buffer_seg)
     requeridos = tickers_requeridos(params, foto)
-    datos_mtf = descargar_datos(params, memoria, requeridos, slot=slot)
+    vivos: list[str] | None = None
+    publicado: dict = {}
+    if solo_pares:
+        vivos = pares_en_marcha(params, foto)
+        if not vivos:
+            return {"estado": "mercado_cerrado"}
+        datos_mtf, publicado = _descargar_solo_pares(params, memoria, vivos, slot)
+    else:
+        datos_mtf = descargar_datos(params, memoria, requeridos, slot=slot)
     if not datos_mtf:
         return {"estado": "sin_datos"}
+    pares.guardar_cambios(datos_mtf)
 
     estado_ui_eval = dict(foto.get("estado_ui") or {})
     advisor, cuadro_ind, cuadro_est = MarketDataService.construir_advisor_y_tableros(
@@ -727,6 +825,9 @@ def ejecutar_ciclo(memoria: dict) -> dict:
         "estado_ui": dict(foto.get("estado_ui") or {}),
         "cuadros": (advisor, cuadro_ind, cuadro_est),
     }
+    if solo_pares:
+        # La hora de descarga sigue siendo la de las acciones: con ella se sabe si les falta el último cierre.
+        paquete.update({k: publicado[k] for k in ("intra", "diario", "bloque_diario", "descargado_en") if k in publicado})
     if not motor_estado.publicar_datos_vivo(paquete):
         paquete["cuadros"] = None  # p. ej. si el asesor no se puede guardar: se publican solo las velas
         motor_estado.publicar_datos_vivo(paquete)
@@ -734,6 +835,9 @@ def ejecutar_ciclo(memoria: dict) -> dict:
     resumen = {"estado": "ok", "marco": marco, "activos": len(datos_mtf), "grabadas": 0, "ntfy": 0}
 
     if bool(params.get("grabar_senales", False)):
+        permitidos = _permitidos_para_grabar(foto, params)
+        if vivos is not None:
+            permitidos = set(vivos) if permitidos is None else {str(t).strip().upper() for t in permitidos} & set(vivos)
         try:
             resumen["grabadas"] = int(
                 SignalHistoryManager.registrar_senales_desde_cuadro(
@@ -745,7 +849,7 @@ def ejecutar_ciclo(memoria: dict) -> dict:
                     claves_suprimidas=foto.get("claves_suprimidas"),
                     params=params,
                     origen="En vivo",
-                    tickers_permitidos=_permitidos_para_grabar(foto, params),
+                    tickers_permitidos=permitidos,
                 )
                 or 0
             )
@@ -754,7 +858,7 @@ def ejecutar_ciclo(memoria: dict) -> dict:
             _log.exception("Grabación de señales con error")
 
     tema = str(foto.get("ntfy_tema") or "").strip()
-    if not _mercado_abierto_para_avisos(params):
+    if not solo_pares and not _mercado_abierto_para_avisos(params):
         # Con el mercado cerrado no se forman velas nuevas: un cambio de veredicto solo puede venir de
         # datos que Yahoo corrige o no devuelve, así que no se avisa (se sigue evaluando y publicando).
         resumen["ntfy_pausado"] = "mercado_cerrado"
@@ -763,11 +867,12 @@ def ejecutar_ciclo(memoria: dict) -> dict:
     if not tema and not (nav_senales or nav_alertas):
         return resumen
     notificador = _crear_notificador(foto, params)
+    hay_pares = any(pares.clase(t) for t in requeridos)
     # Cada aviso por separado: si uno falla, los demás se envían igual en este ciclo.
     if motor_envia_alertas_precio(params, tema) or nav_alertas:
         try:
             resumen["ntfy_alertas_precio"] = _avisar_alertas_precio(
-                notificador, foto, params, marco, datos_mtf, cuadro_ind
+                notificador, foto, params, marco, datos_mtf, cuadro_ind, vivos
             )
         except Exception:
             _log.exception("Alertas de precio (ntfy) con error")
@@ -779,6 +884,8 @@ def ejecutar_ciclo(memoria: dict) -> dict:
     resumen["ntfy_avisos"] = 0
     resumen["marcos_vigilados"] = []
     vigilados = marcos_vigilados(params)
+    # El Cuadro de cada marco ya evaluado: el aviso de partes de los portafolios lo usa para la señal.
+    cuadros: dict = {marco: cuadro_est}
     for marco_v in vigilados:
         try:
             evaluacion = evaluacion_de_marco(params, foto, marco_v)
@@ -790,6 +897,8 @@ def ejecutar_ciclo(memoria: dict) -> dict:
                 cuadro_v = cuadro_est
                 notificador_v = notificador
             else:
+                if vivos is not None:
+                    params_v = {**params_v, "tickers": [t for t in params_v.get("tickers") or [] if str(t).strip().upper() in vivos]}
                 if not params_v.get("tickers"):
                     # Con sus ajustes de notificación, ese marco no puede avisar de ningún activo.
                     continue
@@ -798,38 +907,54 @@ def ejecutar_ciclo(memoria: dict) -> dict:
                     params=params_v, datos_mtf=datos_mtf, estado_ui=estado_ui_v
                 )
             resumen["marcos_vigilados"].append(marco_v)
+            cuadros[marco_v] = cuadro_v
         except Exception:
             _log.exception("Evaluación del marco vigilado %s con error", marco_v)
             continue
-        try:
-            resumen["ntfy"] += int(
-                notificador_v.procesar_cuadro(
-                    cuadro_v,
-                    marco=marco_v,
-                    datos_mtf=datos_mtf,
-                    firma_eval=firma_v,
-                    mercado_abierto=True,
-                    marcos_vigilados=vigilados,
+        # Las acciones y los pares, cada uno con su propia cuenta de lo ya avisado.
+        partes = [] if solo_pares else [(notificador_v, _separar_pares(cuadro_v, False))]
+        if hay_pares:
+            partes.append((_crear_notificador(foto, params_v, de_pares=True), _separar_pares(cuadro_v, True, vivos)))
+        for notif, cuadro_p in partes:
+            try:
+                resumen["ntfy"] += int(
+                    notif.procesar_cuadro(
+                        cuadro_p,
+                        marco=marco_v,
+                        datos_mtf=datos_mtf,
+                        firma_eval=firma_v,
+                        # El resumen del día llega al abrir la bolsa, también el de los pares.
+                        mercado_abierto=not solo_pares,
+                        marcos_vigilados=vigilados,
+                    )
+                    or 0
                 )
-                or 0
-            )
-            notificador_v.enviar_resumen_si_toca(cuadro_v, marco_v)
-        except Exception:
-            _log.exception("Señales y resumen (ntfy) de %s con error", marco_v)
-        try:
-            resumen["ntfy_avisos"] += int(
-                notificador_v.procesar_avisos_pestana3(cuadro_v, marco=marco_v, datos_mtf=datos_mtf) or 0
-            )
-        except Exception:
-            _log.exception("Avisos de la pestaña 4 (ntfy) de %s con error", marco_v)
+                notif.enviar_resumen_si_toca(cuadro_p, marco_v)
+            except Exception:
+                _log.exception("Señales y resumen (ntfy) de %s con error", marco_v)
+            try:
+                resumen["ntfy_avisos"] += int(
+                    notif.procesar_avisos_pestana3(cuadro_p, marco=marco_v, datos_mtf=datos_mtf) or 0
+                )
+            except Exception:
+                _log.exception("Avisos de la pestaña 4 (ntfy) de %s con error", marco_v)
     try:
-        resumen["ntfy_movimientos"] = avisar_movimientos(notificador, params, datos_mtf)
+        partes_mov = [] if solo_pares else [(notificador, {t: m for t, m in datos_mtf.items() if not pares.clase(t)})]
+        if hay_pares:
+            de_pares = {t: m for t, m in datos_mtf.items() if pares.clase(t) and (vivos is None or t in vivos)}
+            partes_mov.append((_crear_notificador(foto, params, de_pares=True), de_pares))
+        resumen["ntfy_movimientos"] = sum(avisar_movimientos(n, params, d) for n, d in partes_mov)
     except Exception:
         _log.exception("Avisos de movimientos fuertes (ntfy) con error")
     try:
         resumen["ntfy_posiciones"] = _avisar_posiciones(
-            notificador, params, advisor, cuadro_est, marco, datos_mtf, foto
+            notificador, params, advisor, cuadro_est, marco, datos_mtf, foto, vivos
         )
     except Exception:
         _log.exception("Avisos de posiciones (ntfy) con error")
+    if not solo_pares:
+        try:
+            resumen["ntfy_partes"] = _avisar_partes(notificador, params, foto, datos_mtf, cuadros)
+        except Exception:
+            _log.exception("Avisos de partes de portafolios (ntfy) con error")
     return resumen

@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 from escritura_atomica import escribir_bytes_atomico
+from nucleo import canales_avisos
 
 _MOTOR_ESTADO_REV = 2
 
@@ -46,6 +47,22 @@ def ruta_foto_config() -> Path:
 def ruta_historial_ntfy_motor() -> Path:
     """Historial ntfy propio del motor (separado del de la interfaz, que lo usa el navegador)."""
     return carpeta_motor() / ".ntfy_historial_motor.json"
+
+
+def ruta_historial_ntfy_pares() -> Path:
+    """Como `ruta_historial_ntfy_motor`, de las señales de criptos y divisas, que se avisan a todas horas."""
+    ruta = ruta_historial_ntfy_motor()
+    propia = ruta.with_name(f"{ruta.stem}_pares{ruta.suffix}")
+    if not propia.exists() and ruta.exists():
+        # La primera vez parte de lo que ya se había avisado de ellos junto con las acciones, para no repetirlo.
+        for parte in ("_avisos", "_movimientos", ""):
+            previa = ruta.with_name(f"{ruta.stem}{parte}{ruta.suffix}")
+            if previa.exists():
+                try:
+                    escribir_bytes_atomico(propia.with_name(f"{propia.stem}{parte}{ruta.suffix}"), previa.read_bytes())
+                except OSError:
+                    pass
+    return propia
 
 
 def ruta_historial_posiciones_movil() -> Path:
@@ -184,6 +201,8 @@ def leer_foto_config() -> dict | None:
     try:
         foto = pickle.loads(ruta.read_bytes())
         if isinstance(foto, dict):
+            if isinstance(foto.get("params"), dict):
+                canales_avisos.emparejar(foto["params"])
             with _FOTO_CACHE_LOCK:
                 _FOTO_CACHE["clave"] = clave
                 _FOTO_CACHE["foto"] = copy.deepcopy(foto)

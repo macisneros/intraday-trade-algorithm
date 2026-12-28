@@ -1,6 +1,11 @@
-import { Button, Stack, Text, Title } from '@mantine/core';
+import { useMemo } from 'react';
+import { Alert, Button, Stack, Text, Title } from '@mantine/core';
 import type { CandidatosPortafolio as Respuesta, FilaRadar, ParametrosOptimizar, ParametrosPortafolio, PortafolioResponse } from '../api/tipos';
 import { TablaRadar } from '../radar/TablaRadar';
+import { MenuTabla } from '../tablas/MenuTabla';
+import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
+import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
+import { usePagina } from '../util/usePagina';
 import { columnasPortafolio, datoCriterio } from './formato';
 import { MarcoAnalisis } from './MarcoAnalisis';
 import { useAnalisis } from './useAnalisis';
@@ -13,6 +18,8 @@ export interface Listas {
   elegidos: Pick<ParametrosPortafolio, 'a_mano' | 'excluidos'>;
   cambiar: (nuevo: Pick<ParametrosPortafolio, 'a_mano' | 'excluidos'>) => void;
 }
+const FUERA = 'Fuera del portafolio';
+const valor = (f: FilaRadar, col: string) => f[col];
 const sin = (lista: string[], t: string) => lista.filter((x) => x !== t);
 
 function BotonFila({ texto, ticker, hecho, color, onClick }: { texto: string; ticker: string; hecho: boolean; color?: string; onClick: () => void }) {
@@ -32,30 +39,63 @@ function filasFuera(datos: PortafolioResponse, aportes: FilaRadar[]): FilaRadar[
   return [...conAporte, ...[...fuera.values()].filter((f) => !vistos.has(String(f.Ticker)))];
 }
 
+/** Con su menú de filtros y orden; sin orden puesto, el de `filasFuera`. */
 function Tabla({ datos, aportes, listas }: { datos: PortafolioResponse; aportes: FilaRadar[] | null; listas: Listas }) {
   const { elegidos, cambiar } = listas;
-  const criterios = datos.columnas_criterio ?? [];
-  const cols = ['Ticker', 'Sector', 'Por qué no está', ...criterios.map(datoCriterio), ...(aportes ? COLS_APORTE : [])];
+  const [menu, setMenu] = useEstadoMenuTabla('portafolio_fuera');
+  const [, irAPagina] = usePagina(FUERA);
+  const columnas = useMemo(
+    () => columnasPortafolio(['Ticker', 'Sector', 'Por qué no está', ...(datos.columnas_criterio ?? []).map(datoCriterio), ...(aportes ? COLS_APORTE : [])]),
+    [datos, aportes],
+  );
+  const filas = useMemo(
+    () => filasFuera(datos, aportes ?? []).map((f) => ({ ...f, ...Object.fromEntries((datos.columnas_criterio ?? []).map((k) => [datoCriterio(k), f[k]])) }) as FilaRadar),
+    [datos, aportes],
+  );
+  const vista = useMemo(() => {
+    // Lo que aún se calcula y los criterios que ya no están elegidos no tienen datos: su filtro dejaría la tabla vacía.
+    const conDato = <R extends { col: string }>(reglas: R[]) => reglas.filter((r) => filas.some((f) => (f[r.col] ?? null) !== null));
+    return aplicarFiltrosYOrden(filas, { ord: conDato(menu.ord), flt: conDato(menu.flt) }, valor);
+  }, [filas, menu]);
   return (
-    <TablaRadar
-      columnas={columnasPortafolio(cols)}
-      filas={filasFuera(datos, aportes ?? []).map((f) => ({ ...f, ...Object.fromEntries(criterios.map((k) => [datoCriterio(k), f[k]])) }) as FilaRadar)}
-      umbralEspacioPct={50}
-      umbralEspacioAtr={1.5}
-      etiqueta="Fuera del portafolio"
-      paginar
-      accion={{
-        ayuda: 'Lo mete en el portafolio, además de los que ya están. Es lo mismo que ponerlo arriba en «Añadir activos».',
-        celda: (t) => (
-          <BotonFila
-            texto="Añadir"
-            ticker={t}
-            hecho={elegidos.a_mano.includes(t)}
-            onClick={() => cambiar({ a_mano: [...sin(elegidos.a_mano, t), t], excluidos: sin(elegidos.excluidos, t) })}
-          />
-        ),
-      }}
-    />
+    <>
+      <MenuTabla
+        tablaKey="portafolio_fuera"
+        columnas={columnas}
+        filas={filas}
+        obtenerValor={valor}
+        estado={menu}
+        onChange={(m) => {
+          irAPagina(1);
+          setMenu(m);
+        }}
+      />
+      {vista.length ? (
+        <TablaRadar
+          key={JSON.stringify(menu)} // Con otros filtros u otro orden, desde la primera página.
+          columnas={columnas}
+          filas={vista}
+          umbralEspacioPct={50}
+          umbralEspacioAtr={1.5}
+          etiqueta={FUERA}
+          paginar
+          deshabilitarOrdenCabecera
+          accion={{
+            ayuda: 'Lo mete en el portafolio, además de los que ya están. Es lo mismo que ponerlo arriba en «Añadir activos».',
+            celda: (t) => (
+              <BotonFila
+                texto="Añadir"
+                ticker={t}
+                hecho={elegidos.a_mano.includes(t)}
+                onClick={() => cambiar({ a_mano: [...sin(elegidos.a_mano, t), t], excluidos: sin(elegidos.excluidos, t) })}
+              />
+            ),
+          }}
+        />
+      ) : (
+        <Alert variant="light">Ningún activo cumple los filtros actuales.</Alert>
+      )}
+    </>
   );
 }
 
@@ -81,6 +121,7 @@ function Quitar({ filas, datos, listas }: { filas: FilaRadar[]; datos: Portafoli
           umbralEspacioAtr={1.5}
           etiqueta="Podrías quitar"
           paginar
+          deshabilitarOrdenCabecera
           accion={{
             ayuda: 'Lo quita del portafolio, sin que entre otro en su sitio. Para que vuelva, bórralo arriba de «Excluir activos» o, si lo habías añadido tú, añádelo otra vez.',
             celda: (t) => (

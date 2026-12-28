@@ -2,6 +2,10 @@
 
 Van a `<carpeta del motor>/capturas_portafolio.db`. Lo de 💼 Gestión de Riesgo (capital, acciones, SL, TP y riesgo) se
 guarda siempre, con `gestion_activa` para saber si estaba encendida: apagada, es lo que habría salido con lo que tenía. Las del ⚖️ reparto óptimo llevan además su resultado y lo que se eligió. Este módulo NO importa streamlit.
+
+🧠 `memoria`: copia de las operaciones cerradas del portafolio que se borraron del Diario (`recordar`), para que lo que ganó
+o perdió con ellas no se pierda; `seguimiento_portafolio.posiciones_de` las junta con las que siguen. `resultado`: lo que
+llevaba ganado al 🏁 cerrarlo, quieto hasta reabrirlo.
 """
 from __future__ import annotations
 
@@ -15,7 +19,7 @@ import time
 import uuid
 from zoneinfo import ZoneInfo
 
-from nucleo import criterios_portafolio, motor_estado, optimizar_portafolio
+from nucleo import criterios_portafolio, estrategia_entrada, motor_estado, optimizar_portafolio
 from nucleo.portafolio_sectores import DIRECCIONES
 
 _TZ_NY = ZoneInfo("America/New_York")
@@ -111,6 +115,48 @@ def _capital_antes(v) -> dict:
     return {"capital_antes": [{"hasta": d, "capital": van[d]} for d in sorted(van)]} if van else {}
 
 
+_MAX_MEMORIA = 5000
+
+
+def _copia(p) -> dict | None:
+    """La operación cerrada tal como estaba, solo con lo que se puede guardar; None si no es una venta real válida."""
+    try:
+        valida = (
+            isinstance(p, dict)
+            and str(p["id"]).strip()
+            and str(p["ticker"]).strip()
+            and p.get("direccion") in ("LONG", "SHORT")
+            and str(p.get("estado", "")).upper() == "CERRADA"
+            and not p.get("ficticia")
+            and float(p["precio_entrada"]) > 0
+            and float(p["cantidad"]) > 0
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not valida:
+        return None
+    salida = {}
+    for k, v in p.items():
+        try:
+            json.dumps(v, allow_nan=False)
+        except (TypeError, ValueError):
+            continue
+        salida[str(k)] = v
+    return salida
+
+
+def _memoria(v) -> dict:
+    van = {c["id"]: c for c in map(_copia, v if isinstance(v, list) else []) if c}
+    return {"memoria": list(van.values())[-_MAX_MEMORIA:]} if van else {}
+
+
+def _resultado(v) -> dict:
+    try:
+        return {"resultado": v} if isinstance(v, dict) and json.dumps(v, allow_nan=False) else {}
+    except (TypeError, ValueError):
+        return {}
+
+
 def _es_partes(n) -> bool:
     return isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= MAX_PARTES
 
@@ -124,14 +170,33 @@ def _es_fecha(v) -> bool:
 
 def _partes(o: dict, tickers: set[str]) -> dict:
     """En cuántas partes se entra (no se dice si es de una vez); en `partes_activo`, los activos que llevan otras, y en
-    `partes_desde`, cuándo se eligieron las de cada uno: solo las compras de después cuentan como partes hechas."""
+    `partes_desde`, cuándo se eligieron las de cada uno: solo las compras de después cuentan como partes hechas. En
+    `vuelve_desde`, cuándo dijiste de volver a comprar cada uno: lo que vendiste antes ya no lo impide. En `partes_iguales`,
+    los que reparten lo que falta en partes iguales entre las que quedan, en vez de completar primero la parte empezada."""
     n = o.get("partes")
     n = n if _es_partes(n) else 1
     de = o.get("partes_activo")
     otras = {t: v for t, v in de.items() if t in tickers and _es_partes(v) and v != n} if isinstance(de, dict) else {}
-    cuando = o.get("partes_desde")
-    desde = {t: v for t, v in cuando.items() if t in tickers and _es_fecha(v)} if isinstance(cuando, dict) else {}
-    return {**({"partes": n} if n > 1 else {}), **({"partes_activo": otras} if otras else {}), **({"partes_desde": desde} if desde else {})}
+    fechas = {
+        k: {t: v for t, v in o[k].items() if t in tickers and _es_fecha(v)} if isinstance(o.get(k), dict) else {}
+        for k in ("partes_desde", "vuelve_desde")
+    }
+    iguales = sorted({t for t in o.get("partes_iguales") or [] if isinstance(t, str) and t in tickers}) if isinstance(o.get("partes_iguales"), list) else []
+    return {
+        **({"partes": n} if n > 1 else {}),
+        **({"partes_activo": otras} if otras else {}),
+        **{k: v for k, v in fechas.items() if v},
+        **({"partes_iguales": iguales} if iguales else {}),
+    }
+
+
+def _con_peso(o: dict) -> set[str]:
+    return {f.get("Ticker") for f in (o.get("resultado") or {}).get("filas") or [] if (f.get("Peso óptimo") or 0) >= 0.05}
+
+
+def _volver(o: dict, tickers: set[str]) -> dict:
+    ahora = datetime.now(_TZ_NY).isoformat()
+    return {**o, "vuelve_desde": {**(o.get("vuelve_desde") or {}), **{t: ahora for t in tickers}}}
 
 
 def _optimizacion(o: dict) -> dict:
@@ -218,6 +283,10 @@ def _normalizar(c: dict) -> dict | None:
         **_capital_antes(c.get("capital_antes")),
         # 🏁 Cuándo se cerró; si sigue abierto, no va.
         **({"cerrado": c["cerrado"]} if _es_fecha(c.get("cerrado")) else {}),
+        # 🏁 Lo que llevaba ganado al cerrarlo (`real` de `seguimiento_portafolio.como_va`).
+        **(_resultado(c.get("resultado")) if _es_fecha(c.get("cerrado")) else {}),
+        # 🧠 Sus operaciones cerradas que se borraron del Diario.
+        **_memoria(c.get("memoria")),
         "marco": c["marco"],
         "direccion": c["direccion"],
         "max_por_sector": maximo,
@@ -231,6 +300,10 @@ def _normalizar(c: dict) -> dict | None:
         # Las primeras capturas solo llevaban la gestión si estaba encendida.
         "gestion_activa": isinstance(g, dict) and c.get("gestion_activa") is not False,
         "optimizacion": optimizacion,
+        # ⏳ Cuándo se propone la siguiente parte de cada activo (`estrategia_entrada`); sin ella, cuando quieras.
+        **({"entrada": estrategia_entrada.normalizar(c["entrada"])} if isinstance(c.get("entrada"), dict) else {}),
+        # 🔔 Si el motor avisa cuando toca otra parte (`aviso_partes`); solo se apunta apagado.
+        **({"avisar": False} if c.get("avisar") is False else {}),
     }
 
 
@@ -330,10 +403,11 @@ def renombrar(ident: str, nombre: str) -> str | None:
     return nuevo or nombre_defecto(c)
 
 
-def cambiar_partes(ident: str, ticker: str, partes: int, en_total: bool = False) -> bool:
+def cambiar_partes(ident: str, ticker: str, partes: int, en_total: bool = False, iguales: bool = False) -> bool:
     """En cuántas partes se compra lo que falta de ese activo desde ahora o, con `en_total`, contando como hechas las compras
-    que ya lleva (sin fecha en `partes_desde`, cuentan todas). False si ya no está; ValueError si el activo no es suyo; un
-    fallo del disco se propaga."""
+    que ya lleva (sin fecha en `partes_desde`, cuentan todas). `iguales` (solo con `en_total`): lo que falta, en partes
+    iguales entre las que quedan; sin él, la siguiente completa la parte empezada. Elegirlas es querer comprarlo: lo que
+    vendiste antes ya no lo impide. False si ya no está; ValueError si el activo no es suyo; un fallo del disco se propaga."""
     with closing(_conectar()) as con, con:
         con.execute("BEGIN IMMEDIATE")
         fila = con.execute("SELECT datos FROM capturas WHERE id = ?", (ident,)).fetchone()
@@ -341,7 +415,7 @@ def cambiar_partes(ident: str, ticker: str, partes: int, en_total: bool = False)
             return False
         c = json.loads(fila[0])
         o = c.get("optimizacion") or {}
-        tickers = {f.get("Ticker") for f in (o.get("resultado") or {}).get("filas") or [] if (f.get("Peso óptimo") or 0) >= 0.05}
+        tickers = _con_peso(o)
         if ticker not in tickers or not _es_partes(partes):
             raise ValueError(f"{ticker} no está en ese portafolio o tiene un 0 % en él.")
         desde = {t: v for t, v in (o.get("partes_desde") or {}).items() if t != ticker}
@@ -349,13 +423,64 @@ def cambiar_partes(ident: str, ticker: str, partes: int, en_total: bool = False)
             desde[ticker] = datetime.now(_TZ_NY).isoformat()
         nuevas = _partes(
             {
-                **o,
+                **_volver(o, {ticker}),
                 "partes_activo": {**(o.get("partes_activo") or {}), ticker: partes},
                 "partes_desde": desde,
+                "partes_iguales": [t for t in o.get("partes_iguales") or [] if t != ticker] + ([ticker] if en_total and iguales else []),
             },
             tickers,
         )
-        c["optimizacion"] = {**{k: v for k, v in o.items() if k not in ("partes", "partes_activo", "partes_desde")}, **nuevas}
+        fuera = ("partes", "partes_activo", "partes_desde", "vuelve_desde", "partes_iguales")
+        c["optimizacion"] = {**{k: v for k, v in o.items() if k not in fuera}, **nuevas}
+        con.execute("UPDATE capturas SET datos = ? WHERE id = ?", (json.dumps(c, ensure_ascii=False, allow_nan=False), ident))
+    return True
+
+
+def volver_a_comprar(ident: str, ticker: str) -> bool:
+    """Lo que vendiste de ese activo hasta ahora deja de contar: se vuelve a proponer hasta su peso. False si ya no está;
+    ValueError si el activo no es suyo; un fallo del disco se propaga."""
+    with closing(_conectar()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        fila = con.execute("SELECT datos FROM capturas WHERE id = ?", (ident,)).fetchone()
+        if fila is None:
+            return False
+        c = json.loads(fila[0])
+        o = c.get("optimizacion") or {}
+        if ticker not in _con_peso(o):
+            raise ValueError(f"{ticker} no está en ese portafolio o tiene un 0 % en él.")
+        c["optimizacion"] = _volver(o, {ticker})
+        con.execute("UPDATE capturas SET datos = ? WHERE id = ?", (json.dumps(c, ensure_ascii=False, allow_nan=False), ident))
+    return True
+
+
+def cambiar_entrada(ident: str, entrada: dict | None, ticker: str | None = None) -> dict | None:
+    """⏳ Cuándo se propone la siguiente parte de sus activos (`estrategia_entrada`). Apunta el cambio de modo con su fecha.
+    Con `ticker`, solo la de ese activo (`entrada` None: vuelve a la general). None si ya no está; un fallo del disco se
+    propaga; un activo que no está en él con peso, ValueError."""
+    with closing(_conectar()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        fila = con.execute("SELECT datos FROM capturas WHERE id = ?", (ident,)).fetchone()
+        if fila is None:
+            return None
+        c = json.loads(fila[0])
+        if ticker is not None and ticker.strip().upper() not in _con_peso(c.get("optimizacion") or {}):
+            raise ValueError(f"{ticker} no está en ese portafolio o tiene un 0 % en él.")
+        c["entrada"] = estrategia_entrada.cambiar(c.get("entrada"), entrada, ticker=ticker)
+        con.execute("UPDATE capturas SET datos = ? WHERE id = ?", (json.dumps(c, ensure_ascii=False, allow_nan=False), ident))
+    return c["entrada"]
+
+
+def cambiar_avisos(ident: str, avisar: bool) -> bool:
+    """🔔 Si el motor avisa cuando toca la siguiente parte de sus activos. False si ya no está; un fallo del disco se propaga."""
+    with closing(_conectar()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        fila = con.execute("SELECT datos FROM capturas WHERE id = ?", (ident,)).fetchone()
+        if fila is None:
+            return False
+        c = json.loads(fila[0])
+        c.pop("avisar", None)
+        if not avisar:
+            c["avisar"] = False
         con.execute("UPDATE capturas SET datos = ? WHERE id = ?", (json.dumps(c, ensure_ascii=False, allow_nan=False), ident))
     return True
 
@@ -379,9 +504,10 @@ def cambiar_capital(ident: str, capital: float) -> bool:
     return True
 
 
-def cerrar(ident: str) -> bool:
+def cerrar(ident: str, resultado: dict | None = None) -> bool:
     """🏁 Lo da por terminado: se conserva con su resultado, pero ya no propone ni admite compras. Que no le queden posiciones
-    abiertas lo comprueba quien llama. False si ya no está; un fallo del disco se propaga."""
+    abiertas lo comprueba quien llama. `resultado`: lo que llevaba ganado, que queda quieto. False si ya no está; un fallo del
+    disco se propaga."""
     with closing(_conectar()) as con, con:
         con.execute("BEGIN IMMEDIATE")
         fila = con.execute("SELECT datos FROM capturas WHERE id = ?", (ident,)).fetchone()
@@ -390,12 +516,15 @@ def cerrar(ident: str) -> bool:
         c = json.loads(fila[0])
         if not c.get("cerrado"):
             c["cerrado"] = datetime.now(_TZ_NY).isoformat()
+            c.pop("resultado", None)
+            c.update(_resultado(resultado))
             con.execute("UPDATE capturas SET datos = ? WHERE id = ?", (json.dumps(c, ensure_ascii=False, allow_nan=False), ident))
     return True
 
 
-def reabrir(*ids: str) -> list[dict]:
-    """Los de estos que estaban cerrados vuelven a estar abiertos; devuelve cuáles. Un fallo del disco se propaga."""
+def reabrir(*ids: str, de_nuevo: bool = False) -> list[dict]:
+    """Los de estos que estaban cerrados vuelven a estar abiertos; devuelve cuáles. `de_nuevo`: lo pediste tú, para seguir con
+    él, así que vuelve a proponer sus compras aunque lo vendieras todo. Un fallo del disco se propaga."""
     vueltos = []
     if not ids:
         return vueltos
@@ -405,9 +534,177 @@ def reabrir(*ids: str) -> list[dict]:
             fila = con.execute("SELECT creada, datos FROM capturas WHERE id = ?", (ident,)).fetchone()
             c = json.loads(fila[1]) if fila else {}
             if c.pop("cerrado", None):
+                # Lo que lleva se vuelve a calcular con sus operaciones (también las de `memoria`): sigue desde ahí.
+                c.pop("resultado", None)
+                if de_nuevo and c.get("optimizacion"):
+                    c["optimizacion"] = _volver(c["optimizacion"], _con_peso(c["optimizacion"]))
                 con.execute("UPDATE capturas SET datos = ? WHERE id = ?", (json.dumps(c, ensure_ascii=False, allow_nan=False), ident))
                 vueltos.append({"id": ident, "creada": fila[0], **c})
     return vueltos
+
+
+def fijar_resultado(ident: str, resultado: dict | None) -> None:
+    """El resultado de uno cerrado, de nuevo (al corregir una de sus operaciones); None lo quita. Un fallo del disco se propaga."""
+    with closing(_conectar()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        fila = con.execute("SELECT datos FROM capturas WHERE id = ?", (ident,)).fetchone()
+        c = json.loads(fila[0]) if fila else {}
+        if not c.get("cerrado"):
+            return
+        c.pop("resultado", None)
+        c.update(_resultado(resultado))
+        con.execute("UPDATE capturas SET datos = ? WHERE id = ?", (json.dumps(c, ensure_ascii=False, allow_nan=False), ident))
+    _MEMORIA.clear()
+
+
+def recordar(posiciones: list[dict]) -> int:
+    """🧠 Antes de borrarlas del Diario: guarda una copia de las operaciones cerradas que son de un portafolio guardado, para
+    que este no pierda lo que ganó o perdió con ellas. Devuelve cuántas; un fallo del disco se propaga (mejor no borrar)."""
+    por_portafolio: dict[str, list[dict]] = {}
+    for p in posiciones:
+        if (copia := _copia(p)) and copia.get("portafolio_id"):
+            por_portafolio.setdefault(str(copia["portafolio_id"]), []).append(copia)
+    if not por_portafolio or not ruta_db().exists():
+        return 0
+    n = 0
+    with closing(_conectar()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        for ident, copias in por_portafolio.items():
+            fila = con.execute("SELECT datos FROM capturas WHERE id = ?", (ident,)).fetchone()
+            if fila is None:
+                continue
+            c = json.loads(fila[0])
+            van = {m["id"]: m for m in c.get("memoria") or []} | {m["id"]: m for m in copias}
+            c.update(_memoria(list(van.values())))
+            con.execute("UPDATE capturas SET datos = ? WHERE id = ?", (json.dumps(c, ensure_ascii=False, allow_nan=False), ident))
+            n += len(copias)
+    _MEMORIA.clear()
+    return n
+
+
+def cambiar_memoria(cambia) -> int:
+    """🧠 Aplica `cambia(copia) -> bool` (la cambia en su sitio; True si la cambió) a las copias de todos los portafolios y
+    guarda las que cambiaron. Devuelve cuántas; un fallo del disco se propaga."""
+    if not ruta_db().exists():
+        return 0
+    n = 0
+    with closing(_conectar()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        for ident, datos in con.execute("SELECT id, datos FROM capturas").fetchall():
+            c = json.loads(datos)
+            copias = [dict(m) for m in c.get("memoria") or []]
+            hechas = sum(1 for m in copias if cambia(m))
+            if hechas:
+                c.pop("memoria", None)
+                c.update(_memoria(copias))
+                con.execute("UPDATE capturas SET datos = ? WHERE id = ?", (json.dumps(c, ensure_ascii=False, allow_nan=False), ident))
+                n += hechas
+    _MEMORIA.clear()
+    return n
+
+
+def ids_en_memoria() -> dict[str, list[str]]:
+    """{portafolio: ids de las operaciones de su memoria} (vacío si no se puede leer)."""
+    try:
+        if not ruta_db().exists():
+            return {}
+        with closing(_conectar()) as con:
+            filas = con.execute("SELECT id, datos FROM capturas").fetchall()
+        return {i: [m["id"] for m in json.loads(d).get("memoria") or []] for i, d in filas if json.loads(d).get("memoria")}
+    except (*_ERRORES, ValueError):
+        return {}
+
+
+def juntar_memoria(capturas: list[dict]) -> dict[str, list[str]]:
+    """🧠 De estas capturas de otra instancia, las que ya están aquí reciben las copias de su memoria que aquí no tiene (las
+    de aquí no cambian). Devuelve {portafolio: ids añadidos}; un fallo del disco se propaga."""
+    traen = {}
+    for c in filter(None, map(_normalizar, capturas)):
+        if c.get("memoria"):
+            traen.setdefault(c["id"], []).extend(c["memoria"])
+    if not traen or not ruta_db().exists():
+        return {}
+    anadidas: dict[str, list[str]] = {}
+    with closing(_conectar()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        for ident, copias in traen.items():
+            fila = con.execute("SELECT datos FROM capturas WHERE id = ?", (ident,)).fetchone()
+            if fila is None:
+                continue
+            c = json.loads(fila[0])
+            mias = {m["id"]: m for m in c.get("memoria") or []}
+            nuevas = [m for m in copias if m["id"] not in mias]
+            if nuevas:
+                c.update(_memoria([*mias.values(), *nuevas]))
+                con.execute("UPDATE capturas SET datos = ? WHERE id = ?", (json.dumps(c, ensure_ascii=False, allow_nan=False), ident))
+                anadidas[ident] = [m["id"] for m in nuevas]
+    _MEMORIA.clear()
+    return anadidas
+
+
+def memoria_que_falta(capturas: list[dict]) -> int:
+    """Cuántas copias de la memoria de estas capturas, de las que ya están aquí, aquí no están (lo que añadiría `juntar_memoria`)."""
+    aqui = ids_en_memoria()
+    try:
+        guardados = ids_guardados() or set()
+    except Exception:
+        return 0
+    return sum(
+        len({m["id"] for m in c.get("memoria") or []} - set(aqui.get(c["id"]) or ()))
+        for c in filter(None, map(_normalizar, capturas))
+        if c["id"] in guardados
+    )
+
+
+def olvidar(ids: set[str], *, salvo: dict[str, list[str]] | None = None, volver: dict[str, dict] | None = None) -> int:
+    """🧠 Al deshacer una importación: las copias con esos ids dejan la memoria, salvo las que ya estaban en ella antes
+    (`salvo`, {portafolio: ids}); si la operación tenía aquí otra versión antes de importar (`volver`, {id: posición}), queda
+    esa. Devuelve cuántas cambiaron; un fallo del disco se propaga."""
+    if not ids or not ruta_db().exists():
+        return 0
+    salvo, volver, n = salvo or {}, volver or {}, 0
+    with closing(_conectar()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        for ident, datos in con.execute("SELECT id, datos FROM capturas").fetchall():
+            c = json.loads(datos)
+            antes, quedan = c.get("memoria") or [], []
+            for m in antes:
+                if m["id"] not in ids or m["id"] in set(salvo.get(ident) or ()):
+                    quedan.append(m)
+                elif (otra := _copia(volver.get(m["id"]))) and otra.get("portafolio_id") == ident:
+                    quedan.append(otra)
+            if quedan != antes:
+                c.pop("memoria", None)
+                c.update(_memoria(quedan))
+                con.execute("UPDATE capturas SET datos = ? WHERE id = ?", (json.dumps(c, ensure_ascii=False, allow_nan=False), ident))
+                n += 1
+    _MEMORIA.clear()
+    return n
+
+
+# {id: copias}, con la firma del archivo con la que se leyó: se pide muchas veces por cálculo.
+_MEMORIA: dict = {}
+
+
+def memoria(ident: str) -> list[dict]:
+    """🧠 Las operaciones cerradas de ese portafolio que se borraron del Diario (ninguna si no se puede leer)."""
+    ruta = ruta_db()
+    try:
+        firma = tuple((r.stat().st_mtime_ns, r.stat().st_size) if r.exists() else None for r in (ruta, ruta.with_name(ruta.name + "-wal")))
+    except OSError:
+        return []
+    if firma[0] is None:
+        return []
+    if _MEMORIA.get("firma") != firma:
+        try:
+            with closing(sqlite3.connect(ruta, timeout=3.0)) as con:
+                filas = con.execute("SELECT id, datos FROM capturas").fetchall()
+            todas = {i: json.loads(d).get("memoria") or [] for i, d in filas}
+        except (*_ERRORES, ValueError):
+            return []
+        _MEMORIA.clear()
+        _MEMORIA.update(firma=firma, todas=todas)
+    return [dict(m) for m in _MEMORIA["todas"].get(ident, [])]
 
 
 def borrar(*ids: str) -> int:

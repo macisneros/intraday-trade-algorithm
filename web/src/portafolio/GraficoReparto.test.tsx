@@ -83,8 +83,43 @@ describe('GraficoReparto', () => {
     unmount();
     pintar();
     expect(screen.getByRole('img', { name: /mosaico: Tecnología/ })).toBeInTheDocument();
-    // Sin los meses (una captura) no se ofrece la campana.
+    // Sin los meses (un guardado sin datos de ahora) no se ofrece la campana.
     expect(screen.queryByText('🔔 Campana')).toBeNull();
+  });
+
+  it('cada portafolio guardado recuerda su gráfico, sin cambiar los demás ni el de construir', async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem('warren.reparto.grafico', JSON.stringify('mosaico'));
+    const ver = (id?: string) =>
+      render(
+        <MantineProvider forceColorScheme="dark">
+          <GraficoReparto filas={FILAS} id={id} />
+        </MantineProvider>,
+      ).unmount;
+    const grafico = (cual: RegExp) => expect(screen.getByRole('img', { name: cual })).toBeInTheDocument();
+    // La primera vez, como estaba al construir.
+    let cerrar = ver('a');
+    grafico(/mosaico/);
+    cerrar();
+    cerrar = ver('b');
+    await user.click(screen.getByText('📊 Barras'));
+    cerrar();
+    cerrar = ver();
+    grafico(/mosaico/);
+    await user.click(screen.getByText('🍩 Dona'));
+    cerrar();
+    cerrar = ver('a');
+    grafico(/mosaico/);
+    cerrar();
+    cerrar = ver('b');
+    grafico(/barras/);
+    cerrar();
+    // Uno visto en dona sin haber elegido nunca gráfico tampoco sigue al que se elija después.
+    window.localStorage.clear();
+    ver('c')();
+    window.localStorage.setItem('warren.reparto.grafico', JSON.stringify('barras'));
+    ver('c');
+    grafico(/dona/);
   });
 
   it('por sector salen todos, cada uno con su color, sin «Otros»', () => {
@@ -143,8 +178,8 @@ describe('GraficoReparto', () => {
     expect(screen.getByText('1 de cada 20. El peor: -13.0 %.')).toBeInTheDocument();
     expect(screen.queryByText(/\$/)).toBeNull();
     rerender(pintar(FILAS, null));
-    expect(screen.getByText(/aún no comparten medio año/)).toBeInTheDocument();
-    // En una captura sale la dona, sin olvidar que aquí se eligió la campana.
+    expect(screen.getByText(/Falta medio año de cierres/)).toBeInTheDocument();
+    // Sin ellos sale la dona, sin olvidar que aquí se eligió la campana.
     rerender(pintar(FILAS));
     expect(screen.getByRole('img', { name: /dona/ })).toBeInTheDocument();
     rerender(pintar(FILAS, meses));

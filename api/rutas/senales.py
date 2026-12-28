@@ -17,7 +17,6 @@ from collections import OrderedDict
 
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from api import turnos
@@ -82,15 +81,6 @@ class DetalleSenal(BaseModel):
     texto_macro: str = ""
     eventos: list[dict] = []
     texto_ajustes: str = ""
-
-
-class PeticionCsv(BaseModel):
-    ids: list[str]
-
-
-# Mismas columnas y orden que «⬇️ Descargar CSV» de Streamlit.
-COLUMNAS_CSV = [c for c in COLUMNAS if c != "id"]
-COLUMNAS_CSV.insert(COLUMNAS_CSV.index("operada"), "config_snapshot")
 
 
 class CambioSenal(BaseModel):
@@ -414,30 +404,6 @@ def cambiar_senal(senal_id: str, cambio: CambioSenal, request: Request) -> dict:
         if hubo:
             SignalHistoryManager.guardar_historial(df)
     return {"id": senal_id, "guardado": hubo}
-
-
-@router.post("/senales/csv")
-def descargar_csv(peticion: PeticionCsv, request: Request) -> Response:
-    """CSV de las señales pedidas (las que se ven con los filtros), en el orden recibido."""
-    from signal_history import SignalHistoryManager
-
-    _exigir_origen_local(request)
-    df_hist = leer_con_reintento(SignalHistoryManager.cargar_historial, por_defecto=None)
-    if not isinstance(df_hist, pd.DataFrame) or df_hist.empty:
-        df_out = pd.DataFrame(columns=COLUMNAS_CSV)
-    else:
-        df_eval, _ = _evaluado(df_hist)
-        for col, defecto in (("origen", "En vivo"), ("objetivo_r", ""), ("metodo_r", "")):
-            if col not in df_eval.columns:
-                df_eval[col] = defecto
-        df_eval = df_eval.set_index(df_eval["id"].astype(str), drop=False)
-        ids = [i for i in dict.fromkeys(peticion.ids) if i in df_eval.index]
-        df_out = df_eval.loc[ids].reindex(columns=COLUMNAS_CSV)
-    return Response(
-        content=df_out.to_csv(index=False).encode("utf-8"),
-        media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="historial_senales.csv"'},
-    )
 
 
 @router.post("/senales/eliminar")

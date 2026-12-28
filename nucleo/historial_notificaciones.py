@@ -23,7 +23,7 @@ CANAL_SIN_MOVIL = "sin_movil"
 # Un aviso que no llegó al móvil se reintenta en cada ciclo: en este plazo es la misma fila.
 SEGUNDOS_PENDIENTE_MOVIL = 12 * 3600
 
-TIPOS = ("Señales", "Resumen", "Desaceleración", "Posiciones", "Mov. fuertes", "Divergencia", "Precio")
+TIPOS = ("Señales", "Resumen", "Desaceleración", "Posiciones", "Mov. fuertes", "Divergencia", "Precio", "Portafolio")
 OTRO_DIA = "Otro día"
 FECHAS = ("Hoy", "7 días", OTRO_DIA, "Todas")
 _TZ_NY = ZoneInfo("America/New_York")
@@ -56,6 +56,8 @@ _TIPO_POR_TITULO = (
     ("Quiebre de Tendencia", "Desaceleración"),
     ("Posible divergencia", "Divergencia"),
     ("Alerta Precio", "Precio"),
+    # 🪜 Partes de los portafolios guardados (`nucleo/aviso_partes.py`).
+    ("Toca otra parte", "Portafolio"),
 )
 
 _ESQUEMA = """

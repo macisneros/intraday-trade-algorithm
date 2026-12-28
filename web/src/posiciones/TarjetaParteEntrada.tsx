@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Checkbox, NumberInput, SimpleGrid, Stack, Tooltip } from '@mantine/core';
 import type { AvisoParteEntrada } from '../api/tipos';
 import { fmtPrecio } from './formato';
+import { CampoCantidad } from '../util/CampoCantidad';
+import { campoPrecio } from '../util/pares';
 
 /** 🪜 Entrada escalonada: ya toca la siguiente parte del plan; «✅ Entré» la suma a la posición. */
 export function TarjetaParteEntrada({
@@ -56,9 +58,9 @@ export function TarjetaParteEntrada({
         </Alert>
       ) : null}
       <SimpleGrid cols={{ base: 1, sm: 4 }} spacing="xs" style={{ alignItems: 'end' }}>
-        <NumberInput
+        <CampoCantidad
+          ticker={aviso.ticker}
           size="xs"
-          label="Acciones"
           min={0}
           decimalScale={4}
           value={accionesCampo}
@@ -70,6 +72,7 @@ export function TarjetaParteEntrada({
           min={0.01}
           step={0.05}
           decimalScale={4}
+          {...campoPrecio(aviso.ticker, precio)}
           value={precioCampo}
           onChange={(v) => {
             setPrecio(v);
@@ -92,7 +95,7 @@ export function TarjetaParteEntrada({
       </SimpleGrid>
       {pasaDelStop ? (
         <Alert color="orange" variant="light" p="xs">
-          ⚠️ Ese precio ya ha pasado tu Stop ({fmtPrecio(aviso.sl)}): según tu plan tocaría salir, no añadir más.
+          ⚠️ Ese precio ya ha pasado tu Stop ({fmtPrecio(aviso.sl, aviso.ticker)}): según tu plan tocaría salir, no añadir más.
         </Alert>
       ) : null}
       {error ? (

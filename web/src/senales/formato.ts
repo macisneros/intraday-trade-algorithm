@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import type { SenalHistorial } from '../api/tipos';
+import { textoPrecio } from '../util/pares';
 
 export const ESTADOS_EVALUADOS = ['A favor', 'En contra', 'Plano'];
 
@@ -8,7 +9,6 @@ export function fmtNum(v: number | null | undefined, f: (n: number) => string): 
   return typeof v === 'number' && Number.isFinite(v) ? f(v) : '-';
 }
 
-const usd = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const signo = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
 
 export interface ColumnaSenal {
@@ -33,8 +33,8 @@ export const COLUMNAS_SENALES: ColumnaSenal[] = [
     ayuda: 'En vivo: grabada en tiempo real mientras el mercado corría. Retrospectiva: grabada desde Modo Replay avanzando velas del pasado.',
     texto: (s) => (String(s.origen ?? '').trim().toLowerCase().startsWith('retro') ? '📼 Retrospectiva' : '🔴 En vivo'),
   },
-  { id: 'precio_senal', etiqueta: 'Precio Señal', ayuda: 'Precio de cierre de la vela en la que se generó la señal. Es el precio de referencia para medir todo lo demás.', texto: (s) => fmtNum(s.precio_senal, usd) },
-  { id: 'precio_actual', etiqueta: 'Precio Actual', ayuda: 'Último precio de cierre disponible en las velas descargadas (no es tiempo real tick a tick).', texto: (s) => fmtNum(s.precio_actual, usd) },
+  { id: 'precio_senal', etiqueta: 'Precio Señal', ayuda: 'Precio de cierre de la vela en la que se generó la señal. Es el precio de referencia para medir todo lo demás.', texto: (s) => fmtNum(s.precio_senal, (n) => textoPrecio(n, s.ticker)) },
+  { id: 'precio_actual', etiqueta: 'Precio Actual', ayuda: 'Último precio de cierre disponible en las velas descargadas (no es tiempo real tick a tick).', texto: (s) => fmtNum(s.precio_actual, (n) => textoPrecio(n, s.ticker)) },
   { id: 'var_pct', etiqueta: 'Var %', ayuda: 'Resultado actual de la señal en %, ya ajustado a su dirección: positivo = va a favor (sube en COMPRA o baja en VENTA), negativo = va en contra. Vacío si aún no hay velas posteriores.', texto: (s) => fmtNum(s.var_pct, signo) },
   { id: 'max_favor_pct', etiqueta: 'Máx. a favor %', ayuda: 'Mayor avance a favor alcanzado después de la señal (MFE), en % sobre el precio de señal. Usa el máximo (COMPRA) o el mínimo (VENTA) de las velas posteriores. Indica cuánto pudo haberse ganado como máximo.', texto: (s) => fmtNum(s.max_favor_pct, (n) => `+${n.toFixed(2)}%`) },
   { id: 'max_contra_pct', etiqueta: 'Máx. en contra %', ayuda: 'Mayor retroceso en contra sufrido después de la señal (MAE), en % sobre el precio de señal. Indica qué tan lejos habría tenido que estar el Stop Loss para no saltar.', texto: (s) => fmtNum(s.max_contra_pct, (n) => `-${n.toFixed(2)}%`) },

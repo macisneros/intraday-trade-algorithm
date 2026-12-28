@@ -71,4 +71,5 @@ export const AYUDA_CRITERIO =
   CRITERIOS.map((c) => `- **${c.label}** · ${c.ayuda}`).join('\n') +
   `\n\nPuedes juntar hasta ${MAX_CRITERIOS}: en cada sector entran los de mejor puesto medio. Los que repiten o chocan con lo elegido se ` +
   'apagan.\n\nSolo se comparan activos del mismo sector. El que no tiene un dato va último; si no lo tiene ninguno del sector, ese ' +
-  'criterio no cuenta. Si empatan, decide «Menos parecidos». Sin ningún criterio no sale ningún activo. Los de empresa se piden a Yahoo una vez por semana.';
+  'criterio no cuenta. Si empatan, decide «Menos parecidos». Sin ningún criterio no sale ningún activo. Los de empresa se piden a Yahoo una vez por semana ' +
+  'y no sirven para criptos, divisas ni ETF, que no son empresas: a esos los eligen los de precio.';

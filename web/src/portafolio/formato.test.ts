@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PortafolioResponse } from '../api/tipos';
-import { avisosPortafolio, fmtDinero } from './formato';
+import { avisosPortafolio, fmtDinero, sectoresYTipos } from './formato';
 
 function datos(resumen: PortafolioResponse['resumen'], extra: Partial<PortafolioResponse> = {}): PortafolioResponse {
   return {
@@ -28,5 +28,13 @@ describe('portafolio', () => {
 
   it('sin activos no hay avisos', () => {
     expect(avisosPortafolio(datos({ n_activos: 0 }))).toEqual([]);
+  });
+});
+
+describe('sectoresYTipos', () => {
+  it('cuenta aparte los sectores de empresas y los tipos de activo', () => {
+    const filas = ['Tecnología', 'Cripto', 'Índices', 'Energía', 'Tecnología', 'Sin sector'].map((Sector) => ({ Ticker: 'X', Sector }));
+    expect(sectoresYTipos(filas)).toEqual({ sectores: ['Energía', 'Tecnología'], tipos: ['Acciones', 'Índices', 'Cripto'] });
+    expect(sectoresYTipos([{ Ticker: 'BTC-USD', Sector: 'Cripto' }])).toEqual({ sectores: [], tipos: ['Cripto'] });
   });
 });

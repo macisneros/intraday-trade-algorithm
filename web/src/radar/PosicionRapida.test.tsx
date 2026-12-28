@@ -1,3 +1,4 @@
+import { cloneElement } from 'react';
 import type * as React from 'react';
 import { MantineProvider } from '@mantine/core';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -109,9 +110,26 @@ describe('PosicionRapida', () => {
     await waitFor(() => expect(acciones()).toBe('4'));
     await u.click(screen.getByLabelText(/Sumar a la que tengo/));
     expect(acciones()).toBe('3');
+    // Avisa de que cuenta como la parte que le falta, por si era una operación nueva.
+    expect(screen.getByText((_, el) => el?.tagName === 'P' && /la parte 2 de esa operación, la que le falta/.test(el.textContent ?? ''))).toBeInTheDocument();
     await u.click(boton());
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({ promediar_pos_id: 'a', parte_plan: 2, cantidad: 3 });
+  });
+
+  it('al sumar a una que ya entró entera, esta es una operación nueva y manda sus partes', async () => {
+    const u = userEvent.setup();
+    planes = () => json(plan('KO', 100));
+    const a = { id: 'a', ticker: 'KO', direccion: 'COMPRA', ficticia: false, cantidad: 10, precio_entrada: 100, partes: 3, en_curso_texto: '', siguiente: null };
+    render(ui(filas('KO'), [a as unknown as PosicionBasico]));
+    await waitFor(() => expect(acciones()).toBe('4'));
+    await u.click(screen.getByLabelText(/Sumar a la que tengo/));
+    expect(acciones()).toBe('4');
+    await u.click(boton());
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({ promediar_pos_id: 'a', parte_plan: null, cantidad: 4 });
+    expect((posts[0].plan_entrada as { tramos: unknown[] }).tramos).toHaveLength(3);
+    expect(screen.queryByText((_, el) => el?.tagName === 'P' && /de esa operación, la que le falta/.test(el.textContent ?? ''))).toBeNull();
   });
 
   it('sin capital libre no propone acciones', async () => {
@@ -126,6 +144,36 @@ describe('PosicionRapida', () => {
     planes = () => json({ ...plan('KO', 100), plan_entrada: null });
     render(ui([{ Ticker: 'KO', Veredicto: 'VENTA' } as unknown as FilaRadar]));
     expect((await screen.findByText('Sin entrada por partes')).parentElement).toHaveTextContent('la señal de KO es de VENTA');
+  });
+
+  it('sin señal también lo dice', async () => {
+    planes = () => json({ ...plan('KO', 100), plan_entrada: null });
+    render(ui([{ Ticker: 'KO', Veredicto: 'ESPERAR / NEUTRAL' } as unknown as FilaRadar]));
+    expect((await screen.findByText('Sin entrada por partes')).parentElement).toHaveTextContent('KO no tiene señal ahora');
+  });
+
+  it('con «Entrar por partes» apagado no habla de partes, tampoco contra la señal', async () => {
+    planes = () => json({ ...plan('KO', 100), entrada_por_partes: false, plan_entrada: null });
+    render(ui([{ Ticker: 'KO', Veredicto: 'VENTA' } as unknown as FilaRadar]));
+    await waitFor(() => expect(val('Entrada ($)')).toBe('100.00'));
+    expect(screen.queryByText(/🪜/)).toBeNull();
+  });
+
+  it('al apagar «Entrar por partes» con algo escrito quita las partes y respeta lo tuyo', async () => {
+    const u = userEvent.setup();
+    const p = plan('KO', 100);
+    planes = () => json(p);
+    const { rerender } = render(ui(filas('KO')));
+    await waitFor(() => expect(acciones()).toBe('4'));
+    const sl = screen.getByLabelText('SL ($ · 0=sin SL)', { selector: 'input' });
+    await u.clear(sl);
+    await u.type(sl, '93');
+    const deUna = { ...p.plan_entrada, partes: 1, por_partes: false, tramos: [{ ...p.plan_entrada.tramos[0], acciones: 10 }] };
+    planes = () => json({ ...p, entrada_por_partes: false, plan_entrada: deUna });
+    rerender(ui([{ Ticker: 'KO', Veredicto: 'COMPRA', Entrada_Plan: deUna } as unknown as FilaRadar]));
+    await waitFor(() => expect(acciones()).toBe('10'));
+    expect(screen.queryByText(/🪜/)).toBeNull();
+    expect(Number(val('SL ($ · 0=sin SL)'))).toBe(93);
   });
 });
 
@@ -307,5 +355,29 @@ describe('PosicionRapida: lo que escribes, sumar y los límites', () => {
     await u.click(boton());
     await waitFor(() => expect(posts).toHaveLength(2));
     expect(posts[1]).toMatchObject({ promediar_pos_id: null, parte_plan: null, tenia: null });
+  });
+
+  it('una divisa se registra en lotes, con sus decimales y el margen que retiene, aunque la bolsa esté cerrada', async () => {
+    const u = userEvent.setup();
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-22T03:00:00Z') });
+    try {
+      const p = plan('EURUSD=X', 1.0725, 20_000);
+      Object.assign(p.plan, { sl: 1.07012, tp: 1.07726 });
+      planes = () => json({ ...p, plan_entrada: null, apalancamiento_divisas: 30, cambio_usd: 1 });
+      const base = ui(filas('EURUSD=X'));
+      render(<MantineProvider forceColorScheme="dark">{cloneElement(base.props.children, { enHorarioRegular: false, motivoHorario: 'Bolsa cerrada' })}</MantineProvider>);
+      const registrar = await screen.findByRole('button', { name: /en EURUSD=X/ });
+      await waitFor(() => expect(registrar).toBeEnabled());
+      expect(val('Entrada')).toBe('1.0725');
+      expect(val('SL (0=sin SL)')).toBe('1.07012');
+      expect(screen.getByRole('textbox', { name: 'Lotes' })).toHaveValue('0.2');
+      expect(screen.getByText(/Retiene de tu capital/)).toHaveTextContent('715.00');
+      expect(screen.queryByText(/Bolsa cerrada/)).not.toBeInTheDocument();
+      await u.click(registrar);
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]).toMatchObject({ ticker: 'EURUSD=X', cantidad: 20_000, precio_entrada: 1.0725, sl: 1.07012, tp: 1.07726 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

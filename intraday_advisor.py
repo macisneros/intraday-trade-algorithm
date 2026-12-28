@@ -1,8 +1,10 @@
+import copy
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 import config
+from nucleo import pares
 from stop_loss_calculator import (
     calcular_distancia_stop_loss,
     calcular_ejecucion_trade,
@@ -90,6 +92,7 @@ class MultiTimeframeIntradayAdvisor(
         delta_sl_pct: float = getattr(config, "DELTA_SL_PCT", 0.10),
         exposicion_max_pct: float = getattr(config, "EXPOSICION_MAX_TRADE_PCT", 50.0),
         permitir_fraccionadas: bool = getattr(config, "PERMITIR_ACCIONES_FRACCIONADAS", False),
+        apalancamiento: float = pares.APALANCAMIENTO,
         gestion_riesgo_activa: bool = getattr(config, "GESTION_RIESGO_ACTIVA", True),
         filtro_anti_chasing: bool = getattr(config, "FILTRO_ANTI_CHASING", True),
         max_ext_vwap_atr: float = getattr(config, "MAX_EXT_VWAP_ATR", 2.50),
@@ -228,6 +231,7 @@ class MultiTimeframeIntradayAdvisor(
         )
         self.exposicion_max_pct = float(np.clip(exposicion_max_pct, 5.0, 100.0))
         self.permitir_fraccionadas = bool(permitir_fraccionadas)
+        self.apalancamiento = float(apalancamiento)
         self.gestion_riesgo_activa = bool(gestion_riesgo_activa)
         self.filtro_anti_chasing = bool(filtro_anti_chasing)
         self.max_ext_vwap_atr = max(0.5, float(max_ext_vwap_atr))
@@ -477,6 +481,7 @@ class MultiTimeframeIntradayAdvisor(
         df_5m: pd.DataFrame | None,
         es_swing: bool,
         atr: float,
+        ticker: str = "",
     ) -> dict:
         """Agotamiento: muchos votos de un lado pero velas de cuerpo pequeño → posible giro.
 
@@ -570,12 +575,12 @@ class MultiTimeframeIntradayAdvisor(
             if lado == 1 and neto_medio >= min_votos:
                 techo = max(m[2] for m in ultimas)
                 info["Divergencia"] = (
-                    f"Posible Giro ↓ en ${techo:,.2f} ({neto_medio:+.1f} · {cuerpo_atr:.2f} ATR)"
+                    f"Posible Giro ↓ en {pares.texto(techo, ticker)} ({neto_medio:+.1f} · {cuerpo_atr:.2f} ATR)"
                 )
             elif lado == -1 and neto_medio <= -min_votos:
                 piso = min(m[3] for m in ultimas)
                 info["Divergencia"] = (
-                    f"Posible Giro ↑ en ${piso:,.2f} ({neto_medio:+.1f} · {cuerpo_atr:.2f} ATR)"
+                    f"Posible Giro ↑ en {pares.texto(piso, ticker)} ({neto_medio:+.1f} · {cuerpo_atr:.2f} ATR)"
                 )
         return info
 
@@ -634,7 +639,7 @@ class MultiTimeframeIntradayAdvisor(
 
             if marco in ("5m", "15m", "1h"):
                 # Intradía: niveles de la sesión. La llegada (3 velas antes) debe ser de la misma sesión.
-                if ts.strftime("%H:%M") < "09:50":
+                if ts.strftime("%H:%M") < ("00:50" if pares.clase(ticker) else "09:50"):
                     return vacio
                 fechas = idx.date
                 hoy = fechas[-1]
@@ -729,7 +734,7 @@ class MultiTimeframeIntradayAdvisor(
             fuerza = ("fuerte" if puntos == 2 else ("media" if puntos == 1 else "base"))
             detalle = f"{nom}" + (f" + {' + '.join(extras)}" if extras else "")
             return {
-                "Div_Nivel": f"Posible Giro {direc} en ${R:,.2f} (nivel {detalle} · {fuerza})",
+                "Div_Nivel": f"Posible Giro {direc} en {pares.texto(R, ticker)} (nivel {detalle} · {fuerza})",
             }
         except Exception:
             return vacio
@@ -779,6 +784,27 @@ class MultiTimeframeIntradayAdvisor(
         periodo = max(2, int(getattr(config, "CONFLUENCIA_EMA_PERIODO", 9)))
         return round(float(valores.ewm(span=periodo, adjust=False).mean().iloc[-1]), 2)
 
+    def para(self, ticker: str) -> "MultiTimeframeIntradayAdvisor":
+        """El asesor con el que se evalúa ese activo: él mismo o, en criptos y divisas, uno igual sin lo que solo vale en la bolsa."""
+        clase = pares.clase(ticker)
+        if not clase or getattr(self, "_de_par", False):
+            return self
+        otro = copy.copy(self)
+        otro._de_par = True
+        if clase == pares.DIVISA:  # Yahoo no da su volumen: no puede frenar la señal ni reforzarla.
+            otro.filtros_combustible_activos = False
+            otro.mod_confluencia_rvol = False
+        # 🧮 Lo que su confluencia calcula de otra forma (`pares.confluencia`).
+        cfg = pares.confluencia(clase)
+        otro.ruptura_por_canal = cfg["ruptura_canal"]
+        otro.voto_volumen = cfg["voto_volumen"]
+        otro.flujo_cmf = cfg["flujo_cmf"]
+        claves = ("tipo_piso_sl", "piso_sl_pct", "tipo_delta_sl", "delta_sl_valor", "delta_sl_pct")
+        for k, v in pares.sin_montos_fijos({k: getattr(self, k) for k in claves}, ticker).items():
+            setattr(otro, k, v)
+        otro.sl_cfg_calibracion = pares.sin_montos_fijos(self.sl_cfg_calibracion, ticker)
+        return otro
+
     def _evaluar_fila_ticker(
         self,
         ticker: str,
@@ -794,6 +820,7 @@ class MultiTimeframeIntradayAdvisor(
     ) -> tuple[dict | None, dict | None]:
         if ticker not in datos_mtf or marco not in datos_mtf[ticker]:
             return None, None
+        self = self.para(ticker)  # noqa: PLW0642
 
         df_raw = datos_mtf[ticker][marco]
         if df_raw is None or df_raw.empty or len(df_raw) < min_velas_marco:
@@ -828,10 +855,10 @@ class MultiTimeframeIntradayAdvisor(
 
         ret_tk = self._retorno_sesion_hoy(df_m, es_swing=es_swing)
         alpha_pct = round(
-            (ret_tk * 100) if ticker == "SPY" else ((ret_tk - ret_spy) * 100), 2
+            (ret_tk * 100) if ticker == "SPY" or pares.clase(ticker) else ((ret_tk - ret_spy) * 100), 2
         )
 
-        ind = self._evaluar_indicadores(df_m, es_swing=es_swing)
+        ind = self._evaluar_indicadores(df_m, es_swing=es_swing, ticker=ticker)
         if not ind:
             return None, None
         est = self._evaluar_estrategias(
@@ -843,7 +870,8 @@ class MultiTimeframeIntradayAdvisor(
 
         comp_cmf = float(np.clip(ind["CMF_Val"] / 0.12, -1.0, 1.0))
         comp_alp = float(np.clip(alpha_pct / 0.60, -1.0, 1.0))
-        flujo_continuo = 0.60 * comp_cmf + 0.40 * comp_alp
+        # Sin volumen real (divisas) el CMF no mide flujo: el flujo es solo lo que se movió en la sesión.
+        flujo_continuo = (0.60 * comp_cmf + 0.40 * comp_alp) if getattr(self, "flujo_cmf", True) else comp_alp
         flujo_inst = (
             1 if flujo_continuo >= 0.25 else (-1 if flujo_continuo <= -0.25 else 0)
         )
@@ -916,7 +944,7 @@ class MultiTimeframeIntradayAdvisor(
             "COMPRA" if score_base > 0 else ("VENTA" if score_base < 0 else None)
         )
 
-        niveles_clave = self.extraer_niveles_clave(dfs_prep, marco)
+        niveles_clave = self.extraer_niveles_clave(dfs_prep, marco, ticker=ticker)
         if self.espacio_incluir_orb and not es_swing:
             # ORB High / Low como obstáculos del Espacio (solo existen tras el rango inicial).
             niveles_clave = dict(niveles_clave or {})
@@ -926,7 +954,7 @@ class MultiTimeframeIntradayAdvisor(
                 except (TypeError, ValueError):
                     v = float("nan")
                 if np.isfinite(v) and v > 0.0:
-                    niveles_clave[nombre_orb] = round(v, 4)
+                    niveles_clave[nombre_orb] = pares.exacto(v, ticker)
         if dir_base in ("COMPRA", "VENTA"):
             stop_dist_ref, rr_obj_esp = self._calcular_1r_y_objetivo_espacio(
                 precio=precio,
@@ -945,6 +973,7 @@ class MultiTimeframeIntradayAdvisor(
                 modo_atr=False,
                 atr=atr,
                 espacio_min_tp_pct=self.espacio_min_tp_pct,
+                ticker=ticker,
             )
         else:
             espacio_info_base = self.evaluar_espacio_niveles(
@@ -956,6 +985,7 @@ class MultiTimeframeIntradayAdvisor(
                 modo_atr=False,
                 atr=atr,
                 espacio_min_tp_pct=self.espacio_min_tp_pct,
+                ticker=ticker,
             )
 
         factor_estructura = self._calcular_multiplicador_estructura(
@@ -1367,12 +1397,14 @@ class MultiTimeframeIntradayAdvisor(
                     delta_sl_pct=self.delta_sl_pct,
                     exposicion_max_pct=self.exposicion_max_pct,
                     permitir_fraccionadas=self.permitir_fraccionadas,
+                    ticker=ticker,
+                    apalancamiento=self.apalancamiento,
                 )
                 if ejec["accionable"]:
                     veredicto = direccion_accionable
                     acciones = (
                         float(ejec["acciones"])
-                        if self.permitir_fraccionadas
+                        if self.permitir_fraccionadas or pares.clase(ticker)
                         else int(ejec["acciones"])
                     )
                     inversion_usd = ejec["inversion_usd"]
@@ -1459,6 +1491,7 @@ class MultiTimeframeIntradayAdvisor(
                 modo_atr=False,
                 atr=atr,
                 espacio_min_tp_pct=self.espacio_min_tp_pct,
+                ticker=ticker,
             )
 
         texto_espacio_final = (
@@ -1507,7 +1540,7 @@ class MultiTimeframeIntradayAdvisor(
             "Mult_Entrada": factor_entrada,
             "RVOL": round(rvol_actual, 2),
             "Rango_ORB_%": round(rango_orb_pct, 2),
-            "ATR": round(float(atr), 4),
+            "ATR": pares.exacto(atr, ticker),
             "Ext_ATR": round(ext_vwap_atr, 2),
             "Regimen": regimen,
             # Dirección de la tendencia según el ADX: +1 si +DI > −DI, −1 si −DI > +DI, 0 si empatan.
@@ -1516,7 +1549,7 @@ class MultiTimeframeIntradayAdvisor(
                 else (-1 if float(ind.get("Minus_DI", 0.0)) > float(ind.get("Plus_DI", 0.0)) else 0)
             ),
             **self._combinar_divergencias(
-                self._detectar_divergencia_votos(df_m, df_5m, es_swing, atr),
+                self._detectar_divergencia_votos(df_m, df_5m, es_swing, atr, ticker),
                 self._detectar_divergencia_nivel(df_m, df_spy, marco, ticker, atr, df_5m),
             ),
             "Espacio": texto_espacio_final,
@@ -1564,7 +1597,7 @@ class MultiTimeframeIntradayAdvisor(
                 for e in fsm_info.get("desac_recientes", [])
                 if e.get("inicio") is not None
             ),
-            "Acciones": round(float(acciones), 4) if self.permitir_fraccionadas else int(acciones),
+            "Acciones": pares.redondear_cantidad(acciones, ticker) if self.permitir_fraccionadas or pares.clase(ticker) else int(acciones),
             "Inversion_$": inversion_usd,
             "SL": sl,
             "TP": tp,
@@ -1644,9 +1677,8 @@ class MultiTimeframeIntradayAdvisor(
         df_est = pd.DataFrame(filas_est)
         if not df_est.empty and "Acciones" in df_est.columns:
             serie_acc = pd.to_numeric(df_est["Acciones"], errors="coerce").fillna(0)
-            df_est["Acciones"] = (
-                serie_acc.round(4)
-                if self.permitir_fraccionadas
-                else serie_acc.astype("Int64")
-            )
+            if any(pares.clase(tk) for tk in df_est["Ticker"]):
+                df_est["Acciones"] = serie_acc.round(8)
+            else:
+                df_est["Acciones"] = serie_acc.round(4) if self.permitir_fraccionadas else serie_acc.astype("Int64")
         return df_ind, df_est

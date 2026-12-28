@@ -26,6 +26,7 @@ class ArchivoBody(BaseModel):
 class ImportarBody(ArchivoBody):
     secciones: list[str] = Field(..., min_length=1)
     modo_activos: Literal["anadir", "reemplazar"] = "anadir"
+    modo_favoritos: Literal["anadir", "reemplazar"] = "anadir"
     sumar_capital: bool = False
 
 
@@ -114,7 +115,7 @@ def importar(cuerpo: ImportarBody, request: Request) -> dict:
     _exigir_origen_local(request)
     return _con_cambios(
         lambda: exportar_importar.importar(
-            cuerpo.contenido, cuerpo.secciones, _precios, cuerpo.modo_activos, cuerpo.sumar_capital
+            cuerpo.contenido, cuerpo.secciones, _precios, cuerpo.modo_activos, cuerpo.sumar_capital, cuerpo.modo_favoritos
         )
     )
 

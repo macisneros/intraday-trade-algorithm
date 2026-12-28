@@ -4,6 +4,7 @@ import { verBarridoEnGrafico } from '../grafico/pedirBarrido';
 import { senalMasProbable, textoTramo } from './barridoTabla';
 import { estiloPorProbabilidad } from './formato';
 import type { ResultadoBarrido } from './useBarridoTabla';
+import { clasePar, textoPrecio } from '../util/pares';
 
 /** La señal más probable del activo; el resto de tramos, al pasar el cursor; su barrido completo, al pulsar. */
 export function CeldaBarrido({ res }: { res: ResultadoBarrido | null }) {
@@ -28,7 +29,7 @@ export function CeldaBarrido({ res }: { res: ResultadoBarrido | null }) {
       ))}
       {a.precio_actual !== null ? (
         <Text size="xs">
-          Desde ${a.precio_actual.toFixed(2)}{a.en_vivo ? '' : ' (último cierre)'} · vela {a.horario}
+          Desde {clasePar(a.ticker) ? textoPrecio(a.precio_actual, a.ticker) : `$${a.precio_actual.toFixed(2)}`}{a.en_vivo ? '' : ' (último cierre)'} · vela {a.horario}
         </Text>
       ) : null}
       <Text size="xs" fs="italic">Pulsa para ver su barrido en Gráfico.</Text>

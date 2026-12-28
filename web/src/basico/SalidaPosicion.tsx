@@ -1,6 +1,6 @@
 import { Card, Stack, Text, Tooltip } from "@mantine/core";
 import type { PosicionBasico, TramoSalidaPos } from "../api/tipos";
-import { accionesTexto, dinero } from "./semaforo";
+import { conAcciones, dinero } from "./semaforo";
 
 /** «Cómo salir» de tu operación abierta: a qué precio cerrar cada parte, con lo ya hecho marcado. */
 export function SalidaPosicion({ pos }: { pos: PosicionBasico }) {
@@ -14,7 +14,7 @@ export function SalidaPosicion({ pos }: { pos: PosicionBasico }) {
           🏁 Cómo salir: sin objetivo
         </Text>
         <Text size="sm">
-          En +1R (<b>{dinero(t.precio)}</b>) sube el Stop a breakeven. Pon un objetivo (TP) para ver por dónde salir.
+          En +1R (<b>{dinero(t.precio, pos.ticker)}</b>) sube el Stop a breakeven. Pon un objetivo (TP) para ver por dónde salir.
         </Text>
       </Card>
     );
@@ -26,23 +26,23 @@ export function SalidaPosicion({ pos }: { pos: PosicionBasico }) {
       t.stop_despues != null && !t.stop_hecho ? (
         <>
           {" "}
-          → {t.stop_despues_texto}: <b>{dinero(t.stop_despues)}</b>
+          → {t.stop_despues_texto}: <b>{dinero(t.stop_despues, pos.ticker)}</b>
         </>
       ) : null;
     if (t.estado === "hecha")
       return (
         <>
-          ✅ Ya cerraste {accionesTexto(t.cerradas)} acciones{stop}
+          ✅ Ya cerraste {conAcciones(t.cerradas, pos.ticker)}{stop}
         </>
       );
     return (
       <>
         {t.acciones > 0 ? (
           <>
-            <b>{accionesTexto(t.acciones)} acciones</b> ·{" "}
+            <b>{conAcciones(t.acciones, pos.ticker)}</b> ·{" "}
           </>
         ) : null}
-        {t.cuando} en <b>{dinero(t.precio)}</b>
+        {t.cuando} en <b>{dinero(t.precio, pos.ticker)}</b>
         {stop}
       </>
     );

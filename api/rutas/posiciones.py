@@ -8,7 +8,8 @@ Este módulo NO importa ui/ ni streamlit.
 """
 from __future__ import annotations
 
-from datetime import datetime, time as dt_time, timedelta
+from datetime import date, datetime, time as dt_time, timedelta
+import sqlite3
 from typing import Any
 
 import numpy as np
@@ -20,7 +21,7 @@ from api.esquemas import PosicionesResponse
 from api.lectura_segura import leer_con_reintento
 from api.rutas.ajustes import _exigir_origen_local
 from api.seguridad import sanear_respuesta
-from nucleo import capital_cuenta, capturas_portafolio, config_persistencia, config_schema, eventos_macro, frente_al_mercado, motor_estado, posiciones_borradas, sesion_bolsa
+from nucleo import capital_cuenta, capturas_portafolio, config_persistencia, config_schema, eventos_macro, frente_al_mercado, motor_estado, movimientos_capital, pares, precio_en_vivo, posiciones_borradas, sesion_bolsa
 from nucleo.market_service import MarketDataService, _REGEX_TICKER_VALIDO
 from nucleo.posiciones_logica import (
     _estilo_estado_col,
@@ -104,8 +105,13 @@ class NuevaPosicionRequest(BaseModel):
     # 🪜 «✅ Entré» desde una tarjeta: plan de entrada escalonada (posición nueva) o parte confirmada (promediar).
     plan_entrada: dict[str, Any] | None = None
     parte_plan: int | None = Field(default=None, ge=1, le=10)
+    # 🏁 «✅ Entré»: si el plan que se veía salía por partes. Sin él, el ajuste de ahora.
+    salida_por_partes: bool | None = None
     # Al promediar, las acciones que tenía la posición en pantalla: si ya no son esas, no se suma dos veces.
     tenia: float | None = Field(default=None, ge=0)
+    # ⚖️ Apalancamiento de esta operación (×1 a ×1000): solo retiene el margen. Sin él, el de las divisas en ellas y ×1
+    # en lo demás. Al promediar no cuenta: sigue el de la posición.
+    apalancamiento: float | None = Field(default=None, ge=1.0, le=1000.0)
 
 
 class DescartarParteRequest(BaseModel):
@@ -147,6 +153,8 @@ class EditarPosicionAbiertaRequest(BaseModel):
     corrige_sl_inicial: bool = False
     # Al cambiar la cantidad, las acciones que había en pantalla.
     tenia: float | None = Field(default=None, ge=0)
+    # Fecha y hora de entrada corregidas (hora de Nueva York, «AAAA-MM-DDTHH:MM»).
+    entrada_ts: str | None = Field(default=None, max_length=40)
 
 
 class BreakevenRequest(BaseModel):
@@ -197,19 +205,28 @@ _MAX_ACCIONES = 10_000_000
 _MAX_NOTA = 2000
 
 
-def _exigir_valores_razonables(cantidad: float | None = None, nota: str | None = None) -> None:
+def _cant(cantidad, ticker: str) -> str:
+    """«12 acc», «0.10 lotes» o «0.0571 BTC»."""
+    return _fmt_qty(cantidad, ticker) if pares.clase(ticker) else f"{_fmt_qty(cantidad)} acc"
+
+
+def _exigir_valores_razonables(cantidad: float | None = None, nota: str | None = None, ticker: str = "") -> None:
+    if pares.clase(ticker) == pares.CRIPTO:
+        cantidad = None  # Hay criptos de las que se tienen miles de millones.
     if cantidad is not None and not float(cantidad) <= _MAX_ACCIONES:
         raise HTTPException(status_code=422, detail=f"La cantidad de acciones no puede pasar de {_MAX_ACCIONES:,}.")
+    if cantidad and pares.clase(ticker) == pares.DIVISA and float(cantidad) < pares.MICRO - 1e-6:
+        raise HTTPException(status_code=422, detail="Lo mínimo en divisas son 0.01 lotes (1.000 unidades).")
     if nota is not None and len(nota) > _MAX_NOTA:
         raise HTTPException(status_code=422, detail=f"La nota es demasiado larga (máx. {_MAX_NOTA} caracteres).")
 
 
 def _exigir_misma_cantidad(pos: dict, tenia: float | None, que: str) -> None:
     """409 si la posición ya no tiene las acciones que se veían en pantalla (doble clic u otra pestaña)."""
-    if tenia is not None and abs(float(pos["cantidad"]) - tenia) > 1e-3:
+    if tenia is not None and abs(float(pos["cantidad"]) - tenia) > pares.tolerancia_cantidad(pos["ticker"]):
         raise HTTPException(
             status_code=409,
-            detail=f"Tu posición de {pos['ticker']} ha cambiado: ahora tienes {_fmt_qty(pos['cantidad'])} acc. {que}",
+            detail=f"Tu posición de {pos['ticker']} ha cambiado: ahora tienes {_cant(pos['cantidad'], pos['ticker'])}. {que}",
         )
 
 
@@ -253,12 +270,25 @@ def _corregir_entrada_de_ventas(raiz: str, previo: float, nuevo: float) -> tuple
     corregidas, capital = [], None
     for v in PositionManager.cargar_posiciones():
         suya = raiz in (v["id"], v.get("posicion_origen_id")) and str(v.get("estado", "")).upper() == "CERRADA"
-        if not suya or abs(float(v.get("precio_entrada") or 0.0) - previo) > 1e-4:
+        if not suya or abs(float(v.get("precio_entrada") or 0.0) - previo) > pares.tolerancia(previo, v["ticker"]):
             continue
         # De una en una: el capital de cada cierre parte del que dejó el anterior.
         corregidas.append(PositionManager.actualizar_posicion_cerrada(v["id"], precio_entrada=nuevo))
         tras = capital_cuenta.al_corregir_resultado(v["id"], v.get("pnl_usd_realizado"))
         capital = capital if tras is None else tras
+
+    def _recordada(m: dict) -> bool:
+        # 🧠 Las ventas que se borraron del Diario siguen contando para su portafolio: también se corrigen (el capital de la
+        # cuenta no, porque ya no están en él).
+        if raiz not in (m["id"], m.get("posicion_origen_id")) or abs(float(m.get("precio_entrada") or 0.0) - previo) > pares.tolerancia(previo, m["ticker"]):
+            return False
+        PositionManager.corregir_precios_cerrada(m, precio_entrada=nuevo)
+        return True
+
+    try:
+        capturas_portafolio.cambiar_memoria(_recordada)
+    except (sqlite3.Error, OSError):
+        pass  # Las del Diario ya están corregidas; las recordadas siguen con el precio de antes.
     return corregidas, capital
 
 
@@ -267,7 +297,7 @@ def _txt_ventas_corregidas(corregidas: list[dict], capital: float | None, antes:
     txt = ""
     if corregidas:
         n, usd = sum(v["cantidad"] for v in corregidas), sum(v.get("pnl_usd_realizado") or 0.0 for v in corregidas)
-        txt = f" También en lo que ya vendiste ({_fmt_qty(n)} acc): {'perdiste' if usd < 0 else 'ganaste'} ${abs(usd):,.2f}."
+        txt = f" También en lo que ya vendiste ({_cant(n, corregidas[0]['ticker'])}): {'perdiste' if usd < 0 else 'ganaste'} ${abs(usd):,.2f}."
         if capital is not None:
             txt += f" 💰 Tu capital: ${capital:,.2f}."
     otras = sum(1 for p in antes if p.get("posicion_origen_id") == pos_id) - len(corregidas)
@@ -321,6 +351,8 @@ def _riesgo_desde_params(params: dict) -> dict:
         "exposicion_max_pct": exp_pct,
         "permitir_fraccionadas": permitir_frac,
         "gestion_riesgo_activa": gestion,
+        # ⚖️ Ya no es un ajuste: cada operación lleva el suyo, y en divisas se propone este.
+        "apalancamiento_divisas": pares.APALANCAMIENTO,
     }
 
 
@@ -422,12 +454,45 @@ def _evaluar_contexto(
         kwargs_eval["datos_mtf_ficticias"] = datos_mtf_rep
         kwargs_eval["cuadro_est_ficticias"] = cuadro_est
         kwargs_eval["motor_por_tk_marco_ficticias"] = motor_por_fict
+    # ⚡ Las reales, con el precio de ahora: la vela de 5m en curso detrás de las publicadas (como 4️⃣ Gráfico).
+    datos_eval = datos_mtf_raw
+    if evaluar_abiertas and hay_abiertas and not en_replay and datos_mtf_raw:
+        reales = {p["ticker"] for p in abiertas_todas if not p.get("ficticia")}
+        datos_eval = precio_en_vivo.con_ultima_vela(datos_mtf_raw, reales, bool(params.get("horario_extendido", False)))
     evs = (
-        PositionManager.evaluar_posiciones_abiertas(todas, datos_mtf_raw, **kwargs_eval)
+        PositionManager.evaluar_posiciones_abiertas(todas, datos_eval, **kwargs_eval)
         if (evaluar_abiertas and hay_abiertas)
         else []
     )
     return evs, datos_mtf_raw, datos_mtf_rep, cuadro_est, en_replay, replay_fict, replay_ts_iso
+
+
+@router.get("/posiciones/en-vivo")
+def posiciones_en_vivo() -> dict:
+    """⚡ Precio, ganancia y R de las abiertas reales con la vela de 5m en curso, para ponerlos al día cada pocos segundos
+    sin recalcular toda la pestaña. Vacío en ⏪ Replay o sin datos."""
+    from api.lectura_segura import leer_paquete_datos_vivo_seguro
+    from api.rutas.portafolio_seguimiento import _en_replay
+    from api.rutas.radar import _unir_marcos
+
+    if _en_replay():
+        return {"filas": {}}
+    params, _ = _cargar_params_y_foto()
+    abiertas = [p for p in PositionManager.cargar_posiciones() if p.get("estado") == "ABIERTA" and not p.get("ficticia")]
+    _, paquete = leer_paquete_datos_vivo_seguro()
+    if not abiertas or not isinstance(paquete, dict):
+        return {"filas": {}}
+    datos = _unir_marcos(paquete.get("tickers"), paquete.get("intra") or {}, paquete.get("diario") or {})
+    datos = precio_en_vivo.con_ultima_vela(datos, {p["ticker"] for p in abiertas}, bool(params.get("horario_extendido", False)))
+    filas = {}
+    for ev in PositionManager.evaluar_posiciones_abiertas(abiertas, datos):
+        f = fila_abierta(ev)
+        cols = ("Actual", "PnL $", "PnL %", "R", "MFE / MAE")
+        filas[str(ev["id"])] = {
+            "fila": sanear_respuesta({c: f[c] for c in cols}),
+            "estilos": {c: e for c in ("PnL $", "PnL %", "R") if (e := _estilo_pnl_col(f[c]))},
+        }
+    return {"filas": filas}
 
 
 def _rango_diario(periodo: str, desde: str | None, hasta: str | None, hoy):
@@ -483,10 +548,11 @@ def _detalle_abierta(ev: dict, etiqueta: str, datos_mtf: dict, marco_activo: str
         (float(tp_act) > p_ent) if dir_e == "LONG" else (float(tp_act) < p_ent)
     )
     sl_act = ev.get("sl")
+    tol = pares.tolerancia(p_ent, ev.get("ticker"))
     sl_ya_en_ganancia = bool(
         sl_act is not None
         and float(sl_act) > 0.0
-        and ((float(sl_act) > p_ent + 1e-4) if dir_e == "LONG" else (float(sl_act) < p_ent - 1e-4))
+        and ((float(sl_act) > p_ent + tol) if dir_e == "LONG" else (float(sl_act) < p_ent - tol))
     )
     puede_be = (
         not bool(ev.get("en_breakeven"))
@@ -540,6 +606,7 @@ def _detalle_abierta(ev: dict, etiqueta: str, datos_mtf: dict, marco_activo: str
         "pnl_usd": ev.get("pnl_usd"),
         "r_actual": ev.get("r_actual"),
         "inversion_usd": ev.get("inversion_usd"),
+        "cambio_usd": pares.cambio(ev.get("ticker"), ev.get("precio_actual") or ev.get("precio_entrada")),
         "riesgo_abierto_usd": ev.get("riesgo_abierto_usd"),
         "veredicto_motor": str(ev.get("veredicto_motor", "-") or "-"),
         "confluencia_motor": ev.get("confluencia_motor"),
@@ -653,37 +720,37 @@ def _opciones_portafolio(cerradas: list[dict], portafolios: dict[str, str]) -> l
 
 
 def _solo_portafolio(cerradas: list[dict], elegido: str, opciones: list[dict[str, str]], portafolios: dict[str, str]) -> list[dict]:
-    """Las del portafolio elegido; uno que ya no es una opción (se borró) no filtra."""
-    if elegido not in {o["value"] for o in opciones}:
+    """Las del portafolio elegido (ninguna, si es uno guardado sin operaciones); uno que ya no está (se borró) no filtra."""
+    if elegido not in {o["value"] for o in opciones} and elegido not in portafolios:
         return cerradas
     if elegido == SIN_PORTAFOLIO:
         return [p for p in cerradas if p.get("portafolio_id") not in portafolios]
     return [p for p in cerradas if p.get("portafolio_id") == elegido]
 
 
-def _portafolios_cerrados(guardados: list[dict], cerradas: list[dict], desde, hasta) -> list[dict]:
-    """🏁 Una fila por portafolio cerrado cuya última venta cae en el periodo. El % y el SPY los da `como-va`, que puede
-    necesitar cierres más antiguos: aquí no se esperan."""
+def _portafolios_cerrados(guardados: list[dict], cerradas: list[dict]) -> list[dict]:
+    """🏁 El histórico de portafolios: todos los cerrados, los últimos en terminar primero; los filtros del Diario son de las
+    operaciones y no los tocan. El % y el SPY los da `como-va`, que puede necesitar cierres más antiguos: aquí no se
+    esperan."""
     from nucleo import rentabilidad_portafolio, seguimiento_portafolio as sp
 
     filas = []
     for c in guardados:
-        suyas = sp.posiciones_de(c["id"], cerradas) if c.get("cerrado") else []
+        if not c.get("cerrado"):
+            continue
+        suyas = sp.posiciones_de(c["id"], cerradas)
         entradas = [t for p in suyas if (t := rentabilidad_portafolio.momento(p.get("entrada_ts"))) is not None]
-        if not entradas:
-            continue
-        fin, inicio = sp.fin_de(c, suyas), min(entradas).date()
-        if (desde is not None and fin < desde) or (hasta is not None and fin > hasta):
-            continue
+        fin, inicio = sp.fin_de(c, suyas), min(entradas).date() if entradas else None
         r = PositionManager.resumir_portafolio([], suyas)
         filas.append({
             "id": c["id"],
-            "nombre": capturas_portafolio.etiqueta(c),
-            "desde": inicio.isoformat(),
+            "nombre": c.get("nombre") or capturas_portafolio.nombre_defecto(c),
+            "cerrado": c["cerrado"],
+            "desde": inicio.isoformat() if inicio else None,
             "hasta": fin.isoformat(),
-            "dias": max(0, (fin - inicio).days),
+            "dias": max(0, (fin - inicio).days) if inicio else None,
             "capital": capturas_portafolio.capital_de(c),
-            "ganancia": round(sp.ganado(c["id"], suyas), 2),
+            "ganancia": round(sp.ganado(c["id"], suyas), 2) if suyas else None,
             "operaciones": int(r.get("n_cerradas", 0)),
             "ganadoras": int(r.get("n_ganadoras", 0)),
             "perdedoras": int(r.get("n_perdedoras", 0)),
@@ -700,6 +767,7 @@ def vista_posiciones(
     motivos: list[str] = Query(default=[]),
     sectores: list[str] = Query(default=[]),
     portafolio: str = Query(default="", max_length=64, description="Id de un portafolio guardado, «ninguno» o vacío (todas)."),
+    memoria: bool = Query(default=False, description="🏁 Vista de portafolios: también sus operaciones cerradas que se borraron del Diario."),
     tipo: str = Query(default="Todas"),
     usar_favoritos: bool = Query(default=False),
 ) -> dict:
@@ -826,6 +894,13 @@ def vista_posiciones(
             # La parte «ahora» a medias no espera ningún precio: se completa desde «Gestionar», sin aviso.
             if not sig or sig.get("tipo") == "ahora":
                 continue
+            precio_sig = partes_entrada.precio_sugerido(sig, df_p, tk_p)
+            # Solo las acciones que caben en tu riesgo máximo con el Stop de la posición (si no, se rechazaría).
+            ev_p = ev_por_id.get(str(pos.get("id", ""))) or {}
+            sig = partes_entrada.con_riesgo(
+                pos, sig, precio_sig or ev_p.get("precio_actual"),
+                float(sl_cfg["capital"]) * float(sl_cfg["riesgo_pct"]) if gestion else 0.0, permitir_fraccionadas,
+            )  # fmt: skip
             fracc_p = permitir_fraccionadas or not float(sig.get("acciones") or 0).is_integer()
             avisos_parte.append(
                 {
@@ -838,8 +913,8 @@ def vista_posiciones(
                     "acciones": float(sig.get("acciones") or 0),
                     "tenia": pos.get("cantidad"),
                     "sl": pos.get("sl"),
-                    "precio": partes_entrada.precio_sugerido(sig, df_p),
-                    "texto": partes_entrada.texto_parte_lista(tk_p, sig, fraccionadas=fracc_p),
+                    "precio": precio_sig,
+                    "texto": partes_entrada.texto_parte_lista(tk_p, sig, fraccionadas=fracc_p, sl=pos.get("sl")),
                 }
             )
 
@@ -916,7 +991,7 @@ def vista_posiciones(
             ([e for e in evs if _usa_replay(e)], datos_mtf_rep),
         )
         if pool and gestion
-        for x in _posiciones_basico(todas, pool, datos_pool, {"permitir_fraccionadas": permitir_fraccionadas})
+        for x in _posiciones_basico(todas, pool, datos_pool, {**params, "permitir_fraccionadas": permitir_fraccionadas})
     }
 
     mapa_etq_ab = etiquetas_selector_abiertas(evs)
@@ -925,7 +1000,7 @@ def vista_posiciones(
     portafolios = {c["id"]: capturas_portafolio.etiqueta(c) for c in guardados}
     for ev in evs:
         plan_ev = planes.get(str(ev["id"]))
-        f = fila_abierta(ev, texto_plan(plan_ev) if gestion else None)
+        f = fila_abierta(ev, texto_plan(plan_ev, ev["ticker"]) if gestion else None)
         f["Setup"] = setup_con_portafolio(ev, portafolios)
         datos_ev = datos_mtf_rep if (en_replay and bool(ev.get("ficticia", False))) else datos_mtf_raw
         abiertas.append(
@@ -937,12 +1012,14 @@ def vista_posiciones(
                     **_detalle_abierta(ev, mapa_etq_ab.get(ev["id"], ev["ticker"]), datos_ev, marco),
                     "plan": plan_ev,
                     "portafolio_id": ev["portafolio_id"] if ev.get("portafolio_id") in portafolios else "",
+                    # ⚖️ Con el que se abrió (las divisas, siempre; lo demás, solo si va apalancada).
+                    "apalancamiento": float(ev.get("apalancamiento") or 1.0),
                 },
             }
         )
 
     ahora = PositionManager.ahora_ny()
-    intradia = [ev for ev in evs if str(ev.get("marco", "5m") or "5m") in ("5m", "15m", "1h") and not ev.get("portafolio_id")]
+    intradia = [ev for ev in evs if str(ev.get("marco", "5m") or "5m") in ("5m", "15m", "1h") and not ev.get("portafolio_id") and not pares.clase(ev.get("ticker"))]
     en_ventana_eod = bool(
         (not en_replay) and sesion_bolsa.cerca_del_cierre(ahora) and intradia
     )
@@ -950,7 +1027,7 @@ def vista_posiciones(
     if en_ventana_eod:
         # El cierre masivo solo se ve con un marco intradía.
         como = (
-            "Puedes cerrar todo de una vez con **Cierre masivo (Flat EOD)** abajo."
+            "Puedes cerrar todo de una vez con **Cierre masivo (Flat EOD)**: marca todas las filas de la tabla."
             if marco in ("5m", "15m", "1h")
             else "Para cerrarlas de una vez con **Cierre masivo (Flat EOD)**, pon el marco en 5m, 15m o 1h."
         )
@@ -1001,6 +1078,9 @@ def vista_posiciones(
     filtradas = _solo_sectores(filtradas, sectores, mapa_sectores)
     opciones_portafolio = _opciones_portafolio(cerradas, portafolios)
     filtradas = _solo_portafolio(filtradas, portafolio, opciones_portafolio, portafolios)
+    # 🧠 Las que se borraron del Diario siguen siendo de su portafolio.
+    recordadas = [m for m in capturas_portafolio.memoria(portafolio) if m["id"] not in {p.get("id") for p in todas}] if memoria and portafolio in portafolios else []
+    filtradas = [*filtradas, *recordadas]
     rd = PositionManager.resumir_portafolio([], filtradas, capital_cuenta=capital)
     if d_desde is not None and d_hasta is not None:
         rango_txt = d_desde.isoformat() if d_desde == d_hasta else f"{d_desde.isoformat()} → {d_hasta.isoformat()}"
@@ -1057,8 +1137,18 @@ def vista_posiciones(
     # Curva de ganancia neta acumulada
     curva = [{"etiqueta": "Inicio", "acumulado": 0.0, "detalle": "Inicio del periodo"}]
     acum = 0.0
+    # 🔄 Tras un reinicio de la cuenta, la curva, su tarjeta «Capital» y el SPY empiezan en él; la tabla y las demás tarjetas
+    # siguen con todas. No en un portafolio guardado, que va con su propio capital.
+    reinicio = None if en_replay or "fictic" in str(tipo or "").lower() or portafolio in portafolios else movimientos_capital.reinicio()
+    en_curva = movimientos_capital.tras_reinicio(filtradas) if reinicio else filtradas
+    punto_reinicio = str(reinicio.get("desde") or reinicio["ts"]) if reinicio else ""
+    desde_reinicio = (
+        f"Desde el reinicio de la cuenta del {punto_reinicio[:10]} {punto_reinicio[11:16]} NY con ${float(reinicio['capital']):,.2f}" if reinicio else None
+    )
+    if desde_reinicio:
+        curva[0]["detalle"] = desde_reinicio
     con_pnl = sorted(
-        [p for p in filtradas if p.get("pnl_usd_realizado") is not None],
+        [p for p in en_curva if p.get("pnl_usd_realizado") is not None],
         key=lambda p: str(p.get("salida_ts") or p.get("entrada_ts") or ""),
     )
     for i, p in enumerate(con_pnl, start=1):
@@ -1076,20 +1166,33 @@ def vista_posiciones(
                 f"Salida: {ts_corto} NY · Motivo: {p.get('motivo_cierre', '-')} · PnL: {_pnl_con_pct(p)}",
             }
         )
+    # 💾 Un portafolio guardado: la curva parte de su capital (el dinero con el que trabaja), no del de la cuenta.
+    captura = next((c for c in guardados if c["id"] == portafolio), None) if portafolio in portafolios else None
+    capital_portafolio = capturas_portafolio.capital_de(captura) if captura else None
+    if capital_portafolio:
+        curva = _curva_portafolio(curva, captura)
     # 💰 Capital de la cuenta. Con filtros de activo, sector, motivo o portafolio, el crecimiento y la curva son los de esas operaciones.
     capital_diario, crec = (None, None)
-    if "fictic" not in str(tipo or "").lower():
+    # Las borradas ya no están en la cuenta: su capital no encaja con los cierres de ahora, y la curva va solo en $.
+    if "fictic" not in str(tipo or "").lower() and not recordadas:
+        cuenta_nueva = movimientos_capital.tras_reinicio(cerradas) if reinicio else cerradas
         capital_diario, crec = _capital_diario(
-            cerradas,
-            PositionManager.filtrar_cerradas_por_fechas(cerradas, fecha_desde=d_desde, fecha_hasta=d_hasta),
-            filtradas,
+            cuenta_nueva,
+            PositionManager.filtrar_cerradas_por_fechas(cuenta_nueva, fecha_desde=d_desde, fecha_hasta=d_hasta),
+            en_curva,
             capital,
             hasta_hoy=d_hasta is None or d_hasta >= hoy,
         )
-        if crec and len(crec["puntos"]) == len(con_pnl):
+        if crec and len(crec["puntos"]) == len(con_pnl) and not capital_portafolio:
             curva = _curva_capital(crec)
+            if desde_reinicio:
+                curva[0]["detalle"] = desde_reinicio
+            # 💵 Lo que moviste después del último cierre (depósitos, retiros, correcciones): sus puntos al final.
+            if not en_replay and not capital_diario["parcial"] and (d_hasta is None or d_hasta >= hoy):
+                _con_punto_ahora(curva, crec)
             if not en_replay and not capital_diario["parcial"]:
                 capital_diario["spy"] = _diario_contra_spy(crec, curva, datos_mtf_raw)
+            _correcciones_al_principio(curva)
     df_set = PositionManager.resumen_cerradas_por_setup(filtradas)
     setups = []
     if not df_set.empty:
@@ -1135,6 +1238,8 @@ def vista_posiciones(
                 "exposicion_max_pct": exposicion_max_pct,
                 "permitir_fraccionadas": permitir_fraccionadas,
                 "gestion_riesgo_activa": gestion,
+                "apalancamiento_divisas": sl_cfg["apalancamiento_divisas"],
+                "cambios_usd": pares.cambios(),
                 "desaceleracion_activa": desac_activa,
                 "horario_extendido": bool(params.get("horario_extendido", False)),
                 "capital_disponible_real": float(
@@ -1197,7 +1302,7 @@ def vista_posiciones(
                 "opciones_sectores": sorted(set(mapa_sectores.values()), key=lambda s: (s == SIN_SECTOR, s)),
                 "opciones_portafolios": opciones_portafolio,
                 # Son siempre reales y de ahora: ni con «ficticias» ni en ⏪ Replay.
-                "portafolios_cerrados": [] if en_replay or "fictic" in tipo.lower() else _portafolios_cerrados(guardados, cerradas, d_desde, d_hasta),
+                "portafolios_cerrados": [] if en_replay else _portafolios_cerrados(guardados, cerradas),
                 "opciones_motivos": sorted(
                     {str(p.get("motivo_cierre", "")).strip() for p in cerradas if str(p.get("motivo_cierre", "")).strip()}
                 ),
@@ -1212,8 +1317,10 @@ def obtener_plan_radar(
     ticker: str = Query(...),
     direccion: str | None = Query(default=None),
     ficticia: bool = Query(default=False),
+    apalancamiento: float | None = Query(default=None, ge=1.0, le=1000.0),
 ) -> dict:
-    """Extrae precio, dirección, acciones, SL, TP y Setup sugeridos para un ticker del radar."""
+    """Extrae precio, dirección, acciones, SL, TP y Setup sugeridos para un ticker del radar.
+    Con ⚖️ apalancamiento, las acciones propuestas caben en el capital libre contando solo su margen."""
     tk = str(ticker or "").strip().upper()
     if not tk:
         raise HTTPException(status_code=422, detail="El ticker no puede estar vacío.")
@@ -1238,7 +1345,7 @@ def obtener_plan_radar(
         tk,
         cuadro_est,
         datos_mtf_plan,
-        params,
+        {**params, "apalancamiento_orden": apalancamiento} if apalancamiento else params,
         direccion_override=dir_ov,
         posiciones_abiertas=abiertas_pool,
     )
@@ -1256,6 +1363,9 @@ def obtener_plan_radar(
         {
             "plan": plan,
             "plan_entrada": plan_entrada,
+            "entrada_por_partes": bool(params.get("entrada_por_partes", True)),
+            "cambio_usd": pares.cambio(plan["ticker"], plan["precio_entrada"]),
+            "apalancamiento_divisas": sl_cfg["apalancamiento_divisas"],
             "capital_disponible": cap_info["capital_disponible"],
             "tope_exposicion": round(capital * (exp_pct / 100.0), 2),
         }
@@ -1266,8 +1376,11 @@ def obtener_plan_radar(
 def calcular_tamano_desde_monto(
     monto_usd: float = Query(..., gt=0.0),
     precio_entrada: float = Query(..., gt=0.0),
+    ticker: str = Query(default="", max_length=20),
+    apalancamiento: float | None = Query(default=None, ge=1.0, le=1000.0),
 ) -> dict:
-    """Convierte un monto de inversión ($) a cantidad de acciones usando `nucleo/posiciones_logica.py`."""
+    """Convierte un monto de inversión ($) a cantidad de acciones usando `nucleo/posiciones_logica.py`.
+    Con ⚖️ apalancamiento, el monto es el margen que retiene."""
     params, _ = _cargar_params_y_foto()
     sl_cfg = _riesgo_desde_params(params)
     conv = calcular_cantidad_desde_monto(
@@ -1275,11 +1388,17 @@ def calcular_tamano_desde_monto(
         float(precio_entrada),
         permitir_fraccionadas=sl_cfg["permitir_fraccionadas"],
         gestion_riesgo_activa=sl_cfg["gestion_riesgo_activa"],
+        ticker=ticker,
+        apalancamiento=sl_cfg["apalancamiento_divisas"],
+        apalancamiento_orden=apalancamiento,
     )
     caption = None
     if not conv["error"]:
         qty_calc = float(conv["cantidad"])
-        if conv["solo_enteras"] and float(conv["sobrante_usd"]) >= 0.01:
+        if pares.clase(ticker) or (apalancamiento and apalancamiento > 1.0):
+            retiene = "Retiene de tu capital" if pares.clase(ticker) == pares.DIVISA or (apalancamiento and apalancamiento > 1.0) else "Inversión"
+            caption = f"🧮 {pares.cantidad_texto(qty_calc, ticker)} · {retiene}: ${conv['inversion_real']:,.2f}"
+        elif conv["solo_enteras"] and float(conv["sobrante_usd"]) >= 0.01:
             caption = (
                 f"🧮 ${monto_usd:,.2f} ÷ ${precio_entrada:,.2f} = {_fmt_qty(qty_calc)} acc. enteras · "
                 f"Inversión real: ${conv['inversion_real']:,.2f} (sobrante: ${conv['sobrante_usd']:,.2f})"
@@ -1341,7 +1460,7 @@ def _caida_mercado(evs: list[dict], datos_mtf: dict) -> dict | None:
             {
                 "ticker": ev["ticker"],
                 "direccion": str(ev.get("direccion", "LONG")).upper(),
-                "valor": float(ev.get("precio_actual") or ev.get("precio_entrada") or 0.0) * float(ev.get("cantidad") or 0.0),
+                "valor": pares.ocupa(ev["ticker"], ev.get("precio_actual") or ev.get("precio_entrada") or 0.0, ev.get("cantidad") or 0.0, 1),
             }
             for ev in evs
             if bool(ev.get("ficticia", False)) == ficticias
@@ -1354,14 +1473,25 @@ def _caida_mercado(evs: list[dict], datos_mtf: dict) -> dict | None:
 
 
 def _diario_contra_spy(crec: dict, curva: list[dict], datos_mtf: dict) -> dict | None:
-    """📉 Pone en cada punto de la curva lo que tendrías en el SPY y devuelve los datos de su tarjeta."""
+    """📉 Pone en cada punto de la curva lo que tendrías en el SPY y devuelve los datos de su tarjeta.
+
+    Antes de `_correcciones_al_principio`: las correcciones entran en el SPY desde el principio, como en tu curva."""
+    # Por cada cierre, los depósitos, retiros y correcciones de antes de él; el último grupo, los de después del último.
+    movimientos: list[list[tuple]] = [[]]
+    for punto in curva[1:]:
+        if "movimiento" in punto:
+            movimientos[-1].append((date.fromisoformat(punto["fecha"]), punto["movimiento"], not punto.get("al_principio")))
+        else:
+            movimientos.append([])
+    al_principio = sum(m for grupo in movimientos for _, m, punto in grupo if not punto)
+    con_spy = [p for p in curva if not p.get("al_principio")]
     try:
-        res = frente_al_mercado.contra_spy(crec, _cierres_diarios(datos_mtf, "SPY"))
+        res = frente_al_mercado.contra_spy(crec, _cierres_diarios(datos_mtf, "SPY"), movimientos[:-1], movimientos[-1], al_principio)
     except Exception:
         res = None
-    if not res or len(res["puntos"]) != len(curva):
+    if not res or len(res["puntos"]) != len(con_spy):
         return None
-    for punto, valor in zip(curva, res["puntos"]):
+    for punto, valor in zip(con_spy, res["puntos"]):
         punto["spy"] = valor
     dif = round(curva[-1]["capital"] - res["puntos"][-1], 2)
     return {"diferencia": dif, "detalle": f"tú {_fmt_signed_pct(crec['pct'])} · SPY {_fmt_signed_pct(res['pct'])}"}
@@ -1374,12 +1504,105 @@ def _pnl_con_pct(p: dict) -> str:
     return f"{usd} ({_fmt_signed_pct(pct)})" if pct is not None else usd
 
 
+_ETIQUETA_MOVIMIENTO = {"deposito": "💵 Depósito", "retiro": "💸 Retiro", "ajuste": "✏️ Corrección", "reinicio": "🔄 Reinicio"}
+
+
+def _movimientos_entre(movido: float, desde, hasta, dia_resto: str) -> list[dict]:
+    """💵 Lo que cambió el capital entre dos instantes, un punto por cada depósito, retiro o corrección apuntados y, si no
+    lo explican todo, otro antes con el ajuste que falta (con fecha `dia_resto`, la del punto anterior: no se sabe cuándo
+    fue). [{etiqueta, monto, fecha, detalle}]."""
+    salida = []
+    for m in movimientos_capital.entre(desde, hasta) if desde else []:
+        monto, ts = movimientos_capital.con_signo(m), str(m["ts"])
+        etiqueta = _ETIQUETA_MOVIMIENTO.get(m["tipo"], "✏️ Corrección")
+        nota = f" · {m['nota']}" if m.get("nota") else ""
+        salida.append(
+            {
+                "etiqueta": etiqueta,
+                "monto": monto,
+                "fecha": ts[:10],
+                "detalle": f"{etiqueta}: {_fmt_signed_usd(monto)} · {ts[5:16].replace('T', ' ')} NY{nota}",
+                # ✏️ Una corrección cuenta desde el principio (`_correcciones_al_principio`).
+                # 🔄 Un reinicio desde el pasado también: lo que cambió va desde el punto de reinicio.
+                "al_principio": m["tipo"] in ("ajuste", "reinicio"),
+            }
+        )
+    resto = round(movido - sum(x["monto"] for x in salida), 2)
+    if abs(resto) >= capital_cuenta.CENTAVO:
+        salida.insert(
+            0,
+            {
+                "etiqueta": "⚖️ Ajuste",
+                "monto": resto,
+                "fecha": dia_resto,
+                "detalle": f"⚖️ Ajuste: {_fmt_signed_usd(resto)} · Tu capital cambió sin que lo explique ninguna operación ni movimiento apuntado · Dime qué fue en «Depósitos y retiros»",
+            },
+        )
+    return salida
+
+
+def _punto_movimiento(previo: dict, mov: dict) -> dict:
+    """Punto de la curva de un depósito, retiro o corrección: mueve el capital, no lo ganado operando."""
+    return {
+        "etiqueta": mov["etiqueta"],
+        "acumulado": previo["acumulado"],
+        **({"acumulado_pct": previo["acumulado_pct"]} if "acumulado_pct" in previo else {}),
+        "capital": round(float(previo["capital"]) + mov["monto"], 2),
+        "fecha": mov["fecha"],
+        "detalle": mov["detalle"],
+        "movimiento": round(mov["monto"], 2),
+        **({"al_principio": True} if mov.get("al_principio") else {}),
+    }
+
+
+def _curva_portafolio(curva: list[dict], captura: dict) -> list[dict]:
+    """Curva de un portafolio guardado en su capital: el que tenía más lo que fue dejando cada cierre de sus posiciones.
+
+    Cada vez que cambiaste su capital (`capital_antes`) es un punto propio, como los depósitos y retiros de la cuenta."""
+    actual = float(capturas_portafolio.capital_de(captura) or 0.0)
+    cambios = sorted((date.fromisoformat(c["hasta"]), float(c["capital"])) for c in captura.get("capital_antes") or [])
+    cierres = curva[1:]
+
+    def vigente(dia) -> float:
+        # El que había ese día: el de su primer cambio posterior (cada uno guarda el que tenía hasta ese día), o el de ahora.
+        return next((c for d, c in cambios if dia is not None and d >= dia), actual)
+
+    primero = date.fromisoformat(cierres[0]["fecha"]) if cierres and cierres[0].get("fecha") else None
+    # Sin cierres no hay curva: solo el capital de ahora.
+    capital = vigente(primero) if primero else actual
+    salida = [{**curva[0], "capital": round(capital, 2), "detalle": f"Capital del portafolio: ${capital:,.2f}"}]
+    pendientes = [(d, c) for d, c in cambios if d >= primero] if primero else []
+
+    def cambiar_hasta(limite) -> None:
+        nonlocal capital
+        while pendientes and (limite is None or pendientes[0][0] < limite):
+            dia, _ = pendientes.pop(0)
+            nuevo = pendientes[0][1] if pendientes else actual
+            if abs(nuevo - capital) >= 0.005:
+                mov = {
+                    "etiqueta": "💰 Capital",
+                    "monto": round(nuevo - capital, 2),
+                    "fecha": dia.isoformat(),
+                    "detalle": f"💰 Capital del portafolio: ${capital:,.2f} → ${nuevo:,.2f} ({_fmt_signed_usd(nuevo - capital)})",
+                }
+                salida.append(_punto_movimiento(salida[-1], mov))
+            capital = nuevo
+
+    for p in cierres:
+        cambiar_hasta(date.fromisoformat(p["fecha"]) if p.get("fecha") else None)
+        acum = float(p.get("acumulado") or 0.0)
+        salida.append({**p, "capital": round(capital + acum, 2), "acumulado_pct": _fmt_signed_pct(acum / capital * 100.0) if capital else p.get("acumulado_pct")})
+    cambiar_hasta(None)
+    return salida
+
+
 def _curva_capital(crec: dict) -> list[dict]:
     """Curva del Diario en capital: el que tenías más lo que dejó cada cierre (y lo que metiste o sacaste entre ellos).
 
     Con todos los cierres es el capital que quedó en cada uno; con filtros, el que habría solo con los que se ven."""
     curva = [{"etiqueta": "Inicio", "acumulado": 0.0, "capital": crec["inicio"], "detalle": "Inicio del periodo"}]
     acum, factor, metido, subido = 0.0, 1.0, 0.0, 0.0
+    previo = None
     for i, (p, movido) in enumerate(crec["puntos"], start=1):
         pnl = float(p.get("pnl_usd_realizado") or 0.0)
         acum = round(acum + pnl, 2)
@@ -1393,8 +1616,11 @@ def _curva_capital(crec: dict) -> list[dict]:
             f"#{i} {tk} ({str(p.get('direccion', '')).upper()}){' (Parcial)' if p.get('es_parcial') else ''} · "
             f"Salida: {ts[5:16].replace('T', ' ')} NY · Motivo: {p.get('motivo_cierre', '-')} · PnL: {_pnl_con_pct(p)}"
         )
+        # 💵 Lo que moviste antes de este cierre: cada depósito, retiro o corrección, su propio punto.
         if abs(movido) >= capital_cuenta.CENTAVO:
-            detalle += f" · Antes {'metiste' if movido > 0 else 'sacaste'} o ajustaste {_fmt_signed_usd(movido)}"
+            for mov in _movimientos_entre(movido, previo, p[capital_cuenta.CLAVE]["ts"], curva[-1].get("fecha") or ts[:10]):
+                curva.append(_punto_movimiento(curva[-1], mov))
+        previo = p[capital_cuenta.CLAVE]["ts"]
         curva.append(
             {
                 "etiqueta": f"#{i} {tk}",
@@ -1408,6 +1634,35 @@ def _curva_capital(crec: dict) -> list[dict]:
     return curva
 
 
+def _con_punto_ahora(curva: list[dict], crec: dict) -> None:
+    """💵 Lo movido después del último cierre (depósitos, retiros, correcciones): un punto por cada uno, hasta el capital de
+    ahora. Nada si el de hoy es el que dejó el último cierre."""
+    movido = round(float(crec["fin"]) - float(curva[-1]["capital"]), 2)
+    if abs(movido) < capital_cuenta.CENTAVO:
+        return
+    ultimo = crec["puntos"][-1][0][capital_cuenta.CLAVE]["ts"]
+    hoy = pd.Timestamp.now(tz=TZ_NY).strftime("%Y-%m-%d")
+    for mov in _movimientos_entre(movido, ultimo, None, curva[-1].get("fecha") or hoy):
+        curva.append(_punto_movimiento(curva[-1], mov))
+    # El último lleva el capital de ahora tal cual (sin los redondeos de ir sumando).
+    curva[-1]["capital"] = round(float(crec["fin"]), 2)
+
+
+def _correcciones_al_principio(curva: list[dict]) -> None:
+    """✏️ Una corrección dice que el capital estaba mal apuntado, no que metieras o sacaras dinero ese día: cuenta desde el
+    principio. Su punto desaparece y su importe se suma a todos los de antes (los de después ya lo llevan), sin salto."""
+    total = 0.0
+    for k in range(len(curva) - 1, 0, -1):
+        if not curva[k].get("al_principio"):
+            continue
+        monto = float(curva.pop(k)["movimiento"])
+        total += monto
+        for punto in curva[:k]:
+            punto["capital"] = round(float(punto["capital"]) + monto, 2)
+    if abs(total) >= capital_cuenta.CENTAVO:
+        curva[0]["detalle"] = f"{curva[0]['detalle']} · Con tus correcciones del capital desde el principio ({_fmt_signed_usd(total)})"
+
+
 def _sumar_al_capital(cerradas: list[dict]) -> str:
     """💰 Pasa el resultado de esos cierres al capital. Devuelve el texto para el mensaje («» si no lo mueven)."""
     try:
@@ -1419,7 +1674,7 @@ def _sumar_al_capital(cerradas: list[dict]) -> str:
 
 
 def _fila_radar(ticker: str, marco: str) -> dict | None:
-    """Fila del Radar de `ticker` en `marco`, sin depender de 👁️ Vistas; None si no hay."""
+    """Fila del Radar de `ticker` en `marco`; None si no hay."""
     from api.rutas.radar import obtener_radar
 
     resp = obtener_radar(marco, sin_heatmaps=True)
@@ -1438,9 +1693,9 @@ def _plan_entrada_radar(plan: dict, fraccionadas: bool) -> dict | None:
         sentido = "COMPRA" if plan["direccion"] == "LONG" else "VENTA"
         if not str(fila.get("Veredicto", "")).upper().startswith(sentido):
             return None
-        propio = entrada_escalonada.reescalar_plan(fila.get("Entrada_Plan"), plan["cantidad"], fraccionadas)
+        propio = entrada_escalonada.reescalar_plan(fila.get("Entrada_Plan"), plan["cantidad"], fraccionadas, plan["ticker"])
         # El Cuadro se calcula con el cierre de su marco; el formulario propone el último precio.
-        return entrada_escalonada.reajustar_plan(propio, plan["precio_entrada"], plan["sl"], sentido == "COMPRA")
+        return entrada_escalonada.reajustar_plan(propio, plan["precio_entrada"], plan["sl"], sentido == "COMPRA", plan["ticker"])
     except Exception:
         return None
 
@@ -1518,13 +1773,13 @@ def _senal_de_ahora_vale(entrada_ts, marco: str, ultima: pd.Timestamp | None) ->
         return True
 
 
-def _plan_entrada_req(plan: dict | None, direccion: str, precio: float, sl: float | None) -> dict | None:
+def _plan_entrada_req(plan: dict | None, direccion: str, precio: float, sl: float | None, ticker: str) -> dict | None:
     """Plan de entrada escalonada de la tarjeta, contado desde tu precio, para guardarlo en la posición."""
     if not plan:
         return None
     from nucleo import partes_entrada
 
-    return partes_entrada.plan_para_posicion(plan, direccion, precio, sl)
+    return partes_entrada.plan_para_posicion(plan, direccion, precio, sl, ticker)
 
 
 def _marcar_senal_operada(ticker: str, marco: str, direccion: str) -> None:
@@ -1587,6 +1842,14 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
     params, foto = _cargar_params_y_foto()
     sl_cfg = _riesgo_desde_params(params)
     params_riesgo = {**params, **sl_cfg}
+    # ⚖️ El de esta operación (al promediar, el de la posición: lo mira `anadir_a_posicion`).
+    apalancamiento = pares.apalancamiento_de(tk, req.apalancamiento, sl_cfg["apalancamiento_divisas"])
+    if req.promediar_pos_id:
+        destino_lev = next((p for p in PositionManager.cargar_posiciones() if p.get("id") == req.promediar_pos_id), None)
+        if destino_lev is not None:
+            apalancamiento = pares.apalancamiento_de(tk, destino_lev.get("apalancamiento"), sl_cfg["apalancamiento_divisas"])
+    elif req.portafolio_id and apalancamiento > 1.0:
+        raise HTTPException(status_code=422, detail="Las posiciones de un portafolio guardado van sin apalancamiento.")
 
     cantidad_eff = req.cantidad
     if req.monto_usd is not None:
@@ -1595,13 +1858,16 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
             float(req.precio_entrada),
             permitir_fraccionadas=params_riesgo["permitir_fraccionadas"],
             gestion_riesgo_activa=bool(params_riesgo.get("gestion_riesgo_activa", True)),
+            ticker=tk,
+            apalancamiento=sl_cfg["apalancamiento_divisas"],
+            apalancamiento_orden=apalancamiento,
         )
         if conv["error"]:
             raise HTTPException(status_code=422, detail=str(conv["error"]))
         cantidad_eff = float(conv["cantidad"])
     if cantidad_eff is None or not float(cantidad_eff) > 0.0:
         raise HTTPException(status_code=422, detail="La cantidad de acciones debe ser mayor a 0.")
-    _exigir_valores_razonables(cantidad_eff, req.nota)
+    _exigir_valores_razonables(cantidad_eff, req.nota, tk)
     if (str(req.marco or "").strip() or "5m") not in config_schema.MARCOS_VALIDOS:
         raise HTTPException(status_code=422, detail=f"Marco no válido (usa {', '.join(config_schema.MARCOS_VALIDOS)}).")
 
@@ -1694,7 +1960,7 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
         from api.rutas.portafolio_seguimiento import exigir_enlazable
 
         cual, marco_eff = exigir_enlazable(
-            req.portafolio_id, tk, dir_norm, bool(req.ficticia), marco_eff, float(req.precio_entrada) * cantidad_eff
+            req.portafolio_id, tk, dir_norm, bool(req.ficticia), marco_eff, pares.ocupa(tk, req.precio_entrada, cantidad_eff)
         )
         portafolio = f" Es del portafolio {cual}."
 
@@ -1716,11 +1982,11 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                         detail=f"No se puede promediar: la posición elegida es {destino['ticker']} "
                         f"({destino['direccion']}), no {tk} ({dir_norm}).",
                     )
-                if destino is not None and req.tenia is not None and abs(float(destino["cantidad"]) - req.tenia) > 1e-3:
+                if destino is not None and req.tenia is not None and abs(float(destino["cantidad"]) - req.tenia) > pares.tolerancia_cantidad(tk):
                     raise HTTPException(
                         status_code=409,
                         detail=f"Tu operación de {tk} ha cambiado mientras confirmabas: ahora tienes "
-                        f"{_fmt_qty(destino['cantidad'])} acc. No se ha sumado nada; mira si esta compra ya estaba apuntada.",
+                        f"{_cant(destino['cantidad'], tk)}. No se ha sumado nada; mira si esta compra ya estaba apuntada.",
                     )
                 upd = PositionManager.anadir_a_posicion(
                     req.promediar_pos_id,
@@ -1732,14 +1998,16 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                     ts_referencia_iso=entrada_ts_eff,
                     parte_plan=req.parte_plan,
                     margen_riesgo=margen_riesgo,
+                    # 🪜 Si la posición ya no espera partes, las de esta operación nueva se añaden a su plan.
+                    plan_nuevo=_plan_entrada_req(req.plan_entrada, dir_norm, float(req.precio_entrada), sl_val, tk),
                 )
                 if upd is None:
                     raise HTTPException(status_code=404, detail="Posición abierta a promediar no encontrada.")
                 pref_f = "🧪 [Ficticia] " if upd.get("ficticia") else ""
                 msg = (
-                    f"➕ {pref_f}Promediada posición {tk} ({dir_norm}): +{_fmt_qty(cantidad_eff)} acc @ "
-                    f"{_fmt_precio(req.precio_entrada)} · Total: {_fmt_qty(upd['cantidad'])} acc · "
-                    f"Nuevo promedio: {_fmt_precio(upd['precio_entrada'])}."
+                    f"➕ {pref_f}Promediada posición {tk} ({dir_norm}): +{_cant(cantidad_eff, tk)} @ "
+                    f"{_fmt_precio(req.precio_entrada, tk)} · Total: {_cant(upd['cantidad'], tk)} · "
+                    f"Nuevo promedio: {_fmt_precio(upd['precio_entrada'], tk)}."
                 )
                 return sanear_respuesta({"posicion": upd, "promediada": True, "mensaje": msg})
 
@@ -1769,13 +2037,17 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                 horario_extendido=False,
                 permitir_fuera_mercado=bool(req.permitir_fuera_mercado),
                 ficticia=bool(req.ficticia),
+                apalancamiento=apalancamiento,
                 contexto_entrada=contexto_entrada,
-                plan_entrada=_plan_entrada_req(req.plan_entrada, dir_norm, float(req.precio_entrada), sl_val),
+                plan_entrada=_plan_entrada_req(req.plan_entrada, dir_norm, float(req.precio_entrada), sl_val, tk),
                 contar_vela_de_entrada=bool(
                     str(req.origen or "") == "manual" and req.entrada_ts and not req.ficticia
                 ),
                 portafolio_id=req.portafolio_id,
                 margen_riesgo=margen_riesgo,
+                salida_por_partes=(
+                    bool(params.get("salida_por_partes", True)) if req.salida_por_partes is None else req.salida_por_partes
+                ),
             )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1784,8 +2056,8 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
 
     pref_tag = "🧪 Posición FICTICIA" if nueva.get("ficticia") else "📌 Posición"
     msg = (
-        f"{pref_tag} {tk} ({dir_norm}) abierta: {_fmt_qty(cantidad_eff)} acc @ {_fmt_precio(req.precio_entrada)} "
-        f"(SL {_fmt_precio(sl_val)} · TP {_fmt_precio(tp_val)}).{portafolio}{texto_cond}"
+        f"{pref_tag} {tk} ({dir_norm}) abierta: {_cant(cantidad_eff, tk)} @ {_fmt_precio(req.precio_entrada, tk)} "
+        f"(SL {_fmt_precio(sl_val, tk)} · TP {_fmt_precio(tp_val, tk)}).{portafolio}{texto_cond}"
     )
     return sanear_respuesta({"posicion": nueva, "promediada": False, "mensaje": msg})
 
@@ -1886,7 +2158,7 @@ def deshacer_borrado_abiertas(request: Request) -> dict:
             queda = le_queda(c, todas) if suyas else None
             if queda is None or queda >= borrado.get("libres", {}).get(c["id"], float("inf")) - 0.01:
                 continue
-            if sum(p["precio_entrada"] * p["cantidad"] for p in suyas) > queda * 1.01 + 0.01:
+            if sum(pares.ocupa_posicion(p) for p in suyas) > queda * 1.01 + 0.01:
                 vuelven = [{**p, "portafolio_id": ""} if p in suyas else p for p in vuelven]
                 tks = ", ".join(dict.fromkeys(p["ticker"] for p in suyas))
                 avisos.append(f"{tks} ya no cabe en el capital de {capturas_portafolio.etiqueta(c)} y vuelve sin portafolio.")
@@ -1914,6 +2186,11 @@ def eliminar_cerradas_lote(req: EliminarCerradasRequest, request: Request) -> di
     ids = [str(i).strip() for i in req.ids if str(i).strip()]
     if not ids:
         raise HTTPException(status_code=422, detail="Selecciona al menos una operación cerrada.")
+    try:
+        # 🧠 Lo que ganaron o perdieron para su portafolio guardado no se borra con ellas.
+        capturas_portafolio.recordar([p for p in PositionManager.cargar_posiciones() if p.get("id") in set(ids)])
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(status_code=500, detail="No se pudo guardar lo que ganaron para su portafolio: no se borró nada.") from exc
     try:
         n_del, capital = capital_cuenta.eliminar_cerradas(ids, restar=req.restar_capital)
     except ValueError as exc:
@@ -1977,6 +2254,11 @@ def editar_posicion_cerrada(pos_id: str, req: EditarPosicionCerradaRequest, requ
     if upd is None:
         raise HTTPException(status_code=404, detail="Operación cerrada no encontrada.")
     upd = next((p for p in PositionManager.cargar_posiciones() if p["id"] == pos_id), upd)
+    if obj.get("portafolio_id") and (req.precio_entrada is not None or req.precio_salida is not None):
+        from api.rutas.portafolio_seguimiento import refotografiar
+
+        # 🏁 Si su portafolio está cerrado, su resultado guardado recoge la corrección.
+        refotografiar(str(obj["portafolio_id"]))
     txt_capital = f" 💰 Tu capital: ${capital_nuevo:,.2f}." if capital_nuevo is not None else ""
     if len(tambien) > 1:
         txt_capital = f" La entrada se corrigió en las {len(tambien)} ventas de esa posición.{txt_capital}"
@@ -2011,7 +2293,8 @@ def editar_posicion_abierta(pos_id: str, req: EditarPosicionAbiertaRequest, requ
     campos = req.model_fields_set
     if not campos:
         raise HTTPException(status_code=422, detail="Nada que actualizar.")
-    _exigir_valores_razonables(req.cantidad, req.nota)
+    suyo = next((p for p in PositionManager.cargar_posiciones() if p.get("id") == pos_id), {}) if req.cantidad is not None else {}
+    _exigir_valores_razonables(req.cantidad, req.nota, str(suyo.get("ticker") or ""))
     params, _ = _cargar_params_y_foto()
     sl_cfg = _riesgo_desde_params(params)
     params_riesgo = {**params, **sl_cfg}
@@ -2049,17 +2332,19 @@ def editar_posicion_abierta(pos_id: str, req: EditarPosicionAbiertaRequest, requ
             enlazar = "portafolio_id" in campos and (req.portafolio_id or None) != obj.get("portafolio_id")
             portafolio, marco_eff = "", str(obj.get("marco") or "5m")
             if enlazar and req.portafolio_id:
+                if float(obj.get("apalancamiento") or 1.0) > 1.0:
+                    raise HTTPException(status_code=422, detail="Las posiciones de un portafolio guardado van sin apalancamiento.")
                 # Antes de tocar nada: si no puede ser de ese portafolio, tampoco se cambia lo demás.
                 from api.rutas.portafolio_seguimiento import exigir_enlazable
 
-                coste = float(kwargs.get("precio_entrada", obj["precio_entrada"])) * float(kwargs.get("cantidad", obj["cantidad"]))
+                coste = pares.ocupa_posicion({**obj, **{k: kwargs[k] for k in ("precio_entrada", "cantidad") if k in kwargs}})
                 cual, marco_eff = exigir_enlazable(
                     req.portafolio_id, obj["ticker"], obj["direccion"], bool(obj.get("ficticia")), marco_eff, coste
                 )
                 portafolio = f" Es del portafolio {cual}."
             elif enlazar:
                 portafolio = " Ya no es de ningún portafolio."
-            if "precio_entrada" in kwargs and abs(float(kwargs["precio_entrada"]) - float(obj.get("precio_entrada") or 0.0)) > 1e-4:
+            if "precio_entrada" in kwargs and abs(float(kwargs["precio_entrada"]) - float(obj.get("precio_entrada") or 0.0)) > pares.tolerancia(obj["precio_entrada"], obj["ticker"]):
                 try:
                     from api.lectura_segura import leer_paquete_datos_vivo_seguro
                     from api.rutas.radar import _unir_marcos
@@ -2091,9 +2376,17 @@ def editar_posicion_abierta(pos_id: str, req: EditarPosicionAbiertaRequest, requ
                 except Exception:
                     pass
             capital_antes, ventas = capital_cuenta.capital_actual(), ""
-            upd = PositionManager.actualizar_posicion(pos_id, **kwargs)
+            # Primero la hora: si no vale, no se cambia nada más.
+            if "entrada_ts" in campos and req.entrada_ts:
+                PositionManager.cambiar_entrada_ts(pos_id, req.entrada_ts, horario_extendido=bool(params.get("horario_extendido", False)))
+            try:
+                upd = PositionManager.actualizar_posicion(pos_id, **kwargs)
+            except ValueError:
+                # Si lo demás no vale, la hora tampoco se queda cambiada.
+                PositionManager.guardar_posiciones(existentes)
+                raise
             previo = float(obj["precio_entrada"])
-            if upd is not None and abs(float(upd["precio_entrada"]) - previo) > 1e-4:
+            if upd is not None and abs(float(upd["precio_entrada"]) - previo) > pares.tolerancia(previo, obj["ticker"]):
                 try:
                     corregidas, capital_nuevo = _corregir_entrada_de_ventas(pos_id, previo, float(upd["precio_entrada"]))
                 except ValueError:
@@ -2148,15 +2441,15 @@ def cerrar_posicion(pos_id: str, req: CerrarPosicionRequest, request: Request) -
     pref_f = "🧪 [Ficticia] " if cerr.get("ficticia") else ""
     if cerr.get("es_parcial"):
         msg = (
-            f"✂️ {pref_f}Cierre parcial en {cerr['ticker']}: cerradas {_fmt_qty(cerr.get('cantidad'))} acc "
-            f"a {_fmt_precio(req.precio_salida)} ({cerr.get('motivo_cierre')}) · "
+            f"✂️ {pref_f}Cierre parcial en {cerr['ticker']}: cerradas {_cant(cerr.get('cantidad'), cerr['ticker'])} "
+            f"a {_fmt_precio(req.precio_salida, cerr['ticker'])} ({cerr.get('motivo_cierre')}) · "
             f"PnL parcial: {_fmt_signed_usd(cerr.get('pnl_usd_realizado'))} ({_fmt_r(cerr.get('r_realizado'))}) · "
-            f"Quedan {_fmt_qty(cerr.get('cantidad_restante'))} acc abiertas{txt_capital}."
+            f"Quedan {_cant(cerr.get('cantidad_restante'), cerr['ticker'])} abiertas{txt_capital}."
         )
     else:
         msg = (
             f"✅ {pref_f}Posición {cerr['ticker']} cerrada por {cerr.get('motivo_cierre')} a "
-            f"{_fmt_precio(req.precio_salida)} "
+            f"{_fmt_precio(req.precio_salida, cerr['ticker'])} "
             f"(PnL: {_fmt_signed_usd(cerr.get('pnl_usd_realizado'))} · {_fmt_r(cerr.get('r_realizado'))}){txt_capital}."
         )
     return sanear_respuesta({"cerrada": cerr, "mensaje": msg})
@@ -2197,7 +2490,7 @@ def mover_a_breakeven(pos_id: str, req: BreakevenRequest, request: Request) -> d
     return sanear_respuesta(
         {
             "posicion": upd,
-            "mensaje": f"🛡️ SL de {upd['ticker']} movido a Breakeven ({_fmt_precio(upd['precio_entrada'])}).",
+            "mensaje": f"🛡️ SL de {upd['ticker']} movido a Breakeven ({_fmt_precio(upd['precio_entrada'], upd['ticker'])}).",
         }
     )
 
@@ -2221,7 +2514,7 @@ def aplicar_trailing_sl(pos_id: str, req: TrailingSlRequest, request: Request) -
     return sanear_respuesta(
         {
             "posicion": upd,
-            "mensaje": f"📈 Trailing SL de {upd['ticker']} movido a {_fmt_precio(upd['sl'])}.",
+            "mensaje": f"📈 Trailing SL de {upd['ticker']} movido a {_fmt_precio(upd['sl'], upd['ticker'])}.",
         }
     )
 

@@ -3,6 +3,7 @@ import type { AvisoSalidaEscalonada, CondicionesCierre, FiltrosDiario } from '..
 import { POR_SECTOR } from '../sectores/sectores';
 import { COL_SECTOR } from '../sectores/useSectorEnMenu';
 import { aplicarFiltrosYOrden, type EstadoMenuTabla } from '../tablas/motorFiltros';
+import { clasePar, textoCantidadPar, textoPrecio } from '../util/pares';
 
 export const PERIODOS_DIARIO = ['Todo el historial', 'Hoy', 'Últimos 2 días', 'Últimos 7 días', 'Últimos 30 días', 'Rango personalizado'];
 export const TIPOS_DIARIO = ['Todas', 'Solo reales', 'Solo ficticias'];
@@ -48,8 +49,10 @@ export function mismasCondiciones(a: CondicionesCierre, b: CondicionesCierre): b
   return claves.every((k) => (typeof a[k] === 'number' ? Math.abs(Number(a[k]) - Number(b[k])) < 1e-9 : a[k] === b[k]));
 }
 
-export function fmtPrecio(val: number | null | undefined): string {
+/** `ticker`: solo en los precios, para que los de criptos y divisas lleven sus decimales. */
+export function fmtPrecio(val: number | null | undefined, ticker = ''): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '-';
+  if (clasePar(ticker)) return textoPrecio(val, ticker);
   return `$${val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
@@ -60,8 +63,12 @@ export function fmtSignedUsd(val: number | null | undefined): string {
   return val > 0 ? `+$${abs}` : `-$${abs}`;
 }
 
-export function fmtQty(val: number | null | undefined): string {
+/** «12 acc», «0.10 lotes» o «0.0571 BTC». */
+export const fmtCuantas = (val: number, ticker: string) => (clasePar(ticker) ? textoCantidadPar(val, ticker) : `${fmtQty(val)} acc`);
+
+export function fmtQty(val: number | null | undefined, ticker = ''): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '-';
+  if (clasePar(ticker)) return textoCantidadPar(val, ticker);
   if (Math.abs(val - Math.round(val)) < 1e-6) return String(Math.round(val));
   return val < 1 ? val.toFixed(4) : val.toFixed(2);
 }
@@ -233,14 +240,15 @@ export const AYUDAS_SETUPS: Record<string, string> = {
   'PnL $': 'Ganancia o pérdida total en dólares de las operaciones de ese setup.',
 };
 
-type FilaDiario = { fila: Record<string, unknown>; detalle?: { salida_ts?: string } };
+type FilaDiario = { fila: Record<string, unknown>; detalle?: { salida_ts?: string; entrada_ts?: string } };
 
-/** Valor para ordenar: la salida va por su fecha completa (lo que se ve, «22/12», no lleva el año). */
+/** Valor para ordenar: la salida y la entrada van por su fecha completa (lo que se ve, «22/12», no lleva el año). */
 function valorOrdenDiario(f: FilaDiario, col: string): unknown {
-  return col === 'Salida NY' && f.detalle?.salida_ts ? f.detalle.salida_ts : f.fila[col];
+  const fecha = col === 'Salida NY' ? f.detalle?.salida_ts : col === 'Entrada NY' ? f.detalle?.entrada_ts : null;
+  return fecha || f.fila[col];
 }
 
-/** Filtros y orden del menú «🎛️ Filtros y orden» en las operaciones cerradas del Diario. */
+/** Filtros y orden del menú «🎛️ Filtros y orden» en las posiciones abiertas y en las operaciones cerradas del Diario. */
 export function vistaDiario<T extends FilaDiario>(
   filas: readonly T[],
   menu: EstadoMenuTabla,

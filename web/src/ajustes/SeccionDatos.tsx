@@ -8,7 +8,7 @@ import {
   obtenerPartesExportables,
   obtenerPorDeshacer,
 } from '../api/cliente';
-import type { AnalisisImportacion, ModoActivos, ParteExportable, PeriodoExportar, PorDeshacer, ResultadoImportacion } from '../api/tipos';
+import type { AnalisisImportacion, ModoActivos, ParteExportable, ParteImportable, PeriodoExportar, PorDeshacer, ResultadoImportacion } from '../api/tipos';
 import { avisarPosicionesCambiadas } from '../basico/recargaSenales';
 import { limpiarCondicionesVivas } from '../posiciones/condicionesVivas';
 import { useHayCapaBloqueo } from '../util/useHayCapaBloqueo';
@@ -18,6 +18,8 @@ import { iniciarEsperaVelas } from '../velas/cargaVelas';
 type Consulta =
   | { tipo: 'exportar'; partes: ParteExportable[] }
   | { tipo: 'importar'; nombre: string; contenido: string; analisis: AnalisisImportacion };
+
+const ANADIR: Record<'activos' | 'favoritos', ModoActivos> = { activos: 'anadir', favoritos: 'anadir' };
 
 const usd = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 
@@ -51,7 +53,7 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
   const [elegidas, setElegidas] = useState<string[]>([]);
   const [nombre, setNombre] = useState('');
   const [periodo, setPeriodo] = useState<PeriodoExportar>('todo');
-  const [modoActivos, setModoActivos] = useState<ModoActivos>('anadir');
+  const [modos, setModos] = useState(ANADIR);
   const [sumarCapital, setSumarCapital] = useState(false);
   const [porDeshacer, setPorDeshacer] = useState<PorDeshacer | null>(null);
   const [confirmar, setConfirmar] = useState(false);
@@ -97,8 +99,8 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
       const contenido = await leerTexto(f);
       if (!contenido.trim()) throw new Error('El archivo está vacío.');
       const analisis = await analizarImportacion(contenido);
-      // Los activos empiezan en «Añadir»: si no falta ninguno, no vienen marcados.
-      setModoActivos('anadir');
+      // Los activos y los favoritos empiezan en «Añadir»: si no falta ninguno, no vienen marcados.
+      setModos(ANADIR);
       setSumarCapital(analisis.capital.sumar);
       setElegidas(analisis.secciones.filter((s) => s.propuesta).map((s) => s.id));
       setPorDeshacer(analisis.deshacer);
@@ -131,6 +133,13 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
   const exportando = consulta?.tipo === 'exportar';
   const medida = (p: ParteExportable) => p.periodos?.[periodo] ?? p;
   const conPeriodo = consulta?.tipo === 'exportar' ? consulta.partes.filter((p) => p.periodos && elegidas.includes(p.id)) : [];
+  // Un favorito tiene que estar en el Radar: cuáles entran depende de si se traen también los activos.
+  const detalleDe = (s: ParteImportable) => {
+    if (!s.modos) return s.detalle;
+    if (s.id === 'favoritos') return ((elegidas.includes('activos') && s.con_activos?.[modos.activos]) || s.modos)[modos.favoritos].detalle;
+    const { detalle, sin_favoritos } = s.modos[modos.activos];
+    return sin_favoritos && !elegidas.includes('favoritos') ? `${detalle} · ${sin_favoritos}` : detalle;
+  };
   const opciones =
     consulta?.tipo === 'exportar'
       ? consulta.partes.map((p) => ({
@@ -142,12 +151,12 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
         }))
       : (consulta?.analisis.secciones ?? []).map((s) => ({
           ...s,
-          detalle: s.modos?.[modoActivos].detalle ?? s.detalle,
+          detalle: detalleDe(s),
           disponible: s.cambia,
           conModos: Boolean(s.modos) && s.cambia,
         }));
-  const cambiarModoActivos = (id: string, modo: ModoActivos) => {
-    setModoActivos(modo);
+  const cambiarModo = (id: string, modo: ModoActivos) => {
+    setModos((prev) => ({ ...prev, [id]: modo }));
     // Elegir cómo traerlos es querer traerlos.
     setElegidas((prev) => (prev.includes(id) ? prev : [...prev, id]));
   };
@@ -287,14 +296,14 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
                       size="xs"
                       mt={6}
                       ml={32}
-                      aria-label="Qué hacer con tus activos y favoritos"
+                      aria-label={o.id === 'favoritos' ? 'Qué hacer con tus favoritos' : 'Qué hacer con tus activos'}
                       data={[
                         { value: 'anadir', label: 'Añadir a los míos' },
                         { value: 'reemplazar', label: 'Reemplazar los míos' },
                       ]}
-                      value={modoActivos}
+                      value={modos[o.id as keyof typeof modos]}
                       disabled={ocupado !== null}
-                      onChange={(v) => cambiarModoActivos(o.id, v as ModoActivos)}
+                      onChange={(v) => cambiarModo(o.id, v as ModoActivos)}
                     />
                   )}
                   {o.id === 'portafolios' && nSinIr > 0 && (
@@ -391,7 +400,7 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
                 loading={ocupado === 'importar'}
                 disabled={!elegidas.length || hayCapaBloqueo}
                 onClick={() =>
-                  void conEspera('importar', async () => terminar(await importarDatos(consulta.contenido, elegidas, modoActivos, sumarCapital)))
+                  void conEspera('importar', async () => terminar(await importarDatos(consulta.contenido, elegidas, modos, sumarCapital)))
                 }
               >
                 Importar

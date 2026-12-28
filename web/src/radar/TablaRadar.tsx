@@ -5,7 +5,7 @@ import { verActivoEnGrafico } from '../grafico/pedirActivo';
 import { renderAyuda } from './AyudaMarkdown';
 import { senalMasProbable } from './barridoTabla';
 import { CeldaBarrido } from './CeldaBarrido';
-import { estiloCelda, formatearCelda, ordenarFilas, type DireccionOrden } from './formato';
+import { estiloCelda, celdaDe, ordenarFilas, type DireccionOrden } from './formato';
 import { clavePaginacion, leerTamanoGuardado, TAMANOS_PAGINA } from './paginacion';
 import { useBarridoTabla } from './useBarridoTabla';
 import { usePagina } from '../util/usePagina';
@@ -35,9 +35,20 @@ interface Props {
   avisosTicker?: Record<string, string>;
   /** El nombre del activo se puede pulsar y lo abre en el Gráfico. */
   tickerAlGrafico?: boolean;
+  /** Algo más que explicar en la ayuda de la cabecera «Ticker» (p. ej. lo que hace la ⭐). */
+  ayudaTicker?: string;
   /** Columna junto al ticker («Acción» si no dice otra cosa), con lo que se puede hacer en cada fila. `tras`: la
    * columna detrás de la que va, si está. */
-  accion?: { titulo?: string; ayuda: string; tras?: string; celda: (ticker: string) => ReactNode };
+  /** `ajustada`: la columna no ocupa más de lo que necesita su contenido (el espacio de sobra va a las demás). */
+  accion?: { titulo?: string; ayuda: string; tras?: string; ajustada?: boolean; celda: (ticker: string) => ReactNode };
+  /** Algo más dentro de una celda, detrás de su valor. */
+  enCelda?: (columna: string, ticker: string) => ReactNode;
+  /** Lo que dice el valor de una celda al pasar el cursor; null, nada. */
+  globo?: (columna: string, fila: FilaRadar) => string | null;
+  /** Lo que se enseña en una celda en vez de su valor (que sigue siendo con el que se ordena y se filtra); null, su valor. */
+  textoCelda?: (columna: string, fila: FilaRadar) => ReactNode | null;
+  /** El valor de una celda se puede pulsar y hace eso (`titulo`: lo que hace); null, no. */
+  alPulsar?: (columna: string, fila: FilaRadar) => { titulo: string; hacer: () => void } | null;
 }
 
 const AYUDA_BARRIDO =
@@ -47,6 +58,9 @@ const AYUDA_BARRIDO =
   'Gráfico, y esta cabecera para ordenar las filas a la vista. Se atenúa cuando la vela cierra.';
 // Yahoo tarda unos 5 s aunque sean pocos activos; después, el cálculo repartido entre procesos.
 const segundosBarrido = (n: number) => Math.round(5 + n * 0.3);
+
+/** Una columna tan ancha como su contenido, sin partirlo. */
+const AJUSTADA = { width: '1%', whiteSpace: 'nowrap' } as const;
 
 export const TablaRadar = memo(function TablaRadar({
   columnas,
@@ -64,8 +78,14 @@ export const TablaRadar = memo(function TablaRadar({
   onVisibles,
   avisosTicker,
   tickerAlGrafico = false,
+  ayudaTicker,
   accion,
+  enCelda,
+  globo,
+  alPulsar,
+  textoCelda,
 }: Props) {
+  const enCeldaDe = (fila: FilaRadar, c: ColumnaRadar) => textoCelda?.(c.id, fila) ?? celdaDe(fila, c.id, c.formato);
   const [ordenInterno, setOrdenInterno] = useState<{ col: string | null; dir: DireccionOrden }>({ col: null, dir: 'desc' });
   const orden = ordenExterno ?? ordenInterno;
   const [pagina, setPagina] = usePagina(etiqueta);
@@ -173,7 +193,7 @@ export const TablaRadar = memo(function TablaRadar({
                   <Fragment key={c.id}>
                   <Table.Th className={c.id === 'Ticker' ? 'col-fija' : undefined}>
                     <Tooltip
-                      label={renderAyuda(`${c.ayuda || c.etiqueta}${tickerAlGrafico && c.id === 'Ticker' ? ' Pulsa un nombre para verlo en Gráfico.' : ''}`)}
+                      label={renderAyuda(`${c.ayuda || c.etiqueta}${tickerAlGrafico && c.id === 'Ticker' ? ' Pulsa un nombre para verlo en Gráfico.' : ''}${ayudaTicker && c.id === 'Ticker' ? ` ${ayudaTicker}` : ''}`)}
                       multiline
                       w={320}
                       withArrow
@@ -193,7 +213,7 @@ export const TablaRadar = memo(function TablaRadar({
                     </Tooltip>
                   </Table.Th>
                   {accion && c.id === trasAccion ? (
-                    <Table.Th>
+                    <Table.Th style={accion.ajustada ? AJUSTADA : undefined}>
                       <Tooltip label={accion.ayuda} multiline w={320} withArrow openDelay={250} events={{ hover: true, focus: true, touch: true }}>
                         <span className="th-orden" style={{ cursor: 'default' }}>
                           {accion.titulo ?? 'Acción'}
@@ -229,11 +249,22 @@ export const TablaRadar = memo(function TablaRadar({
                   >
                     {tickerAlGrafico && c.id === 'Ticker' && tickerDe(fila) ? (
                       <button type="button" className="ticker-enlace" title={`Ver ${tickerDe(fila)} en el gráfico`} onClick={() => verActivoEnGrafico(tickerDe(fila))}>
-                        {formatearCelda(fila[c.id], c.formato)}
+                        {enCeldaDe(fila, c)}
                       </button>
+                    ) : alPulsar?.(c.id, fila) ? (
+                      <BotonCelda pulsar={alPulsar(c.id, fila)!} globo={globo?.(c.id, fila) ?? null}>
+                        {enCeldaDe(fila, c)}
+                      </BotonCelda>
+                    ) : globo?.(c.id, fila) ? (
+                      <Tooltip label={globo(c.id, fila)} multiline maw={280} withArrow events={{ hover: true, focus: true, touch: true }}>
+                        <span tabIndex={0} style={{ textDecoration: 'underline dotted', textUnderlineOffset: 4, cursor: 'help' }}>
+                          {enCeldaDe(fila, c)}
+                        </span>
+                      </Tooltip>
                     ) : (
-                      formatearCelda(fila[c.id], c.formato)
+                      enCeldaDe(fila, c)
                     )}
+                    {enCelda?.(c.id, tickerDe(fila))}
                     {c.id === 'Ticker' && avisosTicker?.[tickerDe(fila)] ? (
                       <Tooltip label={avisosTicker[tickerDe(fila)]} multiline maw={300} withArrow events={{ hover: true, focus: true, touch: true }}>
                         <span role="img" aria-label={avisosTicker[tickerDe(fila)]} tabIndex={0} style={{ marginLeft: 4, cursor: 'help' }}>
@@ -242,7 +273,7 @@ export const TablaRadar = memo(function TablaRadar({
                       </Tooltip>
                     ) : null}
                   </Table.Td>
-                  {accion && c.id === trasAccion ? <Table.Td>{accion.celda(tickerDe(fila))}</Table.Td> : null}
+                  {accion && c.id === trasAccion ? <Table.Td style={accion.ajustada ? AJUSTADA : undefined}>{accion.celda(tickerDe(fila))}</Table.Td> : null}
                   {verColumna && ic === trasColumna ? (
                     <Table.Td>
                       <CeldaBarrido res={bar.de(tickerDe(fila))} />
@@ -280,3 +311,14 @@ export const TablaRadar = memo(function TablaRadar({
     </div>
   );
 });
+
+/** Valor de una celda que se puede pulsar, con lo que dice al pasar el cursor si lo tiene. */
+function BotonCelda({ pulsar, globo, children }: { pulsar: { titulo: string; hacer: () => void }; globo: string | null; children: ReactNode }) {
+  return (
+    <Tooltip label={globo ? `${globo} · ${pulsar.titulo}` : pulsar.titulo} multiline maw={280} withArrow events={{ hover: true, focus: true, touch: true }}>
+      <button type="button" className="ticker-enlace" aria-label={pulsar.titulo} onClick={pulsar.hacer}>
+        {children}
+      </button>
+    </Tooltip>
+  );
+}

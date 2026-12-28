@@ -9,6 +9,9 @@ Regla fija y sencilla, sin Streamlit:
   +1R y el objetivo (Stop a +1R; +2R con objetivo +3R, +5.5R con +10R) y el resto en el **objetivo** con Stop
   dinámico.
 
+Con «Salir por partes» apagado (💼 Gestión de Riesgo), todo en el objetivo. Cada posición guarda el modo con el que se
+abrió (`salida_por_partes`, solo si es False): cambiar el ajuste no toca las que ya están abiertas.
+
 El Stop inicial y el total de acciones no cambian. Se usa en la columna «Salida» del Cuadro, en «🪜 Cómo
 entrar» del modo básico y en el aviso «🛡️ +1R» de las posiciones abiertas.
 """
@@ -16,6 +19,8 @@ from __future__ import annotations
 
 import math
 import re
+
+from nucleo import pares
 
 OBJETIVO_MIN_2_PARTES = 1.5
 OBJETIVO_MIN_3_PARTES = 3.0
@@ -36,7 +41,11 @@ def _num(valor) -> float | None:
     return f if math.isfinite(f) else None
 
 
-def _repartir(total: float, pcts: tuple[int, ...], fraccionadas: bool) -> list[float]:
+def _repartir(total: float, pcts: tuple[int, ...], fraccionadas: bool, ticker: str = "") -> list[float]:
+    if pares.clase(ticker) == pares.DIVISA:
+        return [n * pares.MICRO for n in _repartir(total / pares.MICRO, pcts, False)]
+    if pares.clase(ticker):
+        return pares.repartir(total, pcts, ticker, resto=-1)
     if fraccionadas:
         partes = [round(total * p / 100.0, 4) for p in pcts]
         partes[-1] = round(total - sum(partes[:-1]), 4)
@@ -56,6 +65,10 @@ def _fmt_acc(v: float, fraccionadas: bool) -> str:
     return str(int(round(v)))
 
 
+def _acc(v: float, fraccionadas: bool, ticker: str) -> str:
+    return pares.acciones_texto(v, ticker, _fmt_acc(v, fraccionadas))
+
+
 def _fmt_r(v: float) -> str:
     return f"+{v:g}R"
 
@@ -69,14 +82,14 @@ def r_segundo_paso(objetivo_r: float) -> float:
     return cuarto if abs(cuarto - medio) <= 0.08 else round(medio, 2)
 
 
-def numero_partes(objetivo_r: float, acciones: float, fraccionadas: bool) -> int:
+def numero_partes(objetivo_r: float, acciones: float, fraccionadas: bool, ticker: str = "") -> int:
     partes = 1
     if objetivo_r >= OBJETIVO_MIN_3_PARTES - MARGEN_OBJETIVO_R:
         partes = 3
     elif objetivo_r >= OBJETIVO_MIN_2_PARTES - MARGEN_OBJETIVO_R:
         partes = 2
     if not fraccionadas:
-        partes = max(1, min(partes, int(round(acciones))))
+        partes = max(1, min(partes, int(round(pares.unidades(acciones, ticker)))))
     return partes
 
 
@@ -88,13 +101,18 @@ def sugerir_salida(
     acciones: float,
     tp: float | None = None,
     fraccionadas: bool = False,
+    por_partes: bool = True,
+    ticker: str = "",
 ) -> dict | None:
-    """Plan de salida para una entrada en `precio` con Stop `sl` y objetivo `tp`; None si faltan datos."""
+    """Plan de salida para una entrada en `precio` con Stop `sl` y objetivo `tp`; None si faltan datos.
+
+    `por_partes`: el ajuste «Salir por partes»; apagado, todo en el objetivo."""
     if direccion not in ("COMPRA", "VENTA"):
         return None
     precio_v, sl_v, acc_v, tp_v = _num(precio), _num(sl), _num(acciones), _num(tp)
     if not precio_v or not sl_v or not acc_v or acc_v <= 0:
         return None
+    fraccionadas = pares.con_fracciones(ticker, fraccionadas)
     r_v = abs(precio_v - sl_v)
     if r_v <= 1e-9:
         return None
@@ -104,21 +122,21 @@ def sugerir_salida(
         objetivo_r = 1.0
         tp_v = precio_v + signo * r_v
 
-    partes = numero_partes(objetivo_r, acc_v, fraccionadas)
-    cantidades = _repartir(acc_v, REPARTO_SALIDA[partes], fraccionadas)
+    partes = numero_partes(objetivo_r, acc_v, fraccionadas, ticker) if por_partes else 1
+    cantidades = _repartir(acc_v, REPARTO_SALIDA[partes], fraccionadas, ticker)
 
     def nivel(mult: float) -> float:
-        return round(precio_v + signo * mult * r_v, 2)
+        return pares.redondear(precio_v + signo * mult * r_v, ticker)
 
     tramos: list[dict] = []
     if partes == 1:
         tramos.append({
-            "parte": 1, "pct": 100, "acciones": cantidades[0], "r": objetivo_r, "precio": round(tp_v, 2),
+            "parte": 1, "pct": 100, "acciones": cantidades[0], "r": objetivo_r, "precio": pares.redondear(tp_v, ticker),
             "cuando": f"Todo en el objetivo {_fmt_r(objetivo_r)}",
             "stop_despues": None, "stop_despues_texto": "",
         })
     else:
-        pasos = [(1.0, round(precio_v, 2), "Stop a breakeven (tu precio de entrada)")]
+        pasos = [(1.0, pares.redondear(precio_v, ticker), "Stop a breakeven (tu precio de entrada)")]
         if partes == 3:
             pasos.append((r_segundo_paso(objetivo_r), nivel(1.0), "Stop a +1R"))
         for i, (mult, stop_nuevo, texto_stop) in enumerate(pasos):
@@ -129,22 +147,22 @@ def sugerir_salida(
             })
         tramos.append({
             "parte": partes, "pct": REPARTO_SALIDA[partes][-1], "acciones": cantidades[-1], "r": objetivo_r,
-            "precio": round(tp_v, 2), "cuando": f"El resto en el objetivo {_fmt_r(objetivo_r)}",
+            "precio": pares.redondear(tp_v, ticker), "cuando": f"El resto en el objetivo {_fmt_r(objetivo_r)}",
             "stop_despues": None,
             "stop_despues_texto": "o antes si salta el Stop dinámico (trailing) que vas subiendo",
         })
 
     if partes == 1:
         resumen = (
-            f"Todo en el objetivo: {_fmt_acc(acc_v, fraccionadas)} acc. en ${tp_v:,.2f} ({_fmt_r(objetivo_r)})"
+            f"Todo en el objetivo: {_acc(acc_v, fraccionadas, ticker)} en {pares.texto(tp_v, ticker)} ({_fmt_r(objetivo_r)})"
         )
     else:
         numeros = ("①", "②", "③")
         trozos = []
         for i, t in enumerate(tramos):
-            base = f"{numeros[i]} {_fmt_acc(t['acciones'], fraccionadas)} acc. en ${t['precio']:,.2f} ({_fmt_r(t['r'])})"
+            base = f"{numeros[i]} {_acc(t['acciones'], fraccionadas, ticker)} en {pares.texto(t['precio'], ticker)} ({_fmt_r(t['r'])})"
             if t["stop_despues"] is not None:
-                base += f" y sube el Stop a ${t['stop_despues']:,.2f}" + (" (breakeven)" if i == 0 else " (+1R)")
+                base += f" y sube el Stop a {pares.texto(t['stop_despues'], ticker)}" + (" (breakeven)" if i == 0 else " (+1R)")
             elif i == len(tramos) - 1:
                 base += " o con Stop dinámico"
             trozos.append(base)
@@ -160,6 +178,7 @@ def sugerir_salida(
         "tramos": tramos,
         "resumen": resumen,
         "asegurado_r_tras_1r": asegurado_r,
+        "por_partes": bool(por_partes),
     }
 
 
@@ -199,9 +218,10 @@ def _paso_de(p: dict) -> int:
         return 0
     # El cierre guarda el Stop que tenía la posición: sin breakeven aún, es la primera parte aunque sea tarde.
     entrada, sl = _num(p.get("precio_entrada")), _num(p.get("sl"))
+    tol = pares.tolerancia(entrada, p.get("ticker"))
     compra = str(p.get("direccion", "LONG")).upper() == "LONG"
     protegida = bool(p.get("en_breakeven")) or bool(
-        entrada and sl and (sl >= entrada - 1e-4 if compra else sl <= entrada + 1e-4)
+        entrada and sl and (sl >= entrada - tol if compra else sl <= entrada + tol)
     )
     return 2 if protegida and r >= R_MIN_PASO_2 else 1
 
@@ -235,8 +255,9 @@ def estado_salida(pos: dict, parciales: list | None = None, fraccionadas: bool =
     if (sl_ini >= entrada) if compra else (sl_ini <= entrada):
         return None
     en_1r, en_2r = _cerradas_por_paso(parciales)
-    base = round(cant + en_1r + en_2r, 4)
-    fracc = fraccionadas or not float(cant).is_integer() or not float(base).is_integer()
+    tk = str(pos.get("ticker") or "")
+    base = pares.redondear_cantidad(cant + en_1r + en_2r, tk)
+    fracc = pares.con_fracciones(tk, fraccionadas or not float(cant).is_integer() or not float(base).is_integer())
     plan = sugerir_salida(
         direccion="COMPRA" if compra else "VENTA",
         precio=entrada,
@@ -244,22 +265,28 @@ def estado_salida(pos: dict, parciales: list | None = None, fraccionadas: bool =
         acciones=base,
         tp=pos.get("tp"),
         fraccionadas=fracc,
+        por_partes=pos.get("salida_por_partes") is not False,
+        ticker=tk,
     )
     if not plan:
         return None
 
+    tol = pares.tolerancia(entrada, tk)
+
     def stop_en(nivel: float) -> bool:
-        return sl is not None and (sl >= nivel - 1e-4 if compra else sl <= nivel + 1e-4)
+        return sl is not None and (sl >= nivel - tol if compra else sl <= nivel + tol)
 
     def redondear(v: float) -> float:
         v = max(v, 0.0)
+        if pares.clase(tk):
+            return pares.caben(v, tk, True)
         return round(v, 4) if fracc else float(int(v + 1e-6))
 
     resto = cant
     tramos: list[dict] = []
     for i, t in enumerate(plan["tramos"]):
         if i == len(plan["tramos"]) - 1:
-            tramos.append({**t, "acciones": round(resto, 4), "cerradas": 0.0, "estado": "pendiente", "stop_hecho": False})
+            tramos.append({**t, "acciones": pares.redondear_cantidad(resto, tk), "cerradas": 0.0, "estado": "pendiente", "stop_hecho": False})
             break
         if i == 0:
             cerradas, objetivo = en_1r, float(t["acciones"])
@@ -279,20 +306,27 @@ def estado_salida(pos: dict, parciales: list | None = None, fraccionadas: bool =
                 falta = 0.0
             estado = "pendiente"
         resto -= falta
-        tramos.append({**t, "acciones": falta, "cerradas": round(cerradas, 4), "estado": estado, "stop_hecho": stop_hecho})
-    return {"partes": plan["partes"], "objetivo_r": plan["objetivo_r"], "tramos": tramos, "fraccionadas": fracc, "sin_objetivo": not _num(pos.get("tp"))}
+        tramos.append({**t, "acciones": falta, "cerradas": pares.redondear_cantidad(cerradas, tk), "estado": estado, "stop_hecho": stop_hecho})
+    return {
+        "partes": plan["partes"],
+        "objetivo_r": plan["objetivo_r"],
+        "tramos": tramos,
+        "fraccionadas": fracc,
+        "sin_objetivo": not _num(pos.get("tp")),
+        "por_partes": plan["por_partes"],
+    }
 
 
-def _accion_cerrar(tramo: dict, fraccionadas: bool) -> str:
+def _accion_cerrar(tramo: dict, fraccionadas: bool, ticker: str) -> str:
     """«vende N acc. y sube» / «ya cerraste esa parte: sube», según lo que falte por cerrar del tramo."""
     if tramo["estado"] == "hecha":
         return "ya cerraste esta parte; ahora sube"
     if tramo["acciones"] <= 0:
         return "sube"
-    n = _fmt_acc(tramo["acciones"], fraccionadas)
+    n = _acc(tramo["acciones"], fraccionadas, ticker)
     if tramo["cerradas"] > 0:
-        return f"ya cerraste {_fmt_acc(tramo['cerradas'], fraccionadas)} acc. de esta parte; vende {n} más y sube"
-    return f"vende {n} acc. y sube"
+        return f"ya cerraste {_acc(tramo['cerradas'], fraccionadas, ticker)} de esta parte; vende {n.removesuffix(' acc.')} más y sube"
+    return f"vende {n} y sube"
 
 
 def aviso_1r(pos: dict, fraccionadas: bool = False, parciales: list | None = None) -> dict | None:
@@ -301,20 +335,21 @@ def aviso_1r(pos: dict, fraccionadas: bool = False, parciales: list | None = Non
     if not est:
         return None
     if est["partes"] == 1:
-        texto = (
-            "No has puesto objetivo: sube el Stop a breakeven."
-            if est["sin_objetivo"]
-            else "Salida escalonada: con este objetivo conviene dejarla entera; sube el Stop a breakeven."
-        )
+        if est["sin_objetivo"]:
+            texto = "No has puesto objetivo: sube el Stop a breakeven."
+        elif not est["por_partes"]:
+            texto = f"Sube el Stop a breakeven ({pares.texto(pos.get('precio_entrada'), pos.get('ticker'))}) y déjala entera hasta el objetivo."
+        else:
+            texto = "Salida escalonada: con este objetivo conviene dejarla entera; sube el Stop a breakeven."
         return {"acciones_vender": 0.0, "partes": 1, "texto": texto}
     t1 = est["tramos"][0]
-    accion = _accion_cerrar(t1, est["fraccionadas"])
+    accion = _accion_cerrar(t1, est["fraccionadas"], pos.get("ticker"))
     if t1["estado"] == "pendiente" and t1["acciones"] > 0 and not t1["cerradas"]:
-        accion = accion.replace(" acc. y sube", f" acc. ({t1['pct']}%) y sube")
+        accion = accion.replace(" y sube", f" ({t1['pct']}%) y sube")
     return {
         "acciones_vender": t1["acciones"] if t1["estado"] == "pendiente" else 0.0,
         "partes": est["partes"],
-        "texto": f"Salida escalonada: {accion} el Stop a breakeven (${float(pos.get('precio_entrada')):,.2f}).",
+        "texto": f"Salida escalonada: {accion} el Stop a breakeven ({pares.texto(pos.get('precio_entrada'), pos.get('ticker'))}).",
     }
 
 
@@ -353,7 +388,7 @@ def aviso_2r(
         "nuevo_sl": nivel_1r,
         "r": float(t2["r"]),
         "nivel_texto": _fmt_r(float(t2["r"])),
-        "texto": f"Salida escalonada: {_accion_cerrar(t2, est['fraccionadas'])} el Stop a +1R (${nivel_1r:,.2f}).",
+        "texto": f"Salida escalonada: {_accion_cerrar(t2, est['fraccionadas'], pos.get('ticker'))} el Stop a +1R ({pares.texto(nivel_1r, pos.get('ticker'))}).",
     }
 
 
@@ -367,5 +402,6 @@ AYUDA_SALIDA = (
     "objetivo +3R, o en +5.5R con +10R.\n\n"
     "Así, al llegar a +1R la operación ya **no puede acabar en pérdida**. A cambio, si el precio llega directo al "
     "objetivo ganas algo menos que saliendo de golpe. "
+    "Con «Salir por partes» apagado en 💼 Gestión de Riesgo, siempre es todo en el objetivo. "
     "Es una regla orientativa, no una recomendación personalizada."
 )

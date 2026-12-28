@@ -16,7 +16,11 @@ import type { FilaRadar, PlanEntradaRadar, PosicionBasico } from '../api/tipos';
 import { avisarPosicionesCambiadas } from '../basico/recargaSenales';
 import { accionesTexto } from '../basico/semaforo';
 import { PlanEntradaLinea } from '../posiciones/PlanEntradaLinea';
+import { nivelesMal, seguirAlPrecio, textoNiveles } from '../posiciones/niveles';
 import { accionesDeMonto, ajustarPlanEntrada, senalEnContra } from '../posiciones/planEntrada';
+import { CampoApalancamiento } from '../posiciones/CampoApalancamiento';
+import { CampoCantidad } from '../util/CampoCantidad';
+import { apalancamientoPorDefecto, campoPrecio, clasePar, enDolares, motivoCerrado, nombreTamano, ocupaUsd, redondearPrecio, textoPrecio } from '../util/pares';
 
 interface Props {
   filas: FilaRadar[];
@@ -42,6 +46,7 @@ interface Props {
 }
 
 type Campo = 'precio' | 'tamano' | 'sl' | 'tp';
+const alPrecio = (v: number, tk: string) => (clasePar(tk) ? redondearPrecio(v, tk) : Number(v.toFixed(2)));
 
 const ACCIONABLES = new Set(['COMPRA', 'VENTA', 'COMPRA DESACELERANDO', 'VENTA DESACELERANDO']);
 
@@ -88,6 +93,10 @@ export function PosicionRapida({
   // Lo que se ve en el campo: si se borra queda vacío y cuenta como 0, para poder escribir otro número.
   const [entradaCampo, setEntrada] = useState<number | string>(100);
   const entrada = Number(entradaCampo) || 0;
+  const entradaRef = useRef(entrada);
+  entradaRef.current = entrada;
+  // El Stop y el objetivo del último plan y el precio del que salen.
+  const nivelesPlanRef = useRef<{ sl: number; tp: number; precio: number } | null>(null);
   const [cantidadCampo, setCantidad] = useState<number | string>(1);
   const [montoUsdCampo, setMontoUsd] = useState<number | string>(1000);
   const montoUsd = Number(montoUsdCampo) || 0;
@@ -97,6 +106,15 @@ export function PosicionRapida({
   const sl = Number(slCampo) || 0;
   const [tpCampo, setTp] = useState<number | string>(0);
   const tp = Number(tpCampo) || 0;
+  // De divisas: cuánto capital retienen y a cuánto está la moneda en la que se pagan.
+  const [deDivisa, setDeDivisa] = useState<{ apalancamiento?: number; cambio?: number | null }>({});
+  const par = clasePar(ticker);
+  // ⚖️ El de esta orden: el elegido (hasta cambiar de activo) o, si no, ×1 (en divisas, el de Ajustes).
+  const [apalElegido, setApalElegido] = useState<{ ticker: string; valor: number } | null>(null);
+  const apalOrden = apalElegido?.ticker === ticker ? apalElegido.valor : apalancamientoPorDefecto(ticker, deDivisa.apalancamiento);
+  const apalRef = useRef(apalOrden);
+  apalRef.current = apalOrden;
+  const ocupa = (precio: number, cant: number, d = deDivisa) => ocupaUsd(ticker, precio, cant, d.apalancamiento, d.cambio, apalRef.current);
   const [marcoPlan, setMarcoPlan] = useState<string>('5m');
   const [setupPlan, setSetupPlan] = useState<string>('');
   const [entradaTs, setEntradaTs] = useState<string | null>(null);
@@ -107,6 +125,8 @@ export function PosicionRapida({
   const [fueraMercado, setFueraMercado] = useState(false);
   const [forzarLimite, setForzarLimite] = useState(false);
   const [planEntrada, setPlanEntrada] = useState<{ ticker: string; direccion: string; plan: PlanEntradaRadar } | null>(null);
+  // «Entrar por partes» de 💼 Gestión de Riesgo.
+  const [entradaPorPartes, setEntradaPorPartes] = useState(true);
   const [sumar, setSumar] = useState(false);
   const [cargandoPlan, setCargandoPlan] = useState(false);
   // Activo del que son los datos del formulario: hasta que lleguen los del nuevo no se puede registrar.
@@ -131,7 +151,7 @@ export function PosicionRapida({
 
   // Se calcula aquí, igual que en el servidor: lo que se ve es siempre lo que se registra.
   const cantidad =
-    modoTamano === 'Acciones' ? Number(cantidadCampo) || 0 : (accExactas ?? accionesDeMonto(montoUsd, entrada, soloEnteras));
+    modoTamano === 'Acciones' ? Number(cantidadCampo) || 0 : (accExactas ?? accionesDeMonto(montoUsd, entrada, soloEnteras, ticker, deDivisa.apalancamiento, deDivisa.cambio, apalOrden));
 
   const cantidadRef = useRef(cantidad);
   cantidadRef.current = cantidad;
@@ -148,6 +168,8 @@ export function PosicionRapida({
   const destino = mismaDir.find((p) => p.siguiente) ?? mismaDir[mismaDir.length - 1] ?? null;
   const sumando = sumar && destino !== null;
   sumandoRef.current = sumando;
+  // Una nueva: el Stop y el objetivo al lado que toca de la entrada (al sumar, los revisa la app con el precio medio).
+  const niveles = sumando ? {} : nivelesMal({ venta: direccion === 'SHORT', entrada, sl, tp, ticker });
 
   // El aviso de «Posición abierta» se va si esa posición ya no está (la cerraste o la borraste).
   const registradaRef = useRef<{ clave: string; vista: boolean } | null>(null);
@@ -163,15 +185,15 @@ export function PosicionRapida({
   }, [abiertas]);
 
   /** Pone acciones y su monto, sin perder las acciones exactas al redondear el monto a centavos. */
-  const usarAcciones = (acc: number, precio: number) => {
+  const usarAcciones = (acc: number, precio: number, d = deDivisa) => {
     setCantidad(acc);
     setAccExactas(acc);
-    setMontoUsd(acc > 0 ? Math.round(acc * precio * 100) / 100 : 0);
+    setMontoUsd(acc > 0 ? Math.round(ocupa(precio, acc, d) * 100) / 100 : 0);
   };
 
   // Carga el plan sugerido al cambiar de ticker (con su dirección recomendada, salvo que hayas elegido otra),
   // cancelando peticiones viejas.
-  const cargarPlan = async (tk: string, silencioso = false) => {
+  const cargarPlan = async (tk: string, silencioso = false, soloModo = false) => {
     if (!tk) return;
     abortPlanRef.current?.abort();
     const ctrl = new AbortController();
@@ -182,22 +204,29 @@ export function PosicionRapida({
     if (!silencioso) tocados.clear();
     filasDelPlanRef.current = filas;
     try {
-      const res = await obtenerPlanRadar(tk, dirManualRef.current, esFicticiaReplay, ctrl.signal);
+      const res = await obtenerPlanRadar(tk, soloModo ? direccion : dirManualRef.current, esFicticiaReplay, ctrl.signal, apalElegido?.ticker === tk ? apalElegido.valor : null);
       if (ctrl.signal.aborted) return;
       setCapDispPlan(res.capital_disponible);
       // Has escrito algo mientras llegaba: se queda todo como lo tienes.
-      if (silencioso && tocados.size > 0) return;
+      if (silencioso && tocados.size > 0 && !soloModo) return;
       const p = res.plan;
+      const d = { apalancamiento: res.apalancamiento_divisas, cambio: res.cambio_usd };
+      setDeDivisa(d);
       setDireccion(p.direccion);
       if (!tocados.has('precio')) setEntrada(Number(p.precio_entrada) || 0.01);
+      setEntradaPorPartes(res.entrada_por_partes !== false);
       const pe = conPlanEntrada ? (res.plan_entrada ?? null) : null;
       setPlanEntrada(pe ? { ticker: tk, direccion: p.direccion, plan: pe } : null);
       // Al sumar, las acciones son las de la parte que toca, no las del plan.
       const delPlan = pe && pe.partes > 1 ? pe.tramos[0].acciones : Number(p.cantidad) || 0;
-      if (!tocados.has('tamano')) usarAcciones(sumandoRef.current ? cantidadRef.current : delPlan, Number(p.precio_entrada) || 0.01);
+      if (!tocados.has('tamano')) usarAcciones(sumandoRef.current ? cantidadRef.current : delPlan, Number(p.precio_entrada) || 0.01, d);
       setCargadoDe(tk);
-      if (!tocados.has('sl')) setSl(Math.max(0, Number(p.sl) || 0));
-      if (!tocados.has('tp')) setTp(Math.max(0, Number(p.tp) || 0));
+      const base = Number(p.precio_entrada) || 0;
+      nivelesPlanRef.current = { sl: Number(p.sl) || 0, tp: Number(p.tp) || 0, precio: base };
+      // Con tu precio escrito, el Stop y el objetivo propuestos se mueven a él (al sumar, son los de la posición).
+      const px = tocados.has('precio') && entradaRef.current > 0 && !sumandoRef.current ? entradaRef.current : base;
+      if (!tocados.has('sl')) setSl(alPrecio(Math.max(0, seguirAlPrecio(Number(p.sl) || 0, base, px)), tk));
+      if (!tocados.has('tp')) setTp(alPrecio(Math.max(0, seguirAlPrecio(Number(p.tp) || 0, base, px)), tk));
       setMarcoPlan(p.marco || '5m');
       setSetupPlan(p.setup || '');
       setEntradaTs((esFicticiaReplay && replayTsIso) || p.entrada_ts || null);
@@ -214,8 +243,12 @@ export function PosicionRapida({
 
   // Lectura nueva del Radar: precio, Stop y objetivo al día, si no has tocado nada.
   useEffect(() => {
-    if (filas === filasDelPlanRef.current || tocadosRef.current.size > 0 || guardando || cargadoDe !== ticker || !enTablero) return;
-    void cargarPlan(ticker, true);
+    if (filas === filasDelPlanRef.current || guardando || cargadoDe !== ticker || !enTablero) return;
+    // Al encender o apagar «Entrar por partes» cambia el plan aunque hayas escrito algo, que se queda como está.
+    const deLaFila = filas.find((f) => String(f.Ticker ?? '').toUpperCase() === ticker)?.Entrada_Plan as PlanEntradaRadar | null | undefined;
+    const cambiaModo = Boolean(deLaFila) && (deLaFila?.por_partes !== false) !== entradaPorPartes;
+    if (tocadosRef.current.size > 0 && !cambiaModo) return;
+    void cargarPlan(ticker, true, cambiaModo);
   }, [filas]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Al encender o apagar 💼 Gestión de Riesgo se vuelve a pedir: sin ella no hay entrada por partes.
@@ -250,6 +283,11 @@ export function PosicionRapida({
     if (parteQueToca && !tocadosRef.current.has('tamano')) usarAcciones(parteQueToca.acciones, entrada);
   }, [parteQueToca?.parte, parteQueToca?.acciones, destino?.id, entrada]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ⚖️ Con otro apalancamiento caben otras acciones en tu capital libre: se vuelve a pedir el plan (sin pisar lo escrito).
+  useEffect(() => {
+    if (apalElegido?.ticker === ticker) void cargarPlan(ticker, true);
+  }, [apalElegido?.valor]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Con Monto ($), el servidor explica la cuenta (o por qué no alcanza).
   useEffect(() => {
     if (modoTamano !== 'Monto ($)' || entrada <= 0 || montoUsd <= 0) {
@@ -258,7 +296,7 @@ export function PosicionRapida({
       return;
     }
     const ctrl = new AbortController();
-    calcularTamanoDesdeMonto(montoUsd, entrada, ctrl.signal)
+    calcularTamanoDesdeMonto(montoUsd, entrada, ticker, ctrl.signal, apalOrden)
       .then((r) => {
         if (ctrl.signal.aborted) return;
         setCaptionMonto(r.caption);
@@ -270,7 +308,7 @@ export function PosicionRapida({
         setErrorMonto(null);
       });
     return () => ctrl.abort();
-  }, [modoTamano, montoUsd, entrada]);
+  }, [modoTamano, montoUsd, entrada, ticker, apalOrden]);
 
   if (modoReplay && !replayOperacionesFicticias) {
     return (
@@ -292,14 +330,15 @@ export function PosicionRapida({
     );
   }
 
-  // El plan solo vale para el activo y la dirección con los que se calculó, mientras la señal siga a favor, y no al
-  // sumar a otra posición.
+  // El plan solo vale para el activo y la dirección con los que se calculó, mientras la señal siga a favor. Al sumar a
+  // una posición que aún espera partes, la compra es una de ellas; si ya no espera ninguna, sus partes se añaden a ella.
+  const nuevaOperacion = !sumando || !destino.siguiente;
   const veredicto = opciones.find((o) => o.ticker === ticker)?.veredicto;
-  const contra = porPartes && !sumando ? senalEnContra(veredicto, direccion) : null;
+  const contra = porPartes && entradaPorPartes && nuevaOperacion ? senalEnContra(veredicto, direccion) : null;
   const aFavor = veredicto === undefined || veredicto.toUpperCase().startsWith(direccion === 'LONG' ? 'COMPRA' : 'VENTA');
   const planVigente =
-    porPartes && !sumando && aFavor && planEntrada?.ticker === ticker && planEntrada.direccion === direccion
-      ? ajustarPlanEntrada(planEntrada.plan, entrada, sl, direccion === 'LONG')
+    porPartes && nuevaOperacion && aFavor && planEntrada?.ticker === ticker && planEntrada.direccion === direccion
+      ? ajustarPlanEntrada(planEntrada.plan, entrada, sl, direccion === 'LONG', ticker)
       : null;
   const cambiarSumar = (si: boolean) => {
     if (si) {
@@ -322,6 +361,13 @@ export function PosicionRapida({
     // Lo que escribes al sumar se queda aunque luego desmarques la casilla.
     if (campo === 'tamano') antesDeSumarRef.current = null;
     poner(v);
+    // Otro precio: el Stop y el objetivo propuestos que no tocaste lo siguen, a la misma distancia.
+    const plan = nivelesPlanRef.current;
+    const px = Number(v) || 0;
+    if (campo === 'precio' && plan && px > 0 && !sumandoRef.current) {
+      if (!tocadosRef.current.has('sl') && plan.sl > 0) setSl(alPrecio(seguirAlPrecio(plan.sl, plan.precio, px), ticker));
+      if (!tocadosRef.current.has('tp') && plan.tp > 0) setTp(alPrecio(seguirAlPrecio(plan.tp, plan.precio, px), ticker));
+    }
   };
   const elegirTicker = (tk: string) => {
     if (tk === ticker) return;
@@ -333,9 +379,10 @@ export function PosicionRapida({
   };
   // Una posición que ya tiene fracciones se puede completar aunque hayas apagado las fraccionadas (como en el servidor).
   const conDecimales = !soloEnteras || (sumando && !Number.isInteger(Number(destino.cantidad)));
-  const inversion = entrada * cantidad;
+  const inversion = ocupa(entrada, cantidad);
   const topeOp = (capitalCuenta * exposicionMaxPct) / 100;
-  const bloqueadoHorario = !enHorarioRegular && !fueraMercado;
+  const cerrado = par && !modoReplay ? motivoCerrado(ticker, '') : enHorarioRegular ? '' : motivoHorario || 'Fuera de horario regular de mercado (L–V 09:30–16:00 NY).';
+  const bloqueadoHorario = cerrado !== '' && !fueraMercado;
   const bloqueadoLimite = !esFicticiaReplay && limiteDiarioAlcanzado && !forzarLimite;
 
   const enviar = async () => {
@@ -362,6 +409,8 @@ export function PosicionRapida({
         permitir_duplicado: false,
         plan_entrada: planVigente,
         promediar_pos_id: sumando ? destino.id : null,
+        // Al sumar manda el de la posición.
+        apalancamiento: sumando ? null : apalOrden,
         parte_plan: parteQueToca?.parte ?? null,
         // Si esta compra ya se apuntó (doble clic, otra pestaña), el servidor lo ve y no la suma otra vez.
         tenia: sumando && destino.cantidad != null ? Number(destino.cantidad) : null,
@@ -373,7 +422,7 @@ export function PosicionRapida({
       tocadosRef.current.clear();
       setFeedback({
         nivel: 'success',
-        texto: res.mensaje || `✅ Posición ${ticker} (${direccion}) registrada (@ $${entrada.toFixed(2)}).`,
+        texto: res.mensaje || `✅ Posición ${ticker} (${direccion}) registrada (@ ${textoPrecio(entrada, ticker)}).`,
       });
       registradaRef.current = { clave: `${ticker}|${direccion}`, vista: sumando };
       window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
@@ -419,12 +468,12 @@ export function PosicionRapida({
               if (v !== modoTamano) usarAcciones(cantidad, entrada);
               setModoTamano(v as 'Acciones' | 'Monto ($)');
             }}
-            data={['Acciones', 'Monto ($)']}
+            data={[{ value: 'Acciones', label: nombreTamano(ticker) }, { value: 'Monto ($)', label: par === 'divisa' ? 'Capital que retiene' : 'Monto ($)' }]}
           />
         </div>
       </Group>
 
-      <SimpleGrid cols={{ base: 2, sm: 5 }} spacing="xs">
+      <SimpleGrid cols={{ base: 2, sm: 6 }} spacing="xs">
         <Select
           label="Dir."
           size="xs"
@@ -443,18 +492,19 @@ export function PosicionRapida({
           }}
         />
         <NumberInput
-          label="Entrada ($)"
+          label={enDolares(ticker) ? 'Entrada ($)' : 'Entrada'}
           size="xs"
           min={0.01}
           step={0.05}
           decimalScale={2}
           fixedDecimalScale
+          {...campoPrecio(ticker, entrada)}
           value={entradaCampo}
           onChange={escribir('precio', setEntrada)}
         />
         {modoTamano === 'Acciones' ? (
-          <NumberInput
-            label="Acciones"
+          <CampoCantidad
+            ticker={ticker}
             size="xs"
             min={0}
             step={conDecimales ? 0.5 : 1}
@@ -464,7 +514,7 @@ export function PosicionRapida({
           />
         ) : (
           <NumberInput
-            label="Monto ($)"
+            label={par === 'divisa' || apalOrden > 1 ? 'Capital que retiene ($)' : 'Monto ($)'}
             size="xs"
             min={0}
             step={100}
@@ -475,28 +525,51 @@ export function PosicionRapida({
           />
         )}
         <NumberInput
-          label="SL ($ · 0=sin SL)"
+          label={enDolares(ticker) ? 'SL ($ · 0=sin SL)' : 'SL (0=sin SL)'}
           size="xs"
           min={0}
           step={0.05}
           decimalScale={2}
           fixedDecimalScale
+          {...campoPrecio(ticker, entrada)}
           value={slCampo}
           onChange={escribir('sl', setSl)}
+          allowNegative={false}
+          error={Boolean(niveles.sl)}
         />
         <NumberInput
-          label="TP ($ · 0=sin TP)"
+          label={enDolares(ticker) ? 'TP ($ · 0=sin TP)' : 'TP (0=sin TP)'}
           size="xs"
           min={0}
           step={0.05}
           decimalScale={2}
           fixedDecimalScale
+          {...campoPrecio(ticker, entrada)}
           value={tpCampo}
           onChange={escribir('tp', setTp)}
+          allowNegative={false}
+          error={Boolean(niveles.tp)}
         />
+        {sumando ? null : (
+          <CampoApalancamiento
+            valor={apalOrden}
+            onChange={(v) => setApalElegido({ ticker, valor: v })}
+            ticker={ticker}
+            precio={entrada}
+            sl={sl}
+            direccion={direccion}
+            valorUsd={ocupaUsd(ticker, entrada, cantidad, deDivisa.apalancamiento, deDivisa.cambio, 1)}
+            size="xs"
+          />
+        )}
       </SimpleGrid>
 
-      <PlanEntradaLinea plan={planVigente} cantidad={cantidad} contra={contra ? { ticker, senal: contra } : null} onUsar={(acc) => {
+      {niveles.sl || niveles.tp ? (
+        <Text size="xs" c="orange" data-testid="niveles-mal">
+          {textoNiveles(niveles)}
+        </Text>
+      ) : null}
+      <PlanEntradaLinea ticker={ticker} plan={planVigente} cantidad={cantidad} contra={contra ? { ticker, senal: contra } : null} dinero={modoTamano === 'Monto ($)' ? (p, acc) => ocupa(p, acc) : undefined} sl={sl} cambio={deDivisa?.cambio} onUsar={(acc) => {
           tocadosRef.current.add('tamano');
           usarAcciones(acc, entrada);
         }}
@@ -519,17 +592,23 @@ export function PosicionRapida({
             <Checkbox
               mt={6}
               size="xs"
-              label={`Sumar a la que tengo (${accionesTexto(Number(destino.cantidad))} acc. @ $${Number(destino.precio_entrada).toFixed(2)}): conserva su Stop y objetivo`}
+              label={`Sumar a la que tengo (${par ? accionesTexto(Number(destino.cantidad), ticker) : `${accionesTexto(Number(destino.cantidad))} acc.`} @ ${textoPrecio(Number(destino.precio_entrada), ticker)}): conserva su Stop y objetivo`}
               checked={sumar}
               onChange={(e) => cambiarSumar(e.currentTarget.checked)}
             />
+          ) : null}
+          {sumando && destino.siguiente ? (
+            <Text size="xs" c="orange.4" mt={4}>
+              🪜 Esta compra contará como la <b>parte {destino.siguiente.parte}</b> de esa operación, la que le falta. Si es una operación nueva, regístrala
+              aparte (sin «Sumar a la que tengo») para que conserve sus propias partes.
+            </Text>
           ) : null}
         </Alert>
       )}
 
       {gestionRiesgoActiva && (
         <Text size="xs" c="dimmed">
-          💵 Inversión: <b>${inversion.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
+          💵 {par === 'divisa' ? 'Retiene de tu capital' : 'Inversión'}: <b>${inversion.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
           {capDispPlan !== null && (
             <>
               {' · '}Disponible:{' '}
@@ -541,10 +620,10 @@ export function PosicionRapida({
         </Text>
       )}
 
-      {!enHorarioRegular && (
+      {cerrado && (
         <Stack gap={4}>
           <Alert color="yellow" variant="light" p="xs">
-            <Text size="xs">🕒 {motivoHorario || 'Fuera de horario regular de mercado (L–V 09:30–16:00 NY).'}</Text>
+            <Text size="xs">🕒 {cerrado}</Text>
           </Alert>
           <Checkbox
             size="xs"
@@ -610,7 +689,7 @@ export function PosicionRapida({
         fullWidth
         color={esFicticiaReplay ? 'cyan' : undefined}
         loading={guardando}
-        disabled={cargandoPlan || cargadoDe !== ticker || !enTablero || entrada <= 0 || cantidad <= 0 || Boolean(errorMonto) || bloqueadoHorario || bloqueadoLimite}
+        disabled={cargandoPlan || cargadoDe !== ticker || !enTablero || entrada <= 0 || cantidad <= 0 || Boolean(errorMonto) || bloqueadoHorario || bloqueadoLimite || Boolean(niveles.sl || niveles.tp)}
         onClick={() => void enviar()}
       >
         {cargandoPlan

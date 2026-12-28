@@ -60,7 +60,10 @@ class TestProbCierre(unittest.TestCase):
     def test_sin_muestra_o_sin_tiempo_no_inventa(self):
         fin = self.t + pd.Timedelta(minutes=5)
         self.assertIsNone(prob_cierre.recorrido([], self.t, fin))
-        self.assertIsNone(prob_cierre.recorrido(self.muestra, fin, fin))
+        # Sin tiempo por delante la vela ya cerró: cierra donde está el precio.
+        cerrada = prob_cierre.recorrido(self.muestra, fin + pd.Timedelta(seconds=30), fin)
+        self.assertEqual(prob_cierre.entre(cerrada, 49.99, 50.01, 50.0, 1.0), 1.0)
+        self.assertEqual(prob_cierre.entre(cerrada, 50.01, 51, 50.0, 1.0), 0.0)
         rec = prob_cierre.recorrido(self.muestra, self.t, fin)
         self.assertIsNone(prob_cierre.entre(rec, 49, 51, 50.0, None))
         self.assertIsNone(prob_cierre.entre(None, 49, 51, 50.0, 1.0))

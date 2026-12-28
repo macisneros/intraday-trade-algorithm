@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FocusE
 import { ActionIcon, Badge, Button, Checkbox, Group, Loader, Menu, Paper, Select, Stack, Text, TextInput, Tooltip } from '@mantine/core';
 import { ErrorApi, guardarAjustes, obtenerMacro, recuperarEventoMacro } from '../api/cliente';
 import type { EventoMacro, MacroResponse } from '../api/tipos';
+import { simboloYahoo } from '../util/pares';
 
 const FILA_NUEVA: EventoMacro = { activo: false, hora_ny: '08:30', evento: 'Dato Macro', impacto: 'ALTO', activos: 'TODOS', todo_el_dia: false, fecha: '' };
 // Por encima del panel lateral (styles/notificaciones.css).
@@ -257,6 +258,7 @@ export function PanelEventos({ onGuardado }: { onGuardado?: () => void }) {
       el.value = antes;
       setEvento(e.k, { fecha: antes });
     }
+    if (campo === 'activos') setEvento(e.k, { activos: el.value.replace(/[^\s,;]+/g, (t) => (simboloYahoo(t) === t.toUpperCase() ? t : simboloYahoo(t))) });
     void guardar();
   };
   const campoTexto = (e: Fila, campo: CampoTexto) => ({

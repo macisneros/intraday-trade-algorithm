@@ -8,7 +8,7 @@ import json
 import numpy as np
 import pandas as pd
 import config
-from nucleo import alcances_avisos, movimientos_fuertes
+from nucleo import alcances_avisos, movimientos_fuertes, pares
 from nucleo.esquema_heatmaps_macro import (
     OPCIONES_ORDEN_HEATMAPS,
     normalizar_subconjuntos_hm,
@@ -239,24 +239,14 @@ def _valores_por_defecto() -> dict:
             meta["clave_cfg"]: {"ord": [], "flt": []}
             for meta in TABLAS_CON_MENU.values()
         },
-        "vistas": {
-            "ticker": True,
-            "contexto": True,
-            "mtf": True,
-            "estructura": True,
-            "gestion_riesgo": True,
-            "volumen": True,
-            "veredicto": True,
-            "metricas": True,
-            "ocultar_cuadro_ejecucion": False,
-            "ocultar_favoritos": False,
-        },
+        "radar_vista": {"ocultas": [], "plegadas": []},
         "gestion_riesgo_activa": bool(getattr(config, "GESTION_RIESGO_ACTIVA", True)),
         "capital": float(config.CAPITAL_CUENTA),
         "riesgo_pct": float(riesgo_def_pct),
         "ratio_rr": float(config.RATIO_BENEFICIO_RIESGO),
         "exposicion_max_pct": float(getattr(config, "EXPOSICION_MAX_TRADE_PCT", 50.0)),
         "permitir_fraccionadas": bool(getattr(config, "PERMITIR_ACCIONES_FRACCIONADAS", False)),
+        "apalancamiento_divisas": pares.APALANCAMIENTO,
         "metodo_sl": normalizar_metodo_sl(getattr(config, "METODO_SL", "ATR + Piso mínimo")),
         "mult_atr_sl": float(getattr(config, "MULT_ATR_SL", 1.50)),
         "piso_sl_pct": float(getattr(config, "PISO_SL_PCT", 0.20)),
@@ -275,6 +265,8 @@ def _valores_por_defecto() -> dict:
         "limite_operaciones_dia": 0,
         "pausa_perdidas_seguidas": 0,
         "pausa_minutos": 30,
+        "entrada_por_partes": True,
+        "salida_por_partes": True,
         "escalonar_con_probabilidad": True,
         "pct_riesgo_correlacionado": 60,
         "limite_perdida_incluir_flotante": True,
@@ -430,6 +422,7 @@ def _valores_por_defecto() -> dict:
         "grabar_retro_tickers": [],
         "grabar_retro_sectores": [],
         "grabar_direccion": "Ambos",
+        "grabar_retro_direccion": "Ambos",
         "modo_replay": False,
         "replay_ts_iso": "",
         "replay_operaciones_ficticias": False,

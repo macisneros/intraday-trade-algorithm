@@ -1,5 +1,5 @@
 import { MantineProvider } from '@mantine/core';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RegistrarPosicion } from './RegistrarPosicion';
@@ -114,6 +114,89 @@ describe('RegistrarPosicion', () => {
     expect(val('SL ($ · 0=sin SL)')).toBe('171');
   });
 
+  it('con algo escrito, el plan se queda como lo viste aunque el mercado pida otro', async () => {
+    const u = userEvent.setup();
+    const deUna = (px: number) => {
+      const r = plan('PG', px, {}, [40, 30, 30]);
+      return { ...r, plan_entrada: { partes: 1, motivos: [], tramos: [{ ...r.plan_entrada.tramos[0], pct: 100, acciones: 100 }] } };
+    };
+    planes = () => ({ body: plan('PG', 100, {}, [40, 30, 30]) });
+    const { rerender } = render(ui({ version: 1, paramsRiesgo: { ...params, capital_disponible_real: 99999 } }));
+    await cargado('100');
+    // Sin escribir nada sigue al mercado.
+    planes = () => ({ body: deUna(101) });
+    rerender(ui({ version: 2 }));
+    await cargado('101');
+    expect(val('Cantidad')).toBe('100');
+    planes = () => ({ body: plan('PG', 100, {}, [40, 30, 30]) });
+    rerender(ui({ version: 3 }));
+    await cargado('100');
+    await escribir(u, 'Cantidad', '40');
+    planes = () => ({ body: deUna(102) });
+    rerender(ui({ version: 4 }));
+    await cargado('102');
+    expect(screen.getByText(/3 partes/)).toBeInTheDocument();
+    // La señal se da la vuelta y vuelve: sin plan mientras tanto, y luego el mismo.
+    planes = () => ({ body: { ...plan('PG', 103), plan_entrada: null } });
+    rerender(ui({ version: 5 }));
+    await cargado('103');
+    expect(screen.queryByText(/3 partes/)).toBeNull();
+    planes = () => ({ body: deUna(104) });
+    rerender(ui({ version: 6 }));
+    await cargado('104');
+    const r = await enviado(u);
+    expect(r).toMatchObject({ cantidad: 40, precio_entrada: 104 });
+    expect((r.plan_entrada as { tramos: { acciones: number }[] }).tramos.map((t) => t.acciones)).toEqual([40, 30, 30]);
+  });
+
+  it('a mano, un activo sin señal dice por qué no hay partes', async () => {
+    const u = userEvent.setup();
+    const r = plan('PG', 100);
+    planes = () => ({ body: { ...r, plan: { ...r.plan, veredicto: 'ESPERAR / NEUTRAL' }, plan_entrada: null } });
+    render(ui());
+    await cargado('100');
+    await u.click(screen.getByLabelText(/Entrada manual/));
+    await u.type(screen.getByLabelText('Ticker', { selector: 'input' }), 'PG');
+    await cargado('100');
+    expect((await screen.findByText('Sin entrada por partes')).parentElement).toHaveTextContent('PG no tiene señal ahora');
+  });
+
+  it('a mano, un activo que no está en el Radar lo dice al terminar de escribirlo', async () => {
+    const u = userEvent.setup();
+    planes = () => ({ body: plan('PG', 100) });
+    render(ui());
+    await cargado('100');
+    await u.click(screen.getByLabelText(/Entrada manual/));
+    const campo = screen.getByLabelText('Ticker', { selector: 'input' });
+    await u.type(campo, 'TEST');
+    expect(screen.queryByText(/no está en el Radar/)).toBeNull();
+    expect(await screen.findByText('TEST no está en el Radar')).toBeInTheDocument();
+    await u.clear(campo);
+    await u.type(campo, 'WMT');
+    await new Promise((r) => setTimeout(r, 600));
+    expect(screen.queryByText(/no está en el Radar/)).toBeNull();
+  });
+
+  it('con «Entrar por partes» apagado no habla de partes, tampoco contra la señal ni al apagarlo a medias', async () => {
+    const u = userEvent.setup();
+    const r = plan('PG', 100, {}, [40, 30, 30]);
+    const apagada = { ...r, entrada_por_partes: false, plan_entrada: { partes: 1, motivos: ['mercado lateral'], por_partes: false, tramos: [{ ...r.plan_entrada.tramos[0], acciones: 100 }] } };
+    planes = () => ({ body: r });
+    const { rerender } = render(ui());
+    await cargado('100');
+    expect(screen.getByText(/3 partes/)).toBeInTheDocument();
+    await escribir(u, 'SL ($ · 0=sin SL)', '91');
+    planes = () => ({ body: apagada });
+    rerender(ui({ version: 2 }));
+    await waitFor(() => expect(screen.queryByText(/🪜/)).toBeNull());
+    expect(val('Cantidad')).toBe('100');
+    expect(val('SL ($ · 0=sin SL)')).toBe('91');
+    planes = () => ({ body: { ...apagada, plan: { ...r.plan, precio_entrada: 101, veredicto: 'VENTA' }, plan_entrada: null } });
+    rerender(ui({ version: 3 }));
+    await cargado('101');
+    expect(screen.queryByText(/🪜/)).toBeNull();
+  });
+
   it('cambiar la dirección y enseguida el activo no mezcla los datos de los dos', async () => {
     const u = userEvent.setup();
     planes = (url) =>
@@ -163,6 +246,27 @@ describe('RegistrarPosicion', () => {
     expect(screen.getByText(/cerró antes \(09:30–13:00 NY\)/)).toBeInTheDocument();
     expect(screen.getByLabelText(/Habilitar operación fuera de mercado/)).toBeInTheDocument();
     expect(boton()).toBeDisabled();
+  });
+
+  it('si la fecha puesta no es la de hoy, lo dice hasta que la cambias', async () => {
+    const u = userEvent.setup();
+    planes = () => ({ body: { plan: null, plan_entrada: null } });
+    const con = (hoy: string, p: object = {}) => ui({ horarioMercado: { ...horario(false), fecha_default: '2026-12-24', hora_default: '12:55', hora_ny_txt: `${hoy} 08:00 NY`, festivos: ['2026-12-25'], cierres: { '2026-12-24': '13:00' }, ...p } });
+    const { rerender } = render(con('2026-12-25'));
+    expect(screen.queryByText(/es la última sesión/)).toBeNull();
+    await u.click(screen.getByRole('radio', { name: /Entrada manual/ }));
+    expect(screen.getByText('Hoy la bolsa está cerrada: es la última sesión.')).toBeInTheDocument();
+    rerender(con('2026-12-26', { es_fin_de_semana: true }));
+    expect(screen.getByText('Hoy la bolsa está cerrada: es la última sesión.')).toBeInTheDocument();
+    rerender(con('2026-12-28'));
+    expect(screen.getByText('La bolsa aún no ha abierto: es la última sesión.')).toBeInTheDocument();
+    // En la sesión de hoy no hay nada que decir.
+    rerender(con('2026-12-24'));
+    expect(screen.queryByText(/es la última sesión/)).toBeNull();
+    // Con una fecha tuya, tampoco.
+    rerender(con('2026-12-25'));
+    fireEvent.change(screen.getByLabelText('Fecha entrada (NY)'), { target: { value: '2026-12-22' } });
+    expect(screen.queryByText(/es la última sesión/)).toBeNull();
   });
 
   it('sin capital libre no propone acciones', async () => {
@@ -276,16 +380,17 @@ describe('RegistrarPosicion', () => {
     render(ui({ marcoGlobal: '1W' }));
     await cargado('175.15');
     await u.click(screen.getByLabelText('Entrada manual (ticker y fecha/hora)'));
-    await escribir(u, 'SL ($ · 0=sin SL)', '170');
+    // Por debajo de las dos entradas (175.15 y 100): un Stop por encima de la entrada no deja registrar.
+    await escribir(u, 'SL ($ · 0=sin SL)', '95');
     await u.type(screen.getByLabelText('Ticker'), 'PG');
     await cargado('175.15');
-    expect(val('SL ($ · 0=sin SL)')).toBe('170');
+    expect(val('SL ($ · 0=sin SL)')).toBe('95');
     // Una compra de hace un mes: la señal de hoy no vale.
     await u.clear(screen.getByLabelText('Fecha entrada (NY)'));
     await u.type(screen.getByLabelText('Fecha entrada (NY)'), '2026-11-20');
     await cargado('100');
     expect(screen.queryByText(/3 partes/)).toBeNull();
-    expect(estado()).toEqual({ px: '100', sl: '170', tp: '0' });
+    expect(estado()).toEqual({ px: '100', sl: '95', tp: '0' });
     expect((await enviado(u)).plan_entrada).toBeNull();
   });
 
@@ -332,5 +437,24 @@ describe('RegistrarPosicion', () => {
     await u.type(screen.getByLabelText('Hora entrada (NY)'), '10:15');
     rerender(ui({ horarioMercado: { ...horario(), hora_default: '12:35' } }));
     expect(val('Hora entrada (NY)')).toBe('10:15');
+  });
+
+  it.each([
+    ['XAUUSD', '2026-12-25T19:30:00Z', '2026-12-23'],
+    ['EURUSD=X', '2026-12-26T17:00:00Z', '2026-12-23'],
+    ['BTC-USD', '2026-12-26T17:00:00Z', '2026-12-26'],
+  ])('a mano, %s del Radar trae su precio aunque su mercado esté cerrado', async (tk, ahora, dia) => {
+    const u = userEvent.setup();
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(ahora) });
+    try {
+      planes = () => ({ body: { plan: { ticker: tk, direccion: 'LONG', precio_entrada: 3644.8, cantidad: 2, sl: 3630, tp: 3670, setup: '-', marco: '5m', veredicto: 'NEUTRAL' }, plan_entrada: null, capital_disponible: 20000 } });
+      render(ui({ tickersRadar: [{ ticker: tk, veredicto: 'NEUTRAL' }], horarioMercado: { ...horario(false), festivos: ['2026-12-25'] } }));
+      await u.click(screen.getByLabelText('Entrada manual (ticker y fecha/hora)'));
+      await u.type(screen.getByLabelText('Ticker'), tk);
+      await waitFor(() => expect((screen.getByLabelText(/^Precio entrada/) as HTMLInputElement).value).toMatch(/^3644\.8/));
+      expect(screen.getByLabelText('Fecha entrada (NY)')).toHaveValue(dia);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

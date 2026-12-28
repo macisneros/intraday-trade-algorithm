@@ -104,11 +104,15 @@ def _dia(texto):
     return None if pd.isna(t) else t.date()
 
 
-def contra_spy(crec: dict | None, spy) -> dict | None:
+def contra_spy(crec: dict | None, spy, movimientos: list[list[tuple]] | None = None, despues: list[tuple] | None = None, al_principio: float = 0.0) -> dict | None:
     """`crec`: `capital_cuenta.crecimiento` con todos los cierres reales del periodo. None si no se puede comparar.
 
     El dinero entra en el SPY con el cierre anterior a tu primera entrada, y lo que metes o sacas de la cuenta se mete o se
-    saca también allí. {puntos: capital en el SPY al empezar y en cada cierre, diferencia, pct}."""
+    saca también allí. {puntos: capital en el SPY al empezar y en cada cierre, diferencia, pct}.
+
+    `movimientos`: por cada cierre, los depósitos, retiros y correcciones de antes de él, [(día, monto, punto)]: con
+    `punto`, entra o sale del SPY en su día y añade su punto antes del de su cierre; sin él (una corrección), ya entró al
+    principio con `al_principio`. `despues`: los de después del último cierre, igual, al precio de su día (o al último)."""
     precios = _por_dia(spy)
     if not crec or precios.empty:
         return None
@@ -121,11 +125,31 @@ def contra_spy(crec: dict | None, spy) -> dict | None:
     if previos.empty or (max(salidas) - precios.index[-1]).days > _MAX_ATRASO_DIAS:
         return None
     base = previo = float(previos.iloc[-1])
-    valor = float(crec["inicio"])
+    valor = float(crec["inicio"]) + float(al_principio)
     puntos = [round(valor, 2)]
-    for (_, movido), dia in zip(crec["puntos"], salidas):
-        precio = float(precios[[d <= dia for d in precios.index]].iloc[-1]) if dia >= precios.index[0] else base
-        valor = max(0.0, valor * precio / previo + movido)
+
+    def precio_en(dia) -> float:
+        return float(precios[[d <= dia for d in precios.index]].iloc[-1]) if dia >= precios.index[0] else base
+
+    for k, ((_, movido), dia) in enumerate(zip(crec["puntos"], salidas)):
+        antes = (movimientos[k] if movimientos and k < len(movimientos) else None) or []
+        for dia_mov, monto, punto in antes:
+            if not punto:
+                continue
+            precio = precio_en(min(dia_mov, dia))
+            valor = max(0.0, valor * precio / previo + float(monto))
+            previo = precio
+            puntos.append(round(valor, 2))
+        precio = precio_en(dia)
+        valor = max(0.0, valor * precio / previo + movido - sum(float(m) for _, m, _p in antes))
         previo = precio
         puntos.append(round(valor, 2))
-    return {"puntos": puntos, "pct": (previo / base - 1.0) * 100.0}
+    final = previo
+    for dia_mov, monto, punto in despues or []:
+        if not punto:
+            continue
+        precio = precio_en(max(dia_mov, salidas[-1]))
+        valor = max(0.0, valor * precio / previo + float(monto))
+        previo = precio
+        puntos.append(round(valor, 2))
+    return {"puntos": puntos, "pct": (final / base - 1.0) * 100.0}

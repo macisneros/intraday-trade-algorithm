@@ -123,6 +123,7 @@ class TestNucleoHistorialNotificaciones(unittest.TestCase):
             ("📈 AMD sube 9.0% en la semana", "Detalle", "Mov. fuertes", "AMD", "1W"),
             ("🔀 Posible divergencia · META", "Giro ↑ (5m)", "Divergencia", "META", "5m"),
             ("⚡ Alerta Precio · QQQ", "Precio actual: $500 [1D]", "Precio", "QQQ", "1D"),
+            ("🪜 Toca otra parte · NVDA", "🪜 Mi portafolio (1D): toca la siguiente parte de NVDA (bajó un 3 %).", "Portafolio", "NVDA", "1D"),
         ]
         for titulo, msg, tipo_esp, activo_esp, marco_esp in casos:
             self.assertEqual(hn.clasificar(titulo, msg), (tipo_esp, activo_esp), titulo)

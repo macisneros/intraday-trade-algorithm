@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, Group, NumberInput, Stack, Switch, Text, Tooltip, UnstyledButton } from '@mantine/core';
+import { Button, Checkbox, Group, NumberInput, Stack, Switch, Text, Tooltip, UnstyledButton } from '@mantine/core';
 import { obtenerBarrido } from '../api/cliente';
-import type { BarridoResponse, RangoBarrido, VelaFantasmaResponse } from '../api/tipos';
+import { MARCOS_TEMPORALES, type BarridoResponse, type RangoBarrido, type VelaFantasmaResponse } from '../api/tipos';
+import { esListaTextos, usePersistente } from '../util/usePersistente';
+import { FranjasMarcos, type EstadoFranja } from './FranjasMarcos';
+import { CLAVE_MARCOS_BARRIDO, colaMarcos, posicionEnFranja, zonasDeAcuerdo } from './marcosBarrido';
 import { estiloPorProbabilidad, estiloVeredicto } from '../radar/formato';
 import { pctProb } from './formato';
+import { clasePar, decimalesPrecio, pasoPrecio, textoPrecio } from '../util/pares';
 
 const MAX_PASOS = 300;
 const SEG_POR_PRECIO = 0.07;
@@ -11,8 +15,12 @@ const ALTO = 96;
 // Siguiendo el precio en vivo: sin resultado nuevo en este tiempo se avisa, y un barrido sin respuesta se da por perdido.
 const AVISO_ATRASO_MS = 30_000;
 const MAX_ESPERA_MS = 60_000;
-const usd = (n: number) => `$${n.toFixed(2)}`;
+// Si al cerrar una vela Yahoo aún no da la nueva, se vuelve a pedir pasado este tiempo.
+const REPETIR_AL_CERRAR_MS = 15_000;
+// Hasta cuándo vale el precio en vivo del barrido de la cabecera para los demás marcos.
+const PRECIO_COMUN_MS = 20_000;
 const puntaje = (n: number | null) => (n === null ? '—' : n.toFixed(1));
+const horaDe = () => new Date().toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 
 /** Barrer solo cada vez que se lee el «Precio en vivo». */
 export interface SeguirVivo {
@@ -51,6 +59,9 @@ interface Props {
  * Con «Seguir el precio en vivo» barre solo en cada lectura, con el rango automático de ese momento; sin él, los campos se
  * ponen al día con el precio pero solo se barre al pulsar. */
 export function BarridoFantasma({ ticker, marco, sugerido, automatico, vela, precio, onElegir, onRango, seguir = null, ajustes = 0 }: Props) {
+  const usd = (n: number) => (clasePar(ticker) ? textoPrecio(n, ticker) : `$${n.toFixed(2)}`);
+  // Lo mínimo que se mueve su precio: un centavo en la bolsa.
+  const minimo = pasoPrecio(precio, ticker);
   const [desde, setDesde] = useState<number | string>(sugerido.desde);
   const [hasta, setHasta] = useState<number | string>(sugerido.hasta);
   const [paso, setPaso] = useState<number | string>(sugerido.paso);
@@ -79,18 +90,98 @@ export function BarridoFantasma({ ticker, marco, sugerido, automatico, vela, pre
   const ocupadoRef = useRef(0);
   // Si llega un barrido nuevo a mitad de un clic, vale el precio que se pulsó.
   const pulsadoRef = useRef<number | null>(null);
-  useEffect(() => () => ctrlRef.current?.abort(), []);
+  // 👁️ Los otros marcos marcados: solo vista, cada uno con su rango automático.
+  const [marcados, setMarcados] = usePersistente<string[]>(CLAVE_MARCOS_BARRIDO, [], esListaTextos);
+  const otros = colaMarcos(marco, marcados);
+  const [franjas, setFranjas] = useState<Record<string, EstadoFranja>>({});
+  const ctrlOtrosRef = useRef<Record<string, AbortController>>({});
+  const [cursor, setCursor] = useState<number | null>(null);
+  // Reloj para saber qué franjas son de una vela que ya cerró (cada 5 s, como sus avisos).
+  const [reloj, setReloj] = useState(() => Date.now() / 1000);
+  // Cuándo se pidió por última vez cada marco al cerrar su vela: si Yahoo aún da la vela de antes, no se insiste cada 5 s.
+  const pedidoAlCerrarRef = useRef<Record<string, number>>({});
+  useEffect(() => {
+    const t = window.setInterval(() => setReloj(Date.now() / 1000), 5000);
+    return () => window.clearInterval(t);
+  }, []);
+  const cortarOtros = (lista?: string[]) => {
+    for (const m of lista ?? Object.keys(ctrlOtrosRef.current)) {
+      ctrlOtrosRef.current[m]?.abort();
+      delete ctrlOtrosRef.current[m];
+    }
+  };
+  useEffect(
+    () => () => {
+      ctrlRef.current?.abort();
+      cortarOtros();
+    },
+    [],
+  );
+
+  /** El precio en vivo del último barrido de la cabecera, si es de hace poco: todos los marcos parten de él. */
+  const resRef = useRef(res);
+  resRef.current = res;
+  const precioReciente = () => {
+    const r = resRef.current;
+    return r?.disponible && r.precio_actual && Date.now() - r.ts < PRECIO_COMUN_MS ? r.precio_actual : null;
+  };
+
+  /** Barre esos marcos a la vez, cada uno en un proceso auxiliar; cada franja sale en cuanto llega. Se envían del más
+   * pequeño al más grande, así que suelen llegar en ese orden. */
+  const barrerOtros = async (lista: string[], precio: number | null = precioReciente()) => {
+    if (!lista.length) return;
+    cortarOtros(lista);
+    setFranjas((prev) => {
+      const sig = { ...prev };
+      for (const m of lista) sig[m] = { ...prev[m], estado: prev[m]?.res ? 'calculando' : 'cola' };
+      return sig;
+    });
+    await Promise.allSettled(
+      lista.map(async (m) => {
+        const ctrl = new AbortController();
+        ctrlOtrosRef.current[m] = ctrl;
+        setFranjas((prev) => ({ ...prev, [m]: { ...prev[m], estado: 'calculando' } }));
+        try {
+          const r = await obtenerBarrido(ticker, m, null, ctrl.signal, true, precio);
+          if (ctrl.signal.aborted) return;
+          setFranjas((prev) => ({ ...prev, [m]: { estado: 'listo', res: { ...r, ajustes, hora: horaDe() } } }));
+        } catch (e) {
+          if ((e as Error).name === 'AbortError' || ctrl.signal.aborted) return;
+          setFranjas((prev) => ({ ...prev, [m]: { ...prev[m], estado: 'error', error: e instanceof Error ? e.message : `No se pudo barrer ${m}.` } }));
+        } finally {
+          if (ctrlOtrosRef.current[m] === ctrl) delete ctrlOtrosRef.current[m];
+        }
+      }),
+    );
+  };
+
+  const alternarMarco = (m: string, si: boolean) => {
+    // El de la cabecera también se guarda: al pasar a otro marco, este se queda marcado como solo vista.
+    const nuevos = MARCOS_TEMPORALES.filter((x) => x === marco || (x === m ? si : marcados.includes(x)));
+    setMarcados(nuevos);
+    if (si) {
+      // El de la cabecera ya está (o se está barriendo): solo falta el nuevo.
+      void barrerOtros([m]);
+    } else {
+      cortarOtros([m]);
+      setFranjas((prev) => {
+        const sig = { ...prev };
+        delete sig[m];
+        return sig;
+      });
+    }
+  };
 
   const numeros = typeof desde === 'number' && typeof hasta === 'number' && typeof paso === 'number' ? { desde, hasta, paso } : null;
   const pasos = numeros && numeros.paso > 0 ? Math.floor((numeros.hasta - numeros.desde) / numeros.paso + 1e-6) : 0;
   // «Hasta» siempre se prueba, aunque el paso no caiga justo en él.
-  const cuantos = numeros ? pasos + 1 + (numeros.hasta - (numeros.desde + pasos * numeros.paso) >= 0.005 ? 1 : 0) : 0;
+  const cuantos = numeros ? pasos + 1 + (numeros.hasta - (numeros.desde + pasos * numeros.paso) >= minimo / 2 ? 1 : 0) : 0;
   const problema = !numeros
     ? 'Escribe los tres números.'
     : numeros.desde <= 0 || numeros.hasta <= numeros.desde
       ? '«Hasta» debe ser mayor que «Desde».'
-      : numeros.paso < 0.01
-        ? 'El paso mínimo es $0.01.'
+      : numeros.paso < minimo * (1 - 1e-9)
+        ? `El paso mínimo es ${usd(minimo)}.`
         : pasos > MAX_PASOS
           ? `Son ${cuantos} precios y el máximo es ${MAX_PASOS}: sube el paso o acorta el rango.`
           : null;
@@ -106,6 +197,8 @@ export function BarridoFantasma({ ticker, marco, sugerido, automatico, vela, pre
     if (!auto && (!numeros || problema)) return;
     if (auto) marcarAMano(false);
     ctrlRef.current?.abort();
+    // Lo que quedaba de la ronda anterior ya no vale: se empieza otra vez por el marco de la cabecera.
+    cortarOtros();
     const ctrl = new AbortController();
     ctrlRef.current = ctrl;
     ocupadoRef.current = Date.now();
@@ -123,7 +216,14 @@ export function BarridoFantasma({ ticker, marco, sugerido, automatico, vela, pre
         setHasta(r.puntos[r.puntos.length - 1].precio);
         if (r.paso !== null) setPaso(r.paso);
       }
-      setRes({ ...r, ts: Date.now(), ajustes, hora: new Date().toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) });
+      setRes({ ...r, ts: Date.now(), ajustes, hora: horaDe() });
+      // Primero el de la cabecera, solo; después los demás marcados, todos a la vez. La siguiente lectura del precio en
+      // vivo espera a que termine la ronda.
+      if (r.disponible && otros.length) {
+        setCargando(false);
+        // Con el mismo precio en vivo que acaba de usar la cabecera; cada uno, con su rango.
+        await barrerOtros(otros, r.precio_actual ?? null);
+      }
     } catch (e) {
       if ((e as Error).name === 'AbortError' || ctrl.signal.aborted) return;
       if (solo) setAtrasado(true);
@@ -149,6 +249,35 @@ export function BarridoFantasma({ ticker, marco, sugerido, automatico, vela, pre
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [siguiendo, vivo]);
 
+  // 🕯️ Al cerrar la vela de la cabecera se vuelve a barrer solo, con la vela nueva y el precio en vivo (salvo con un rango
+  // escrito a mano o el cursor en un campo: entonces lo dice y esperas tú).
+  useEffect(() => {
+    if (!res?.disponible || res.time === vela || aManoRef.current || enCampoRef.current) return;
+    if ((res.time ?? 0) > (vela ?? 0)) return;
+    const antes = pedidoAlCerrarRef.current[marco] ?? 0;
+    if (Date.now() - antes < REPETIR_AL_CERRAR_MS) return;
+    pedidoAlCerrarRef.current[marco] = Date.now();
+    if (!ocupadoRef.current || Date.now() - ocupadoRef.current > MAX_ESPERA_MS) void barrer(true, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vela, res?.time, reloj]);
+
+  // 🕯️ Lo mismo con los otros marcos: el que tenga la vela cerrada se vuelve a barrer solo (si la cabecera está barriendo,
+  // ya los barrerá al terminar).
+  useEffect(() => {
+    if (ocupadoRef.current) return;
+    const ahora = Date.now();
+    const cerrados = otros.filter((m) => {
+      const f = franjas[m];
+      const r = f?.res;
+      if (f?.estado !== 'listo' || typeof r?.cierra_en !== 'number' || reloj < r.cierra_en) return false;
+      return ahora - (pedidoAlCerrarRef.current[m] ?? 0) >= REPETIR_AL_CERRAR_MS;
+    });
+    if (!cerrados.length) return;
+    for (const m of cerrados) pedidoAlCerrarRef.current[m] = ahora;
+    void barrerOtros(cerrados);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reloj]);
+
   // Con ajustes nuevos, el que estuviera en marcha ya no vale.
   const ajustesRef = useRef(ajustes);
   useEffect(() => {
@@ -169,6 +298,16 @@ export function BarridoFantasma({ ticker, marco, sugerido, automatico, vela, pre
   }, [automatico?.desde, automatico?.hasta, automatico?.paso, aMano, enCampo, siguiendo]);
 
   const puntos = res?.disponible ? res.puntos : [];
+  const marcaCursor = posicionEnFranja(puntos, cursor);
+  // ✅ Dónde coinciden todos los marcos marcados (el de la cabecera y los otros ya barridos con estos ajustes).
+  // Las de una vela que ya cerró tampoco cuentan (lo dice su franja).
+  const segundos = reloj;
+  const conRes = otros.filter((m) => {
+    const r = franjas[m]?.res;
+    return r?.disponible && r.ajustes === ajustes && !(typeof r.cierra_en === 'number' && segundos >= r.cierra_en);
+  });
+  const faltan = otros.filter((m) => !conRes.includes(m) && !(franjas[m]?.res && !franjas[m]!.res!.disponible) && franjas[m]?.estado !== 'error');
+  const zonas = res?.disponible && conRes.length ? zonasDeAcuerdo([res, ...conRes.map((m) => franjas[m]!.res!)]) : [];
   // El barrido que sigue el precio puede ver la vela nueva antes que la fantasma.
   const otraVela = puntos.length > 0 && res!.time !== vela && !(siguiendo && (res!.time ?? 0) > (vela ?? 0));
   const otrosAjustes = puntos.length > 0 && res!.ajustes !== ajustes;
@@ -177,15 +316,15 @@ export function BarridoFantasma({ ticker, marco, sugerido, automatico, vela, pre
   const vieja = otraVela || otrosAjustes || sinPonerAlDia;
   const seArregla = seguir?.puesto && seguir.posible && !aMano ? 'se actualiza solo' : 'vuelve a barrer';
   const cercano = puntos.reduce((m, p, i) => (Math.abs(p.precio - precio) < Math.abs(puntos[m].precio - precio) ? i : m), 0);
-  const dentro = puntos.length > 0 && precio >= puntos[0].precio - 0.005 && precio <= puntos[puntos.length - 1].precio + 0.005;
-  const campo = (etiqueta: string, valor: number | string, poner: (v: number | string) => void, minimo = 0.01) => (
+  const dentro = puntos.length > 0 && precio >= puntos[0].precio - minimo / 2 && precio <= puntos[puntos.length - 1].precio + minimo / 2;
+  const campo = (etiqueta: string, valor: number | string, poner: (v: number | string) => void) => (
     <NumberInput
       size="xs"
       w={96}
       hideControls
-      decimalScale={2}
+      decimalScale={clasePar(ticker) ? decimalesPrecio(precio, ticker) : 2}
       min={minimo}
-      prefix="$"
+      prefix={usd(1).startsWith('$') ? '$' : undefined}
       label={etiqueta}
       aria-label={`${etiqueta} (barrido)`}
       value={valor}
@@ -251,6 +390,32 @@ export function BarridoFantasma({ ticker, marco, sugerido, automatico, vela, pre
           </Tooltip>
         ) : null}
       </Group>
+      <Group gap="xs" wrap="wrap" aria-label="Marcos del barrido">
+        <Tooltip
+          label="Marca otros marcos para ver su barrido debajo, cada uno con su propio rango automático. Solo se pueden mirar: para cambiar uno, pasa a ese marco. Primero se barre el de la cabecera y luego los demás a la vez."
+          multiline
+          w={300}
+          withArrow
+          openDelay={250}
+        >
+          <Text size="xs" c="dimmed" tabIndex={0} style={{ cursor: 'help' }}>
+            Marcos:
+          </Text>
+        </Tooltip>
+        {MARCOS_TEMPORALES.map((m) => (
+          <Checkbox
+            key={m}
+            size="xs"
+            color="violet"
+            label={m}
+            aria-label={`Barrer también ${m}`}
+            checked={m === marco || marcados.includes(m)}
+            disabled={m === marco}
+            title={m === marco ? 'El marco de la cabecera: el único que se puede editar' : undefined}
+            onChange={(e) => alternarMarco(m, e.currentTarget.checked)}
+          />
+        ))}
+      </Group>
       {error ? (
         <Text size="xs" c="red">{error}</Text>
       ) : res && !res.disponible ? (
@@ -276,7 +441,7 @@ export function BarridoFantasma({ ticker, marco, sugerido, automatico, vela, pre
               adivina la dirección ni si la operación ganará.
             </Text>
           ) : null}
-          <div style={{ position: 'relative', display: 'flex', gap: puntos.length > 80 ? 0 : 1, height: ALTO, opacity: vieja ? 0.45 : 1 }}>
+          <div style={{ position: 'relative', display: 'flex', gap: puntos.length > 80 ? 0 : 1, height: ALTO, opacity: vieja ? 0.45 : 1 }} onMouseLeave={() => setCursor(null)}>
             <div style={{ position: 'absolute', left: 0, right: 0, top: '50%', borderTop: '1px solid rgba(148,163,184,0.5)' }} />
             {puntos.map((p, i) => {
               const c = Math.max(-10, Math.min(10, p.confluencia ?? 0));
@@ -291,6 +456,7 @@ export function BarridoFantasma({ ticker, marco, sugerido, automatico, vela, pre
                 >
                   <UnstyledButton
                     aria-label={`Poner la vela fantasma en ${usd(p.precio)}`}
+                    onMouseEnter={() => setCursor(p.precio)}
                     onPointerDown={() => {
                       pulsadoRef.current = p.precio;
                     }}
@@ -323,12 +489,15 @@ export function BarridoFantasma({ ticker, marco, sugerido, automatico, vela, pre
                 </Tooltip>
               );
             })}
+            {otros.length && marcaCursor !== null ? (
+              <div style={{ position: 'absolute', left: `${marcaCursor * 100}%`, top: 0, bottom: 0, borderLeft: '1px dashed #a78bfa', pointerEvents: 'none' }} />
+            ) : null}
           </div>
           <Group justify="space-between" gap="xs">
             <Text size="xs" c="dimmed">{usd(puntos[0].precio)}</Text>
             <Text size="xs" c={vieja ? 'orange' : 'dimmed'}>
               {otraVela
-                ? `Es de la vela ${res!.horario}, que ya cerró: ${seArregla}.`
+                ? `Es de la vela ${res!.horario}, que ya cerró: ${aMano || enCampo ? 'vuelve a barrer (con tu rango no se hace solo)' : 'se barre sola la nueva con el precio en vivo'}.`
                 : otrosAjustes
                   ? `Cambiaron los ajustes o los datos: ${seArregla}.`
                   : sinPonerAlDia
@@ -338,6 +507,22 @@ export function BarridoFantasma({ ticker, marco, sugerido, automatico, vela, pre
             <Text size="xs" c="dimmed">{usd(puntos[puntos.length - 1].precio)}</Text>
           </Group>
         </>
+      ) : null}
+      <FranjasMarcos
+        ticker={ticker}
+        // «↗ Ir a…»: el marco que deja la cabecera sigue marcado, ahora como solo vista.
+        antesDeIr={() => setMarcados(MARCOS_TEMPORALES.filter((x) => x === marco || marcados.includes(x)))}
+        marcos={otros}
+        seArregla={seArregla} franjas={franjas} cursor={cursor} onCursor={setCursor} usd={usd} ajustes={ajustes} />
+      {res?.disponible && otros.length ? (
+        <Text size="xs" c={zonas.length ? 'teal' : 'dimmed'} aria-label="Zona de acuerdo">
+          {zonas.length
+            ? zonas.map((z) => `✅ Coinciden en ${z.direccion} de ${usd(z.desde)} a ${usd(z.hasta)}`).join(' · ') + ` (${[marco, ...conRes].join(', ')})`
+            : conRes.length
+              ? `Ningún precio en el que ${[marco, ...conRes].join(', ')} den a la vez COMPRA o VENTA dentro de sus rangos.`
+              : ''}
+          {faltan.length ? `${zonas.length || conRes.length ? ' · ' : ''}⏳ falta ${faltan.join(', ')}` : ''}
+        </Text>
       ) : null}
     </Stack>
   );

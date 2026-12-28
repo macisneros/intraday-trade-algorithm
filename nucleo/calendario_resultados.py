@@ -17,7 +17,7 @@ from pathlib import Path
 import pandas as pd
 
 from escritura_atomica import escribir_texto_atomico
-from nucleo import motor_estado, sesion_bolsa
+from nucleo import motor_estado, pares, sesion_bolsa
 
 _TZ_NY = "America/New_York"
 _NOMBRE_ARCHIVO = "resultados_empresas.json"
@@ -155,7 +155,7 @@ def proximos_resultados(tickers, *, descargar: bool = True, hoy: date | None = N
         return {}
     estado = _estado_actual(hoy_d)
     fechas = estado["fechas"]
-    faltan = [t for t in lista if t not in fechas]
+    faltan = [t for t in lista if t not in fechas and not pares.clase(t)]
     if faltan and descargar:
         _programar(faltan, hoy_d)
     siguiente = _siguiente_habil(hoy_d)
@@ -178,6 +178,28 @@ def proximos_resultados(tickers, *, descargar: bool = True, hoy: date | None = N
     return salida
 
 
+def fechas_proximas(tickers, *, hoy: date | None = None) -> dict[str, date]:
+    """{TICKER: fecha de sus próximos resultados} de los que se conocen (hoy o después). Como `proximos_resultados`, no
+    espera a la red: los que falten se piden en segundo plano."""
+    hoy_d = hoy or _hoy_ny()
+    lista = sorted({str(t).strip().upper() for t in (tickers or []) if str(t).strip()})
+    if not lista:
+        return {}
+    fechas = _estado_actual(hoy_d)["fechas"]
+    faltan = [t for t in lista if t not in fechas and not pares.clase(t)]
+    if faltan:
+        _programar(faltan, hoy_d)
+    salida: dict[str, date] = {}
+    for tk in lista:
+        try:
+            d = date.fromisoformat(fechas.get(tk) or "")
+        except ValueError:
+            continue
+        if d >= hoy_d:
+            salida[tk] = d
+    return salida
+
+
 def resultados_cercanos(tickers, *, dias: int = 7, hoy: date | None = None) -> dict[str, str]:
     """Activos que presentan resultados en los próximos `dias`: {TICKER: "Presenta resultados el viernes 2/01"}.
 
@@ -187,7 +209,7 @@ def resultados_cercanos(tickers, *, dias: int = 7, hoy: date | None = None) -> d
     if not lista:
         return {}
     fechas = _estado_actual(hoy_d)["fechas"]
-    faltan = [t for t in lista if t not in fechas]
+    faltan = [t for t in lista if t not in fechas and not pares.clase(t)]
     if faltan:
         _programar(faltan, hoy_d)
     salida: dict[str, str] = {}

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from nucleo import entrada_escalonada, sesion_bolsa
+from nucleo import entrada_escalonada, pares, sesion_bolsa
 from sync_scheduler import calcular_fin_vela_ny
 
 _TZ_NY = "America/New_York"
@@ -46,7 +46,7 @@ def tolerancia(total) -> float:
     return min(0.01, 0.015 * float(total or 0))
 
 
-def plan_para_posicion(plan: dict | None, direccion: str, precio=None, sl=None) -> dict | None:
+def plan_para_posicion(plan: dict | None, direccion: str, precio=None, sl=None, ticker: str = "") -> dict | None:
     """Plan de entrada de la tarjeta → lo que se guarda en la posición (la parte 1 ya entró).
 
     Con `precio` (y `sl`), los niveles se cuentan desde tu precio de compra, no desde el de la señal."""
@@ -55,7 +55,7 @@ def plan_para_posicion(plan: dict | None, direccion: str, precio=None, sl=None) 
     if precio:
         try:
             compra = str(direccion).upper() not in ("VENTA", "SHORT")
-            plan = entrada_escalonada.reajustar_plan(plan, precio, sl, compra) or plan
+            plan = entrada_escalonada.reajustar_plan(plan, precio, sl, compra, ticker) or plan
         except Exception:
             pass
     tramos = []
@@ -87,6 +87,59 @@ def plan_para_posicion(plan: dict | None, direccion: str, precio=None, sl=None) 
     }
 
 
+def quedan_partes(plan: dict | None) -> bool:
+    """Si al plan guardado aún le quedan partes por comprar (por acciones; las descartadas no cuentan)."""
+    if not isinstance(plan, dict) or not plan.get("tramos") or plan.get("terminada"):
+        return False
+    compradas = _num(plan.get("acciones_compradas"))
+    descartadas = {int(x) for x in (plan.get("descartadas") or []) if _num(x)}
+    if compradas is None:
+        hechas = {int(x) for x in (plan.get("entradas") or [1]) if _num(x)}
+        return any(int(t.get("parte") or 0) not in hechas | descartadas for t in plan["tramos"])
+    total = sum(float(_num(t.get("acciones")) or 0) for t in plan["tramos"] if int(t.get("parte") or 0) not in descartadas)
+    return compradas + tolerancia(total) < total
+
+
+def anadir_plan(viejo: dict | None, nuevo: dict | None, cantidad_previa, precio_previo, acciones, precio, desde: str, ticker: str = "") -> dict | None:
+    """🪜 Al promediar con una operación nueva por partes cuando la posición ya no tiene partes pendientes: sus partes
+    se añaden detrás de las que ya entraron, para que se propongan como siempre (la parte 1 es esta compra).
+
+    De las de antes quedan las que entraron (lo que no se compró de ellas ya no se espera); sin plan, lo que había
+    cuenta como una parte ya hecha. Con una sola parte no cambia nada. Las nuevas llevan `desde` (la hora de esta compra) y `entrada` (su precio): sus
+    condiciones se miran desde ahí, no desde la primera entrada de la posición. None si `nuevo` no tiene partes."""
+    if not isinstance(nuevo, dict) or len(nuevo.get("tramos") or []) < 2:  # Todo de una vez: no queda nada que esperar.
+        return None
+    previas: list[dict] = []
+    if isinstance(viejo, dict) and viejo.get("tramos"):
+        compradas = _num(viejo.get("acciones_compradas"))
+        hechas = {int(x) for x in (viejo.get("entradas") or [1]) if _num(x)}
+        queda = compradas if compradas is not None else None
+        for t in sorted(viejo["tramos"], key=lambda t: (int(t.get("parte") or 0) not in hechas, int(t.get("parte") or 0))):
+            acc = float(_num(t.get("acciones")) or 0)
+            if queda is None:
+                if int(t.get("parte") or 0) in hechas:
+                    previas.append(dict(t))
+                continue
+            usa = min(acc, max(0.0, queda))
+            if usa > 1e-9:
+                previas.append({**t, "acciones": pares.redondear_cantidad(usa, ticker) if usa % 1 else float(round(usa))})
+            queda -= usa
+    elif _num(cantidad_previa):
+        previas.append({"parte": 1, "tipo": "ahora", "pct": 0, "acciones": float(cantidad_previa), "precio": _num(precio_previo), "cuando": "Tu compra anterior"})
+    previas = [{**t, "parte": i + 1} for i, t in enumerate(previas)]
+    n = len(previas)
+    nuevas = [{**t, "parte": n + int(t.get("parte") or 0), "desde": desde, "entrada": float(precio)} for t in nuevo["tramos"]]
+    base = sum(float(t["acciones"]) for t in previas)
+    return {
+        "partes": n + len(nuevas),
+        "direccion": nuevo.get("direccion") or (viejo or {}).get("direccion") or "COMPRA",
+        "tramos": previas + nuevas,
+        "entradas": list(range(1, n + 2)),
+        "descartadas": [],
+        "acciones_compradas": pares.redondear_cantidad(base + float(acciones), ticker),
+    }
+
+
 def _ts_ny(valor) -> pd.Timestamp | None:
     try:
         t = pd.Timestamp(valor)
@@ -97,12 +150,12 @@ def _ts_ny(valor) -> pd.Timestamp | None:
     return t.tz_localize(_TZ_NY) if t.tzinfo is None else t.tz_convert(_TZ_NY)
 
 
-def _velas_tras_entrada(df: pd.DataFrame | None, entrada_ts, marco: str) -> tuple[pd.DataFrame, bool]:
+def _velas_tras_entrada(df: pd.DataFrame | None, entrada_ts, marco: str, clase: str = "") -> tuple[pd.DataFrame, bool]:
     """(velas que empiezan después de la entrada, ¿la última está cerrada?).
 
     La que empieza justo a la hora de entrada no cuenta: desde el Radar y en Replay esa hora es la de la vela
     en la que entraste. En 1D y 1W, si entraste antes de abrir la bolsa, la de ese día (o semana) sí es posterior:
-    lleva la hora 00:00, pero empieza a las 09:30."""
+    lleva la hora 00:00, pero empieza a las 09:30. `clase`: la de las criptos y divisas, que cambian de día a otra hora."""
     if not isinstance(df, pd.DataFrame) or df.empty or not {"Open", "High", "Low", "Close"} <= set(df.columns):
         return pd.DataFrame(), False
     t0 = _ts_ny(entrada_ts)
@@ -114,7 +167,9 @@ def _velas_tras_entrada(df: pd.DataFrame | None, entrada_ts, marco: str) -> tupl
     except Exception:
         return pd.DataFrame(), False
     dia = t0.normalize()
-    if marco in ("1D", "1W") and dia < t0 < dia + pd.Timedelta(hours=9, minutes=30):
+    if clase and marco in ("1D", "1W"):
+        tras = df[[pares.sesion_dia(d, clase)[0] > t0 for d in idx_ny]]
+    elif marco in ("1D", "1W") and dia < t0 < dia + pd.Timedelta(hours=9, minutes=30):
         tras = df[idx_ny >= dia]
     else:
         tras = df[idx_ny > t0]
@@ -122,7 +177,7 @@ def _velas_tras_entrada(df: pd.DataFrame | None, entrada_ts, marco: str) -> tupl
         return tras, False
     ultima = _ts_ny(tras.index[-1])
     # 1h y 4h: la última de la sesión acaba con el cierre de la bolsa.
-    fin = calcular_fin_vela_ny(ultima, marco) if ultima is not None else None
+    fin = calcular_fin_vela_ny(ultima, marco, clase=clase) if ultima is not None else None
     if fin is None and ultima is not None:
         fin = ultima + pd.Timedelta(minutes=_MINUTOS_MARCO.get(marco, 5))
     cerrada = fin is not None and fin <= pd.Timestamp.now(tz=_TZ_NY)
@@ -143,8 +198,10 @@ def _velas_de_toque(tras: pd.DataFrame, df_5m: pd.DataFrame | None, entrada_ts) 
     return pd.concat([previas.reset_index(drop=True), finas.reset_index(drop=True)])
 
 
-def _fmt_acc(acc: float, fraccionadas: bool = False) -> str:
+def _fmt_acc(acc: float, fraccionadas: bool = False, ticker: str = "") -> str:
     acc = float(acc or 0)
+    if pares.clase(ticker):
+        return pares.cantidad_texto(acc, ticker)
     return f"{acc:.4f}".rstrip("0").rstrip(".") if fraccionadas or not acc.is_integer() else str(int(acc))
 
 
@@ -255,9 +312,11 @@ def estado_partes(
     entradas_expl = {int(x) for x in (plan.get("entradas") or [1]) if _num(x)}
     descartadas = {int(x) for x in (plan.get("descartadas") or []) if _num(x)}
     marco = str(pos.get("marco") or "5m")
-    tras, ultima_cerrada = _velas_tras_entrada(df_marco, pos.get("entrada_ts"), marco)
+    tk = str(pos.get("ticker") or "")
+    unidad = "" if pares.clase(tk) else " acc"
+    tras, ultima_cerrada = _velas_tras_entrada(df_marco, pos.get("entrada_ts"), marco, pares.clase(tk))
     toques = _velas_de_toque(tras, df_5m, pos.get("entrada_ts"))
-    freno, motivo = _freno(ev, compra, marco)
+    freno, motivo = _freno(ev, compra, "" if pares.clase(tk) else marco)  # criptos y divisas no cierran con la bolsa
     entrada_1 = next((_num(t.get("precio")) for t in plan["tramos"] if t.get("tipo") == "ahora"), None)
     entrada_1 = entrada_1 or _num(pos.get("precio_entrada"))
     total = sum(float(_num(t.get("acciones")) or 0) for t in plan["tramos"])
@@ -270,6 +329,18 @@ def estado_partes(
     for t in orden:
         suma += float(_num(t.get("acciones")) or 0)
         hasta[int(t.get("parte") or 0)] = suma
+    # Las partes de una operación sumada después (`anadir_plan`) se miran desde su propia compra.
+    propias: dict[str, tuple] = {}
+
+    def _de(t: dict) -> tuple:
+        desde = t.get("desde")
+        if not desde:
+            return tras, ultima_cerrada, entrada_1, toques
+        if desde not in propias:
+            tr, ul = _velas_tras_entrada(df_marco, desde, marco, pares.clase(tk))
+            propias[desde] = (tr, ul, _num(t.get("entrada")) or entrada_1, _velas_de_toque(tr, df_5m, desde))
+        return propias[desde]
+
     for t in plan["tramos"]:
         n = int(t.get("parte") or 0)
         acc = float(_num(t.get("acciones")) or 0)
@@ -281,13 +352,13 @@ def estado_partes(
             hecha = compradas + tol >= acumulado
             parcial = not hecha and compradas > previo + 1e-9
             falta = acumulado - compradas if parcial else acc
-        falta = round(falta, 4) if falta % 1 else float(round(falta))
+        falta = pares.redondear_cantidad(falta, tk) if falta % 1 else float(round(falta))
         if hecha:
             estado = "entrada"
         elif terminada or n in descartadas:
             estado = "descartada"
         else:
-            estado = _estado_condicion(t, compra, tras, ultima_cerrada, entrada_1, toques)
+            estado = _estado_condicion(t, compra, *_de(t))
             if freno in ("stop", "retirada"):
                 estado = "caducada"
             elif freno == "pausa" and estado == "lista":
@@ -299,7 +370,7 @@ def estado_partes(
     lista_1 = next((t for t in tramos if t["estado"] == "lista" and t.get("tipo") == "ahora"), None)
     siguiente = next((t for t in tramos if t["estado"] == "lista" and t is not lista_1), None)
     if siguiente and lista_1:
-        siguiente = {**siguiente, "acciones": round(siguiente["acciones"] + lista_1["acciones"], 4)}
+        siguiente = {**siguiente, "acciones": pares.redondear_cantidad(siguiente["acciones"] + lista_1["acciones"], tk)}
     siguiente = siguiente or lista_1
     # Parte pendiente que se puede confirmar ya aunque su condición no se haya cumplido (entraste antes).
     proxima = siguiente or next((t for t in tramos if t["estado"] == "esperando"), None)
@@ -313,9 +384,9 @@ def estado_partes(
     elif compradas + tol >= total:
         texto = "✅ En curso · entraste con todo"
     elif proxima is None and freno != "stop":
-        texto = f"✅ En curso · entrada terminada ({_fmt_acc(compradas)} de {_fmt_acc(total)} acc.)"
+        texto = f"✅ En curso · entrada terminada ({_fmt_acc(compradas, ticker=tk)} de {_fmt_acc(total, ticker=tk)}{unidad and unidad + '.'})"
     else:
-        texto = f"✅ En curso · llevas {_fmt_acc(compradas)} de {_fmt_acc(total)} acc."
+        texto = f"✅ En curso · llevas {_fmt_acc(compradas, ticker=tk)} de {_fmt_acc(total, ticker=tk)}{unidad}."
     return {
         "partes": len(tramos),
         "entradas": hechas,
@@ -328,40 +399,88 @@ def estado_partes(
     }
 
 
-def precio_sugerido(siguiente: dict, df_marco: pd.DataFrame | None) -> float | None:
+def precio_sugerido(siguiente: dict, df_marco: pd.DataFrame | None, ticker: str = "") -> float | None:
     """Precio para rellenar «✅ Entré»: el nivel de mejora en un retroceso; el último cierre en una confirmación."""
     if siguiente.get("tipo") == "retroceso" and siguiente.get("precio"):
         return float(siguiente["precio"])
     if isinstance(df_marco, pd.DataFrame) and not df_marco.empty and "Close" in df_marco.columns:
         ultimo = _num(df_marco["Close"].iloc[-1])
         if ultimo:
-            return round(ultimo, 2)
+            return pares.redondear(ultimo, ticker)
     return float(siguiente["precio"]) if siguiente.get("precio") else None
 
 
-def _acc_parte(siguiente: dict, fraccionadas: bool) -> str:
-    acc = _fmt_acc(float(siguiente.get("acciones") or 0), fraccionadas)
-    return f"faltan {acc} acc." if siguiente.get("parcial") else f"{acc} acc."
+def _acc_parte(siguiente: dict, fraccionadas: bool, ticker: str = "") -> str:
+    n = float(siguiente.get("acciones") or 0)
+    acc = pares.acciones_texto(n, ticker, _fmt_acc(n, fraccionadas))
+    return f"faltan {acc}" if siguiente.get("parcial") else acc
 
 
-def texto_parte_pendiente(siguiente: dict, fraccionadas: bool = False) -> str:
+def caben_por_riesgo(pos: dict, acciones: float, precio, tope: float, fraccionadas: bool = False) -> float:
+    """Cuántas de esas acciones se pueden añadir a la posición sin que pase de tu riesgo máximo por operación (`tope`,
+    en dólares) con su Stop: el riesgo de la posición entera es lo que ya arriesga más lo de la compra nueva hasta el
+    Stop. Las mismas `acciones` si no hay Stop, precio o tope; nunca menos de 0. Así la app no propone una parte que
+    luego rechaza al confirmarla (pasa al promediar dos operaciones: juntas arriesgan más que cada una)."""
+    tk = str(pos.get("ticker") or "")
+    sl, medio, tenia, px = _num(pos.get("sl")), _num(pos.get("precio_entrada")), _num(pos.get("cantidad")) or 0.0, _num(precio)
+    if not sl or sl <= 0 or not medio or not px or not tope or tope <= 0:
+        return acciones
+    largo = str(pos.get("direccion") or "LONG").upper() != "SHORT"
+    ya, nueva = ((medio - sl), (px - sl)) if largo else ((sl - medio), (sl - px))
+    if nueva <= 0:  # Comprar más allá del Stop: eso lo frena la validación de los niveles, no esto.
+        return acciones
+    cambio = pares.cambio(tk, px) or 1.0
+    libre = tope - tenia * ya * cambio
+    cabe = pares.caben(max(0.0, libre / (nueva * cambio)), tk, fraccionadas or not float(tenia).is_integer())
+    return min(float(acciones), cabe)
+
+
+def con_riesgo(pos: dict, siguiente: dict | None, precio, tope: float, fraccionadas: bool = False) -> dict | None:
+    """La parte que toca con las acciones que caben en tu riesgo máximo (`caben_por_riesgo`); si caben menos, lleva
+    `por_riesgo` con las que pedía el plan (`del_plan`)."""
+    if not siguiente:
+        return siguiente
+    pide = float(_num(siguiente.get("acciones")) or 0)
+    cabe = caben_por_riesgo(pos, pide, precio, tope, fraccionadas)
+    if cabe >= pide - 1e-9:
+        return siguiente
+    return {**siguiente, "acciones": cabe, "por_riesgo": True, "del_plan": pide}
+
+
+def _nota_riesgo(siguiente: dict, ticker: str, sl) -> str:
+    if not siguiente.get("por_riesgo"):
+        return ""
+    stop = f" en {pares.texto(sl, ticker)}" if sl else ""
+    if float(siguiente.get("acciones") or 0) <= 0:
+        return (f" · ⚠️ Con tu Stop{stop} ya no cabe ninguna acción más en tu riesgo máximo por operación: sube el Stop "
+                "o pulsa «✋ No pondré más partes»")  # fmt: skip
+    return f" · ⚠️ Solo caben estas en tu riesgo máximo por operación con tu Stop{stop} (el plan pedía {_fmt_acc(float(siguiente['del_plan']), True, ticker)})"
+
+
+def texto_parte_pendiente(siguiente: dict, fraccionadas: bool = False, ticker: str = "", sl=None) -> str:
     """«Parte 2 pendiente: 22 acc. · si retrocede a $156.32» para una parte cuya condición aún no se cumple."""
     cuando = str(siguiente.get("cuando") or "").strip()
     cuando = (cuando[0].lower() + cuando[1:]) if cuando else ""
     return (
-        f"Parte {int(siguiente.get('parte') or 0)} pendiente: {_acc_parte(siguiente, fraccionadas)}"
+        f"Parte {int(siguiente.get('parte') or 0)} pendiente: {_acc_parte(siguiente, fraccionadas, ticker)}"
         f"{' · ' + cuando if cuando else ''}"
         f"{' · ⏸️ en pausa: ' + str(siguiente['pausa']) if siguiente.get('pausa') else ''}"
+        f"{_nota_riesgo(siguiente, ticker, sl)}"
     )
 
 
-def texto_parte_lista(ticker: str, siguiente: dict, fraccionadas: bool = False) -> str:
+def texto_parte_lista(ticker: str, siguiente: dict, fraccionadas: bool = False, sl=None) -> str:
     """«Toca la parte 2 de CRM: 22 acc. a $156.32 (…)» para avisos y tarjetas."""
+    nota = _nota_riesgo(siguiente, ticker, sl)
+    return _texto_lista(ticker, siguiente, fraccionadas).rstrip(".") + nota + "." if nota else _texto_lista(ticker, siguiente, fraccionadas)
+
+
+def _texto_lista(ticker: str, siguiente: dict, fraccionadas: bool) -> str:
     n = int(siguiente.get("parte") or 0)
     tipo = siguiente.get("tipo")
     if tipo == "ahora":
-        return f"Parte {n} de {ticker}: {_acc_parte(siguiente, fraccionadas)} Puedes completarla cuando quieras."
+        return f"Parte {n} de {ticker}: {_acc_parte(siguiente, fraccionadas, ticker).rstrip('.')}. Puedes completarla cuando quieras."
     precio = siguiente.get("precio")
-    donde = f" a ${float(precio):,.2f}" if precio and tipo == "retroceso" else ""
+    donde = f" a {pares.texto(precio, ticker)}" if precio and tipo == "retroceso" else ""
     motivo = "el precio llegó al nivel de mejora" if tipo == "retroceso" else "la vela siguiente cerró a favor"
-    return f"Toca la parte {n} de {ticker}: {_acc_parte(siguiente, fraccionadas).rstrip('.')}{donde} ({motivo})."
+    return f"Toca la parte {n} de {ticker}: {_acc_parte(siguiente, fraccionadas, ticker).rstrip('.')}{donde} ({motivo})."

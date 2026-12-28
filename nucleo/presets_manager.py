@@ -11,7 +11,8 @@ import os
 from pathlib import Path
 import config
 from escritura_atomica import escribir_texto_atomico
-from nucleo import alcances_avisos
+from nucleo import alcances_avisos, columnas_radar
+from nucleo.esquema_heatmaps_macro import con_menu_de_mapas
 from nucleo.esquema_tablas import (
     CLAVE_CFG_A_TABLA_KEY,
     TABLAS_CON_MENU,
@@ -43,8 +44,8 @@ SECCIONES_PRESET: dict[str, dict] = {
         ),
     },
     "vistas": {
-        "etiqueta": "👁️ Vistas (Columnas y Tablas)",
-        "claves": ("vistas",),
+        "etiqueta": "👁️ Columnas del Radar",
+        "claves": (columnas_radar.CLAVE,),
     },
     "riesgo": {
         "etiqueta": "💼 Gestión de Riesgo y Stop Loss",
@@ -55,6 +56,7 @@ SECCIONES_PRESET: dict[str, dict] = {
             "ratio_rr",
             "exposicion_max_pct",
             "permitir_fraccionadas",
+            "apalancamiento_divisas",
             "metodo_sl",
             "mult_atr_sl",
             "piso_sl_pct",
@@ -73,6 +75,8 @@ SECCIONES_PRESET: dict[str, dict] = {
             "limite_operaciones_dia",
             "pausa_perdidas_seguidas",
             "pausa_minutos",
+            "entrada_por_partes",
+            "salida_por_partes",
             "escalonar_con_probabilidad",
             "pct_riesgo_correlacionado",
             "limite_perdida_incluir_flotante",
@@ -94,20 +98,8 @@ SECCIONES_PRESET: dict[str, dict] = {
             "eventos_macro",
         ),
     },
-    "filtros_hm": {
-        "etiqueta": "🗺️ Filtros de Mapas de Calor",
-        "claves": (
-            "filtro_filas_modo",
-            "filtro_filas_especificos",
-            "filtro_filas_sectores",
-            "hm_filtro_estados_activo",
-            "hm_chk_long_alcista",
-            "hm_chk_neutral",
-            "hm_chk_short_bajista",
-            "hm_subconjuntos_estados",
-            "hm_orden_metricas",
-        ),
-    },
+    # Aquí, para que salga en su sitio; lo pone `TABLAS_CON_MENU`.
+    "filtros_hm": {},
     "umbral": {
         "etiqueta": "🎯 Umbral de Confluencia",
         "claves": (
@@ -553,17 +545,6 @@ class PresetManager:
                     datos[clave] = bool(
                         params.get(f"{clave}_guardado", params.get(clave, False))
                     )
-                elif clave == "vistas":
-                    vistas_base = (
-                        dict(params["vistas"])
-                        if isinstance(params.get("vistas"), dict)
-                        else {}
-                    )
-                    if not params.get("gestion_riesgo_activa", True) and "mem_vista_col_gestion_riesgo" in ss:
-                        vistas_base["gestion_riesgo"] = bool(ss["mem_vista_col_gestion_riesgo"])
-                    if not params.get("contexto_macro_activo", True) and "mem_vista_col_contexto" in ss:
-                        vistas_base["contexto"] = bool(ss["mem_vista_col_contexto"])
-                    datos[clave] = copy.deepcopy(vistas_base)
                 elif clave == "alertas_precio_activas":
                     raw_al = ss.get(
                         "alertas_precio_activas",
@@ -618,6 +599,7 @@ class PresetManager:
             datos = obj.get("datos")
             if not secs or not isinstance(datos, dict):
                 continue
+            datos = columnas_radar.en_chunckie(con_menu_de_mapas(secs, datos))
             limpio[nom] = {
                 "secciones": secs,
                 "datos": copy.deepcopy(datos),

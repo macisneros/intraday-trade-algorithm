@@ -151,10 +151,11 @@ def recortar(
                     _PENDIENTES.popitem(last=False)
         # Mientras los procesos calculan: las velas de 5m son solo un corte de las originales y se
         # hacen aquí (así no viajan de vuelta, que es la mayor parte del volumen de datos).
+        from nucleo import pares
         from replay_engine import recortar_5m_en_instante
 
         cortes_5m = {
-            t: recortar_5m_en_instante(info.get("5m"), ts_iso, marco)
+            t: recortar_5m_en_instante(info.get("5m"), ts_iso, marco, pares.clase(t))
             for t, info in datos_raw.items()
             if isinstance(info, dict)
         }

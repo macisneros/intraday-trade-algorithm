@@ -61,8 +61,6 @@ function formatearCeldaPre(col: string, val: unknown): string {
   return String(val);
 }
 
-/** Ya se filtran encima de la tabla, que además acota la lista de «Enviar gappers al Radar». */
-const FILTROS_DE_ARRIBA = ['Gap_%', 'Vol_Pre'];
 const esDireccionGap = (v: unknown): v is string => (DIRECCIONES_GAP as readonly unknown[]).includes(v);
 const esMinimo = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 
@@ -298,7 +296,6 @@ export function SeccionPreMarket({ onRadarCambiado }: { onRadarCambiado?: () => 
                   filas={filtradasBase}
                   obtenerValor={valorPre}
                   estado={menuPre}
-                  sinFiltro={FILTROS_DE_ARRIBA}
                   onChange={setMenuPre}
                   autofiltroCache
                 />

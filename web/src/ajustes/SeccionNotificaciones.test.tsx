@@ -108,6 +108,18 @@ describe('🔔 Notificaciones', () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it('el móvil y el navegador ya no se eligen aquí: van en la cabecera', async () => {
+    srv.generales.ntfy_movil_senales = false;
+    srv.generales.browser_notif_senales = false;
+    render(
+      <MantineProvider>
+        <BarraAjustes />
+      </MantineProvider>,
+    );
+    expect(await screen.findByText(/Enciende 📱 o 🌐 en la cabecera/)).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /Notificar en/ })).toBeNull();
+  });
+
   const abrir = async () => {
     render(
       <MantineProvider defaultColorScheme="dark" forceColorScheme="dark">
@@ -134,6 +146,12 @@ describe('🔔 Notificaciones', () => {
     await waitFor(() => expect(puts.length).toBeGreaterThan(0));
     await waitFor(() => expect(screen.queryByLabelText('Cambios sin guardar')).toBeNull());
   };
+
+  it('🪜 el aviso de partes de portafolio ya no está aquí: va en cada portafolio', async () => {
+    await abrir();
+    await screen.findByLabelText('Alertar señales de COMPRA y VENTA en 4h');
+    expect(screen.queryByLabelText(/Avisar cuando toca una parte/)).toBeNull();
+  });
 
   it('con las señales apagadas se esconden sus opciones, y al encenderlas vuelven como estaban', async () => {
     const user = await abrir();

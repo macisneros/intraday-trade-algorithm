@@ -12,14 +12,14 @@ vi.mock('./GraficoVelas', () => ({ GraficoVelas: ({ datos, vivo }: { datos: { ti
 const json = (c: unknown, s = 200) => new Response(JSON.stringify(c), { status: s, headers: { 'Content-Type': 'application/json' } });
 const pausa = (ms = 80) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 const HOY = '2026-12-24';
-let atrasado: boolean, avisoRango: string, tks: string[], id: string, malo: (u: string) => boolean, espera: (u: string) => number, lista: { tickers: string[]; activo: string }, urls: string[], ultima: number, sesiones: (m: string) => string[], vivoTime: number;
+let atrasado: boolean, avisoRango: string, tks: string[], id: string, malo: (u: string) => boolean, espera: (u: string) => number, lista: { tickers: string[]; activo: string }, urls: string[], ultima: number, sesiones: (m: string) => string[], vivoTime: number, sinMotor: boolean;
 const radar = (m: string) => ({ disponible: true, marco: m, motivo: '', datos_id: id, favoritos: [], umbral_espacio_pct: 50, umbral_espacio_atr: 1.5,
   columnas: ['Ticker', 'Veredicto', 'RVOL'].map((c) => ({ id: c, etiqueta: c, ayuda: '', formato: null })), filas: tks.map((Ticker) => ({ Ticker, Veredicto: m === '5m' ? 'COMPRA' : 'VENTA', RVOL: 1 })) });
 const graf = (t: string, m: string) => ({ disponible: true, motivo: '', ticker: t, marco: m, es_swing: ['4h', '1D', '1W'].includes(m), aviso_rango: avisoRango, datos_id: atrasado ? 'a' : id, velas: [{ time: ultima, open: 1, high: 1, low: 1, close: 1, volume: 1 }], series: {}, squeeze_on: [], orb_high: null, orb_low: null,
   niveles_clave: [], niveles_htf: [], niveles_htf_disponible: true, perfil: null, posiciones: [], ultimo_cierre: 1, ultima_alcista: true, cierre_vela_ms: null, avisos: [],
   sesiones_disponibles: sesiones(m), horas_por_sesion: Object.fromEntries(sesiones(m).map((s) => [s, m === '5m' ? ['09:30', '09:35', '10:05'] : m === '1h' ? ['09:30', '10:30'] : []])) });
 beforeEach(() => {
-  window.localStorage.clear(); atrasado = false; avisoRango = ''; tks = ['AAPL', 'ORCL']; id = 'a'; malo = () => false; espera = () => 0; lista = { tickers: [], activo: '' }; urls = []; ultima = 1000; vivoTime = 1300; sesiones = () => [HOY, '2026-12-23'];
+  window.localStorage.clear(); atrasado = false; avisoRango = ''; tks = ['AAPL', 'ORCL']; id = 'a'; malo = () => false; espera = () => 0; lista = { tickers: [], activo: '' }; urls = []; ultima = 1000; vivoTime = 1300; sinMotor = false; sesiones = () => [HOY, '2026-12-23'];
   Object.defineProperty(HTMLElement.prototype, 'offsetParent', { configurable: true, get: () => document.body });
   vi.stubGlobal('fetch', vi.fn(async (u: string, i?: RequestInit) => {
     const url = String(u); urls.push(url);
@@ -28,7 +28,7 @@ beforeEach(() => {
     const r = /\/api\/radar\/([^?]+)/.exec(url); if (r) return json(radar(r[1]));
     if (url.includes('lista-personalizada')) return json(lista);
     const f = /\/api\/grafico\/([^/]+)\/([^/?]+)\/fantasma/.exec(url);
-    if (f) return json({ disponible: true, motivo: '', ticker: f[1], marco: f[2], time: vivoTime, horario: '10:05–10:10', en_vivo: true, open: 1, high: 1, low: 1, close: 7, cierre: 7, ultimo_cierre: 1, atr: 1, veredicto: 'COMPRA', confluencia: 1, falta_confirmar: false, sl: null, tp: null, veredicto_actual: '', confluencia_actual: null, abajo: null, antiguedad_seg: 1, resumen_fila: { Veredicto: 'COMPRA' }, espacio_usd: null, r_espacio: null });
+    if (f) return json({ disponible: true, motivo: '', ticker: f[1], marco: f[2], time: vivoTime, horario: '10:05–10:10', en_vivo: true, sin_motor: sinMotor, open: 1, high: 1, low: 1, close: 7, cierre: 7, ultimo_cierre: 1, atr: 1, veredicto: 'COMPRA', confluencia: 1, falta_confirmar: false, sl: null, tp: null, veredicto_actual: '', confluencia_actual: null, abajo: null, antiguedad_seg: 1, resumen_fila: { Veredicto: 'COMPRA' }, espacio_usd: null, r_espacio: null });
     const g = /\/api\/grafico\/([^/]+)\/([^/?]+)/.exec(url); if (g) return json(graf(g[1], g[2]));
     return json({});
   }));
@@ -68,6 +68,17 @@ it('al volver a la pestaña no dice En vivo con un precio viejo', async () => {
     const n = urls.length; Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(500); });
     const pidio = urls.slice(n).some((x) => x.includes('fantasma')); expect(pidio || !document.body.textContent?.includes('● En vivo')).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+it('una cripto con la bolsa cerrada pide el gráfico con cada vela nueva; un activo de bolsa, no', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true }); try {
+    tks = ['BTC-USD', 'ORCL']; sinMotor = true; prefs({ ticker: 'BTC-USD', enVivo: true });
+    const pedidos = () => urls.filter((x) => /\/grafico\/[^/]+\/5m(\?|$)/.test(x)).length;
+    const { unmount } = render(ui()); await waitFor(() => expect(g()).toContain('vivo 7')); await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    let n = pedidos(); await act(async () => { await vi.advanceTimersByTimeAsync(13_100); }); expect(pedidos() - n).toBe(0);
+    n = pedidos(); vivoTime = 1600; await act(async () => { await vi.advanceTimersByTimeAsync(13_100); }); expect(pedidos() - n).toBe(1);
+    unmount(); sinMotor = false; prefs({ ticker: 'ORCL', enVivo: true }); render(ui()); await waitFor(() => expect(g()).toContain('ORCL 5m vivo 7')); await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    n = pedidos(); vivoTime = 1900; await act(async () => { await vi.advanceTimersByTimeAsync(13_100); }); expect(pedidos() - n).toBe(0);
   } finally { vi.useRealTimers(); }
 });
 it('si la vela en vivo ya cerró, el texto no queda vacío', async () => {

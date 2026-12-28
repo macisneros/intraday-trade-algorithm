@@ -22,13 +22,13 @@ export const ETIQUETAS_AJUSTES: Record<string, string> = {
   "filtro_filas_modo": "Filtro de filas",
   "filtro_filas_especificos": "Filas específicas",
   "filtro_filas_sectores": "Filas por sector",
-  "vistas": "Vistas",
-  "ocultar_favoritos": "Ocultar favoritos",
+  "radar_vista": "Columnas del Radar",
   "gestion_riesgo_activa": "Gestión de riesgo",
   "capital": "Capital",
   "riesgo_pct": "Riesgo por operación (%)",
   "ratio_rr": "Ratio R:R",
   "exposicion_max_pct": "Exposición máxima (%)",
+  "apalancamiento_divisas": "Apalancamiento en divisas",
   "permitir_fraccionadas": "Acciones fraccionadas",
   "metodo_sl": "Método de stop loss",
   "mult_atr_sl": "Multiplicador ATR del stop",
@@ -48,6 +48,8 @@ export const ETIQUETAS_AJUSTES: Record<string, string> = {
   "limite_operaciones_dia": "Máx. operaciones por día",
   "pausa_perdidas_seguidas": "Pausa tras pérdidas seguidas",
   "pausa_minutos": "Minutos de pausa",
+  "entrada_por_partes": "Entrar por partes",
+  "salida_por_partes": "Salir por partes",
   "escalonar_con_probabilidad": "Contar la probabilidad al escalonar",
   "pct_riesgo_correlacionado": "Aviso de riesgo concentrado (%)",
   "limite_perdida_incluir_flotante": "Incluir PnL flotante en el tope",
@@ -109,11 +111,11 @@ export const ETIQUETAS_AJUSTES: Record<string, string> = {
   "histeresis_umbral_mantener": "Umbral para mantener (histéresis)",
   "ntfy_activo": "Activar notificaciones",
   "ntfy_movil_senales": "Notificar en la app móvil",
-  "ntfy_movil_alertas": "Alertas en la app móvil",
+  "ntfy_movil_alertas": "Notificar en la app móvil",
   "ntfy_alertas_precio": "Alertas de precio",
   "browser_notif_senales": "Notificar en el navegador",
   "browser_sonido_senales": "Sonido en el navegador",
-  "browser_notif_alertas": "Alertas en el navegador",
+  "browser_notif_alertas": "Notificar en el navegador",
   "browser_sonido_alertas": "Sonido de alertas en el navegador",
   "ntfy_tema": "Topic de ntfy",
   "ntfy_marcos_vigilados": "Marcos vigilados",
@@ -155,10 +157,11 @@ export const ETIQUETAS_AJUSTES: Record<string, string> = {
   "grabar_vivo_alcance": "Grabar en vivo: activos",
   "grabar_vivo_tickers": "Grabar en vivo: activos específicos",
   "grabar_vivo_sectores": "Grabar en vivo: sectores",
-  "grabar_retro_alcance": "Grabar retro: activos",
-  "grabar_retro_tickers": "Grabar retro: activos específicos",
-  "grabar_retro_sectores": "Grabar retro: sectores",
-  "grabar_direccion": "Grabar: dirección",
+  "grabar_direccion": "Grabar en vivo: dirección",
+  "grabar_retro_alcance": "Grabar del pasado: activos",
+  "grabar_retro_tickers": "Grabar del pasado: activos específicos",
+  "grabar_retro_sectores": "Grabar del pasado: sectores",
+  "grabar_retro_direccion": "Grabar del pasado: dirección",
   "modo_replay": "Modo Replay",
   "replay_operaciones_ficticias": "Replay: operaciones ficticias",
   "contexto_macro_activo": "Contexto macro",
@@ -211,7 +214,7 @@ function igual(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** Una línea por valor distinto; en un diccionario (p. ej. vistas), una por cada clave que cambió. */
+/** Una línea por valor distinto; en un diccionario (p. ej. las columnas del Radar), una por cada clave que cambió. */
 export function lineasCambio(nombre: string, antes: unknown, ahora: unknown): LineaCambio[] {
   const esDict = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
   if (esDict(antes) && esDict(ahora)) {

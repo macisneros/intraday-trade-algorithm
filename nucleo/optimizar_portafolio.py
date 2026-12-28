@@ -16,6 +16,7 @@ import math
 import numpy as np
 import pandas as pd
 
+from nucleo import pares
 from nucleo.portafolio_sectores import SIN_SECTOR
 
 DIAS_ANIO = 252
@@ -357,7 +358,7 @@ def _medidas(m: _Muestra, w: np.ndarray) -> dict:
     }
 
 
-def _meses(activos: list[dict], cierres: dict[str, pd.Series], w: np.ndarray) -> dict | None:
+def meses_de(activos: list[dict], cierres: dict[str, pd.Series], w: np.ndarray) -> dict | None:
     """🔔 Lo que habría ganado o perdido la cartera entera en cada mes (21 días de bolsa seguidos, empezando cualquier día)
     de los últimos 2 años, sea cual sea el histórico elegido. En %. None si no hay cierres para tanto."""
     con_peso = [(a, p) for a, p in zip(activos, w, strict=True) if p > 0]
@@ -413,7 +414,10 @@ def _dinero(activos: list[dict], w: np.ndarray, monto: float, fraccionadas: bool
         if not precio or precio <= 0:
             salida.append({"Monto $": usd, "Acciones": None})
             continue
-        acciones = math.floor(usd / precio * 10000 + 1e-9) / 10000 if fraccionadas else int(usd / precio + 1e-9)
+        if pares.clase(a["ticker"]):
+            acciones = pares.caben(usd / precio, a["ticker"], True)
+        else:
+            acciones = math.floor(usd / precio * 10000 + 1e-9) / 10000 if fraccionadas else int(usd / precio + 1e-9)
         salida.append({"Monto $": usd, "Acciones": acciones})
     return salida
 
@@ -582,7 +586,7 @@ def optimizar(
         "desde": str(r.index[0]),
         "hasta": str(r.index[-1]),
         "sin_margen": sin_margen,
-        "meses": _meses(reparten, cierres, w_final),
+        "meses": meses_de(reparten, cierres, w_final),
     }
 
 

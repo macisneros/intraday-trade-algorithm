@@ -12,6 +12,7 @@ import { COL_SECTOR, useSectorEnMenu } from '../sectores/useSectorEnMenu';
 import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
 import { usePagina } from '../util/usePagina';
+import { useRecargaVisible } from '../util/pestanaActiva';
 
 const CLAVE_PREFS = 'warren.volumen';
 const REFRESCO_MS = 60_000;
@@ -86,14 +87,16 @@ export function VolumenIndicadores({ versionAjustes = 0 }: { versionAjustes?: nu
       abortRef.current?.abort();
     };
   }, [cargar]);
+  // Oculta, no recarga sola: al volver a ella, una vez.
+  const siVisible = useRecargaVisible(() => void cargar(true));
   useEffect(() => {
     if (!autoRefresh) return;
-    const id = window.setInterval(() => void cargar(true), REFRESCO_MS);
+    const id = window.setInterval(() => siVisible(() => void cargar(true)), REFRESCO_MS);
     return () => window.clearInterval(id);
-  }, [cargar, autoRefresh]);
+  }, [cargar, autoRefresh, siVisible]);
   useEventosWs({
     onCuadroActualizado: () => {
-      if (autoRefresh) void cargar(true);
+      if (autoRefresh) siVisible(() => void cargar(true));
     },
   });
   // Tras guardar ajustes: ahora y otra vez cuando el motor ya reevaluó (~3 s).

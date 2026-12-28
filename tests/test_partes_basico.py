@@ -70,7 +70,7 @@ class TestReparto(unittest.TestCase):
         self.assertEqual(parte_3("2026-12-22T00:00:00-05:00"), "esperando")  # En Replay: la vela en la que entraste.
 
 
-class TestBasico(unittest.TestCase):
+class BaseBasico(unittest.TestCase):
     """Altas y partes desde las tarjetas, con archivos de mentira. Riesgo máximo: $50, justo el del plan."""
 
     PARAMS = {
@@ -116,6 +116,8 @@ class TestBasico(unittest.TestCase):
             ev.update(senal_marco=senal, ahora_replay="2026-12-22T11:00:00-05:00")
         return _posiciones_basico(todas, evs, datos, {**self.PARAMS, **params})[0]
 
+
+class TestBasico(BaseBasico):
     def test_la_misma_parte_no_se_suma_dos_veces(self) -> None:
         pid = self.alta()
         parte = {"promediar_pos_id": pid, "parte_plan": 2, "cantidad": 3, "precio_entrada": 97.5, "tenia": 4}

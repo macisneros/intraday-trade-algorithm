@@ -15,6 +15,7 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
+from nucleo import pares
 from nucleo import ticker_cache_disco as ticker_cache
 
 INDICES = "Índices"
@@ -40,6 +41,7 @@ SECTORES = tuple(SECTORES_YAHOO.values())
 MATERIAS_PRIMAS = "Materias primas"
 BONOS = "Bonos"
 CRIPTO = "Cripto"
+DIVISAS = "Divisas"
 GRUPOS_ETF = (MATERIAS_PRIMAS, BONOS, CRIPTO)
 
 # Categoría de Yahoo (en minúsculas) de los ETF de un solo sector.
@@ -114,6 +116,13 @@ _DIAS_VALIDEZ = 60  # el sector casi nunca cambia
 _SEG_REINTENTO_FALLO = 6 * 3600
 
 
+def sector_fijo(ticker: str) -> str | None:
+    """El de los ETF conocidos y las criptos («BTC-USD»), divisas («EURUSD=X»), índices y materias primas, que no se pregunta ni se lee de la caché; None en los demás."""
+    if pares.es_materia(ticker):
+        return MATERIAS_PRIMAS
+    return SECTOR_ETF.get(ticker) or {pares.CRIPTO: CRIPTO, pares.DIVISA: DIVISAS, pares.INDICE: INDICES}.get(pares.clase(ticker))
+
+
 def sector_de_etf(categoria) -> str:
     """Sector o grupo de un ETF según su categoría de Yahoo; INDICES si no la tiene o abarca varios sectores."""
     cat = str(categoria or "").strip().lower()
@@ -160,8 +169,8 @@ def obtener_sectores(tickers, *, consultar=_consultar_yahoo, ahora: float | None
     salida: dict[str, str] = {}
     pedir: list[str] = []
     for tk in tks:
-        if tk in SECTOR_ETF:
-            salida[tk] = SECTOR_ETF[tk]
+        if fijo := sector_fijo(tk):
+            salida[tk] = fijo
             continue
         item = cache.get(tk)
         if hay_que_pedir(item, ahora):
@@ -389,7 +398,7 @@ def armar_portafolio(
     }
 
 
-def _calculo_supuesto(info: dict, marco: str, veredicto: str, params: dict) -> dict:
+def _calculo_supuesto(info: dict, marco: str, veredicto: str, params: dict, ticker: str = "") -> dict:
     """Tamaño, Stop y riesgo que tendría el activo con lo guardado en 💼 Gestión de Riesgo, aunque esté apagada o el
     activo no tenga veredicto."""
     from sl_live_sync import recalcular_fila_ejecucion
@@ -412,18 +421,18 @@ def _calculo_supuesto(info: dict, marco: str, veredicto: str, params: dict) -> d
             orb_h, orb_l = float(orb["High"].max()), float(orb["Low"].min())
     return recalcular_fila_ejecucion(
         precio=ultimo("Close"), atr=ultimo("ATR") or ultimo("ATR_14"), veredicto=veredicto, df_marco=df,
-        orb_high=orb_h, orb_low=orb_l, params=params,
+        orb_high=orb_h, orb_low=orb_l, params=params, ticker=ticker,
     )  # fmt: skip
 
 
-def plan_supuesto(info: dict, marco: str, veredicto: str, params: dict) -> dict:
+def plan_supuesto(info: dict, marco: str, veredicto: str, params: dict, ticker: str = "") -> dict:
     """Las columnas de dinero de un activo que no las trae en el Cuadro (sin veredicto, o con la gestión apagada)."""
-    calc = _calculo_supuesto(info, marco, veredicto, params)
+    calc = _calculo_supuesto(info, marco, veredicto, params, ticker)
     acciones = _num(calc.get("acciones"))
     con = bool(acciones and acciones > 0)
     if not con:
         # El capital no llega a una acción, pero su Stop y su objetivo son los mismos.
-        calc = _calculo_supuesto(info, marco, veredicto, {**params, "permitir_fraccionadas": True})
+        calc = _calculo_supuesto(info, marco, veredicto, {**params, "permitir_fraccionadas": True}, ticker)
     return {
         "Acciones": acciones if con else None,
         "Inversión $": _num(calc.get("inversion_usd")) if con else None,
@@ -433,10 +442,10 @@ def plan_supuesto(info: dict, marco: str, veredicto: str, params: dict) -> dict:
     }
 
 
-def _riesgo_supuesto(info: dict, marco: str, veredicto: str, params: dict) -> float | None:
+def _riesgo_supuesto(info: dict, marco: str, veredicto: str, params: dict, ticker: str = "") -> float | None:
     # Si el capital no llega a una acción, su parte se mide con fracciones para que el peso siempre salga.
     for p in (params, {**params, "permitir_fraccionadas": True}):
-        if riesgo := _num(_calculo_supuesto(info, marco, veredicto, p).get("riesgo_usd")):
+        if riesgo := _num(_calculo_supuesto(info, marco, veredicto, p, ticker).get("riesgo_usd")):
             return riesgo
     return None
 
@@ -448,7 +457,7 @@ def pesos_del_riesgo(filas: pd.DataFrame, datos_mtf: dict, marco: str, params: d
         riesgos = [_num(r) for r in filas["Riesgo $"]]
     else:
         riesgos = [
-            _riesgo_supuesto(datos_mtf.get(tk) or {}, marco, str(hacia).upper(), params)
+            _riesgo_supuesto(datos_mtf.get(tk) or {}, marco, str(hacia).upper(), params, tk)
             for tk, hacia in zip(filas["Ticker"], filas["Dirección"])
         ]
     total = sum(r or 0.0 for r in riesgos)

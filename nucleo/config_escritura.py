@@ -14,7 +14,7 @@ import json
 import re
 import threading
 
-from nucleo import alcance_sector, config_persistencia, config_por_marco, motor_estado
+from nucleo import alcance_sector, canales_avisos, columnas_radar, config_persistencia, config_por_marco, motor_estado
 
 MARCOS = ("5m", "15m", "1h", "4h", "1D", "1W")
 
@@ -52,6 +52,7 @@ CAMPOS_COMPARTIDOS: dict[str, tuple] = {
     "riesgo_pct": ("float", 0.1, 15.0, None),  # en % como el control (0.5 = 0,5 %)
     "exposicion_max_pct": ("float", 10.0, 100.0, 1.0),
     "permitir_fraccionadas": ("bool",),
+    "apalancamiento_divisas": ("float", 1.0, 1000.0, 1.0),
     "limite_perdida_diaria_activo": ("bool",),
     "limite_perdida_diaria_tipo": ("opcion", ("%", "$")),
     "limite_perdida_diaria_valor": ("float", 0.1, 1_000_000.0, None),
@@ -59,6 +60,8 @@ CAMPOS_COMPARTIDOS: dict[str, tuple] = {
     "limite_operaciones_dia": ("int", 0, 50, 1),
     "pausa_perdidas_seguidas": ("int", 0, 20, 1),
     "pausa_minutos": ("int", 5, 240, 1),
+    "entrada_por_partes": ("bool",),
+    "salida_por_partes": ("bool",),
     "escalonar_con_probabilidad": ("bool",),
     "pct_riesgo_correlacionado": ("int", 0, 100, 1),
     "limite_perdida_incluir_flotante": ("bool",),
@@ -71,6 +74,7 @@ CAMPOS_COMPARTIDOS: dict[str, tuple] = {
     "grabar_senales": ("bool",),
     "grabar_vivo_alcance": ("opcion", ("Todos los activos", "Favoritos", "Activos específicos", "Por sector")),
     "grabar_direccion": ("opcion", ("Ambos", "Compras", "Ventas")),
+    "grabar_retro_direccion": ("opcion", ("Ambos", "Compras", "Ventas")),
     "grabar_retro_alcance": ("opcion", ("Todos los activos", "Favoritos", "Activos específicos", "Por sector")),
     # 🗺️ Filtros de Mapas de calor
     "filtro_filas_modo": ("opcion", ("Todos los activos", "Solo favoritos", "Activos en específico", "Por sector")),
@@ -88,19 +92,6 @@ CAMPOS_COMPARTIDOS: dict[str, tuple] = {
         ),
     ),
 }
-
-CLAVES_VISTAS = (
-    "ticker",
-    "contexto",
-    "mtf",
-    "estructura",
-    "gestion_riesgo",
-    "volumen",
-    "veredicto",
-    "metricas",
-    "ocultar_cuadro_ejecucion",
-    "ocultar_favoritos",
-)
 
 # Stop Loss y R:R: propios de cada marco (nucleo.config_por_marco.CLAVES_STOP).
 CAMPOS_STOP: dict[str, tuple] = {
@@ -198,19 +189,6 @@ def _normalizar_tickers_opcionales(clave: str, raw) -> list[str]:
     return vistos
 
 
-def _validar_vistas(raw) -> dict[str, bool]:
-    if not isinstance(raw, dict):
-        raise ValueError("debe ser un objeto de vistas")
-    salida: dict[str, bool] = {}
-    for k, v in raw.items():
-        if k not in CLAVES_VISTAS:
-            raise ValueError(f"vista desconocida: {k}")
-        if not isinstance(v, bool):
-            raise ValueError(f"{k}: debe ser verdadero o falso")
-        salida[k] = v
-    return salida
-
-
 def validar_cambios(compartidos: dict | None, stop: dict | None, marco_stop: str | None) -> tuple[dict, dict]:
     """Valida y normaliza. Lanza ErrorCambios con un mensaje por clave si algo no es válido."""
     errores: dict[str, str] = {}
@@ -254,11 +232,8 @@ def validar_cambios(compartidos: dict | None, stop: dict | None, marco_stop: str
 
             ok_comp[k] = normalizar_subconjuntos_hm(v)
             continue
-        if k == "vistas":
-            try:
-                ok_comp["vistas"] = _validar_vistas(v)
-            except ValueError as e:
-                errores["vistas"] = str(e)
+        if k == columnas_radar.CLAVE:
+            ok_comp[k] = columnas_radar.normalizar(v)
             continue
         if k.startswith("tc_"):
             from nucleo.esquema_tablas import CLAVE_CFG_A_TABLA_KEY, normalizar_estado_menu_tabla
@@ -395,8 +370,6 @@ def _actualizar_foto_motor(
             # En la foto (como en params de Streamlit) el riesgo va en tanto por uno.
             params["riesgo_pct"] = float(v) / 100.0
             params["riesgo_pct_ui"] = float(v)
-        elif k == "vistas":
-            params["vistas"] = {**(params.get("vistas") if isinstance(params.get("vistas"), dict) else {}), **v}
         elif k == "ntfy_mov_pct":
             actual_pct = params.get("ntfy_mov_pct") if isinstance(params.get("ntfy_mov_pct"), dict) else {}
             params["ntfy_mov_pct"] = {**actual_pct, **v}
@@ -480,6 +453,7 @@ def aplicar_cambios(
             errores.update(e.errores)
     if errores:
         raise ErrorCambios(errores)
+    canales_avisos.emparejar(comp)
     if not comp and not stp and not avz and not ntf:
         return {"guardado": False, "claves": [], "motor_avisado": False}
     with _LOCK:
@@ -522,10 +496,7 @@ def aplicar_cambios(
 
             calendario_macro.anotar_quitados(cfg.get("eventos_macro"), comp["eventos_macro"])
         for k, v in comp.items():
-            if k == "vistas":
-                base_vistas = cfg.get("vistas") if isinstance(cfg.get("vistas"), dict) else {}
-                cfg["vistas"] = {**base_vistas, **v}
-            elif k == "ntfy_mov_pct":
+            if k == "ntfy_mov_pct":
                 base_pct = cfg.get("ntfy_mov_pct") if isinstance(cfg.get("ntfy_mov_pct"), dict) else {}
                 cfg["ntfy_mov_pct"] = {**base_pct, **v}
             else:

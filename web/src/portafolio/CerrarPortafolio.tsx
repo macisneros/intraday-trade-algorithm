@@ -6,7 +6,7 @@ import { avisarPosicionesCambiadas } from '../basico/recargaSenales';
 
 /** 🏁 Da por terminado un portafolio (o, si ya lo está, lo reabre). Con posiciones abiertas no se puede: dice cuáles faltan.
  * `onAbrir`: por si se cerró alguna en otra ventana. */
-export function CerrarPortafolio({ c, onAbrir, onCambio }: { c: CapturaPortafolio; onAbrir: () => void; onCambio: () => void }) {
+export function CerrarPortafolio({ c, onAbrir, onCambio }: { c: Pick<CapturaPortafolio, 'id' | 'nombre' | 'cerrado' | 'abiertas'>; onAbrir?: () => void; onCambio?: () => void }) {
   const [abierto, setAbierto] = useState(false);
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -19,7 +19,7 @@ export function CerrarPortafolio({ c, onAbrir, onCambio }: { c: CapturaPortafoli
     try {
       await cerrarPortafolio(c.id, !cerrado);
       setAbierto(false);
-      onCambio();
+      onCambio?.();
       avisarPosicionesCambiadas(); // el Diario enseña los cerrados
     } catch (e) {
       setError(e instanceof Error ? e.message : 'No se pudo guardar.');
@@ -38,7 +38,7 @@ export function CerrarPortafolio({ c, onAbrir, onCambio }: { c: CapturaPortafoli
             aria-label={`${cerrado ? 'Reabrir' : 'Cerrar'} ${c.nombre}`}
             onClick={() => {
               setError(null);
-              if (!abierto) onAbrir();
+              if (!abierto) onAbrir?.();
               setAbierto(!abierto);
             }}
           >
@@ -55,7 +55,7 @@ export function CerrarPortafolio({ c, onAbrir, onCambio }: { c: CapturaPortafoli
           ) : (
             <Text size="sm">
               {cerrado ? '¿Reabrir' : '¿Cerrar'} <b>{c.nombre}</b>?{' '}
-              {cerrado ? 'Volverá a proponer compras.' : 'Se guarda con su resultado final y deja de proponer compras. Puedes reabrirlo.'}
+              {cerrado ? 'Volverá a Portafolio y a proponer compras.' : 'Pasa con su resultado final a «Portafolios», en el Diario de Posiciones. Desde ahí puedes reabrirlo.'}
             </Text>
           )}
           {error ? (

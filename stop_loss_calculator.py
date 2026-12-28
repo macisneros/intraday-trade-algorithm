@@ -5,6 +5,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from nucleo import pares
+
 METODOS_SL_VALIDOS = (
     "ATR + Piso mínimo",
     "Porcentaje fijo del precio",
@@ -303,8 +305,20 @@ def calcular_ejecucion_trade(
     exposicion_max_pct: float = 100.0,
     permitir_fraccionadas: bool = False,
     capital_disponible: float | None = None,
+    ticker: str = "",
+    apalancamiento: float | None = None,
+    apalancamiento_orden: float | None = None,
 ) -> dict[str, Any]:
-    """Calcula Acciones, Inversión_$, SL, TP y Riesgo_$ solo cuando el veredicto es accionable."""
+    """Calcula Acciones, Inversión_$, SL, TP y Riesgo_$ solo cuando el veredicto es accionable.
+    `apalancamiento_orden`: el elegido para esta operación (⚖️); la inversión es entonces el margen que retiene.
+
+    En criptos y divisas (`nucleo/pares.py`) las acciones son unidades de la moneda y la inversión, en divisas, el margen."""
+    cfg_sl = pares.sin_montos_fijos({
+        "piso_sl_pct": piso_sl_pct, "tipo_piso_sl": tipo_piso_sl,
+        "delta_sl_valor": delta_sl_valor, "tipo_delta_sl": tipo_delta_sl, "delta_sl_pct": delta_sl_pct,
+    }, ticker)
+    piso_sl_pct, tipo_piso_sl = cfg_sl["piso_sl_pct"], cfg_sl["tipo_piso_sl"]
+    delta_sl_valor, tipo_delta_sl, delta_sl_pct = cfg_sl["delta_sl_valor"], cfg_sl["tipo_delta_sl"], cfg_sl["delta_sl_pct"]
     direccion = normalizar_direccion_veredicto(veredicto)
     precio_val = _a_float_seguro(precio, 0.0)
     if direccion is None or precio_val <= 0.0:
@@ -338,7 +352,7 @@ def calcular_ejecucion_trade(
         tipo_delta_sl=tipo_delta_sl,
         delta_sl_pct=delta_sl_pct,
     )
-    if stop_dist <= 1e-9:
+    if stop_dist <= (1e-15 if pares.clase(ticker) else 1e-9):
         return {
             "accionable": False,
             "acciones": None,
@@ -373,12 +387,19 @@ def calcular_ejecucion_trade(
     )
     usar_frac = bool(permitir_fraccionadas)
 
+    es_par = bool(pares.clase(ticker))
+    # Lo que se pierde por unidad si toca el Stop y lo que ocupa cada una, en dólares.
+    riesgo_unidad = stop_dist * (pares.cambio(ticker, precio_val) or 1.0)
+    coste_unidad = pares.ocupa(ticker, precio_val, 1.0, apalancamiento, orden=apalancamiento_orden)
+
     def _calcular_acciones_con_tope(tope_usd: float):
+        if es_par:
+            return pares.caben(min(riesgo_presupuesto / riesgo_unidad, tope_usd / coste_unidad), ticker, True)
         if usar_frac:
             acc_r = (riesgo_presupuesto / stop_dist) if riesgo_presupuesto > 0.0 else 0.0
             max_acc_c = (
-                (tope_usd / precio_val)
-                if tope_usd > 0.0 and precio_val > 0.0
+                (tope_usd / coste_unidad)
+                if tope_usd > 0.0 and coste_unidad > 0.0
                 else 0.0
             )
             acc_b = min(acc_r, max_acc_c)
@@ -387,8 +408,8 @@ def calcular_ejecucion_trade(
             return math.floor(acc_b * 10000.0 + 1e-9) / 10000.0
         acc_r = int(riesgo_presupuesto // stop_dist) if riesgo_presupuesto > 0.0 else 0
         max_acc_c = (
-            int(tope_usd // precio_val)
-            if tope_usd > 0.0 and precio_val > 0.0
+            int(tope_usd // coste_unidad)
+            if tope_usd > 0.0 and coste_unidad > 0.0
             else 0
         )
         return min(acc_r, max_acc_c)
@@ -413,22 +434,23 @@ def calcular_ejecucion_trade(
             "sin_capital_disponible": bool(acciones_con_tope_full > 0),
         }
 
+    minimo = pares.paso_precio(precio_val, ticker)
     if direccion == "COMPRA":
-        sl_precio = max(0.01, precio_val - stop_dist)
-        tp_precio = max(0.01, precio_val + (stop_dist * rr_val))
+        sl_precio = max(minimo, precio_val - stop_dist)
+        tp_precio = max(minimo, precio_val + (stop_dist * rr_val))
     else:
-        sl_precio = max(0.01, precio_val + stop_dist)
-        tp_precio = max(0.01, precio_val - (stop_dist * rr_val))
+        sl_precio = max(minimo, precio_val + stop_dist)
+        tp_precio = max(minimo, precio_val - (stop_dist * rr_val))
 
-    riesgo_real = acciones * abs(precio_val - sl_precio)
-    inversion_real = acciones * precio_val
+    riesgo_real = acciones * abs(precio_val - sl_precio) * (riesgo_unidad / stop_dist if es_par else 1.0)
+    inversion_real = acciones * coste_unidad
 
     return {
         "accionable": True,
-        "acciones": round(float(acciones), 4) if usar_frac else int(acciones),
+        "acciones": float(acciones) if es_par else round(float(acciones), 4) if usar_frac else int(acciones),
         "inversion_usd": round(float(inversion_real), 2),
-        "sl": round(float(sl_precio), 2),
-        "tp": round(float(tp_precio), 2),
+        "sl": pares.redondear(sl_precio, ticker),
+        "tp": pares.redondear(tp_precio, ticker),
         "riesgo_usd": round(float(riesgo_real), 2),
         "stop_dist": float(stop_dist),
         "limitado_por_disponible": limitado_por_disponible,

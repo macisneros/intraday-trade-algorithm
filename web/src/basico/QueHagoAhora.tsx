@@ -26,6 +26,7 @@ import { useMarcoGlobal } from "../marco/useMarcoGlobal";
 import { PosicionRapida } from "../radar/PosicionRapida";
 import {
   accionesTexto,
+  conAcciones,
   direccionDe,
   esDesacelerando,
   explicarLuz,
@@ -41,6 +42,8 @@ import {
   TEXTO_LUZ,
   type Luz,
 } from "./semaforo";
+import { clasePar, nombreTamano, redondearCantidad } from "../util/pares";
+import { useRecargaVisible } from "../util/pestanaActiva";
 
 const REFRESCO_MS = 60_000;
 /** Señales sin operación que se ven sin desplegar el resto. */
@@ -114,6 +117,7 @@ interface PlanSalida {
   objetivo_r: number;
   tramos: TramoSalida[];
   asegurado_r_tras_1r: number;
+  por_partes?: boolean;
 }
 
 interface PlanEntrada {
@@ -123,6 +127,7 @@ interface PlanEntrada {
   riesgo_max_usd: number;
   stop?: number;
   salida?: PlanSalida | null;
+  por_partes?: boolean;
 }
 
 function leerPlanEntrada(valor: unknown): PlanEntrada | null {
@@ -134,14 +139,18 @@ function leerPlanEntrada(valor: unknown): PlanEntrada | null {
 }
 
 /** «Cómo entrar»: todo de una vez o en 2–3 partes, con el porqué. */
-function ComoEntrar({ plan }: { plan: PlanEntrada }) {
+function ComoEntrar({ plan, ticker }: { plan: PlanEntrada; ticker: string }) {
   const titulo =
     plan.partes === 1 ? "Entra con todo de una vez" : `Entra en ${plan.partes} partes`;
   return (
     <Card withBorder radius="sm" padding="xs" bg="dark.6">
       <Stack gap={4}>
         <Tooltip
-          label="Regla orientativa: si la señal no tiene motivos de cautela, todo de una vez; con 1 motivo, 2 partes; con 2 o más, 3 partes. El Stop y el total de acciones no cambian, así que nunca arriesgas más de lo previsto."
+          label={
+            plan.por_partes === false
+              ? "Siempre todo de una vez: tienes «Entrar por partes» apagado en 💼 Gestión de Riesgo."
+              : "Regla orientativa: si la señal no tiene motivos de cautela, todo de una vez; con 1 motivo, 2 partes; con 2 o más, 3 partes. El Stop y el total de acciones no cambian, así que nunca arriesgas más de lo previsto."
+          }
           multiline
           w={300}
           withArrow
@@ -154,13 +163,13 @@ function ComoEntrar({ plan }: { plan: PlanEntrada }) {
         {plan.tramos.map((t) => (
           <Text size="sm" key={t.parte}>
             {plan.partes > 1 ? `${t.parte}. ` : ""}
-            <b>{accionesTexto(t.acciones)} acciones</b> ({t.pct}%) · {t.cuando}
+            <b>{conAcciones(t.acciones, ticker)}</b> ({t.pct}%) · {t.cuando}
           </Text>
         ))}
         <Text size="xs">
           {plan.stop != null ? (
             <>
-              Stop <b>{dinero(plan.stop)}</b>
+              Stop <b>{dinero(plan.stop, ticker)}</b>
               {plan.partes > 1 ? " para todas las partes" : ""} ·{" "}
             </>
           ) : null}
@@ -169,7 +178,7 @@ function ComoEntrar({ plan }: { plan: PlanEntrada }) {
         </Text>
         {plan.motivos.length > 0 ? (
           <Text size="xs" c="dimmed">
-            Por qué escalonar: {plan.motivos.join(", ")}.
+            {plan.partes > 1 ? "Por qué escalonar" : "Motivos de cautela"}: {plan.motivos.join(", ")}.
           </Text>
         ) : (
           <Text size="xs" c="dimmed">
@@ -182,20 +191,24 @@ function ComoEntrar({ plan }: { plan: PlanEntrada }) {
             acciones y el mismo Stop.
           </Text>
         ) : null}
-        {plan.salida && plan.salida.tramos?.length ? <ComoSalir salida={plan.salida} /> : null}
+        {plan.salida && plan.salida.tramos?.length ? <ComoSalir salida={plan.salida} ticker={ticker} /> : null}
       </Stack>
     </Card>
   );
 }
 
 /** «Cómo salir»: todo en el objetivo o por partes, subiendo el Stop a breakeven al llegar a +1R. */
-function ComoSalir({ salida }: { salida: PlanSalida }) {
+function ComoSalir({ salida, ticker }: { salida: PlanSalida; ticker: string }) {
   const titulo =
     salida.partes === 1 ? "todo en el objetivo" : `en ${salida.partes} partes`;
   return (
     <Stack gap={4} mt={4}>
       <Tooltip
-        label="Regla orientativa: con un objetivo pequeño sales de golpe; si es de +1.5R o más, vendes una parte en +1R y subes el Stop a breakeven, así la operación ya no puede acabar en pérdida. Las cantidades son sobre el total de acciones."
+        label={
+          salida.por_partes === false
+            ? "Siempre todo en el objetivo: tienes «Salir por partes» apagado en 💼 Gestión de Riesgo."
+            : "Regla orientativa: con un objetivo pequeño sales de golpe; si es de +1.5R o más, vendes una parte en +1R y subes el Stop a breakeven, así la operación ya no puede acabar en pérdida. Las cantidades son sobre el total de acciones."
+        }
         multiline
         w={300}
         withArrow
@@ -208,12 +221,12 @@ function ComoSalir({ salida }: { salida: PlanSalida }) {
       {salida.tramos.map((t) => (
         <Text size="sm" key={t.parte}>
           {salida.partes > 1 ? `${t.parte}. ` : ""}
-          <b>{accionesTexto(t.acciones)} acciones</b> ({t.pct}%) · {t.cuando} en{" "}
-          <b>{dinero(t.precio)}</b>
+          <b>{conAcciones(t.acciones, ticker)}</b> ({t.pct}%) · {t.cuando} en{" "}
+          <b>{dinero(t.precio, ticker)}</b>
           {t.stop_despues != null ? (
             <>
               {" "}
-              → {t.stop_despues_texto}: <b>{dinero(t.stop_despues)}</b>
+              → {t.stop_despues_texto}: <b>{dinero(t.stop_despues, ticker)}</b>
             </>
           ) : t.stop_despues_texto ? (
             <> ({t.stop_despues_texto})</>
@@ -240,7 +253,7 @@ function DatosPosicion({ pos, marco }: { pos: PosicionBasico; marco: string }) {
     pnl == null
       ? "—"
       : `${pnl >= 0 ? "+" : "−"}${dinero(Math.abs(pnl))}${r != null ? ` (${r >= 0 ? "+" : ""}${r.toFixed(2)}R)` : ""}`;
-  const nivel = (v: number | null | undefined) => (v == null ? (pos.grupo ? "Varios" : "—") : dinero(v));
+  const nivel = (v: number | null | undefined) => (v == null ? (pos.grupo ? "Varios" : "—") : dinero(v, pos.ticker));
   return (
     <>
       {origen ? (
@@ -250,13 +263,13 @@ function DatosPosicion({ pos, marco }: { pos: PosicionBasico; marco: string }) {
       ) : null}
       <SimpleGrid cols={3} spacing="xs">
         <Dato
-          etiqueta="Tus acciones"
-          valor={`${accionesTexto(Number(pos.cantidad))}${pos.grupo ? ` (${pos.grupo} posiciones)` : ""}`}
+          etiqueta={clasePar(pos.ticker) ? "Lo que tienes" : "Tus acciones"}
+          valor={`${accionesTexto(Number(pos.cantidad), pos.ticker)}${pos.grupo ? ` (${pos.grupo} posiciones)` : ""}`}
           ayuda="Acciones que tienes abiertas ahora (sumando todas tus posiciones de este activo en esta dirección)."
         />
         <Dato
           etiqueta="Precio medio"
-          valor={dinero(Number(pos.precio_entrada))}
+          valor={dinero(Number(pos.precio_entrada), pos.ticker)}
           ayuda="Precio medio de tus entradas (ponderado por acciones)."
         />
         <Dato
@@ -308,20 +321,20 @@ function CuerpoSenal({
   const datoStop = (
     <Dato
       etiqueta="Stop (salir si va mal)"
-      valor={dinero(f.SL)}
+      valor={dinero(f.SL, t.ticker)}
       ayuda="Si el precio llega aquí, cierras con la pérdida prevista. No lo muevas en contra."
     />
   );
   const datoObjetivo = (
     <Dato
       etiqueta="Objetivo (salir ganando)"
-      valor={dinero(f.TP)}
+      valor={dinero(f.TP, t.ticker)}
       ayuda="Precio donde recoges la ganancia prevista."
     />
   );
   const datoAcciones = (
     <Dato
-      etiqueta="Acciones"
+      etiqueta={nombreTamano(t.ticker)}
       valor={texto(f.Acciones)}
       ayuda="Cuántas acciones comprar o vender en total según tu capital y tu riesgo. Si toca entrar escalonado, repártelas como indica «Cómo entrar» en «Ver detalles»."
     />
@@ -386,8 +399,8 @@ function CuerpoSenal({
             {conPlan ? (
               <SimpleGrid cols={3} spacing="xs">
                 <Dato
-                  etiqueta="Riesgo por acción"
-                  valor={dinero(f.R)}
+                  etiqueta={clasePar(t.ticker) ? "Distancia al Stop" : "Riesgo por acción"}
+                  valor={dinero(f.R, t.ticker)}
                   ayuda="Distancia en dólares entre la entrada y el Stop: lo que pierdes por cada acción si sale mal."
                 />
                 {datoStop}
@@ -416,7 +429,7 @@ function CuerpoSenal({
             ) : null}
           </SimpleGrid>
         )}
-        {planEntrada ? <ComoEntrar plan={planEntrada} /> : null}
+        {planEntrada ? <ComoEntrar plan={planEntrada} ticker={t.ticker} /> : null}
         {detalle && textoEv(t.prob.ev) ? (
           <Text size="xs" c="dimmed">
             {textoEv(t.prob.ev)}
@@ -465,6 +478,7 @@ function entradaDe(t: Tarjeta, conPlan: boolean): Extract<ObjetivoEntrada, { tip
     accionesPartes: plan.tramos.map((x) => x.acciones),
     setup: String(t.fila.Setup ?? "-"),
     plan,
+    salidaPorPartes: plan.salida ? plan.salida.por_partes !== false : undefined,
   };
 }
 
@@ -502,7 +516,7 @@ function accionesDisponibles(pos: PosicionBasico): number {
   const margen = toleranciaPlan(total);
   if (cantidad + margen >= compradas) return 0;
   const falta = total - cantidad;
-  return falta > margen ? Number(falta.toFixed(4)) : 0;
+  return falta > margen ? redondearCantidad(falta, pos.ticker) : 0;
 }
 
 /** «✅ En curso · …» y, si redujiste la posición, «+ Añadir acciones» al lado (en `resumen`, solo en «Ver detalles»). */
@@ -516,7 +530,9 @@ function LineaEnCurso({ a, antes, resumen = false }: { a: AccionesSenal; antes?:
       <Text size="sm" fw={600} c="teal">
         {pos.ficticia ? "🧪 " : ""}
         {disponibles
-          ? `✅ En curso · ${accionesTexto(disponibles)} ${disponibles === 1 ? "acción disponible" : "acciones disponibles"}`
+          ? clasePar(pos.ticker)
+            ? `✅ En curso · puedes añadir ${accionesTexto(disponibles, pos.ticker)}`
+            : `✅ En curso · ${accionesTexto(disponibles)} ${disponibles === 1 ? "acción disponible" : "acciones disponibles"}`
           : // En la tarjeta, sin el «(X de Y acc.)» final para que quepa junto a los botones; entero en el detalle.
             resumen
             ? pos.en_curso_texto.replace(/ \([^)]*\)$/, "")
@@ -599,6 +615,8 @@ function EstadoPosicion({
                 size="xs"
                 color="teal"
                 variant={sig.estado === "lista" ? "filled" : "light"}
+                // Sin acciones que quepan en tu riesgo máximo con tu Stop no hay nada que confirmar (el texto lo dice).
+                disabled={!(sig.acciones > 0)}
                 onClick={() => {
                   antes?.();
                   a.onEntre({
@@ -636,7 +654,7 @@ function BotonAnadir({ pos, a, antes }: { pos: PosicionBasico; a: AccionesSenal;
   if (!falta) return null;
   return (
     <Tooltip
-      label={`La señal sugería ${accionesTexto(Number(pos.total))} acciones y ahora tienes ${accionesTexto(Number(delPlan(pos).cantidad))}. Si vuelves a entrar con más en tu broker, pulsa aquí: se suman a tu posición con el mismo Stop.`}
+      label={`La señal sugería ${conAcciones(Number(pos.total), pos.ticker)} y ahora tienes ${accionesTexto(Number(delPlan(pos).cantidad), pos.ticker)}. Si vuelves a entrar con más en tu broker, pulsa aquí: se suman a tu posición con el mismo Stop.`}
       multiline
       w={260}
       withArrow
@@ -657,7 +675,7 @@ function BotonAnadir({ pos, a, antes }: { pos: PosicionBasico; a: AccionesSenal;
           });
         }}
       >
-        + Añadir acciones
+        {clasePar(pos.ticker) ? "+ Añadir" : "+ Añadir acciones"}
       </Button>
     </Tooltip>
   );
@@ -698,7 +716,7 @@ function BotonEntrar({ t, conPlan, a, antes }: { t: Tarjeta; conPlan: boolean; a
           a.onEntre({ ...e, contraria: a.contraria });
         }}
       >
-        ✅ Entré: {accionesTexto(e.acciones)} acc. a {dinero(e.precio)}
+        ✅ Entré: {clasePar(t.ticker) ? accionesTexto(e.acciones, t.ticker) : `${accionesTexto(e.acciones)} acc.`} a {dinero(e.precio, t.ticker)}
       </Button>
     </Tooltip>
   );
@@ -944,15 +962,17 @@ export function QueHagoAhora({
     }
   };
 
+  // Oculta, no recarga sola: al volver a ella, una vez.
+  const siVisible = useRecargaVisible(() => void cargar(true, true));
   useEffect(() => {
     if (!autoRefresh) return;
-    const id = window.setInterval(() => void cargar(true, true), REFRESCO_MS);
+    const id = window.setInterval(() => siVisible(() => void cargar(true, true)), REFRESCO_MS);
     return () => window.clearInterval(id);
-  }, [cargar, autoRefresh]);
+  }, [cargar, autoRefresh, siVisible]);
 
   useEventosWs({
     onCuadroActualizado: () => {
-      if (autoRefresh) void cargar(true, true);
+      if (autoRefresh) siVisible(() => void cargar(true, true));
     },
   });
 
@@ -976,10 +996,10 @@ export function QueHagoAhora({
 
   // Posición abierta, cerrada o cambiada (en cualquier pestaña): tarjetas al día sin esperar al auto-refresco.
   useEffect(() => {
-    const onPosiciones = () => void cargar(true);
+    const onPosiciones = () => siVisible(() => void cargar(true));
     window.addEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
     return () => window.removeEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
-  }, [cargar]);
+  }, [cargar, siVisible]);
 
   useEffect(() => {
     if (!versionAjustes) return;

@@ -4,7 +4,7 @@ import { eliminarCapturasPortafolio } from '../api/cliente';
 import type { CapturaPortafolio } from '../api/tipos';
 
 /** 🗑️ Elimina un portafolio guardado, después de confirmarlo. */
-export function BorrarPortafolio({ c, conPosiciones, onEliminado }: { c: CapturaPortafolio; conPosiciones: boolean; onEliminado: () => void }) {
+export function BorrarPortafolio({ c, conPosiciones, onEliminado }: { c: Pick<CapturaPortafolio, 'id' | 'nombre'>; conPosiciones: boolean; onEliminado: () => void }) {
   const [abierto, setAbierto] = useState(false);
   const [borrando, setBorrando] = useState(false);
   const [error, setError] = useState<string | null>(null);

@@ -112,3 +112,43 @@
 .ticker-enlace:focus-visible {
   text-decoration: underline;
 }
+
+/* ⭐ Añadir o quitar de Favoritos desde la fila: tenue hasta pasar el cursor; fija y amarilla si ya lo es. */
+.estrella-favorito {
+  margin-left: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  line-height: 1;
+  color: var(--mantine-color-dimmed);
+  opacity: 0.25;
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+
+tr:hover .estrella-favorito,
+.estrella-favorito:focus-visible {
+  opacity: 0.8;
+}
+
+.estrella-favorito:hover {
+  opacity: 1;
+  color: var(--mantine-color-yellow-5);
+}
+
+.estrella-favorito.es-favorito {
+  opacity: 1;
+  color: var(--mantine-color-yellow-5);
+}
+
+/* 📌 Posiciones abiertas: la fila se pulsa para abrir su gestión debajo de la tabla. */
+.tabla-radar tr.fila-pulsable {
+  cursor: pointer;
+}
+.tabla-radar tr.fila-activa > td {
+  background: rgba(124, 92, 252, 0.18);
+}
+.tabla-radar tr.fila-activa > td:first-child {
+  box-shadow: inset 3px 0 0 #7c5cfc;
+}

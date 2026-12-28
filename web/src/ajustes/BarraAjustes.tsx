@@ -41,15 +41,14 @@ import { useBloqueoUi } from '../util/bloqueoUi';
 import { SeccionMacro } from './SeccionMacro';
 import { MAX_LINEAS_CAMBIOS, etiquetaAjuste, lineasDeCambios, type LineaCambio } from './cambiosPendientes';
 import { SeccionAvanzados } from './SeccionAvanzados';
-import { SeccionVistas } from './SeccionVistas';
 import { SectoresRadar } from './SectoresRadar';
 import { COLOR_FEEDBACK, type Feedback } from './feedback';
 import { SeccionNotificaciones } from './SeccionNotificaciones';
 import { SeccionAlertas } from './SeccionAlertas';
 import { SeccionGrabacion } from './SeccionGrabacion';
-import { SeccionReplayRetro } from './SeccionReplayRetro';
 import { SeccionDatos } from './SeccionDatos';
 import { SeccionPresets } from './SeccionPresets';
+import { MovimientosCapital } from './MovimientosCapital';
 import {
   DEFECTOS_STOP,
   MARCOS,
@@ -67,7 +66,6 @@ import {
 import { esListaTextos, usePersistente } from '../util/usePersistente';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { CampoNumero } from '../util/CampoNumero';
-import { MILES_CON_COMA } from '../tema';
 
 interface Props {
   /** Se llama tras guardar, para que las pantallas vuelvan a pedir sus datos. */
@@ -288,16 +286,8 @@ export function BarraAjustes({ onGuardado }: Props) {
         const baseComp: Valores = b.config ? compartidosConFavoritos(b.config) : {};
         const dComp = b.config ? diferencias(baseComp, b.compartidos) : {};
         const nuevosComp = leerCompartidos(r.config);
-        if (dComp.vistas && typeof dComp.vistas === 'object') {
-          // 👁️ Vistas es un diccionario: reaplicar solo las casillas tocadas aquí, no el diccionario viejo entero.
-          const antes = (baseComp.vistas ?? {}) as Record<string, boolean>;
-          const ahora = dComp.vistas as Record<string, boolean>;
-          const vistas = { ...((nuevosComp.vistas ?? {}) as Record<string, boolean>) };
-          for (const [k, v] of Object.entries(ahora)) if (antes[k] !== v) vistas[k] = v;
-          dComp.vistas = vistas;
-        }
         if (dComp.favoritos_ejecucion) {
-          // ⭐ Igual con los favoritos: solo los que entraron o salieron aquí.
+          // ⭐ Solo los favoritos que entraron o salieron aquí.
           const antes = baseComp.favoritos_ejecucion as string[];
           const ahora = dComp.favoritos_ejecucion as string[];
           const otros = compartidosConFavoritos(r.config).favoritos_ejecucion as string[];
@@ -374,7 +364,7 @@ export function BarraAjustes({ onGuardado }: Props) {
     void cargar();
   }, [cargar]);
 
-  // Otra pantalla guardó (activos desde Pre-Market o Portafolio, vistas desde el Radar, grabación al vaciar el
+  // Otra pantalla guardó (activos desde Pre-Market o Portafolio, grabación al vaciar el
   // historial…): recargar para no enviar después los valores viejos que tiene esta barra.
   useEffect(() => {
     const onCfg = () => {
@@ -1068,7 +1058,7 @@ export function BarraAjustes({ onGuardado }: Props) {
               <Group gap="xs" align="flex-end" wrap="nowrap">
                 <TextInput
                   label="Agregar tickers"
-                  placeholder="Ej: COIN, PLTR, SMCI"
+                  placeholder="Ej: COIN, PLTR, NAS100"
                   value={textoTickers}
                   onChange={(e) => setTextoTickers(e.currentTarget.value)}
                   onKeyDown={(e) => {
@@ -1163,43 +1153,24 @@ export function BarraAjustes({ onGuardado }: Props) {
           </Accordion.Panel>
         </Accordion.Item>
 
-        <Accordion.Item value="vistas">
-          <Accordion.Control>👁️ Vistas</Accordion.Control>
-          <Accordion.Panel>
-            {abiertos.includes('vistas') ? (
-              <SeccionVistas
-                vistas={(compartidos.vistas as Record<string, boolean>) ?? {}}
-                gestionRiesgoActiva={Boolean(compartidos.gestion_riesgo_activa)}
-                contextoMacroActivo={Boolean(macroEdit.contexto_macro_activo ?? true)}
-                onCambio={(v) => setC('vistas', v)}
-              />
-            ) : null}
-          </Accordion.Panel>
-        </Accordion.Item>
-
         <Accordion.Item value="riesgo">
           <Accordion.Control>💼 Gestión de Riesgo</Accordion.Control>
           <Accordion.Panel>
             <Stack gap="xs">
-              <Campo ayuda="Si está desactivado, la plataforma funciona solo para análisis técnico: no calcula Acciones/Inversión/SL/TP, no cancela señales por capital y deshabilita su vista.">
+              <Campo ayuda="Si está desactivado, la plataforma funciona solo para análisis técnico: no calcula Acciones/Inversión/SL/TP, no cancela señales por capital y no salen sus columnas en el Radar.">
                 <Switch
                   label="Activar gestión de riesgo"
                   checked={Boolean(compartidos.gestion_riesgo_activa)}
                   onChange={(e) => setC('gestion_riesgo_activa', e.currentTarget.checked)}
                 />
               </Campo>
-              <CampoNumero
-                label="Capital de Cuenta ($)"
-                min={1}
-                max={5_000_000}
-                step={500}
-                {...MILES_CON_COMA}
-                prefix="$"
-                disabled={deshabRiesgo}
-                value={capital}
-                onChange={(v) => siNum(v, (n) => setC('capital', n))}
-                error={err('capital')}
-              />
+              {/* 💵 No se escribe a mano: cada cambio queda apuntado en el Diario. */}
+              <MovimientosCapital capital={capital} disabled={deshabRiesgo} />
+              {err('capital') ? (
+                <Text size="xs" c="red">
+                  {err('capital')}
+                </Text>
+              ) : null}
               <CampoNumero
                 label="Riesgo Máximo por Operación (%)"
                 min={0.1}
@@ -1526,15 +1497,33 @@ export function BarraAjustes({ onGuardado }: Props) {
                 />
               </Campo>
 
-              <Divider label="🪜 Entrada escalonada" labelPosition="left" />
-              <Campo ayuda="Si está activo, una probabilidad por debajo del 55 % o sin calibrar cuenta como motivo de cautela y empuja a entrar en 2 o 3 partes. Apagado, el plan de «Entrada» solo mira el gráfico: extensión, impulso, espacio, régimen y resultados.">
+              <Divider label="🪜 Entrada y salida por partes" labelPosition="left" />
+              <Campo ayuda="Con motivos de cautela, propone entrar en 2 o 3 partes. Apagado, propone todo de una vez; los motivos siguen a la vista en el Radar. Solo cuenta para las operaciones nuevas: las abiertas siguen con su plan.">
                 <Switch
-                  label="Contar la probabilidad al escalonar"
+                  label="Entrar por partes"
                   disabled={deshabRiesgo}
-                  checked={compartidos.escalonar_con_probabilidad !== false}
-                  onChange={(e) => setC('escalonar_con_probabilidad', e.currentTarget.checked)}
+                  checked={compartidos.entrada_por_partes !== false}
+                  onChange={(e) => setC('entrada_por_partes', e.currentTarget.checked)}
                 />
               </Campo>
+              <Campo ayuda="Con un objetivo de +1.5R o más, propone vender una parte en +1R y dejar el resto. Apagado, propone venderlo todo en el objetivo; al llegar a +1R te avisa igual para subir el Stop. Solo cuenta para las operaciones nuevas: las abiertas siguen como empezaron.">
+                <Switch
+                  label="Salir por partes"
+                  disabled={deshabRiesgo}
+                  checked={compartidos.salida_por_partes !== false}
+                  onChange={(e) => setC('salida_por_partes', e.currentTarget.checked)}
+                />
+              </Campo>
+              {compartidos.entrada_por_partes !== false ? (
+                <Campo ayuda="Si está activo, una probabilidad por debajo del 55 % o sin calibrar cuenta como motivo de cautela y empuja a entrar en 2 o 3 partes. Apagado, el plan de «Entrada» solo mira el gráfico: extensión, impulso, espacio, régimen y resultados.">
+                  <Switch
+                    label="Contar la probabilidad al escalonar"
+                    disabled={deshabRiesgo}
+                    checked={compartidos.escalonar_con_probabilidad !== false}
+                    onChange={(e) => setC('escalonar_con_probabilidad', e.currentTarget.checked)}
+                  />
+                </Campo>
+              ) : null}
             </Stack>
           </Accordion.Panel>
         </Accordion.Item>
@@ -1616,11 +1605,13 @@ export function BarraAjustes({ onGuardado }: Props) {
                 errores={erroresCampo}
                 cargando={!ntfyOriginal[marcoNtfy]}
                 replayActivo={replayActivo}
-                onTemaGuardado={() =>
+                onTemaGuardado={() => {
                   setNtfyOriginal((prev) =>
                     Object.fromEntries(Object.entries(prev).map(([m, o]) => [m, { ...o, ntfy_tema_configurado: true }])),
-                  )
-                }
+                  );
+                  // El botón 📱 de la cabecera ya se puede usar.
+                  avisarConfigActualizada();
+                }}
               />
             ) : null}
           </Accordion.Panel>
@@ -1632,11 +1623,11 @@ export function BarraAjustes({ onGuardado }: Props) {
             {abiertos.includes('alertas') ? (
               <SeccionAlertas
                 activasOn={Boolean(compartidos.ntfy_alertas_precio)}
-                movilOn={Boolean(compartidos.ntfy_movil_alertas)}
-                navegadorOn={Boolean(compartidos.browser_notif_alertas)}
+                movilOn={Boolean(config?.ntfy_movil_alertas ?? true)}
+                navegadorOn={Boolean(config?.browser_notif_alertas)}
                 marcoRef={marcoVigente}
                 replayActivo={replayActivo}
-                onCambioInterruptor={(k, v) => setC(k, v)}
+                onActivar={(v) => setC('ntfy_alertas_precio', v)}
                 onListaCambiada={() => onGuardado?.()}
               />
             ) : null}
@@ -1644,15 +1635,18 @@ export function BarraAjustes({ onGuardado }: Props) {
         </Accordion.Item>
 
         <Accordion.Item value="grabacion">
-          <Accordion.Control>📹 Registro de Señales</Accordion.Control>
+          <Accordion.Control>📹 Grabar señales</Accordion.Control>
           <Accordion.Panel>
             {abiertos.includes('grabacion') ? (
               <SeccionGrabacion
                 grabarSenales={Boolean(compartidos.grabar_senales)}
-                alcanceVivo={String(compartidos.grabar_vivo_alcance ?? 'Todos los activos')}
-                tickersVivo={(compartidos.grabar_vivo_tickers as string[]) ?? []}
-                sectoresVivo={(compartidos.grabar_vivo_sectores as string[]) ?? []}
-                direccion={String(compartidos.grabar_direccion ?? 'Ambos')}
+                vivo={{
+                  alcance: String(compartidos.grabar_vivo_alcance ?? 'Todos los activos'),
+                  tickers: (compartidos.grabar_vivo_tickers as string[]) ?? [],
+                  sectores: (compartidos.grabar_vivo_sectores as string[]) ?? [],
+                  direccion: String(compartidos.grabar_direccion ?? 'Ambos'),
+                }}
+                onGrabado={onCambioReplayEstable}
                 tickersRadar={tickers}
                 favoritos={(config.favoritos_ejecucion as string[]) ?? []}
                 replayActivo={replayActivo}
@@ -1661,19 +1655,6 @@ export function BarraAjustes({ onGuardado }: Props) {
                   preservarScroll();
                   setCompartidos((prev) => ({ ...prev, ...parcial }));
                 }}
-              />
-            ) : null}
-          </Accordion.Panel>
-        </Accordion.Item>
-
-        <Accordion.Item value="replay">
-          <Accordion.Control>⏪ Modo Replay y Retrospectiva</Accordion.Control>
-          <Accordion.Panel>
-            {abiertos.includes('replay') ? (
-              <SeccionReplayRetro
-                tickersRadar={tickers}
-                favoritos={(config.favoritos_ejecucion as string[]) ?? []}
-                onCambioReplay={onCambioReplayEstable}
               />
             ) : null}
           </Accordion.Panel>

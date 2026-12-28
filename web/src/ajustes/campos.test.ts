@@ -39,5 +39,6 @@ describe('ajustes', () => {
 
   it('separa los tickers escritos', () => {
     expect(separarTickers('coin, PLTR  smci,coin $$')).toEqual({ validos: ['COIN', 'PLTR', 'SMCI'], invalidos: ['$$'] });
+    expect(separarTickers('btcusd, BTC/USD EUR/USD')).toEqual({ validos: ['BTC-USD', 'EURUSD=X'], invalidos: [] });
   });
 });

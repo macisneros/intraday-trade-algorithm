@@ -4,8 +4,10 @@ import type { VistaPosiciones } from '../api/tipos';
 
 const W = 900;
 const H = 220;
-const PAD = { l: 64, r: 12, t: 12, b: 28 };
+const PAD = { l: 78, r: 12, t: 12, b: 28 };
 const COLOR_SPY = '#338ced';
+/** 💵 Depósitos, retiros y correcciones: mueven el capital, no lo ganado operando. */
+const COLOR_MOVIMIENTO = '#fab005';
 /** Hasta aquí se escribe el nombre de cada operación; con más, solo unas cuantas fechas. */
 const MAX_NOMBRES = 12;
 const N_FECHAS = 7;
@@ -80,9 +82,15 @@ export function CurvaGanancia({
   puntos,
   parcial = false,
   conSpy = false,
+  delPortafolio = false,
+  deMovimientos = false,
 }: {
   puntos: Punto[];
+  /** 💵 Solo depósitos, retiros y correcciones: lo movido en neto, desde $0. */
+  deMovimientos?: boolean;
   parcial?: boolean;
+  /** 💾 La curva es la del capital de un portafolio guardado, no la de la cuenta. */
+  delPortafolio?: boolean;
   /** Añade lo que tendrías en el SPY, si viene en los puntos. */
   conSpy?: boolean;
 }) {
@@ -93,9 +101,13 @@ export function CurvaGanancia({
   const ys = puntos.map((p) => (enCapital ? (p.capital as number) : p.acumulado));
   const spy = conSpy && enCapital && puntos.every((p) => p.spy != null) ? puntos.map((p) => p.spy as number) : null;
   const base = enCapital ? ys[0] : 0;
-  const yMin = Math.min(base, ...ys, ...(spy ?? []));
-  const yMax = Math.max(base, ...ys, ...(spy ?? []));
-  const rango = yMax - yMin || 1;
+  const menor = Math.min(base, ...ys, ...(spy ?? []));
+  const mayor = Math.max(base, ...ys, ...(spy ?? []));
+  // Sin ganar ni perder nada no hay altura que repartir: la línea va por el centro y no pegada arriba.
+  const plana = mayor - menor < 0.005;
+  const yMin = plana ? base - 1 : menor;
+  const yMax = plana ? base + 1 : mayor;
+  const rango = yMax - yMin;
   const ultimo = puntos.length - 1;
   const paso = (W - PAD.l - PAD.r) / ultimo;
   const x = (i: number) => PAD.l + i * paso;
@@ -106,9 +118,10 @@ export function CurvaGanancia({
   const trazo = (vs: number[]) => vs.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
   const linea = trazo(ys);
   const area = `${linea} L${x(ultimo).toFixed(1)},${y(base).toFixed(1)} L${x(0).toFixed(1)},${y(base).toFixed(1)} Z`;
-  const fmt = (v: number) => `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
   const usd2 = (v: number) =>
     `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  // Con centavos, como en el globo: el tope y el suelo son el capital exacto de un punto.
+  const fmt = usd2;
   const conSigno = (v: number) => `${v < 0 ? '' : '+'}${usd2(v)}`;
   const entre = (a: number, b: number) => Math.round((puntos[b].acumulado - puntos[a].acumulado) * 100) / 100;
   const { tramos, nivel } = tramosDe(puntos);
@@ -116,16 +129,20 @@ export function CurvaGanancia({
   const lineas = (a: number, b: number): string[] => {
     if (a === b) return puntos[b].detalle.split(' · ');
     const juntas = puntos.slice(a, b + 1);
-    const ops = juntas.map((p, k) => ({ pnl: entre(a + k - 1, a + k), texto: `${p.etiqueta}: ${conSigno(entre(a + k - 1, a + k))}` }));
+    const ops = juntas
+      .map((p, k) => ({ p, pnl: entre(a + k - 1, a + k), texto: `${p.etiqueta}: ${conSigno(entre(a + k - 1, a + k))}` }))
+      .filter((o) => o.p.movimiento == null);
     const porPnl = [...ops].sort((p, q) => q.pnl - p.pnl);
     const detalle = nivel.lista
       ? [...ops.slice(0, MAX_LISTA_DIA).map((o) => o.texto), ...(ops.length > MAX_LISTA_DIA ? [`y ${ops.length - MAX_LISTA_DIA} más`] : [])]
-      : [`${ops.filter((o) => o.pnl > 0).length} ganadoras`, `La mejor, ${porPnl[0].texto}`, `La peor, ${porPnl[ops.length - 1].texto}`];
+      : ops.length
+        ? [`${ops.filter((o) => o.pnl > 0).length} ganadoras`, `La mejor, ${porPnl[0].texto}`, `La peor, ${porPnl[ops.length - 1].texto}`]
+        : [];
     return [
       `${nivel.titulo(puntos[b].fecha ?? '')}: ${ops.length} operaciones, ${conSigno(entre(a - 1, b))}`,
       ...detalle,
-      // Lo que metiste o sacaste de la cuenta entre esas operaciones.
-      ...juntas.flatMap((p) => p.detalle.split(' · ').filter((l) => l.startsWith('Antes '))),
+      // Lo que metiste, sacaste o corregiste entre esas operaciones.
+      ...juntas.filter((p) => p.movimiento != null).map((p) => `${p.etiqueta}: ${conSigno(p.movimiento as number)}`),
     ];
   };
   const denso = puntos.length > MAX_PUNTOS;
@@ -143,14 +160,13 @@ export function CurvaGanancia({
           </Text>
         </Group>
       ) : null}
-      <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label={enCapital ? 'Capital de la cuenta' : 'Ganancia neta acumulada'}>
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label={enCapital ? 'Capital de la cuenta' : deMovimientos ? 'Depósitos, retiros y correcciones acumulados' : 'Ganancia neta acumulada'}>
         <line x1={PAD.l} x2={W - PAD.r} y1={y(base)} y2={y(base)} stroke="rgba(160,170,185,0.5)" strokeDasharray="3 4" />
-        <text x={PAD.l - 6} y={y(yMax) + 4} textAnchor="end" fontSize="11" fill="#9aa0a6">
-          {fmt(yMax)}
-        </text>
-        <text x={PAD.l - 6} y={y(yMin) + 4} textAnchor="end" fontSize="11" fill="#9aa0a6">
-          {fmt(yMin)}
-        </text>
+        {(plana ? [base] : [yMax, yMin]).map((v) => (
+          <text key={v} x={PAD.l - 6} y={y(v) + 4} textAnchor="end" fontSize="11" fill="#9aa0a6">
+            {fmt(v)}
+          </text>
+        ))}
         <path d={area} fill={positivo ? 'rgba(0,200,83,0.14)' : 'rgba(255,23,68,0.14)'} />
         {spy ? <path d={trazo(spy)} fill="none" stroke={COLOR_SPY} strokeWidth={2} strokeDasharray="7 5" data-testid="linea-spy" /> : null}
         <path d={linea} fill="none" stroke={color} strokeWidth={denso ? 2 : 2.4} strokeLinejoin="round" />
@@ -164,12 +180,12 @@ export function CurvaGanancia({
               <>
                 <Text size="sm" fw={700}>
                   {enCapital
-                    ? `${parcial && i > 0 ? 'Capital solo con estas operaciones' : 'Capital'}: ${usd2(ys[i])}`
-                    : `Acumulado: ${conSigno(puntos[i].acumulado)}`}
+                    ? `${delPortafolio ? 'Capital del portafolio' : parcial && i > 0 ? 'Capital solo con estas operaciones' : 'Capital'}: ${usd2(ys[i])}`
+                    : `${deMovimientos ? 'Movido en neto' : 'Acumulado'}: ${conSigno(puntos[i].acumulado)}`}
                 </Text>
                 {spy ? <Text size="xs">{`Con el SPY tendrías: ${usd2(spy[i])}`}</Text> : null}
-                {enCapital && i > 0 ? (
-                  <Text size="xs">{`Ganado hasta aquí: ${conSigno(puntos[i].acumulado)}${puntos[i].acumulado_pct ? ` (${puntos[i].acumulado_pct} de la cuenta)` : ''}`}</Text>
+                {enCapital && i > 0 && puntos[i].movimiento == null ? (
+                  <Text size="xs">{`Ganado hasta aquí: ${conSigno(puntos[i].acumulado)}${puntos[i].acumulado_pct ? ` (${puntos[i].acumulado_pct} ${delPortafolio ? 'del portafolio' : 'de la cuenta'})` : ''}`}</Text>
                 ) : null}
                 {lineas(a, i).map((l, k) => (
                   <Text key={k} size="xs">
@@ -191,7 +207,14 @@ export function CurvaGanancia({
               ) : (
                 <circle cx={x(i)} cy={y(ys[i])} r={radioHover} fill="transparent" />
               )}
-              {!denso || activo === i ? <circle cx={x(i)} cy={y(ys[i])} r={4} fill={color} /> : null}
+              {puntos[i].movimiento != null ? (
+                // 💵 Un depósito, retiro o corrección: hueco y de otro color, para no confundirlo con una operación.
+                !denso || activo === i ? (
+                  <circle cx={x(i)} cy={y(ys[i])} r={4} fill="#1a1b1e" stroke={COLOR_MOVIMIENTO} strokeWidth={2} data-testid="punto-movimiento" />
+                ) : null
+              ) : !denso || activo === i ? (
+                <circle cx={x(i)} cy={y(ys[i])} r={4} fill={color} />
+              ) : null}
             </g>
           </Tooltip>
         ))}

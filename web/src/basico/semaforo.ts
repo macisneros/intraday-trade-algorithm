@@ -1,4 +1,5 @@
 import type { FilaRadar, PosicionBasico } from '../api/tipos';
+import { clasePar, textoCantidadPar, textoPrecio } from '../util/pares';
 
 /** Lectura en lenguaje sencillo de una fila del Radar para el modo básico. */
 
@@ -112,13 +113,14 @@ export function texto(valor: unknown): string {
   return !t || t === '-' || t === 'nan' ? '—' : t;
 }
 
-/** Dinero: el Radar ya lo da como «$1,234.56»; si llega un número se formatea. */
-export function dinero(valor: unknown): string {
+/** Dinero (o, con `ticker`, un precio suyo): el Radar ya lo da como «$1,234.56»; si llega un número se formatea. */
+export function dinero(valor: unknown, ticker = ''): string {
   if (typeof valor === 'number' && Number.isFinite(valor)) {
+    if (clasePar(ticker)) return textoPrecio(valor, ticker);
     return `$${valor.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   }
   const t = texto(valor);
-  return t === '—' || t.startsWith('$') ? t : `$${t}`;
+  return t === '—' || t.startsWith('$') || (ticker && clasePar(ticker)) ? t : `$${t}`;
 }
 
 /** De dónde es una operación (o varias): «1D», «4h y 1D», «1D (de un portafolio guardado)». */
@@ -127,10 +129,14 @@ export function origenPosicion(lista: PosicionBasico[]): string {
   return lista.some((p) => p.de_portafolio) ? `${marcos} (de un portafolio guardado)` : marcos;
 }
 
+/** «12 acciones», «0.10 lotes» o «0.0571 BTC». */
+export const conAcciones = (n: number, ticker: string) => (clasePar(ticker) ? textoCantidadPar(n, ticker) : `${accionesTexto(n)} acciones`);
+
 /** Acciones que pueden faltar para dar el plan por completo. La misma regla que `tolerancia` (nucleo/partes_entrada.py). */
 export const toleranciaPlan = (total: number) => Math.min(0.01, 0.015 * total);
 
 /** Acciones: enteras tal cual; fraccionadas con 2 decimales (4 si es menos de una). */
-export function accionesTexto(n: number): string {
+export function accionesTexto(n: number, ticker = ''): string {
+  if (clasePar(ticker)) return textoCantidadPar(n, ticker);
   return Number.isInteger(n) ? String(n) : n.toFixed(n >= 1 ? 2 : 4);
 }

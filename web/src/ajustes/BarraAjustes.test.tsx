@@ -209,6 +209,10 @@ describe('BarraAjustes', () => {
         const cuerpo = JSON.parse(String(init.body));
         return json({ guardado: true, claves: Object.keys({ ...cuerpo.compartidos, ...cuerpo.stop, ...cuerpo.notificaciones }), motor_avisado: true });
       }
+      if (url === '/api/capital/movimientos' && init?.method === 'POST') {
+        const cuerpo = JSON.parse(String(init.body));
+        return json({ ok: true, movimientos: [], capital: cuerpo.capital });
+      }
       if (url === '/api/ajustes/validar-tickers') {
         const { tickers } = JSON.parse(String(init?.body));
         return json(tickers.map((t: string) => ({ ticker: t, valido: t !== 'ZZZZ', motivo: t === 'ZZZZ' ? 'sin datos recientes' : 'ok' })));
@@ -225,18 +229,17 @@ describe('BarraAjustes', () => {
   it('solo envía lo que cambió y avisa al guardar', async () => {
     const user = userEvent.setup();
     const onGuardado = renderBarra();
-    const capital = await screen.findByLabelText('Capital de Cuenta ($)');
+    const riesgo = await screen.findByLabelText('Riesgo Máximo por Operación (%)');
     expect(screen.getByRole('button', { name: /Guardar Configuración/ })).toBeDisabled();
-    await user.clear(capital);
-    await user.type(capital, '30000');
+    await user.clear(riesgo);
+    await user.type(riesgo, '1.5');
     const aviso = await screen.findByLabelText('Cambios sin guardar');
     expect(within(aviso).getByText('✏️ Cambios sin guardar')).toBeInTheDocument();
     expect(within(aviso).getByText('Generales')).toBeInTheDocument();
-    expect(aviso).toHaveTextContent('Capital: 25000 → 30000');
     await user.click(screen.getByRole('button', { name: /Guardar Configuración/ }));
     await waitFor(() => expect(onGuardado).toHaveBeenCalled());
     const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
-    expect(JSON.parse(String(put![1].body))).toEqual({ compartidos: { capital: 30000 } });
+    expect(JSON.parse(String(put![1].body))).toEqual({ compartidos: { riesgo_pct: 1.5 } });
     expect(await screen.findByText(/El motor reevaluará/)).toBeInTheDocument();
   });
 
@@ -267,12 +270,13 @@ describe('BarraAjustes', () => {
   it('un campo borrado no cambia el ajuste: vuelve el valor que tenía', async () => {
     const user = userEvent.setup();
     renderBarra();
-    const capital = await screen.findByLabelText('Capital de Cuenta ($)');
-    await user.type(capital, '{Backspace}'.repeat(10));
-    expect(capital).toHaveValue('');
+    const riesgo = await screen.findByLabelText('Riesgo Máximo por Operación (%)');
+    const antes = (riesgo as HTMLInputElement).value;
+    await user.type(riesgo, '{Backspace}'.repeat(10));
+    expect(riesgo).toHaveValue('');
     expect(screen.getByRole('button', { name: /Guardar Configuración/ })).toBeDisabled();
     await user.tab();
-    expect((capital as HTMLInputElement).value.replace(/\D/g, '')).toMatch(/^25000/);
+    expect(riesgo).toHaveValue(antes);
     expect(screen.queryByLabelText('Cambios sin guardar')).not.toBeInTheDocument();
   });
 
@@ -287,19 +291,24 @@ describe('BarraAjustes', () => {
     return puts[n] ? JSON.parse(String(puts[n][1].body)) : null;
   };
 
-  it('un capital que las pérdidas dejaron muy bajo no sube solo, y se puede corregir', async () => {
+  it('el capital no se escribe a mano: ✏️ Corregir lo apunta como ajuste', async () => {
     otraConfig = { config: { capital: 300 } };
     const user = userEvent.setup();
     renderBarra();
     const capital = await screen.findByLabelText('Capital de Cuenta ($)');
-    await user.click(capital);
-    await user.tab();
-    expect(capital).toHaveValue('$300');
-    expect(screen.queryByLabelText('Cambios sin guardar')).not.toBeInTheDocument();
-    await user.clear(capital);
-    await user.type(capital, '320');
-    await user.click(screen.getByRole('button', { name: /Guardar Configuración/ }));
-    await waitFor(() => expect(enviado()).toEqual({ compartidos: { capital: 320 } }));
+    expect(capital).toHaveValue('$300.00');
+    expect(capital).toHaveAttribute('readonly');
+    await user.click(screen.getByRole('button', { name: '✏️ Corregir' }));
+    const correcto = screen.getByLabelText('Capital correcto');
+    await user.clear(correcto);
+    await user.type(correcto, '320');
+    expect(screen.getByText(/Se apuntará como ajuste de \+/)).toHaveTextContent('$20.00');
+    await user.click(screen.getByRole('button', { name: 'Corregir' }));
+    await waitFor(() => {
+      const post = fetchMock.mock.calls.find(([u, i]) => u === '/api/capital/movimientos' && i?.method === 'POST');
+      expect(JSON.parse(String(post![1].body))).toEqual({ tipo: 'ajuste', capital: 320, nota: '' });
+    });
+    expect(enviado()).toBeNull();
   });
 
   it('al cambiar la unidad del tope diario pasa a su equivalente, y se mide con el capital del inicio del día', async () => {
@@ -354,6 +363,19 @@ describe('BarraAjustes', () => {
     await user.type(riesgo, '.2');
     await waitFor(() => expect(enviado(1)).toEqual({ compartidos: { riesgo_pct: 1.2 } }), { timeout: 3000 });
     await waitFor(() => expect(screen.queryByText(/debe estar entre 0.1 y 15/)).toBeNull());
+  });
+
+  it('entrar y salir por partes son dos interruptores, y sin entrada por partes sobra el de la probabilidad', async () => {
+    const user = userEvent.setup();
+    renderBarra();
+    expect(await screen.findByLabelText('Entrar por partes')).toBeChecked();
+    expect(screen.getByLabelText('Salir por partes')).toBeChecked();
+    await user.click(screen.getByLabelText('Salir por partes'));
+    expect(screen.getByLabelText('Contar la probabilidad al escalonar')).toBeInTheDocument();
+    await user.click(screen.getByLabelText('Entrar por partes'));
+    expect(screen.queryByLabelText('Contar la probabilidad al escalonar')).toBeNull();
+    await user.click(screen.getByRole('button', { name: /Guardar Configuración/ }));
+    await waitFor(() => expect(enviado(0)).toEqual({ compartidos: { entrada_por_partes: false, salida_por_partes: false } }));
   });
 
   it('el stop se guarda en el marco elegido', async () => {
@@ -529,21 +551,17 @@ describe('BarraAjustes', () => {
     });
   });
 
-  it('guarda vistas, notificaciones por marco y grabación de señales', async () => {
+  it('guarda notificaciones por marco y grabación de señales', async () => {
     const user = userEvent.setup();
     renderBarra();
 
-    // 👁️ Vistas
-    await user.click(await screen.findByText('👁️ Vistas'));
-    await user.click(await screen.findByLabelText('Métricas'));
-
     // 🔔 Notificaciones (marco 4h vigilado)
-    await user.click(screen.getByText('🔔 Notificaciones'));
+    await user.click(await screen.findByText('🔔 Notificaciones'));
     const movChk = await screen.findByLabelText('⚡ Alertar movimientos fuertes de precio en 4h');
     await user.click(movChk);
 
-    // 📹 Registro de Señales
-    await user.click(screen.getByText('📹 Registro de Señales'));
+    // 📹 Grabar señales
+    await user.click(screen.getByText('📹 Grabar señales'));
     await user.click(await screen.findByLabelText('🔴 Grabar señales en vivo'));
 
     await user.click(screen.getByRole('button', { name: /Guardar Configuración/ }));
@@ -551,7 +569,6 @@ describe('BarraAjustes', () => {
       const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/ajustes' && i?.method === 'PUT');
       expect(put).toBeTruthy();
       const body = JSON.parse(String(put![1].body));
-      expect(body.compartidos.vistas.metricas).toBe(false);
       expect(body.compartidos.grabar_senales).toBe(true);
       expect(body.notificaciones).toEqual({ ntfy_mov_activo: true });
       expect(body.marco_notificaciones).toBe('4h');
@@ -561,9 +578,9 @@ describe('BarraAjustes', () => {
   it('avisa y graba por sector, diciendo qué activos entran', async () => {
     const user = userEvent.setup();
     renderBarra();
-    await user.click(await screen.findByText('📹 Registro de Señales'));
-    const grabar = await screen.findByRole('radiogroup', { name: 'Activos a grabar en vivo:' });
-    await user.click(within(grabar).getByLabelText('Por sector'));
+    await user.click(await screen.findByText('📹 Grabar señales'));
+    await user.click(await screen.findByRole('textbox', { name: 'Activos a grabar en vivo' }));
+    await user.click(await screen.findByRole('option', { name: 'Por sector' }));
     expect(await screen.findByText('⚠️ Elige al menos un sector.')).toBeInTheDocument();
     await user.click(await screen.findByRole('textbox', { name: 'Sectores a grabar en vivo' }));
     await user.click(await screen.findByRole('option', { name: 'Tecnología (1)' }));

@@ -10,9 +10,14 @@ import time
 from zoneinfo import ZoneInfo
 import pandas as pd
 
-from nucleo import movimientos_fuertes
+from nucleo import movimientos_fuertes, pares
 from nucleo.ntfy_estado import leer_historial_alertas_precio
 from nucleo.ntfy_formato import _con_vela, texto_vela
+
+
+def _nivel(precio, ticker: str) -> str:
+    """El nivel tal como está guardado; en criptos y divisas, con sus decimales."""
+    return pares.texto(precio, ticker) if precio is not None and pares.clase(ticker) else f"${precio}"
 
 
 class NtfyEventosMixin:
@@ -235,13 +240,13 @@ class NtfyEventosMixin:
             if cumplida and not ya_notificada_esta_firma:
                 if self.puede_entregar_alertas:
                     linea_precio = (
-                        f"Precio alcanzado: ${precio_toque:,.2f} · actual ${precio_actual:,.2f} [{marco}]"
-                        if abs(precio_toque - precio_actual) > 1e-9
-                        else f"Precio actual: ${precio_actual:,.2f} [{marco}]"
+                        f"Precio alcanzado: {pares.texto(precio_toque, ticker)} · actual {pares.texto(precio_actual, ticker)} [{marco}]"
+                        if abs(precio_toque - precio_actual) > 1e-12
+                        else f"Precio actual: {pares.texto(precio_actual, ticker)} [{marco}]"
                     )
                     mensaje_alerta = (
                         f"🎯 PRECIO OBJETIVO ALCANZADO ({ticker})\n"
-                        f"Condición: {condicion} ${precio_obj:,.2f}\n"
+                        f"Condición: {condicion} {pares.texto(precio_obj, ticker)}\n"
                         f"{linea_precio}\n"
                         f"Hora NY: {ahora_ny}"
                     )
@@ -269,7 +274,7 @@ class NtfyEventosMixin:
                         historial_alertas[aid] = firma_disparo
                         historial_alertas[f"{aid}|info"] = {
                             "disparada_en": ahora_ny,
-                            "precio_disparo": round(float(precio_toque), 4),
+                            "precio_disparo": pares.exacto(precio_toque, ticker),
                             "titulo": titulo_alerta,
                             "mensaje": mensaje_alerta,
                         }
@@ -278,7 +283,7 @@ class NtfyEventosMixin:
                             {
                                 **alerta,
                                 "disparada_en": ahora_ny,
-                                "precio_disparo": round(float(precio_toque), 4),
+                                "precio_disparo": pares.exacto(precio_toque, ticker),
                             }
                         )
                         hubo_cambios_estado = True
@@ -550,7 +555,7 @@ class NtfyEventosMixin:
                     else:
                         # Con el marco delante: así el historial sabe en qué marco se midió.
                         en_marco = f"en {principal} (desde el cierre anterior)" if c["desde_cierre"] else f"en {principal}"
-                    linea = f"${c['ref']:,.2f} → ${precio:,.2f}"
+                    linea = f"{pares.texto(c['ref'], tk)} → {pares.texto(precio, tk)}"
                     if c["veces"] is not None:
                         linea += f" · {c['veces']:.1f}× su movimiento habitual"
                     lineas = [linea]
@@ -631,7 +636,7 @@ class NtfyEventosMixin:
                 continue
 
             p_act = ev.get("precio_actual")
-            p_act_txt = f"${float(p_act):,.2f}" if p_act is not None else "-"
+            p_act_txt = pares.texto(p_act, tk) if p_act is not None else "-"
             crit = str(ev.get("evento_critico", "OK"))
 
             # Veredicto y condición de salida son del marco de la posición, no del que está a la vista.
@@ -669,7 +674,7 @@ class NtfyEventosMixin:
                         fp,
                         f"🚨 Posición {tk} ({dir_txt}) · SL y TP tocados",
                         (
-                            f"⚠️ {tk} ({dir_txt}) cruzó SL (${ev.get('sl')}) y TP (${ev.get('tp')}) "
+                            f"⚠️ {tk} ({dir_txt}) cruzó SL ({_nivel(ev.get('sl'), tk)}) y TP ({_nivel(ev.get('tp'), tk)}) "
                             f"en la vela {ev.get('sl_tocado_etq')}\n"
                             f"Precio actual: {p_act_txt} · Revisa tu ejecución en el bróker"
                         ),
@@ -682,18 +687,18 @@ class NtfyEventosMixin:
                 reb = " (rebotó después)" if ev.get("reboto_tras_sl") else ""
                 sl_v = ev.get("sl_extremo_vela")
                 sl_g = ev.get("sl_extremo")
-                if sl_v is not None and sl_g is not None and abs(float(sl_v) - float(sl_g)) >= 0.005:
-                    ext_txt = f"Vela: ${float(sl_v):,.2f} · Extremo posterior: ${float(sl_g):,.2f}"
+                if sl_v is not None and sl_g is not None and abs(float(sl_v) - float(sl_g)) >= pares.tolerancia(sl_v, tk, 0.005):
+                    ext_txt = f"Vela: {pares.texto(sl_v, tk)} · Extremo posterior: {pares.texto(sl_g, tk)}"
                 else:
                     ext_val = sl_v if sl_v is not None else (sl_g or 0.0)
-                    ext_txt = f"Extremo vela: ${float(ext_val):,.2f}"
+                    ext_txt = f"Extremo vela: {pares.texto(ext_val, tk)}"
                 eventos_enviar.append(
                     (
                         f"{pid}|SL",
                         fp,
                         f"🚨 SL tocado · {tk} ({dir_txt})",
                         (
-                            f"🚨 {tk} ({dir_txt}) cruzó tu SL (${float(ev.get('sl') or 0):,.2f}) "
+                            f"🚨 {tk} ({dir_txt}) cruzó tu SL ({pares.texto(ev.get('sl') or 0, tk)}) "
                             f"en vela {ev.get('sl_tocado_etq')}\n"
                             f"{ext_txt} | Actual: {p_act_txt}{reb}"
                         ),
@@ -706,18 +711,18 @@ class NtfyEventosMixin:
                 ret = " (retrocedió después)" if ev.get("retrocedio_tras_tp") else ""
                 tp_v = ev.get("tp_extremo_vela")
                 tp_g = ev.get("tp_extremo")
-                if tp_v is not None and tp_g is not None and abs(float(tp_v) - float(tp_g)) >= 0.005:
-                    ext_txt = f"Vela: ${float(tp_v):,.2f} · Extremo posterior: ${float(tp_g):,.2f}"
+                if tp_v is not None and tp_g is not None and abs(float(tp_v) - float(tp_g)) >= pares.tolerancia(tp_v, tk, 0.005):
+                    ext_txt = f"Vela: {pares.texto(tp_v, tk)} · Extremo posterior: {pares.texto(tp_g, tk)}"
                 else:
                     ext_val = tp_v if tp_v is not None else (tp_g or 0.0)
-                    ext_txt = f"Extremo vela: ${float(ext_val):,.2f}"
+                    ext_txt = f"Extremo vela: {pares.texto(ext_val, tk)}"
                 eventos_enviar.append(
                     (
                         f"{pid}|TP",
                         fp,
                         f"🎯 TP alcanzado · {tk} ({dir_txt})",
                         (
-                            f"🎯 {tk} ({dir_txt}) alcanzó tu TP (${float(ev.get('tp') or 0):,.2f}) "
+                            f"🎯 {tk} ({dir_txt}) alcanzó tu TP ({pares.texto(ev.get('tp') or 0, tk)}) "
                             f"en vela {ev.get('tp_tocado_etq')}\n"
                             f"{ext_txt} | Actual: {p_act_txt}{ret}"
                         ),
@@ -756,7 +761,7 @@ class NtfyEventosMixin:
                             + (
                                 str(ev.get("aviso_salida_escalonada"))
                                 if ev.get("aviso_salida_escalonada")
-                                else f"Considera mover SL a Breakeven (${float(ev.get('precio_entrada') or 0):,.2f})."
+                                else f"Considera mover SL a Breakeven ({pares.texto(ev.get('precio_entrada') or 0, tk)})."
                             )
                         ),
                         "default",
@@ -809,6 +814,42 @@ class NtfyEventosMixin:
 
         return enviados
 
+    def procesar_partes_portafolio(self, avisos: list[dict] | None) -> int:
+        """🪜 «Toca otra parte» de los portafolios guardados (`nucleo/aviso_partes.py`): cada uno una sola vez por
+        `firma` (la compra desde la que se mide), por los mismos canales que los avisos de posiciones."""
+        if not self.puede_entregar_senales or not avisos:
+            return 0
+        ruta = self.ruta_historial_posiciones.with_name(".ntfy_partes_portafolio_historial.json")
+        historial = self._cargar_historial_archivo(ruta, "ntfy_partes_portafolio")
+        enviados = 0
+        hubo_cambios = False
+        for a in avisos:
+            clave, firma = str(a.get("clave") or ""), str(a.get("firma") or "")
+            if not clave or historial.get(clave) == firma:
+                continue
+            entregado, persistir = self._despachar_evento_canal(
+                ruta_hist=ruta,
+                historial=historial,
+                clave_hist=clave,
+                valor_hist=firma,
+                firma_dedup=f"PARTE:{clave}:{firma}",
+                mensaje=str(a.get("mensaje") or ""),
+                titulo=str(a.get("titulo") or "🪜 Toca otra parte"),
+                prioridad="default",
+                tags="ladder,moneybag",
+            )
+            if entregado:
+                enviados += 1
+                if persistir:
+                    historial[clave] = firma
+                    hubo_cambios = True
+        if self.modo_async:
+            self._sincronizar_diagnostico_sesion()
+        if hubo_cambios:
+            self._sesion()["ntfy_partes_portafolio"] = historial
+            self._guardar_historial_archivo(ruta, historial)
+        return enviados
+
     def procesar_cierres_automaticos_posiciones(
         self,
         cierres_auto: list[dict] | None,
@@ -841,7 +882,7 @@ class NtfyEventosMixin:
             r_txt = f" ({float(r_v):+.2f}R)" if r_v is not None else ""
             detalle = str(c.get("condicion_detalle") or c.get("nota") or "Condición motor Warren")
             msg_auto_c = (
-                f"⚡ {tk} ({dir_txt}) cerrada automáticamente a ${px_sal:,.2f}\n"
+                f"⚡ {tk} ({dir_txt}) cerrada automáticamente a {pares.texto(px_sal, tk)}\n"
                 f"Motivo: {detalle}\n"
                 f"PnL: {pnl_u:+,.2f} USD{r_txt}"
             )

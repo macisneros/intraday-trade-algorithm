@@ -13,7 +13,7 @@ import pandas as pd
 from fastapi.testclient import TestClient
 
 from api.main import app
-from nucleo import motor_estado, salida_escalonada
+from nucleo import motor_estado, pares, salida_escalonada
 from positions_manager import TZ_NY, PositionManager
 
 
@@ -158,6 +158,19 @@ class TestApiPosicionesEscritura(unittest.TestCase):
         self.assertEqual(self._editar(nota="si", tenia=10).status_code, 200)
         self.assertEqual(self._editar(cantidad=5, tenia=6).status_code, 200)
 
+    def test_se_corrige_la_fecha_y_hora_de_entrada(self):
+        self._guardar_ab1(entrada_ts="2026-12-17T10:00:00-05:00", sl_vigilado_desde="2026-12-17T10:00:00-05:00",
+                          historial_scale_in=[{"ts": "2026-12-18T11:00:00-05:00", "cantidad": 2, "precio": 100}])  # fmt: skip
+        r = self._editar(entrada_ts="2026-12-16T09:45")
+        self.assertEqual(r.status_code, 200, r.text)
+        ab1 = self._ab1()
+        self.assertEqual((ab1["entrada_ts"][:16], ab1["sl_vigilado_desde"][:19]), ("2026-12-16T09:45", "2026-12-16T09:44:59"))
+        # No después de una compra añadida, ni en el futuro; y si no vale, no se cambia nada más.
+        for mala in ("2026-12-18T12:00", "2099-01-01T10:00", "2026-12-19T10:00", "2026-12-16T17:00"):
+            r = self._editar(entrada_ts=mala, nota="no")
+            self.assertEqual(r.status_code, 422, (mala, r.text))
+        self.assertEqual((self._ab1()["entrada_ts"][:16], self._ab1().get("nota") or ""), ("2026-12-16T09:45", ""))
+
     def test_un_stop_que_el_precio_ya_paso_no_se_acepta(self):
         r = self._editar(sl=104, precio_actual_ref=103)
         self.assertEqual((r.status_code, "precio actual" in r.json()["detail"]), (422, True))
@@ -227,6 +240,23 @@ class TestApiPosicionesEscritura(unittest.TestCase):
                 headers={"Origin": "http://127.0.0.1:8600", "Content-Type": "text/plain"},
             )
             self.assertEqual(r_415.status_code, 415, f"Esperado 415 en {metodo.upper()} {ruta}")
+
+    def test_con_apalancamiento_solo_retiene_el_margen(self):
+        r = self.client.get("/api/posiciones/calcular-tamano", params={"monto_usd": 1050, "precio_entrada": 100, "apalancamiento": 5})
+        self.assertEqual((r.status_code, r.json()["cantidad"]), (200, 52.0), r.text)
+        self.precios_mercado = {"TSLA": 100.0}
+        alta = {"ticker": "TSLA", "precio_entrada": 100.0, "cantidad": 200, "sl": 99.5, "entrada_ts": "2026-12-18T11:00:00-05:00"}
+        # $20.000 pasan del 50 % de exposición de una cuenta de $25.000; con ×4 solo retiene $5.000.
+        self.assertEqual(self.client.post("/api/posiciones", json=alta).status_code, 422)
+        r = self.client.post("/api/posiciones", json={**alta, "apalancamiento": 4})
+        self.assertEqual(r.status_code, 201, r.text)
+        tsla = next(p for p in PositionManager.cargar_posiciones() if p["ticker"] == "TSLA")
+        self.assertEqual(tsla["apalancamiento"], 4.0)
+        self.assertAlmostEqual(pares.ocupa_posicion(tsla), 5000.0)
+        # Sin apalancar no se guarda nada, y un portafolio guardado no admite apalancamiento.
+        self.assertNotIn("apalancamiento", self._ab1())
+        r = self.client.post("/api/posiciones", json={**alta, "ticker": "TSLA", "cantidad": 1, "apalancamiento": 2, "portafolio_id": "x", "permitir_duplicado": True})
+        self.assertEqual((r.status_code, "sin apalancamiento" in r.text), (422, True), r.text)
 
     def test_registrar_real_y_ficticia_con_calculo_desde_monto_y_promediar(self):
         r_calc = self.client.get("/api/posiciones/calcular-tamano", params={"monto_usd": 1050, "precio_entrada": 100})

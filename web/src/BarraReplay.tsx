@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Badge, Button, Group, Paper, Select, Stack, Text, Transition } from '@mantine/core';
+import { Badge, Button, Checkbox, Group, Paper, Select, Stack, Text, Tooltip, Transition } from '@mantine/core';
 import { actualizarEstadoReplay, obtenerEstadoReplay } from './api/cliente';
 import type { EstadoReplayResponse } from './api/tipos';
 import { useEventosWs } from './api/useEventosWs';
 import { useMarcoGlobal } from './marco/useMarcoGlobal';
 import { cancelarPasoReplay, iniciarPasoReplay, pasoReplayAplicado, useCargaReplay } from './replay/cargaReplay';
+import { isoDe } from './replay/instantes';
+import { SelectorInstante } from './replay/SelectorInstante';
 
 interface Props {
   versionAjustes: number;
@@ -85,6 +87,21 @@ export function BarraReplay({
     }
   };
 
+  /** Lo que se elige sin moverse de vela: operaciones ficticias y grabar al avanzar. */
+  const guardarOpcion = async (parcial: Parameters<typeof actualizarEstadoReplay>[0]) => {
+    setOcupado(true);
+    setErrorPaso(null);
+    try {
+      setDatos(await actualizarEstadoReplay({ ...parcial, marco }));
+      window.dispatchEvent(new CustomEvent('warren:replay-cambiado', { detail: { origen: 'barra' } }));
+      onCambiado();
+    } catch (e) {
+      setErrorPaso(e instanceof Error ? e.message : 'No se pudo guardar.');
+    } finally {
+      setOcupado(false);
+    }
+  };
+
   useEffect(() => {
     const el = barraRef.current;
     if (!el || typeof IntersectionObserver === 'undefined') return;
@@ -149,6 +166,8 @@ export function BarraReplay({
     moverA(idx + paso);
   };
 
+  const grabando = Boolean(datos.grabar_retro_activo);
+  const fin = datos.retro_fin_ts_iso ?? '';
   const etiquetaTs = datos.es_intradia ? `${datos.fecha_actual} ${datos.hora_actual} NY` : datos.fecha_actual || '—';
 
   return (
@@ -316,6 +335,60 @@ export function BarraReplay({
               </Button>
             </Group>
           </Group>
+
+          <Group gap="md" align="center">
+            <Checkbox
+              size="xs"
+              label="🧪 Operaciones ficticias"
+              checked={Boolean(datos.replay_operaciones_ficticias)}
+              disabled={ocupado}
+              onChange={(e) => void guardarOpcion({ replay_operaciones_ficticias: e.currentTarget.checked })}
+            />
+            <Tooltip
+              label="Guarda las señales de cada vela por la que pasas, con los activos y la dirección de «📼 Del pasado» en ⚙️ Ajustes → 📹 Grabar señales. Al salir a vivo se graban también las velas que falten hasta la fecha que pongas o hasta el presente."
+              multiline
+              w={320}
+              withArrow
+              openDelay={400}
+            >
+              <div>
+                <Checkbox
+                  size="xs"
+                  label="📼 Grabar señales al avanzar"
+                  checked={grabando}
+                  disabled={ocupado}
+                  onChange={(e) => void guardarOpcion({ grabar_retro_activo: e.currentTarget.checked })}
+                />
+              </div>
+            </Tooltip>
+            {grabando && (
+              <>
+                {datos.retro_max_ts_iso && (
+                  <Text size="xs" c="teal">
+                    Grabado hasta {datos.retro_max_ts_iso.replace('T', ' ').slice(0, 16)} NY
+                  </Text>
+                )}
+                <Checkbox
+                  size="xs"
+                  label="🔴 Al salir, grabar en vivo"
+                  checked={Boolean(datos.retro_volver_vivo)}
+                  disabled={ocupado}
+                  onChange={(e) => void guardarOpcion({ retro_volver_vivo: e.currentTarget.checked })}
+                />
+              </>
+            )}
+          </Group>
+          {grabando && (
+            <Group>
+              <SelectorInstante
+                etiqueta="Grabar hasta"
+                datos={datos}
+                valor={{ fecha: fin.slice(0, 10), hora: fin.slice(11, 16) }}
+                onCambio={(v) => void guardarOpcion({ retro_fin_ts_iso: isoDe(datos, v, 'ultima') ?? '' })}
+                sinFecha="El presente"
+              />
+            </Group>
+          )}
 
           {errorPaso && (
             <Text size="xs" c="red" role="alert">

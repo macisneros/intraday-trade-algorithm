@@ -4,6 +4,9 @@ import { ErrorApi, cerrarPosicionApi, registrarPosicion } from "../api/cliente";
 import type { PosicionBasico, RadarResponse } from "../api/tipos";
 import { avisarPosicionesCambiadas } from "./recargaSenales";
 import { dinero, origenPosicion, toleranciaPlan } from "./semaforo";
+import { CampoCantidad } from "../util/CampoCantidad";
+import { CampoApalancamiento } from "../posiciones/CampoApalancamiento";
+import { apalancamientoPorDefecto, campoPrecio, clasePar, textoCantidadPar, textoPrecio } from "../util/pares";
 
 /** Qué se confirma: la entrada (parte 1 o todo) de una señal, una parte más del plan o acciones añadidas a mano. */
 export type ObjetivoEntrada =
@@ -20,6 +23,8 @@ export type ObjetivoEntrada =
       accionesPartes: number[];
       setup: string;
       plan: unknown;
+      /** El plan que se ve sale por partes (ajuste «Salir por partes»): la posición se queda con ese modo. */
+      salidaPorPartes?: boolean;
       /** Posición abierta en la dirección contraria (al entrar en la señal opuesta se ofrece cerrarla). */
       contraria?: PosicionBasico | null;
     }
@@ -33,15 +38,16 @@ export type ObjetivoEntrada =
       precio: number;
     };
 
-function accTexto(n: number): string {
+function accTexto(n: number, ticker: string): string {
+  if (clasePar(ticker)) return textoCantidadPar(n, ticker);
   return Number.isInteger(n) ? String(n) : n.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
 }
 
 /** Lo que llevarás del plan tras confirmar (mandan las acciones, como en el servidor). */
-function textoPlan(compradas: number, total: number): string {
+function textoPlan(compradas: number, total: number, ticker: string): string {
   if (!(total > 0)) return "";
-  if (compradas + toleranciaPlan(total) >= total) return "Con estas acciones entras con todo: no te propondré más.";
-  return `Llevarás ${accTexto(compradas)} de ${accTexto(total)} acc. del plan: te iré proponiendo las que faltan (o pulsa «✋ No pondré más partes»).`;
+  if (compradas + toleranciaPlan(total) >= total) return clasePar(ticker) ? "Con esto entras con todo: no te propondré más." : "Con estas acciones entras con todo: no te propondré más.";
+  return `Llevarás ${accTexto(compradas, ticker)} de ${accTexto(total, ticker)}${clasePar(ticker) ? "" : " acc."} del plan: te iré proponiendo las que faltan (o pulsa «✋ No pondré más partes»).`;
 }
 
 /**
@@ -80,6 +86,8 @@ export function ConfirmarEntrada({
   // La operación ya no es la que se ve aquí (se apuntó en otra pestaña o en un intento anterior): no se puede repetir.
   const [cambiada, setCambiada] = useState(false);
   const [cerrarContraria, setCerrarContraria] = useState(true);
+  // ⚖️ Apalancamiento de una entrada nueva (en divisas se propone ×30).
+  const [apal, setApal] = useState(1);
   // Contrarias ya cerradas en este intento (si el registro falla y reintentas, no se cierran dos veces).
   const cerradasRef = useRef<Set<string>>(new Set());
 
@@ -91,6 +99,7 @@ export function ConfirmarEntrada({
     setError(null);
     setCambiada(false);
     setCerrarContraria(contrariasACerrar(objetivo, marco).propias);
+    setApal(apalancamientoPorDefecto(objetivo.tipo === "nueva" ? objetivo.ticker : ""));
     cerradasRef.current = new Set();
   }, [objetivo, marco]);
 
@@ -154,6 +163,8 @@ export function ConfirmarEntrada({
               tp: objetivo.tp,
               setup: objetivo.setup || "-",
               plan_entrada: objetivo.plan,
+              salida_por_partes: objetivo.salidaPorPartes,
+              apalancamiento: apal,
             })
           : await registrarPosicion({
               ...comun,
@@ -191,7 +202,7 @@ export function ConfirmarEntrada({
         objetivo.tipo === "nueva"
           ? `✅ Confirmar entrada en ${ticker}`
           : objetivo.parte == null
-            ? `➕ Añadir acciones a ${ticker}`
+            ? clasePar(ticker) ? `➕ Añadir a ${ticker}` : `➕ Añadir acciones a ${ticker}`
             : `✅ Confirmar parte ${objetivo.parte} de ${objetivo.partes} en ${ticker}`
       }
       size="md"
@@ -215,8 +226,8 @@ export function ConfirmarEntrada({
               checked={cerrarContraria}
               onChange={(e) => setCerrarContraria(e.currentTarget.checked)}
               label={`Cerré mi ${contraria.direccion === "COMPRA" ? "compra" : "venta en corto"} de ${ticker} (${accTexto(
-                aCerrar.reduce((s, p) => s + Number(p.cantidad), 0),
-              )} acc.) a este mismo precio`}
+                aCerrar.reduce((s, p) => s + Number(p.cantidad), 0), ticker,
+              )}${clasePar(ticker) ? "" : " acc."}) a este mismo precio`}
             />
             <Text size="xs" c="dimmed" mt={4}>
               {contrariaDelMarco
@@ -231,8 +242,8 @@ export function ConfirmarEntrada({
             : `Se suma a tu posición de ${ticker} con el mismo Stop.`}
         </Text>
         <SimpleGrid cols={2} spacing="xs">
-          <NumberInput
-            label="Acciones"
+          <CampoCantidad
+            ticker={ticker}
             min={0}
             decimalScale={conDecimales ? 4 : 0}
             value={accionesCampo}
@@ -244,32 +255,44 @@ export function ConfirmarEntrada({
             min={0.01}
             step={0.05}
             decimalScale={2}
-            prefix="$"
+            prefix={textoPrecio(1, ticker).startsWith("$") ? "$" : undefined}
+            {...campoPrecio(ticker, precio)}
             value={precioCampo}
             onChange={setPrecio}
           />
         </SimpleGrid>
         {objetivo.tipo === "nueva" ? (
+          <CampoApalancamiento
+            valor={apal}
+            onChange={setApal}
+            ticker={ticker}
+            precio={precio}
+            sl={objetivo.sl ?? 0}
+            direccion={direccion === "COMPRA" ? "LONG" : "SHORT"}
+            valorUsd={precio * acciones}
+          />
+        ) : null}
+        {objetivo.tipo === "nueva" ? (
           <Text size="xs" c="dimmed">
-            Stop <b>{dinero(objetivo.sl)}</b> · Objetivo <b>{dinero(objetivo.tp)}</b>
+            Stop <b>{dinero(objetivo.sl, ticker)}</b> · Objetivo <b>{dinero(objetivo.tp, ticker)}</b>
             {(() => {
               const total = objetivo.accionesPartes.reduce((s, x) => s + x, 0);
-              return objetivo.partes > 1 || acciones < total ? ` · ${textoPlan(acciones, total)}` : "";
+              return objetivo.partes > 1 || acciones < total ? ` · ${textoPlan(acciones, total, ticker)}` : "";
             })()}
           </Text>
         ) : (
           <Text size="xs" c="dimmed">
-            Quedarás con <b>{accTexto(totalTras)}</b> acciones a un precio medio de{" "}
-            <b>{dinero(medioTras)}</b>.
+            Quedarás con <b>{accTexto(totalTras, ticker)}</b>{clasePar(ticker) ? "" : " acciones"} a un precio medio de{" "}
+            <b>{dinero(medioTras, ticker)}</b>.
             {objetivo.parte != null && typeof objetivo.pos.compradas === "number" && typeof objetivo.pos.total === "number"
-              ? ` ${textoPlan(objetivo.pos.compradas + acciones, objetivo.pos.total)}`
+              ? ` ${textoPlan(objetivo.pos.compradas + acciones, objetivo.pos.total, ticker)}`
               : ""}
           </Text>
         )}
         {pasaDelStop ? (
           <Alert color="orange" variant="light" p="xs">
             <Text size="xs">
-              ⚠️ Ese precio ya ha pasado tu Stop ({dinero(destino?.sl)}): según tu plan tocaría salir, no añadir más.
+              ⚠️ Ese precio ya ha pasado tu Stop ({dinero(destino?.sl, ticker)}): según tu plan tocaría salir, no añadir más.
               Revisa que sea el que te llenaron.
             </Text>
           </Alert>

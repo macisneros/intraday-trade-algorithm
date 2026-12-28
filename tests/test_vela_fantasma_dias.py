@@ -120,7 +120,7 @@ class TestProbabilidad(_ConCalendario):
 
     def test_el_barrido_semanal_trae_porcentajes(self) -> None:
         mercado = self._mercado()
-        ctx = SimpleNamespace(marco="1W", inicio=_t("2026-12-21"), fin=_t("2026-12-24 13:00"), ahora=_t("2026-12-22 20:00"),
+        ctx = SimpleNamespace(tk="SPY", marco="1W", inicio=_t("2026-12-21"), fin=_t("2026-12-24 13:00"), ahora=_t("2026-12-22 20:00"),
                               datos_mtf=mercado, datos_tk=mercado["T0"], real={"close": 500.0})
         b = ba.base(ctx, ctx.inicio, None)
         # Quedan dos sesiones: el 99 % cabe en ±2.58·√2 ATR.
@@ -132,6 +132,23 @@ class TestProbabilidad(_ConCalendario):
         partes, fuera = ba.tramos(b, b.precios, ["ESPERAR"] * len(b.precios), {})
         self.assertAlmostEqual(partes[0].prob + fuera, 1.0)
         self.assertLess(fuera, 0.02)
+
+    def test_la_semana_de_una_cripto_trae_porcentajes_tambien_el_lunes(self) -> None:
+        """Una cripto cotiza los 7 días: un lunes le quedan 6 enteros, que no caben en una semana de bolsa."""
+        rng = np.random.default_rng(5)
+        dias = pd.date_range("2024-12-01", "2026-12-27", tz=NY)
+        velas = pd.date_range("2026-12-17", "2026-12-28", freq="5min", tz=NY, inclusive="left")
+        btc = {
+            "1D": pd.DataFrame({"Close": 90000 + np.cumsum(rng.normal(0, 1000, len(dias))), "ATR": 1000.0}, index=dias),
+            "5m": pd.DataFrame({"Open": 90000.0, "Close": 90000 + rng.normal(0, 50, len(velas)), "ATR": 50.0}, index=velas),
+        }
+        mercado = {**self._mercado(), "BTC-USD": btc}
+        ctx = SimpleNamespace(tk="BTC-USD", marco="1W", inicio=_t("2026-12-28"), fin=_t("2027-01-04"), ahora=_t("2026-12-28 10:00"),
+                              datos_mtf=mercado, datos_tk=btc, real={"close": 90000.0})
+        b = ba.base(ctx, ctx.ahora, 50.0)
+        self.assertIsNotNone(b.rec)
+        partes, fuera = ba.tramos(b, b.precios, ["ESPERAR"] * len(b.precios), {})
+        self.assertAlmostEqual(partes[0].prob + fuera, 1.0)
 
 
 if __name__ == "__main__":

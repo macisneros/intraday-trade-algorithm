@@ -44,6 +44,6 @@ describe('SeccionPreMarket', () => {
       return textos;
     };
     expect(await opciones('Columna de filtro (premarket_scan)')).toEqual(['Ticker', 'Sector', 'Lectura']);
-    expect(await opciones('Columna de orden (premarket_scan)')).toEqual(['Ticker', 'Sector', 'Gap %', 'Vol. Pre', 'Lectura']);
+    expect(await opciones('Columna de orden (premarket_scan)')).toEqual(['Ticker', 'Sector', 'Gap %']);
   });
 });

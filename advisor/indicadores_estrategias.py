@@ -1,6 +1,8 @@
 import numpy as np
 import pandas as pd
 
+from nucleo import pares
+
 
 class IndicadoresEstrategiasMixin:
     """Calcula indicadores técnicos y evalúa estrategias e indicadores por marco."""
@@ -315,7 +317,8 @@ class IndicadoresEstrategiasMixin:
             rvol_vela >= self.rvol_min_ruptura
         )
 
-        if es_swing:
+        # Criptos y divisas no tienen apertura de la bolsa: su ruptura es la del canal también en intradía (`pares.confluencia`).
+        if es_swing or getattr(self, "ruptura_por_canal", False):
             ventana_canal = min(20, len(df_marco) - 1)
             max_canal = (
                 float(df_marco["High"].iloc[-ventana_canal - 1 : -1].max())
@@ -380,7 +383,8 @@ class IndicadoresEstrategiasMixin:
                 e4_sqz = -1
 
         e5_vol = 0
-        if umbral_ruptura_ok and cuerpo_ok:
+        # Sin volumen real (divisas) no vota: solo repetiría el impulso que ya mira E2.
+        if getattr(self, "voto_volumen", True) and umbral_ruptura_ok and cuerpo_ok:
             if cierre > apertura and cierre > cierre_prev and vela_long_ok:
                 e5_vol = 1
             elif cierre < apertura and cierre < cierre_prev and vela_short_ok:
@@ -472,10 +476,15 @@ class IndicadoresEstrategiasMixin:
 
     @classmethod
     def _evaluar_indicadores(
-        cls, df_marco: pd.DataFrame, es_swing: bool = False
+        cls, df_marco: pd.DataFrame, es_swing: bool = False, ticker: str = ""
     ) -> dict:
         if df_marco is None or len(df_marco) < 3:
             return {}
+
+        clase = pares.clase(ticker)
+
+        def _r(precio: float) -> float:
+            return round(precio, 12 if clase else 2)
 
         ultima = df_marco.iloc[-1]
         previa = df_marco.iloc[-2]
@@ -519,12 +528,12 @@ class IndicadoresEstrategiasMixin:
 
         return {
             "Hora_NY": etiqueta_tiempo,
-            "Precio": round(cierre, 2),
+            "Precio": _r(cierre),
             "Volumen": int(ultima["Volume"]),
             "RVOL": round(rvol_val, 2),
-            "VWAP": round(vwap, 2),
-            "EMA_9": round(ema9, 2),
-            "EMA_21": round(ema21, 2),
+            "VWAP": _r(vwap),
+            "EMA_9": _r(ema9),
+            "EMA_21": _r(ema21),
             "SuperTrend": "ALCISTA" if st_dir == 1 else "BAJISTA",
             "BB_%B": round(bb_pct, 2),
             "RSI_Val": round(rsi, 1),
@@ -532,10 +541,10 @@ class IndicadoresEstrategiasMixin:
             "Plus_DI": round(plus_di, 1),
             "Minus_DI": round(minus_di, 1),
             "CMF_Val": round(cmf, 3),
-            "ATR": round(atr_val, 4),
+            "ATR": round(atr_val, 12 if clase else 4),
             "Ext_ATR": round(ext_vwap_atr, 2),
             "Ext_Sigma": round(ext_vwap_sigma, 2),
-            "VWAP_Std": round(vwap_std, 4),
+            "VWAP_Std": round(vwap_std, 12 if clase else 4),
             "CHOP_14": round(chop_14, 1),
             "ER_10": round(er_10, 2),
             "Regimen": regimen,
@@ -560,9 +569,11 @@ class IndicadoresEstrategiasMixin:
             actual = float(df_marco["Close"].iloc[-1])
             return ((actual / base) - 1.0) if base > 0 else 0.0
 
+        # Criptos, divisas y futuros: desde que empieza su propio día (`Dia_Propio`), no a medianoche de NY.
+        col = "Dia_Propio" if "Dia_Propio" in df_marco.columns and df_marco["Dia_Propio"].notna().all() else "Fecha"
         fechas = (
-            df_marco["Fecha"]
-            if "Fecha" in df_marco.columns
+            df_marco[col]
+            if col in df_marco.columns
             else pd.Series(df_marco.index.date, index=df_marco.index)
         )
         hoy = df_marco[fechas == fechas.max()]

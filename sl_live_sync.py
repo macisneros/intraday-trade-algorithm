@@ -5,6 +5,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from nucleo import pares
 from stop_loss_calculator import (
     calcular_ejecucion_trade,
     es_veredicto_accionable,
@@ -211,6 +212,8 @@ def obtener_parametros_sl_activos(params: dict[str, Any] | None = None) -> dict[
         "ratio_rr": float(ratio_rr),
         "exposicion_max_pct": float(exposicion_max_pct),
         "permitir_fraccionadas": bool(permitir_fraccionadas),
+        # ⚖️ Ya no es un ajuste: cada operación lleva el suyo, y en divisas se propone este.
+        "apalancamiento_divisas": pares.APALANCAMIENTO,
         "metodo_sl": metodo_sl,
         "mult_atr_sl": float(mult_atr_sl),
         "piso_sl_pct": float(piso_sl_pct),
@@ -234,6 +237,7 @@ def recalcular_fila_ejecucion(
     orb_low: float | None = None,
     params: dict[str, Any] | None = None,
     capital_disponible: float | None = None,
+    ticker: str = "",
 ) -> dict[str, Any]:
     """Recalcula una fila de ejecución leyendo los valores actuales de los controles."""
     if not es_veredicto_accionable(veredicto):
@@ -273,4 +277,8 @@ def recalcular_fila_ejecucion(
         exposicion_max_pct=sl_cfg["exposicion_max_pct"],
         permitir_fraccionadas=sl_cfg["permitir_fraccionadas"],
         capital_disponible=capital_disponible,
+        ticker=ticker,
+        apalancamiento=sl_cfg["apalancamiento_divisas"],
+        # ⚖️ El elegido para una orden concreta (plan del Radar o de Posiciones); sin él, ninguno.
+        apalancamiento_orden=params.get("apalancamiento_orden") if isinstance(params, dict) else None,
     )

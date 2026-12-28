@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Alert,
   Button,
@@ -29,27 +29,36 @@ import { TarjetaParteEntrada } from './TarjetaParteEntrada';
 import { publicarCondicionesVivas } from './condicionesVivas';
 import { SelectorPortafolio } from './SelectorPortafolio';
 import { noCabeEn } from './portafolioElegible';
+import { nivelesMal, textoNiveles } from './niveles';
 import {
   CONDICIONES_CIERRE_DEFECTO,
   MOTIVOS_CIERRE_DEFECTO,
   fmtPrecio,
+  fmtCuantas,
   fmtQty,
   fmtSignedUsd,
   validarCondicionesCierre,
 } from './formato';
+import { CampoCantidad } from '../util/CampoCantidad';
+import { ahoraNy, motivoFueraDeMercado, cabenPar, cambioUsd, campoPrecio, clasePar, redondearCantidad, redondearPrecio } from '../util/pares';
 
 /** Precio de salida sugerido: al centavo, o con 4 decimales si vale menos de $1. */
-const precioDeSalida = (p: number) => Math.max(0.0001, Number(p.toFixed(p >= 1 ? 2 : 4)));
+const precioDeSalida = (p: number, tk: string) => (clasePar(tk) ? redondearPrecio(p, tk) : Math.max(0.0001, Number(p.toFixed(p >= 1 ? 2 : 4))));
+/** Un precio guardado, tal como sale en su campo. */
+const guardadoEn = (p: number, tk: string) => Number(p.toFixed(clasePar(tk) ? 12 : 4));
 
 const valoresGuardados = (p: DetallePosAbierta) => ({
   id: p.id,
-  px: Number(p.precio_entrada.toFixed(4)),
-  sl: p.sl && p.sl > 0 ? Number(p.sl.toFixed(4)) : 0,
-  tp: p.tp && p.tp > 0 ? Number(p.tp.toFixed(4)) : 0,
-  cantidad: Number(p.cantidad.toFixed(4)),
+  px: guardadoEn(p.precio_entrada, p.ticker),
+  sl: p.sl && p.sl > 0 ? guardadoEn(p.sl, p.ticker) : 0,
+  tp: p.tp && p.tp > 0 ? guardadoEn(p.tp, p.ticker) : 0,
+  cantidad: redondearCantidad(p.cantidad, p.ticker),
   nota: p.nota ?? '',
   portafolio: p.portafolio_id ?? '',
   cond: JSON.stringify({ ...(p.condiciones_cierre ?? CONDICIONES_CIERRE_DEFECTO), marco_eval: '' }),
+  // La entrada viene en hora de Nueva York («2026-12-26T12:57:57-05:00»).
+  fecha: (p.entrada_ts ?? '').slice(0, 10),
+  hora: (p.entrada_ts ?? '').slice(11, 16),
 });
 type ValoresGuardados = ReturnType<typeof valoresGuardados>;
 
@@ -64,6 +73,9 @@ export function GestionPosicionAbierta({
   ocupadoParte = false,
   limiteDiario = null,
   portafolios = [],
+  diasBolsa = null,
+  elegida,
+  onCambiarElegida,
   aviso = null,
   onElegir,
   onEntreParte,
@@ -81,6 +93,11 @@ export function GestionPosicionAbierta({
   ocupadoParte?: boolean;
   limiteDiario?: string | null;
   portafolios?: PortafolioElegible[];
+  /** 🏛️ Festivos y cierres tempranos: la entrada corregida tiene que ser de mercado abierto. */
+  diasBolsa?: { festivos?: string[]; cierres?: Record<string, string> } | null;
+  /** La posición elegida, si la lleva quien la usa (al pulsar su fila en la tabla). */
+  elegida?: string;
+  onCambiarElegida?: (id: string) => void;
   /** El resultado de lo último que se hizo aquí, junto al selector. */
   aviso?: ReactNode;
   /** Al elegir otra posición a mano. */
@@ -91,7 +108,9 @@ export function GestionPosicionAbierta({
   onExito: (mensaje: string, deshacer?: boolean) => void;
   onError: (mensaje: string) => void;
 }) {
-  const [selId, setSelId] = useState<string>('');
+  const [selPropio, setSelPropio] = useState<string>('');
+  const selId = elegida ?? selPropio;
+  const setSelId = useCallback((id: string) => (onCambiarElegida ? onCambiarElegida(id) : setSelPropio(id)), [onCambiarElegida]);
   const pos = useMemo(() => detalles.find((d) => d.id === selId) ?? null, [detalles, selId]);
 
   // Estado de cierre
@@ -117,6 +136,8 @@ export function GestionPosicionAbierta({
   const [qtyEditCampo, setQtyEdit] = useState<number | string>(1);
   const qtyEdit = Number(qtyEditCampo) || 0;
   const [notaEdit, setNotaEdit] = useState<string>('');
+  const [fechaEdit, setFechaEdit] = useState<string>('');
+  const [horaEdit, setHoraEdit] = useState<string>('');
   const [portafolioEdit, setPortafolioEdit] = useState<string>('');
   const [condEdit, setCondEdit] = useState<CondicionesCierre>(CONDICIONES_CIERRE_DEFECTO);
   const [forzarRiesgo, setForzarRiesgo] = useState<boolean>(false);
@@ -128,7 +149,7 @@ export function GestionPosicionAbierta({
     if (selId && !detalles.some((d) => d.id === selId)) {
       setSelId('');
     }
-  }, [detalles, selId]);
+  }, [detalles, selId, setSelId]);
 
   // Lo guardado, tal como lo enseñan los campos. Al guardar solo se manda lo que cambiaste.
   const guardado = useMemo(() => (pos ? valoresGuardados(pos) : null), [pos]);
@@ -143,7 +164,7 @@ export function GestionPosicionAbierta({
     const otra = antes?.id !== guardado.id;
     const cambio = (k: keyof ValoresGuardados) => otra || antes?.[k] !== guardado[k];
     if (otra || (antes && guardado.cantidad < antes.cantidad)) {
-      setPrecioSalida(precioDeSalida(pos.precio_actual ?? pos.precio_entrada));
+      setPrecioSalida(precioDeSalida(pos.precio_actual ?? pos.precio_entrada, pos.ticker));
       precioTocadoRef.current = false;
       setMotivoCerrar('Manual');
       setNotaCerrar(guardado.nota);
@@ -160,6 +181,8 @@ export function GestionPosicionAbierta({
     }
     if (cambio('tp')) setTpEdit(guardado.tp);
     if (cambio('nota')) setNotaEdit(guardado.nota);
+    if (cambio('fecha')) setFechaEdit(guardado.fecha);
+    if (cambio('hora')) setHoraEdit(guardado.hora);
     if (cambio('portafolio')) setPortafolioEdit(guardado.portafolio);
     if (cambio('cond')) {
       setCondEdit(JSON.parse(guardado.cond) as CondicionesCierre);
@@ -177,8 +200,8 @@ export function GestionPosicionAbierta({
   const precioSugerido = nivelTocado || pos?.precio_actual;
   useEffect(() => {
     if (precioTocadoRef.current) return;
-    if (typeof precioSugerido === 'number' && precioSugerido > 0) setPrecioSalida(precioDeSalida(precioSugerido));
-  }, [precioSugerido]);
+    if (typeof precioSugerido === 'number' && precioSugerido > 0) setPrecioSalida(precioDeSalida(precioSugerido, pos?.ticker ?? ''));
+  }, [precioSugerido, pos?.ticker]);
 
   // En Replay (ficticia), al avanzar o retroceder velas el precio sugerido pasa a ser el de la vela nueva,
   // aunque hubieras escrito otro en la vela anterior (pero una recarga en la misma vela no lo pisa).
@@ -186,7 +209,7 @@ export function GestionPosicionAbierta({
     if (!modoReplay) return;
     precioTocadoRef.current = false;
     if (pos?.ficticia && typeof pos.precio_actual === 'number' && pos.precio_actual > 0) {
-      setPrecioSalida(Math.max(0.01, Number(pos.precio_actual.toFixed(2))));
+      setPrecioSalida(clasePar(pos.ticker) ? redondearPrecio(pos.precio_actual, pos.ticker) : Math.max(0.01, Number(pos.precio_actual.toFixed(2))));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modoReplay, replayTsIso]);
@@ -223,12 +246,25 @@ export function GestionPosicionAbierta({
 
   // Un Stop más cerca de la entrada puede ser que lo vas subiendo o que el anterior estaba mal escrito: eso solo lo sabes tú.
   const lado = pos?.direccion === 'SHORT' ? -1 : 1;
+  // Como al guardar: el objetivo, al otro lado de la entrada y del Stop; el Stop, sin pasar el precio de ahora si lo cambias
+  // (puede estar ya en ganancias: breakeven o trailing).
+  const niveles = pos
+    ? nivelesMal({
+        venta: pos.direccion === 'SHORT',
+        entrada: pxEdit,
+        sl: slEdit,
+        tp: tpEdit,
+        apertura: false,
+        actual: guardado && slEdit !== guardado.sl ? pos.precio_actual ?? null : null,
+        ticker: pos.ticker,
+      })
+    : {};
   const slMasCerca = Boolean(guardado && guardado.sl > 0 && slEdit > 0 && (slEdit - guardado.sl) * lado > 1e-9 && (pxEdit - slEdit) * lado > 1e-9);
 
-  const qtyTotal = pos ? Number(pos.cantidad.toFixed(4)) : 0;
-  const esParcial = pos ? qtyCerrar > 0 && qtyCerrar < qtyTotal - 1e-6 : false;
+  const qtyTotal = pos ? redondearCantidad(pos.cantidad, pos.ticker) : 0;
+  const esParcial = pos ? qtyCerrar > 0 && qtyCerrar < qtyTotal - (clasePar(pos.ticker) ? 1e-9 : 1e-6) : false;
   const pnlParcialEst = pos
-    ? (pos.direccion === 'LONG' ? precioSalida - pos.precio_entrada : pos.precio_entrada - precioSalida) * qtyCerrar
+    ? (pos.direccion === 'LONG' ? precioSalida - pos.precio_entrada : pos.precio_entrada - precioSalida) * qtyCerrar * cambioUsd(pos.ticker, precioSalida, pos.cambio_usd)
     : 0;
   const cierreAtipico = Boolean(
     pos && precioSalida > 0 && pos.precio_actual && pos.precio_actual > 0 && Math.abs(precioSalida - pos.precio_actual) / pos.precio_actual > 0.25,
@@ -257,6 +293,20 @@ export function GestionPosicionAbierta({
       : null;
 
   const erroresCond = validarCondicionesCierre(condEdit);
+  // 📅 La entrada no puede estar en el futuro (hora de Nueva York).
+  const [hoyNy, horaNyAhora] = ahoraNy();
+  // Una posición antigua sin fecha guardada no obliga a ponerla para cambiar lo demás.
+  const sinFecha = !fechaEdit && !horaEdit && !guardado?.fecha;
+  const fechaMal = sinFecha
+    ? null
+    : !fechaEdit
+    ? 'Pon la fecha.'
+    : fechaEdit > hoyNy || (fechaEdit === hoyNy && horaEdit > horaNyAhora)
+      ? 'No puede estar en el futuro.'
+      : // Solo si la cambiaste: la que ya tenía no se vuelve a juzgar.
+        pos && (fechaEdit !== guardado?.fecha || horaEdit !== guardado?.hora)
+        ? motivoFueraDeMercado(pos.ticker, fechaEdit, horaEdit, { ...diasBolsa, extendido: Boolean(paramsRiesgo?.horario_extendido) }) || null
+        : null;
   const noCabeNuevo = portafolioEdit !== (pos?.portafolio_id ?? '') && noCabeEn(portafolios.find((p) => p.id === portafolioEdit), pxEdit * qtyEdit);
   const permitirFrac = Boolean(paramsRiesgo?.permitir_fraccionadas);
 
@@ -264,6 +314,8 @@ export function GestionPosicionAbierta({
     if (!pos) return;
     if (frac >= 0.999) {
       setQtyCerrar(qtyTotal);
+    } else if (clasePar(pos.ticker)) {
+      setQtyCerrar(cabenPar(qtyTotal * frac, pos.ticker) || qtyTotal);
     } else if (!permitirFrac && qtyTotal >= 2) {
       setQtyCerrar(Math.max(1, Math.min(Math.floor(qtyTotal), Math.round(qtyTotal * frac))));
     } else {
@@ -274,16 +326,23 @@ export function GestionPosicionAbierta({
   return (
     <Stack gap="xs">
       <Title order={5}>⚙️ Gestionar Posición Abierta</Title>
-      <Select
-        label="Selecciona una posición abierta:"
-        data={opciones}
-        value={selId}
-        onChange={(v) => {
-          setSelId(v ?? '');
-          onElegir?.();
-        }}
-        allowDeselect={false}
-      />
+      {onCambiarElegida ? (
+        // Elegida al pulsar su fila en la tabla: se cierra volviendo a pulsarla.
+        <Text size="sm" fw={600}>
+          {pos?.etiqueta_selector ?? ''}
+        </Text>
+      ) : (
+        <Select
+          label="Selecciona una posición abierta:"
+          data={opciones}
+          value={selId}
+          onChange={(v) => {
+            setSelId(v ?? '');
+            onElegir?.();
+          }}
+          allowDeselect={false}
+        />
+      )}
       {aviso}
 
       {!pos ? (
@@ -340,6 +399,7 @@ export function GestionPosicionAbierta({
                     min={0.0001}
                     step={0.05}
                     decimalScale={4}
+                    {...campoPrecio(pos.ticker, precioSalida || pos.precio_entrada)}
                     value={precioSalidaCampo}
                     onChange={(v) => {
                       setPrecioSalida(v);
@@ -348,8 +408,9 @@ export function GestionPosicionAbierta({
                     }}
                     size="xs"
                   />
-                  <NumberInput
-                    label="Cant. a cerrar"
+                  <CampoCantidad
+                    ticker={pos.ticker}
+                    label={clasePar(pos.ticker) === 'divisa' ? 'Lotes a cerrar' : 'Cant. a cerrar'}
                     min={0.0001}
                     max={qtyTotal}
                     step={qtyTotal >= 2 ? 1 : 0.1}
@@ -368,7 +429,7 @@ export function GestionPosicionAbierta({
                   />
                 </SimpleGrid>
 
-                {qtyTotal > 0.01 ? (
+                {qtyTotal > 0.01 || clasePar(pos.ticker) ? (
                   <Group grow gap="xs">
                     <Button size="xs" variant="default" onClick={() => aplicarFraccion(0.25)}>
                       ✂️ 25%
@@ -387,8 +448,8 @@ export function GestionPosicionAbierta({
 
                 {esParcial ? (
                   <Text size="xs" c="dimmed">
-                    ✂️ <b>Cierre parcial ({Math.round((qtyCerrar / qtyTotal) * 100)}%)</b>: cierras <b>{fmtQty(qtyCerrar)}</b> acc · quedan{' '}
-                    <b>{fmtQty(Math.max(0, qtyTotal - qtyCerrar))}</b> acc abiertas · PnL parcial est.: <b>{fmtSignedUsd(pnlParcialEst)}</b>
+                    ✂️ <b>Cierre parcial ({Math.round((qtyCerrar / qtyTotal) * 100)}%)</b>: cierras <b>{fmtCuantas(qtyCerrar, pos.ticker)}</b> · quedan{' '}
+                    <b>{fmtCuantas(Math.max(0, qtyTotal - qtyCerrar), pos.ticker)}</b> abiertas · PnL parcial est.: <b>{fmtSignedUsd(pnlParcialEst)}</b>
                   </Text>
                 ) : null}
 
@@ -402,12 +463,12 @@ export function GestionPosicionAbierta({
                 {cierreAtipico ? (
                   <Stack gap={6}>
                     <Alert color="orange" variant="light" py={6}>
-                      ⚠️ El precio de salida ({fmtPrecio(precioSalida)}) difiere un <b>{Math.round(desvAtipPct)}%</b> del precio actual de mercado (
-                      {fmtPrecio(pos.precio_actual)}).
+                      ⚠️ El precio de salida ({fmtPrecio(precioSalida, pos.ticker)}) difiere un <b>{Math.round(desvAtipPct)}%</b> del precio actual de mercado (
+                      {fmtPrecio(pos.precio_actual, pos.ticker)}).
                     </Alert>
                     <Checkbox
                       size="xs"
-                      label={`Confirmar cierre a precio atípico (${fmtPrecio(precioSalida)})`}
+                      label={`Confirmar cierre a precio atípico (${fmtPrecio(precioSalida, pos.ticker)})`}
                       checked={confirmAtipico}
                       onChange={(e) => setConfirmAtipico(e.currentTarget.checked)}
                     />
@@ -438,7 +499,7 @@ export function GestionPosicionAbierta({
                     )
                   }
                 >
-                  {esParcial ? `✂️ Cerrar parcial ${pos.ticker} (${fmtQty(qtyCerrar)}/${fmtQty(qtyTotal)})` : `🔒 Cerrar ${pos.ticker}`}
+                  {esParcial ? `✂️ Cerrar parcial ${pos.ticker} (${fmtQty(qtyCerrar, pos.ticker)}/${fmtQty(qtyTotal, pos.ticker)})` : `🔒 Cerrar ${pos.ticker}`}
                 </Button>
               </Stack>
             </Paper>
@@ -449,12 +510,30 @@ export function GestionPosicionAbierta({
                 <Text fw={700} size="sm">
                   ✏️ Ajustar entrada, niveles / Breakeven
                 </Text>
-                <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="xs">
+                <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="xs">
+                  <TextInput
+                    type="date"
+                    label="Fecha entrada (NY)"
+                    value={fechaEdit}
+                    max={ahoraNy()[0]}
+                    onChange={(e) => setFechaEdit(e.currentTarget.value)}
+                    error={fechaMal}
+                    size="xs"
+                  />
+                  <TextInput
+                    type="time"
+                    label="Hora entrada (NY)"
+                    value={horaEdit}
+                    onChange={(e) => setHoraEdit(e.currentTarget.value)}
+                    error={!sinFecha && !horaEdit}
+                    size="xs"
+                  />
                   <NumberInput
                     label="Entrada ($)"
                     min={0.0001}
                     step={0.05}
                     decimalScale={4}
+                    {...campoPrecio(pos.ticker, pxEdit || pos.precio_entrada)}
                     value={pxEditCampo}
                     onChange={setPxEdit}
                     size="xs"
@@ -464,8 +543,11 @@ export function GestionPosicionAbierta({
                     min={0}
                     step={0.05}
                     decimalScale={4}
+                    {...campoPrecio(pos.ticker, pxEdit || pos.precio_entrada)}
                     value={slEditCampo}
                     onChange={setSlEdit}
+                    allowNegative={false}
+                    error={Boolean(niveles.sl)}
                     size="xs"
                   />
                   <NumberInput
@@ -473,12 +555,16 @@ export function GestionPosicionAbierta({
                     min={0}
                     step={0.05}
                     decimalScale={4}
+                    {...campoPrecio(pos.ticker, pxEdit || pos.precio_entrada)}
                     value={tpEditCampo}
                     onChange={setTpEdit}
+                    allowNegative={false}
+                    error={Boolean(niveles.tp)}
                     size="xs"
                   />
-                  <NumberInput
-                    label="Cantidad"
+                  <CampoCantidad
+                    ticker={pos.ticker}
+                    label={clasePar(pos.ticker) === 'divisa' ? 'Lotes' : 'Cantidad'}
                     min={0.0001}
                     step={1}
                     decimalScale={4}
@@ -491,7 +577,7 @@ export function GestionPosicionAbierta({
                 {slMasCerca ? (
                   <Checkbox
                     size="xs"
-                    label={`El Stop de ${fmtPrecio(pos.sl)} estaba mal escrito: medir el +1R desde ${fmtPrecio(slEdit)}`}
+                    label={`El Stop de ${fmtPrecio(pos.sl, pos.ticker)} estaba mal escrito: medir el +1R desde ${fmtPrecio(slEdit, pos.ticker)}`}
                     checked={corrigeSl}
                     onChange={(e) => setCorrigeSl(e.currentTarget.checked)}
                   />
@@ -504,7 +590,8 @@ export function GestionPosicionAbierta({
                   size="xs"
                 />
 
-                {pos.ficticia ? null : (
+                {/* ⚖️ Una apalancada no puede ser de un portafolio guardado (son sin apalancar). */}
+                {pos.ficticia || (pos.apalancamiento ?? 1) > 1 ? null : (
                   <SelectorPortafolio
                     portafolios={portafolios}
                     ticker={pos.ticker}
@@ -545,6 +632,11 @@ export function GestionPosicionAbierta({
                   onGuardada={(m) => onExito(m)}
                 />
 
+                {niveles.sl || niveles.tp ? (
+                  <Text size="xs" c="orange" data-testid="niveles-mal">
+                    {textoNiveles(niveles)}
+                  </Text>
+                ) : null}
                 <Checkbox
                   size="xs"
                   label="Forzar actualización superando límites de Gestión de Riesgo / Capital"
@@ -566,7 +658,7 @@ export function GestionPosicionAbierta({
                   <Button
                     size="xs"
                     loading={ocupado}
-                    disabled={erroresCond.length > 0 || pxEdit <= 0 || qtyEdit <= 0 || noCabeNuevo}
+                    disabled={erroresCond.length > 0 || Boolean(niveles.sl || niveles.tp) || pxEdit <= 0 || qtyEdit <= 0 || noCabeNuevo || Boolean(fechaMal) || (!sinFecha && !horaEdit)}
                     onClick={() =>
                       void ejecutar(() =>
                         editarPosicionAbierta(pos.id, {
@@ -575,6 +667,7 @@ export function GestionPosicionAbierta({
                           tp: tpEdit !== guardado?.tp ? tpEdit || null : undefined,
                           cantidad: qtyEdit !== guardado?.cantidad ? qtyEdit : undefined,
                           tenia: pos.cantidad,
+                          entrada_ts: fechaEdit !== guardado?.fecha || horaEdit !== guardado?.hora ? `${fechaEdit}T${horaEdit}` : undefined,
                           nota: notaEdit !== guardado?.nota ? notaEdit : undefined,
                           condiciones_cierre:
                             JSON.stringify({ ...condEdit, marco_eval: '' }) !== guardado?.cond ? { ...condEdit, marco_eval: '' } : undefined,
@@ -636,7 +729,7 @@ export function GestionPosicionAbierta({
                     <Group gap="xs" wrap="wrap">
                       {pos.niveles_trailing.map((n) => {
                         const icono = n.bloquea_ganancia ? '🔒' : '📈';
-                        const partes = [`Mover SL a ${fmtPrecio(n.sl)} (${n.etiqueta})`];
+                        const partes = [`Mover SL a ${fmtPrecio(n.sl, pos.ticker)} (${n.etiqueta})`];
                         if (n.r_protegido !== null) partes.push(`${n.r_protegido >= 0 ? '+' : ''}${n.r_protegido.toFixed(2)}R`);
                         if (n.pnl_protegido_usd !== null) {
                           partes.push(
@@ -662,7 +755,7 @@ export function GestionPosicionAbierta({
                                 )
                               }
                             >
-                              {icono} {n.etiqueta} · {fmtPrecio(n.sl)}
+                              {icono} {n.etiqueta} · {fmtPrecio(n.sl, pos.ticker)}
                             </Button>
                           </Tooltip>
                         );

@@ -3,7 +3,9 @@ import { ActionIcon, Badge, Button, Group, Loader, NumberInput, Paper, Slider, S
 import { obtenerVelaFantasma } from '../api/cliente';
 import type { VelaFantasmaResponse } from '../api/tipos';
 import { BarridoFantasma, type SeguirVivo } from './BarridoFantasma';
+import { hayBarridoPedido, olvidarBarridoPedido } from './marcosBarrido';
 import { esMarcoDias, type VelaSupuesta } from './formato';
+import { clasePar, decimalesPrecio, pasoPrecio, redondearPrecio, textoPrecio } from '../util/pares';
 
 const SEGUIR_MS = 10_000;
 
@@ -37,17 +39,21 @@ interface Props {
 }
 
 const conf = (n: number | null) => (n === null ? '' : ` (${n.toFixed(1)})`);
-const redondo = (n: number) => Math.round(n * 100) / 100;
 
 /** 👻 Tú pones el cierre; el resto de la vela en curso lo trae Yahoo. Muestra el veredicto que daría. No guarda nada. */
 export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, onResultado, verOficial, onCerrar, barridoAuto = 0, onQuitarBarridoAuto, seguir = null, ajustes = 0 }: Props) {
+  const esPar = clasePar(ticker) !== '';
+  const redondo = (n: number) => (esPar ? redondearPrecio(n, ticker) : Math.round(n * 100) / 100);
+  const enTexto = (n: number) => (esPar ? textoPrecio(n, ticker) : `$${n.toFixed(2)}`);
   // Lo último que contestó la API: la vela en curso y el veredicto.
   const [res, setRes] = useState<VelaFantasmaResponse | null>(null);
   // Precio que pusiste tú; null = sigue el de Yahoo.
   const [cierre, setCierre] = useState<number | null>(null);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [barridoAMano, setBarridoAMano] = useState(false);
+  // Abierto solo si se llegó a este marco con «↗ Ir a…» desde el barrido de otro.
+  const [barridoAMano, setBarridoAMano] = useState(() => hayBarridoPedido(ticker));
+  useEffect(() => olvidarBarridoPedido(), []);
   // En ⏪ Replay no: la vela ya no se mueve.
   const barrido = !enReplay && (barridoAMano || barridoAuto > 0);
   const barridoRef = useRef(barrido);
@@ -133,10 +139,14 @@ export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, on
   useEffect(() => () => onVela(null), [onVela]);
 
   const disponible = Boolean(res?.disponible && real && precio !== null);
-  const margen = Math.max((res?.atr ?? 0) * 2, (real?.close ?? 0) * 0.002, 0.05);
+  const margen = Math.max((res?.atr ?? 0) * 2, (real?.close ?? 0) * 0.002, esPar ? 0 : 0.05);
   const centro = res?.ultimo_cierre ?? real?.close ?? 0;
-  const paso = Math.max(0.01, redondo(margen / 40));
-  const alDia = typeof res?.cierre === 'number' && precio !== null && Math.abs(res.cierre - precio) < 0.005;
+  /** Lo mínimo que se mueve su precio: un centavo en la bolsa. */
+  const minimo = pasoPrecio(centro, ticker);
+  // Un paso, con los decimales del precio y no con los suyos.
+  const pasoDe = (n: number) => Math.max(minimo, Number(n.toFixed(decimalesPrecio(centro, ticker))));
+  const paso = pasoDe(margen / 40);
+  const alDia = typeof res?.cierre === 'number' && precio !== null && Math.abs(res.cierre - precio) < minimo / 2;
 
   const listo = alDia && !cargando;
   useEffect(() => {
@@ -161,14 +171,14 @@ export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, on
                   size="xs"
                   w={96}
                   hideControls
-                  decimalScale={2}
-                  min={0.01}
-                  prefix="$"
+                  decimalScale={decimalesPrecio(centro, ticker)}
+                  min={minimo}
+                  prefix={enTexto(1).startsWith('$') ? '$' : undefined}
                   aria-label="Cierre de la vela fantasma"
                   value={precio!}
                   onChange={(x) => {
                     // A medio teclear («3», «34»…) el número aún no es un precio de este activo: se ignora.
-                    if (typeof x === 'number' && Math.abs(x - precio!) >= 0.005 && Math.abs(x / centro - 1) <= 0.2) mover(x);
+                    if (typeof x === 'number' && Math.abs(x - precio!) >= minimo / 2 && Math.abs(x / centro - 1) <= 0.2) mover(x);
                   }}
                 />
                 <ActionIcon variant="default" size="md" aria-label="Subir el cierre" onClick={() => mover(precio! + paso)}>
@@ -181,10 +191,10 @@ export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, on
                 size="sm"
                 min={redondo(Math.min(rango?.desde ?? centro - margen, precio!))}
                 max={redondo(Math.max(rango?.hasta ?? centro + margen, precio!))}
-                step={0.01}
+                step={minimo}
                 value={precio!}
                 onChange={mover}
-                label={(x) => `$${x.toFixed(2)}`}
+                label={enTexto}
                 thumbLabel="Mover el cierre"
               />
               {cierre !== null ? (
@@ -249,7 +259,7 @@ export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, on
         {disponible && ((res!.sl !== null && res!.tp !== null) || (verOficial && res!.veredicto_actual)) ? (
           <Text size="xs" c="dimmed" style={{ opacity: listo ? 1 : 0.45 }}>
             {[
-              res!.sl !== null && res!.tp !== null ? `Si cierra ahí: Stop $${res!.sl.toFixed(2)} · Objetivo $${res!.tp.toFixed(2)}` : '',
+              res!.sl !== null && res!.tp !== null ? `Si cierra ahí: Stop ${enTexto(res!.sl)} · Objetivo ${enTexto(res!.tp)}` : '',
               verOficial && res!.veredicto_actual ? `${esMarcoDias(marco) ? 'En el Radar ahora' : 'Con la última vela cerrada'}: ${res!.veredicto_actual}${conf(res!.confluencia_actual)}` : '',
             ]
               .filter(Boolean)
@@ -266,7 +276,7 @@ export function PanelVelaFantasma({ ticker, marco, version, enReplay, onVela, on
             key={barridoAuto}
             ticker={ticker}
             marco={marco}
-            sugerido={{ desde: redondo(precio! - margen), hasta: redondo(precio! + margen), paso: Math.max(0.01, redondo(margen / 10)) }}
+            sugerido={{ desde: redondo(precio! - margen), hasta: redondo(precio! + margen), paso: pasoDe(margen / 10) }}
             automatico={res!.rango_barrido ?? null}
             vela={res!.time}
             precio={precio!}

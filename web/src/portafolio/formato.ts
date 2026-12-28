@@ -1,4 +1,4 @@
-import type { ColumnaRadar, PortafolioResponse } from '../api/tipos';
+import type { FilaRadar, ColumnaRadar, PortafolioResponse } from '../api/tipos';
 import { formatearCelda } from '../radar/formato';
 
 const FORMATOS: Record<string, string> = {
@@ -70,9 +70,9 @@ export const AYUDAS: Record<string, string> = {
     'que tienes guardado en ella (capital, riesgo por operación y Stop).',
   'Peso óptimo': 'Parte del dinero que toca al activo según el objetivo elegido.',
   Tienes:
-    'Parte del portafolio que ya tienes en este activo, a su precio de ahora y contando el dinero que queda por poner. Solo cuentan las posiciones de este portafolio: las que apuntas con «📝 Registrar compras» y las que le enlazas.',
+    'Parte del portafolio que ya tienes en este activo, a su precio de ahora y contando el dinero que queda por poner; delante, lo que pagaste por ello, para compararlo con «Monto $», y el % entre paréntesis. Solo cuentan las posiciones de este portafolio: las que apuntas con «📝 Registrar compras» y las que le enlazas.',
   'Qué hacer':
-    'Qué comprar o vender, al precio de ahora, para tener el peso que guardaste del capital del portafolio. Las compras se ajustan al dinero que de verdad queda por invertir: si no llega para todas, suben al vender lo que sobra; **No alcanza todavía** es que a ese activo no le toca nada hasta entonces. Solo avisa si te alejas más de 5 puntos (o de una cuarta parte del peso, si es pequeño): ajustar por menos cuesta más de lo que aporta. **Vendiste** (o **Recompraste**): saliste de esas acciones, por el Stop o por tu cuenta, y no te pide volver a entrar; si vuelves a comprar, lo tiene en cuenta otra vez. **Sobra** es una posición suya de un activo al que el reparto no le da dinero. No abre ni cierra nada.',
+    'Qué comprar o vender, al precio de ahora, para tener el peso que guardaste del capital del portafolio. Con acciones fraccionadas solo dice el dinero: pasa el ratón por encima para ver cuántas son. Las compras se ajustan al dinero que de verdad queda por invertir: si no llega para todas, suben al vender lo que sobra; **No alcanza todavía** es que a ese activo no le toca nada hasta entonces. Solo avisa si te alejas más de 5 puntos (o de una cuarta parte del peso, si es pequeño): ajustar por menos cuesta más de lo que aporta. **Vendiste** (o **Recompraste**): saliste de esas acciones, por el Stop o por tu cuenta, y no te pide volver a entrar; con «Volver a comprar», o al cambiar sus partes, lo propone otra vez. **Sobra** es una posición suya de un activo al que el reparto no le da dinero. No abre ni cierra nada.',
   'Monto $': 'Dinero que le toca, según su peso, del capital del portafolio.',
   'Aporte al riesgo': 'Parte de los vaivenes del portafolio óptimo que viene de este activo. En negativo, los reduce.',
   'Rend. anual': 'Rendimiento medio al año en el histórico, sin comisiones. En una VENTA es positivo si el activo bajó.',
@@ -169,11 +169,16 @@ export function avisosPortafolio(datos: PortafolioResponse): string[] {
   const r = datos.resumen;
   if (!r || !(r.n_activos ?? 0)) return [];
   const avisos: string[] = [];
-  const nSec = (r.sectores_cubiertos ?? []).length;
+  const grupos = r.sectores_cubiertos ?? [];
+  const nSec = grupos.length;
+  // El oro o las criptos también reparten, pero no son un sector.
+  const conOtros = grupos.some((g) => OTROS_TIPOS.includes(g));
   if (nSec < 3) {
     avisos.push(
       nSec
-        ? `Solo ${nSec} ${nSec === 1 ? 'sector' : 'sectores'}: la diversificación es baja.`
+        ? conOtros
+          ? `Solo ${grupos.join(' y ')}: la diversificación es baja.`
+          : `Solo ${nSec} ${nSec === 1 ? 'sector' : 'sectores'}: la diversificación es baja.`
         : 'Ningún sector: los activos elegidos son índices o no tienen sector.',
     );
   }
@@ -181,4 +186,15 @@ export function avisosPortafolio(datos: PortafolioResponse): string[] {
     avisos.push(`**${s}** concentra el ${Math.round((r.pct_por_sector ?? {})[s] ?? 0)}% del riesgo si arriesgas lo mismo en cada activo.`);
   }
   return avisos;
+}
+
+/** Lo que no son acciones de empresas: cada uno es un tipo de activo y no un sector (los nombres, como en `portafolio_sectores.py`). */
+const OTROS_TIPOS = ['Índices', 'Materias primas', 'Bonos', 'Cripto'];
+export const N_TIPOS = OTROS_TIPOS.length + 1;
+
+/** Sectores de empresas y tipos de activo de esas filas, sin repetir. Lo que aún no tiene sector conocido no cuenta. */
+export function sectoresYTipos(filas: FilaRadar[]): { sectores: string[]; tipos: string[] } {
+  const todos = [...new Set(filas.map((f) => String(f.Sector ?? '')))].filter((s) => s && s !== 'Sin sector').sort((a, b) => a.localeCompare(b, 'es'));
+  const sectores = todos.filter((s) => !OTROS_TIPOS.includes(s));
+  return { sectores, tipos: [...(sectores.length ? ['Acciones'] : []), ...OTROS_TIPOS.filter((s) => todos.includes(s))] };
 }

@@ -10,6 +10,7 @@ import {
   NumberInput,
   Pagination,
   Paper,
+  SegmentedControl,
   Select,
   SimpleGrid,
   Stack,
@@ -18,6 +19,8 @@ import {
   TextInput,
   Title,
   Tooltip,
+  ActionIcon,
+  Modal,
 } from '@mantine/core';
 import {
   cerrarMasivoEodApi,
@@ -28,6 +31,7 @@ import {
   ignorarAlertaPosicion,
   moverSlBreakevenApi,
   aplicarTrailingSlApi,
+  obtenerPosicionesEnVivo,
   obtenerVistaPosiciones,
   terminarEntradaApi,
   registrarPosicion,
@@ -55,10 +59,10 @@ import { renderAyuda } from '../radar/AyudaMarkdown';
 import { MenuTabla } from '../tablas/MenuTabla';
 import { POR_SECTOR } from '../sectores/sectores';
 import { COL_SECTOR, useSectorEnMenu } from '../sectores/useSectorEnMenu';
-import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
 import { AnalisisDiario } from './AnalisisDiario';
 import { CurvaGanancia } from './CurvaGanancia';
+import { MovimientosDiario } from './MovimientosDiario';
 import { DiarioEdicion } from './DiarioEdicion';
 import { GestionPosicionAbierta } from './GestionPosicionAbierta';
 import { RegistrarPosicion } from './RegistrarPosicion';
@@ -82,11 +86,17 @@ import {
 } from './formato';
 import { PortafoliosCerrados } from './PortafoliosCerrados';
 import { usePagina } from '../util/usePagina';
+import { usePersistente } from '../util/usePersistente';
+import { CampoCantidad } from '../util/CampoCantidad';
+import { campoPrecio, clasePar, nombreTamano, textoCantidadPar } from '../util/pares';
+import { usePestanaActiva, useRecargaVisible } from '../util/pestanaActiva';
 
 const CLAVE_PREFS = 'warren.posiciones';
 const CLAVE_TAM_CERRADAS = 'warren.pag.diario_cerradas';
 const TAMANOS_CERRADAS = ['5', '10', '25', '50'];
 const REFRESCO_MS = 60_000;
+// Yahoo cambia el precio cada ~12 s (lo mismo que «Precio en vivo» de Gráfico).
+const PRECIO_EN_VIVO_MS = 13_000;
 
 function leerTamanoCerradas(): string {
   try {
@@ -97,10 +107,12 @@ function leerTamanoCerradas(): string {
   }
   return '10';
 }
-const COLOR_ALERTA = { error: 'red', success: 'teal', warning: 'orange' } as const;
+const COLOR_ALERTA = { error: 'red', success: 'teal', warning: 'orange', } as const;
 /** Dónde sale el aviso de lo que se acaba de hacer: donde lo hiciste, para verlo sin subir. */
 type Sitio = 'arriba' | 'gestion';
-const COLOR_FEEDBACK = { success: 'teal', info: 'blue', warning: 'orange', error: 'red' } as const;
+const COLOR_FEEDBACK = { success: 'teal', info: 'blue', warning: 'orange', error: 'red', } as const;
+
+const esTexto = (v: unknown): v is string => typeof v === 'string';
 
 function filtrosIniciales(): FiltrosDiario {
   try {
@@ -170,7 +182,7 @@ function TarjetaSalidaEscalonada({
   const [accionesCampo, setAcciones] = useState<number | string>(aviso.acciones_vender);
   const acciones = Number(accionesCampo) || 0;
   useEffect(() => setAcciones(aviso.acciones_vender), [aviso.id, aviso.nivel, aviso.acciones_vender]);
-  const accTxt = Number(acciones.toFixed(4)).toString();
+  const accTxt = clasePar(aviso.ticker) ? textoCantidadPar(acciones, aviso.ticker) : Number(acciones.toFixed(4)).toString();
   const cierraTodo = acciones >= aviso.cantidad - 1e-6;
   const rTxt = typeof aviso.r_actual === 'number' ? ` (va ${aviso.r_actual >= 0 ? '+' : ''}${aviso.r_actual.toFixed(2)}R)` : '';
   const es2r = aviso.nivel === '2R';
@@ -187,9 +199,10 @@ function TarjetaSalidaEscalonada({
       </Alert>
       <SimpleGrid cols={{ base: 1, sm: 4 }} spacing="xs" style={{ alignItems: 'end' }}>
         {aviso.acciones_vender > 0 ? (
-          <NumberInput
+          <CampoCantidad
+            ticker={aviso.ticker}
             size="xs"
-            label="Acciones que cierras"
+            label={clasePar(aviso.ticker) ? `${nombreTamano(aviso.ticker)} que cierras` : 'Acciones que cierras'}
             min={0}
             max={aviso.cantidad}
             decimalScale={4}
@@ -204,6 +217,7 @@ function TarjetaSalidaEscalonada({
             min={0.01}
             step={0.05}
             decimalScale={2}
+            {...campoPrecio(aviso.ticker, precio)}
             value={precioCampo}
             onChange={setPrecio}
           />
@@ -275,6 +289,7 @@ function TarjetaAlertaSalida({
             min={0.01}
             step={0.05}
             decimalScale={2}
+            {...campoPrecio(alerta.ticker, precio)}
             value={precioCampo}
             onChange={setPrecio}
           />
@@ -282,8 +297,7 @@ function TarjetaAlertaSalida({
             size="xs"
             loading={ocupado}
             disabled={precio <= 0}
-            onClick={() => onCerrar(alerta, precio)}
-          >
+            onClick={() => onCerrar(alerta, precio)}>
             ✅ Confirmar cierre por {alerta.motivo_sugerido}
           </Button>
           <Tooltip label={alerta.ayuda_ignorar} multiline w={300}>
@@ -297,27 +311,35 @@ function TarjetaAlertaSalida({
   );
 }
 
-/** Ya se filtran arriba del Diario (periodo, ticker, tipo, sector y motivo), que además cambia tarjetas, curva y CSV. */
-const FILTROS_DE_ARRIBA = ['Salida NY', 'Ticker', 'Tipo', COL_SECTOR, 'Motivo'];
-
 const columnasMenu = (filas: { fila: Record<string, unknown> }[] | undefined) =>
   Object.keys(filas?.[0]?.fila ?? {}).map((c) => ({ id: c, etiqueta: c }));
+
+/** Del Diario: el marco sirve para filtrar y ordenar, no para mirarlo fila por fila. */
+const SOLO_EN_EL_MENU = ['Marco'];
 
 /** Tabla con celdas ya formateadas por la API y sus colores, con selección múltiple opcional (el orden va por su menú). */
 function TablaPos({
   filas,
   ayudas = {},
   etiqueta,
+  ocultas = [],
   seleccionadas,
   onCambiarSeleccion,
+  activa,
+  onPulsarFila,
 }: {
-  filas: { fila: Record<string, unknown>; estilos: Record<string, string>; id?: string }[];
+  filas: { fila: Record<string, unknown>; estilos: Record<string, string>; id?: string; }[];
   ayudas?: Record<string, string>;
   etiqueta: string;
+  /** Columnas que no se enseñan (su menú sí las puede filtrar). */
+  ocultas?: readonly string[];
   seleccionadas?: string[];
   onCambiarSeleccion?: (ids: string[]) => void;
+  /** La fila abierta (resaltada) y qué hacer al pulsar una. */
+  activa?: string | null;
+  onPulsarFila?: (id: string) => void;
 }) {
-  const columnas = filas.length ? Object.keys(filas[0].fila) : [];
+  const columnas = filas.length ? Object.keys(filas[0].fila).filter((c) => !ocultas.includes(c)) : [];
   const seleccionable = Boolean(seleccionadas && onCambiarSeleccion);
   const setSel = useMemo(() => new Set(seleccionadas ?? []), [seleccionadas]);
   const idsVista = useMemo(() => filas.map((f) => f.id).filter((id): id is string => Boolean(id)), [filas]);
@@ -336,7 +358,12 @@ function TablaPos({
                   aria-label={`Seleccionar todas en ${etiqueta}`}
                   checked={todasSel}
                   indeterminate={algunaSel}
-                  onChange={(e) => onCambiarSeleccion?.(e.currentTarget.checked ? idsVista : [])}
+                  // Solo las de esta página: las marcadas en otras se quedan como estaban.
+                  onChange={(e) =>
+                    onCambiarSeleccion?.(
+                      e.currentTarget.checked ? [...new Set([...(seleccionadas ?? []), ...idsVista])] : (seleccionadas ?? []).filter((id) => !idsVista.includes(id)),
+                    )
+                  }
                 />
               </Table.Th>
             ) : null}
@@ -360,9 +387,14 @@ function TablaPos({
           {filas.map((f, i) => {
             const idFila = f.id;
             return (
-              <Table.Tr key={idFila ?? i}>
+              <Table.Tr key={idFila ?? i}
+                className={onPulsarFila && idFila ? `fila-pulsable${idFila === activa ? ' fila-activa' : ''}` : undefined}
+                onClick={onPulsarFila && idFila ? () => onPulsarFila(idFila) : undefined}
+                aria-selected={onPulsarFila && idFila ? idFila === activa : undefined}
+              >
                 {seleccionable ? (
-                  <Table.Td>
+                  // La casilla es para borrar: no abre ni cierra la fila.
+                  <Table.Td onClick={(e) => e.stopPropagation()}>
                     {idFila ? (
                       <Checkbox
                         size="xs"
@@ -482,11 +514,18 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   const [cargando, setCargando] = useState(true);
   const [lecturas, setLecturas] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{ nivel: 'success' | 'info' | 'warning' | 'error'; mensaje: string; en: Sitio; deshacer?: boolean } | null>(null);
+  const [feedback, setFeedback] = useState<{ nivel: 'success' | 'info' | 'warning' | 'error'; mensaje: string; en: Sitio; deshacer?: boolean; titulo?: string; datos?: string; } | null>(null);
   const [ocupadoAccion, setOcupadoAccion] = useState(false);
 
   // Selección para borrar abiertas en lote
   const [idsAbSel, setIdsAbSel] = useState<string[]>([]);
+  // ⚙️ La posición abierta cuya gestión se ve, justo debajo de la tabla: se abre y se cierra pulsando su fila.
+  const [posGestion, setPosGestion] = useState<string>('');
+  // ➕ Pop-up de «Registrar Nueva Posición», que se abre con el «+» junto al título de las abiertas.
+  const [nuevaAbierta, setNuevaAbierta] = useState(false);
+  // 📒 Cerradas: la pulsada se edita debajo de la tabla; las marcadas con su casilla se borran o editan a la vez.
+  const [cerradaElegida, setCerradaElegida] = useState<string | null>(null);
+  const [cerradasMarcadas, setCerradasMarcadas] = useState<string[]>([]);
   const [confirmarBorrarAb, setConfirmarBorrarAb] = useState(false);
   const [menuAbiertas, setMenuAbiertas] = useEstadoMenuTabla('pos_abiertas');
   const [menuCerradas, setMenuCerradas] = useEstadoMenuTabla('pos_cerradas');
@@ -498,6 +537,32 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
 
   const [pagCerr, setPagCerr] = usePagina('diario_cerradas');
   const [tamCerr, setTamCerr] = useState(leerTamanoCerradas);
+  // Qué tabla del Diario se ve: la de operaciones o la de portafolios cerrados. Se recuerda, y también el portafolio.
+  const [tablaDiario, setTablaDiario] = usePersistente('warren.posiciones.tabla', 'operaciones', esTexto);
+  // En la de portafolios siempre hay uno elegido (el primero, mientras no pulses otro) y todo lo de encima es solo suyo, entero:
+  // los filtros son de la de operaciones, y la esperan como estaban.
+  const [portafolioPulsado, setPortafolioPulsado] = usePersistente('warren.posiciones.portafolio', '', esTexto);
+  const cerrados = datos?.diario?.portafolios_cerrados ?? [];
+  const verPortafolios = tablaDiario === 'portafolios' && cerrados.length > 0;
+  // 💵 Depósitos, retiros y ajustes de la cuenta: su propia vista, sin los filtros ni la tabla de operaciones.
+  const verMovimientos = tablaDiario === 'movimientos';
+  // Cualquiera, tenga operaciones o no: sin ellas, sus tarjetas salen a cero.
+  const portafolioVisto = (cerrados.find((f) => f.id === portafolioPulsado) ?? cerrados[0])?.id ?? '';
+  const nombreVisto = cerrados.find((f) => f.id === portafolioVisto)?.nombre ?? '';
+  // Al abrir la página aún no se sabe cuáles hay: se pide ya el que mirabas, para que no salga antes lo de operaciones.
+  const alAbrir = tablaDiario === 'portafolios' && portafolioPulsado ? portafolioPulsado : null;
+  const portafolioPedido = datos ? (verPortafolios ? portafolioVisto : null) : alAbrir;
+  const pedidos = useMemo(
+    () =>
+      portafolioPedido === null
+        ? filtros
+        : {
+            ...FILTROS_DIARIO_DEFECTO,
+            portafolio: portafolioPedido,
+            memoria: true,
+          },
+    [portafolioPedido, filtros],
+  );
   const [syncCondToken, setSyncCondToken] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
   // Petición en curso: una recarga automática no la corta (en Replay, un instante nuevo tarda unos segundos).
@@ -529,7 +594,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
       enCursoRef.current = true;
       if (!silencioso) setCargando(true);
       try {
-        const r = await obtenerVistaPosiciones(filtros, ctrl.signal, silencioso && !cortar);
+        const r = await obtenerVistaPosiciones(pedidos, ctrl.signal, silencioso && !cortar);
         if (!ctrl.signal.aborted) {
           setDatos(r);
           setLecturas((n) => n + 1);
@@ -551,7 +616,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
         if (!ctrl.signal.aborted) setCargando(false);
       }
     },
-    [filtros],
+    [pedidos],
   );
 
   useEffect(() => {
@@ -560,23 +625,67 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
       abortRef.current?.abort();
     };
   }, [cargar]);
+
+  // ⚡ Las abiertas reales, con el precio de ahora cada 13 s (como «Precio en vivo» de Gráfico), solo con la pestaña a la vista.
+  const pestanaActiva = usePestanaActiva();
+  const hayReales = Boolean(datos && !datos.modo_replay && datos.abiertas.some((a) => a.fila.Tipo === 'Real'));
+  useEffect(() => {
+    if (!pestanaActiva || !hayReales) return;
+    let ctrl: AbortController | null = null;
+    const pedir = async () => {
+      if (document.hidden || enCursoRef.current) return;
+      ctrl?.abort();
+      const c = new AbortController();
+      ctrl = c;
+      try {
+        const r = await obtenerPosicionesEnVivo(c.signal);
+        if (c.signal.aborted) return;
+        setDatos((d) =>
+          d
+            ? {
+                ...d,
+                abiertas: d.abiertas.map((a) => {
+                  const v = r.filas[a.id];
+                  if (!v) return a;
+                  const estilos = Object.fromEntries(Object.entries(a.estilos ?? {}).filter(([k]) => !['PnL $', 'PnL %', 'R'].includes(k)));
+                  return {
+                    ...a,
+                    fila: { ...a.fila, ...v.fila },
+                    estilos: { ...estilos, ...v.estilos },
+                  };
+                }),
+              }
+            : d,
+        );
+      } catch {
+        // Sin respuesta: se queda el último precio, y la recarga de cada minuto lo pone al día.
+      }
+    };
+    const id = window.setInterval(() => void pedir(), PRECIO_EN_VIVO_MS);
+    return () => {
+      window.clearInterval(id);
+      ctrl?.abort();
+    };
+  }, [pestanaActiva, hayReales]);
+  // Oculta, no recarga sola: al volver a ella, una vez.
+  const siVisible = useRecargaVisible(() => void cargar(true, true));
   useEffect(() => {
     if (!autoRefresh) return;
-    const id = window.setInterval(() => void cargar(true), REFRESCO_MS);
+    const id = window.setInterval(() => siVisible(() => void cargar(true)), REFRESCO_MS);
     return () => window.clearInterval(id);
-  }, [cargar, autoRefresh]);
+  }, [cargar, autoRefresh, siVisible]);
   useEventosWs({
     onCuadroActualizado: () => {
-      if (autoRefresh) void cargar(true);
+      if (autoRefresh) siVisible(() => void cargar(true));
     },
   });
   // Posición registrada o cambiada desde otra pestaña: al día sin esperar al auto-refresco. Se corta la recarga en curso, si
   // la hay: puede traer aún las de antes.
   useEffect(() => {
-    const onPosiciones = () => void cargar(true, true);
+    const onPosiciones = () => siVisible(() => void cargar(true, true));
     window.addEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
     return () => window.removeEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
-  }, [cargar]);
+  }, [cargar, siVisible]);
   useEffect(() => {
     if (!versionAjustes) return;
     pendienteSyncCondRef.current = true;
@@ -767,10 +876,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
     () => vistaDiario(d?.filas ?? [], sectorCerradas.reglas(menuCerradas), sectorCerradas.de),
     [d, menuCerradas, sectorCerradas],
   );
-  const detallesEnTabla = useMemo(
-    () => cerradasVista.map((f) => f.detalle).filter((det): det is DetallePosCerrada => Boolean(det)),
-    [cerradasVista],
-  );
+  const detallesEnTabla = useMemo(() => cerradasVista.map((f) => f.detalle).filter((det): det is DetallePosCerrada => Boolean(det)), [cerradasVista]);
   const valorCerrada = useCallback(
     (f: FilaPos, col: string) => (col === COL_SECTOR ? sectorCerradas.de(f.fila.Ticker) : f.fila[col]),
     [sectorCerradas],
@@ -780,6 +886,15 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   const pagSegura = Math.min(pagCerr, totalPag);
   const filasPag: FilaPos[] = cerradasVista.slice((pagSegura - 1) * porPag, pagSegura * porPag);
   const opcionesPortafolio = d?.opciones_portafolios ?? [];
+  // Un portafolio guardado en el filtro que ya no está entre las opciones (cerrado sin operaciones, borrado…) no se ve en el
+  // selector, que enseña «Todas las operaciones», pero seguía filtrando y escondía todas: se olvida.
+  const portafolioPerdido = Boolean(
+    d && portafolioPedido === null && filtros.portafolio && !opcionesPortafolio.some((o) => o.value === filtros.portafolio),
+  );
+  useEffect(() => {
+    if (portafolioPerdido) cambiar({ portafolio: '' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [portafolioPerdido]);
   const opcionesTickers = useMemo(() => [...new Set([...(d?.opciones_tickers ?? []), ...filtros.tickers])].sort(), [d, filtros.tickers]);
   const cacheCtx = useTickerCache();
   const tickersCacheVivos =
@@ -799,7 +914,8 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
     [datos],
   );
   const colsMenuAbiertas = useMemo(
-    () => (datos?.abiertas.length ? Object.keys(datos.abiertas[0].fila).map((k) => ({ id: k, etiqueta: k })) : []),
+    () =>
+      datos?.abiertas.length ? Object.keys(datos.abiertas[0].fila).map((k) => ({ id: k, etiqueta: k, })) : [],
     [datos],
   );
   const sectorAbiertas = useSectorEnMenu(datos?.abiertas, (f) => f.fila.Ticker);
@@ -808,8 +924,8 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
     [sectorAbiertas],
   );
   const abiertasVista = useMemo(
-    () => aplicarFiltrosYOrden(datos?.abiertas ?? [], sectorAbiertas.reglas(menuAbiertas), valorAbierta),
-    [datos, menuAbiertas, sectorAbiertas, valorAbierta],
+    () => vistaDiario(datos?.abiertas ?? [], sectorAbiertas.reglas(menuAbiertas), sectorAbiertas.de),
+    [datos, menuAbiertas, sectorAbiertas],
   );
   const idsAbVisibles = useMemo(() => {
     const vis = new Set(abiertasVista.map((a) => a.id));
@@ -822,11 +938,70 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   const motivosValidos = datos?.motivos_cierre_validos?.length ? datos.motivos_cierre_validos : MOTIVOS_CIERRE_DEFECTO;
   const marcosCondicion = datos?.marcos_condicion?.length ? datos.marcos_condicion : MARCOS_CONDICION;
   // El cierre del día es de las operaciones intradía: en 4h, 1D y 1W no sale.
-  const eod = MARCOS_INTRADIA.includes(marco) ? datos?.eod : undefined;
+  const eodDelMarco = MARCOS_INTRADIA.includes(marco) ? datos?.eod : undefined;
+  // 🧹 El cierre masivo sale al marcar todas las filas de la tabla (todas las abiertas, sin filtros que escondan alguna).
+  const todasMarcadas = Boolean(datos?.abiertas.length) && (datos?.abiertas ?? []).every((a) => !a.id || idsAbSel.includes(a.id));
+  const eod = todasMarcadas ? eodDelMarco : undefined;
+
+  // 🗑️ Borrar las abiertas marcadas, con confirmación (debajo del cierre masivo cuando este se ve).
+  const borrarSeleccionadas = (
+    <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+      {idsAbVisibles.length > 0 ? (
+        <Checkbox
+          size="xs"
+          label={`Confirmo borrar ${idsAbVisibles.length} posición(es) abierta(s) seleccionada(s) (sin registrar en el diario)`}
+          checked={confirmarBorrarAb}
+          onChange={(e) => setConfirmarBorrarAb(e.currentTarget.checked)}
+        />
+      ) : (
+        <Text size="xs" c="dimmed">
+          Marca una o varias filas en la tabla superior para borrarlas (sin registrar en el diario)
+          {eodDelMarco ? '; márcalas todas para cerrarlas de una vez (Flat EOD)' : ''}.
+        </Text>
+      )}
+      <Button
+        size="xs"
+        color="red"
+        variant="light"
+        loading={ocupadoAccion}
+        disabled={!idsAbVisibles.length || !confirmarBorrarAb}
+        onClick={() => void borrarAbiertasSeleccionadas()}
+      >
+        🗑️ Borrar posiciones seleccionadas ({idsAbVisibles.length})
+      </Button>
+    </Group>
+  );
+
+  /** Qué se ve en el Diario: debajo de las tarjetas y la curva de cada vista. */
+  const selectorTabla = (
+    <SegmentedControl
+      size="xs"
+      style={{ alignSelf: 'flex-start' }}
+      aria-label="Qué tabla ver"
+      value={verPortafolios || verMovimientos ? tablaDiario : 'operaciones'}
+      onChange={(v) => {
+        setTablaDiario(v);
+        if (v === 'portafolios') setPortafolioPulsado(portafolioVisto);
+      }}
+      data={[
+        { value: 'operaciones', label: 'Operaciones' },
+        ...(cerrados.length ? [{ value: 'portafolios', label: 'Portafolios' }] : []),
+        { value: 'movimientos', label: 'Depósitos y retiros' },
+      ]}
+    />
+  );
 
   const aviso = feedback ? (
-    <Alert color={COLOR_FEEDBACK[feedback.nivel]} variant="light" withCloseButton closeButtonLabel="Cerrar aviso" onClose={() => setFeedback(null)}>
+    <Alert
+      color={COLOR_FEEDBACK[feedback.nivel]}
+      variant="light"
+      title={feedback.titulo}
+      withCloseButton
+      closeButtonLabel="Cerrar aviso"
+      onClose={() => setFeedback(null)}
+    >
       {feedback.mensaje}
+      {feedback.datos ? <Text size="sm">{feedback.datos}</Text> : null}
       {feedback.deshacer ? (
         <Button size="compact-xs" variant="default" ml="xs" loading={ocupadoAccion} onClick={() => void deshacerBorrado(feedback.en)}>
           ↩️ Deshacer
@@ -835,6 +1010,16 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
     </Alert>
   ) : null;
   const avisoGestion = feedback?.en === 'gestion' ? aviso : null;
+  const portafoliosCerrados =
+    datos && d ? (
+      <PortafoliosCerrados
+        filas={d.portafolios_cerrados ?? []}
+        elegido={verPortafolios ? portafolioVisto : ''}
+        gestionActiva={Boolean(datos.gestion_riesgo_activa)}
+        sinTitulo={verPortafolios}
+        onElegir={setPortafolioPulsado}
+      />
+    ) : null;
 
   return (
     <Stack gap="sm">
@@ -906,7 +1091,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
 
           {datos.gestion_riesgo_activa && datos.avisos_salida?.length ? (
             <Stack gap="sm">
-              <Title order={5}>🏁 Salida escalonada: siguiente paso</Title>
+              <Title order={5}>🏁 Salida: siguiente paso</Title>
               {datos.avisos_salida.map((a) => (
                 <TarjetaSalidaEscalonada
                   key={a.id}
@@ -934,7 +1119,14 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
           ))}
 
           <Group justify="space-between" align="center" gap="xs">
+            <Group gap={6} align="center">
             <Title order={5}>📌 Posiciones Abiertas</Title>
+              <Tooltip label="Registrar nueva posición (real o ficticia)" withArrow>
+                <ActionIcon variant="light" size="sm" aria-label="Registrar nueva posición" onClick={() => setNuevaAbierta(true)}>
+                  +
+                </ActionIcon>
+              </Tooltip>
+            </Group>
             {/* Mientras el aviso del borrado está a la vista, el botón va en él. */}
             {datos.borrado_deshacer && !feedback?.deshacer ? (
               <Button size="compact-xs" variant="subtle" color="gray" loading={ocupadoAccion} onClick={() => void deshacerBorrado('arriba')}>
@@ -963,6 +1155,11 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                     setIdsAbSel(ids);
                     if (!ids.length) setConfirmarBorrarAb(false);
                   }}
+                  activa={posGestion || null}
+                  onPulsarFila={(id) => {
+                    setPosGestion((antes) => (antes === id ? '' : id));
+                    if (avisoGestion) setFeedback(null);
+                  }}
                 />
               ) : (
                 <Alert variant="light">Ninguna posición abierta cumple los filtros de columna actuales.</Alert>
@@ -974,31 +1171,41 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                 tickersCacheFallback={datos.tickers_cache}
               />
 
-              {/* Borrar posiciones abiertas seleccionadas con confirmación */}
-              <Group justify="space-between" align="center" wrap="wrap" gap="sm">
-                {idsAbVisibles.length > 0 ? (
-                  <Checkbox
-                    size="xs"
-                    label={`Confirmo borrar ${idsAbVisibles.length} posición(es) abierta(s) seleccionada(s) (sin registrar en el diario)`}
-                    checked={confirmarBorrarAb}
-                    onChange={(e) => setConfirmarBorrarAb(e.currentTarget.checked)}
+              {/* ⚙️ Gestión de la posición pulsada en la tabla; sin ninguna, solo el aviso de lo último que se hizo. */}
+              {posGestion && detallesAbiertas.some((p) => p.id === posGestion) ? (
+                <Paper withBorder p="sm" radius="md">
+                  <GestionPosicionAbierta
+                    detalles={detallesAbiertas}
+                    elegida={posGestion}
+                    onCambiarElegida={setPosGestion}
+                    paramsRiesgo={datos.params_riesgo}
+                    diasBolsa={datos.horario_mercado}
+                    motivosValidos={motivosValidos}
+                    plantillaCondiciones={datos.condiciones_cierre_default}
+                    modoReplay={datos.modo_replay}
+                    replayTsIso={datos.replay_ts_iso}
+                    syncCondToken={syncCondToken}
+                    ocupadoParte={ocupadoAccion}
+                    limiteDiario={motivoLimite}
+                    portafolios={datos.portafolios}
+                    aviso={avisoGestion}
+                    onElegir={() => avisoGestion && setFeedback(null)}
+                    onEntreParte={(av, acciones, precio) => entreParte(av, acciones, precio, 'gestion')}
+                    onDescartarParte={(av) => void descartarParte(av, 'gestion')}
+                    onExito={(msg, deshacer) => alExito(msg, deshacer ? 'info' : 'success', 'gestion', deshacer)}
+                    onError={(msg) => alError(msg, 'gestion')}
                   />
+                </Paper>
                 ) : (
+                (avisoGestion ?? (
                   <Text size="xs" c="dimmed">
-                    Marca una o varias filas en la tabla superior para borrarlas (sin registrar en el diario).
+                    ⚙️ Pulsa una posición de la tabla para cerrarla, ajustar sus niveles o moverle el Stop; vuelve a pulsarla para ocultarlo.
                   </Text>
+                ))
                 )}
-                <Button
-                  size="xs"
-                  color="red"
-                  variant="light"
-                  loading={ocupadoAccion}
-                  disabled={!idsAbVisibles.length || !confirmarBorrarAb}
-                  onClick={() => void borrarAbiertasSeleccionadas()}
-                >
-                  🗑️ Borrar posiciones seleccionadas ({idsAbVisibles.length})
-                </Button>
-              </Group>
+
+              {/* Sin el cierre masivo a la vista, el borrado va aquí; con él, debajo. */}
+              {eod ? null : borrarSeleccionadas}
 
               {/* Aviso entre 15:45 y 16:00 NY */}
               {datos.aviso_eod ? (
@@ -1018,8 +1225,14 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                     </Text>
                     <Text size="xs" c="dimmed">
                       {eod.solo_ficticias_replay
-                        ? 'En Modo Replay, este cierre masivo solo cierra tus posiciones 🧪 Ficticias al precio y hora de la vela del Replay, sin tocar posiciones reales.'
-                        : <>Cierra todas las posiciones abiertas con cotización vigente usando su <b>precio actual de mercado</b> y las registra automáticamente en el Diario.{eod.n_portafolio ? ` No toca las ${eod.n_portafolio} de tus 💾 portafolios guardados.` : ''}</>}
+                        ? ( 'En Modo Replay, este cierre masivo solo cierra tus posiciones 🧪 Ficticias al precio y hora de la vela del Replay, sin tocar posiciones reales.'
+                      )
+                        : (
+                        <>
+                          Cierra todas las posiciones abiertas con cotización vigente usando su <b>precio actual de mercado</b> y las registra automáticamente en el Diario.
+                          {eod.n_portafolio ? ` No toca las ${eod.n_portafolio} de tus 💾 portafolios guardados.` : ''}
+                        </>
+                      )}
                     </Text>
                     {eod.sin_precio.length > 0 ? (
                       <Alert color="orange" variant="light" py={6}>
@@ -1070,35 +1283,14 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                   </Stack>
                 </Paper>
               ) : null}
-
-              <Divider my={2} />
-
-              {/* Gestión rápida de posición abierta */}
-              <GestionPosicionAbierta
-                detalles={detallesAbiertas}
-                paramsRiesgo={datos.params_riesgo}
-                motivosValidos={motivosValidos}
-                plantillaCondiciones={datos.condiciones_cierre_default}
-                modoReplay={datos.modo_replay}
-                replayTsIso={datos.replay_ts_iso}
-                syncCondToken={syncCondToken}
-                ocupadoParte={ocupadoAccion}
-                limiteDiario={motivoLimite}
-                portafolios={datos.portafolios}
-                aviso={avisoGestion}
-                onElegir={() => avisoGestion && setFeedback(null)}
-                onEntreParte={(av, acciones, precio) => entreParte(av, acciones, precio, 'gestion')}
-                onDescartarParte={(av) => void descartarParte(av, 'gestion')}
-                onExito={(msg, deshacer) => alExito(msg, deshacer ? 'info' : 'success', 'gestion', deshacer)}
-                onError={(msg) => alError(msg, 'gestion')}
-              />
+              {eod ? borrarSeleccionadas : null}
             </Stack>
           ) : (
             <>
               {/* Al cerrar la última, la gestión desaparece y su aviso se queda en su sitio. */}
               {avisoGestion}
               <Alert variant="light">
-                No tienes posiciones abiertas en este momento. Puedes registrar una abajo desde una señal del radar o de forma manual.
+                No tienes posiciones abiertas en este momento. Puedes registrar una con el «+» junto al título, desde una señal del radar o de forma manual.
               </Alert>
             </>
           )}
@@ -1106,6 +1298,12 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
           <Divider my="xs" />
 
           {/* Registrar nueva posición (real o ficticia) */}
+          <Modal
+            opened={nuevaAbierta}
+            onClose={() => setNuevaAbierta(false)}
+            title={<Text fw={700}>➕ Registrar Nueva Posición</Text>}
+            size="min(1400px, 92vw)"
+          >
           <RegistrarPosicion
             abiertas={detallesAbiertas}
             tickersRadar={datos.tickers_radar ?? []}
@@ -1122,19 +1320,57 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
             marcoGlobal={datos.marco}
             version={lecturas}
             portafolios={datos.portafolios}
-            defaultAbierto={datos.abiertas.length === 0 && (d?.total ?? 0) === 0}
+              enPopUp
             onExito={(msg) => alExito(msg, 'success')}
+            onRegistrada={({ titulo, mensaje, datos: resumen }) => {
+              // ✅ Registrada: se cierra el pop-up y el aviso sale arriba, en la sección.
+              setNuevaAbierta(false);
+              alExito(mensaje, 'success');
+              setFeedback({ nivel: 'success', mensaje, en: 'arriba', titulo, datos: resumen || undefined });
+            }}
             onError={alError}
           />
-
-          <Divider my="xs" />
+          </Modal>
           <Title order={5}>📒 Diario de Operaciones Cerradas y Ganancia Neta</Title>
-          {d && d.total === 0 ? (
+          {d ? (
+            <>
+              {/* En «Portafolios», las del elegido aunque no tuviera operaciones (a cero); en «Operaciones», si hay operaciones.
+                  En «Depósitos y retiros», nada de operaciones: sus tarjetas y su curva van con su tabla. */}
+              {!verMovimientos && (verPortafolios || d.n_filtradas) ? (
+                <>
+                  {d.capital?.pendiente ? (
+                    <PreguntaCapital pendiente={d.capital.pendiente} onExito={(msg) => alExito(msg, 'success')} onError={alError} />
+                  ) : null}
+                  <SimpleGrid cols={{ base: 2, md: 3 }}>
+                    {d.metricas.map((m) => (
+                      <Metrica key={m.titulo} m={m} />
+                    ))}
+                  </SimpleGrid>
+                  <AnalisisDiario est={d.estadisticas} capital={d.capital} />
+                  {d.curva.length > 1 ? (
+                    <CurvaGanancia
+                      puntos={d.curva}
+                      parcial={d.capital?.parcial}
+                      conSpy
+                      delPortafolio={Boolean(pedidos.portafolio && pedidos.portafolio !== 'ninguno')}
+                    />
+                  ) : (
+                    <Text size="sm" c="dimmed">
+                      «{nombreVisto}» no tuvo operaciones: no hay curva que dibujar.
+                    </Text>
+                  )}
+                </>
+              ) : null}
+              {verMovimientos ? null : selectorTabla}
+              {/* 💵 Lo que metiste, sacaste o corregiste: es de la cuenta, no de un portafolio. */}
+              {verMovimientos ? <MovimientosDiario enVista desactivado={Boolean(datos?.modo_replay)} selector={selectorTabla} /> : null}
+              {/* Debajo de la curva, junto a las tablas; también mandan en las tarjetas y la curva de encima. */}
+              {verPortafolios || verMovimientos ? null : d.total === 0 ? (
             <Text size="sm" c="dimmed">
               Aún no tienes operaciones cerradas. Cuando cierres posiciones abiertas, aquí se calcularán tu Ganancia Neta (ganancias menos pérdidas), Win
               Rate, R neto, Profit Factor y rendimiento por Setup.
             </Text>
-          ) : d ? (
+          ) : (
             <>
               {/* Los filtros se recuerdan entre visitas: avisar si esconden operaciones para que no parezca que faltan. */}
               {d.n_filtradas < d.total ? (
@@ -1252,26 +1488,20 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                 <Alert variant="light">
                   No hay operaciones cerradas que coincidan con el filtro (<b>{d.rango_txt}</b>). Ajusta fechas, activos o motivo.
                 </Alert>
-              ) : (
+              ) : null}
+                </>
+              )}
+              {verPortafolios ? portafoliosCerrados : null}
+              {d.n_filtradas ? (
                 <>
-                  {d.capital?.pendiente ? (
-                    <PreguntaCapital pendiente={d.capital.pendiente} onExito={(msg) => alExito(msg, 'success')} onError={alError} />
-                  ) : null}
-                  <SimpleGrid cols={{ base: 2, md: 3 }}>
-                    {d.metricas.map((m) => (
-                      <Metrica key={m.titulo} m={m} />
-                    ))}
-                  </SimpleGrid>
-                  <AnalisisDiario est={d.estadisticas} capital={d.capital} />
-                  <CurvaGanancia puntos={d.curva} parcial={d.capital?.parcial} conSpy />
-                  <PortafoliosCerrados filas={d.portafolios_cerrados ?? []} elegido={filtros.portafolio} onElegir={(portafolio) => cambiar({ portafolio })} />
+                  {/* Se esconde sin quitarla: no se pierde la página ni lo que estés editando. */}
+                  <Stack gap="sm" display={verPortafolios || verMovimientos ? 'none' : undefined}>
                   <MenuTabla
                     tablaKey="pos_cerradas"
                     columnas={sectorCerradas.columnas(colsCerradas)}
                     filas={d.filas}
                     obtenerValor={valorCerrada}
                     estado={menuCerradas}
-                    sinFiltro={FILTROS_DE_ARRIBA}
                     onChange={(m) => {
                       setMenuCerradas(m);
                       setPagCerr(1);
@@ -1279,17 +1509,25 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                     tickersCacheFallback={datos.tickers_cache}
                   />
                   {filasPag.length ? (
-                    <TablaPos filas={filasPag} ayudas={AYUDAS_CERRADAS} etiqueta="Operaciones cerradas" />
+                    <TablaPos filas={filasPag} ayudas={AYUDAS_CERRADAS}
+                        ocultas={SOLO_EN_EL_MENU} etiqueta="Operaciones cerradas"
+                        seleccionadas={cerradasMarcadas}
+                        onCambiarSeleccion={setCerradasMarcadas}
+                        activa={cerradaElegida}
+                        onPulsarFila={(id) => setCerradaElegida((antes) => (antes === id ? null : id))} />
                   ) : (
                     <Alert variant="light">Ninguna operación cerrada cumple los filtros de columna actuales.</Alert>
                   )}
+                    {/* Caché y paginación en la misma línea. */}
+                    <Group justify="space-between" align="center" gap="sm" wrap="wrap">
+                      <div style={{ flex: '1 1 320px', minWidth: 0 }}>
                   <BarraGuardarCache
                     tickersVisibles={filasPag.map((f) => String(f.fila.Ticker ?? '').toUpperCase()).filter(Boolean)}
                     tickersCompletos={d.filas.map((f) => String(f.fila.Ticker ?? '').toUpperCase()).filter(Boolean)}
                     origen="Diario de operaciones"
                     tickersCacheFallback={datos.tickers_cache}
                   />
-                  <Group justify="flex-end">
+                      </div>
                     <Group gap="xs">
                       <Text size="xs" c="dimmed">
                         {cerradasVista.length < d.filas.length ? `${cerradasVista.length} de ` : ''}
@@ -1316,6 +1554,23 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                       />
                     </Group>
                   </Group>
+                    {!cerradaElegida && !cerradasMarcadas.length ? (
+                      <Text size="xs" c="dimmed">
+                        ✏️ Pulsa una operación de la tabla para corregirla o borrarla; vuelve a pulsarla para ocultarlo. Marca una o varias con su
+                        casilla para cambiarles el motivo o la nota, o borrarlas, a la vez.
+                      </Text>
+                    ) : null}
+                    <DiarioEdicion
+                      detalles={detallesCerradas}
+                      enTabla={detallesEnTabla}
+                      capitalCuenta={datos.params_riesgo?.capital}
+                      motivosValidos={motivosValidos}
+                      elegida={cerradaElegida}
+                      onCambiarElegida={setCerradaElegida}
+                      marcadas={cerradasMarcadas}
+                      onCambiarMarcadas={setCerradasMarcadas}
+                      onExito={(msg) => alExito(msg, 'success')}
+                    />
                   {d.setups.length ? (
                     <>
                       <Text fw={700} size="sm">
@@ -1324,16 +1579,9 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                       <TablaPos filas={d.setups} ayudas={AYUDAS_SETUPS} etiqueta="Resumen por Setup del diario" />
                     </>
                   ) : null}
-
-                  <DiarioEdicion
-                    detalles={detallesCerradas}
-                    enTabla={detallesEnTabla}
-                    capitalCuenta={datos.params_riesgo?.capital}
-                    motivosValidos={motivosValidos}
-                    onExito={(msg) => alExito(msg, 'success')}
-                  />
+                  </Stack>
                 </>
-              )}
+              ) : null}
             </>
           ) : null}
         </>

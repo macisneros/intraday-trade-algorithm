@@ -81,6 +81,17 @@ class TestContraSpy(unittest.TestCase):
         self.assertEqual(d["puntos"], [1000.0, 1100.0, 1490.0, round(1490.0 * 121 / 99, 2)])
         self.assertAlmostEqual(d["pct"], 21.0)
 
+    def test_cada_movimiento_en_su_dia_y_las_correcciones_desde_el_principio(self):
+        from datetime import date
+
+        # Entre el 1.º y el 2.º cierre: un depósito de 700 el 16 (su punto) y una corrección de −200 (desde el principio).
+        crec = self._crec(("2026-12-15", "2026-12-15", 0.0), ("2026-12-16", "2026-12-17", 500.0), (None, "2026-12-18", 0.0))
+        movs = [[], [(date(2026, 12, 16), 700.0, True), (date(2026, 12, 16), -200.0, False)], []]
+        d = fm.contra_spy(crec, self.SPY, movs, [(date(2026, 12, 18), 100.0, True)], -200.0)
+        tercero = round(1492.0 * 121 / 99, 2)
+        self.assertEqual(d["puntos"], [800.0, 880.0, 1492.0, 1492.0, tercero, round(tercero + 100.0, 2)])
+        self.assertAlmostEqual(d["pct"], 21.0)
+
     def test_sin_datos_no_compara(self):
         self.assertIsNone(fm.contra_spy(None, self.SPY))
         self.assertIsNone(fm.contra_spy(self._crec(("2026-12-14", "2026-12-15", 0.0)), self.SPY))  # sin víspera

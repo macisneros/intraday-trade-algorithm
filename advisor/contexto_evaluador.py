@@ -2,6 +2,7 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 
+from nucleo import pares
 from nucleo.eventos_macro import (
     PARA_TODOS,
     cuenta_ese_dia,
@@ -474,12 +475,15 @@ class ContextoMercadoMixin:
     def extraer_niveles_clave(
         datos_ticker: dict[str, pd.DataFrame | None] | None,
         marco: str = "5m",
+        ticker: str = "",
     ) -> dict[str, float]:
         """Extrae niveles institucionales clave: PDH/PDL/PDC (+PMH/PML) en intradía, PWH/PWL o QH/QL en swing."""
         if not isinstance(datos_ticker, dict):
             return {}
 
         niveles: dict[str, float] = {}
+        clase = pares.clase(ticker)
+        dec = 12 if clase else 4
         marco_str = str(marco or "5m")
         es_swing = marco_str in ("4h", "1D", "1W")
 
@@ -519,7 +523,7 @@ class ContextoMercadoMixin:
                     ):
                         val = float(ultima_prev[col])
                         if np.isfinite(val) and val > 0:
-                            niveles[clave] = round(val, 4)
+                            niveles[clave] = round(val, dec)
                     prev_encontrado = True
 
             if not prev_encontrado and isinstance(df_5m, pd.DataFrame) and not df_5m.empty and fecha_actual is not None:
@@ -532,13 +536,14 @@ class ContextoMercadoMixin:
                 if not fechas_prev.empty:
                     prev_5m = df_5m[fechas_5m == fechas_prev.max()]
                     if not prev_5m.empty:
-                        niveles["Máx. ayer"] = round(float(prev_5m["High"].max()), 4)
-                        niveles["Mín. ayer"] = round(float(prev_5m["Low"].min()), 4)
-                        niveles["Cierre ayer"] = round(float(prev_5m["Close"].iloc[-1]), 4)
+                        niveles["Máx. ayer"] = round(float(prev_5m["High"].max()), dec)
+                        niveles["Mín. ayer"] = round(float(prev_5m["Low"].min()), dec)
+                        niveles["Cierre ayer"] = round(float(prev_5m["Close"].iloc[-1]), dec)
 
             # Pre-Market High / Low si hay velas entre 04:00 y 09:29 NY del día actual
             if (
-                isinstance(df_5m, pd.DataFrame)
+                not clase
+                and isinstance(df_5m, pd.DataFrame)
                 and not df_5m.empty
                 and isinstance(df_5m.index, pd.DatetimeIndex)
                 and fecha_actual is not None
@@ -554,9 +559,9 @@ class ContextoMercadoMixin:
                     pmh = float(pm_df["High"].max())
                     pml = float(pm_df["Low"].min())
                     if np.isfinite(pmh) and pmh > 0:
-                        niveles["Máx. Pre"] = round(pmh, 4)
+                        niveles["Máx. Pre"] = round(pmh, dec)
                     if np.isfinite(pml) and pml > 0:
-                        niveles["Mín. Pre"] = round(pml, 4)
+                        niveles["Mín. Pre"] = round(pml, dec)
         elif marco_str in ("4h", "1D"):
             if isinstance(df_1w, pd.DataFrame) and not df_1w.empty and len(df_1w) >= 2:
                 prev_w = df_1w.iloc[-2]
@@ -568,9 +573,9 @@ class ContextoMercadoMixin:
                 pwh = float(prev_w["High"])
                 pwl = float(prev_w["Low"])
                 if np.isfinite(pwh) and pwh > 0:
-                    niveles["Máx. semana"] = round(pwh, 4)
+                    niveles["Máx. semana"] = round(pwh, dec)
                 if np.isfinite(pwl) and pwl > 0:
-                    niveles["Mín. semana"] = round(pwl, 4)
+                    niveles["Mín. semana"] = round(pwl, dec)
         else:
             # Marco 1W: máximo y mínimo de las últimas 12 semanas previas (trimestre)
             if isinstance(df_1w, pd.DataFrame) and len(df_1w) >= 2:
@@ -579,9 +584,9 @@ class ContextoMercadoMixin:
                     qh = float(ventana["High"].max())
                     ql = float(ventana["Low"].min())
                     if np.isfinite(qh) and qh > 0:
-                        niveles["Máx. 12 sem."] = round(qh, 4)
+                        niveles["Máx. 12 sem."] = round(qh, dec)
                     if np.isfinite(ql) and ql > 0:
-                        niveles["Mín. 12 sem."] = round(ql, 4)
+                        niveles["Mín. 12 sem."] = round(ql, dec)
 
         return niveles
 
@@ -597,6 +602,7 @@ class ContextoMercadoMixin:
         espacio_min_atr: float = 1.5,
         espacio_libre_atr: float = 3.0,
         espacio_min_tp_pct: float = 50.0,
+        ticker: str = "",
     ) -> dict:
         """Evalúa el espacio libre hasta el obstáculo clave más cercano en múltiplos de R (o ATR en modo legacy)."""
         if direccion not in ("COMPRA", "VENTA") or precio <= 0.0:
@@ -646,7 +652,7 @@ class ContextoMercadoMixin:
                 "room_r": None,
                 "room_pct_tp": None,
                 "room_atr": None,
-                "stop_dist": None if modo_atr else round(float(stop_dist), 4),
+                "stop_dist": None if modo_atr else pares.exacto(stop_dist, ticker),
                 "texto_espacio": "Libre",
             }
 
@@ -665,11 +671,11 @@ class ContextoMercadoMixin:
                 texto = f"{room_atr:.1f} ATR ({nombre_obs})"
             return {
                 "obstaculo": nombre_obs,
-                "nivel_precio": round(float(precio_obs), 2),
+                "nivel_precio": round(float(precio_obs), pares.decimales(precio_obs, ticker)),
                 "room_r": None,
                 "room_pct_tp": None,
                 "room_atr": round(float(room_atr), 2),
-                "dist_usd": round(float(dist_min), 4),
+                "dist_usd": pares.exacto(dist_min, ticker),
                 "texto_espacio": texto,
             }
 
@@ -693,12 +699,12 @@ class ContextoMercadoMixin:
 
         return {
             "obstaculo": nombre_obs,
-            "nivel_precio": round(float(precio_obs), 2),
+            "nivel_precio": round(float(precio_obs), pares.decimales(precio_obs, ticker)),
             "room_r": round(float(room_r), 2),
             "room_pct_tp": round(float(room_pct_tp), 1),
             "room_atr": room_atr_opt,
-            "dist_usd": round(float(dist_min), 4),
-            "stop_dist": round(float(stop_dist), 4),
+            "dist_usd": pares.exacto(dist_min, ticker),
+            "stop_dist": pares.exacto(stop_dist, ticker),
             "texto_espacio": texto,
         }
 

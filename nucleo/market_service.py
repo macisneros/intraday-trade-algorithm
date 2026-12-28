@@ -19,6 +19,7 @@ from advisor.calibracion_probabilidad import (
     normalizar_multiplo_r,
     resolver_config_r_calibracion,
 )
+from nucleo import pares
 from sync_scheduler import TZ_NY
 
 
@@ -195,7 +196,7 @@ def _descargar_diario_ref_yf_puro(ticker_norm: str) -> pd.DataFrame:
     try:
         import yfinance as yf
 
-        hist = yf.Ticker(ticker_norm).history(
+        hist = yf.Ticker(pares.yahoo(ticker_norm)).history(
             period="5y", interval="1d", auto_adjust=True
         )
         if not isinstance(hist, pd.DataFrame) or hist.empty:
@@ -213,7 +214,7 @@ def _verificar_ticker_en_yf_puro(ticker_norm: str) -> bool:
     try:
         import yfinance as yf
 
-        hist = yf.Ticker(ticker_norm).history(
+        hist = yf.Ticker(pares.yahoo(ticker_norm)).history(
             period="5d", interval="1d", auto_adjust=True
         )
         if not isinstance(hist, pd.DataFrame) or hist.empty or "Close" not in hist.columns:
@@ -341,14 +342,17 @@ class MarketDataService:
             px = float(fila["Close"])
             if not np.isfinite(px) or px <= 0.0:
                 return None
+            def _redondo(v: float) -> float:
+                return pares.redondear(v, tk) if pares.clase(tk) else round(v, 2 if v >= 1.0 else 4)
+
             low_v = pd.to_numeric(fila.get("Low"), errors="coerce") if "Low" in df_v.columns else np.nan
             high_v = pd.to_numeric(fila.get("High"), errors="coerce") if "High" in df_v.columns else np.nan
             return {
-                "precio_ref": round(px, 2 if px >= 1.0 else 4),
-                "low": round(float(low_v), 2 if float(low_v) >= 1.0 else 4)
+                "precio_ref": _redondo(px),
+                "low": _redondo(float(low_v))
                 if np.isfinite(low_v) and float(low_v) > 0.0
                 else None,
-                "high": round(float(high_v), 2 if float(high_v) >= 1.0 else 4)
+                "high": _redondo(float(high_v))
                 if np.isfinite(high_v) and float(high_v) > 0.0
                 else None,
                 "fecha": idx_v[pos].strftime("%Y-%m-%d"),
@@ -390,7 +394,7 @@ class MarketDataService:
 
         salida: dict[str, dict[str, pd.DataFrame]] = {}
         for ticker, marcos in datos_mtf.items():
-            if not isinstance(marcos, dict):
+            if not isinstance(marcos, dict) or pares.clase(ticker):
                 salida[ticker] = marcos
                 continue
             nuevos: dict[str, pd.DataFrame] = {}
@@ -446,7 +450,7 @@ class MarketDataService:
             import yfinance as yf
 
             df_yf = yf.download(
-                tk, period="3mo", interval="1d", progress=False, auto_adjust=True
+                pares.yahoo(tk), period="3mo", interval="1d", progress=False, auto_adjust=True
             )
             if isinstance(df_yf, pd.DataFrame) and not df_yf.empty:
                 if isinstance(df_yf.columns, pd.MultiIndex):
@@ -569,6 +573,7 @@ class MarketDataService:
             ratio_rr=params["ratio_rr"],
             exposicion_max_pct=params.get("exposicion_max_pct", 50.0),
             permitir_fraccionadas=params.get("permitir_fraccionadas", False),
+            apalancamiento=pares.APALANCAMIENTO,
             gestion_riesgo_activa=params.get("gestion_riesgo_activa", True),
             umbral_veredicto=params["umbral_veredicto"],
             filtros_combustible_activos=params.get("filtros_combustible_activos", False),

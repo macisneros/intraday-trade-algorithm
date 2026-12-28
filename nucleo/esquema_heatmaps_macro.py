@@ -153,6 +153,46 @@ def normalizar_subconjuntos_hm(raw_subconjuntos) -> list[list[str]]:
     return resultado
 
 
+_COLOR_HM = {"LONG_ALCISTA": "verde", "NEUTRAL": "gris", "SHORT_BAJISTA": "rojo"}
+
+
+def menu_desde_filtros_hm(cfg: dict) -> dict:
+    """El menú «🎛️ Filtros y orden» de los mapas de calor (`tc_mapas_calor`) que hace lo mismo que sus controles de antes
+    (`filtro_filas_*` y `hm_*`), para no perder lo que hubiera en los ajustes, los Chunckies o un archivo exportado.
+    Las columnas y los textos son los de `web/src/radar/menuMapas.ts`."""
+    flt: list[dict] = []
+    modo = cfg.get("filtro_filas_modo")
+    if modo == "Solo favoritos":
+        flt.append({"col": "Favorito", "op": "es", "val": ["Sí"]})
+    for de_modo, clave, col in (
+        ("Activos en específico", "filtro_filas_especificos", "Ticker"),
+        ("Por sector", "filtro_filas_sectores", "Sector"),
+    ):
+        if modo == de_modo and cfg.get(clave):
+            flt.append({"col": col, "op": "es", "val": [str(x) for x in cfg[clave]]})
+    combinaciones = []
+    for estados in normalizar_subconjuntos_hm(cfg.get("hm_subconjuntos_estados")):
+        texto = " + ".join(_COLOR_HM[e] for e in estados)
+        combinaciones.append(f"Solo {texto}" if len(estados) == 1 else texto.capitalize())
+    if combinaciones:
+        flt.append({"col": "Combinacion", "op": "es", "val": combinaciones})
+    orden = str(cfg.get("hm_orden_metricas") or "")
+    ord_ = [
+        {"col": color.capitalize(), "asc": orden.startswith("Menor")}
+        for color in _COLOR_HM.values()
+        if orden.endswith(f"métricas en {color}")
+    ]
+    return {"ord": ord_, "flt": flt}
+
+
+def con_menu_de_mapas(secciones, datos: dict) -> dict:
+    """Los datos de un Chunckie, con el menú de los mapas de calor en vez de sus filtros de antes."""
+    if "filtros_hm" not in secciones or "tc_mapas_calor" in datos:
+        return datos
+    viejas = {*CLAVES_FILTRO_ESTADOS_HM, "filtro_filas_modo", "filtro_filas_especificos", "filtro_filas_sectores"}
+    return {**{k: v for k, v in datos.items() if k not in viejas}, "tc_mapas_calor": menu_desde_filtros_hm(datos)}
+
+
 def formatear_subconjunto_estados(estados: list[str] | set[str] | tuple[str, ...]) -> str:
     set_est = {str(e).strip().upper() for e in (estados or []) if str(e).strip()}
     partes = [

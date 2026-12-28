@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import numpy as np
 import pandas as pd
@@ -405,7 +405,7 @@ class TestApiPortafolio(unittest.TestCase):
         # Entra sin marcar «Incluir índices», a diferencia del SPY.
         self.assertIn(("XOM", "Materias primas"), [(f["Ticker"], f["Sector"]) for f in d["filas"]])
         self.assertNotIn("SPY", [f["Ticker"] for f in d["filas"]])
-        self.assertEqual((d["n_sectores_total"], d["resumen"]["sectores_cubiertos"]), (14, ["Materias primas", "Tecnología"]))
+        self.assertEqual((d["n_sectores_total"], d["resumen"]["sectores_cubiertos"]), (11, ["Materias primas", "Tecnología"]))
         self.assertEqual([r["Sector"] for r in d["radar_por_sector"]], ["Tecnología", "Materias primas", "Índices"])
 
     def test_cantidad_de_cada_sector(self):
@@ -475,6 +475,31 @@ class TestApiPortafolio(unittest.TestCase):
         self.assertEqual(pone(a, " ").json()["nombre"], defecto[a])
         self.assertEqual(pone("no-esta", "x").status_code, 404)
         self.assertEqual(self.client.put(f"/api/portafolio/capturas/{a}/nombre", json={"nombre": "x"}, headers={"Host": "otro.com"}).status_code // 100, 4)
+
+    def test_el_nombre_nuevo_llega_a_los_filtros_que_lo_llevan(self):
+        from nucleo import capturas_portafolio, config_escritura, config_persistencia
+        from nucleo.presets_manager import PresetManager
+
+        i = capturas_portafolio.guardar({"marco": "1D", "direccion": "Solo compras", "max_por_sector": 1, "filas": [{"Ticker": "NVDA"}], "nombre": "Uno"})["id"]
+        pone = lambda n: self.client.put(f"/api/portafolio/capturas/{i}/nombre", json={"nombre": n}).json()  # noqa: E731
+        self.assertFalse(pone("Uno")["filtros"])
+        menu = lambda n: {"ord": [], "flt": [  # noqa: E731
+            {"col": "Setup", "op": "es", "val": [f"💾 {n}", f"TENDENCIA · 💾 {n}", "💾 Uno más"]},
+            {"col": "Setup", "op": "contiene", "val": n},
+            {"col": "Ticker", "op": "contiene", "val": "Uno"},
+        ]}  # fmt: skip
+        config_escritura.aplicar_cambios({"tc_pos_cerradas": menu("Uno")})
+        PresetManager.guardar_preset("Mío", ["tabla_pos_cerradas"], {"tc_pos_cerradas": menu("Uno")})
+        PresetManager.guardar_preset("Otro", ["tabla_pos_abiertas"], {"tc_pos_abiertas": {"ord": [], "flt": []}})
+        otro = PresetManager.cargar_presets()["Otro"]
+        self.assertTrue(pone("Dos")["filtros"])
+        self.assertEqual(config_persistencia.cargar_configuracion()["tc_pos_cerradas"], menu("Dos"))
+        self.assertEqual(motor_estado.leer_foto_config()["ntfy_tema"], "secreto")
+        presets = PresetManager.cargar_presets()
+        self.assertEqual((presets["Mío"]["datos"]["tc_pos_cerradas"], presets["Otro"]), (menu("Dos"), otro))
+        # Si los filtros no se pueden guardar, el nombre se cambia igual.
+        with patch("nucleo.nombre_en_filtros.renombrar", side_effect=OSError):
+            self.assertEqual(pone("Tres"), {"ok": True, "nombre": "Tres", "filtros": False})
 
     def test_captura_que_no_se_puede_guardar(self):
         d = self.client.get("/api/portafolio").json()
@@ -560,7 +585,7 @@ class TestApiPortafolio(unittest.TestCase):
         self.assertEqual([pone(a, 4), pone(b, 3), pone(a, 1), pone("OTRO", 2), pone(a, 13), pone(a, 2, "no-esta")], [200, 200, 200, 422, 422, 404])
         cambiada = self._capturas()["capturas"][0]
         desde = cambiada["optimizacion"]["partes_desde"]
-        self.assertEqual(cambiada["optimizacion"], {**c["optimizacion"], "partes_activo": {b: 3}, "partes_desde": desde})
+        self.assertEqual(cambiada["optimizacion"], {**c["optimizacion"], "partes_activo": {b: 3}, "partes_desde": desde, "vuelve_desde": ANY})
         self.assertIn(b, desde)
         o = capturas_portafolio._optimizacion({"params": elegido, "resultado": r, "partes_desde": {**desde, "OTRO": desde[b], a: "ayer"}})
         self.assertEqual(o["partes_desde"], {b: desde[b]})
@@ -568,6 +593,14 @@ class TestApiPortafolio(unittest.TestCase):
         # Contando las compras que ya lleva, sin fecha: valen todas. Los demás activos conservan la suya.
         r_total = self.client.put(f"{ruta}/{c['id']}/partes", json={"ticker": b, "partes": 3, "en_total": True})
         self.assertEqual((r_total.status_code, self._capturas()["capturas"][0]["optimizacion"]["partes_desde"]), (200, {a: desde[a]}))
+        # Volver a comprar un activo del que saliste solo cambia su fecha.
+        antes = self._capturas()["capturas"][0]
+        vuelve = lambda t, i=c["id"], **kw: self.client.put(f"{ruta}/{i}/volver", json={"ticker": t}, **kw).status_code  # noqa: E731
+        self.assertEqual([vuelve(a), vuelve("OTRO"), vuelve(a, "no-esta"), vuelve(a, headers={"Origin": "https://otra.web"})], [200, 422, 404, 403])
+        luego = self._capturas()["capturas"][0]
+        self.assertGreater(luego["optimizacion"]["vuelve_desde"][a], antes["optimizacion"]["vuelve_desde"][a])
+        self.assertEqual(luego, {**antes, "optimizacion": {**antes["optimizacion"], "vuelve_desde": {**antes["optimizacion"]["vuelve_desde"], a: ANY}}})
+        self.assertEqual(capturas_portafolio._normalizar(capturas_portafolio.listar()[0])["optimizacion"]["vuelve_desde"], luego["optimizacion"]["vuelve_desde"])
         self.assertEqual(pone(b, 3), 200)
         cambiada = self._capturas()["capturas"][0]
         # 💰 Al guardarlo se copia el capital de la gestión; luego va por su cuenta y no toca lo demás.

@@ -27,8 +27,8 @@ def sectores_conocidos(tickers) -> dict[str, str]:
     cache = cache if isinstance(cache, dict) else {}
     salida: dict[str, str] = {}
     for tk in dict.fromkeys(str(t).strip().upper() for t in tickers if str(t).strip()):
-        if tk in ps.SECTOR_ETF:
-            salida[tk] = ps.SECTOR_ETF[tk]
+        if fijo := ps.sector_fijo(tk):
+            salida[tk] = fijo
             continue
         item = cache.get(tk)
         sector = str(item.get("sector") or "") if isinstance(item, dict) else ""
@@ -47,7 +47,7 @@ def pedir_sectores_en_fondo(tickers) -> None:
     faltan = [
         tk
         for tk in dict.fromkeys(str(t).strip().upper() for t in tickers if str(t).strip())
-        if tk not in ps.SECTOR_ETF and ps.hay_que_pedir(cache.get(tk), ahora)
+        if not ps.sector_fijo(tk) and ps.hay_que_pedir(cache.get(tk), ahora)
     ]
     with _LOCK:
         faltan = [tk for tk in faltan if tk not in _EN_CURSO]

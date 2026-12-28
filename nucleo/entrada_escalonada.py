@@ -7,12 +7,16 @@ riesgo, aunque entren todas las partes, nunca supera el «Riesgo $» de la fila.
 - 0 motivos → todo ahora.
 - 1 motivo → 2 partes: 50 % ahora y 50 % si el precio retrocede al nivel de mejora.
 - 2 o más → 3 partes: 40 % ahora, 30 % en el nivel de mejora y 30 % si la siguiente vela confirma.
+
+Con «Entrar por partes» apagado (💼 Gestión de Riesgo) siempre es todo ahora, con los motivos a la vista.
 """
 from __future__ import annotations
 
 import math
 
 import pandas as pd
+
+from nucleo import pares
 
 # Umbrales de los motivos de cautela.
 EXT_ATR_ALEJADO = 1.0
@@ -121,7 +125,11 @@ def nivel_mejora(
     return precio + signo * paso
 
 
-def _repartir(total: float, pcts: tuple[int, ...], fraccionadas: bool) -> list[float]:
+def _repartir(total: float, pcts: tuple[int, ...], fraccionadas: bool, ticker: str = "") -> list[float]:
+    if pares.clase(ticker) == pares.DIVISA:
+        return [n * pares.MICRO for n in _repartir(total / pares.MICRO, pcts, False)]
+    if pares.clase(ticker):
+        return pares.repartir(total, pcts, ticker, resto=0)
     if fraccionadas:
         partes = [round(total * p / 100.0, 4) for p in pcts]
         partes[0] = round(total - sum(partes[1:]), 4)
@@ -139,6 +147,10 @@ def _fmt_acc(v: float, fraccionadas: bool) -> str:
     if fraccionadas:
         return f"{v:.2f}" if v >= 1.0 else f"{v:.4f}"
     return str(int(round(v)))
+
+
+def _acc(v: float, fraccionadas: bool, ticker: str) -> str:
+    return pares.acciones_texto(v, ticker, _fmt_acc(v, fraccionadas))
 
 
 def sugerir_entrada(
@@ -162,36 +174,42 @@ def sugerir_entrada(
     atr: float | None = None,
     vwap: float | None = None,
     ema9: float | None = None,
+    por_partes: bool = True,
+    ticker: str = "",
 ) -> dict | None:
-    """Plan de entrada para una fila con tamaño calculado; None si faltan datos."""
+    """Plan de entrada para una fila con tamaño calculado; None si faltan datos.
+
+    `por_partes`: el ajuste «Entrar por partes»; apagado, todo ahora aunque haya motivos de cautela."""
     if direccion not in ("COMPRA", "VENTA"):
         return None
     precio_v, sl_v, r_v, acc_v = _num(precio), _num(sl), _num(r), _num(acciones)
     if not precio_v or not sl_v or not r_v or r_v <= 0 or not acc_v or acc_v <= 0:
         return None
     compra = direccion == "COMPRA"
+    fraccionadas = pares.con_fracciones(ticker, fraccionadas)
 
     motivos = motivos_cautela(
         direccion=direccion, veredicto=veredicto, ext_atr=ext_atr, espacio=espacio,
         regimen=regimen, impulso=impulso, prob_pct=prob_pct, resultados=resultados,
         contar_probabilidad=contar_probabilidad, mercado=mercado, evento=evento,
     )
-    partes = 1 if not motivos else (2 if len(motivos) == 1 else 3)
+    partes = 1 if not motivos or not por_partes else (2 if len(motivos) == 1 else 3)
     # Sin acciones suficientes para repartir (sin fraccionadas) se reduce el número de partes.
     if not fraccionadas:
-        partes = max(1, min(partes, int(round(acc_v))))
+        partes = max(1, min(partes, int(round(pares.unidades(acc_v, ticker)))))
     pcts = REPARTO_PARTES[partes]
-    cantidades = _repartir(acc_v, pcts, fraccionadas)
+    cantidades = _repartir(acc_v, pcts, fraccionadas, ticker)
 
     nivel = nivel_mejora(
         direccion=direccion, precio=precio_v, sl=sl_v, r=r_v,
         atr=_num(atr), vwap=_num(vwap), ema9=_num(ema9),
     )
     lado = "por encima" if compra else "por debajo"
+    px_txt, nivel_txt = pares.texto(precio_v, ticker), pares.texto(nivel, ticker)
     plantillas = [
         ("ahora", precio_v, "Ahora, al precio actual"),
-        ("retroceso", nivel, f"Si retrocede a ${nivel:,.2f}"),
-        ("confirmacion", precio_v, f"Si la siguiente vela cierra {lado} de ${precio_v:,.2f}"),
+        ("retroceso", nivel, f"Si retrocede a {nivel_txt}"),
+        ("confirmacion", precio_v, f"Si la siguiente vela cierra {lado} de {px_txt}"),
     ]
     tramos = []
     for i, (pct, cant) in enumerate(zip(pcts, cantidades)):
@@ -201,45 +219,46 @@ def sugerir_entrada(
             "tipo": tipo,
             "pct": pct,
             "acciones": cant,
-            "precio": round(precio_ref, 2),
+            "precio": pares.redondear(precio_ref, ticker),
             "cuando": cuando,
         })
-    riesgo_max = round(sum(t["acciones"] * abs(t["precio"] - sl_v) for t in tramos), 2)
+    riesgo_max = round(sum(t["acciones"] * abs(t["precio"] - sl_v) for t in tramos) * (pares.cambio(ticker, precio_v) or 1.0), 2)
 
     # Texto completo para la columna «Entrada» del Cuadro (el detalle va aquí; la tarjeta básica usa `tramos`).
     textos_tramo = {
-        "ahora": lambda t: f"{_fmt_acc(t['acciones'], fraccionadas)} acc. ({t['pct']}%) ahora a ~${precio_v:,.2f}",
+        "ahora": lambda t: f"{_acc(t['acciones'], fraccionadas, ticker)} ({t['pct']}%) ahora a ~{px_txt}",
         "retroceso": lambda t: (
-            f"{_fmt_acc(t['acciones'], fraccionadas)} acc. ({t['pct']}%) si retrocede a ${nivel:,.2f}"
+            f"{_acc(t['acciones'], fraccionadas, ticker)} ({t['pct']}%) si retrocede a {nivel_txt}"
         ),
         "confirmacion": lambda t: (
-            f"{_fmt_acc(t['acciones'], fraccionadas)} acc. ({t['pct']}%) si la siguiente vela cierra "
-            f"{lado} de ${precio_v:,.2f}"
+            f"{_acc(t['acciones'], fraccionadas, ticker)} ({t['pct']}%) si la siguiente vela cierra "
+            f"{lado} de {px_txt}"
         ),
     }
     if partes == 1:
-        resumen = f"Todo ahora: {_fmt_acc(acc_v, fraccionadas)} acc. a ~${precio_v:,.2f}"
+        resumen = f"Todo ahora: {_acc(acc_v, fraccionadas, ticker)} a ~{px_txt}"
     else:
         numeros = ("①", "②", "③")
         resumen = f"{partes} partes: " + " · ".join(
             f"{numeros[i]} {textos_tramo[t['tipo']](t)}" for i, t in enumerate(tramos)
         )
     resumen += (
-        f" — Motivos: {', '.join(motivos)}" if motivos else " — Sin motivos de cautela"
+        f" — Motivos{'' if por_partes else ' de cautela'}: {', '.join(motivos)}" if motivos else " — Sin motivos de cautela"
     )
 
     return {
         "partes": partes,
         "motivos": motivos,
         "tramos": tramos,
-        "nivel_mejora": round(nivel, 2),
+        "nivel_mejora": pares.redondear(nivel, ticker),
         "riesgo_max_usd": riesgo_max,
-        "stop": round(sl_v, 2),
+        "stop": pares.redondear(sl_v, ticker),
         "resumen": resumen,
+        "por_partes": bool(por_partes),
     }
 
 
-def reajustar_plan(plan: dict | None, precio, sl, compra: bool) -> dict | None:
+def reajustar_plan(plan: dict | None, precio, sl, compra: bool, ticker: str = "") -> dict | None:
     """El mismo plan contado desde el precio al que entras tú, con tu Stop.
 
     La confirmación pasa a ser «cierra a favor de tu precio». El nivel de mejora se conserva si sigue mejorando ese
@@ -257,6 +276,9 @@ def reajustar_plan(plan: dict | None, precio, sl, compra: bool) -> dict | None:
     salida = []
     for t in tramos:
         t = dict(t)
+        if t.get("desde"):  # De una operación sumada después: se cuenta desde su propia compra, no desde esta.
+            salida.append(t)
+            continue
         if t.get("tipo") == "retroceso" and _num(t.get("precio")):
             nivel = float(t["precio"])
             mejora = (nivel - px) * signo
@@ -266,31 +288,33 @@ def reajustar_plan(plan: dict | None, precio, sl, compra: bool) -> dict | None:
                     nivel = px + (nivel - antes)
             elif mejora < MARGEN_NIVEL * MIN_DIST_NIVEL_R * r or r - mejora < MARGEN_NIVEL * MIN_DIST_STOP_R * r:
                 nivel = px + signo * 0.5 * r
-            if abs(nivel - float(t["precio"])) >= 0.005:
-                t["precio"] = round(nivel, 2)
-                t["cuando"] = f"Si retrocede a ${t['precio']:,.2f}"
+            if abs(nivel - float(t["precio"])) >= pares.paso_precio(px, ticker) / 2:
+                t["precio"] = pares.redondear(nivel, ticker)
+                t["cuando"] = f"Si retrocede a {pares.texto(t['precio'], ticker)}"
         elif t.get("tipo") in ("ahora", "confirmacion"):
-            t["precio"] = round(px, 2)
+            t["precio"] = pares.redondear(px, ticker)
             if t["tipo"] == "confirmacion":
-                t["cuando"] = f"Si la siguiente vela cierra {lado} de ${t['precio']:,.2f}"
+                t["cuando"] = f"Si la siguiente vela cierra {lado} de {pares.texto(t['precio'], ticker)}"
         salida.append(t)
     return {**plan, "tramos": salida}
 
 
-def reescalar_plan(plan: dict | None, acciones, fraccionadas: bool = False) -> dict | None:
+def reescalar_plan(plan: dict | None, acciones, fraccionadas: bool = False, ticker: str = "") -> dict | None:
     """Mismo plan (partes, condiciones y motivos) repartido sobre otro total de acciones: el del formulario de alta."""
     acc = _num(acciones)
     tramos = (plan or {}).get("tramos") or []
     if not tramos or not acc or acc <= 0:
         return None
     partes = len(tramos)
+    fraccionadas = pares.con_fracciones(ticker, fraccionadas)
     if not fraccionadas:
-        partes = max(1, min(partes, int(round(acc))))
+        partes = max(1, min(partes, int(round(pares.unidades(acc, ticker)))))
     pcts = REPARTO_PARTES[partes]
-    cantidades = _repartir(acc, pcts, fraccionadas)
+    cantidades = _repartir(acc, pcts, fraccionadas, ticker)
     return {
         "partes": partes,
         "motivos": list(plan.get("motivos") or []),
+        "por_partes": bool(plan.get("por_partes", True)),
         "tramos": [{**t, "pct": p, "acciones": c} for t, p, c in zip(tramos, pcts, cantidades)],
     }
 
@@ -310,5 +334,6 @@ AYUDA_ENTRADA = (
     "**2 o más** → 3 partes (40 % ahora, 30 % en el nivel de mejora y 30 % si la siguiente vela cierra a favor).\n\n"
     "El **nivel de mejora** es el VWAP o la EMA 9 si están entre el precio y el Stop; si no, medio ATR a favor. "
     "El Stop y el total de acciones no cambian: aunque entren todas las partes, el riesgo nunca supera **Riesgo $**. "
+    "Con «Entrar por partes» apagado en 💼 Gestión de Riesgo, siempre es todo ahora. "
     "Es una regla orientativa, no una recomendación personalizada."
 )

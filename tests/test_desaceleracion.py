@@ -24,7 +24,7 @@ from intraday_advisor import MultiTimeframeIntradayAdvisor
 from replay_engine import recortar_datos_mtf_en_instante
 from signal_history import SignalHistoryManager
 from stop_loss_calculator import es_veredicto_accionable
-from nucleo.cuadro_ejecucion import obtener_columnas_visibles
+from nucleo import columnas_radar
 from nucleo.notificador_ntfy import NtfyNotifierBase as NtfyNotifier
 from nucleo import config_persistencia as _config_persistencia
 from nucleo import config_schema as _config_schema
@@ -481,16 +481,16 @@ class TestDesaceleracionTendencia(unittest.TestCase):
         self.assertEqual(estados[-1], ESTADO_COMPRA)
 
     def test_columnas_visibles_y_persistencia_csv(self):
-        cols_all = obtener_columnas_visibles({"estructura": True, "veredicto": True})
-        self.assertEqual(
-            cols_all[cols_all.index("Regimen") : cols_all.index("Impulso") + 1],
-            ["Regimen", "Setup", "Divergencia", "Ext_ATR", "Espacio", "Objetivo_R", "Metodo_R", "Impulso"],
-        )
-        self.assertEqual(cols_all[-4:], ["Confluencia", "Confluencia_EMA", "Prob_1R", "Veredicto"])
-        self.assertIn("ATR", obtener_columnas_visibles({"volumen": True, "estructura": False, "metricas": False}))
-        self.assertNotIn("Ext_ATR", obtener_columnas_visibles({"metricas": True, "estructura": False}))
-        cols_ver = obtener_columnas_visibles({"estructura": False, "veredicto": True})
-        self.assertNotIn("Impulso", cols_ver)
+        todas = columnas_radar.disponibles(gestion_riesgo=True, contexto_macro=True, divergencia=True)
+        self.assertEqual(todas[:5], ["Ticker", "Veredicto", "Prob_1R", "Confluencia", "Confluencia_EMA"])
+        self.assertEqual(todas[todas.index("Regimen") :], ["Regimen", "Setup", "Divergencia", "Ext_ATR", "Espacio", "Impulso"])
+        # Apagar el contexto macro ya no se lleva los resultados de las empresas.
+        pocas = columnas_radar.disponibles(gestion_riesgo=False, contexto_macro=False, divergencia=False)
+        self.assertEqual(set(todas) - set(pocas), {"Contexto", "Divergencia", *columnas_radar.GRUPOS["💼 Operación"]})
+        # Lo que se eligió con las casillas de antes.
+        self.assertEqual(columnas_radar.desde_vistas({"ticker": False, "mtf": True, "veredicto": False, "ocultar_favoritos": True}),
+                         {"ocultas": ["Prob_1R", "Confluencia", "Confluencia_EMA"], "plegadas": ["favoritos"]})
+        self.assertEqual(columnas_radar.normalizar({"ocultas": ["SL", "Ticker", "X"], "plegadas": "cuadro"}), {"ocultas": ["SL"], "plegadas": []})
 
         with tempfile.TemporaryDirectory() as tmp:
             csv_path = os.path.join(tmp, "test_cfg.csv")

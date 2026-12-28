@@ -81,14 +81,14 @@ class TestApiRadar(unittest.TestCase):
         self._env_patch.stop()
         self._tmp.cleanup()
 
-    def _publicar(self, *, favoritos=("NVDA",), firma="f1", vistas=None) -> None:
+    def _publicar(self, *, favoritos=("NVDA",), firma="f1", vista=None) -> None:
         params = {
             "marco": "5m",
             "tickers": ["NVDA", "AAPL"],
             "capital": 25000.0,
             "riesgo_pct": 0.01,
             "gestion_riesgo_activa": True,
-            "vistas": dict(vistas or {}),
+            "radar_vista": dict(vista or {}),
             "ntfy_tema": "tema-secreto-no-debe-salir",
         }
         foto = {
@@ -130,6 +130,27 @@ class TestApiRadar(unittest.TestCase):
         self.assertTrue(motor_estado.guardar_foto_config(foto))
         return foto
 
+    def test_apagar_entrar_y_salir_por_partes_cambia_el_cuadro_al_momento(self):
+        self._publicar()
+
+        def fila() -> dict:
+            r = self.client.get("/api/radar/5m")
+            self.assertEqual(r.status_code, 200)
+            return next(f for f in r.json()["basico_filas"] if f["Ticker"] == "NVDA")
+
+        guardar = lambda si: self.client.put(  # noqa: E731
+            "/api/ajustes", json={"compartidos": {"entrada_por_partes": si, "salida_por_partes": si}}
+        )
+        guardar(True)  # el primer guardado completa la foto de mentira con los ajustes que le faltan
+        antes = fila()
+        self.assertGreater(antes["Entrada_Plan"]["partes"], 1)
+        self.assertGreater(antes["Entrada_Plan"]["salida"]["partes"], 1)
+        r = guardar(False)
+        self.assertEqual((r.status_code, r.json().get("cambia_veredictos")), (200, False), r.text)
+        plan = fila()["Entrada_Plan"]
+        self.assertEqual((plan["partes"], plan["salida"]["partes"]), (1, 1))
+        self.assertEqual(plan["motivos"], antes["Entrada_Plan"]["motivos"])
+
     def test_radar_sin_activos_lo_dice_y_conserva_las_operaciones_abiertas(self):
         self._vaciar_radar_con_posicion()
         for url in ("/api/radar/5m", "/api/radar/5m?prob_despues=true&primeros=5"):
@@ -167,14 +188,14 @@ class TestApiRadar(unittest.TestCase):
         self.assertEqual(res["ntfy"], 0)
         self.assertEqual(res["ntfy_posiciones"], 1)
 
-    def test_resumen_del_grafico_no_depende_de_las_vistas(self):
-        # Como en Streamlit (4️⃣ Gráfico): columnas fijas y en su orden aunque 👁️ Vistas oculte estructura y volumen.
-        self._publicar(vistas={"estructura": False, "volumen": False})
+    def test_trae_todas_las_columnas_y_el_resumen_del_grafico_las_suyas(self):
+        # Las ocultas también llegan, con su grupo: la web las enseña al momento y deja filtrar por ellas.
+        self._publicar(vista={"ocultas": ["Regimen", "RVOL"], "plegadas": ["cuadro"]})
         d = self.client.get("/api/radar/5m").json()
         self.assertTrue(d["disponible"], d["motivo"])
-        ids_cuadro = [c["id"] for c in d["columnas"]]
-        self.assertNotIn("Regimen", ids_cuadro)
-        self.assertNotIn("RVOL", ids_cuadro)
+        grupos = {c["id"]: c["grupo"] for c in d["columnas"]}
+        self.assertEqual((grupos["Ticker"], grupos["Veredicto"], grupos["RVOL"]), ("", "", "📐 Precio y volumen"))
+        self.assertIn("Regimen", d["filas"][0])
         ids = [c["id"] for c in d["resumen_columnas"]]
         self.assertEqual(
             ids,
@@ -333,12 +354,9 @@ class TestApiRadar(unittest.TestCase):
             limpiar_cache_radar()
             self.assertTrue(self.client.get("/api/radar/5m?prob_despues=true&primeros=2").json()["parcial"])
             self.assertEqual(evaluados[-1], ["TSLA", "NVDA", "AMD"])
-            # Con la columna Ticker oculta en 👁️ Vistas, las filas calculadas también llevan sus datos.
-            foto["params"]["vistas"] = {**(foto["params"].get("vistas") or {}), "ticker": False}
-            motor_estado.guardar_foto_config(foto)
             limpiar_cache_radar()
             o = self.client.get("/api/radar/5m?prob_despues=true&visibles=NVDA").json()
-            self.assertEqual((o["parcial"], [c["id"] for c in o["columnas"] if c["id"] == "Ticker"]), (True, []))
+            self.assertTrue(o["parcial"])
             self.assertEqual([f["Veredicto"] != radar.PROB_PENDIENTE for f in o["filas"]], [t in ("NVDA", "AMD") for t in lista])
             limpiar_cache_radar()
             self.assertTrue(self.client.get("/api/radar/5m?prob_despues=true&primeros=3").json()["parcial"])  # 4 de 7

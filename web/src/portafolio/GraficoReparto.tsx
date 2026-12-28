@@ -228,10 +228,24 @@ function Mosaico({ partes }: { partes: Parte[] }) {
   );
 }
 
-/** Cómo queda repartido el dinero, en el gráfico que elijas (se recuerda en el navegador). Sin `meses` (capturas) no hay campana. */
-export function GraficoReparto({ filas, meses }: { filas: FilaRadar[]; meses?: MesesReparto | null }) {
-  const [elegido, setTipo] = usePersistente<Tipo>('warren.reparto.grafico', 'dona', esTipo);
-  const [por, setPor] = usePersistente<Por>('warren.reparto.por', 'activo', esPor);
+/** Clave de un portafolio guardado, o la de construir. La primera vez que se ve uno guardado se queda con lo que había puesto al
+ * construir, y desde entonces va por su cuenta. */
+function claveDe(clave: string, inicial: string, id: string | undefined): string {
+  if (!id) return clave;
+  const suya = `${clave}.${id}`;
+  try {
+    if (window.localStorage.getItem(suya) === null) window.localStorage.setItem(suya, window.localStorage.getItem(clave) ?? JSON.stringify(inicial));
+  } catch {
+    // Sin almacenamiento: solo se recuerda mientras la página siga abierta.
+  }
+  return suya;
+}
+
+/** Cómo queda repartido el dinero, en el gráfico que elijas: cada portafolio guardado (`id`) recuerda el suyo en el navegador. Sin `meses` (un guardado sin datos de ahora) no hay campana. */
+export function GraficoReparto({ filas, meses, id }: { filas: FilaRadar[]; meses?: MesesReparto | null; id?: string }) {
+  const [claves] = useState(() => [claveDe('warren.reparto.grafico', 'dona', id), claveDe('warren.reparto.por', 'activo', id)]);
+  const [elegido, setTipo] = usePersistente<Tipo>(claves[0], 'dona', esTipo);
+  const [por, setPor] = usePersistente<Por>(claves[1], 'activo', esPor);
   const tipo = elegido === 'campana' && meses === undefined ? 'dona' : elegido;
   const partes = useMemo(() => partesDe(filas, por), [filas, por]);
   const dentro = partes.filter((p) => p.peso > 0).length;
@@ -261,7 +275,7 @@ export function GraficoReparto({ filas, meses }: { filas: FilaRadar[]; meses?: M
       {tipo === 'campana' && meses ? <CampanaMeses m={meses} monto={partes.reduce((s, p) => s + (p.monto ?? 0), 0) || null} /> : null}
       {tipo === 'campana' && !meses ? (
         <Text size="sm" c="dimmed">
-          Estos activos aún no comparten medio año de cierres: hace falta para ver cómo le fue a la cartera cada mes.
+          Falta medio año de cierres en común de todos estos activos: hace falta para ver cómo le fue a la cartera cada mes.
         </Text>
       ) : null}
       {fuera.length && tipo !== 'campana' ? (

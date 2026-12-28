@@ -28,6 +28,7 @@ import {
   type SenalGrafico,
   type VelaSupuesta,
 } from './formato';
+import { clasePar, decimalesPrecio, pasoPrecio, textoPrecio } from '../util/pares';
 
 export interface CapasGrafico {
   vwap: boolean;
@@ -354,6 +355,10 @@ export function GraficoVelas({ datos: publicados, capas, inferior, nivelesHtf, p
     const s = series.current;
     if (!chart || !s.velas) return;
     const serie = (clave: keyof GraficoResponse['series']) => (datos.series[clave] ?? []).map((p) => ({ time: t(p.time), value: p.value }));
+    const cierre = datos.velas[datos.velas.length - 1]?.close ?? 0;
+    // Los decimales de la escala: dos en la bolsa; en criptos y divisas, los suyos.
+    const priceFormat = { type: 'price' as const, precision: decimalesPrecio(cierre, datos.ticker), minMove: pasoPrecio(cierre, datos.ticker) };
+    for (const serie of [s.velas, s.vivo, s.fantasma, s.vwap, s.vwapSup, s.vwapInf, s.ema9, s.ema21, s.stAlc, s.stBaj]) serie?.applyOptions({ priceFormat });
     s.velas.setData(datos.velas.map((v) => ({ time: t(v.time), open: v.open, high: v.high, low: v.low, close: v.close })));
     s.vwap.setData(serie('vwap'));
     s.vwapSup.setData(serie('vwap_sup'));
@@ -490,15 +495,21 @@ export function GraficoVelas({ datos: publicados, capas, inferior, nivelesHtf, p
       ? (confluenciaExtra(datos, abierta) ?? (datos.confluencia?.puntos ?? []).find((p) => p.time === mostrada.time) ?? null)
       : null;
 
+  const enPrecio = (v: number) => textoPrecio(v, datos.ticker).replace(/[$,]/g, '');
+
   return (
     <div className="grafico-velas" style={{ position: 'relative' }}>
       <div ref={contenedor} style={{ height: 640, width: '100%' }} data-testid="grafico-velas" />
       {mostrada ? (
         <div className="grafico-leyenda">
-          <b>{datos.ticker}</b> · {datos.marco} &nbsp; A <span>{mostrada.open.toFixed(2)}</span> Máx <span>{mostrada.high.toFixed(2)}</span>{' '}
-          Mín <span>{mostrada.low.toFixed(2)}</span> C{' '}
-          <span style={{ color: mostrada.close >= mostrada.open ? COLORES.alcista : COLORES.bajista }}>{mostrada.close.toFixed(2)}</span> Vol{' '}
-          <span>{fmtVol(volMostrado)}</span>
+          <b>{datos.ticker}</b> · {datos.marco} &nbsp; A <span>{enPrecio(mostrada.open)}</span> Máx <span>{enPrecio(mostrada.high)}</span>{' '}
+          Mín <span>{enPrecio(mostrada.low)}</span> C{' '}
+          <span style={{ color: mostrada.close >= mostrada.open ? COLORES.alcista : COLORES.bajista }}>{enPrecio(mostrada.close)}</span>
+          {clasePar(datos.ticker) === 'divisa' ? null : (
+            <>
+              {' '}Vol <span>{fmtVol(volMostrado)}</span>
+            </>
+          )}
           {votoMostrado ? (
             <>
               {' · '}

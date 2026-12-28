@@ -12,6 +12,7 @@ import {
   type Direccion,
   type Seguimiento,
 } from './seguimientoSenal';
+import { cambioUsd, clasePar, textoCantidadPar, textoPrecio } from '../util/pares';
 
 /**
  * Gráfico del modo básico: qué ha pasado con la señal del activo (perdida, recuperada o girada, con el
@@ -19,6 +20,8 @@ import {
  */
 
 const usd = (n: number) => `$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+/** Un precio de ese activo (o, con `como`, una distancia). */
+const px = (n: number, ticker: string, como?: number) => (clasePar(ticker) ? textoPrecio(Math.abs(n), ticker, como) : usd(n));
 const conSigno = (n: number) => `${n >= 0 ? '+' : '-'}${usd(n)}`;
 const pct = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(2).replace('.', ',')}%`;
 const verbo = (d: 'COMPRA' | 'VENTA') => (d === 'COMPRA' ? 'Comprar' : 'Vender');
@@ -162,9 +165,9 @@ function AvisosSenal({
           <Text size="sm">
             <b>Desde entonces:</b> el precio se ha movido{' '}
             <Text span fw={600} c={aFavor ? 'teal' : 'red'}>
-              {conSigno(mov)} ({pct((mov / seg.precio) * 100)})
+              {clasePar(ticker) ? `${mov >= 0 ? '+' : '-'}${px(mov, ticker, seg.precio)}` : conSigno(mov)} ({pct((mov / seg.precio) * 100)})
             </Text>
-            , {aFavor ? 'a favor' : 'en contra'} de lo que decía la señal ({usd(seg.precio)} → {usd(precio ?? seg.precio)}).
+            , {aFavor ? 'a favor' : 'en contra'} de lo que decía la señal ({px(seg.precio, ticker)} → {px(precio ?? seg.precio, ticker)}).
           </Text>
         ) : null}
         {lineaOtro}
@@ -226,20 +229,20 @@ function TuOperacion({
   const qty = p.cantidad ?? 0;
   const signo = p.direccion === 'LONG' ? 1 : -1;
   const mov = precio != null && entrada > 0 ? (precio - entrada) * signo : null;
-  const pnl = mov != null ? mov * qty : null;
+  const pnl = mov != null && precio != null ? mov * qty * cambioUsd(ticker, precio, p.cambio_usd) : null;
   // Con el Stop inicial: si lo has movido, la R sigue siendo la de lo que arriesgaste al entrar.
   const riesgo = p.riesgo_unitario ?? null;
   const r = mov != null && riesgo && riesgo > 1e-9 ? mov / riesgo : null;
   const c = fila === undefined ? null : consejo(p, fila, (pnl ?? 0) > 0);
   const distancia = (nivel: number | null) =>
-    nivel != null && precio != null ? `${usd(nivel)} → a ${usd(nivel - precio)} (${pct(((nivel - precio) / precio) * 100)})` : '—';
+    nivel != null && precio != null ? `${px(nivel, ticker)} → a ${px(nivel - precio, ticker, precio)} (${pct(((nivel - precio) / precio) * 100)})` : '—';
   return (
     <Paper withBorder p="sm" radius="md">
       <Stack gap={6}>
         <Group justify="space-between" wrap="nowrap">
           <Text size="sm">
-            <b>Tu operación:</b> {p.direccion === 'LONG' ? 'compraste' : 'vendiste'} {qty} {qty === 1 ? 'acción' : 'acciones'} de {ticker} a{' '}
-            {usd(entrada)} {hace(p.entrada_ts)}
+            <b>Tu operación:</b> {p.direccion === 'LONG' ? 'compraste' : 'vendiste'} {clasePar(ticker) ? textoCantidadPar(qty, ticker) : `${qty} ${qty === 1 ? 'acción' : 'acciones'}`} de {ticker} a{' '}
+            {px(entrada, ticker)} {hace(p.entrada_ts)}
             {otroMarco ? ` · abierta en ${marcoOp}` : ''}
             {p.ficticia ? ' · 🧪 de prueba' : ''}
           </Text>
@@ -252,7 +255,7 @@ function TuOperacion({
         <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="xs">
           <Tooltip label="Resultado si cerraras ahora al último precio: en dólares, en % y en R (múltiplos de lo que arriesgaste hasta el Stop)." multiline w={260} withArrow>
             <Text size="sm" style={{ cursor: 'help' }}>
-              Ahora {precio != null ? usd(precio) : '—'} ·{' '}
+              Ahora {precio != null ? px(precio, ticker) : '—'} ·{' '}
               <Text span fw={700} c={pnl == null ? undefined : pnl >= 0 ? 'teal' : 'red'}>
                 {pnl != null ? conSigno(pnl) : '—'}
                 {mov != null && entrada > 0 ? ` (${pct((mov / entrada) * 100)})` : ''}

@@ -162,7 +162,7 @@ def _unir_velas_paquete(paquete: dict | None) -> dict:
 
 # Instantes y listas de fechas/horas por (paquete, marco, activos): no cambian entre pasos del Replay y
 # la interfaz pide este estado varias veces por paso, así que se calculan una sola vez.
-_CACHE_INSTANTES_ESTADO: dict[str, Any] = {"paquete": None, "clave": None, "valor": None}
+_CACHE_INSTANTES_ESTADO: dict[str, Any] = {"paquete": None, "valores": {}}
 _CACHE_INSTANTES_LOCK = threading.Lock()
 
 
@@ -176,8 +176,8 @@ def _instantes_para_estado(paquete, cfg: dict, marco_eff: str, es_intradia: bool
     # así que ese ajuste también forma parte de la clave (el paquete no cambia hasta la re-descarga).
     clave = (marco_eff, tuple(str(t) for t in (tickers or [])), bool(cfg.get("horario_extendido", False)))
     with _CACHE_INSTANTES_LOCK:
-        if _CACHE_INSTANTES_ESTADO["paquete"] is paquete and _CACHE_INSTANTES_ESTADO["clave"] == clave:
-            return _CACHE_INSTANTES_ESTADO["valor"]
+        if _CACHE_INSTANTES_ESTADO["paquete"] is paquete and clave in _CACHE_INSTANTES_ESTADO["valores"]:
+            return _CACHE_INSTANTES_ESTADO["valores"][clave]
     datos_raw = _unir_velas_paquete(paquete)
     instantes = obtener_instantes_disponibles(datos_raw, marco=marco_eff, tickers=tickers)
     instantes_iso = [ts.isoformat() for ts in instantes]
@@ -192,10 +192,40 @@ def _instantes_para_estado(paquete, cfg: dict, marco_eff: str, es_intradia: bool
                 lista.append(h)
     valor = (instantes, instantes_iso, fechas_desc, horas_por_fecha)
     with _CACHE_INSTANTES_LOCK:
+        # Uno por marco (la grabación puede pedir varios); al cambiar las velas, el horario o el Radar se empieza de nuevo.
+        previos = _CACHE_INSTANTES_ESTADO["valores"] if _CACHE_INSTANTES_ESTADO["paquete"] is paquete else {}
+        _CACHE_INSTANTES_ESTADO["valores"] = {k: v for k, v in previos.items() if k[1:] == clave[1:]} | {clave: valor}
         _CACHE_INSTANTES_ESTADO["paquete"] = paquete
-        _CACHE_INSTANTES_ESTADO["clave"] = clave
-        _CACHE_INSTANTES_ESTADO["valor"] = valor
     return valor
+
+
+def velas_para_grabar(marcos: list[str]) -> dict[str, Any]:
+    """📼 Días y horas entre los que se puede grabar con esos marcos marcados, sin mirar el de la cabecera: todos los días
+    que tenga alguno y, en cada uno, las horas del marco más pequeño que tenga velas ese día. `primeras`: dónde empieza cada
+    marco, porque los pequeños no llegan tan atrás."""
+    cfg = leer_con_reintento(config_persistencia.cargar_configuracion, por_defecto={}) or {}
+    _, paquete = leer_paquete_datos_vivo_seguro()
+    dias: dict[str, list[str]] = {}
+    horas: dict[str, list[str]] = {}
+    primeras: dict[str, str] = {}
+    for m in (x for x in config_escritura.MARCOS if x in marcos):
+        intradia = m not in ("1D", "1W")
+        _, isos, fechas, horas_m = _instantes_para_estado(paquete, cfg, m, intradia)
+        if not isos:
+            continue
+        primeras[m] = isos[0]
+        nuevas = set(fechas) - dias.keys()
+        for iso in isos:
+            if iso[:10] in nuevas:
+                dias.setdefault(iso[:10], []).append(iso)
+        horas.update({f: list(horas_m[f]) for f in nuevas if f in horas_m})
+    return {
+        "es_intradia": bool(horas),
+        "instantes_iso": [iso for f in sorted(dias) for iso in dias[f]],
+        "fechas_disponibles": sorted(dias, reverse=True),
+        "horas_por_fecha": horas,
+        "primeras": primeras,
+    }
 
 
 def _construir_estado_replay(marco: str | None = None) -> dict[str, Any]:
@@ -255,7 +285,7 @@ def _construir_estado_replay(marco: str | None = None) -> dict[str, Any]:
             "grabar_retro_alcance": str(cfg.get("grabar_retro_alcance", "Todos los activos") or "Todos los activos"),
             "grabar_retro_tickers": list(cfg.get("grabar_retro_tickers") or []),
             "grabar_retro_sectores": list(cfg.get("grabar_retro_sectores") or []),
-            "grabar_direccion": str(cfg.get("grabar_direccion", "Ambos") or "Ambos"),
+            "grabar_retro_direccion": str(cfg.get("grabar_retro_direccion", "Ambos") or "Ambos"),
             "n_senales_guardadas": n_senales,
             "en_curso": bool(marcos_act),
             "marcos_en_curso": marcos_act,
@@ -281,7 +311,7 @@ class ActualizarReplayPayload(BaseModel):
     grabar_retro_alcance: str | None = None
     grabar_retro_tickers: list[str] | None = None
     grabar_retro_sectores: list[str] | None = None
-    grabar_direccion: str | None = None
+    grabar_retro_direccion: str | None = None
 
 
 class IniciarRetroPayload(BaseModel):
@@ -311,6 +341,12 @@ def obtener_estado_replay(marco: str | None = Query(default=None)) -> dict:
     return _construir_estado_replay(marco=marco)
 
 
+@router.get("/replay/retro/velas")
+def obtener_velas_para_grabar(marcos: str = Query(...)) -> dict:
+    """📼 Días y horas que se pueden elegir para grabar esos marcos (separados por comas)."""
+    return velas_para_grabar([normalizar_marco_o_404(m) for m in marcos.split(",") if m.strip()])
+
+
 def _preparar_params_retro(cfg: dict, marco_norm: str, direccion: str | None = None) -> tuple[dict, dict]:
     from api.rutas.radar import _params_de_marco
 
@@ -327,7 +363,7 @@ def _preparar_params_retro(cfg: dict, marco_norm: str, direccion: str | None = N
         params_m, estado_ui = sel
     else:
         params_m, estado_ui = {**params_base, "marco": marco_norm}, dict(foto_eff.get("estado_ui") or {})
-    params_m["grabar_direccion"] = str(direccion or cfg.get("grabar_direccion", "Ambos") or "Ambos")
+    params_m["grabar_direccion"] = str(direccion or cfg.get("grabar_retro_direccion", "Ambos") or "Ambos")
     params_m["modo_replay"] = True
     return params_m, estado_ui
 
@@ -353,7 +389,16 @@ def _ejecutar_paso_retro(
     if not datos_raw:
         return None
     params_m, estado_ui = _preparar_params_retro(cfg, marco_norm)
-    instantes = obtener_instantes_disponibles(datos_raw, marco=marco_norm, tickers=params_m.get("tickers"))
+    tickers_perm = SignalHistoryManager.resolver_tickers_permitidos_grabacion(
+        str(cfg.get("grabar_retro_alcance", "Todos los activos") or "Todos los activos"),
+        tickers_especificos=list(cfg.get("grabar_retro_tickers") or []),
+        favoritos=list(cfg.get("favoritos_ejecucion") or []),
+        sectores=cfg.get("grabar_retro_sectores"),
+        radar=cfg.get("tickers"),
+    )
+    if not cfg.get("tickers") or (tickers_perm is not None and len(tickers_perm) == 0):
+        return None
+    instantes = obtener_instantes_disponibles(datos_raw, marco=marco_norm, tickers=_tickers_a_grabar(params_m, tickers_perm))
     if not instantes:
         return None
     objetivo = SignalHistoryManager.seleccionar_instantes_retrospectivos(
@@ -363,15 +408,6 @@ def _ejecutar_paso_retro(
         incluir_desde=incluir_desde,
     )
     if not objetivo:
-        return None
-    tickers_perm = SignalHistoryManager.resolver_tickers_permitidos_grabacion(
-        str(cfg.get("grabar_retro_alcance", "Todos los activos") or "Todos los activos"),
-        tickers_especificos=list(cfg.get("grabar_retro_tickers") or []),
-        favoritos=list(cfg.get("favoritos_ejecucion") or []),
-        sectores=cfg.get("grabar_retro_sectores"),
-        radar=cfg.get("tickers"),
-    )
-    if not cfg.get("tickers") or (tickers_perm is not None and len(tickers_perm) == 0):
         return None
 
     etq_dest = "el presente"
@@ -442,7 +478,7 @@ def actualizar_estado_replay(payload: ActualizarReplayPayload, request: Request)
         "Por sector",
     ):
         raise HTTPException(status_code=422, detail="Alcance retrospectivo no válido.")
-    if payload.grabar_direccion is not None and payload.grabar_direccion not in ("Ambos", "Compras", "Ventas"):
+    if payload.grabar_retro_direccion is not None and payload.grabar_retro_direccion not in ("Ambos", "Compras", "Ventas"):
         raise HTTPException(status_code=422, detail="Dirección no válida.")
     retro_sectores = None if payload.grabar_retro_sectores is None else _validar_sectores(payload.grabar_retro_sectores)
     retro_tickers_norm = None
@@ -493,8 +529,8 @@ def actualizar_estado_replay(payload: ActualizarReplayPayload, request: Request)
             cfg["grabar_retro_tickers"] = retro_tickers_norm
         if retro_sectores is not None:
             cfg["grabar_retro_sectores"] = retro_sectores
-        if payload.grabar_direccion is not None:
-            cfg["grabar_direccion"] = payload.grabar_direccion
+        if payload.grabar_retro_direccion is not None:
+            cfg["grabar_retro_direccion"] = payload.grabar_retro_direccion
 
         # Si se acaba de encender Replay sin instante elegido, fijar en la última vela disponible del marco.
         if activo_ahora and not ts_ahora:
@@ -586,15 +622,12 @@ def actualizar_estado_replay(payload: ActualizarReplayPayload, request: Request)
         if activar_vivo_al_salir:
             cfg["grabar_senales"] = True
         config_persistencia.guardar_configuracion(cfg)
-        if activar_vivo_al_salir or payload.grabar_direccion is not None:
+        if activar_vivo_al_salir:
             foto_act = motor_estado.leer_foto_config()
             if isinstance(foto_act, dict) and isinstance(foto_act.get("params"), dict):
                 foto_act = copy.deepcopy(foto_act)
-                if activar_vivo_al_salir:
-                    foto_act["params"]["grabar_senales"] = True
-                    foto_act["claves_suprimidas"] = set()
-                if payload.grabar_direccion is not None:
-                    foto_act["params"]["grabar_direccion"] = cfg["grabar_direccion"]
+                foto_act["params"]["grabar_senales"] = True
+                foto_act["claves_suprimidas"] = set()
                 foto_act["tickers_permitidos_vivo"] = config_escritura._tickers_permitidos_vivo(foto_act["params"])
                 motor_estado.guardar_foto_config(foto_act)
         motor_estado.marcar_config_externa("api")
@@ -633,6 +666,11 @@ def actualizar_estado_replay(payload: ActualizarReplayPayload, request: Request)
         replay_precalculo.reiniciar()
 
     return _construir_estado_replay(marco=marco_eff)
+
+
+def _tickers_a_grabar(params: dict, permitidos) -> list[str]:
+    """Los del Radar que se graban: sin criptos ni divisas entre ellos, solo cuentan las horas de la bolsa."""
+    return [t for t in params.get("tickers") or [] if permitidos is None or t in permitidos]
 
 
 @router.post("/replay/retro/iniciar")
@@ -674,7 +712,7 @@ def iniciar_grabacion_retro(payload: IniciarRetroPayload, request: Request) -> d
         if payload.alcance == "Por sector":
             cfg_g["grabar_retro_sectores"] = sectores
         if payload.direccion is not None:
-            cfg_g["grabar_direccion"] = payload.direccion
+            cfg_g["grabar_retro_direccion"] = payload.direccion
         config_persistencia.guardar_configuracion(cfg_g)
         cfg = cfg_g
 
@@ -709,7 +747,7 @@ def iniciar_grabacion_retro(payload: IniciarRetroPayload, request: Request) -> d
             omitidos_en_curso.append(m)
             continue
         params_m, estado_ui = _preparar_params_retro(cfg, m, direccion=payload.direccion)
-        instantes = obtener_instantes_disponibles(datos_raw, marco=m, tickers=params_m.get("tickers"))
+        instantes = obtener_instantes_disponibles(datos_raw, marco=m, tickers=_tickers_a_grabar(params_m, tickers_perm))
         if not instantes:
             errores_marco.append(f"{m}: sin velas suficientes")
             continue

@@ -10,6 +10,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from nucleo import pares
+
 TZ_NY = "America/New_York"
 MIN_MUESTRA = 500
 # Velas de 5m que empiezan hasta estos minutos antes o después de la hora actual.
@@ -18,10 +20,14 @@ VENTANA_MIN = 5
 APERTURA = 9 * 60 + 30
 
 
-def preparar(datos_mtf: dict, antes_de: pd.Timestamp | None = None) -> list[tuple[np.ndarray, ...]]:
-    """(día, minuto del día, apertura, cierre, ATR de la vela anterior) de las 5m de cada activo."""
+def preparar(datos_mtf: dict, antes_de: pd.Timestamp | None = None, clase: str = "") -> list[tuple[np.ndarray, ...]]:
+    """(día, minuto del día, apertura, cierre, ATR de la vela anterior) de las 5m de cada activo.
+
+    `clase` (criptos o divisas, `nucleo/pares.py`): solo las de su clase y seguidas, sin cortar por días: (0, minuto desde 1970…)."""
     salida = []
-    for marcos in (datos_mtf or {}).values():
+    for tk, marcos in (datos_mtf or {}).items():
+        if clase and pares.clase(tk) != clase:
+            continue
         df = marcos.get("5m") if isinstance(marcos, dict) else None
         if not isinstance(df, pd.DataFrame) or len(df) < 2 or "ATR" not in df.columns:
             continue
@@ -33,21 +39,26 @@ def preparar(datos_mtf: dict, antes_de: pd.Timestamp | None = None) -> list[tupl
                 continue
         dia = (idx.year * 10000 + idx.month * 100 + idx.day).to_numpy()
         minuto = (idx.hour * 60 + idx.minute).to_numpy()
+        if clase:
+            dia, minuto = np.zeros(len(df), dtype=int), ((idx - pd.Timestamp(0, tz="UTC")) // pd.Timedelta(minutes=1)).to_numpy()
         apertura, cierre, atr = (df[c].to_numpy(dtype=float) for c in ("Open", "Close", "ATR"))
         salida.append((dia[1:], minuto[1:], apertura[1:], cierre[1:], atr[:-1]))
     return salida
 
 
-def movimientos(muestra: list[tuple[np.ndarray, ...]], minuto: int, n: int) -> np.ndarray:
-    """Lo que se movió el precio (en ATR) en `n` velas de 5m seguidas que empezaron alrededor de `minuto`, y su espejo."""
+def movimientos(muestra: list[tuple[np.ndarray, ...]], minuto: int | None, n: int) -> np.ndarray:
+    """Lo que se movió el precio (en ATR) en `n` velas de 5m seguidas que empezaron alrededor de `minuto`, y su espejo.
+
+    `minuto=None` (criptos y divisas): a cualquier hora, perdonando alguna vela que Yahoo no trae."""
     trozos = []
     for dia, mins, apertura, cierre, atr in muestra:
-        cerca = mins == APERTURA if minuto == APERTURA else (np.abs(mins - minuto) <= VENTANA_MIN) & (mins != APERTURA)
+        cerca = np.ones(len(mins), dtype=bool) if minuto is None else mins == APERTURA if minuto == APERTURA else (np.abs(mins - minuto) <= VENTANA_MIN) & (mins != APERTURA)
         i = np.flatnonzero(cerca)
         i = i[i + n - 1 < len(cierre)]
         j = i + n - 1
         # Mismo día y sin huecos entre medias.
-        ok = (dia[i] == dia[j]) & (mins[j] - mins[i] == 5 * (n - 1)) & (atr[i] > 0)
+        huecos = mins[j] - mins[i] - 5 * (n - 1)
+        ok = (dia[i] == dia[j]) & (huecos <= (0.5 * n if minuto is None else 0)) & (huecos >= 0) & (atr[i] > 0)
         i, j = i[ok], j[ok]
         trozos.append((cierre[j] - apertura[i]) / atr[i])
     z = np.concatenate(trozos) if trozos else np.empty(0)
@@ -55,24 +66,28 @@ def movimientos(muestra: list[tuple[np.ndarray, ...]], minuto: int, n: int) -> n
     return np.sort(np.concatenate([z, -z]))
 
 
-def recorrido(muestra: list[tuple[np.ndarray, ...]], desde: pd.Timestamp, hasta: pd.Timestamp) -> tuple[np.ndarray, float] | None:
-    """(movimientos en ATR ya ordenados, cuánto encogerlos) entre dos horas. None si no hay muestra suficiente."""
+def recorrido(muestra: list[tuple[np.ndarray, ...]], desde: pd.Timestamp, hasta: pd.Timestamp, a_cualquier_hora: bool = False) -> tuple[np.ndarray, float] | None:
+    """(movimientos en ATR ya ordenados, cuánto encogerlos) entre dos horas. None si no hay muestra suficiente.
+
+    Sin tiempo por delante (la vela ya cerró y el motor aún no publica la siguiente), cierra donde está el precio."""
     quedan = (hasta - desde).total_seconds() / 300.0
     if quedan <= 0:
-        return None
+        return np.zeros(1), 1.0
     ini = desde.tz_convert(TZ_NY)
     n = max(1, int(np.ceil(quedan - 1e-6)))
-    z = movimientos(muestra, ini.hour * 60 + ini.minute // 5 * 5, n)
+    z = movimientos(muestra, None if a_cualquier_hora else ini.hour * 60 + ini.minute // 5 * 5, n)
     if len(z) < MIN_MUESTRA * 2:
         return None
     # A mitad de una vela de 5m queda menos recorrido: crece con la raíz del tiempo.
     return z, float(np.sqrt(quedan / n))
 
 
-def preparar_dias(datos_mtf: dict, antes_de: pd.Timestamp) -> list[tuple[np.ndarray, ...]]:
-    """(número de semana, cierre, ATR) de las velas diarias de cada activo anteriores a ese día."""
+def preparar_dias(datos_mtf: dict, antes_de: pd.Timestamp, clase: str = "") -> list[tuple[np.ndarray, ...]]:
+    """(número de semana, cierre, ATR) de las velas diarias de cada activo anteriores a ese día (`clase`: solo los suyos)."""
     salida = []
-    for marcos in (datos_mtf or {}).values():
+    for tk, marcos in (datos_mtf or {}).items():
+        if clase and pares.clase(tk) != clase:
+            continue
         df = marcos.get("1D") if isinstance(marcos, dict) else None
         if not isinstance(df, pd.DataFrame) or "ATR" not in df.columns:
             continue

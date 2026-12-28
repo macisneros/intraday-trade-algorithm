@@ -46,6 +46,8 @@ import { PanelVelaFantasma, type ResultadoFantasma } from './PanelVelaFantasma';
 import { EVENTO_VER_ACTIVO, tomarPeticionActivo } from './pedirActivo';
 import { EVENTO_VER_BARRIDO, tomarPeticionBarrido } from './pedirBarrido';
 import { usePrecioEnVivo } from './usePrecioEnVivo';
+import { clasePar, textoPrecio } from '../util/pares';
+import { useRecargaVisible } from '../util/pestanaActiva';
 
 const CLAVE_PREFS = 'warren.grafico';
 const REFRESCO_MS = 60_000;
@@ -650,14 +652,19 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     ids.pedido = id;
     void cargarGrafico(true, true);
   }, [radar?.datos_id, datos, cargarGrafico]);
+  // Oculta, no recarga sola: al volver a ella, una vez.
+  const siVisible = useRecargaVisible(() => {
+    void cargarRadar(false, true);
+    void cargarGrafico(true, true);
+  });
   useEffect(() => {
     if (!autoRefresh) return;
-    const id = window.setInterval(() => {
+    const id = window.setInterval(() => siVisible(() => {
       void cargarRadar(false, true);
       void cargarGrafico(true, true);
-    }, REFRESCO_MS);
+    }), REFRESCO_MS);
     return () => window.clearInterval(id);
-  }, [cargarGrafico, cargarRadar, autoRefresh]);
+  }, [cargarGrafico, cargarRadar, autoRefresh, siVisible]);
   // Posición abierta, ampliada o cerrada (en cualquier pestaña): sin caché del cliente para no volver a pintar
   // la posición anterior.
   useEffect(() => {
@@ -665,12 +672,14 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       cacheGraficoRef.current.clear();
       abortRef.current?.abort();
       enCursoRef.current = false;
-      void cargarGrafico(true);
-      void cargarRadar();
+      siVisible(() => {
+        void cargarGrafico(true);
+        void cargarRadar();
+      });
     };
     window.addEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
     return () => window.removeEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
-  }, [cargarGrafico, cargarRadar]);
+  }, [cargarGrafico, cargarRadar, siVisible]);
   const tieneCuentaAtras = Boolean(datos?.cierre_vela_ms);
   useEffect(() => {
     if (!tieneCuentaAtras) return;
@@ -689,8 +698,10 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   useEventosWs({
     onCuadroActualizado: () => {
       if (!autoRefresh) return;
-      void cargarRadar(false, true);
-      void cargarGrafico(true, true);
+      siVisible(() => {
+        void cargarRadar(false, true);
+        void cargarGrafico(true, true);
+      });
     },
   });
 
@@ -727,6 +738,14 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     `${datos?.datos_id ?? ''}|${ultimaVela?.time ?? ''}|${versionAjustes}`,
     cajaRef,
   );
+  // Una cripto o divisa con la bolsa cerrada: nadie avisa de las velas que van cerrando, así que el gráfico se pide con cada una.
+  const velaSinMotor = enVivo?.sin_motor ? `${ticker}|${marco}|${enVivo.time}` : '';
+  const velaSinMotorRef = useRef('');
+  useEffect(() => {
+    if (!velaSinMotor || velaSinMotor === velaSinMotorRef.current) return;
+    velaSinMotorRef.current = velaSinMotor;
+    void cargarGrafico(true, true);
+  }, [velaSinMotor, cargarGrafico]);
   const velaViva = useMemo<VelaSupuesta | null>(
     () =>
       enVivo && enVivo.time !== null && ultimaVela && enVivo.time >= ultimaVela.time
@@ -738,9 +757,9 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     // Al cambiar de marco, el Radar anterior no vale: su veredicto es de otro marco.
     const base = (radarMarco?.resumen_filas ?? radarMarco?.filas ?? []).filter((f) => String(f.Ticker) === ticker);
     if (!base.length) return base;
-    if (velaViva && enVivo) return [filaConEspacio({ ...base[0], ...enVivo.resumen_fila }, enVivo.espacio_usd, enVivo.r_espacio)];
-    return [filaConEspacio(base[0], datosDeMarco ? datos?.espacio_usd : null, datosDeMarco ? datos?.r_espacio : null)];
-  }, [radarMarco, ticker, datosDeMarco, datos?.espacio_usd, datos?.r_espacio, velaViva, enVivo]);
+    if (velaViva && enVivo) return [filaConEspacio({ ...base[0], ...enVivo.resumen_fila }, enVivo.espacio_usd, enVivo.r_espacio, velaViva.close)];
+    return [filaConEspacio(base[0], datosDeMarco ? datos?.espacio_usd : null, datosDeMarco ? datos?.r_espacio : null, datos?.ultimo_cierre)];
+  }, [radarMarco, ticker, datosDeMarco, datos?.espacio_usd, datos?.r_espacio, datos?.ultimo_cierre, velaViva, enVivo]);
   const colsResumen = useMemo(() => {
     const base = radar?.resumen_columnas
       ? [...radar.resumen_columnas]
@@ -844,11 +863,14 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
     if (!resFantasma || !filaResumen.length) return filaResumen;
     const { res, precio } = resFantasma;
     const actual = velaViva?.close ?? (datosDeMarco ? datos?.ultimo_cierre : null);
+    const atr = res.resumen_fila.ATR;
+    // Su fila no lleva el nombre del activo: el ATR de una divisa ya va escrito con sus decimales.
+    const atrFantasma = clasePar(ticker) && typeof atr === 'number' ? { ATR: textoPrecio(atr, ticker, precio) } : null;
     return [
-      { ...filaResumen[0], Vela: `${velaViva ? 'En vivo' : 'Ahora'}${typeof actual === 'number' ? ` $${actual.toFixed(2)}` : ''}` },
-      { ...filaConEspacio(res.resumen_fila, res.espacio_usd, res.r_espacio), Ticker: FILA_FANTASMA, Vela: `👻 $${precio.toFixed(2)}` },
+      { ...filaResumen[0], Vela: `${velaViva ? 'En vivo' : 'Ahora'}${typeof actual === 'number' ? ` ${textoPrecio(actual, ticker)}` : ''}` },
+      { ...filaConEspacio(res.resumen_fila, res.espacio_usd, res.r_espacio, precio), ...atrFantasma, Ticker: FILA_FANTASMA, Vela: `👻 ${textoPrecio(precio, ticker)}` },
     ];
-  }, [filaResumen, resFantasma, velaViva, datosDeMarco, datos?.ultimo_cierre]);
+  }, [filaResumen, resFantasma, velaViva, datosDeMarco, datos?.ultimo_cierre, ticker]);
   const colsTabla = useMemo(
     // El Veredicto, delante: al final se salía de la pantalla cuando el Impulso trae mucho texto.
     () => [

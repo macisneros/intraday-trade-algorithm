@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -371,10 +372,13 @@ class TestApiCapitalCuenta(unittest.TestCase):
         self.assertEqual(d["capital"]["valor"], "$40,400.00")
         self.assertEqual(d["capital"]["pct"], "+2.01%")
         self.assertIn("empezaste con $20,000.00 · +$19,800.00 que metiste o ajustaste", d["capital"]["detalle"])
-        self.assertIn("Antes metiste o ajustaste +$19,800.00", d["curva"][2]["detalle"])
+        # 💵 Lo que cambió el capital entre dos cierres es su propio punto, que no mueve lo ganado operando.
+        self.assertEqual([(p["etiqueta"], p["capital"]) for p in d["curva"]], [("Inicio", 20000.0), ("#1 AAPL", 20200.0), ("⚖️ Ajuste", 40000.0), ("#2 MSFT", 40400.0)])
+        self.assertIn("⚖️ Ajuste: +$19,800.00", d["curva"][2]["detalle"])
+        self.assertEqual((d["curva"][2]["movimiento"], d["curva"][2]["acumulado"]), (19800.0, d["curva"][1]["acumulado"]))
         # El globo de cada punto: % del cierre (sobre lo invertido) y % de la cuenta, que acaba en el de la tarjeta.
         self.assertIn("PnL: +$200.00 (+20.00%)", d["curva"][1]["detalle"])
-        self.assertEqual([p.get("acumulado_pct") for p in d["curva"]], [None, "+1.00%", "+2.01%"])
+        self.assertEqual([p.get("acumulado_pct") for p in d["curva"]], [None, "+1.00%", "+1.00%", "+2.01%"])
         self.assertFalse(d["capital"]["parcial"])
         # Con filtro de activo, el % y la curva son los de esas operaciones, sobre el capital que había.
         f = self._diario(tickers="MSFT")
@@ -382,6 +386,177 @@ class TestApiCapitalCuenta(unittest.TestCase):
         self.assertEqual(f["capital"]["detalle"], "+$400.00 con estas operaciones · toda la cuenta: +2.01%")
         self.assertEqual([p["capital"] for p in f["curva"]], [40000.0, 40400.0])
         self.assertIn("PnL: +$400.00 (+40.00%)", f["curva"][1]["detalle"])
+
+    def test_lo_movido_despues_del_ultimo_cierre_sale_en_ahora(self):
+        self._guardar(_abierta("a"))
+        self._cerrar("a", 120.0)  # +200 → 20.200
+        self.assertEqual([p["etiqueta"] for p in self._diario()["curva"]], ["Inicio", "#1 AAPL"])
+        self.assertEqual(self.client.put("/api/ajustes", json={"compartidos": {"capital": 21000}}).status_code, 200)
+        d = self._diario()
+        self.assertEqual([(p["etiqueta"], p["capital"]) for p in d["curva"]], [("Inicio", 20000.0), ("#1 AAPL", 20200.0), ("⚖️ Ajuste", 21000.0)])
+        self.assertIn("⚖️ Ajuste: +$800.00", d["curva"][-1]["detalle"])
+        # Lo ganado con las operaciones no cambia; y con un periodo que acaba antes de hoy, no sale.
+        self.assertEqual(d["curva"][-1]["acumulado"], d["curva"][-2]["acumulado"])
+        self.assertNotIn("⚖️ Ajuste", [p["etiqueta"] for p in self._diario(periodo="Rango personalizado", desde="2020-01-01", hasta="2020-01-02")["curva"]])
+        # Un depósito apuntado: su propio punto, con su nombre. Los movimientos se apuntan al segundo: uno del mismo
+        # segundo que el cierre quedaría antes que él.
+        time.sleep(1.05)
+        self.assertEqual(self.client.post("/api/capital/movimientos", json={"tipo": "deposito", "monto": 500, "nota": "nómina"}).status_code, 200)
+        d = self._diario()
+        self.assertEqual([(p["etiqueta"], p["capital"]) for p in d["curva"]][2:], [("⚖️ Ajuste", 21000.0), ("💵 Depósito", 21500.0)])
+        self.assertIn("nómina", d["curva"][3]["detalle"])
+        self.assertEqual(d["curva"][3]["movimiento"], 500.0)
+        # ✏️ Una corrección cuenta desde el principio: sin punto ni salto, toda la curva baja lo corregido.
+        self.assertEqual(self.client.post("/api/capital/movimientos", json={"tipo": "ajuste", "capital": 21300}).status_code, 200)
+        d = self._diario()
+        self.assertEqual(
+            [(p["etiqueta"], p["capital"]) for p in d["curva"]],
+            [("Inicio", 19800.0), ("#1 AAPL", 20000.0), ("⚖️ Ajuste", 20800.0), ("💵 Depósito", 21300.0)],
+        )
+        self.assertIn("Con tus correcciones del capital desde el principio (-$200.00)", d["curva"][0]["detalle"])
+        self.assertEqual(d["curva"][1]["acumulado"], 200.0)
+
+    def test_el_capital_inicial_se_cambia_y_mueve_toda_la_curva(self):
+        # Sin cierres, con el que empieza es el de ahora.
+        self.assertEqual(self.client.get("/api/capital/movimientos").json()["inicial"], 20000.0)
+        self._guardar(_abierta("a"))
+        self._cerrar("a", 120.0)  # +200 → 20.200
+        time.sleep(1.05)
+        r = self.client.post("/api/capital/movimientos", json={"tipo": "ajuste", "inicial": 15000})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual((r.json()["inicial"], r.json()["capital"]), (15000.0, 15200.0))
+        self.assertEqual(r.json()["movimiento"]["nota"], "Capital inicial: $15,000.00")
+        d = self._diario()
+        self.assertEqual([(p["etiqueta"], p["capital"]) for p in d["curva"]], [("Inicio", 15000.0), ("#1 AAPL", 15200.0)])
+        self.assertEqual(d["curva"][1]["acumulado"], 200.0)
+        # Ya es ese, o dejaría la cuenta por debajo de $1: no cambia nada.
+        self.assertEqual(self.client.post("/api/capital/movimientos", json={"tipo": "ajuste", "inicial": 15000}).status_code, 422)
+        self.assertEqual(self.client.post("/api/capital/movimientos", json={"tipo": "ajuste", "inicial": 0.5}).status_code, 422)
+        self.assertEqual(self.client.get("/api/capital/movimientos").json()["capital"], 15200.0)
+
+    def test_reiniciar_la_cuenta_empieza_la_curva_de_cero(self):
+        self._guardar(_abierta("a"), _abierta("b", "MSFT"))
+        self._cerrar("a", 120.0)  # +200 → 20.200
+        time.sleep(1.05)
+        r = self.client.post("/api/capital/movimientos", json={"tipo": "reinicio", "capital": 10000, "nota": "otra etapa"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual((r.json()["capital"], r.json()["inicial"], r.json()["reinicio"]["capital"]), (10000.0, 10000.0, 10000.0))
+        d = self._diario()
+        self.assertEqual(d["capital"]["valor"], "$10,000.00")
+        self.assertEqual([p["etiqueta"] for p in d["curva"]], ["Inicio"])
+        self.assertIn("Desde el reinicio de la cuenta", d["curva"][0]["detalle"])
+        # Una operación de después: la curva parte del reinicio; lo de antes no se pide apuntar.
+        self._cerrar("b", 110.0)  # +100 → 10.100
+        d = self._diario()
+        self.assertEqual([(p["etiqueta"], p["capital"]) for p in d["curva"]], [("Inicio", 10000.0), ("#1 MSFT", 10100.0)])
+        self.assertIn("10,000.00", d["curva"][0]["detalle"])
+        self.assertEqual(self.client.get("/api/capital/movimientos").json()["sin_apuntar"], [])
+        # Reiniciar con el mismo capital también vale; borrar el reinicio lo deshace.
+        m = self.client.post("/api/capital/movimientos", json={"tipo": "reinicio", "capital": 10100}).json()["movimiento"]
+        self.assertEqual(m["monto"], 0.0)
+        self.assertEqual(self.client.delete(f"/api/capital/movimientos/{m['id']}").status_code, 200)
+        primero = self.client.get("/api/capital/movimientos").json()["reinicio"]
+        self.assertEqual(self.client.delete(f"/api/capital/movimientos/{primero['id']}").status_code, 200)
+        d = self._diario()
+        self.assertEqual(d["capital"]["valor"], "$20,300.00")
+        self.assertEqual(d["curva"][0]["capital"], 20000.0)
+
+    def test_reiniciar_desde_un_momento_del_pasado(self):
+        from datetime import datetime
+
+        from positions_manager import TZ_NY
+
+        self._guardar(_abierta("a"), _abierta("b", "MSFT"))
+        self._cerrar("a", 120.0)  # +200 → 20.200
+        time.sleep(1.05)
+        punto = datetime.now(TZ_NY).isoformat(timespec="seconds")
+        time.sleep(1.05)
+        self._cerrar("b", 110.0)  # +100 → 20.300
+        self.assertEqual(self.client.get("/api/capital/movimientos", params={"en": punto}).json()["capital_en"], 20200.0)
+        time.sleep(1.05)
+        r = self.client.post("/api/capital/movimientos", json={"tipo": "reinicio", "capital": 5000, "desde": punto})
+        self.assertEqual(r.status_code, 200, r.text)
+        # Lo de entonces cambia igual el de ahora: 20.300 − 15.200.
+        self.assertEqual((r.json()["capital"], r.json()["inicial"]), (5100.0, 5000.0))
+        d = self._diario()
+        self.assertEqual([(p["etiqueta"], p["capital"]) for p in d["curva"]], [("Inicio", 5000.0), ("#1 MSFT", 5100.0)])
+        self.assertEqual(d["capital"]["valor"], "$5,100.00")
+        self.assertIn(punto[:10], d["curva"][0]["detalle"])
+        # Un punto del futuro no vale.
+        r = self.client.post("/api/capital/movimientos", json={"tipo": "reinicio", "capital": 5000, "desde": "2999-01-01T10:00:00"})
+        self.assertEqual(r.status_code, 422)
+
+    def test_reiniciar_borrando_todo_lo_de_antes(self):
+        from datetime import datetime
+
+        from nucleo import capturas_portafolio
+        from positions_manager import TZ_NY
+
+        captura = {
+            "marco": "4h", "direccion": "Solo compras", "max_por_sector": 1, "incluir_indices": False,
+            "filas": [{"Ticker": "NVDA", "Sector": "Tecnología", "Veredicto": "COMPRA", "Confluencia": 6.0, "Precio": 100.0}],
+            "gestion": {"capital": 1000.0},
+        }  # fmt: skip
+        capturas_portafolio.guardar(captura)
+        # Este tiene una posición abierta: se queda.
+        suyo = capturas_portafolio.guardar(captura)["id"]
+        self._guardar(_abierta("a"), _abierta("b", "MSFT"), {**_abierta("c", "NVDA"), "portafolio_id": suyo})
+        self._cerrar("a", 120.0)  # +200 → 20.200
+        time.sleep(1.05)
+        self.assertEqual(self.client.post("/api/capital/movimientos", json={"tipo": "deposito", "monto": 100}).status_code, 200)
+        time.sleep(1.05)
+        punto = datetime.now(TZ_NY).isoformat(timespec="seconds")
+        time.sleep(1.05)
+        self._cerrar("b", 110.0)  # +100 → 20.400
+        time.sleep(1.05)
+        r = self.client.post("/api/capital/movimientos", json={"tipo": "reinicio", "capital": 20300, "desde": punto, "borrar_antes": True})
+        self.assertEqual(r.status_code, 200, r.text)
+        b = r.json()["borrado"]
+        self.assertEqual((b["operaciones"], b["movimientos"]), (1, 1))
+        self.assertEqual((b["portafolios"], len(b["con_abiertas"])), (1, 1))
+        self.assertEqual([c["id"] for c in capturas_portafolio.listar()], [suyo])
+        # Solo queda el reinicio; el capital no cambia por borrar; la abierta sigue.
+        self.assertEqual([m["tipo"] for m in r.json()["movimientos"]], ["reinicio"])
+        self.assertEqual(r.json()["capital"], 20400.0)
+        ids = {p["id"] for p in PositionManager.cargar_posiciones()}
+        self.assertEqual(ids, {"b", "c"})
+        d = self._diario()
+        self.assertEqual([(p["etiqueta"], p["capital"]) for p in d["curva"]], [("Inicio", 20300.0), ("#1 MSFT", 20400.0)])
+
+    def test_lo_que_nadie_apunto_se_apunta_sin_tocar_el_capital(self):
+        self._guardar(_abierta("a"), _abierta("b", "MSFT"))
+        self._cerrar("a", 120.0)  # +200 → 20.200
+        self.assertEqual(self.client.put("/api/ajustes", json={"compartidos": {"capital": 20100}}).status_code, 200)
+        self._cerrar("b", 140.0)  # +400 → 20.500
+        self.assertEqual(self.client.put("/api/ajustes", json={"compartidos": {"capital": 20450}}).status_code, 200)
+        r = self.client.get("/api/capital/movimientos").json()
+        huecos = r["sin_apuntar"]
+        self.assertEqual([h["monto"] for h in huecos], [-100.0, -50.0])
+        self.assertIsNotNone(huecos[0]["hasta"])
+        self.assertIsNone(huecos[1]["hasta"])
+        # Un retiro no puede explicar una subida ni un depósito una bajada.
+        mal = self.client.post("/api/capital/movimientos/apuntar", json={"desde": huecos[0]["desde"], "tipo": "deposito"})
+        self.assertEqual(mal.status_code, 422, mal.text)
+        # 📝 Apuntados: el capital no cambia y la curva los nombra en vez de «⚖️ Ajuste».
+        ok = self.client.post("/api/capital/movimientos/apuntar", json={"desde": huecos[0]["desde"], "tipo": "retiro", "nota": "comisión"})
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertTrue(ok.json()["movimiento"]["apuntado"])
+        self.assertEqual(self.client.post("/api/capital/movimientos/apuntar", json={"desde": huecos[1]["desde"], "tipo": "ajuste"}).status_code, 200)
+        self.assertEqual(self._capital(), 20450.0)
+        self.assertEqual(self.client.get("/api/capital/movimientos").json()["sin_apuntar"], [])
+        d = self._diario()
+        etiquetas = [p["etiqueta"] for p in d["curva"]]
+        self.assertNotIn("⚖️ Ajuste", etiquetas)
+        self.assertIn("💸 Retiro", etiquetas)
+        self.assertEqual(d["curva"][-1]["capital"], 20450.0)
+        # Dos veces el mismo, no: ya está explicado.
+        otra = self.client.post("/api/capital/movimientos/apuntar", json={"desde": huecos[0]["desde"], "tipo": "retiro"})
+        self.assertEqual(otra.status_code, 422, otra.text)
+        # Borrar uno apuntado tampoco toca el capital: vuelve a faltar por explicar.
+        retiro = next(m for m in self.client.get("/api/capital/movimientos").json()["movimientos"] if m["tipo"] == "retiro")
+        self.assertEqual(self.client.delete(f"/api/capital/movimientos/{retiro['id']}").status_code, 200)
+        self.assertEqual(self._capital(), 20450.0)
+        self.assertEqual([h["monto"] for h in self.client.get("/api/capital/movimientos").json()["sin_apuntar"]], [-100.0])
 
     def test_filtros_que_dejan_cierres_fuera(self):
         self._guardar(_abierta("a"), _abierta("b", "MSFT"), _abierta("c"), _abierta("f", "NVDA", ficticia=True))
@@ -391,15 +566,15 @@ class TestApiCapitalCuenta(unittest.TestCase):
         self._cerrar("c", 105.0)  # +50 → 25.150
         self._cerrar("f", 150.0)
         todo = self._diario(tipo="Solo reales")
-        self.assertEqual([p["capital"] for p in todo["curva"]], [20000.0, 20200.0, 25100.0, 25150.0])
+        self.assertEqual([p["capital"] for p in todo["curva"]], [20000.0, 20200.0, 25200.0, 25100.0, 25150.0])
         # Un filtro que las incluye todas no cambia nada.
         igual = self._diario(tipo="Solo reales", tickers=["AAPL", "MSFT"])
         self.assertEqual((igual["curva"], igual["capital"]), (todo["curva"], todo["capital"]))
         # Sin MSFT: su pérdida no baja la curva y lo que metiste antes de ella no se pierde.
         f = self._diario(tickers="AAPL")
-        self.assertEqual([p["capital"] for p in f["curva"]], [20000.0, 20200.0, 25250.0])
-        self.assertIn("Antes metiste o ajustaste +$5,000.00", f["curva"][2]["detalle"])
-        self.assertEqual(f["curva"][2]["acumulado_pct"], f["capital"]["pct"])
+        self.assertEqual([p["capital"] for p in f["curva"]], [20000.0, 20200.0, 25200.0, 25250.0])
+        self.assertIn("⚖️ Ajuste: +$5,000.00", f["curva"][2]["detalle"])
+        self.assertEqual(f["curva"][3]["acumulado_pct"], f["capital"]["pct"])
         self.assertIn("+$250.00 con estas operaciones", f["capital"]["detalle"])
         # Solo una ficticia: el capital es el de ahora y no se le atribuye nada.
         n = self._diario(tickers="NVDA")

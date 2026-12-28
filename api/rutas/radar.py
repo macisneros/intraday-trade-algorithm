@@ -31,7 +31,16 @@ from api.lectura_segura import (
 )
 from api.rutas.ajustes import _exigir_origen_local
 from api.seguridad import sanear_json
-from nucleo import calendario_resultados, capital_cuenta, capturas_portafolio, config_por_marco, motor_estado, ticker_cache_disco
+from nucleo import (
+    calendario_resultados,
+    capital_cuenta,
+    capturas_portafolio,
+    columnas_radar,
+    config_por_marco,
+    motor_estado,
+    pares,
+    ticker_cache_disco,
+)
 from nucleo import cuadro_ejecucion as ce
 from nucleo import eventos_macro
 from nucleo.firmas_eval import CLAVES_IGNORAR_EVAL, firma_muestra
@@ -79,7 +88,7 @@ _COLUMNAS_FIJAS: dict[str, tuple[str, str | None]] = {
     "Veredicto": ("Veredicto", None),
 }
 
-# Resumen del activo encima de la gráfica (4️⃣): columnas fijas y en este orden, sin depender de 👁️ Vistas
+# Resumen del activo encima de la gráfica (4️⃣): columnas fijas y en este orden, sin depender de 👁️ Columnas
 # (como `TabEscanerVelasView.COLUMNAS_RESUMEN_GRAFICO` en Streamlit). «R» (1R en $) lo añade la gráfica.
 COLUMNAS_RESUMEN_GRAFICO = (
     "Regimen",
@@ -418,7 +427,9 @@ def _unir_marcos(tickers, intra: dict, diario: dict, incluir_extendido: bool | N
 
     # Comprobar rápido si hay alguna vela intradía fuera de 09:30–15:59 NY.
     tiene_ext = False
-    for info in datos_mtf.values():
+    for tk, info in datos_mtf.items():
+        if pares.clase(tk):
+            continue
         df5 = info.get("5m")
         if isinstance(df5, pd.DataFrame) and not df5.empty and isinstance(df5.index, pd.DatetimeIndex):
             idx = df5.index.tz_convert("America/New_York") if df5.index.tz is not None else df5.index
@@ -811,22 +822,16 @@ def _modelo_calibracion(
         return None
 
 
-def _columnas_visibles(params_m: dict, marco: str, gestion_riesgo_activa: bool) -> tuple[list[str], dict]:
-    """Mismas reglas de columnas que la pestaña 1 (Vistas, Gestión de Riesgo, Contexto y Divergencia)."""
+def _columnas_disponibles(params_m: dict, marco: str, gestion_riesgo_activa: bool) -> list[str]:
+    """Todas las que tienen sentido con los ajustes de ese marco: cuáles se ven lo decide la web (👁️ Columnas)."""
     import config
 
-    vistas = dict(params_m.get("vistas") or {})
-    efectivas = dict(vistas)
-    if not gestion_riesgo_activa:
-        efectivas["gestion_riesgo"] = False
-    if not bool(params_m.get("contexto_macro_activo", True)):
-        efectivas["contexto"] = False
-    cols = ce.priorizar_columnas_decision(ce.obtener_columnas_visibles(efectivas))
-    if str(marco) not in tuple(getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",))) or not bool(
-        params_m.get("deteccion_divergencia_activa", True)
-    ):
-        cols = [c for c in cols if c != "Divergencia"]
-    return cols, vistas
+    return columnas_radar.disponibles(
+        gestion_riesgo=gestion_riesgo_activa,
+        contexto_macro=bool(params_m.get("contexto_macro_activo", True)),
+        divergencia=str(marco) in tuple(getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",)))
+        and bool(params_m.get("deteccion_divergencia_activa", True)),
+    )
 
 
 def _aviso_capital(cap_info, sl_cfg_vivo: dict, gestion_riesgo_activa: bool) -> AvisoRadar | None:
@@ -904,6 +909,10 @@ def _posiciones_basico(posiciones: list, abiertas_pool: list, datos_mtf: dict, p
         fracc = bool(params.get("permitir_fraccionadas", False))
         # Sin 💼 Gestión de Riesgo no se sugieren partes, ni de entrada ni de salida (igual que en Posiciones).
         gestion = bool(params.get("gestion_riesgo_activa", True))
+        from api.rutas.posiciones import _riesgo_desde_params  # aquí: posiciones importa este módulo
+
+        riesgo = _riesgo_desde_params(params)
+        tope = float(riesgo["capital"]) * float(riesgo["riesgo_pct"]) if gestion else 0.0
         salida = []
         for pos in posiciones:
             if not isinstance(pos, dict) or str(pos.get("id", "")) not in ids:
@@ -916,6 +925,9 @@ def _posiciones_basico(posiciones: list, abiertas_pool: list, datos_mtf: dict, p
             )
             sig = (est or {}).get("proxima")
             lista = bool(sig) and sig.get("estado") == "lista"
+            precio_sig = partes_entrada.precio_sugerido(sig, df_p, tk) if sig else None
+            # Solo las acciones que caben en tu riesgo máximo con el Stop de la posición: si no, «✅ Entré» se rechazaría.
+            sig = partes_entrada.con_riesgo(pos, sig, precio_sig or ev.get("precio_actual"), tope, fracc)
             parc = salida_escalonada.parciales_de(posiciones, pos)
             salida.append(
                 sanear_json(
@@ -944,13 +956,13 @@ def _posiciones_basico(posiciones: list, abiertas_pool: list, datos_mtf: dict, p
                         "siguiente": (
                             {
                                 **sig,
-                                "precio": partes_entrada.precio_sugerido(sig, df_p),
+                                "precio": precio_sig,
                                 "texto": (
                                     partes_entrada.texto_parte_lista(
-                                        tk, sig, fraccionadas=fracc or not float(sig.get("acciones") or 0).is_integer()
+                                        tk, sig, fraccionadas=fracc or not float(sig.get("acciones") or 0).is_integer(), sl=pos.get("sl")
                                     )
                                     if lista
-                                    else partes_entrada.texto_parte_pendiente(sig, fraccionadas=fracc)
+                                    else partes_entrada.texto_parte_pendiente(sig, fraccionadas=fracc, ticker=tk, sl=pos.get("sl"))
                                 ),
                             }
                             if sig
@@ -1250,10 +1262,9 @@ def obtener_radar(
     kpis = None if parcial or radar_vacio else _kpis()
 
     # Columnas, títulos y ayudas
-    cols_vis, vistas = _columnas_visibles(params_m, marco_norm, gestion)
     etq = ce.etiquetas_prob_y_espacio(params_m, modelo)
     columnas: list[ColumnaRadar] = []
-    for c in cols_vis:
+    for c in _columnas_disponibles(params_m, marco_norm, gestion):
         if c not in df_ej.columns:
             continue
         etiqueta, formato = _COLUMNAS_FIJAS.get(c, (c, None))
@@ -1264,12 +1275,14 @@ def obtener_radar(
             etiqueta, ayuda = etq["lbl_prob_col"], etq["help_prob_col"]
         elif c == "Espacio":
             etiqueta, ayuda = etq["lbl_espacio_col"], etq["help_espacio_col"]
-        columnas.append(ColumnaRadar(id=c, etiqueta=etiqueta, ayuda=ayuda, formato=formato))
+        columnas.append(
+            ColumnaRadar(id=c, etiqueta=etiqueta, ayuda=ayuda, formato=formato, grupo=columnas_radar.GRUPO_DE.get(c, ""))
+        )
 
     ids = [c.id for c in columnas]
     filas = [sanear_json(f) for f in df_ej[ids].to_dict(orient="records")] if ids else []
 
-    # Resumen del activo de 4️⃣ Gráfico: siempre las mismas columnas, aunque estén ocultas en 👁️ Vistas.
+    # Resumen del activo de 4️⃣ Gráfico: siempre las mismas columnas, aunque estén ocultas en 👁️ Columnas.
     divergencia_visible = marco_norm in tuple(getattr(config, "DIVERGENCIA_MARCOS_VISIBLES", ("5m",))) and bool(
         params_m.get("deteccion_divergencia_activa", True)
     )
@@ -1297,7 +1310,7 @@ def obtener_radar(
             if "Veredicto" in f and tk_r in veredictos_puros:
                 f["Veredicto"] = veredictos_puros[tk_r]
             resumen_filas.append(sanear_json(f))
-    # Modo básico: columnas fijas para la pantalla «¿Qué hago ahora?» (veredicto puro, sin ocultar por Vistas).
+    # Modo básico: columnas fijas para la pantalla «¿Qué hago ahora?» (veredicto puro).
     ids_bas = [c for c in COLUMNAS_BASICO if c in df_ej.columns]
     basico_filas = []
     if "Ticker" in ids_bas:
@@ -1384,8 +1397,6 @@ def obtener_radar(
             {str(ev.get("ticker", "")).strip().upper() for ev in abiertas if str(ev.get("ticker", "")).strip()}
         ),
         favoritos=favoritos,
-        mostrar_favoritos=not bool(vistas.get("ocultar_favoritos", False)),
-        mostrar_cuadro=not bool(vistas.get("ocultar_cuadro_ejecucion", False)),
         umbral_espacio_pct=float(params_m.get("espacio_min_tp_pct", 50.0)),
         umbral_espacio_atr=float(params_m.get("espacio_min_atr", 1.50)),
         aviso_capital=_aviso_capital(cap_info, sl_cfg_vivo, gestion),

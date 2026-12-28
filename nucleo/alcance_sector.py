@@ -62,7 +62,7 @@ def _sectores_en_disco() -> dict[str, str]:
 def sector_de(ticker: str) -> str:
     """Sector del activo; vacío si no se conoce."""
     tk = str(ticker or "").strip().upper()
-    sector = ps.SECTOR_ETF.get(tk) or _sectores_en_disco().get(tk, "")
+    sector = ps.sector_fijo(tk) or _sectores_en_disco().get(tk, "")
     return "" if sector == ps.SIN_SECTOR else sector
 
 

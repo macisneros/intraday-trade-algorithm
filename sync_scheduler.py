@@ -109,8 +109,11 @@ def calcular_fin_vela_ny(
     ts_inicio: pd.Timestamp | datetime,
     marco: str,
     incluir_extendido: bool = False,
+    clase: str = "",
 ) -> pd.Timestamp | None:
-    """Calcula la hora de cierre de una vela intradía en horario NY (la sesión acaba antes en los cierres tempranos)."""
+    """Calcula la hora de cierre de una vela intradía en horario NY (la sesión acaba antes en los cierres tempranos).
+
+    `clase`: la de `nucleo/pares.py`; las criptos y las divisas no cierran con la bolsa."""
     dur_min = DURACION_MARCO_MIN.get(str(marco))
     if dur_min is None:
         return None
@@ -118,6 +121,10 @@ def calcular_fin_vela_ny(
     if ts_ny is None:
         return None
 
+    if clase:
+        from nucleo import pares
+
+        return pares.fin_bloque(ts_ny, dur_min, clase)
     fin = ts_ny + pd.Timedelta(minutes=dur_min)
     if str(marco) in ("1h", "4h"):
         from nucleo import sesion_bolsa
@@ -136,9 +143,10 @@ def vela_esta_en_formacion(
     marco: str,
     ahora_ny: datetime | pd.Timestamp | None = None,
     incluir_extendido: bool = False,
+    clase: str = "",
 ) -> bool:
     """Devuelve True si la vela con apertura ts_inicio aún no ha cerrado a la hora ahora_ny."""
-    fin = calcular_fin_vela_ny(ts_inicio, marco, incluir_extendido=incluir_extendido)
+    fin = calcular_fin_vela_ny(ts_inicio, marco, incluir_extendido=incluir_extendido, clase=clase)
     if fin is None:
         return False
     ahora_ts = pd.Timestamp(asegurar_hora_ny(ahora_ny))
@@ -150,6 +158,7 @@ def filtrar_velas_cerradas_intradia(
     marco: str = "5m",
     ahora_ny: datetime | pd.Timestamp | None = None,
     incluir_extendido: bool = False,
+    clase: str = "",
 ) -> tuple[pd.DataFrame, bool]:
     """
     Descarta cualquier vela al final del DataFrame cuya hora de cierre aún esté en el futuro.
@@ -179,7 +188,7 @@ def filtrar_velas_cerradas_intradia(
     mask_cerradas = [True] * len(df.index) if cerrada_segura is not None else [False] * len(df.index)
     for i in dudosas:
         mask_cerradas[i] = not vela_esta_en_formacion(
-            df.index[i], marco, ahora_ny=ahora_ts, incluir_extendido=incluir_extendido
+            df.index[i], marco, ahora_ny=ahora_ts, incluir_extendido=incluir_extendido, clase=clase
         )
     if all(mask_cerradas):
         return df, False

@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-from nucleo import config_persistencia, motor_estado, ntfy_estado
+from nucleo import config_persistencia, motor_estado, ntfy_estado, pares
 
 _TZ_NY = ZoneInfo("America/New_York")
 CONDICIONES_VALIDAS = (">=", "<=")
@@ -98,6 +98,10 @@ def condicion_se_cumple(condicion: str, precio_obj: float, precio_actual: float 
     return True
 
 
+def _precio(precio: float, ticker: str) -> str:
+    return pares.texto(precio, ticker) if pares.clase(ticker) else f"${precio:.2f}"
+
+
 def obtener_niveles_rapidos(
     paquete: dict | None, ticker: str, marco: str, precio_actual: float | None
 ) -> list[dict]:
@@ -118,7 +122,7 @@ def obtener_niveles_rapidos(
     try:
         from intraday_advisor import MultiTimeframeIntradayAdvisor
 
-        niv_clave = MultiTimeframeIntradayAdvisor.extraer_niveles_clave(info_tk, marco_str)
+        niv_clave = MultiTimeframeIntradayAdvisor.extraer_niveles_clave(info_tk, marco_str, tk_u)
         if isinstance(niv_clave, dict):
             niveles_raw.update(niv_clave)
     except Exception:
@@ -140,17 +144,17 @@ def obtener_niveles_rapidos(
                 if not serie.empty:
                     val = float(serie.iloc[-1])
                     if np.isfinite(val) and val > 0.0:
-                        niveles_raw[nombre] = round(val, 2)
+                        niveles_raw[nombre] = pares.redondear(val, tk_u)
 
     opciones: list[dict] = []
     for nombre, val in niveles_raw.items():
         try:
-            nivel_f = round(float(val), 2)
+            nivel_f = pares.redondear(val, tk_u)
         except (TypeError, ValueError):
             continue
         if not np.isfinite(nivel_f) or nivel_f <= 0.0:
             continue
-        if abs(nivel_f - float(precio_actual)) < 0.01:
+        if abs(nivel_f - float(precio_actual)) < pares.paso_precio(precio_actual, tk_u):
             continue
         cond = ">=" if nivel_f > float(precio_actual) else "<="
         opciones.append(
@@ -158,7 +162,7 @@ def obtener_niveles_rapidos(
                 "nombre": str(nombre),
                 "precio": nivel_f,
                 "condicion": cond,
-                "etiqueta": f"{nombre} ({cond} ${nivel_f:.2f})",
+                "etiqueta": f"{nombre} ({cond} {_precio(nivel_f, tk_u)})",
             }
         )
     return opciones
@@ -189,7 +193,7 @@ def estado_alertas(cfg: dict, paquete: dict | None, *, ticker: str | None = None
         "pausadas_ids": pausadas,
         "opciones_ticker": opciones,
         "ticker_seleccionado": tk_sel,
-        "precio_actual": round(precio_sel, 4) if precio_sel is not None else None,
+        "precio_actual": pares.exacto(precio_sel, tk_sel) if precio_sel is not None else None,
         "niveles_rapidos": niveles,
     }
 
@@ -231,7 +235,7 @@ def crear_alerta(
     if cond not in CONDICIONES_VALIDAS:
         raise ErrorAlerta("Condición inválida: usa '>=' o '<='.")
     try:
-        precio_f = round(float(precio_objetivo), 4)
+        precio_f = pares.exacto(precio_objetivo, tk_u)
     except (TypeError, ValueError) as exc:
         raise ErrorAlerta("El precio objetivo debe ser un número válido.") from exc
     if not np.isfinite(precio_f) or precio_f <= 0:
@@ -244,7 +248,7 @@ def crear_alerta(
         )
     if condicion_se_cumple(cond, precio_f, precio_act):
         raise ErrorAlerta(
-            f"No se creó {tk_u} ({cond} ${precio_f:.2f}): el precio actual (${precio_act:.2f}) ya cumple la condición."
+            f"No se creó {tk_u} ({cond} {_precio(precio_f, tk_u)}): el precio actual ({_precio(precio_act, tk_u)}) ya cumple la condición."
         )
 
     with config_escritura._LOCK:
@@ -258,7 +262,7 @@ def crear_alerta(
                 for x in activas
             )
             if ya_existe:
-                raise ErrorAlerta(f"Ya existe una alerta activa para {tk_u} ({cond} ${precio_f:.2f}).")
+                raise ErrorAlerta(f"Ya existe una alerta activa para {tk_u} ({cond} {_precio(precio_f, tk_u)}).")
 
         nueva = {
             "id": f"alerta_{uuid.uuid4().hex[:8]}",
@@ -293,7 +297,7 @@ def editar_alerta(
     if cond not in CONDICIONES_VALIDAS:
         raise ErrorAlerta("Condición inválida: usa '>=' o '<='.")
     try:
-        precio_f = round(float(precio_objetivo), 4)
+        precio_f = float(precio_objetivo)
     except (TypeError, ValueError) as exc:
         raise ErrorAlerta("El precio objetivo debe ser un número válido.") from exc
     if not np.isfinite(precio_f) or precio_f <= 0:
@@ -312,6 +316,9 @@ def editar_alerta(
         lista = activas if es_activa else disparadas
         objetivo = next(a for a in lista if str(a.get("id")) == aid)
         tk_u = str(objetivo.get("ticker", "")).strip().upper()
+        precio_f = pares.exacto(precio_f, tk_u)
+        if precio_f <= 0:
+            raise ErrorAlerta("El precio objetivo debe ser mayor que 0.")
 
         if not (es_activa and mantener_pausada):
             precio_act = obtener_ultimo_precio(paquete, tk_u)
@@ -321,7 +328,7 @@ def editar_alerta(
                 )
             if condicion_se_cumple(cond, precio_f, precio_act):
                 raise ErrorAlerta(
-                    f"No se guardó {tk_u} ({cond} ${precio_f:.2f}): el precio actual (${precio_act:.2f}) ya cumple la condición."
+                    f"No se guardó {tk_u} ({cond} {_precio(precio_f, tk_u)}): el precio actual ({_precio(precio_act, tk_u)}) ya cumple la condición."
                 )
 
         actualizada = {**objetivo, "condicion": cond, "precio_objetivo": precio_f}
@@ -359,7 +366,7 @@ def reactivar_alerta(alerta_id: str, *, paquete: dict | None = None) -> dict:
             )
         if condicion_se_cumple(cond, precio_f, precio_act):
             raise ErrorAlerta(
-                f"No se reactivó {tk_u} ({cond} ${precio_f:.2f}): el precio actual (${precio_act:.2f}) sigue cumpliendo la condición."
+                f"No se reactivó {tk_u} ({cond} {_precio(precio_f, tk_u)}): el precio actual ({_precio(precio_act, tk_u)}) sigue cumpliendo la condición."
             )
 
         reactivada = {**objetivo, "disparada_en": "", "precio_disparo": None}

@@ -242,6 +242,25 @@ class TestApiSeguimiento(unittest.TestCase):
         self.assertEqual(self.comprar({"tenia": 10}).status_code, 200)
         self.assertEqual(self.abiertas()[0]["cantidad"], 20)
 
+    def test_las_compras_llevan_la_fecha_y_hora_escritas(self):
+        post = lambda c, ts: self.client.post("/api/portafolio/capturas/p1/compras", json={"compras": [{"ticker": "NVDA", "acciones": 10, "precio": 110.0, **c}], "entrada_ts": ts})  # noqa: E731
+        r = post({}, "2026-12-16T10:30")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.abiertas()[0]["entrada_ts"][:16], "2026-12-16T10:30")
+        # Una parte más no puede ser de antes de la entrada, ni del futuro.
+        antes = PositionManager.cargar_posiciones()
+        self.assertEqual(post({}, "2026-12-15T10:30").status_code, 422)
+        self.assertEqual(post({}, "2099-01-01T10:30").status_code, 422)
+        self.assertEqual(post({}, "no es fecha").status_code, 422)
+        # Con el mercado cerrado a esa hora: sábado, o antes de abrir.
+        for cerrado in ("2026-12-19T11:00", "2026-12-17T08:00"):
+            r = post({}, cerrado)
+            self.assertEqual(r.status_code, 422, (cerrado, r.text))
+            self.assertIn("La bolsa no opera", r.json()["detail"])
+        self.assertEqual(PositionManager.cargar_posiciones(), antes)
+        self.assertEqual(post({}, "2026-12-17T11:00").status_code, 200)
+        self.assertEqual(self.abiertas()[0]["cantidad"], 20)
+
     def test_un_precio_irreal_no_se_registra(self):
         r = self.comprar({"ticker": "XOM", "venta": True, "precio": 95}, {"precio": 1100})
         self.assertEqual(r.status_code, 422)
@@ -250,6 +269,23 @@ class TestApiSeguimiento(unittest.TestCase):
         # Sin precio con que comparar, vale el tuyo.
         self.paquete["diario"].pop("NVDA")
         self.assertEqual(self.comprar({"precio": 1100}).status_code, 200)
+
+    def test_la_campana_usa_los_pesos_guardados(self):
+        self.assertIsNone(self.ahora()["meses"])  # con 5 días no hay meses
+        dias = pd.bdate_range("2026-01-02", periods=200, tz=NY)
+        sube = pd.Series(100 * 1.001 ** pd.RangeIndex(200).to_numpy(), index=dias)
+        for t in ("NVDA", "XOM"):
+            self.paquete["diario"][t] = {"1D": pd.DataFrame({c: sube for c in ("Open", "High", "Low", "Close", "Volume")})}
+        m = self.ahora()["meses"]
+        # 0.6 en compra y 0.4 en venta de lo mismo: la cartera gana 0.2 de lo que sube cada día.
+        self.assertAlmostEqual(m["medio"], (1.0002**21 - 1) * 100, places=6)
+        self.assertEqual(m["hasta"], str(dias[-1].date()))
+        self.capturas[0]["optimizacion"]["resultado"]["filas"] = [{"Ticker": "NVDA", "Peso óptimo": 100.0}, {"Ticker": "XOM", "Peso óptimo": 0.0}]
+        self.assertAlmostEqual(self.ahora()["meses"]["medio"], (1.001**21 - 1) * 100, places=6)
+        # Si algo falla, lo demás sigue saliendo.
+        with patch.object(sp, "campana", side_effect=ValueError):
+            d = self.ahora()
+        self.assertEqual((d["meses"], d["disponible"]), (None, True))
 
     def test_dice_lo_que_ya_vendiste_las_compras_y_el_capital_libre(self):
         self.comprar({})
@@ -284,6 +320,10 @@ class TestApiSeguimiento(unittest.TestCase):
         self.assertEqual(sp.vendidas("p1", [_pos("a", historial_scale_in=[lote]), cerrada]), {})
         self.assertEqual(sp.vendidas("p1", [_pos("b", entrada_ts="2026-12-18T12:00:00"), cerrada]), {})
         self.assertEqual(sp.vendidas("p1", [{**cerrada, "ficticia": True}, {**cerrada, "portafolio_id": "p2"}]), {})
+        # También si después de vender dijiste de volver a comprarlo o cambiaste sus partes; si fue antes, o de otro, no.
+        con = lambda k, tk, dia: sp.vendidas("p1", [cerrada], {"optimizacion": {k: {tk: f"2026-12-{dia}T12:00:00-05:00"}}})  # noqa: E731
+        for k in ("partes_desde", "vuelve_desde"):
+            self.assertEqual([con(k, "NVDA", 18), con(k, "NVDA", 16), con(k, "XOM", 18)], [{}, {("NVDA", False): 4}, {("NVDA", False): 4}])
 
     def test_vender_para_volver_a_su_peso_no_es_salirse(self):
         c = _captura(pesos=(("NVDA", "Compra", 50.0), ("XOM", "Venta", 50.0)))
@@ -530,14 +570,17 @@ class TestApiSeguimiento(unittest.TestCase):
         ver = lambda **q: self.client.get("/api/posiciones/vista", params=q).json()["diario"]["portafolios_cerrados"]  # noqa: E731
         self.assertEqual(ver(), [])
         self.capturas[0].update(cerrado="2026-12-23T10:00:00-05:00", capital=1000.0, nombre="Uno")
-        esperada = {"id": "p1", "nombre": "💾 Uno", "desde": "2026-12-15", "hasta": "2026-12-21", "dias": 6, "capital": 1000.0,
+        esperada = {"id": "p1", "nombre": "Uno", "cerrado": "2026-12-23T10:00:00-05:00", "desde": "2026-12-15", "hasta": "2026-12-21", "dias": 6, "capital": 1000.0,
                     "ganancia": 6.0, "operaciones": 2, "ganadoras": 1, "perdedoras": 1}  # fmt: skip
         self.assertEqual(ver(), [esperada])
-        # Cuenta el día de su última venta, con todo lo suyo; el filtro por portafolio no quita los demás.
-        rango = {"periodo": "Rango personalizado"}
-        self.assertEqual(ver(**rango, desde="2026-12-20", hasta="2026-12-22"), [esperada])
-        self.assertEqual(ver(**rango, desde="2026-12-16", hasta="2026-12-18"), [])
+        # Los filtros del Diario son de las operaciones: no quitan ninguno ni cambian sus cifras.
+        self.assertEqual(ver(periodo="Rango personalizado", desde="2026-12-16", hasta="2026-12-18"), [esperada])
+        self.assertEqual(ver(tipo="Solo ficticias"), [esperada])
         self.assertEqual(ver(portafolio="p2"), [esperada])
+        # Sin sus operaciones en el Diario no se pierde: va por el día en que se cerró.
+        PositionManager.guardar_posiciones([])
+        fila = ver()[0]
+        self.assertEqual((fila["desde"], fila["hasta"], fila["dias"], fila["ganancia"], fila["operaciones"]), (None, "2026-12-23", None, None, 0))
 
     def test_vender_una_parte_conserva_el_portafolio_y_viaja_al_exportar(self):
         self.comprar({})

@@ -76,6 +76,35 @@ class TestPartes(unittest.TestCase):
         self.assertEqual(_toca(_pos(4, "1D"), dias, None, finas), (2, 3.0))
 
 
+class TestRiesgoDeLaParte(unittest.TestCase):
+    """🪜 La parte que se propone cabe en tu riesgo máximo con el Stop de la posición, para no rechazarla al confirmarla."""
+
+    POS = {"ticker": "CSCO", "direccion": "LONG", "cantidad": 25.91, "precio_entrada": 131.645, "sl": 128.89}
+
+    def test_solo_propone_las_que_caben(self) -> None:
+        # Arriesga 25.91 × 2.755 = $71.38; con un tope de $112.19 caben (112.19 − 71.38) / (130.07 − 128.89) = 34.58.
+        self.assertEqual(partes_entrada.caben_por_riesgo(self.POS, 50, 130.07, 112.19), 34.58)
+        self.assertEqual(partes_entrada.caben_por_riesgo(self.POS, 12.955, 130.07, 112.19), 12.955)
+        # Con las fraccionadas apagadas y acciones enteras, enteras.
+        self.assertEqual(partes_entrada.caben_por_riesgo({**self.POS, "cantidad": 26}, 50, 130.07, 112.19), 34.0)
+        # Sin Stop o sin tope, las del plan.
+        self.assertEqual(partes_entrada.caben_por_riesgo({**self.POS, "sl": None}, 50, 130.07, 112.19), 50)
+        self.assertEqual(partes_entrada.caben_por_riesgo(self.POS, 50, 130.07, 0), 50)
+        # En corto, al revés.
+        corto = {"ticker": "CSCO", "direccion": "SHORT", "cantidad": 10, "precio_entrada": 100, "sl": 105}
+        self.assertEqual(partes_entrada.caben_por_riesgo(corto, 50, 102, 80), 10)
+
+    def test_si_ya_no_cabe_ninguna_lo_dice(self) -> None:
+        pos = {**self.POS, "cantidad": 38.865, "precio_entrada": 132.17}
+        sig = {"parte": 4, "tipo": "retroceso", "acciones": 12.955, "precio": 130.07, "cuando": "Si retrocede a $130.07"}
+        hay = partes_entrada.con_riesgo(pos, sig, 130.07, 112.19, True)
+        self.assertEqual((hay["acciones"], hay["por_riesgo"], hay["del_plan"]), (0.0, True, 12.955))
+        self.assertIn("ya no cabe ninguna acción más", partes_entrada.texto_parte_pendiente(hay, True, "CSCO", sl=128.89))
+        self.assertIs(partes_entrada.con_riesgo(pos, sig, 130.07, 200, True), sig)
+        algo = partes_entrada.con_riesgo(self.POS, {**sig, "acciones": 50}, 130.07, 112.19, True)
+        self.assertIn("el plan pedía 50", partes_entrada.texto_parte_lista("CSCO", algo, True, sl=128.89))
+
+
 class TestPrecioReal(unittest.TestCase):
     def _precios(self, precio, sl, direccion="LONG", plan=None) -> list[float]:
         return [t["precio"] for t in partes_entrada.plan_para_posicion(plan or _plan(), direccion, precio, sl)["tramos"]]
@@ -209,6 +238,41 @@ class TestRegistro(unittest.TestCase):
             "marco": "5m", **campos,
         })
         self.assertEqual(r.status_code, 422, r.text)  # Sin «Habilitar operación fuera de mercado».
+
+    def sumar(self, pid: str, **campos) -> dict:
+        self.alta(promediar_pos_id=pid, **campos)
+        return next(p for p in PositionManager.cargar_posiciones() if p["id"] == pid)
+
+    def test_al_promediar_una_operacion_nueva_se_anaden_sus_partes(self) -> None:
+        # La primera operación ya entró entera (10 de 10); la nueva, por partes, empieza con su parte 1.
+        pid = self.alta(origen="manual", entrada_ts="2026-12-23T10:00:00", cantidad=10, plan_entrada=_plan())["id"]
+        pos = self.sumar(pid, cantidad=4, plan_entrada=_plan())
+        plan = pos["plan_entrada"]
+        self.assertEqual((plan["partes"], plan["entradas"], plan["acciones_compradas"]), (6, [1, 2, 3, 4], 14.0))
+        self.assertEqual([t.get("desde", "") for t in plan["tramos"]][3:], [pos["historial_scale_in"][-1]["ts"]] * 3)
+        # Su retroceso se mira desde esta compra: un mínimo de antes no cuenta.
+        antes = _velas([("2026-12-23 10:30", 100, 100.5, 97, 97.2), ("2026-12-23 11:05", 100, 100.5, 99.5, 100)])
+        despues = _velas([("2026-12-23 11:10", 100, 100.5, 97, 97.2)])
+        self.assertEqual(partes_entrada.estado_partes(pos, antes)["proxima"]["parte"], 5)
+        self.assertEqual(partes_entrada.estado_partes(pos, antes)["proxima"]["estado"], "esperando")
+        self.assertEqual(_toca(pos, despues), (5, 3.0))
+        # Corregir el Stop no mueve las partes de la operación nueva, que se cuentan desde su compra.
+        self.assertEqual(self.niveles(PositionManager.actualizar_posicion(pid, sl=98))[3:], self.niveles(pos)[3:])
+
+    def test_si_aun_le_faltan_partes_la_compra_es_la_que_falta(self) -> None:
+        pid = self.alta(plan_entrada=_plan())["id"]
+        plan = self.sumar(pid, cantidad=3, plan_entrada=_plan())["plan_entrada"]
+        self.assertEqual((plan["partes"], plan["acciones_compradas"]), (3, 7.0))
+
+    def test_sin_plan_lo_que_habia_cuenta_como_una_parte_hecha(self) -> None:
+        pid = self.alta(cantidad=5)["id"]
+        plan = self.sumar(pid, cantidad=4, plan_entrada=_plan())["plan_entrada"]
+        self.assertEqual([t["acciones"] for t in plan["tramos"]], [5.0, 4.0, 3.0, 3.0])
+        self.assertEqual((plan["entradas"], plan["acciones_compradas"]), ([1, 2], 9.0))
+        # Una operación nueva de una sola parte no cambia nada.
+        otra = self.alta(cantidad=5)["id"]
+        una = {"partes": 1, "direccion": "COMPRA", "tramos": [{"parte": 1, "tipo": "ahora", "pct": 100, "acciones": 4, "precio": 100}]}
+        self.assertNotIn("plan_entrada", self.sumar(otra, cantidad=4, plan_entrada=una))
 
     def test_la_misma_suma_no_se_apunta_dos_veces(self) -> None:
         pos = self.alta()

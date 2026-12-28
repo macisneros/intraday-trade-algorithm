@@ -6,6 +6,7 @@ import { columnasPortafolio } from './formato';
 import { MapaRiesgo } from './MapaRiesgo';
 import { MarcoAnalisis } from './MarcoAnalisis';
 import { nombreReparto } from './optimizar';
+import { TablaConOrden } from './TablaConOrden';
 import { useAnalisis } from './useAnalisis';
 
 const COLS = ['Nº', 'Método', 'Rend. no visto', 'Sharpe no visto', 'Rend. anual', 'Volatilidad', 'Sharpe', 'Caída máx.', 'Diversificación'];
@@ -41,11 +42,10 @@ export function CompararMetodos({ datos, prefs }: { datos: PortafolioResponse; p
             frontera={r.frontera}
             activos={r.activos}
           />
-          <TablaRadar
+          <TablaConOrden
+            tablaKey="portafolio_metodos"
             columnas={columnasPortafolio(COLS.filter((c) => conNoVisto || !c.includes('no visto')))}
             filas={filas as unknown as FilaRadar[]}
-            umbralEspacioPct={50}
-            umbralEspacioAtr={1.5}
             etiqueta="Comparación de métodos"
           />
           <Text size="xs" c="dimmed">
@@ -67,6 +67,7 @@ export function CompararMetodos({ datos, prefs }: { datos: PortafolioResponse; p
               umbralEspacioPct={50}
               umbralEspacioAtr={1.5}
               etiqueta="Pesos de cada método"
+              deshabilitarOrdenCabecera
             />
           ) : null}
         </>

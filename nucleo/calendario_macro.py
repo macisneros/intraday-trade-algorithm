@@ -70,7 +70,7 @@ _FESTIVOS_ES = (
 )
 
 _CONSUMO = ("Consumo discrecional", "Consumo básico")
-_PETROLEO_ETF = {"DBC", "USO", "BNO", "UCO", "SCO", "XLE", "XOP", "OIH"}
+_PETROLEO_ETF = {"DBC", "USO", "BNO", "UCO", "SCO", "XLE", "XOP", "OIH", "USOIL", "UKOIL", "GASOLINA", "GASOLEO"}
 # tipo: (nombre en la tabla, impacto, sectores afectados o None = todo el mercado, sectores más sensibles)
 TIPOS: dict[str, tuple[str, str, tuple[str, ...] | None, tuple[str, ...]]] = {
     "fed": ("Decisión de tasas de la Fed", "ALTO", None, ("Finanzas", "Tecnología", "Inmobiliario")),

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Accordion,
   Alert,
-  Button,
   Group,
   Loader,
   MultiSelect,
@@ -11,6 +10,7 @@ import {
   Stack,
   Text,
   Title,
+  UnstyledButton,
 } from '@mantine/core';
 import { guardarAjustes, obtenerRadar, obtenerRadarPorPasos } from '../api/cliente';
 import { EVENTO_POSICIONES_CAMBIADAS } from '../basico/recargaSenales';
@@ -22,13 +22,17 @@ import { MenuTabla } from '../tablas/MenuTabla';
 import { COL_SECTOR, useSectorEnMenu } from '../sectores/useSectorEnMenu';
 import { aplicarFiltrosYOrden } from '../tablas/motorFiltros';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
+import { BotonColumnas } from './BotonColumnas';
+import { EstrellaFavorito } from './EstrellaFavorito';
 import { MapasCalor } from './MapasCalor';
 import { PosicionRapida } from './PosicionRapida';
 import { filasPorPagina } from './paginacion';
 import { TablaRadar } from './TablaRadar';
+import { alternar, useVistaRadar, type SeccionRadar } from './vistaRadar';
 import { SeccionPreMarket } from '../volumen/SeccionPreMarket';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
 import { esListaTextos, usePersistente } from '../util/usePersistente';
+import { useRecargaVisible } from '../util/pestanaActiva';
 
 const REFRESCO_MS = 60_000;
 /** Columnas que llegan un momento después que los veredictos. */
@@ -57,19 +61,14 @@ function Kpi({ titulo, valor, delta, colorDelta }: { titulo: string; valor: stri
   );
 }
 
-function AvisoSinVistas({ onEncender, cargando }: { onEncender: () => void; cargando: boolean }) {
+/** Título de una tabla que se pliega al pulsarlo. */
+function TituloPlegable({ plegada, onAlternar, children }: { plegada: boolean; onAlternar: () => void; children: string }) {
   return (
-    <Stack gap="xs">
-      <Alert color="blue" variant="light">
-        Todavía no se han añadido vistas: no hay ninguna columna marcada en 👁️ Vistas (⚙️ Ajustes), así que la tabla no
-        tiene nada que mostrar.
-      </Alert>
-      <div>
-        <Button size="xs" variant="light" loading={cargando} onClick={onEncender}>
-          👁️ Mostrar todas las columnas
-        </Button>
-      </div>
-    </Stack>
+    <Title order={4}>
+      <UnstyledButton style={{ font: 'inherit' }} onClick={onAlternar} aria-expanded={!plegada}>
+        <span>{children}</span> {plegada ? '▸' : '▾'}
+      </UnstyledButton>
+    </Title>
   );
 }
 
@@ -92,7 +91,7 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
   const [favoritosLocal, setFavoritosLocal] = useState<string[] | null>(null);
   const [tickersCacheFallback, setTickersCacheFallback] = useState<string[]>([]);
   const [guardandoFav, setGuardandoFav] = useState(false);
-  const [encendiendoVistas, setEncendiendoVistas] = useState(false);
+  const [vista, setVista] = useVistaRadar();
   const [seccionesAbiertas, setSeccionesAbiertas] = usePersistente<string[]>('warren.radar.secciones', ['heatmaps'], esListaTextos);
   const abortRef = useRef<AbortController | null>(null);
   // Petición en curso: una recarga automática no la corta (en Replay, un instante nuevo tarda unos segundos).
@@ -171,25 +170,27 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
     };
   }, [cargar]);
 
+  // Oculta, no recarga sola: al volver a ella, una vez.
+  const siVisible = useRecargaVisible(() => void cargar(true, true));
   useEffect(() => {
     if (!autoRefresh) return;
-    const id = window.setInterval(() => void cargar(true), REFRESCO_MS);
+    const id = window.setInterval(() => siVisible(() => void cargar(true)), REFRESCO_MS);
     return () => window.clearInterval(id);
-  }, [cargar, autoRefresh]);
+  }, [cargar, autoRefresh, siVisible]);
 
   useEventosWs({
     onCuadroActualizado: () => {
-      if (autoRefresh) void cargar(true);
+      if (autoRefresh) siVisible(() => void cargar(true));
     },
   });
 
   // Posición abierta, cerrada o borrada (en cualquier pestaña): el registro rápido no debe ofrecer sumarle a una que ya
   // no está. Se corta la recarga en curso, si la hay: puede traer aún las de antes.
   useEffect(() => {
-    const onPosiciones = () => void cargar(true, true);
+    const onPosiciones = () => siVisible(() => void cargar(true, true));
     window.addEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
     return () => window.removeEventListener(EVENTO_POSICIONES_CAMBIADAS, onPosiciones);
-  }, [cargar]);
+  }, [cargar, siVisible]);
 
   // Tras guardar ajustes: ahora y otra vez cuando el motor ya reevaluó (~3 s).
   useEffect(() => {
@@ -203,7 +204,7 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
     [datos],
   );
 
-  const favoritosActivos = favoritosLocal ?? datos?.favoritos ?? [];
+  const favoritosActivos = useMemo(() => favoritosLocal ?? datos?.favoritos ?? [], [favoritosLocal, datos?.favoritos]);
 
   const actualizarFavoritos = useCallback(async (nuevos: string[]) => {
     const limpios = Array.from(new Set(nuevos.map((t) => t.trim().toUpperCase()).filter(Boolean)));
@@ -222,38 +223,34 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
     }
   }, []);
 
+  // ⭐ En el Cuadro, la estrella junto al nombre añade o quita el activo de Favoritos.
+  const estrellaEnCelda = useCallback(
+    (columna: string, ticker: string) =>
+      columna === 'Ticker' && ticker ? (
+        <EstrellaFavorito
+          ticker={ticker}
+          favorito={favoritosActivos.includes(ticker)}
+          onAlternar={(t) =>
+            void actualizarFavoritos(
+              favoritosActivos.includes(t) ? favoritosActivos.filter((f) => f !== t) : [...favoritosActivos, t],
+            )
+          }
+        />
+      ) : null,
+    [favoritosActivos, actualizarFavoritos],
+  );
+
   usePrecargarCache('tab1_favoritos', {
     opciones: tickersDisponibles,
-    disabled: !datos?.disponible || !datos.mostrar_favoritos,
+    disabled: !datos?.disponible,
     onAplicar: (tks) => void actualizarFavoritos(tks),
   });
 
-  const encenderTodasLasVistas = async () => {
-    setEncendiendoVistas(true);
-    try {
-      await guardarAjustes({
-        compartidos: {
-          vistas: {
-            ticker: true,
-            contexto: true,
-            mtf: true,
-            estructura: true,
-            gestion_riesgo: true,
-            volumen: true,
-            veredicto: true,
-            metricas: true,
-          },
-        },
-      });
-      window.dispatchEvent(new CustomEvent('warren:config-actualizada'));
-      // Sin «silencioso»: si había una recarga en curso (con las vistas viejas) se corta y se pide de nuevo.
-      await cargar(false);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'No se pudieron restaurar las columnas.');
-    } finally {
-      setEncendiendoVistas(false);
-    }
-  };
+  const columnasVis = useMemo(() => (datos?.columnas ?? []).filter((c) => !vista.ocultas.includes(c.id)), [datos, vista.ocultas]);
+  const plegar = (s: SeccionRadar) => setVista({ ...vista, plegadas: alternar(vista.plegadas, [s], !vista.plegadas.includes(s)) });
+  const cuadroPlegado = vista.plegadas.includes('cuadro');
+  const favoritosPlegados = vista.plegadas.includes('favoritos');
+  const botonColumnas = <BotonColumnas columnas={datos?.columnas ?? []} ocultas={vista.ocultas} onChange={(ocultas) => setVista({ ...vista, ocultas })} />;
 
   const k = datos?.kpis;
   const parcial = Boolean(datos?.parcial);
@@ -279,7 +276,6 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
     () => (datos ? { marco: datos.marco, clave: String(versionAjustes), enReplay: Boolean(datos.modo_replay) } : undefined),
     [datos, versionAjustes],
   );
-  const sinColumnas = Boolean(datos?.disponible && datos.columnas.length === 0);
   const hayHeatmaps = Boolean(
     datos?.disponible &&
       (parcial || ((datos.heatmap_estrategias?.length ?? 0) > 0 && (datos.heatmap_indicadores?.length ?? 0) > 0)),
@@ -344,79 +340,87 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
 
       <SeccionPreMarket onRadarCambiado={() => void cargar(true)} />
 
-      {datos?.disponible && datos.mostrar_favoritos && (
+      {datos?.disponible && (
         <Stack gap="xs">
-          <Title order={4}>⭐ Favoritos</Title>
-          <Group gap="xs" align="flex-end" wrap="nowrap">
-            <MultiSelect
-              label="Selecciona activos para fijar en Favoritos:"
-              placeholder="Elige activos…"
-              data={tickersDisponibles}
-              value={favoritosActivos}
-              onChange={(v) => void actualizarFavoritos(v)}
-              searchable
-              clearable
-              disabled={guardandoFav}
-              size="xs"
-              style={{ flex: 1 }}
-            />
-            <BotonCargarCache
-              opciones={tickersDisponibles}
-              disabled={guardandoFav}
-              tickersFallback={tickersCacheFallback}
-              onCargar={(tks) => void actualizarFavoritos(tks)}
-              ariaLabel="Cargar favoritos desde caché"
-            />
+          <Group gap="sm">
+            <TituloPlegable plegada={favoritosPlegados} onAlternar={() => plegar('favoritos')}>
+              ⭐ Favoritos
+            </TituloPlegable>
+            {/* Va junto a los filtros del Cuadro; con él plegado, aquí. */}
+            {cuadroPlegado && !favoritosPlegados && botonColumnas}
           </Group>
+          {!favoritosPlegados && (
+            <>
+              <Group gap="xs" align="flex-end" wrap="nowrap">
+                <MultiSelect
+                  label="Selecciona activos para fijar en Favoritos:"
+                  placeholder="Elige activos…"
+                  data={tickersDisponibles}
+                  value={favoritosActivos}
+                  onChange={(v) => void actualizarFavoritos(v)}
+                  searchable
+                  clearable
+                  disabled={guardandoFav}
+                  size="xs"
+                  style={{ flex: 1 }}
+                />
+                <BotonCargarCache
+                  opciones={tickersDisponibles}
+                  disabled={guardandoFav}
+                  tickersFallback={tickersCacheFallback}
+                  onCargar={(tks) => void actualizarFavoritos(tks)}
+                  ariaLabel="Cargar favoritos desde caché"
+                />
+              </Group>
 
-          {sinColumnas ? (
-            <AvisoSinVistas onEncender={() => void encenderTodasLasVistas()} cargando={encendiendoVistas} />
-          ) : filasFav.length === 0 ? (
-            <Alert color="blue" variant="light">
-              Todavía no hay favoritos
-            </Alert>
-          ) : (
-            <TablaRadar
-              etiqueta="Favoritos"
-              columnas={datos.columnas}
-              filas={filasFav}
-              umbralEspacioPct={datos.umbral_espacio_pct}
-              umbralEspacioAtr={datos.umbral_espacio_atr}
-              barrido={barrido}
-              pieTabla={(vis) => (
-                <BarraGuardarCache
-                  tickersVisibles={vis.map((f) => String(f.Ticker ?? '').toUpperCase()).filter(Boolean)}
-                  origen="Favoritos"
-                  tickersCacheFallback={tickersCacheFallback}
+              {filasFav.length === 0 ? (
+                <Alert color="blue" variant="light">
+                  Todavía no hay favoritos
+                </Alert>
+              ) : (
+                <TablaRadar
+                  etiqueta="Favoritos"
+                  columnas={columnasVis}
+                  filas={filasFav}
+                  umbralEspacioPct={datos.umbral_espacio_pct}
+                  umbralEspacioAtr={datos.umbral_espacio_atr}
+                  barrido={barrido}
+                  pieTabla={(vis) => (
+                    <BarraGuardarCache
+                      tickersVisibles={vis.map((f) => String(f.Ticker ?? '').toUpperCase()).filter(Boolean)}
+                      origen="Favoritos"
+                      tickersCacheFallback={tickersCacheFallback}
+                    />
+                  )}
                 />
               )}
-            />
+            </>
           )}
         </Stack>
       )}
 
-      {datos?.disponible && datos.mostrar_cuadro && (
+      {datos?.disponible && (
         <Stack gap="xs">
-          <Title order={4}>Cuadro Detallado de Ejecución y Sizing</Title>
-          {datos.aviso_capital &&
-            (datos.aviso_capital.nivel === 'warning' ? (
-              <Alert color="orange" variant="light">
-                {datos.aviso_capital.texto}
-              </Alert>
-            ) : (
-              <Text size="xs" c="dimmed">
-                {datos.aviso_capital.texto}
-              </Text>
-            ))}
-          {datos.posiciones_en_radar && (
-            <Text size="xs" c="dimmed">
-              {datos.posiciones_en_radar}
-            </Text>
-          )}
-          {sinColumnas ? (
-            <AvisoSinVistas onEncender={() => void encenderTodasLasVistas()} cargando={encendiendoVistas} />
-          ) : (
+          <TituloPlegable plegada={cuadroPlegado} onAlternar={() => plegar('cuadro')}>
+            Cuadro Detallado de Ejecución y Sizing
+          </TituloPlegable>
+          {!cuadroPlegado && (
             <>
+              {datos.aviso_capital &&
+                (datos.aviso_capital.nivel === 'warning' ? (
+                  <Alert color="orange" variant="light">
+                    {datos.aviso_capital.texto}
+                  </Alert>
+                ) : (
+                  <Text size="xs" c="dimmed">
+                    {datos.aviso_capital.texto}
+                  </Text>
+                ))}
+              {datos.posiciones_en_radar && (
+                <Text size="xs" c="dimmed">
+                  {datos.posiciones_en_radar}
+                </Text>
+              )}
               <MenuTabla
                 tablaKey="tab1_ejecucion"
                 columnas={sector.columnas(datos.columnas)}
@@ -425,6 +429,7 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
                 estado={menuCuadro}
                 onChange={setMenuCuadro}
                 tickersCacheFallback={tickersCacheFallback}
+                junto={botonColumnas}
               />
               {parcial && conReglas ? (
                 <Alert color="blue" variant="light">
@@ -438,7 +443,9 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
                 <TablaRadar
                   etiqueta={CUADRO}
                   onVisibles={guardarVisibles}
-                  columnas={datos.columnas}
+                  enCelda={estrellaEnCelda}
+                  ayudaTicker="Pulsa la ☆ junto a un nombre para añadirlo a ⭐ Favoritos, y la ★ para quitarlo."
+                  columnas={columnasVis}
                   filas={filasFiltradas}
                   umbralEspacioPct={datos.umbral_espacio_pct}
                   umbralEspacioAtr={datos.umbral_espacio_atr}
@@ -498,6 +505,7 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
                     filasEst={datos.heatmap_estrategias ?? []}
                     colsInd={datos.heatmap_indicadores_cols ?? []}
                     filasInd={datos.heatmap_indicadores ?? []}
+                    resumen={datos.resumen_filas ?? datos.filas}
                     favoritos={favoritosActivos}
                     tickersCacheFallback={tickersCacheFallback}
                     calculando={parcial}

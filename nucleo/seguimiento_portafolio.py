@@ -1,6 +1,7 @@
 """📈 Seguimiento de los portafolios guardados: qué posiciones son de cada uno y cómo va.
 
-- Una posición es de un portafolio si lleva su `portafolio_id`. Solo cuentan las reales.
+- Una posición es de un portafolio si lleva su `portafolio_id`. Solo cuentan las reales. Sus operaciones cerradas que se
+  borraron del Diario siguen contando: su copia está en la `memoria` del portafolio (`capturas_portafolio.recordar`).
 - `como_va`: lo que has ganado de verdad con esas posiciones (`real`, en `rentabilidad_portafolio.py`) y lo que habrían
   hecho sus pesos desde el día en que lo guardaste, sin comisiones (`plan`), al lado del SPY y de repartir por igual.
 
@@ -11,9 +12,10 @@ from __future__ import annotations
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import pandas as pd
 
-from nucleo import rentabilidad_portafolio as rentabilidad
+from nucleo import capturas_portafolio, optimizar_portafolio, rentabilidad_portafolio as rentabilidad
 from nucleo.frente_al_mercado import _por_dia
 from nucleo.rentabilidad_portafolio import MAX_ATRASO_DIAS, abierta as _abierta, cierre_de as _en, momento as _momento
 
@@ -37,8 +39,25 @@ def activos_de(captura: dict) -> set[tuple[str, bool]]:
     return {(f["Ticker"], es_venta(f)) for f in captura["filas"] if con_peso is None or f["Ticker"] in con_peso}
 
 
+def campana(captura: dict, cierres: dict[str, pd.Series], fin: date | None = None) -> dict | None:
+    """🔔 Los meses de los últimos 2 años (en uno cerrado, de los 2 años hasta `fin`) con los pesos que se guardaron. None si no
+    hay cierres para tanto de todos."""
+    if fin:
+        cierres = {t: s[[pd.Timestamp(d).date() <= fin for d in s.index]] for t, s in cierres.items()}
+    lado = dict(activos_de(captura))
+    pesos = {f["Ticker"]: f["Peso óptimo"] for f in ((captura.get("optimizacion") or {}).get("resultado") or {}).get("filas") or [] if f["Ticker"] in lado}
+    if not pesos:
+        return None
+    activos = [{"ticker": t, "veredicto": "VENTA" if lado[t] else "COMPRA"} for t in pesos]
+    return optimizar_portafolio.meses_de(activos, cierres, np.array(list(pesos.values())) / sum(pesos.values()))
+
+
 def posiciones_de(ident: str, posiciones: list[dict]) -> list[dict]:
-    return [p for p in posiciones if p.get("portafolio_id") == ident and not p.get("ficticia")]
+    """Las suyas y, detrás, las cerradas que se borraron del Diario (si una vuelve, por ejemplo al importarla, cuenta la de
+    ahora): borrar una venta no cambia lo que ganó el portafolio."""
+    suyas = [p for p in posiciones if p.get("portafolio_id") == ident and not p.get("ficticia")]
+    ahora = {p.get("id") for p in posiciones}
+    return suyas + [m for m in capturas_portafolio.memoria(ident) if m["id"] not in ahora]
 
 
 def abiertas_de(ident: str, posiciones: list[dict]) -> list[str]:
@@ -54,6 +73,20 @@ def compras_hechas(p: dict, desde: str | None) -> int:
     if corte is None:
         return len(momentos)
     return sum(1 for m in map(_momento, momentos) if m is not None and m > corte)
+
+
+def acciones_desde(p: dict, desde: str | None) -> float:
+    """Las acciones de esa posición compradas desde que se eligieron las partes de su activo (todas, sin `desde`): con ellas
+    se cuenta cuántas partes van puestas. Lo vendido sale de lo de antes, y nunca pasan de las que tiene."""
+    cantidad = float(p.get("cantidad") or 0.0)
+    corte = _momento(desde) if desde else None
+    if corte is None:
+        return cantidad
+    ampliaciones = [(_momento(h.get("ts")), float(h.get("cantidad") or 0.0)) for h in p.get("historial_scale_in") or [] if isinstance(h, dict)]
+    primera = max(0.0, cantidad - sum(n for _, n in ampliaciones))
+    entrada = _momento(p.get("entrada_ts"))
+    despues = (primera if entrada is not None and entrada > corte else 0.0) + sum(n for m, n in ampliaciones if m is not None and m > corte)
+    return min(cantidad, despues)
 
 
 def ganado(ident: str, posiciones: list[dict]) -> float:
@@ -72,11 +105,13 @@ def _volvio_a_su_peso(p: dict, quedan: float, dinero: float, peso: float) -> boo
 
 def vendidas(ident: str, posiciones: list[dict], captura: dict | None = None, capital: float | None = None, precio_de=None) -> dict[tuple[str, bool], float]:
     """{(ticker, es venta): acciones} que cerraste después de tu última compra de ese activo en el portafolio: si saliste, no
-    toca volver a comprarlas. Al comprar otra vez se empieza de cero.
+    toca volver a comprarlas. Al comprar otra vez se empieza de cero, y también si con su `captura` ves que después de venderlas
+    dijiste de volver a comprarlo o cambiaste sus partes.
 
     Con su `captura` y su `capital`, lo que vendiste solo para volver a su peso no cuenta: no fue salirse. `precio_de(ticker)`:
     su último precio, por si los demás van perdiendo y había menos dinero del que parece."""
-    filas = (((captura or {}).get("optimizacion") or {}).get("resultado") or {}).get("filas") or []
+    o = (captura or {}).get("optimizacion") or {}
+    filas = (o.get("resultado") or {}).get("filas") or []
     pesos = {(f["Ticker"], es_venta(f)): float(f.get("Peso óptimo") or 0.0) for f in filas}
     cerradas = [(_momento(p.get("salida_ts")), p) for p in posiciones_de(ident, posiciones) if not _abierta(p)]
     grupos: dict[tuple[str, bool], list[dict]] = {}
@@ -85,7 +120,8 @@ def vendidas(ident: str, posiciones: list[dict], captura: dict | None = None, ca
     salida = {}
     for clave, suyas in grupos.items():
         compras = [_momento(t) for p in suyas for t in (p.get("entrada_ts"), *(h.get("ts") for h in p.get("historial_scale_in") or []))]
-        ultima = max((t for t in compras if t is not None), default=None)
+        elegido = [_momento((o.get(k) or {}).get(clave[0])) for k in ("partes_desde", "vuelve_desde")]
+        ultima = max((t for t in [*compras, *elegido] if t is not None), default=None)
         cierres = [(t, p) for t, p in cerradas if (p["ticker"], p["direccion"] == "SHORT") == clave and t is not None]
         pierden = min(0.0, sum(
             (-1.0 if p["direccion"] == "SHORT" else 1.0) * ((precio_de(p["ticker"]) or p["precio_entrada"]) - p["precio_entrada"]) * p["cantidad"]
@@ -113,6 +149,8 @@ def para_enlazar(ident: str, activos: set[tuple[str, bool]], posiciones: list[di
         if _abierta(p)
         and not p.get("ficticia")
         and (p["ticker"], p["direccion"] == "SHORT") in activos
+        # ⚖️ Un portafolio es de acciones sin apalancar.
+        and (p.get("portafolio_id") == ident or float(p.get("apalancamiento") or 1.0) <= 1.0)
         and (p.get("portafolio_id") == ident or (p.get("portafolio_id") not in guardados and p.get("marco") in MARCOS_LARGOS))
     ]
 
@@ -179,13 +217,15 @@ def llega_hasta(serie, creada: float) -> bool:
 
 def como_va(captura: dict, posiciones: list[dict], cierres: dict[str, pd.Series], spy, precio_de, capital: float | None = None, hoy: date | None = None) -> dict:
     """{plan, real}, cada uno None si no hay con qué calcularlo. `precio_de(ticker)`: su último precio. `capital`: el suyo.
-    Uno cerrado se queda como estaba en su última venta."""
+    Uno cerrado se queda como estaba en su última venta: con el `resultado` que se guardó al cerrarlo, ese."""
     ref = _por_dia(spy)
     series = {t: _por_dia(s) for t, s in cierres.items()}
     suyas = posiciones_de(captura["id"], posiciones)
     fin = fin_de(captura, suyas)
     real = rentabilidad.real(suyas, precio_de, ref, capital, series, hoy or rentabilidad.hoy_ny(), captura.get("capital_antes"))
-    if real and fin:
+    if fin and isinstance(captura.get("resultado"), dict):
+        real = captura["resultado"]
+    elif real and fin:
         # Los meses de después, sin nada dentro, no son suyos.
         real["meses"] = [m for m in real["meses"] if m["mes"] <= f"{fin:%Y-%m}"]
         real["anos"] = [a for a in real["anos"] if a["ano"] <= fin.year]

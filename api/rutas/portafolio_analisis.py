@@ -19,7 +19,7 @@ from api.lectura_segura import leer_con_reintento, leer_paquete_datos_vivo_segur
 from api.rutas.ajustes import _exigir_origen_local
 from api.rutas.radar import _unir_marcos
 from api.seguridad import sanear_json
-from nucleo import analisis_portafolio, historico_largo, motor_estado, optimizar_portafolio, prueba_historica, sesion_bolsa, solvencia
+from nucleo import analisis_portafolio, historico_largo, motor_estado, optimizar_portafolio, pares, prueba_historica, sesion_bolsa, solvencia
 
 router = APIRouter(prefix="/api/portafolio", tags=["portafolio"])
 MERCADO = analisis_portafolio.MERCADO
@@ -90,14 +90,24 @@ def _leido_en(paquete: dict) -> float | None:
     return paquete.get("descargado_en")
 
 
+def _dias_de_bolsa(s: pd.Series) -> pd.Series:
+    """Los cierres de una cripto sin los del fin de semana: así un año tiene los mismos días que en las acciones."""
+    return s[[pd.Timestamp(d).weekday() < 5 for d in s.index]]
+
+
 def cierres_diarios(datos_mtf: dict, tickers, paquete: dict) -> dict[str, pd.Series]:
     """Cierres diarios publicados, sin el de hoy hasta que cierra la bolsa: a medias, el reparto dependería de la hora."""
     leido, series = _leido_en(paquete), {}
     for t in tickers:
         df = (datos_mtf.get(t) or {}).get("1D")
         if isinstance(df, pd.DataFrame) and "Close" in df.columns and len(df):
-            a_medias = leido and sesion_bolsa.dia_sin_cerrar(pd.Timestamp(df.index[-1]).date(), leido)
-            series[t] = df["Close"].iloc[:-1] if a_medias else df["Close"]
+            dia = pd.Timestamp(df.index[-1])
+            if cls := pares.clase(t):
+                a_medias = leido and pd.Timestamp(leido, unit="s", tz="UTC") < pares.sesion_dia(dia, cls)[1]
+            else:
+                a_medias = leido and sesion_bolsa.dia_sin_cerrar(dia.date(), leido)
+            s = df["Close"].iloc[:-1] if a_medias else df["Close"]
+            series[t] = _dias_de_bolsa(s) if cls else s
     return {t: s for t, s in series.items() if len(s)}
 
 
@@ -122,7 +132,7 @@ class Contexto:
             # El instante del Replay es el último día publicado que ya había pasado.
             hasta = max((pd.Timestamp(s.index[-1]).date() for s in publicados.values()), default=None)
             largos = {t: s[[hasta is not None and d <= hasta for d in s.index]] for t, s in largos.items()}
-        largos = {t: s for t, s in largos.items() if len(s)}
+        largos = {t: _dias_de_bolsa(s) if pares.clase(t) else s for t, s in largos.items() if len(s)}
         return {**publicados, **largos}, [t for t in tickers if t not in largos]
 
     def mercado(self) -> pd.Series | None:

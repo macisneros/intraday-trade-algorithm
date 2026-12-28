@@ -8,12 +8,15 @@ import math
 import numpy as np
 import pandas as pd
 from advisor.desaceleracion import VEREDICTOS_NEUTRALES
+from nucleo import pares
 from positions_manager import TZ_NY
 
 
-def _fmt_precio(val) -> str:
+def _fmt_precio(val, ticker: str = "") -> str:
     try:
         num = float(val)
+        if np.isfinite(num) and pares.clase(ticker):
+            return pares.texto(num, ticker)
         if np.isfinite(num):
             return f"${num:,.2f}"
     except (TypeError, ValueError):
@@ -33,8 +36,8 @@ def _fmt_signed_usd(val) -> str:
     return "-"
 
 
-def _fmt_precio_md(val) -> str:
-    txt = _fmt_precio(val)
+def _fmt_precio_md(val, ticker: str = "") -> str:
+    txt = _fmt_precio(val, ticker)
     return txt.replace("$", "\\$")
 
 
@@ -67,11 +70,13 @@ def _fmt_r(val) -> str:
     return "-"
 
 
-def _fmt_qty(val) -> str:
+def _fmt_qty(val, ticker: str = "") -> str:
     try:
         num = float(val)
         if not np.isfinite(num):
             return "-"
+        if pares.clase(ticker):
+            return pares.cantidad_texto(num, ticker)
         if abs(num - round(num)) < 1e-6:
             return f"{int(round(num))}"
         return f"{num:.4f}" if num < 1.0 else f"{num:.2f}"
@@ -99,9 +104,13 @@ def calcular_cantidad_desde_monto(
     *,
     permitir_fraccionadas: bool,
     gestion_riesgo_activa: bool,
+    ticker: str = "",
+    apalancamiento: float | None = None,
+    apalancamiento_orden: float | None = None,
 ) -> dict:
     """
     Convierte un monto de inversión en dólares a cantidad de acciones según el precio de entrada.
+    Con apalancamiento (⚖️ `apalancamiento_orden`, o el de las divisas), el monto es el margen que retiene.
     - Si Gestión de Riesgo está activa y las acciones fraccionadas están desactivadas, redondea hacia abajo a acciones enteras.
     - Si se permiten fraccionadas (o Gestión de Riesgo está desactivada), calcula hasta 4 decimales.
     """
@@ -116,7 +125,16 @@ def calcular_cantidad_desde_monto(
             "solo_enteras": solo_enteras,
             "error": "El monto de inversión y el precio de entrada deben ser mayores a 0.",
         }
-    raw_qty = monto / px
+    coste = pares.ocupa(ticker, px, 1.0, apalancamiento, orden=apalancamiento_orden)
+    if pares.clase(ticker):
+        qty = pares.caben(monto / coste, ticker, True)
+        inv_real = round(qty * coste, 2)
+        error = None if qty > 0 else (
+            f"El monto (${monto:,.2f}) no alcanza para {pares.cantidad_texto(pares.MICRO, ticker)}, lo mínimo: hacen falta ${pares.MICRO * coste:,.2f}."
+            if pares.clase(ticker) == pares.DIVISA else f"El monto (${monto:,.2f}) es demasiado bajo para el precio {pares.texto(px, ticker)}."
+        )
+        return {"cantidad": qty, "inversion_real": inv_real, "sobrante_usd": round(max(0.0, monto - inv_real), 2), "solo_enteras": False, "error": error}
+    raw_qty = monto / coste
     if solo_enteras:
         qty_int = int(math.floor(raw_qty + 1e-9))
         if qty_int <= 0:
@@ -126,12 +144,13 @@ def calcular_cantidad_desde_monto(
                 "sobrante_usd": round(monto, 2),
                 "solo_enteras": True,
                 "error": (
-                    f"El monto (${monto:,.2f}) no alcanza para comprar 1 acción entera a ${px:,.2f}. "
+                    f"El monto (${monto:,.2f}) no alcanza para comprar 1 acción entera a ${px:,.2f}"
+                    f"{'' if coste == px else f' (con tu apalancamiento, ${coste:,.2f} de margen)'}. "
                     "Aumenta el monto o activa 'Permitir acciones fraccionadas' en 💼 Gestión de Riesgo."
                 ),
             }
         qty = float(qty_int)
-        inv_real = round(qty * px, 2)
+        inv_real = round(qty * coste, 2)
         sobrante = round(max(0.0, monto - inv_real), 2)
     else:
         qty = round(raw_qty, 4)
@@ -143,7 +162,7 @@ def calcular_cantidad_desde_monto(
                 "solo_enteras": False,
                 "error": f"El monto (${monto:,.2f}) es demasiado bajo para el precio ${px:,.2f}.",
             }
-        inv_real = round(qty * px, 2)
+        inv_real = round(qty * coste, 2)
         sobrante = 0.0
     return {
         "cantidad": qty,

@@ -5,6 +5,7 @@ import { columnasPortafolio } from './formato';
 import { MapaCorrelaciones } from './MapaCorrelaciones';
 import { MarcoAnalisis } from './MarcoAnalisis';
 import { nombreReparto, sinOpiniones } from './optimizar';
+import { TablaConOrden } from './TablaConOrden';
 import { useAnalisis } from './useAnalisis';
 
 const COLS_RESUMEN = ['Reparto', 'Beta', 'Si el SPY cae 10 %', 'Movido por el mercado', 'Volatilidad', 'Riesgo quitado', 'Apuestas distintas'];
@@ -58,7 +59,8 @@ export function RadiografiaRiesgo({ datos, prefs }: { datos: PortafolioResponse;
               </Text>
             </Alert>
           ) : null}
-          <TablaRadar
+          <TablaConOrden
+            tablaKey="portafolio_riesgo"
             columnas={columnasPortafolio([
               'Ticker',
               'Sector',
@@ -69,8 +71,6 @@ export function RadiografiaRiesgo({ datos, prefs }: { datos: PortafolioResponse;
               ...(conZ ? ['Altman Z', 'Solvencia', 'Balance'] : []),
             ])}
             filas={filas as unknown as FilaRadar[]}
-            umbralEspacioPct={50}
-            umbralEspacioAtr={1.5}
             etiqueta="Riesgo de cada activo"
           />
           {conZ && balances.error ? (
