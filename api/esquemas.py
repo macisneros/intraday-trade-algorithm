@@ -383,6 +383,8 @@ class BarridoResponse(BaseModel):
     paso: float | None = None
     tramos: list[TramoBarrido] = Field(default_factory=list)
     puntos: list[PuntoBarrido] = Field(default_factory=list)
+    # ⚠️ Si la sesión en curso abrió con un salto grande (`prob_cierre.aviso_salto`), toda la sesión; vacío si no.
+    aviso_salto: str = ""
 
 
 class BarridoActivo(BaseModel):

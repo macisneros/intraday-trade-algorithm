@@ -800,8 +800,22 @@ def _desde_ahora(ctx: SimpleNamespace) -> pd.Timestamp:
 
 
 def _atr_5m(ctx: SimpleNamespace) -> float | None:
+    """ATR de 5m con el que mide el 📏 barrido: sin el salto entre sesiones (`prob_cierre.atr_sin_salto`)."""
+    from nucleo import prob_cierre
+
     df5 = ctx.datos_tk.get("5m")
-    return _num(df5["ATR"].iloc[-1]) if isinstance(df5, pd.DataFrame) and len(df5) and "ATR" in df5.columns else None
+    if not isinstance(df5, pd.DataFrame) or not len(df5) or "ATR" not in df5.columns:
+        return None
+    return _num(prob_cierre.atr_sin_salto(df5.iloc[-400:]).iloc[-1])
+
+
+def _aviso_salto(ctx: SimpleNamespace) -> str:
+    from nucleo import prob_cierre
+
+    try:
+        return prob_cierre.aviso_salto(ctx.datos_tk.get("5m"), ctx.datos_tk.get("1D"))
+    except Exception:
+        return ""
 
 
 def _rango_automatico(ctx: SimpleNamespace) -> RangoBarrido | None:
@@ -874,6 +888,7 @@ def obtener_barrido(
         paso=paso,
         tramos=tramos,
         puntos=puntos,
+        aviso_salto=_aviso_salto(ctx),
     )
 
 

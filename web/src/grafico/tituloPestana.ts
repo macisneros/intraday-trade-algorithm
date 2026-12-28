@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
-import { textoPrecio } from '../util/pares';
+import type { PosicionGrafico } from '../api/tipos';
+import { cambioUsd, textoPrecio } from '../util/pares';
 
 export const TITULO_APP = 'Warren Strategy';
 
@@ -20,7 +21,29 @@ export function flechaVeredicto(veredicto: unknown, confluencia?: unknown, umbra
   return '–';
 }
 
-/** «NAS100 5m 27,762.80 ▲», como el que pone TradingView en la pestaña del navegador. */
+/** 💵 Lo que van ganando (o perdiendo) en dólares las posiciones abiertas de ese activo con ese precio, sin comisiones;
+ * `null` sin ninguna o sin precio. */
+export function gananciaAbierta(posiciones: PosicionGrafico[], precio: number | null | undefined, ticker: string): number | null {
+  if (typeof precio !== 'number' || !Number.isFinite(precio)) return null;
+  let total = 0;
+  let alguna = false;
+  for (const p of posiciones) {
+    if (typeof p.entrada !== 'number' || typeof p.cantidad !== 'number' || !(p.cantidad > 0)) continue;
+    const signo = String(p.direccion).toUpperCase() === 'SHORT' ? -1 : 1;
+    total += (precio - p.entrada) * p.cantidad * signo * cambioUsd(ticker, precio, p.cambio_usd);
+    alguna = true;
+  }
+  return alguna ? total : null;
+}
+
+/** «+$42.30» / «−$15.00». */
+export function textoGanancia(valor: number): string {
+  const abs = Math.abs(valor).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${valor < 0 ? '−' : '+'}$${abs}`;
+}
+
+/** «NAS100 5m 27,762.80 ▲», como el que pone TradingView en la pestaña del navegador; con una posición abierta,
+ * detrás lo que va ganando: «ORCL 5m $115.77 ▲ · +$42.30». */
 export function tituloDeActivo(
   ticker: string,
   marco: string,
@@ -28,10 +51,12 @@ export function tituloDeActivo(
   veredicto: unknown,
   confluencia?: unknown,
   umbral?: number | null,
+  ganancia?: number | null,
 ): string {
   if (!ticker) return TITULO_APP;
   const p = typeof precio === 'number' && Number.isFinite(precio) ? ` ${textoPrecio(precio, ticker)}` : '';
-  return `${ticker}${marco ? ` ${marco}` : ''}${p} ${flechaVeredicto(veredicto, confluencia, umbral)}`;
+  const g = typeof ganancia === 'number' && Number.isFinite(ganancia) ? ` · ${textoGanancia(ganancia)}` : '';
+  return `${ticker}${marco ? ` ${marco}` : ''}${p} ${flechaVeredicto(veredicto, confluencia, umbral)}${g}`;
 }
 
 // El título lo arman dos partes de la app: el gráfico (activo, marco, precio y flecha) y las notificaciones sin ver.

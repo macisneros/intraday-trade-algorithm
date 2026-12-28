@@ -48,7 +48,7 @@ import { EVENTO_VER_BARRIDO, tomarPeticionBarrido } from './pedirBarrido';
 import { usePrecioEnVivo } from './usePrecioEnVivo';
 import { clasePar, textoPrecio } from '../util/pares';
 import { useRecargaVisible } from '../util/pestanaActiva';
-import { tituloDeActivo, useTituloPestana } from './tituloPestana';
+import { gananciaAbierta, tituloDeActivo, useTituloPestana } from './tituloPestana';
 
 const CLAVE_PREFS = 'warren.grafico';
 const REFRESCO_MS = 60_000;
@@ -874,15 +874,18 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   }, [filaResumen, resFantasma, velaViva, datosDeMarco, datos?.ultimo_cierre, ticker]);
   // 🏷️ En la pestaña del navegador, como TradingView: el activo, el marco, su precio y ▲ ▼ – según su veredicto.
   const filaTitulo = filaResumen[0] ?? (radarMarco?.basico_filas ?? []).find((x) => String(x.Ticker ?? '') === ticker);
+  const precioTitulo = velaViva?.close ?? datos?.ultimo_cierre;
   useTituloPestana(
     ticker && datosDeMarco
       ? tituloDeActivo(
           ticker,
           marco,
-          velaViva?.close ?? datos?.ultimo_cierre,
+          precioTitulo,
           filaTitulo?.Veredicto,
           filaTitulo?.Confluencia,
           datos?.umbral_veredicto ?? datos?.confluencia?.umbral,
+          // Las reales (en ⏪ Replay, también las ficticias), como en el panel del modo básico.
+          gananciaAbierta(posicionesBasico, precioTitulo, ticker),
         )
       : null,
   );

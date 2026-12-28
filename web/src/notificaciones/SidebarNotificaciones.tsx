@@ -250,6 +250,18 @@ export function SidebarNotificaciones({ wsHabilitado = true, wsUrl }: SidebarNot
       });
   };
 
+  // Cerrar un aviso flotante cuenta como haberlo visto: baja el contador y el «(N)» del título.
+  const verAvisos = (ids: number[]) => {
+    if (!ids.length) return;
+    marcarNotificacionesVistas(ids)
+      .then((est) => {
+        if (!abierto) setNoVistas(est.no_vistas);
+      })
+      .catch(() => {
+        // Si falla, el contador se corrige en la siguiente lectura.
+      });
+  };
+
   const onEstadoCambio = useCallback(
     (estado: { total: number; noVistas: number; vistoId: number }) => {
       setVistoId((prev) => Math.max(prev, estado.vistoId));
@@ -301,8 +313,14 @@ export function SidebarNotificaciones({ wsHabilitado = true, wsUrl }: SidebarNot
       <ToastsNotificaciones
         toasts={toasts}
         sidebarAbierto={abierto}
-        onCerrar={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
-        onCerrarTodos={() => setToasts([])}
+        onCerrar={(id) => {
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+          verAvisos([id]);
+        }}
+        onCerrarTodos={() => {
+          verAvisos(toasts.map((t) => t.id));
+          setToasts([]);
+        }}
       />
     </>
   );

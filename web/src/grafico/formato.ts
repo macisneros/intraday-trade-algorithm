@@ -215,6 +215,22 @@ export function pctProb(p: number): string {
   return p > 0.99 ? '>99%' : `${Math.round(p * 100)}%`;
 }
 
+/**
+ * 🎲 Probabilidad total de cada veredicto del 📏 barrido, sumando sus tramos (la misma señal puede salir en zonas
+ * de precio separadas). Solo si alguno sale en más de un tramo: si no, repetiría lo que ya dice cada uno. De más a menos.
+ */
+export function totalesPorVeredicto(tramos: { veredicto: string; prob: number | null }[]): { veredicto: string; prob: number }[] {
+  const suma = new Map<string, number>();
+  const veces = new Map<string, number>();
+  for (const t of tramos) {
+    if (typeof t.prob !== 'number') continue;
+    suma.set(t.veredicto, (suma.get(t.veredicto) ?? 0) + t.prob);
+    veces.set(t.veredicto, (veces.get(t.veredicto) ?? 0) + 1);
+  }
+  if (![...veces.values()].some((n) => n > 1)) return [];
+  return [...suma.entries()].map(([veredicto, prob]) => ({ veredicto, prob })).sort((a, b) => b.prob - a.prob);
+}
+
 /** Fila del resumen con el Espacio en dólares por acción y la columna «R» (1R en $). */
 export function filaConEspacio(fila: FilaRadar, espUsd: number | null | undefined, rEsp: number | null | undefined, precio?: number | null): FilaRadar {
   const f = { ...fila };

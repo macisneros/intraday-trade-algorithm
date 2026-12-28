@@ -174,8 +174,9 @@ export async function obtenerNotificaciones(
   return fetchJson<NotificacionesResponse>(construirUrlNotificaciones(params), signal);
 }
 
-export async function marcarNotificacionesVistas(): Promise<EstadoNotificacionesResp> {
-  return enviarJson<EstadoNotificacionesResp>('/api/notificaciones/vistas', 'POST', {});
+/** Sin `ids`, todas (al abrir el panel); con `ids`, solo esas (al cerrar su aviso flotante). */
+export async function marcarNotificacionesVistas(ids?: number[]): Promise<EstadoNotificacionesResp> {
+  return enviarJson<EstadoNotificacionesResp>('/api/notificaciones/vistas', 'POST', ids ? { ids } : {});
 }
 
 export async function registrarCanalNavegador(ids: number[]): Promise<{ ok: boolean }> {

@@ -6,7 +6,7 @@ import { esListaTextos, usePersistente } from '../util/usePersistente';
 import { FranjasMarcos, type EstadoFranja } from './FranjasMarcos';
 import { CLAVE_MARCOS_BARRIDO, colaMarcos, posicionEnFranja, zonasDeAcuerdo } from './marcosBarrido';
 import { estiloPorProbabilidad, estiloVeredicto } from '../radar/formato';
-import { pctProb } from './formato';
+import { pctProb, totalesPorVeredicto } from './formato';
 import { clasePar, decimalesPrecio, pasoPrecio, textoPrecio } from '../util/pares';
 
 const MAX_PASOS = 300;
@@ -298,6 +298,7 @@ export function BarridoFantasma({ ticker, marco, sugerido, automatico, vela, pre
   }, [automatico?.desde, automatico?.hasta, automatico?.paso, aMano, enCampo, siguiendo]);
 
   const puntos = res?.disponible ? res.puntos : [];
+  const totales = res?.disponible ? totalesPorVeredicto(res.tramos) : [];
   const marcaCursor = posicionEnFranja(puntos, cursor);
   // ✅ Dónde coinciden todos los marcos marcados (el de la cabecera y los otros ya barridos con estos ajustes).
   // Las de una vela que ya cerró tampoco cuentan (lo dice su franja).
@@ -435,6 +436,21 @@ export function BarridoFantasma({ ticker, marco, sugerido, automatico, vela, pre
               <Text size="xs" c="dimmed">🎲 {pctProb(res!.prob_fuera)} · fuera del rango</Text>
             ) : null}
           </Group>
+          {totales.length ? (
+            <Group gap={6} wrap="wrap" aria-label="Probabilidad total por veredicto" style={{ opacity: vieja ? 0.45 : 1 }}>
+              <Text size="xs" c="dimmed">🎲 En total:</Text>
+              {totales.map((t) => (
+                <span key={t.veredicto} style={{ ...estiloPorProbabilidad(t.veredicto, t.prob), padding: '2px 8px', borderRadius: 4, fontSize: 12 }}>
+                  {t.veredicto} · {pctProb(t.prob)}
+                </span>
+              ))}
+            </Group>
+          ) : null}
+          {!vieja && res!.aviso_salto ? (
+            <Text size="xs" c="orange" aria-label="Aviso de salto con la bolsa cerrada">
+              {res!.aviso_salto}
+            </Text>
+          ) : null}
           {!vieja && typeof res!.prob_fuera === 'number' && typeof res!.precio_actual === 'number' ? (
             <Text size="xs" c="dimmed">
               🎲 Probabilidad de que la vela cierre ahí desde {usd(res!.precio_actual)}, según lo que se suelen mover tus activos en el tiempo que le queda. No

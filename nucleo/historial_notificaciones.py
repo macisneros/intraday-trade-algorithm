@@ -7,6 +7,7 @@ Este módulo NO importa streamlit.
 
 from contextlib import closing
 from datetime import datetime, timedelta
+import json
 import os
 from pathlib import Path
 import re
@@ -312,8 +313,19 @@ def recientes(segundos: float) -> list[dict]:
     return [f for f in listar(20) if f["creada"] >= limite]
 
 
+def _sueltas(con: sqlite3.Connection, visto: int) -> set[int]:
+    """Las vistas una a una (al cerrar su aviso flotante) que aún quedan por encima de `visto`."""
+    fila = con.execute("SELECT valor FROM estado WHERE clave = 'vistas_sueltas'").fetchone()
+    try:
+        ids = json.loads(str(fila["valor"])) if fila else []
+    except (TypeError, ValueError):
+        ids = []
+    return {int(i) for i in ids if isinstance(i, (int, float)) and int(i) > visto}
+
+
 def resumen() -> dict:
-    """{'total', 'nuevas', 'visto'}: nuevas son las llegadas desde la última vez que se abrió el panel."""
+    """{'total', 'nuevas', 'visto'}: nuevas son las llegadas desde la última vez que se abrió el panel,
+    sin las que ya viste al cerrar su aviso flotante."""
     try:
         with closing(_conectar()) as con:
             fila = con.execute("SELECT valor FROM estado WHERE clave = 'visto'").fetchone()
@@ -321,6 +333,11 @@ def resumen() -> dict:
             total, nuevas = con.execute(
                 "SELECT COUNT(*), COALESCE(SUM(id > ?), 0) FROM notificaciones", (visto,)
             ).fetchone()
+            sueltas = _sueltas(con, visto)
+            if sueltas:
+                marcas = ",".join("?" * len(sueltas))
+                ya = con.execute(f"SELECT COUNT(*) FROM notificaciones WHERE id IN ({marcas})", tuple(sueltas)).fetchone()[0]
+                nuevas = max(0, int(nuevas) - int(ya))
             return {"total": int(total), "nuevas": int(nuevas), "visto": visto}
     except (sqlite3.Error, OSError):
         return {"total": 0, "nuevas": 0, "visto": 0}
@@ -349,6 +366,30 @@ def marcar_vistas() -> None:
         "SELECT 'visto', MAX(COALESCE((SELECT MAX(id) FROM notificaciones), 0), "
         "COALESCE((SELECT valor FROM estado WHERE clave = 'visto'), 0))"
     )
+    _ejecutar("DELETE FROM estado WHERE clave = 'vistas_sueltas'")
+
+
+def marcar_vista(ids: list[int]) -> None:
+    """Las de `ids` como vistas (al cerrar su aviso flotante), sin tocar las demás que no has visto.
+    Si ya no queda ninguna sin ver por debajo, avanza la marca de vistas y las olvida."""
+    try:
+        with closing(_conectar()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            fila = con.execute("SELECT valor FROM estado WHERE clave = 'visto'").fetchone()
+            visto = int(fila["valor"]) if fila else 0
+            sueltas = _sueltas(con, visto) | {int(i) for i in ids if int(i) > visto}
+            for (id_notif,) in con.execute("SELECT id FROM notificaciones WHERE id > ? ORDER BY id", (visto,)).fetchall():
+                if int(id_notif) not in sueltas:
+                    break
+                visto = int(id_notif)
+            sueltas = sorted(i for i in sueltas if i > visto)
+            con.execute("INSERT OR REPLACE INTO estado (clave, valor) VALUES ('visto', ?)", (visto,))
+            if sueltas:
+                con.execute("INSERT OR REPLACE INTO estado (clave, valor) VALUES ('vistas_sueltas', ?)", (json.dumps(sueltas),))
+            else:
+                con.execute("DELETE FROM estado WHERE clave = 'vistas_sueltas'")
+    except (sqlite3.Error, OSError):
+        pass
 
 
 def exportar() -> list[dict]:

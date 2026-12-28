@@ -190,12 +190,21 @@ def _estado_actual(*, borradas: int = 0) -> EstadoNotificacionesResp:
     )
 
 
+class PeticionVistas(BaseModel):
+    # Sin ids, todas (al abrir la barra lateral); con ids, solo esas (al cerrar su aviso flotante).
+    ids: list[int] | None = Field(default=None, max_length=500)
+
+
 @router.post("/notificaciones/vistas", response_model=EstadoNotificacionesResp)
-def marcar_notificaciones_vistas(request: Request) -> EstadoNotificacionesResp:
-    """Marca las notificaciones actuales como vistas (al abrir la barra lateral de notificaciones)."""
+def marcar_notificaciones_vistas(request: Request, peticion: PeticionVistas | None = None) -> EstadoNotificacionesResp:
+    """Marca como vistas las notificaciones actuales (al abrir la barra lateral) o solo las de `ids`
+    (al cerrar su aviso flotante)."""
     _exigir_origen_local(request)
     if hist.ruta_db().exists():
-        hist.marcar_vistas()
+        if peticion is not None and peticion.ids is not None:
+            hist.marcar_vista(peticion.ids)
+        else:
+            hist.marcar_vistas()
     return _estado_actual()
 
 

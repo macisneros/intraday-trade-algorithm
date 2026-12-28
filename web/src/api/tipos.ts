@@ -397,6 +397,8 @@ export interface BarridoResponse {
   paso: number | null;
   tramos: TramoBarrido[];
   puntos: PuntoBarrido[];
+  /** ⚠️ La sesión abrió con un salto grande: el barrido es menos fiable toda la sesión. Vacío si no. */
+  aviso_salto?: string;
 }
 
 /** 🌐 Contexto Macro y Eventos guardado. */

@@ -4,7 +4,10 @@ Mira cuánto se movieron todos los activos publicados a esa misma hora y con ese
 ATR de 5m, y supone que hoy será parecido. No opina sobre la dirección: subir y bajar pesan lo mismo.
 
 Para los días enteros que le falten a la vela (1W, o 1D en Replay) mira los cierres diarios, que incluyen los saltos con
-la bolsa cerrada, medidos en ATR diario, y les suma lo que quede de hoy."""
+la bolsa cerrada, medidos en ATR diario, y les suma lo que quede de hoy.
+
+El ATR de 5m con el que mide es el suyo (`atr_sin_salto`): la primera vela de cada sesión no cuenta el salto con la bolsa
+cerrada, que inflaría el rango la primera hora. El ATR de los indicadores, los votos y el Stop no cambia."""
 from __future__ import annotations
 
 import numpy as np
@@ -18,6 +21,21 @@ MIN_MUESTRA = 500
 VENTANA_MIN = 5
 # La vela de las 09:30 se mueve mucho más que las siguientes: solo se compara con otras aperturas.
 APERTURA = 9 * 60 + 30
+# Un hueco de tiempo así entre dos velas de 5m es una pausa de la sesión (no una vela que Yahoo no trajo).
+PAUSA_MIN = pd.Timedelta(minutes=55)
+
+
+def atr_sin_salto(df: pd.DataFrame) -> pd.Series:
+    """📏 ATR de 5m del barrido: el de siempre (Wilder, 14), pero en la primera vela tras una pausa solo cuenta su máximo
+    menos su mínimo, sin el salto desde el cierre de la sesión anterior. Sin máximos ni mínimos, el ATR publicado."""
+    if not {"High", "Low", "Close"} <= set(df.columns) or len(df) < 2:
+        return pd.to_numeric(df["ATR"], errors="coerce")
+    rango = df["High"] - df["Low"]
+    antes = df["Close"].shift(1)
+    tr = pd.concat([rango, (df["High"] - antes).abs(), (df["Low"] - antes).abs()], axis=1).max(axis=1)
+    pausa = np.r_[False, np.asarray(df.index[1:] - df.index[:-1]) >= PAUSA_MIN.to_timedelta64()]
+    tr[pausa] = rango[pausa]
+    return tr.ewm(alpha=1 / 14, min_periods=1, adjust=False).mean().bfill().ffill()
 
 
 def preparar(datos_mtf: dict, antes_de: pd.Timestamp | None = None, clase: str = "") -> list[tuple[np.ndarray, ...]]:
@@ -41,7 +59,8 @@ def preparar(datos_mtf: dict, antes_de: pd.Timestamp | None = None, clase: str =
         minuto = (idx.hour * 60 + idx.minute).to_numpy()
         if clase:
             dia, minuto = np.zeros(len(df), dtype=int), ((idx - pd.Timestamp(0, tz="UTC")) // pd.Timedelta(minutes=1)).to_numpy()
-        apertura, cierre, atr = (df[c].to_numpy(dtype=float) for c in ("Open", "Close", "ATR"))
+        apertura, cierre = (df[c].to_numpy(dtype=float) for c in ("Open", "Close"))
+        atr = atr_sin_salto(df).to_numpy(dtype=float)
         salida.append((dia[1:], minuto[1:], apertura[1:], cierre[1:], atr[:-1]))
     return salida
 
@@ -144,3 +163,42 @@ def entre(rec: tuple[np.ndarray, float] | None, desde: float, hasta: float, prec
     z, encoge = rec
     a, b = np.searchsorted(z, (np.array([desde, hasta], dtype=float) - precio_actual) / (atr * encoge), side="right")
     return float(b - a) / len(z)
+
+
+# ⚠️ Desde qué tamaño, en ATR diario, el salto con el que abrió la sesión hace avisar, toda esa sesión, de que el barrido
+# es menos fiable.
+SALTO_AVISO_ATR_DIA = 0.75
+def salto_sesion(df5: pd.DataFrame | None, df1d: pd.DataFrame | None) -> tuple[float, float] | None:
+    """Salto con el que empezó la sesión en curso: (en %, en ATR diario del último día anterior). None sin datos.
+
+    Las EMA, el RSI y el ATR de 5m a 1h lo arrastran: tras la pausa, la primera vela parte del cierre de la sesión anterior."""
+    if not isinstance(df5, pd.DataFrame) or len(df5) < 2 or not {"Open", "Close"} <= set(df5.columns):
+        return None
+    if not isinstance(df1d, pd.DataFrame) or df1d.empty or "ATR" not in df1d.columns:
+        return None
+    d = df5.iloc[-400:]
+    pausas = np.flatnonzero(np.asarray(d.index[1:] - d.index[:-1]) >= PAUSA_MIN.to_timedelta64()) + 1
+    if not len(pausas):
+        return None
+    i = int(pausas[-1])
+    abre, antes = float(d["Open"].iloc[i]), float(d["Close"].iloc[i - 1])
+    dia = pd.Timestamp(d.index[i]).tz_convert(TZ_NY).date() if d.index.tz is not None else pd.Timestamp(d.index[i]).date()
+    fechas = df1d.index.tz_convert(TZ_NY).date if df1d.index.tz is not None else df1d.index.date
+    previas = df1d["ATR"][fechas < dia]
+    atr_dia = float(previas.iloc[-1]) if len(previas) else 0.0
+    if not (antes > 0 and atr_dia > 0 and np.isfinite(abre)):
+        return None
+    return (abre / antes - 1) * 100, (abre - antes) / atr_dia
+
+
+def aviso_salto(df5: pd.DataFrame | None, df1d: pd.DataFrame | None) -> str:
+    """⚠️ Texto para el barrido si la sesión en curso empezó con un salto grande; dura toda la sesión. Vacío si no."""
+    r = salto_sesion(df5, df1d)
+    if r is None or abs(r[1]) < SALTO_AVISO_ATR_DIA:
+        return ""
+    pct, en_atr = r
+    return (
+        f"⚠️ Esta sesión abrió con un salto de {pct:+.1f} % ({abs(en_atr):.2f} ATR diario) frente al cierre anterior: los "
+        "indicadores (EMA, RSI, ATR) arrastran la sesión anterior y pueden quedar desplazados, así que los veredictos del "
+        "barrido son menos fiables durante toda la sesión. El rango y las probabilidades ya no cuentan el salto."
+    )
