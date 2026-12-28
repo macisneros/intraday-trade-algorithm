@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 
-from nucleo import coinbase, pares
+from nucleo import coinbase, contado, pares
 from sync_scheduler import asegurar_hora_ny, filtrar_velas_cerradas_intradia
 
 # Días de cada periodo de Yahoo, para pedir lo mismo a Coinbase (las criptos cotizan todos los días).
@@ -308,7 +308,7 @@ class YFinanceMultiTimeframeHandler:
         if not pares.es_futuro(clase) or len(df) >= 10:
             return df
         try:
-            h = yf.Ticker(pares.yahoo(ticker)).history(period=periodo, interval="1h", auto_adjust=True, actions=False, timeout=8)
+            h = contado.ajustar(ticker, yf.Ticker(pares.yahoo(ticker)).history(period=periodo, interval="1h", auto_adjust=True, actions=False, timeout=8))
             armadas = pares.diarias(h[["Open", "High", "Low", "Close", "Volume"]].astype(float).dropna(), clase)
         except Exception:
             return df
@@ -455,7 +455,11 @@ class YFinanceMultiTimeframeHandler:
                 df = yf.Ticker(pares.yahoo(ticker)).history(**kwargs)
             except Exception:
                 df = pd.DataFrame()
-        return df if df is not None else pd.DataFrame()
+        if df is None:
+            return pd.DataFrame()
+        # 📐 Los índices, al precio de contado y, en sesión, con las velas del índice sin retraso.
+        df = contado.ajustar(ticker, df)
+        return contado.mezclar(ticker, df, periodo) if intervalo == "5m" else df
 
     @staticmethod
     def _extraer_df_ticker(

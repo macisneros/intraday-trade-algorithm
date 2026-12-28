@@ -123,6 +123,7 @@ const UTILES: Record<string, Record<string, Uso>> = {
     'Dir.': 'filtro',
     Setup: 'filtro',
     Marco: 'filtro',
+    'Monto $': 'ambos',
     'PnL $': 'ambos',
     'PnL %': 'ambos',
     R: 'ambos',

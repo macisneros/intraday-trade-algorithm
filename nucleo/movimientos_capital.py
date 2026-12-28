@@ -77,7 +77,10 @@ def _guardar(lista: list[dict]) -> None:
 
 
 def con_signo(m: dict) -> float:
-    """Lo que movió el capital: positivo un depósito o un ajuste hacia arriba, negativo un retiro o un ajuste hacia abajo."""
+    """Lo que movió el capital: positivo un depósito o un ajuste hacia arriba, negativo un retiro o un ajuste hacia abajo.
+    Un reinicio encadenado, nada: lo que cambió ya está en el capital que guardaron los cierres."""
+    if m.get("tipo") == "reinicio" and m.get("encadenado"):
+        return 0.0
     sube = m["tipo"] == "deposito" or (m["tipo"] in ("ajuste", "reinicio") and not m.get("baja"))
     return round(float(m["monto"]) * (1 if sube else -1), 2)
 
@@ -115,8 +118,9 @@ def registrar(tipo: str, monto: float, nota: str = "") -> dict:
     return m
 
 
-def corregir(capital: float, nota: str = "") -> dict:
-    """✏️ Pone el capital en ese valor y apunta la diferencia como ajuste. ValueError si no se puede o ya es ese."""
+def corregir(capital: float, nota: str = "", inicial: bool = False) -> dict:
+    """✏️ Pone el capital en ese valor y apunta la diferencia como ajuste. ValueError si no se puede o ya es ese.
+    `inicial`: cambia con cuánto empezó la cuenta (`fijar_inicial`), así que cuenta desde el principio (`al_principio`)."""
     capital = round(float(capital), 2)
     if capital < 1.0:
         raise ValueError("El capital tiene que ser de al menos $1.")
@@ -136,6 +140,7 @@ def corregir(capital: float, nota: str = "") -> dict:
             "nota": str(nota or "").strip()[:200],
             "antes": antes,
             "despues": despues,
+            **({"inicial": True} if inicial else {}),
         }
         _guardar([*listar(), m])
     return m
@@ -160,9 +165,49 @@ def capital_en(instante) -> float:
     return round(base - sum(con_signo(m) for m in entre(t, siguiente["ts"] if siguiente else None)), 2)
 
 
+def _encadenar(corte: pd.Timestamp, capital: float, movs: list[dict], posiciones: list[dict]) -> float:
+    """Pone `capital` en `corte` y recalcula desde ahí el capital que guardó cada cierre de después, con lo que dejó cada uno
+    y los movimientos apuntados entre medias. Devuelve el capital que queda ahora; ValueError si alguno baja de $1."""
+    from nucleo import capital_cuenta
+
+    clave = capital_cuenta.CLAVE
+
+    def entre_movs(a, b) -> float:
+        return sum(con_signo(m) for m in movs if (t := _instante(m["ts"])) is not None and t > a and (b is None or t <= b))
+
+    valor, previo = round(float(capital), 2), corte
+    for p in capital_cuenta.anotados(posiciones):
+        ts = _instante(p[clave]["ts"])
+        if ts is None or ts <= corte:
+            continue
+        antes = round(valor + entre_movs(previo, ts), 2)
+        if antes < 1.0:
+            raise ValueError("Con ese capital, alguno de tus cierres de después habría quedado por debajo de $1.")
+        p[clave] = {**p[clave], "antes": antes}
+        valor, previo = capital_cuenta.despues(p), ts
+    return round(valor + entre_movs(previo, None), 2)
+
+
+def lo_de_despues(instante) -> float:
+    """🔄 Lo que cambió la cuenta desde ese momento hasta ahora (cierres y movimientos apuntados, sin los reinicios): con un
+    reinicio desde ahí con X, el capital de ahora queda en X más esto."""
+    from positions_manager import PositionManager
+
+    corte = _instante(instante)
+    if corte is None:
+        raise ValueError("Esa fecha y hora no se entiende.")
+    posiciones = PositionManager.cargar_posiciones()
+    return round(_encadenar(corte, 1_000_000.0, [m for m in listar() if m["tipo"] != "reinicio"], posiciones) - 1_000_000.0, 2)
+
+
 def reiniciar(capital: float, nota: str = "", desde: str | None = None) -> dict:
-    """🔄 Empieza la cuenta de cero con ese capital, ahora o desde un momento del pasado (`desde`): pone la diferencia con el
-    que había entonces en el de ahora y la apunta como reinicio. ValueError si no se puede."""
+    """🔄 Empieza la cuenta de cero con ese capital, ahora o desde un momento del pasado (`desde`). Desde el pasado, ese es el
+    capital que había entonces (el «Inicio» de la curva): el que guardó cada cierre de después se recalcula a partir de él,
+    con lo que dejaron y los movimientos apuntados, y el de ahora queda en lo que sale. Sustituye a los reinicios de antes,
+    que no dejan fila (solo aplican sus cambios). ValueError, sin tocar nada, si no se puede."""
+    from nucleo import capital_cuenta, config_escritura
+    from positions_manager import PositionManager
+
     capital = round(float(capital), 2)
     if capital < 1.0:
         raise ValueError("El capital tiene que ser de al menos $1.")
@@ -172,13 +217,16 @@ def reiniciar(capital: float, nota: str = "", desde: str | None = None) -> dict:
         raise ValueError("Esa fecha y hora no se entiende.")
     if corte is not None and corte >= pd.Timestamp(ahora):
         raise ValueError("El punto de reinicio tiene que ser del pasado.")
-    with _LOCK:
-        from nucleo import config_escritura
-
-        delta = round(capital - (capital_en(corte) if corte is not None else _capital()), 2)
-        if _capital() + delta < 1.0:
-            raise ValueError(f"Con ese capital te quedarían ${_capital() + delta:,.2f} ahora: tiene que ser al menos $1.")
+    with PositionManager.bloqueo_posiciones(), _LOCK:
+        movs = [m for m in listar() if m["tipo"] != "reinicio"]
+        posiciones = PositionManager.cargar_posiciones()
+        nuevo = _encadenar(corte, capital, movs, posiciones) if corte is not None else capital
+        if nuevo < 1.0:
+            raise ValueError(f"Con ese capital te quedarían ${nuevo:,.2f} ahora: tiene que ser al menos $1.")
+        delta = round(nuevo - capital_cuenta.capital_actual(), 2)
         antes, despues = config_escritura.sumar_al_capital(delta) if abs(delta) >= 0.005 else (_capital(), _capital())
+        if corte is not None:
+            PositionManager.guardar_posiciones(posiciones)
         m = {
             "id": uuid.uuid4().hex[:12],
             "ts": ahora.isoformat(timespec="seconds"),
@@ -190,8 +238,10 @@ def reiniciar(capital: float, nota: str = "", desde: str | None = None) -> dict:
             "nota": str(nota or "").strip()[:200],
             "antes": antes,
             "despues": despues,
+            # Los cierres ya parten de su capital: no se suma a la curva desde el principio.
+            "encadenado": True,
         }
-        _guardar([*listar(), m])
+        _guardar([*movs, m])
     return m
 
 
@@ -217,9 +267,16 @@ def tras_reinicio(ops: list[dict] | None) -> list[dict]:
     return salida
 
 
+def al_principio(m: dict) -> bool:
+    """Si el movimiento cuenta desde el principio en la curva del Diario y en el SPY (sin salto en su fecha): un reinicio
+    desde el pasado o un cambio del capital inicial. Un depósito, un retiro o una corrección mueven el capital en su fecha."""
+    return (m.get("tipo") == "reinicio" and not m.get("encadenado")) or (m.get("tipo") == "ajuste" and bool(m.get("inicial")))
+
+
 def capital_inicial() -> float:
     """🏁 Con cuánto empezó la cuenta: el «Inicio» de la curva del Diario sin filtros, el capital que había antes del primer
-    cierre real más las correcciones de después, que cuentan desde el principio. Sin cierres, el de ahora."""
+    cierre real más lo que cuenta desde el principio (`al_principio`: un reinicio desde el pasado o un cambio del capital
+    inicial); las demás correcciones mueven el capital en su fecha. Sin cierres, el de ahora."""
     from nucleo import capital_cuenta
     from positions_manager import PositionManager
 
@@ -227,7 +284,7 @@ def capital_inicial() -> float:
     if not lista:
         return round(capital_cuenta.capital_actual(), 2)
     primero = lista[0][capital_cuenta.CLAVE]
-    correcciones = sum(con_signo(m) for m in entre(primero["ts"], None) if m["tipo"] in ("ajuste", "reinicio"))
+    correcciones = sum(con_signo(m) for m in entre(primero["ts"], None) if al_principio(m))
     return round(float(primero["antes"]) + correcciones, 2)
 
 
@@ -243,7 +300,7 @@ def fijar_inicial(inicial: float, nota: str = "") -> dict:
     ahora = round(_capital() + delta, 2)
     if ahora < 1.0:
         raise ValueError(f"Con ese capital inicial te quedarían ${ahora:,.2f} ahora: tiene que ser al menos $1.")
-    return corregir(ahora, nota or f"Capital inicial: ${inicial:,.2f}")
+    return corregir(ahora, nota or f"Capital inicial: ${inicial:,.2f}", inicial=True)
 
 
 def sin_apuntar() -> list[dict]:
@@ -283,7 +340,10 @@ def _hueco_ts(desde, hasta) -> str | None:
 def apuntar(desde: str, tipo: str, nota: str = "") -> dict:
     """📝 Apunta lo que falta por explicar tras el cierre de `desde` como depósito, retiro o corrección, sin tocar el capital.
 
-    ValueError si ya no falta nada ahí o el tipo no encaja con el signo (un depósito sube, un retiro baja)."""
+    ValueError si ya no falta nada ahí o el tipo no encaja con el signo (un depósito sube, un retiro baja).
+    `tipo` «nada»: no pasó nada (`descartar`)."""
+    if tipo == "nada":
+        return descartar(desde)
     if tipo not in ("deposito", "retiro", "ajuste"):
         raise ValueError("Elige depósito, retiro o corrección.")
     with _LOCK:
@@ -307,20 +367,64 @@ def apuntar(desde: str, tipo: str, nota: str = "") -> dict:
     return m
 
 
+def descartar(desde: str) -> dict:
+    """🧹 Lo que falta por explicar entre dos cierres no pasó (un capital mal guardado en los cierres de después): se quita
+    del capital que guardaron esos cierres, sin tocar el capital de ahora. Lo que deje sin explicar tras el último cierre
+    sale como su propio hueco (o se anula con el que ya había). Tras el último cierre, en cambio, lo que no pasó es el
+    cambio del capital de ahora: se deshace (el capital vuelve a lo que dejó ese cierre). ValueError si ya no está."""
+    from nucleo import capital_cuenta
+    from positions_manager import PositionManager
+
+    clave = capital_cuenta.CLAVE
+    with PositionManager.bloqueo_posiciones(), _LOCK:
+        hueco = next((h for h in sin_apuntar() if h["desde"] == str(desde)), None)
+        if hueco is None:
+            raise ValueError("Ese cambio del capital ya está explicado.")
+        if not hueco["hasta"]:
+            _mover(-hueco["monto"])
+            return {"tipo": "nada", "monto": hueco["monto"], "desde": hueco["desde"]}
+        posiciones = PositionManager.cargar_posiciones()
+        corte = _instante(hueco["hasta"])
+        despues = [p for p in capital_cuenta.anotados(posiciones) if (_instante(p[clave]["ts"]) or corte) >= corte]
+        if any(round(float(p[clave]["antes"]) - hueco["monto"], 2) < 1.0 for p in despues):
+            raise ValueError("Quitarlo dejaría el capital de algún cierre por debajo de $1.")
+        for p in despues:
+            p[clave] = {**p[clave], "antes": round(float(p[clave]["antes"]) - hueco["monto"], 2)}
+        PositionManager.guardar_posiciones(posiciones)
+    return {"tipo": "nada", "monto": hueco["monto"], "desde": hueco["desde"]}
+
+
 def borrar(ident: str) -> dict:
-    """Lo quita y deshace lo que movió del capital. KeyError si no está; ValueError si dejaría el capital sin dinero."""
-    with _LOCK:
+    """Lo quita y deshace lo que movió del capital, como si no hubiera pasado: también en el capital que guardaron los
+    cierres de después (`capital_cierre`), para que no quede un hueco sin explicar entre ellos (`sin_apuntar`). KeyError
+    si no está; ValueError si dejaría el capital sin dinero."""
+    from nucleo import capital_cuenta
+    from positions_manager import PositionManager
+
+    clave = capital_cuenta.CLAVE
+    # Primero las posiciones y luego los movimientos, en el mismo orden que al deshacer una importación.
+    with PositionManager.bloqueo_posiciones(), _LOCK:
         lista = listar()
         m = next((x for x in lista if x["id"] == ident), None)
         if m is None:
             raise KeyError(ident)
+        sin_dinero = ValueError(
+            f"No se puede borrar: deshacerlo dejaría el capital por debajo de $1 (te quedan ${_capital():,.2f})."
+        )
+        posiciones, despues, delta = PositionManager.cargar_posiciones(), [], -con_signo(m)
+        if not m.get("apuntado") and (cuando := _instante(m["ts"])) is not None:
+            despues = [p for p in capital_cuenta.anotados(posiciones) if (_instante(p[clave]["ts"]) or cuando) > cuando]
+        if any(round(float(p[clave]["antes"]) + delta, 2) < 1.0 for p in despues):
+            raise sin_dinero
         try:
             if not m.get("apuntado"):
-                _mover(-con_signo(m))
+                _mover(delta)
         except ValueError as exc:
-            raise ValueError(
-                f"No se puede borrar: deshacerlo dejaría el capital por debajo de $1 (te quedan ${_capital():,.2f})."
-            ) from exc
+            raise sin_dinero from exc
+        for p in despues:
+            p[clave] = {**p[clave], "antes": round(float(p[clave]["antes"]) + delta, 2)}
+        if despues:
+            PositionManager.guardar_posiciones(posiciones)
         _guardar([x for x in lista if x["id"] != ident])
     return m
 

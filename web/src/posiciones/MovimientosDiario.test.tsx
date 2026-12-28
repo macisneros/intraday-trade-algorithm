@@ -10,6 +10,8 @@ it('en su vista, las tarjetas y la curva son solo de depósitos, retiros y corre
     { id: 'c', ts: '2026-12-26T15:12:00-05:00', tipo: 'ajuste', monto: 361.95, baja: true, nota: '', despues: 22438.94 },
     { id: 'r', ts: '2026-12-20T10:00:00-05:00', tipo: 'retiro', monto: 200, nota: '', despues: 22600 },
     { id: 'd', ts: '2026-12-19T10:00:00-05:00', tipo: 'deposito', monto: 1000, nota: 'nómina', despues: 22800 },
+    // 🔄 Un reinicio solo aplica sus cambios: ni fila, ni tarjetas, ni punto.
+    { id: 'x', ts: '2026-12-27T21:52:57-05:00', tipo: 'reinicio', monto: 817.78, baja: true, capital: 22094.58, nota: '', despues: 22205.45 },
   ];
   vi.stubGlobal(
     'fetch',
@@ -26,4 +28,5 @@ it('en su vista, las tarjetas y la curva son solo de depósitos, retiros y corre
   // Inicio y un punto por movimiento, en orden de fecha.
   expect(screen.getAllByTestId('punto-curva')).toHaveLength(4);
   expect(screen.getAllByTestId('punto-movimiento')).toHaveLength(3);
+  expect(screen.queryByText(/Reinicio/)).toBeNull();
 });

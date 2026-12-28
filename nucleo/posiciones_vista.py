@@ -121,6 +121,8 @@ def fila_cerrada(p: dict) -> dict:
         "Entrada": _fmt_precio(p.get("precio_entrada"), p["ticker"]),
         "Salida": _fmt_precio(p.get("precio_salida"), p["ticker"]),
         "Cant.": " · ".join(x for x in (_fmt_qty(p.get("cantidad"), p["ticker"]), texto_apalancamiento(p)) if x),
+        # 💵 Lo que pusiste en esas acciones al entrar (con apalancamiento, el margen que retuvo).
+        "Monto $": _fmt_precio(pares.ocupa_posicion(p)),
         "Motivo": mot_ui_d,
         "PnL $": _fmt_signed_usd(p.get("pnl_usd_realizado")),
         "PnL %": _fmt_signed_pct(p.get("pnl_pct_realizado")),

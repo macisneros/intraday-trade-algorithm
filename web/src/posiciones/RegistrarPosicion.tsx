@@ -31,10 +31,13 @@ import type {
 import { EditorCondicionesCierre } from './EditorCondicionesCierre';
 import { PlanEntradaLinea } from './PlanEntradaLinea';
 import { nivelesMal, seguirAlPrecio, textoNiveles } from './niveles';
-import { accionesDeMonto, ajustarPlanEntrada, esEntradaDeAhora, senalEnContra } from './planEntrada';
+import { accionesDeMonto, ajustarPlanEntrada, esEntradaDeAhora, senalEnContra, accionesDeParte } from './planEntrada';
+import { NotaRiesgoParte } from './NotaRiesgoParte';
 import { PlantillaCierre } from './PlantillaCierre';
 import { limpiarCondicionesVivas, publicarCondicionesVivas } from './condicionesVivas';
 import { SelectorPortafolio } from './SelectorPortafolio';
+import { CampoComision } from './CampoComision';
+import { comisionEnviada } from './comision';
 import { marcoEn, noCabeEn, portafoliosCon } from './portafolioElegible';
 import {
   CONDICIONES_CIERRE_DEFECTO,
@@ -122,6 +125,9 @@ export function RegistrarPosicion({
   const sl = Number(slCampo) || 0;
   const [tpCampo, setTp] = useState<number | string>(0);
   const tp = Number(tpCampo) || 0;
+  // Al promediar: el Stop y el objetivo que escribiste (null: siguen a los de la posición).
+  const [slProm, setSlProm] = useState<number | string | null>(null);
+  const [tpProm, setTpProm] = useState<number | string | null>(null);
   const [marco, setMarco] = useState<string>('5m');
   const [setup, setSetup] = useState<string>('-');
   const [fechaNy, setFechaNy] = useState<string>(horarioMercado?.fecha_default ?? '');
@@ -138,6 +144,7 @@ export function RegistrarPosicion({
   const [promediarId, setPromediarId] = useState<string>('');
 
   const [forzarRiesgo, setForzarRiesgo] = useState(false);
+  const [comisionCampo, setComision] = useState<number | string>(0);
   const [fueraMercado, setFueraMercado] = useState(false);
   const [forzarLimiteDiario, setForzarLimiteDiario] = useState(false);
 
@@ -418,24 +425,33 @@ export function RegistrarPosicion({
     esPromediar && posProm && qtyPromTotal > 0
       ? Number(((posProm.cantidad * posProm.precio_entrada + qtyEfectiva * precioEntrada) / qtyPromTotal).toFixed(par ? 12 : 4))
       : precioEntrada;
+  // Al promediar, el Stop y el objetivo parten de los de la posición y se mueven lo mismo que su precio medio (con lo que
+  // escribas en precio y cantidad), mientras no los cambies tú; al registrar pasan a ser los de la posición.
+  const nivelProm = (nivel: number | null | undefined) =>
+    posProm && nivel && nivel > 0 ? Number(redondearPrecio(seguirAlPrecio(nivel, posProm.precio_entrada, pxProm), tickerActivo)) : 0;
+  const slEf = esPromediar ? (slProm !== null ? Number(slProm) || 0 : nivelProm(posProm?.sl)) : sl;
+  const tpEf = esPromediar ? (tpProm !== null ? Number(tpProm) || 0 : nivelProm(posProm?.tp)) : tp;
+  const cambiaNiveles = Boolean(esPromediar && posProm && (Math.abs(slEf - (Number(posProm.sl) || 0)) > 1e-9 || Math.abs(tpEf - (Number(posProm.tp) || 0)) > 1e-9));
 
   // Solo con datos del Radar y en la misma dirección de la señal. Al promediar, las acciones se suman a la parte que le
   // falte a la posición; si ya no espera ninguna, esta es una operación nueva y sus partes se añaden a su plan.
   const nuevaOperacion = !esPromediar || !posProm?.plan?.siguiente;
   const planVigente =
     gestionActiva && conSenal && nuevaOperacion && planEntrada?.ticker === tickerActivo && planEntrada.direccion === direccion
-      ? ajustarPlanEntrada(planEntrada.plan, precioEntrada, sl, direccion === 'LONG', tickerActivo)
+      ? ajustarPlanEntrada(planEntrada.plan, precioEntrada, slEf, direccion === 'LONG', tickerActivo)
       : null;
   const contra =
     gestionActiva && conSenal && nuevaOperacion && senal?.ticker === tickerActivo && senal.porPartes ? senalEnContra(senal.veredicto, direccion) : null;
   /** Al promediar en una entrada por partes a medias se propone lo que le falta, no otra vez la parte 1. */
   const elegirExistente = (modo: 'separada' | 'promediar', id: string) => {
     setModoExistente(modo);
+    setSlProm(null);
+    setTpProm(null);
     if (id) setPromediarId(id);
     const falta = modo === 'promediar' ? mismaDireccion.find((a) => a.id === id)?.plan?.siguiente : null;
     if (falta) {
       tocadosRef.current.add('tamano');
-      usarAcciones(falta.acciones, precioEntrada);
+      usarAcciones(accionesDeParte(falta), precioEntrada);
     } else if (modo === 'separada' && conSenal && ultimoPlanRef.current) {
       tocadosRef.current.delete('tamano');
       aplicarTamano(ultimoPlanRef.current);
@@ -533,8 +549,9 @@ export function RegistrarPosicion({
         precio_entrada: precioEntrada,
         cantidad: modoTamano === 'Acciones' ? cantidad : undefined,
         monto_usd: modoTamano === 'Monto ($)' ? montoUsd : undefined,
-        sl: sl > 0 ? sl : null,
-        tp: tp > 0 ? tp : null,
+        sl: slEf > 0 ? slEf : null,
+        tp: tpEf > 0 ? tpEf : null,
+        cambia_niveles: cambiaNiveles,
         marco: marcoEfectivo,
         setup,
         entrada_ts: entradaTs,
@@ -548,6 +565,7 @@ export function RegistrarPosicion({
         // Al promediar manda el de la posición.
         apalancamiento: esPromediar ? null : apalOrden,
         ignorar_limites_riesgo: forzarRiesgo,
+        comision: comisionEnviada(comisionCampo),
         permitir_fuera_mercado: fueraMercado,
         permitir_duplicado: existentesMismoTicker.length > 0 && !esPromediar,
         // Como Streamlit: un ticker escrito a mano se comprueba en el mercado antes de registrarlo.
@@ -598,7 +616,7 @@ export function RegistrarPosicion({
   };
 
   // Al promediar, el objetivo se mide con el precio medio que quedará, y el Stop puede estar ya en ganancias.
-  const niveles = nivelesMal({ venta: direccion === 'SHORT', entrada: esPromediar && pxProm > 0 ? pxProm : precioEntrada, sl, tp, apertura: !esPromediar, ticker: tickerActivo });
+  const niveles = nivelesMal({ venta: direccion === 'SHORT', entrada: esPromediar && pxProm > 0 ? pxProm : precioEntrada, sl: slEf, tp: tpEf, apertura: !esPromediar, ticker: tickerActivo });
   const botonDeshabilitado =
     Boolean(niveles.sl || niveles.tp) ||
     !tickerActivo ||
@@ -797,8 +815,9 @@ export function RegistrarPosicion({
           step={0.05}
           decimalScale={2}
           {...campoPrecio(tickerActivo, precioEntrada)}
-          value={slCampo}
-          onChange={(v) => escribir('sl', v, setSl)}
+          value={esPromediar ? (slProm ?? (slEf || '')) : slCampo}
+          onChange={(v) => (esPromediar ? setSlProm(v) : escribir('sl', v, setSl))}
+          title={esPromediar ? 'El de la posición, movido con su precio medio' : undefined}
           allowNegative={false}
           error={Boolean(niveles.sl)}
           size="xs"
@@ -809,8 +828,9 @@ export function RegistrarPosicion({
           step={0.05}
           decimalScale={2}
           {...campoPrecio(tickerActivo, precioEntrada)}
-          value={tpCampo}
-          onChange={(v) => escribir('tp', v, setTp)}
+          value={esPromediar ? (tpProm ?? (tpEf || '')) : tpCampo}
+          onChange={(v) => (esPromediar ? setTpProm(v) : escribir('tp', v, setTp))}
+          title={esPromediar ? 'El de la posición, movido con su precio medio' : undefined}
           allowNegative={false}
           error={Boolean(niveles.tp)}
           size="xs"
@@ -828,6 +848,7 @@ export function RegistrarPosicion({
             size="xs"
           />
         )}
+        <CampoComision valor={comisionCampo} onChange={setComision} />
       </SimpleGrid>
 
       {niveles.sl || niveles.tp ? (
@@ -840,7 +861,7 @@ export function RegistrarPosicion({
           📡 <b>{tickerActivo} no está en el Radar</b>: pon tú el precio, el Stop y el objetivo
         </Text>
       ) : null}
-      <PlanEntradaLinea ticker={tickerActivo} plan={planVigente} cantidad={qtyEfectiva} onUsar={usarParteOTodo} contra={contra ? { ticker: tickerActivo, senal: contra } : null} dinero={modoTamano === 'Monto ($)' ? ocupa : undefined} sl={sl} cambio={cambio} />
+      <PlanEntradaLinea ticker={tickerActivo} plan={planVigente} cantidad={qtyEfectiva} onUsar={usarParteOTodo} contra={contra ? { ticker: tickerActivo, senal: contra } : null} dinero={modoTamano === 'Monto ($)' ? ocupa : undefined} sl={slEf} cambio={cambio} />
 
       {modoTamano === 'Monto ($)' && calcMonto?.caption ? (
         <Text size="xs" c="dimmed">
@@ -957,14 +978,14 @@ export function RegistrarPosicion({
           {esPromediar && posProm ? (
             <Text size="xs" c="dimmed">
               📊 <b>Promediar</b>: {fmtQty(posProm.cantidad, tickerActivo)} @ {fmtPrecio(posProm.precio_entrada, tickerActivo)} + {fmtQty(qtyEfectiva, tickerActivo)} @{' '}
-              {fmtPrecio(precioEntrada, tickerActivo)} → <b>{fmtCuantas(qtyPromTotal, tickerActivo)} · Precio promedio: {fmtPrecio(pxProm, tickerActivo)}</b> (conserva SL, TP y
-              condiciones de la posición elegida)
+              {fmtPrecio(precioEntrada, tickerActivo)} → <b>{fmtCuantas(qtyPromTotal, tickerActivo)} · Precio promedio: {fmtPrecio(pxProm, tickerActivo)}</b> (conserva las condiciones de la posición elegida; su Stop y su objetivo, movidos con su precio medio, pasan a ser los de arriba)
             </Text>
           ) : null}
           {esPromediar && posProm?.plan?.siguiente ? (
             <Text size="xs" c="orange.4">
               🪜 Esta compra contará como la <b>parte {posProm.plan.siguiente.parte}</b> de esa operación, la que le falta. Si es una operación nueva, regístrala
               aparte («Añadir como posición separada») para que conserve sus propias partes.
+              {posProm.plan.siguiente.por_riesgo ? <NotaRiesgoParte sig={posProm.plan.siguiente} /> : null}
             </Text>
           ) : null}
         </Stack>

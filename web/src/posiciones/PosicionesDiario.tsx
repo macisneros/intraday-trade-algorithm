@@ -28,6 +28,7 @@ import {
   rellenarCapitalApi,
   deshacerBorradoApi,
   eliminarPosicionesAbiertasApi,
+  unirPosicionesApi,
   ignorarAlertaPosicion,
   moverSlBreakevenApi,
   aplicarTrailingSlApi,
@@ -62,6 +63,8 @@ import { COL_SECTOR, useSectorEnMenu } from '../sectores/useSectorEnMenu';
 import { useEstadoMenuTabla } from '../tablas/useEstadoMenuTabla';
 import { AnalisisDiario } from './AnalisisDiario';
 import { CurvaGanancia } from './CurvaGanancia';
+import { CampoComision } from './CampoComision';
+import { comisionEnviada } from './comision';
 import { MovimientosDiario } from './MovimientosDiario';
 import { DiarioEdicion } from './DiarioEdicion';
 import { GestionPosicionAbierta } from './GestionPosicionAbierta';
@@ -527,12 +530,14 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   const [cerradaElegida, setCerradaElegida] = useState<string | null>(null);
   const [cerradasMarcadas, setCerradasMarcadas] = useState<string[]>([]);
   const [confirmarBorrarAb, setConfirmarBorrarAb] = useState(false);
+  const [confirmarUnir, setConfirmarUnir] = useState(false);
   const [menuAbiertas, setMenuAbiertas] = useEstadoMenuTabla('pos_abiertas');
   const [menuCerradas, setMenuCerradas] = useEstadoMenuTabla('pos_cerradas');
 
   // Estado Flat EOD
   const [motivoEod, setMotivoEod] = useState('Cierre EOD');
   const [notaEod, setNotaEod] = useState('');
+  const [comisionEod, setComisionEod] = useState<number | string>(0);
   const [confirmarEod, setConfirmarEod] = useState(false);
 
   const [pagCerr, setPagCerr] = usePagina('diario_cerradas');
@@ -837,6 +842,20 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
     }
   };
 
+  const unirSeleccionadas = async () => {
+    setOcupadoAccion(true);
+    try {
+      const r = await unirPosicionesApi(idsAbVisibles);
+      setIdsAbSel([]);
+      setConfirmarUnir(false);
+      alExito(r.mensaje, 'success');
+    } catch (e) {
+      alError(e instanceof Error ? e.message : 'No se pudieron unir las posiciones.');
+    } finally {
+      setOcupadoAccion(false);
+    }
+  };
+
   const deshacerBorrado = async (en: Sitio) => {
     setOcupadoAccion(true);
     try {
@@ -857,6 +876,7 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
         motivo_cierre: motivoEod,
         nota: notaEod,
         confirmar: true,
+        comision_cierre: comisionEnviada(comisionEod),
         solo_ficticias: datos?.modo_replay ? true : undefined,
       });
       setConfirmarEod(false);
@@ -943,6 +963,40 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
   const todasMarcadas = Boolean(datos?.abiertas.length) && (datos?.abiertas ?? []).every((a) => !a.id || idsAbSel.includes(a.id));
   const eod = todasMarcadas ? eodDelMarco : undefined;
 
+  // 🔗 Unir las marcadas: solo si son del mismo activo y la misma dirección.
+  const marcadasFilas = (datos?.abiertas ?? []).filter((a) => a.id && idsAbVisibles.includes(a.id));
+  const mismoActivo = new Set(marcadasFilas.map((a) => `${a.fila['Ticker']}|${a.fila['Dir.']}`)).size === 1;
+  const puedeUnir = marcadasFilas.length >= 2 && mismoActivo;
+  const unirMarcadas =
+    marcadasFilas.length >= 2 ? (
+      <Group gap="xs" wrap="wrap">
+        <Tooltip
+          label={
+            puedeUnir
+              ? 'Las junta en una sola posición con su precio medio: se queda la que entró primero (con su Stop, su objetivo y sus condiciones) y las demás pasan a ser compras suyas. No se puede deshacer.'
+              : 'Solo se pueden unir posiciones del mismo activo y la misma dirección.'
+          }
+          withArrow
+          multiline
+          w={300}
+        >
+          <Button size="xs" variant="light" disabled={!puedeUnir || ocupadoAccion} onClick={() => setConfirmarUnir((v) => !v)}>
+            🔗 Unir en una ({marcadasFilas.length})
+          </Button>
+        </Tooltip>
+        {confirmarUnir && puedeUnir ? (
+          <>
+            <Text size="xs">
+              ¿Unir {marcadasFilas.length} posiciones de {String(marcadasFilas[0].fila['Ticker'])} en una, con su precio medio?
+            </Text>
+            <Button size="xs" loading={ocupadoAccion} onClick={() => void unirSeleccionadas()}>
+              ✅ Sí, unir
+            </Button>
+          </>
+        ) : null}
+      </Group>
+    ) : null;
+
   // 🗑️ Borrar las abiertas marcadas, con confirmación (debajo del cierre masivo cuando este se ve).
   const borrarSeleccionadas = (
     <Group justify="space-between" align="center" wrap="wrap" gap="sm">
@@ -959,16 +1013,19 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
           {eodDelMarco ? '; márcalas todas para cerrarlas de una vez (Flat EOD)' : ''}.
         </Text>
       )}
-      <Button
-        size="xs"
-        color="red"
-        variant="light"
-        loading={ocupadoAccion}
-        disabled={!idsAbVisibles.length || !confirmarBorrarAb}
-        onClick={() => void borrarAbiertasSeleccionadas()}
-      >
-        🗑️ Borrar posiciones seleccionadas ({idsAbVisibles.length})
-      </Button>
+      <Group gap="xs" wrap="wrap">
+        {unirMarcadas}
+        <Button
+          size="xs"
+          color="red"
+          variant="light"
+          loading={ocupadoAccion}
+          disabled={!idsAbVisibles.length || !confirmarBorrarAb}
+          onClick={() => void borrarAbiertasSeleccionadas()}
+        >
+          🗑️ Borrar posiciones seleccionadas ({idsAbVisibles.length})
+        </Button>
+      </Group>
     </Group>
   );
 
@@ -1254,6 +1311,11 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
                         placeholder="Ej: Flat EOD antes de las 16:00 NY"
                         value={notaEod}
                         onChange={(e) => setNotaEod(e.currentTarget.value)}
+                      />
+                      <CampoComision
+                        valor={comisionEod}
+                        onChange={setComisionEod}
+                        ayuda="Lo que te cobra el bróker por cada venta: se resta de cada posición que se cierra, además de su comisión de entrada."
                       />
                     </SimpleGrid>
                     {eod.n_cerrables > 0 ? (

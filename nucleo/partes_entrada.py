@@ -412,6 +412,9 @@ def precio_sugerido(siguiente: dict, df_marco: pd.DataFrame | None, ticker: str 
 
 def _acc_parte(siguiente: dict, fraccionadas: bool, ticker: str = "") -> str:
     n = float(siguiente.get("acciones") or 0)
+    if siguiente.get("por_riesgo") and n <= 0:  # No cabe ninguna: se dice lo que pedía el plan, no «0 acc.».
+        n = float(siguiente.get("del_plan") or 0)
+        return f"{pares.acciones_texto(n, ticker, _fmt_acc(n, True, ticker))} según el plan"
     acc = pares.acciones_texto(n, ticker, _fmt_acc(n, fraccionadas))
     return f"faltan {acc}" if siguiente.get("parcial") else acc
 
@@ -452,8 +455,8 @@ def _nota_riesgo(siguiente: dict, ticker: str, sl) -> str:
         return ""
     stop = f" en {pares.texto(sl, ticker)}" if sl else ""
     if float(siguiente.get("acciones") or 0) <= 0:
-        return (f" · ⚠️ Con tu Stop{stop} ya no cabe ninguna acción más en tu riesgo máximo por operación: sube el Stop "
-                "o pulsa «✋ No pondré más partes»")  # fmt: skip
+        return (f" · ⚠️ Pero con tu Stop{stop} ya no cabe ninguna acción más en tu riesgo máximo por operación: sube el "
+                "Stop o pulsa «✋ No pondré más partes»")  # fmt: skip
     return f" · ⚠️ Solo caben estas en tu riesgo máximo por operación con tu Stop{stop} (el plan pedía {_fmt_acc(float(siguiente['del_plan']), True, ticker)})"
 
 

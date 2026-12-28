@@ -541,6 +541,7 @@ def obtener_grafico(
         ),
         votos=sanear_json(votos_out),
         confluencia=sanear_json(confluencia_out) if confluencia_out is not None else None,
+        umbral_veredicto=_umbral_veredicto(params_eff),
         avisos=sanear_json(avisos_out),
         sesiones_disponibles=sesiones_disp,
         horas_por_sesion=horas_por_sesion,
@@ -551,6 +552,16 @@ def obtener_grafico(
         r_espacio=r_espacio,
         **base,
     )
+
+
+def _umbral_veredicto(params: dict) -> float | None:
+    """El que usa el asesor de ese marco: el de sus ajustes o, sin él, el de por defecto."""
+    import config
+
+    try:
+        return float(params.get("umbral_veredicto") if params.get("umbral_veredicto") is not None else config.UMBRAL_VEREDICTO)
+    except (TypeError, ValueError):
+        return None
 
 
 def _preparar_comun(marco: str) -> SimpleNamespace:

@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react';
+import { CampoComision } from './CampoComision';
+import { comisionEnviada } from './comision';
+import { ahoraNy } from '../util/pares';
 import {
   Accordion,
   Alert,
@@ -100,6 +103,10 @@ export function DiarioEdicion({
   const [entradaCampo, setPrecioEntrada] = useState<number | string>('');
   const precioEntrada = Number(entradaCampo) || 0;
   const [capitalCampo, setCapital] = useState<number | string>('');
+  const [comAbrir, setComAbrir] = useState<number | string>(0);
+  const [fechaSal, setFechaSal] = useState('');
+  const [horaSal, setHoraSal] = useState('');
+  const [comCerrar, setComCerrar] = useState<number | string>(0);
   const capital = Number(capitalCampo) || 0;
   const [confirmarUna, setConfirmarUna] = useState<boolean>(false);
 
@@ -133,7 +140,7 @@ export function DiarioEdicion({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detalles, selId, guardada, desdeTabla]);
 
-  const sigSel = sel ? `${sel.id}|${sel.motivo_cierre ?? ''}|${sel.nota ?? ''}|${sel.precio_entrada ?? ''}|${sel.precio_salida ?? ''}|${sel.capital_cierre ?? ''}` : '';
+  const sigSel = sel ? `${sel.id}|${sel.motivo_cierre ?? ''}|${sel.nota ?? ''}|${sel.precio_entrada ?? ''}|${sel.precio_salida ?? ''}|${sel.capital_cierre ?? ''}|${sel.comision ?? 0}|${sel.comision_cierre ?? 0}|${sel.salida_ts ?? ''}` : '';
   useEffect(() => {
     if (!sel) return;
     setMotivo(sel.motivo_cierre || 'Manual');
@@ -141,6 +148,10 @@ export function DiarioEdicion({
     setPrecioEntrada(sel.precio_entrada ?? '');
     setPrecioSalida(sel.precio_salida ?? '');
     setCapital(sel.capital_cierre ?? '');
+    setComAbrir(sel.comision ?? 0);
+    setFechaSal((sel.salida_ts ?? '').slice(0, 10));
+    setHoraSal((sel.salida_ts ?? '').slice(11, 16));
+    setComCerrar(sel.comision_cierre ?? 0);
     setConfirmarUna(false);
     setRestarUna(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -159,6 +170,19 @@ export function DiarioEdicion({
   // Lo que nunca tuvo guardado puede seguir vacío.
   const faltaPrecio = Boolean(sel) && precioSalida <= 0 && !(precioCampo === '' && sel?.precio_salida == null);
   const faltaEntrada = Boolean(sel) && precioEntrada <= 0 && !(entradaCampo === '' && sel?.precio_entrada == null);
+  // 📅 La salida: nunca en el futuro ni antes de la entrada (hora de Nueva York); la bolsa cerrada la dice la app al guardar.
+  const salidaCambiada = Boolean(sel) && (fechaSal !== (sel?.salida_ts ?? '').slice(0, 10) || horaSal !== (sel?.salida_ts ?? '').slice(11, 16));
+  const [hoyNy, horaNy] = ahoraNy();
+  const entradaSel = (sel?.entrada_ts ?? '').slice(0, 16);
+  const salidaMal = !salidaCambiada
+    ? null
+    : !fechaSal || !horaSal
+      ? 'Pon la fecha y la hora.'
+      : fechaSal > hoyNy || (fechaSal === hoyNy && horaSal > horaNy)
+        ? 'No puede estar en el futuro.'
+        : entradaSel && `${fechaSal}T${horaSal}` < entradaSel
+          ? `No puede ser antes de la entrada (${entradaSel.slice(8, 10)}/${entradaSel.slice(5, 7)} ${entradaSel.slice(11, 16)}).`
+          : null;
   const faltaCapital = Boolean(sel) && !sel?.ficticia && capital < 1 && !(capitalCampo === '' && sel?.capital_cierre == null);
 
   const ejecutar = async (donde: 'una' | 'lote', fn: () => Promise<{ mensaje: string }>, borradas: string[] = []) => {
@@ -250,6 +274,45 @@ export function DiarioEdicion({
                     size="xs"
                   />
         ),
+        salidaTs: (
+          <>
+            <TextInput
+              type="date"
+              label="Fecha de salida (NY)"
+              title="Cuándo cerraste. Si la cambias, la operación pasa a su sitio en el Diario y se recalcula el capital que guardó cada cierre desde ahí (el de ahora no cambia)."
+              value={fechaSal}
+              max={hoyNy}
+              onChange={(e) => setFechaSal(e.currentTarget.value)}
+              error={salidaMal}
+              size="xs"
+            />
+            <TextInput
+              type="time"
+              label="Hora de salida (NY)"
+              title="Hora de Nueva York a la que cerraste."
+              value={horaSal}
+              onChange={(e) => setHoraSal(e.currentTarget.value)}
+              error={salidaCambiada && !horaSal}
+              size="xs"
+            />
+          </>
+        ),
+        comisiones: (
+          <>
+            <CampoComision
+              valor={comAbrir}
+              onChange={setComAbrir}
+              etiqueta="Comisión de apertura ($)"
+              ayuda="La parte de la comisión de compra que se restó de esta operación (al vender por partes, la que le tocó). Si la cambias, se recalculan su ganancia y tu capital."
+            />
+            <CampoComision
+              valor={comCerrar}
+              onChange={setComCerrar}
+              etiqueta="Comisión de cierre ($)"
+              ayuda="Lo que te cobró el bróker por esta venta. Si la cambias, se recalculan su ganancia y tu capital."
+            />
+          </>
+        ),
         nota:
                 <TextInput
                   label="Nota"
@@ -261,7 +324,7 @@ export function DiarioEdicion({
                   <Button
                     size="xs"
                     loading={ocupado}
-                    disabled={faltaEntrada || faltaPrecio || faltaCapital}
+                    disabled={faltaEntrada || faltaPrecio || faltaCapital || Boolean(salidaMal)}
                     onClick={() =>
                       void ejecutar('una', async () => {
                         const r = await editarPosicionCerradaApi(sel.id, {
@@ -271,6 +334,10 @@ export function DiarioEdicion({
                           ...(precioEntrada > 0 && precioEntrada !== sel.precio_entrada ? { precio_entrada: precioEntrada } : {}),
                           ...(precioSalida > 0 && precioSalida !== sel.precio_salida ? { precio_salida: precioSalida } : {}),
                           ...(!sel.ficticia && capital > 0 && capital !== sel.capital_cierre ? { capital_cierre: capital } : {}),
+                          ...(salidaCambiada ? { salida_ts: `${fechaSal}T${horaSal}` } : {}),
+                          // 💸 Solo si las cambiaste: recalculan la ganancia y el capital.
+                          ...((Number(comAbrir) || 0) !== (sel.comision ?? 0) ? { comision: comisionEnviada(comAbrir) ?? 0 } : {}),
+                          ...((Number(comCerrar) || 0) !== (sel.comision_cierre ?? 0) ? { comision_cierre: comisionEnviada(comCerrar) ?? 0 } : {}),
                         });
                         setSelId(sel.id);
                         setGuardada(r.detalle ?? null);
@@ -328,11 +395,13 @@ export function DiarioEdicion({
         {desdeTabla && campos ? (
           // Compacto: los datos en una fila y la nota con los botones en otra.
           <>
-            <SimpleGrid cols={{ base: 2, md: campos.capital ? 4 : 3 }} spacing="xs">
+            <SimpleGrid cols={{ base: 2, md: 4 }} spacing="xs">
               {campos.motivo}
               {campos.entrada}
               {campos.salida}
               {campos.capital}
+              {campos.salidaTs}
+              {campos.comisiones}
             </SimpleGrid>
             <Group gap="xs" align="flex-end" wrap="wrap">
               <div style={{ flex: '1 1 260px' }}>{campos.nota}</div>
@@ -347,6 +416,12 @@ export function DiarioEdicion({
               {campos.salida}
             </Group>
             {campos.capital}
+            <Group grow gap="xs" align="flex-start">
+              {campos.salidaTs}
+            </Group>
+            <Group grow gap="xs" align="flex-start">
+              {campos.comisiones}
+            </Group>
             {campos.nota}
             <Group grow gap="xs">
               {campos.botones}

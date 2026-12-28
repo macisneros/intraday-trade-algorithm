@@ -121,6 +121,66 @@ class TestReplay(_ConCalendario):
         corte = re_.recortar_datos_mtf_en_instante(datos, _t("2026-12-22 16:55"), "5m")["NAS100"]
         self.assertEqual((corte["4h"].index[-1], corte["1D"].index[-1]), (_t("2026-12-22 14:00"), _t("2026-12-22")))
 
+    def test_al_precio_de_contado_con_el_cociente_del_ultimo_cierre_de_la_bolsa(self) -> None:
+        from nucleo import contado
+
+        cierres = pd.Series(
+            [0.99, 0.98], index=pd.DatetimeIndex(["2026-12-22 16:00", "2026-12-23 16:00"]).tz_localize("America/New_York")
+        )
+        velas = pd.DataFrame(
+            {"Open": [100.0, 100.0, 100.0], "High": [101.0] * 3, "Low": [99.0] * 3, "Close": [100.0] * 3, "Volume": [5.0] * 3},
+            index=pd.DatetimeIndex(["2026-12-22 10:00", "2026-12-23 15:55", "2026-12-23 20:00"]).tz_localize("America/New_York"),
+        )
+        with patch.object(contado, "cocientes", return_value=cierres):
+            ajustadas = contado.ajustar("NAS100", velas)
+        # Antes del primer cierre, el primero; después, el del último que ya pasó. El volumen no cambia.
+        self.assertEqual(list(ajustadas["Close"]), [99.0, 99.0, 98.0])
+        self.assertEqual(list(ajustadas["High"]), [99.99, 99.99, 98.98])
+        self.assertEqual(list(ajustadas["Volume"]), [5.0] * 3)
+        # Las diarias, con el de su cierre (el de ese día), no con el de antes de empezar.
+        diarias = velas.set_axis(pd.DatetimeIndex(["2026-12-22", "2026-12-23", "2026-12-24"]).tz_localize("America/New_York"))
+        with patch.object(contado, "cocientes", return_value=cierres):
+            self.assertEqual(list(contado.ajustar("NAS100", diarias)["Close"]), [99.0, 98.0, 98.0])
+        # Sin habilitar (las pruebas) o sin ser un índice, tal cual.
+        self.assertIs(contado.ajustar("NAS100", velas), velas)
+        with patch.object(contado, "_HABILITADO", True):
+            self.assertIs(contado.ajustar("AAPL", velas), velas)
+
+    def test_en_sesion_las_velas_del_indice_sin_retraso(self) -> None:
+        from nucleo import contado
+
+        ny = "America/New_York"
+        futuro = pd.DataFrame(
+            {"Open": [10.0, 11.0, 12.0], "High": [10.0, 11.0, 12.0], "Low": [10.0, 11.0, 12.0], "Close": [10.0, 11.0, 12.0], "Volume": [7.0, 8.0, 9.0]},
+            index=pd.DatetimeIndex(["2026-12-23 09:25", "2026-12-23 09:30", "2026-12-23 09:35"]).tz_localize(ny),
+        )
+        # El índice ya va por las 09:40 (el futuro llega 10 min tarde).
+        indice = pd.DataFrame(
+            {"Open": [20.0, 21.0, 22.0], "High": [20.0, 21.0, 22.0], "Low": [20.0, 21.0, 22.0], "Close": [20.0, 21.0, 22.0]},
+            index=pd.DatetimeIndex(["2026-12-23 09:30", "2026-12-23 09:35", "2026-12-23 09:40"]).tz_localize(ny),
+        )
+        m = contado.mezclar("NAS100", futuro, indice=indice)
+        # Antes de las 09:30, el futuro; en sesión, el índice con el volumen del futuro; la nueva, con el de esa hora.
+        self.assertEqual(list(m["Close"]), [10.0, 20.0, 21.0, 22.0])
+        self.assertEqual(list(m["Volume"]), [7.0, 8.0, 9.0, 8.0])
+        # US2000 no (su índice va con 15 min de retraso), ni sin habilitar.
+        self.assertIs(contado.mezclar("US2000", futuro, indice=indice), futuro)
+        self.assertIs(contado.mezclar("NAS100", futuro), futuro)
+
+    def test_el_ajuste_fino_se_suma_a_las_velas_del_futuro(self) -> None:
+        from nucleo import contado
+
+        ny = "America/New_York"
+        futuro = pd.DataFrame(
+            {"Open": [10.0, 11.0], "High": [10.0, 11.0], "Low": [10.0, 11.0], "Close": [10.0, 11.0], "Volume": [7.0, 8.0]},
+            index=pd.DatetimeIndex(["2026-12-23 09:25", "2026-12-23 09:30"]).tz_localize(ny),
+        )
+        indice = pd.DataFrame({c: [20.0] for c in ("Open", "High", "Low", "Close")}, index=futuro.index[1:])
+        # La del futuro lleva los puntos; la del índice de verdad, no.
+        self.assertEqual(list(contado.mezclar("NAS100", futuro, indice=indice, puntos=22)["Close"]), [32.0, 20.0])
+        # En US2000 todo sale del futuro: todas lo llevan.
+        self.assertEqual(list(contado.mezclar("US2000", futuro, puntos=-1.5)["Close"]), [8.5, 9.5])
+        self.assertEqual((contado.fino("nas100"), contado.fino("US500")), (23.5, 0.0))
 
 if __name__ == "__main__":
     unittest.main()

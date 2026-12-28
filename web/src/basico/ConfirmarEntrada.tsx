@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { CampoComision } from "../posiciones/CampoComision";
+import { comisionEnviada } from "../posiciones/comision";
 import { Alert, Badge, Button, Checkbox, Group, Modal, NumberInput, SimpleGrid, Stack, Text } from "@mantine/core";
 import { ErrorApi, cerrarPosicionApi, registrarPosicion } from "../api/cliente";
 import type { PosicionBasico, RadarResponse } from "../api/tipos";
@@ -82,6 +84,7 @@ export function ConfirmarEntrada({
   const precio = Number(precioCampo) || 0;
   const [aceptoLimite, setAceptoLimite] = useState(false);
   const [guardando, setGuardando] = useState(false);
+  const [comisionCampo, setComision] = useState<number | string>(0);
   const [error, setError] = useState<string | null>(null);
   // La operación ya no es la que se ve aquí (se apuntó en otra pestaña o en un intento anterior): no se puede repetir.
   const [cambiada, setCambiada] = useState(false);
@@ -154,6 +157,7 @@ export function ConfirmarEntrada({
         ficticia,
         permitir_fuera_mercado: true,
         ignorar_limites_riesgo: ignorarLimites,
+        comision: comisionEnviada(comisionCampo),
       };
       const r =
         objetivo.tipo === "nueva"
@@ -261,6 +265,7 @@ export function ConfirmarEntrada({
             onChange={setPrecio}
           />
         </SimpleGrid>
+        <CampoComision valor={comisionCampo} onChange={setComision} size="sm" />
         {objetivo.tipo === "nueva" ? (
           <CampoApalancamiento
             valor={apal}

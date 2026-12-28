@@ -41,9 +41,11 @@ export function TarjetaParteEntrada({
   }, [aviso.id, aviso.parte, aviso.acciones, aviso.precio]);
   return (
     <Stack gap={6}>
-      <Alert color="teal" variant="light">
+      {/* Sin acciones que quepan en tu riesgo no hay nada que confirmar: el texto ya dice qué hacer. */}
+      <Alert color={aviso.acciones > 0 ? 'teal' : 'orange'} variant="light">
         🪜 {aviso.ficticia ? '🧪 [Ficticia] ' : ''}
-        {aviso.texto} Si entraste, confírmalo: se suma a tu posición con el mismo Stop.
+        {aviso.texto}
+        {aviso.acciones > 0 ? ' Si entraste, confírmalo: se suma a tu posición con el mismo Stop.' : ''}
       </Alert>
       {bloqueadoLimite ? (
         <Alert color="red" variant="light" p="xs">

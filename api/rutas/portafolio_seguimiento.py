@@ -190,6 +190,8 @@ class Compra(BaseModel):
     tp: float | None = Field(None, ge=0, le=1e9)
     # Al sumarla a una posición abierta: los cambiaste en el pop-up, y pasan a ser los de la posición.
     cambia_stop: bool = False
+    # 💸 Lo que cobró el bróker por esta compra (USD): se resta del resultado al cerrar.
+    comision: float | None = Field(None, ge=0, le=1e7)
     # Las que tenía el portafolio al abrir el pop-up: si ya no son esas, no se apunta (puede que ya se apuntara antes).
     tenia: float | None = Field(None, ge=0, le=1e9)
 
@@ -312,6 +314,7 @@ def registrar_compras(ident: str, cuerpo: ComprasBody, request: Request) -> dict
                             precio_extra=c.precio,
                             ignorar_limites_riesgo=True,
                             ts_referencia_iso=momento,
+                            comision=c.comision,
                         )
                         if c.cambia_stop:
                             # Como en Posiciones: un Stop que el precio ya pasó no se acepta.
@@ -341,6 +344,7 @@ def registrar_compras(ident: str, cuerpo: ComprasBody, request: Request) -> dict
                             entrada_ts=momento,
                             # La hora la escribiste tú: la vela de 5m que empieza a esa hora ya vigila el Stop y el objetivo.
                             contar_vela_de_entrada=momento is not None,
+                            comision=c.comision,
                         )
                         nuevas += 1
                 except ValueError as exc:

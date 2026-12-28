@@ -29,12 +29,17 @@ export function usePrecioEnVivo(
     let ctrl: AbortController | null = null;
     let ultima = Date.now();
     let saltada = false;
+    // Con el navegador en otra pestaña se sigue pidiendo (para el título), pero el navegador espacia las lecturas: al
+    // volver, se lee otra vez.
+    let estuvoOculta = false;
     const pedir = async () => {
-      if (document.hidden || !caja.current?.offsetParent) {
+      // Con otra pestaña de la app o del navegador a la vista sigue: el precio va también en el título de la pestaña.
+      if (!caja.current) {
         saltada = true;
         return;
       }
       saltada = false;
+      if (document.hidden) estuvoOculta = true;
       ultima = Date.now();
       ctrl?.abort();
       const c = new AbortController();
@@ -50,8 +55,14 @@ export function usePrecioEnVivo(
     };
     // Al volver a la app o a la pestaña tras un rato: el precio que quedó ya no es el de ahora.
     const alVolver = () => {
-      if (!saltada && Date.now() - ultima < REFRESCO_MS + 2000) return;
-      setRes(null);
+      if (document.hidden) {
+        estuvoOculta = true;
+        return;
+      }
+      const vieja = saltada || Date.now() - ultima >= REFRESCO_MS + 2000;
+      if (!vieja && !estuvoOculta) return;
+      estuvoOculta = false;
+      if (vieja) setRes(null);
       void pedir();
     };
     void pedir();

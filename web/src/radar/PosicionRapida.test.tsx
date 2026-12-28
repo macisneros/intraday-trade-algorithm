@@ -117,6 +117,40 @@ describe('PosicionRapida', () => {
     expect(posts[0]).toMatchObject({ promediar_pos_id: 'a', parte_plan: 2, cantidad: 3 });
   });
 
+  it('al sumar, el Stop y el objetivo de la posición se mueven con su precio medio y pasan a ser los suyos', async () => {
+    const u = userEvent.setup();
+    planes = () => json(plan('KO', 100));
+    const a = { id: 'a', ticker: 'KO', direccion: 'COMPRA', ficticia: false, cantidad: 4, precio_entrada: 100, partes: 1, en_curso_texto: '', siguiente: null, sl: 93, tp: 120 };
+    render(ui(filas('KO'), [a as unknown as PosicionBasico]));
+    await waitFor(() => expect(acciones()).toBe('4'));
+    await u.click(screen.getByLabelText(/Sumar a la que tengo/));
+    const sl = screen.getByLabelText('SL ($ · 0=sin SL)', { selector: 'input' }) as HTMLInputElement;
+    expect([sl.value, sl.disabled]).toEqual(['93.00', false]);
+    // 4 a $100 + 4 a $104: el precio medio sube $2, y el Stop y el objetivo con él.
+    const e = screen.getByLabelText('Entrada ($)', { selector: 'input' });
+    await u.clear(e);
+    await u.type(e, '104');
+    expect(val('SL ($ · 0=sin SL)')).toBe('95.00');
+    expect(val('TP ($ · 0=sin TP)')).toBe('122.00');
+    await u.click(boton());
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({ promediar_pos_id: 'a', sl: 95, tp: 122, cambia_niveles: true });
+  });
+
+  it('si la parte que falta ya no cabe en tu riesgo, propone la del plan y dice por qué', async () => {
+    const u = userEvent.setup();
+    planes = () => json(plan('KO', 100));
+    const a = {
+      id: 'a', ticker: 'KO', direccion: 'COMPRA', ficticia: false, cantidad: 4, precio_entrada: 100, partes: 3,
+      en_curso_texto: '', siguiente: { parte: 2, acciones: 0, por_riesgo: true, del_plan: 3 },
+    };
+    render(ui(filas('KO'), [a as unknown as PosicionBasico]));
+    await waitFor(() => expect(acciones()).toBe('4'));
+    await u.click(screen.getByLabelText(/Sumar a la que tengo/));
+    expect(acciones()).toBe('3');
+    expect(screen.getByText((_, el) => el?.tagName === 'P' && /ya no cabe ninguna acción más en tu riesgo máximo/.test(el.textContent ?? ''))).toBeInTheDocument();
+  });
+
   it('al sumar a una que ya entró entera, esta es una operación nueva y manda sus partes', async () => {
     const u = userEvent.setup();
     planes = () => json(plan('KO', 100));

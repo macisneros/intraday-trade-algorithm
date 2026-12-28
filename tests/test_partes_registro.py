@@ -99,7 +99,11 @@ class TestRiesgoDeLaParte(unittest.TestCase):
         sig = {"parte": 4, "tipo": "retroceso", "acciones": 12.955, "precio": 130.07, "cuando": "Si retrocede a $130.07"}
         hay = partes_entrada.con_riesgo(pos, sig, 130.07, 112.19, True)
         self.assertEqual((hay["acciones"], hay["por_riesgo"], hay["del_plan"]), (0.0, True, 12.955))
-        self.assertIn("ya no cabe ninguna acción más", partes_entrada.texto_parte_pendiente(hay, True, "CSCO", sl=128.89))
+        texto = partes_entrada.texto_parte_pendiente(hay, True, "CSCO", sl=128.89)
+        self.assertIn("ya no cabe ninguna acción más", texto)
+        # Dice lo que pedía el plan, no «0 acc.».
+        self.assertTrue(texto.startswith("Parte 4 pendiente: 12.955 acc. según el plan · si retrocede"), texto)
+        self.assertNotIn(" 0 acc", partes_entrada.texto_parte_pendiente({**hay, "parcial": True}, True, "CSCO", sl=128.89))
         self.assertIs(partes_entrada.con_riesgo(pos, sig, 130.07, 200, True), sig)
         algo = partes_entrada.con_riesgo(self.POS, {**sig, "acciones": 50}, 130.07, 112.19, True)
         self.assertIn("el plan pedía 50", partes_entrada.texto_parte_lista("CSCO", algo, True, sl=128.89))
@@ -243,6 +247,72 @@ class TestRegistro(unittest.TestCase):
         self.alta(promediar_pos_id=pid, **campos)
         return next(p for p in PositionManager.cargar_posiciones() if p["id"] == pid)
 
+    def test_la_comision_se_resta_al_cerrar_en_proporcion_a_lo_vendido(self) -> None:
+        pid = self.alta(cantidad=4, comision=2)["id"]
+        pos = self.sumar(pid, cantidad=4, comision=1.5)
+        self.assertEqual((pos["comision"], pos["historial_scale_in"][-1]["comision"]), (3.5, 1.5))
+        # Vender la mitad a $101: +$4 menos la mitad de la comisión.
+        parcial = PositionManager.cerrar_posicion(pid, precio_salida=101, cantidad_cerrar=4)
+        self.assertEqual((parcial["pnl_usd_realizado"], parcial["comision"]), (2.25, 1.75))
+        abierta = next(p for p in PositionManager.cargar_posiciones() if p["id"] == pid)
+        self.assertEqual(abierta["comision"], 1.75)
+        # El resto, con lo que le quedaba; corregir el precio después la sigue restando.
+        final = PositionManager.cerrar_posicion(pid, precio_salida=99)
+        self.assertEqual(final["pnl_usd_realizado"], -5.75)
+        cerrada = PositionManager.actualizar_posicion_cerrada(pid, precio_salida=102)
+        self.assertEqual(cerrada["pnl_usd_realizado"], 6.25)
+        # En una abierta se cambia (o se quita con 0) desde Gestionar Posición Abierta.
+        otra = self.alta(cantidad=4)["id"]
+        r = self.cliente.patch(f"/api/posiciones/{otra}", json={"comision": 0.15})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["posicion"]["comision"], 0.15)
+        self.assertEqual(self.cliente.get("/api/posiciones/vista").json()["abiertas"][-1]["detalle"]["comision"], 0.15)
+        self.assertNotIn("comision", self.cliente.patch(f"/api/posiciones/{otra}", json={"comision": 0}).json()["posicion"])
+        # Sin comisión, todo como siempre.
+        sin = self.alta(cantidad=3)
+        self.assertNotIn("comision", sin)
+        self.assertEqual(PositionManager.cerrar_posicion(sin["id"], precio_salida=101)["pnl_usd_realizado"], 3.0)
+
+    def test_unir_dos_posiciones_abiertas_con_su_precio_medio(self) -> None:
+        a = self.alta(cantidad=4, comision=1)["id"]
+        b = self.alta(cantidad=6, precio_entrada=102, comision=0.5)["id"]
+        otra_dir = self.alta(ticker="MSFT", cantidad=2)["id"]
+        r = self.cliente.post("/api/posiciones/abiertas/unir", json={"ids": [a, otra_dir]})
+        self.assertEqual(r.status_code, 422)
+        self.assertIn("mismo activo", r.json()["detail"])
+        r = self.cliente.post("/api/posiciones/abiertas/unir", json={"ids": [b, a]})
+        self.assertEqual(r.status_code, 200, r.text)
+        abiertas = {p["id"]: p for p in PositionManager.cargar_posiciones() if p["estado"] == "ABIERTA"}
+        self.assertNotIn(b, abiertas, "la que entró después pasa a ser una compra de la primera")
+        u = abiertas[a]
+        self.assertEqual((u["cantidad"], u["precio_entrada"], u["comision"]), (10.0, 101.2, 1.5))
+        self.assertEqual([(h["cantidad"], h["precio"]) for h in u["historial_scale_in"]], [(6.0, 102.0)])
+
+    def test_la_comision_de_cierre_y_corregir_las_dos_en_una_cerrada(self) -> None:
+        from nucleo import capital_cuenta
+
+        pid = self.alta(cantidad=4, comision=1)["id"]
+        r = self.cliente.post(f"/api/posiciones/{pid}/cerrar", json={"precio_salida": 101, "comision_cierre": 0.5})
+        self.assertEqual(r.status_code, 200, r.text)
+        cerrada = next(p for p in PositionManager.cargar_posiciones() if p["id"] == pid)
+        self.assertEqual((cerrada["pnl_usd_realizado"], cerrada["comision"], cerrada["comision_cierre"]), (2.5, 1.0, 0.5))
+        capital = capital_cuenta.capital_actual()
+        # Corregir las comisiones recalcula la ganancia y el capital; 0 quita la de apertura.
+        r = self.cliente.patch(f"/api/posiciones/cerradas/{pid}", json={"comision": 0, "comision_cierre": 1.5})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual((r.json()["detalle"]["comision"], r.json()["detalle"]["comision_cierre"]), (0.0, 1.5))
+        self.assertEqual(r.json()["posicion"]["pnl_usd_realizado"], 2.5)
+        r = self.cliente.patch(f"/api/posiciones/cerradas/{pid}", json={"comision_cierre": 3})
+        self.assertEqual(r.json()["posicion"]["pnl_usd_realizado"], 1.0)
+        self.assertAlmostEqual(capital_cuenta.capital_actual(), capital - 1.5, places=2)
+        # El cierre masivo del día resta la de cierre de cada una.
+        otra = self.alta(cantidad=3, comision=0.3)["id"]
+        res = PositionManager.cerrar_todas_posiciones_abiertas(
+            [{"id": otra, "precio_actual": 101.0}], salida_ts=self.ahora.isoformat(), comision_cierre=0.2
+        )
+        self.assertEqual(res["cerradas"][0]["pnl_usd_realizado"], 2.5)
+        self.assertEqual(res["cerradas"][0]["comision_cierre"], 0.2)
+
     def test_al_promediar_una_operacion_nueva_se_anaden_sus_partes(self) -> None:
         # La primera operación ya entró entera (10 de 10); la nueva, por partes, empieza con su parte 1.
         pid = self.alta(origen="manual", entrada_ts="2026-12-23T10:00:00", cantidad=10, plan_entrada=_plan())["id"]
@@ -258,6 +328,16 @@ class TestRegistro(unittest.TestCase):
         self.assertEqual(_toca(pos, despues), (5, 3.0))
         # Corregir el Stop no mueve las partes de la operación nueva, que se cuentan desde su compra.
         self.assertEqual(self.niveles(PositionManager.actualizar_posicion(pid, sl=98))[3:], self.niveles(pos)[3:])
+
+    def test_al_promediar_el_stop_y_el_objetivo_nuevos_pasan_a_la_posicion(self) -> None:
+        pid = self.alta(tp=120)["id"]
+        pos = self.sumar(pid, cantidad=4, precio_entrada=104, sl=97, tp=122, cambia_niveles=True)
+        self.assertEqual((pos["sl"], pos["tp"], pos["sl_inicial"], pos["precio_entrada"]), (97.0, 122.0, 95.0, 102.0))
+        # Sin `cambia_niveles` se quedan los de la posición, aunque se manden otros.
+        pos = self.sumar(pid, cantidad=2, precio_entrada=102, sl=80, tp=200)
+        self.assertEqual((pos["sl"], pos["tp"]), (97.0, 122.0))
+        # Un Stop más lejano que el inicial pasa a ser el riesgo de verdad.
+        self.assertEqual(self.sumar(pid, cantidad=1, sl=90, tp=122, cambia_niveles=True, ignorar_limites_riesgo=True)["sl_inicial"], 90.0)
 
     def test_si_aun_le_faltan_partes_la_compra_es_la_que_falta(self) -> None:
         pid = self.alta(plan_entrada=_plan())["id"]

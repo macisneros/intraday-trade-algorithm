@@ -14,11 +14,14 @@ import { ahoraNy } from '../util/pares';
 export function ReiniciarCuenta({ capital, disabled = false, alTerminar }: { capital: number; disabled?: boolean; alTerminar: (texto: string) => void }) {
   const [abierto, setAbierto] = useState(false);
   const [monto, setMonto] = useState<number | string>(capital);
+  // Si ya escribiste el capital, elegir el momento no lo pisa: solo se propone mientras no lo hayas tocado.
+  const [montoEscrito, setMontoEscrito] = useState(false);
   const [fecha, setFecha] = useState('');
   const [hora, setHora] = useState('');
   const [nota, setNota] = useState('');
   // El capital que había en el punto elegido, para proponerlo y decir cuánto cambia el de ahora.
   const [capitalEn, setCapitalEn] = useState<number | null>(null);
+  const [despuesDe, setDespuesDe] = useState(0);
   const [borrarAntes, setBorrarAntes] = useState(false);
   const [entiendo, setEntiendo] = useState(false);
   const [enviando, setEnviando] = useState(false);
@@ -36,14 +39,17 @@ export function ReiniciarCuenta({ capital, disabled = false, alTerminar }: { cap
       .then((r) => {
         if (r.capital_en == null) return;
         setCapitalEn(r.capital_en);
-        setMonto(r.capital_en);
+        setDespuesDe(r.despues_de ?? capital - r.capital_en);
+        if (!montoEscrito) setMonto(r.capital_en);
       })
       .catch(() => undefined);
     return () => ctl.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [abierto, punto, futuro]);
 
   const abrir = () => {
     setMonto(capital);
+    setMontoEscrito(false);
     setFecha('');
     setHora('');
     setNota('');
@@ -53,8 +59,8 @@ export function ReiniciarCuenta({ capital, disabled = false, alTerminar }: { cap
     setAbierto(true);
   };
   const n = Number(monto);
-  // Desde el pasado, el capital de ahora cambia lo mismo que el de entonces.
-  const ahoraTras = punto && capitalEn != null ? capital + n - capitalEn : n;
+  // Desde el pasado, ese es el capital de entonces: el de ahora queda en él más lo que pasó después.
+  const ahoraTras = punto && capitalEn != null ? Math.round((n + despuesDe) * 100) / 100 : n;
   const cuando = punto ? `el ${fecha} a las ${hora} NY` : 'ahora';
   const bloqueado = !(n >= 1) || ahoraTras < 1 || aMedias || futuro || (!!punto && capitalEn == null) || (borrarAntes && !entiendo);
 
@@ -93,13 +99,16 @@ export function ReiniciarCuenta({ capital, disabled = false, alTerminar }: { cap
           <NumberInput
             size="xs"
             label="Capital inicial"
-            description={punto ? 'Viene con el que tenías en ese momento.' : 'Viene con tu capital de ahora.'}
+            description={montoEscrito ? 'El que escribiste: elegir el momento no lo cambia.' : punto ? 'Viene con el que tenías en ese momento.' : 'Viene con tu capital de ahora.'}
             prefix="$"
             min={1}
             decimalScale={2}
             {...MILES_CON_COMA}
             value={monto}
-            onChange={setMonto}
+            onChange={(v) => {
+              setMonto(v);
+              setMontoEscrito(true);
+            }}
             data-autofocus
           />
           <Stack gap={4}>
@@ -139,8 +148,7 @@ export function ReiniciarCuenta({ capital, disabled = false, alTerminar }: { cap
             La curva, la tarjeta «Capital» y la comparación con el SPY del Diario empezarán {cuando} con {n >= 1 ? fmtDinero(n) : 'ese capital'}
             {punto && capitalEn != null ? ` (entonces tenías ${fmtDinero(capitalEn)})` : ''}
             {n >= 1 && Math.abs(ahoraTras - capital) >= 0.005 ? `; tu capital de ahora pasa de ${fmtDinero(capital)} a ${fmtDinero(ahoraTras)}` : ''}.{' '}
-            {borrarAntes ? '' : 'Tus operaciones de antes siguen en el Diario y en sus demás tarjetas, pero ya no cuentan para la curva. '}Se deshace borrando el reinicio en «Depósitos y retiros» del Diario
-            {borrarAntes ? ', salvo lo borrado' : ''}.
+            {borrarAntes ? '' : 'Tus operaciones de antes siguen en el Diario y en sus demás tarjetas, pero ya no cuentan para la curva. '}No deja fila en «Depósitos y retiros»: solo aplica sus cambios, y un reinicio nuevo sustituye a este.
           </Text>
           {error ? (
             <Text size="xs" c="red">

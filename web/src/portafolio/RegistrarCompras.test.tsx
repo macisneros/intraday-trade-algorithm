@@ -58,7 +58,7 @@ it.each([
 it('con acciones fraccionadas se escribe el dinero y el precio, y las acciones salen solas', async () => {
   const { u, enviado, boton } = await pintar({ acciones: 48.4496 }, true, 5000);
   expect(screen.queryByLabelText('Acciones de SNDK')).toBeNull();
-  expect(screen.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Activo', 'Dinero', 'Precio pagado', 'Acciones']);
+  expect(screen.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Activo', 'Dinero', 'Precio pagado', 'Comisión', 'Acciones']);
   const [dinero, precio] = [screen.getByLabelText('Dinero de SNDK'), screen.getByLabelText('Precio pagado de SNDK')];
   expect(dinero).toHaveValue('$4,234.98');
   // Lo que toca, sin cambiar nada.
@@ -78,8 +78,13 @@ it('con acciones fraccionadas se escribe el dinero y el precio, y las acciones s
   await u.clear(dinero);
   await u.type(dinero, '4400');
   expect(screen.getByTestId('total-compras')).toHaveTextContent('$4,400.00');
+  // 💸 La comisión empieza en 0 y se manda si la pones.
+  const comision = screen.getByLabelText('Comisión de SNDK');
+  expect(comision).toHaveValue('$0');
+  await u.clear(comision);
+  await u.type(comision, '1.25');
   await u.click(boton);
-  expect(enviado()).toMatchObject({ ticker: 'SNDK', acciones: 50, precio: 88 });
+  expect(enviado()).toMatchObject({ ticker: 'SNDK', acciones: 50, precio: 88, comision: 1.25 });
 });
 
 it('si no se sabe cuánto toca, el dinero sale vacío', async () => {

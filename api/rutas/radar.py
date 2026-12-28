@@ -44,7 +44,7 @@ from nucleo import (
 from nucleo import cuadro_ejecucion as ce
 from nucleo import eventos_macro
 from nucleo.firmas_eval import CLAVES_IGNORAR_EVAL, firma_muestra
-from sync_scheduler import TZ_NY
+from sync_scheduler import TZ_NY, proximo_cierre_vela_ny
 
 router = APIRouter(prefix="/api", tags=["radar"])
 
@@ -1377,6 +1377,15 @@ def obtener_radar(
         )
     except Exception:
         lim_d = {"alcanzado": False, "motivos": []}
+    proxima_vela_ms = None
+    if not en_replay:
+        try:
+            fin_vela = proximo_cierre_vela_ny(
+                marco_norm, incluir_extendido=bool(params_m.get("horario_extendido", False))
+            )
+            proxima_vela_ms = int(fin_vela.timestamp() * 1000) if fin_vela is not None else None
+        except Exception:
+            proxima_vela_ms = None
 
     respuesta = RadarResponse(
         disponible=not radar_vacio,
@@ -1413,6 +1422,7 @@ def obtener_radar(
         capital_disponible=(float(cap_info["capital_disponible"]) if isinstance(cap_info, dict) else None),
         en_horario_regular=bool(estado_mkt.get("en_horario_regular", True)),
         motivo_horario=str(estado_mkt.get("motivo", "") or ""),
+        proxima_vela_ms=proxima_vela_ms,
         limite_diario_alcanzado=bool((lim_d or {}).get("alcanzado", False)),
         limite_diario_motivos=[str(x) for x in ((lim_d or {}).get("motivos") or [])],
         pausa_activa=bool((lim_d or {}).get("pausa_activa", False)),

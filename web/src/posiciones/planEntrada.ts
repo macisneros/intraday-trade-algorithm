@@ -1,4 +1,4 @@
-import type { HorarioMercadoPos, PlanEntradaRadar } from '../api/tipos';
+import type { ParteEntradaPos, HorarioMercadoPos, PlanEntradaRadar } from '../api/tipos';
 import { cabenPar, clasePar, ocupaUsd, pasoPrecio, redondearPrecio, textoPrecio } from '../util/pares';
 
 
@@ -84,3 +84,7 @@ export function riesgoDeMas(plan: PlanEntradaRadar, cantidad: number, sl: number
   }
   return usd > 0 ? { usd, acciones, partes, precio } : null;
 }
+
+/** 🪜 Acciones que proponer para la parte que le falta a una posición: las que caben en tu riesgo máximo con su Stop o,
+ * si no cabe ninguna, las del plan (para que no quede vacío: el formulario dice por qué no cabe y cómo registrarla igual). */
+export const accionesDeParte = (sig: Pick<ParteEntradaPos, 'acciones' | 'del_plan'>): number => (sig.acciones > 0 ? sig.acciones : (sig.del_plan ?? 0));

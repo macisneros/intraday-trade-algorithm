@@ -102,6 +102,10 @@ def crear_app(precalcular_en_fondo: bool = False) -> FastAPI:
             from nucleo import coinbase
 
             coinbase.habilitar()
+            from nucleo import contado
+
+            # 📐 Los índices, al precio de contado.
+            contado.habilitar()
             from nucleo import precio_en_vivo
 
             precio_en_vivo.habilitar()

@@ -206,6 +206,12 @@ def _normalizar_direccion(val) -> str:
     return "LONG"
 
 
+def _comision(valor) -> float:
+    """💸 Una comisión válida en USD (0 si no hay o no es un número positivo), con centavos."""
+    v = _a_float_opt(valor)
+    return round(v, 2) if v is not None and v > 0.0 else 0.0
+
+
 def _normalizar_ts_ny(valor) -> pd.Timestamp | None:
     if valor is None or valor == "":
         return None
@@ -501,7 +507,9 @@ class PositionManager:
             reg["posicion_origen_id"] = str(raw["posicion_origen_id"])
         # 💾 Portafolio guardado del que es (nucleo/seguimiento_portafolio.py), solo si es de alguno.
         # 💱 Divisas: el apalancamiento con el que se abrió y, en los cruces, el cambio a dólares al cerrarla.
-        for k in ("apalancamiento", "cambio_cierre"):
+        # 💸 Comisión de entrada (USD): en una abierta, la que aún no se ha cobrado; en una cerrada, la que se restó.
+        # `comision_cierre`, solo en una cerrada: la que cobró el bróker al vender.
+        for k in ("apalancamiento", "cambio_cierre", "comision", "comision_cierre"):
             if (_a_float_opt(raw.get(k)) or 0.0) > 0.0:
                 reg[k] = float(raw[k])
         if raw.get("portafolio_id"):
@@ -1337,8 +1345,10 @@ class PositionManager:
         margen_riesgo: float = 0.0,
         salida_por_partes: bool = True,
         apalancamiento: float | None = None,
+        comision: float | None = None,
     ) -> dict:
-        """Abre una posición. `salida_por_partes`: el modo de salida, que conserva hasta cerrarse.
+        """Abre una posición. `salida_por_partes`: el modo de salida, que conserva hasta cerrarse. `comision`: lo que
+        cobró el bróker por la compra (USD), que se resta del resultado al cerrarla, en proporción a lo que se vende.
 
         `contar_vela_de_entrada`: la hora la escribió el usuario (no es la de la última vela cerrada, como desde el
         Radar o en Replay), así que la vela de 5m que empieza justo a esa hora ya vigila el Stop y el objetivo."""
@@ -1470,6 +1480,8 @@ class PositionManager:
             nueva["salida_por_partes"] = False
         if portafolio_id:
             nueva["portafolio_id"] = str(portafolio_id)
+        if (com := _comision(comision)) > 0.0:
+            nueva["comision"] = com
         posiciones.append(nueva)
         cls.guardar_posiciones(posiciones)
         return nueva
@@ -1517,9 +1529,11 @@ class PositionManager:
         ts_referencia_iso: str | pd.Timestamp | None = None,
         precio_actual_ref: float | None = None,
         corrige_sl_inicial: bool = False,
+        comision: float | None = None,
     ) -> dict | None:
         """`precio_actual_ref`: para no aceptar un Stop nuevo que el precio ya haya pasado. `corrige_sl_inicial`: el Stop
-        anterior estaba mal escrito, así que el R se mide desde el nuevo."""
+        anterior estaba mal escrito, así que el R se mide desde el nuevo. `comision`: la comisión de entrada que aún no
+        se ha cobrado (0 la quita)."""
         posiciones = cls.cargar_posiciones()
         ts_ref_obj = _normalizar_ts_ny(ts_referencia_iso)
         ts_ref_str = (
@@ -1610,6 +1624,11 @@ class PositionManager:
                 p["tp"] = tp_cand
                 p["tp_vigilado_desde"] = ts_ref_str
                 p["tp_ignorado_ts"] = ""
+            if comision is not None:
+                if (com := _comision(comision)) > 0.0:
+                    p["comision"] = com
+                else:
+                    p.pop("comision", None)
             if cantidad is not None and qty_cand is not None and qty_cand > 0.0:
                 # Corregir la cantidad a mano también corrige lo comprado del plan de entrada por partes.
                 delta_qty = float(qty_cand) - float(p.get("cantidad") or 0.0)
@@ -1667,6 +1686,30 @@ class PositionManager:
             rango_h = f"{'04:00' if horario_extendido else '09:30'}–{fin_h.strftime('%H:%M')} NY"
             return f"La bolsa no opera a las {ts.strftime('%H:%M')} NY. Horario permitido: {rango_h}."
         return ""
+
+    @classmethod
+    @_con_bloqueo_pos
+    def cambiar_salida_ts(cls, pos_id: str, salida_ts: str | pd.Timestamp, *, horario_extendido: bool = False) -> dict | None:
+        """Corrige la fecha y hora de salida de una operación cerrada (hora de Nueva York): con el mercado abierto, nunca en el
+        futuro ni antes de su entrada. No toca el capital (lo reordena `capital_cuenta.al_mover_cierre`). Devuelve la
+        posición o None."""
+        nuevo = _normalizar_ts_ny(salida_ts)
+        if nuevo is None:
+            raise ValueError("La fecha y hora de salida no son válidas.")
+        if nuevo > pd.Timestamp(cls.ahora_ny()) + pd.Timedelta(minutes=2):
+            raise ValueError("La fecha y hora de salida no pueden estar en el futuro.")
+        posiciones = cls.cargar_posiciones()
+        pos = next((p for p in posiciones if p["id"] == pos_id and str(p.get("estado", "")).upper() == "CERRADA"), None)
+        if pos is None:
+            return None
+        if motivo := cls.motivo_mercado_cerrado(pos["ticker"], nuevo, horario_extendido=horario_extendido):
+            raise ValueError(motivo)
+        entrada = _normalizar_ts_ny(pos.get("entrada_ts"))
+        if entrada is not None and nuevo < entrada:
+            raise ValueError(f"La salida no puede ser antes de la entrada ({entrada.strftime('%d/%m/%Y %H:%M')} NY).")
+        pos["salida_ts"] = nuevo.isoformat()
+        cls.guardar_posiciones(posiciones)
+        return pos
 
     @classmethod
     @_con_bloqueo_pos
@@ -1733,12 +1776,16 @@ class PositionManager:
         parte_plan: int | None = None,
         margen_riesgo: float = 0.0,
         plan_nuevo: dict | None = None,
+        niveles: tuple[float | None, float | None] | None = None,
+        comision: float | None = None,
     ) -> dict | None:
         """Añade acciones (scale-in) a una posición abierta recalculando su precio promedio ponderado.
 
         `parte_plan`: número de la parte del plan de entrada escalonada que se está confirmando (si la hay).
         `plan_nuevo`: el plan por partes de la operación con la que se promedia (ya contado desde su precio): si la
-        posición no tiene partes pendientes, sus partes se añaden a las de ella (`partes_entrada.anadir_plan`)."""
+        posición no tiene partes pendientes, sus partes se añaden a las de ella (`partes_entrada.anadir_plan`).
+        `niveles`: (Stop, objetivo) nuevos de la posición, escritos o recalculados al promediar (None: sin él); sin `niveles`,
+        se quedan los que tenga. Se validan con el precio medio que quedará, y el riesgo se mide ya con ese Stop."""
         qty_add = _a_float_opt(cantidad_extra)
         px_add = _a_float_opt(precio_extra)
         if qty_add is None or qty_add <= 0.0:
@@ -1760,12 +1807,16 @@ class PositionManager:
             # Una posición que ya tiene fracciones se puede completar aunque hayas apagado las fraccionadas.
             fraccionadas = bool((params_riesgo or {}).get("permitir_fraccionadas", False)) or abs(qty_prev - round(qty_prev)) > 1e-4
             px_prom = pares.exacto(((qty_prev * px_prev) + (float(qty_add) * float(px_add))) / qty_nueva, p["ticker"])
+            sl_prev, tp_prev = _a_float_opt(p.get("sl")), _a_float_opt(p.get("tp"))
+            sl_ef, tp_ef = niveles if niveles is not None else (sl_prev, tp_prev)
+            sl_ef = _a_float_opt(sl_ef) if sl_ef else None
+            tp_ef = _a_float_opt(tp_ef) if tp_ef else None
 
             errores = cls.validar_niveles_posicion(
                 direccion=str(p.get("direccion", "LONG")),
                 precio_entrada=px_prom,
-                sl=_a_float_opt(p.get("sl")),
-                tp=_a_float_opt(p.get("tp")),
+                sl=sl_ef,
+                tp=tp_ef,
                 cantidad=qty_nueva,
                 es_apertura=False,
                 ticker=p["ticker"],
@@ -1788,7 +1839,7 @@ class PositionManager:
                     direccion=str(p.get("direccion", "LONG")),
                     precio_entrada=px_prom,
                     cantidad=qty_nueva,
-                    sl=_a_float_opt(p.get("sl")),
+                    sl=sl_ef,
                     posiciones_abiertas=posiciones,
                     gestion_riesgo_activa=True,
                     capital_cuenta=float(params_riesgo.get("capital", 25000.0)),
@@ -1798,7 +1849,7 @@ class PositionManager:
                     es_edicion=True,
                     pos_id_actual=pos_id,
                     cantidad_previa=qty_prev,
-                    sl_previo=_a_float_opt(p.get("sl")),
+                    sl_previo=sl_prev,
                     precio_entrada_previo=px_prev,
                     solo_ficticias=bool(p.get("ficticia", False)),
                     margen_riesgo=margen_riesgo,
@@ -1813,6 +1864,16 @@ class PositionManager:
 
             p["cantidad"] = qty_nueva
             p["precio_entrada"] = px_prom
+            if niveles is not None:
+                # Los nuevos de la posición: se vigilan desde ahora, y un Stop más lejano que el inicial es el riesgo de verdad.
+                if sl_ef != sl_prev:
+                    p["sl"], p["sl_vigilado_desde"], p["sl_ignorado_ts"] = sl_ef, ts_str, ""
+                    lado = 1.0 if _normalizar_direccion(p.get("direccion")) == "LONG" else -1.0
+                    ini = _a_float_opt(p.get("sl_inicial"))
+                    if sl_ef is not None and (ini is None or (ini - sl_ef) * lado > 1e-9):
+                        p["sl_inicial"] = sl_ef
+                if tp_ef != tp_prev:
+                    p["tp"], p["tp_vigilado_desde"], p["tp_ignorado_ts"] = tp_ef, ts_str, ""
             p["en_breakeven"] = bool(
                 p.get("sl") is not None and abs(float(p["sl"]) - px_prom) < pares.tolerancia(px_prom, p["ticker"])
             )
@@ -1825,9 +1886,13 @@ class PositionManager:
                     "cantidad": pares.redondear_cantidad(qty_add, p["ticker"]),
                     "precio": pares.exacto(px_add, p["ticker"]),
                     "precio_promedio": px_prom,
+                    **({"comision": com_add} if (com_add := _comision(comision)) > 0.0 else {}),
                 }
             )
             p["historial_scale_in"] = hist_si
+            # 💸 Lo que cobró el bróker por esta compra se suma a lo que la posición lleva sin cobrar.
+            if com_add > 0.0:
+                p["comision"] = round(float(p.get("comision") or 0.0) + com_add, 2)
             plan_e = p.get("plan_entrada")
             from nucleo import partes_entrada
 
@@ -2193,7 +2258,9 @@ class PositionManager:
         salida_ts: str | pd.Timestamp | None = None,
         nota: str | None = None,
         cantidad_cerrar: float | None = None,
+        comision_cierre: float | None = None,
     ) -> dict | None:
+        """`comision_cierre`: lo que cobró el bróker por esta venta (USD), que se resta de su resultado."""
         p_sal = _a_float_opt(precio_salida)
         if p_sal is None or p_sal <= 0.0:
             raise ValueError("El precio de salida debe ser mayor a 0.")
@@ -2240,7 +2307,11 @@ class PositionManager:
             qty_efectiva = pares.redondear_cantidad(qty_c, tk) if es_parcial else qty_total
             dir_norm = _normalizar_direccion(p.get("direccion"))
             diff = (p_sal - p_ent) if dir_norm == "LONG" else (p_ent - p_sal)
-            pnl_usd = pares.ganado(tk, diff, qty_efectiva, p_sal)
+            # 💸 La comisión de entrada que toca a lo que se vende (toda, al cerrar entera) se resta de lo ganado.
+            com_total = float(p.get("comision") or 0.0)
+            com_c = com_total if not es_parcial else round(com_total * qty_efectiva / qty_total, 2)
+            com_sal = _comision(comision_cierre)
+            pnl_usd = pares.ganado(tk, diff, qty_efectiva, p_sal) - com_c - com_sal
             pnl_pct = (diff / p_ent) * 100.0 if p_ent > 0.0 else 0.0
             r_unit = cls.calcular_riesgo_unitario_inicial(p)
             r_val = (diff / r_unit) if (r_unit is not None and r_unit > 0.0) else None
@@ -2248,6 +2319,8 @@ class PositionManager:
             if es_parcial:
                 qty_restante = pares.redondear_cantidad(qty_total - qty_efectiva, tk)
                 p["cantidad"] = qty_restante
+                if com_total > 0.0:
+                    p["comision"] = round(com_total - com_c, 2)
                 # 🪜 Tras vender una parte ya no se proponen más partes de la entrada escalonada.
                 if isinstance(p.get("plan_entrada"), dict):
                     p["plan_entrada"] = {**p["plan_entrada"], "terminada": True, "por_stop": False}
@@ -2263,6 +2336,11 @@ class PositionManager:
                 nueva_parcial["es_parcial"] = True
                 nueva_parcial["posicion_origen_id"] = pos_id
                 nueva_parcial["cantidad"] = qty_efectiva
+                nueva_parcial.pop("comision", None)
+                if com_c > 0.0:
+                    nueva_parcial["comision"] = com_c
+                if com_sal > 0.0:
+                    nueva_parcial["comision_cierre"] = com_sal
                 nueva_parcial["salida_ts"] = ts_str
                 nueva_parcial["precio_salida"] = pares.exacto(p_sal, tk)
                 _anotar_cambio(nueva_parcial)
@@ -2283,6 +2361,8 @@ class PositionManager:
                 p["pnl_usd_realizado"] = round(float(pnl_usd), 2)
                 p["pnl_pct_realizado"] = round(float(pnl_pct), 2)
                 p["r_realizado"] = round(float(r_val), 2) if r_val is not None else None
+                if com_sal > 0.0:
+                    p["comision_cierre"] = com_sal
                 if nota is not None:
                     p["nota"] = str(nota).strip()
                 cerrada = dict(p)
@@ -2308,8 +2388,10 @@ class PositionManager:
         solo_con_precio_mercado: bool = True,
         solo_ficticias: bool | None = None,
         salvo_portafolios: set[str] | frozenset[str] = frozenset(),
+        comision_cierre: float | None = None,
     ) -> dict:
         """
+        `comision_cierre`: la que cobra el bróker por cada venta (USD), que se resta de cada una.
         Cierra en lote todas las posiciones abiertas usando el precio de mercado actual
         de cada evaluación (ideal para Flat EOD antes del cierre de sesión).
         Omite posiciones sin precio actual válido cuando `solo_con_precio_mercado=True` y las de `salvo_portafolios`.
@@ -2377,7 +2459,9 @@ class PositionManager:
             dir_norm = _normalizar_direccion(p.get("direccion"))
             diff = (p_sal - p_ent) if dir_norm == "LONG" else (p_ent - p_sal)
             try:
-                pnl_usd = pares.ganado(p["ticker"], diff, qty_total, p_sal)
+                pnl_usd = (
+                    pares.ganado(p["ticker"], diff, qty_total, p_sal) - float(p.get("comision") or 0.0) - _comision(comision_cierre)
+                )
             except ValueError as exc:
                 omitidas.append({"id": pid, "ticker": p["ticker"], "motivo": str(exc)})
                 continue
@@ -2400,6 +2484,8 @@ class PositionManager:
             p["pnl_usd_realizado"] = round(float(pnl_usd), 2)
             p["pnl_pct_realizado"] = round(float(pnl_pct), 2)
             p["r_realizado"] = round(float(r_val), 2) if r_val is not None else None
+            if _comision(comision_cierre) > 0.0:
+                p["comision_cierre"] = _comision(comision_cierre)
             if nota_extra:
                 nota_prev = str(p.get("nota", "") or "").strip()
                 p["nota"] = f"{nota_prev} | {nota_extra}" if nota_prev else nota_extra
@@ -2431,10 +2517,13 @@ class PositionManager:
         nota: str | None = None,
         precio_salida: float | None = None,
         precio_entrada: float | None = None,
+        comision: float | None = None,
+        comision_cierre: float | None = None,
     ) -> dict | None:
-        """Permite corregir el motivo de cierre, la nota y los precios de entrada y de salida de una operación ya cerrada.
+        """Permite corregir el motivo de cierre, la nota, los precios de entrada y de salida y las 💸 comisiones de apertura
+        (`comision`, la parte que le tocó) y de cierre de una operación ya cerrada.
 
-        Con otro precio se recalculan su ganancia o pérdida y su R."""
+        Con otro precio o comisión se recalculan su ganancia o pérdida y su R."""
         p_sal, p_ent_n = None, None
         if precio_salida is not None:
             p_sal = _a_float_opt(precio_salida)
@@ -2457,7 +2546,16 @@ class PositionManager:
                 p["motivo_cierre"] = str(motivo_cierre).strip()
             if nota is not None:
                 p["nota"] = str(nota).strip()
-            cls.corregir_precios_cerrada(p, precio_salida=p_sal, precio_entrada=p_ent_n)
+            for clave, valor in (("comision", comision), ("comision_cierre", comision_cierre)):
+                if valor is not None:
+                    if (com := _comision(valor)) > 0.0:
+                        p[clave] = com
+                    else:
+                        p.pop(clave, None)
+            con_comision = comision is not None or comision_cierre is not None
+            cls.corregir_precios_cerrada(
+                p, precio_salida=p_sal or (_a_float_opt(p.get("precio_salida")) if con_comision else None), precio_entrada=p_ent_n
+            )
             actualizada = dict(p)
             break
         if actualizada is not None:
@@ -2479,7 +2577,10 @@ class PositionManager:
             p["precio_salida"] = pares.exacto(p_sal, tk)
             cambio = p.get("cambio_cierre")
             p["pnl_usd_realizado"] = round(
-                diff * float(p["cantidad"]) * cambio if cambio else pares.ganado(tk, diff, float(p["cantidad"]), p_sal), 2
+                (diff * float(p["cantidad"]) * cambio if cambio else pares.ganado(tk, diff, float(p["cantidad"]), p_sal))
+                - float(p.get("comision") or 0.0)
+                - float(p.get("comision_cierre") or 0.0),
+                2,
             )
             p["pnl_pct_realizado"] = round(diff / p_ent * 100.0, 2)
             p["r_realizado"] = round(diff / r_unit, 2) if r_unit else None
@@ -2501,6 +2602,93 @@ class PositionManager:
         if eliminadas > 0:
             cls.guardar_posiciones(nuevas)
         return eliminadas
+
+    @classmethod
+    @_con_bloqueo_pos
+    def unir_posiciones(cls, pos_ids: list[str]) -> dict:
+        """🔗 Une varias posiciones abiertas del mismo activo y dirección en una sola, con su precio medio: queda la que
+        entró primero (con su Stop, su objetivo, sus condiciones y su plan) y las demás pasan a ser compras suyas, con su
+        hora, su cantidad, su precio y su comisión. No toca el capital. ValueError si no se pueden unir."""
+        ids = list(dict.fromkeys(str(i) for i in pos_ids or [] if str(i).strip()))
+        posiciones = cls.cargar_posiciones()
+        abiertas = [p for p in posiciones if p["id"] in ids and str(p.get("estado", "")).upper() == "ABIERTA"]
+        if len(abiertas) < 2:
+            raise ValueError("Marca al menos dos posiciones abiertas para unirlas.")
+
+        def clave(p: dict, campo: str):
+            return {
+                "ticker": str(p.get("ticker", "")).upper(),
+                "direccion": str(p.get("direccion", "LONG")).upper(),
+                "ficticia": bool(p.get("ficticia")),
+                "apalancamiento": float(p.get("apalancamiento") or 1.0),
+                "portafolio_id": p.get("portafolio_id") or None,
+            }[campo]
+
+        for campo, texto in (
+            ("ticker", "del mismo activo"),
+            ("direccion", "de la misma dirección"),
+            ("ficticia", "del mismo tipo (reales o ficticias)"),
+            ("apalancamiento", "con el mismo apalancamiento"),
+            ("portafolio_id", "del mismo portafolio guardado (o de ninguno)"),
+        ):
+            if len({clave(p, campo) for p in abiertas}) > 1:
+                raise ValueError(f"Solo se pueden unir posiciones {texto}.")
+        abiertas.sort(key=lambda p: _normalizar_ts_ny(p.get("entrada_ts")) or pd.Timestamp.max.tz_localize(TZ_NY))
+        base, otras = abiertas[0], abiertas[1:]
+        con_ventas = [p for p in otras if any(v.get("posicion_origen_id") == p["id"] for v in posiciones)]
+        if con_ventas:
+            raise ValueError(
+                f"La posición de {con_ventas[0]['ticker']} del {str(con_ventas[0].get('entrada_ts', ''))[:10]} ya vendió una parte: "
+                "solo puede quedarse como la que se conserva, la que entró primero."
+            )
+        tk = base["ticker"]
+        qty = pares.redondear_cantidad(sum(float(p["cantidad"]) for p in abiertas), tk)
+        px = pares.exacto(sum(float(p["cantidad"]) * float(p["precio_entrada"]) for p in abiertas) / qty, tk)
+        # Sin Stop u objetivo propios, los de la primera que los tenga.
+        sl = _a_float_opt(base.get("sl")) or next((_a_float_opt(p.get("sl")) for p in otras if _a_float_opt(p.get("sl"))), None)
+        tp = _a_float_opt(base.get("tp")) or next((_a_float_opt(p.get("tp")) for p in otras if _a_float_opt(p.get("tp"))), None)
+        errores = cls.validar_niveles_posicion(
+            direccion=str(base.get("direccion", "LONG")), precio_entrada=px, sl=sl, tp=tp, cantidad=qty, es_apertura=False, ticker=tk
+        )
+        if errores:
+            raise ValueError(" ".join(errores))
+        hist = list(base.get("historial_scale_in") or [])
+        for p in otras:
+            hist.append(
+                {
+                    "ts": str(p.get("entrada_ts") or cls.ahora_ny().isoformat()),
+                    "cantidad": pares.redondear_cantidad(float(p["cantidad"]), tk),
+                    "precio": pares.exacto(float(p["precio_entrada"]), tk),
+                    "precio_promedio": px,
+                    **({"comision": c} if (c := _comision(p.get("comision"))) > 0.0 else {}),
+                    "unida_de": p["id"],
+                }
+            )
+        hist.sort(key=lambda h: _normalizar_ts_ny(h.get("ts")) or pd.Timestamp.max.tz_localize(TZ_NY))
+        if sl is not None and _a_float_opt(base.get("sl")) is None:
+            origen = next(p for p in otras if _a_float_opt(p.get("sl")) == sl)
+            base["sl"], base["sl_inicial"] = sl, origen.get("sl_inicial", sl)
+            base["sl_vigilado_desde"] = origen.get("sl_vigilado_desde", base.get("sl_vigilado_desde"))
+        if tp is not None and _a_float_opt(base.get("tp")) is None:
+            origen = next(p for p in otras if _a_float_opt(p.get("tp")) == tp)
+            base["tp"], base["tp_vigilado_desde"] = tp, origen.get("tp_vigilado_desde", base.get("tp_vigilado_desde"))
+        base["cantidad"], base["precio_entrada"], base["historial_scale_in"] = qty, px, hist
+        base["en_breakeven"] = bool(base.get("sl") is not None and abs(float(base["sl"]) - px) < pares.tolerancia(px, tk))
+        comision = round(sum(_comision(p.get("comision")) for p in abiertas), 2)
+        if comision > 0.0:
+            base["comision"] = comision
+        notas = list(dict.fromkeys(str(p.get("nota") or "").strip() for p in abiertas if str(p.get("nota") or "").strip()))
+        if notas:
+            base["nota"] = " | ".join(notas)
+        plan = base.get("plan_entrada")
+        if isinstance(plan, dict) and isinstance(plan.get("acciones_compradas"), (int, float)):
+            base["plan_entrada"] = {
+                **plan,
+                "acciones_compradas": pares.redondear_cantidad(float(plan["acciones_compradas"]) + sum(float(p["cantidad"]) for p in otras), tk),
+            }
+        quitar = {p["id"] for p in otras}
+        cls.guardar_posiciones([p for p in posiciones if p["id"] not in quitar])
+        return {"posicion": dict(base), "unidas": len(abiertas)}
 
     @classmethod
     @_con_bloqueo_pos

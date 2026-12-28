@@ -109,6 +109,10 @@ class NuevaPosicionRequest(BaseModel):
     salida_por_partes: bool | None = None
     # Al promediar, las acciones que tenía la posición en pantalla: si ya no son esas, no se suma dos veces.
     tenia: float | None = Field(default=None, ge=0)
+    # Al promediar: el Stop y el objetivo de `sl` y `tp` pasan a ser los de la posición (los cambiaste o se recalcularon).
+    cambia_niveles: bool = False
+    # 💸 Lo que cobró el bróker por esta compra (USD): se resta del resultado al cerrar.
+    comision: float | None = Field(default=None, ge=0, le=1e7)
     # ⚖️ Apalancamiento de esta operación (×1 a ×1000): solo retiene el margen. Sin él, el de las divisas en ellas y ×1
     # en lo demás. Al promediar no cuenta: sigue el de la posición.
     apalancamiento: float | None = Field(default=None, ge=1.0, le=1000.0)
@@ -128,6 +132,8 @@ class CerrarPosicionRequest(BaseModel):
     cantidad_cerrar: float | None = None
     # Las acciones que tenía la posición en pantalla: si ya no son esas, no se cierra dos veces.
     tenia: float | None = Field(default=None, ge=0)
+    # 💸 Lo que cobró el bróker por esta venta (USD): se resta de su resultado.
+    comision_cierre: float | None = Field(default=None, ge=0, le=1e7)
 
 
 class IgnorarAlertaRequest(BaseModel):
@@ -151,6 +157,8 @@ class EditarPosicionAbiertaRequest(BaseModel):
     precio_actual_ref: float | None = None
     # El Stop anterior estaba mal escrito: el +1R se mide desde el nuevo.
     corrige_sl_inicial: bool = False
+    # 💸 La comisión de entrada que aún no se ha cobrado (USD; 0, ninguna): se resta del resultado al cerrar.
+    comision: float | None = Field(default=None, ge=0, le=1e7)
     # Al cambiar la cantidad, las acciones que había en pantalla.
     tenia: float | None = Field(default=None, ge=0)
     # Fecha y hora de entrada corregidas (hora de Nueva York, «AAAA-MM-DDTHH:MM»).
@@ -172,6 +180,8 @@ class CerrarEodRequest(BaseModel):
     nota: str | None = None
     solo_ficticias: bool | None = None
     confirmar: bool = False
+    # 💸 Lo que cobra el bróker por cada venta (USD): se resta de cada una.
+    comision_cierre: float | None = Field(default=None, ge=0, le=1e7)
 
 
 class EliminarLoteRequest(BaseModel):
@@ -190,6 +200,11 @@ class EditarPosicionCerradaRequest(BaseModel):
     precio_entrada: float | None = None
     precio_salida: float | None = None
     capital_cierre: float | None = None
+    # 📅 Fecha y hora de salida (ISO, hora de NY).
+    salida_ts: str | None = Field(default=None, max_length=40)
+    # 💸 Comisiones de apertura (la parte que le tocó) y de cierre (USD; 0, ninguna).
+    comision: float | None = Field(default=None, ge=0, le=1e7)
+    comision_cierre: float | None = Field(default=None, ge=0, le=1e7)
 
 
 class RellenarCapitalRequest(BaseModel):
@@ -317,10 +332,14 @@ def _detalle_cerrada(p: dict, etiquetas: dict[str, str]) -> dict:
         "motivo_cierre": str(p.get("motivo_cierre", "Manual") or "Manual"),
         "nota": str(p.get("nota", "") or ""),
         "salida_ts": str(p.get("salida_ts", "") or ""),
+        "entrada_ts": str(p.get("entrada_ts", "") or ""),
         "pnl_usd_realizado": p.get("pnl_usd_realizado"),
         "precio_entrada": p.get("precio_entrada"),
         "precio_salida": p.get("precio_salida"),
         "capital_cierre": (p.get("capital_cierre") or {}).get("antes"),
+        # 💸 Comisiones de apertura (la parte que le tocó) y de cierre que se restaron.
+        "comision": float(p.get("comision") or 0.0),
+        "comision_cierre": float(p.get("comision_cierre") or 0.0),
         "etiqueta_selector": etiquetas.get(p["id"], p["ticker"]),
     }
 
@@ -1014,6 +1033,8 @@ def vista_posiciones(
                     "portafolio_id": ev["portafolio_id"] if ev.get("portafolio_id") in portafolios else "",
                     # ⚖️ Con el que se abrió (las divisas, siempre; lo demás, solo si va apalancada).
                     "apalancamiento": float(ev.get("apalancamiento") or 1.0),
+                    # 💸 La comisión de entrada que aún no se ha cobrado.
+                    "comision": float(ev.get("comision") or 0.0),
                 },
             }
         )
@@ -1522,9 +1543,12 @@ def _movimientos_entre(movido: float, desde, hasta, dia_resto: str) -> list[dict
                 "monto": monto,
                 "fecha": ts[:10],
                 "detalle": f"{etiqueta}: {_fmt_signed_usd(monto)} · {ts[5:16].replace('T', ' ')} NY{nota}",
-                # ✏️ Una corrección cuenta desde el principio (`_correcciones_al_principio`).
-                # 🔄 Un reinicio desde el pasado también: lo que cambió va desde el punto de reinicio.
-                "al_principio": m["tipo"] in ("ajuste", "reinicio"),
+                # ✏️ Una corrección mueve el capital en su fecha, como un depósito o un retiro.
+                # 🔄 Un reinicio desde el pasado o un cambio del capital inicial cuentan desde el principio
+                # (`_correcciones_al_principio`).
+                "al_principio": movimientos_capital.al_principio(m),
+                # 🔄 Un reinicio no deja punto en la curva: solo aplica sus cambios.
+                **({"reinicio": True} if m["tipo"] == "reinicio" else {}),
             }
         )
     resto = round(movido - sum(x["monto"] for x in salida), 2)
@@ -1552,6 +1576,7 @@ def _punto_movimiento(previo: dict, mov: dict) -> dict:
         "detalle": mov["detalle"],
         "movimiento": round(mov["monto"], 2),
         **({"al_principio": True} if mov.get("al_principio") else {}),
+        **({"reinicio": True} if mov.get("reinicio") else {}),
     }
 
 
@@ -1649,18 +1674,25 @@ def _con_punto_ahora(curva: list[dict], crec: dict) -> None:
 
 
 def _correcciones_al_principio(curva: list[dict]) -> None:
-    """✏️ Una corrección dice que el capital estaba mal apuntado, no que metieras o sacaras dinero ese día: cuenta desde el
-    principio. Su punto desaparece y su importe se suma a todos los de antes (los de después ya lo llevan), sin salto."""
+    """🔄 Un reinicio desde el pasado o un cambio del capital inicial cuentan desde el principio: se suman a todos los puntos de
+    antes (los de después ya lo llevan), así que no hay salto, y su punto se queda en su fecha."""
     total = 0.0
     for k in range(len(curva) - 1, 0, -1):
         if not curva[k].get("al_principio"):
             continue
-        monto = float(curva.pop(k)["movimiento"])
+        monto = float(curva[k]["movimiento"])
         total += monto
         for punto in curva[:k]:
             punto["capital"] = round(float(punto["capital"]) + monto, 2)
+        curva[k]["detalle"] = f"{curva[k]['detalle']} · Cuenta desde el principio: no mueve la curva aquí"
+    # El SPY de su punto, el del anterior (lo del reinicio ya entró en él desde el principio).
+    for k in range(1, len(curva)):
+        if curva[k].get("al_principio") and "spy" in curva[k - 1] and "spy" not in curva[k]:
+            curva[k]["spy"] = curva[k - 1]["spy"]
     if abs(total) >= capital_cuenta.CENTAVO:
-        curva[0]["detalle"] = f"{curva[0]['detalle']} · Con tus correcciones del capital desde el principio ({_fmt_signed_usd(total)})"
+        curva[0]["detalle"] = f"{curva[0]['detalle']} · Con lo que cambiaste del capital inicial ({_fmt_signed_usd(total)})"
+    # 🔄 Los reinicios ya cuentan en todos los puntos de antes: su punto sobra.
+    curva[:] = [p for p in curva if not p.get("reinicio")]
 
 
 def _sumar_al_capital(cerradas: list[dict]) -> str:
@@ -2000,6 +2032,8 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                     margen_riesgo=margen_riesgo,
                     # 🪜 Si la posición ya no espera partes, las de esta operación nueva se añaden a su plan.
                     plan_nuevo=_plan_entrada_req(req.plan_entrada, dir_norm, float(req.precio_entrada), sl_val, tk),
+                    niveles=(sl_val, tp_val) if req.cambia_niveles else None,
+                    comision=req.comision,
                 )
                 if upd is None:
                     raise HTTPException(status_code=404, detail="Posición abierta a promediar no encontrada.")
@@ -2048,6 +2082,7 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                 salida_por_partes=(
                     bool(params.get("salida_por_partes", True)) if req.salida_por_partes is None else req.salida_por_partes
                 ),
+                comision=req.comision,
             )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -2089,6 +2124,7 @@ def cerrar_masivo_eod(req: CerrarEodRequest, request: Request) -> dict:
             solo_con_precio_mercado=True,
             solo_ficticias=solo_fict_eff,
             salvo_portafolios={p["portafolio_id"] for p in capturas_portafolio.sin_huerfanas(todas) if p.get("portafolio_id")},
+            comision_cierre=req.comision_cierre,
         )
         txt_capital = _sumar_al_capital(res.get("cerradas") or [])
     n_c = int(res.get("n_cerradas", 0))
@@ -2105,6 +2141,27 @@ def cerrar_masivo_eod(req: CerrarEodRequest, request: Request) -> dict:
     else:
         msg = "⚠️ No se pudo cerrar ninguna posición abierta por falta de precio de mercado actual."
     return sanear_respuesta({**res, "mensaje": msg})
+
+
+class UnirPosicionesRequest(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=200)
+
+
+@router.post("/posiciones/abiertas/unir", dependencies=[Depends(_exigir_origen_local)])
+def unir_abiertas(req: UnirPosicionesRequest, request: Request) -> dict:
+    """🔗 Une en una sola, con su precio medio, varias posiciones abiertas del mismo activo y dirección."""
+    _exigir_origen_local(request)
+    try:
+        r = PositionManager.unir_posiciones(req.ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    p = r["posicion"]
+    return sanear_respuesta(
+        {
+            "posicion": p,
+            "mensaje": f"🔗 Uniste {r['unidas']} posiciones de {p['ticker']}: ahora es una de {_cant(p['cantidad'], p['ticker'])} a {_fmt_precio(p['precio_entrada'], p['ticker'])} de media.",
+        }
+    )
 
 
 @router.post("/posiciones/abiertas/eliminar", dependencies=[Depends(_exigir_origen_local)])
@@ -2208,7 +2265,8 @@ def editar_posicion_cerrada(pos_id: str, req: EditarPosicionCerradaRequest, requ
 
     La entrada se corrige también en las demás ventas de la misma posición que llevaban el mismo precio."""
     _exigir_origen_local(request)
-    if all(v is None for v in (req.motivo_cierre, req.nota, req.precio_entrada, req.precio_salida, req.capital_cierre)):
+    comisiones = req.comision is not None or req.comision_cierre is not None
+    if all(v is None for v in (req.motivo_cierre, req.nota, req.precio_entrada, req.precio_salida, req.capital_cierre, req.salida_ts)) and not comisiones:
         raise HTTPException(status_code=422, detail="Nada que actualizar.")
     _exigir_valores_razonables(nota=req.nota)
     capital_nuevo, tambien = None, []
@@ -2223,7 +2281,8 @@ def editar_posicion_cerrada(pos_id: str, req: EditarPosicionCerradaRequest, requ
         if precio is not None and precio > 0:
             # Antes del bloqueo: puede tener que descargar el precio de ese día.
             obj = _la_cerrada(PositionManager.cargar_posiciones())
-            error = _error_precio_salida(obj, precio, obj.get(cuando), descargar=True, operacion=operacion)
+            ts_precio = req.salida_ts if cuando == "salida_ts" and req.salida_ts else obj.get(cuando)
+            error = _error_precio_salida(obj, precio, ts_precio, descargar=True, operacion=operacion)
             if error:
                 raise HTTPException(status_code=422, detail=error)
     with PositionManager.bloqueo_posiciones():
@@ -2231,6 +2290,12 @@ def editar_posicion_cerrada(pos_id: str, req: EditarPosicionCerradaRequest, requ
         capital_antes = capital_cuenta.capital_actual()
         obj = _la_cerrada(como_estaban)
         try:
+            # 📅 Primero la hora: el cierre pasa a su sitio y se recalcula el capital que guardó cada uno.
+            if req.salida_ts:
+                params, _ = _cargar_params_y_foto()
+                movida = PositionManager.cambiar_salida_ts(pos_id, req.salida_ts, horario_extendido=bool(params.get("horario_extendido", False)))
+                if movida is not None:
+                    capital_cuenta.al_mover_cierre(pos_id, movida["salida_ts"])
             if req.capital_cierre is not None:
                 capital_nuevo = capital_cuenta.corregir_capital(pos_id, req.capital_cierre)
             upd = PositionManager.actualizar_posicion_cerrada(
@@ -2238,8 +2303,10 @@ def editar_posicion_cerrada(pos_id: str, req: EditarPosicionCerradaRequest, requ
                 motivo_cierre=req.motivo_cierre,
                 nota=req.nota,
                 precio_salida=req.precio_salida,
+                comision=req.comision,
+                comision_cierre=req.comision_cierre,
             )
-            if req.precio_salida is not None:
+            if req.precio_salida is not None or comisiones:
                 tras_precio = capital_cuenta.al_corregir_resultado(pos_id, obj.get("pnl_usd_realizado"))
                 capital_nuevo = capital_nuevo if tras_precio is None else tras_precio
             if req.precio_entrada is not None:
@@ -2254,7 +2321,7 @@ def editar_posicion_cerrada(pos_id: str, req: EditarPosicionCerradaRequest, requ
     if upd is None:
         raise HTTPException(status_code=404, detail="Operación cerrada no encontrada.")
     upd = next((p for p in PositionManager.cargar_posiciones() if p["id"] == pos_id), upd)
-    if obj.get("portafolio_id") and (req.precio_entrada is not None or req.precio_salida is not None):
+    if obj.get("portafolio_id") and (req.precio_entrada is not None or req.precio_salida is not None or comisiones):
         from api.rutas.portafolio_seguimiento import refotografiar
 
         # 🏁 Si su portafolio está cerrado, su resultado guardado recoge la corrección.
@@ -2320,6 +2387,8 @@ def editar_posicion_abierta(pos_id: str, req: EditarPosicionAbiertaRequest, requ
         kwargs["en_breakeven"] = bool(req.en_breakeven)
     if "condiciones_cierre" in campos:
         kwargs["condiciones_cierre"] = req.condiciones_cierre
+    if "comision" in campos:
+        kwargs["comision"] = float(req.comision or 0.0)
 
     try:
         with PositionManager.bloqueo_posiciones():
@@ -2432,6 +2501,7 @@ def cerrar_posicion(pos_id: str, req: CerrarPosicionRequest, request: Request) -
                 salida_ts=salida_ts_cierre,
                 nota=req.nota,
                 cantidad_cerrar=req.cantidad_cerrar,
+                comision_cierre=req.comision_cierre,
             )
             txt_capital = _sumar_al_capital([cerr]) if cerr is not None else ""
     except ValueError as exc:

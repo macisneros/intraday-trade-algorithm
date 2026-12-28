@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -106,6 +106,32 @@ describe('DiarioEdicion', { timeout: 60000 }, () => {
     await u.type(entrada, '103.5');
     await u.click(guardar());
     expect(envios[0].cuerpo).toEqual({ motivo_cierre: 'Manual', nota: '', precio_entrada: 103.5 });
+  });
+
+  it('las comisiones de apertura y cierre se corrigen, y solo se envían si las cambiaste', async () => {
+    await abrir([op('1', { comision: 1, comision_cierre: 0 })]);
+    const abrirCom = screen.getByLabelText<HTMLInputElement>('Comisión de apertura ($)');
+    expect(abrirCom.value).toBe('$1');
+    const cerrarCom = screen.getByLabelText<HTMLInputElement>('Comisión de cierre ($)');
+    await u.clear(cerrarCom);
+    await u.type(cerrarCom, '0.15');
+    await u.click(guardar());
+    expect(envios[0].cuerpo).toEqual({ motivo_cierre: 'Manual', nota: '', comision_cierre: 0.15 });
+  });
+
+  it('la fecha y hora de salida se corrigen, sin dejarla antes de la entrada', async () => {
+    await abrir([op('1', { salida_ts: '2026-12-27T21:35:39-05:00', entrada_ts: '2026-12-21T09:44:00-05:00' })]);
+    const fecha = screen.getByLabelText<HTMLInputElement>('Fecha de salida (NY)');
+    const hora = screen.getByLabelText<HTMLInputElement>('Hora de salida (NY)');
+    expect(hora.value).toBe('21:35');
+    expect(fecha.value).toBe('2026-12-27');
+    fireEvent.change(fecha, { target: { value: '2026-12-20' } });
+    expect(screen.getByText(/No puede ser antes de la entrada/)).toBeInTheDocument();
+    expect(guardar()).toBeDisabled();
+    fireEvent.change(fecha, { target: { value: '2026-12-21' } });
+    fireEvent.change(hora, { target: { value: '12:16' } });
+    await u.click(guardar());
+    expect(envios[0].cuerpo).toEqual({ motivo_cierre: 'Manual', nota: '', salida_ts: '2026-12-21T12:16' });
   });
 
   it('sin capital no dice que se ha guardado, salvo si nunca lo tuvo', async () => {

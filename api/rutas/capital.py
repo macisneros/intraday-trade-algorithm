@@ -59,7 +59,7 @@ def ver_movimientos(en: str | None = None) -> dict:
     if not en:
         return _respuesta()
     try:
-        return _respuesta(capital_en=movimientos_capital.capital_en(en))
+        return _respuesta(capital_en=movimientos_capital.capital_en(en), despues_de=movimientos_capital.lo_de_despues(en))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

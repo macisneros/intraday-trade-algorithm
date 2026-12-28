@@ -138,6 +138,44 @@ def calcular_fin_vela_ny(
     return fin
 
 
+def proximo_cierre_vela_ny(
+    marco: str,
+    ahora_ny: datetime | pd.Timestamp | None = None,
+    incluir_extendido: bool = False,
+) -> pd.Timestamp | None:
+    """Hora (NY) a la que cierra la vela de acciones en curso del marco; None con la bolsa cerrada.
+
+    Las velas intradía van alineadas a las 09:30, como las arma `market_data`; la de 1D cierra con la bolsa
+    ese día y la de 1W, con la bolsa el último día hábil de la semana (también en los cierres tempranos)."""
+    from nucleo import sesion_bolsa
+
+    ahora = pd.Timestamp(asegurar_hora_ny(ahora_ny))
+    if not es_mercado_abierto_ny(ahora, incluir_extendido=incluir_extendido):
+        return None
+    marco = str(marco)
+    if marco in ("1D", "1W"):
+        dia = ahora
+        if marco == "1W":
+            for i in range(1, 5 - ahora.weekday()):
+                otro = ahora + pd.Timedelta(days=i)
+                if not sesion_bolsa.festivo(otro):
+                    dia = otro
+        cierre = sesion_bolsa.hora_cierre(dia)
+        fin = dia.replace(hour=cierre.hour, minute=cierre.minute, second=0, microsecond=0)
+        return fin if fin > ahora else None
+    dur_min = DURACION_MARCO_MIN.get(marco)
+    if dur_min is None:
+        return None
+    duracion = pd.Timedelta(minutes=dur_min)
+    ancla = ahora.replace(hour=9, minute=30, second=0, microsecond=0)
+    inicio = ancla + ((ahora - ancla) // duracion) * duracion
+    cierre = (sesion_bolsa.hora_cierre_extendido if incluir_extendido else sesion_bolsa.hora_cierre)(ahora)
+    if inicio >= ahora.replace(hour=cierre.hour, minute=cierre.minute, second=0, microsecond=0):
+        return None
+    fin = calcular_fin_vela_ny(inicio, marco, incluir_extendido=incluir_extendido)
+    return fin if fin is not None and fin > ahora else None
+
+
 def vela_esta_en_formacion(
     ts_inicio: pd.Timestamp | datetime,
     marco: str,

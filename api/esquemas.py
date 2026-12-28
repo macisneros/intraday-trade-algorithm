@@ -203,6 +203,8 @@ class RadarResponse(BaseModel):
     capital_disponible: float | None = None
     en_horario_regular: bool = True
     motivo_horario: str = ""
+    # Cuándo cierra la vela de acciones en curso del marco (ms); None con la bolsa cerrada o en Replay.
+    proxima_vela_ms: int | None = None
     limite_diario_alcanzado: bool = False
     limite_diario_motivos: list[str] = Field(default_factory=list)
     pausa_activa: bool = False
@@ -434,6 +436,8 @@ class GraficoResponse(BaseModel):
     cierre_vela_ms: int | None = None
     votos: list[dict[str, Any]] = Field(default_factory=list)
     confluencia: dict[str, Any] | None = None
+    # El umbral del veredicto de ese marco (para ▲▲ ▼▼ del título de la pestaña).
+    umbral_veredicto: float | None = None
     avisos: list[dict[str, Any]] = Field(default_factory=list)
     sesiones_disponibles: list[str] = Field(default_factory=list)
     horas_por_sesion: dict[str, list[str]] = Field(default_factory=dict)

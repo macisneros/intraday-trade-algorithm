@@ -131,6 +131,59 @@ def al_corregir_resultado(pos_id: str, pnl_anterior: float | None) -> float | No
         return _sumar_a_config(final - capital)[1]
 
 
+def al_mover_cierre(pos_id: str, salida_ts: str) -> None:
+    """📅 Tras cambiar la hora de salida de un cierre: pasa a su sitio en el orden de los cierres y se recalcula el capital
+    que guardó cada uno desde ahí, con lo que movieron las operaciones y los depósitos, retiros y correcciones entre medias.
+    Lo que no explicaba nada sigue con el cierre que tenía detrás (el de él pasa a su siguiente), así que el capital de
+    ahora y la suma de todo no cambian. ValueError, sin tocar nada, si algún cierre quedaría por debajo de $1."""
+    from nucleo import movimientos_capital
+
+    def movs(a, b) -> float:
+        return sum(movimientos_capital.con_signo(m) for m in movimientos_capital.entre(a, b))
+
+    with PositionManager.bloqueo_posiciones():
+        posiciones = PositionManager.cargar_posiciones()
+        lista = anotados(posiciones)
+        x = next((p for p in lista if p["id"] == pos_id), None)
+        if x is None:
+            return
+        # Lo que no explica nada antes de cada cierre; el primero, todo su capital menos lo apuntado antes.
+        sin_explicar: dict[str, float] = {}
+        for k, p in enumerate(lista):
+            previo = lista[k - 1] if k else None
+            base = despues(previo) if previo else 0.0
+            sin_explicar[p["id"]] = p[CLAVE]["antes"] - base - movs(previo[CLAVE]["ts"] if previo else None, p[CLAVE]["ts"])
+        i = lista.index(x)
+        if i + 1 < len(lista):
+            sin_explicar[lista[i + 1]["id"]] += sin_explicar[x["id"]]
+        sin_explicar[x["id"]] = 0.0
+        resto = [p for p in lista if p is not x]
+        nueva_ts = _instante(salida_ts)
+        # Junto a otros de la misma hora, detrás de ellos.
+        j = sum(1 for p in resto if _instante(p[CLAVE]["ts"]) <= nueva_ts)
+        nuevo = [*resto[:j], x, *resto[j:]]
+        if nuevo[0] is x and lista[0] is not x:
+            # El primero lleva todo el capital de partida: pasa a él.
+            sin_explicar[x["id"]], sin_explicar[lista[0]["id"]] = sin_explicar[lista[0]["id"]], 0.0
+        x_ts = nueva_ts
+        while any(_instante(p[CLAVE]["ts"]) == x_ts for p in resto):
+            x_ts += pd.Timedelta(microseconds=1)
+        antes_de = {p["id"]: p[CLAVE] for p in lista}
+        x[CLAVE] = {**x[CLAVE], "ts": x_ts.isoformat()}
+        nuevos, previo = [], None
+        for p in nuevo:
+            ts = p[CLAVE]["ts"]
+            base = despues(previo) if previo else 0.0
+            antes = round(base + movs(previo[CLAVE]["ts"] if previo else None, ts) + sin_explicar[p["id"]], 2)
+            if antes < 1.0:
+                for q in lista:
+                    q[CLAVE] = antes_de[q["id"]]
+                raise ValueError(_SIN_CUENTAS.replace("esa corrección", "esa hora de salida"))
+            p[CLAVE] = {**p[CLAVE], "antes": antes}
+            previo = p
+        PositionManager.guardar_posiciones(posiciones)
+
+
 def _anotar_desde(faltan: list[dict], p: dict, valor: float) -> None:
     """Pone su capital a un cierre anterior a esta función y, con él, el de los demás que tampoco lo tienen."""
     n = next(i for i, x in enumerate(faltan) if x is p)

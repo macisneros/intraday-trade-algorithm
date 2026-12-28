@@ -13,6 +13,7 @@ import { PanelNotificaciones } from './PanelNotificaciones';
 import { ToastsNotificaciones } from './ToastsNotificaciones';
 import { FILTROS_INICIALES, activoUnico } from './formato';
 import { inferirTono, registrarDesbloqueoAudio, reproducirTono } from './sonidos';
+import { fijarAvisosTitulo } from '../grafico/tituloPestana';
 
 export interface SidebarNotificacionesProps {
   wsHabilitado?: boolean;
@@ -155,6 +156,10 @@ export function SidebarNotificaciones({ wsHabilitado = true, wsUrl }: SidebarNot
       }
     }
   }, []);
+
+  // 🏷️ Las que no has visto, también en el título de la pestaña del navegador.
+  useEffect(() => fijarAvisosTitulo(noVistas), [noVistas]);
+  useEffect(() => () => fijarAvisosTitulo(0), []);
 
   // Carga inicial + sondeo ligero cada 20s cuando está cerrado (igual que Streamlit) para mantener exacto el contador.
   useEffect(() => {

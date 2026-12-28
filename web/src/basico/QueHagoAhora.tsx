@@ -48,6 +48,21 @@ import { useRecargaVisible } from "../util/pestanaActiva";
 const REFRESCO_MS = 60_000;
 /** Señales sin operación que se ven sin desplegar el resto. */
 const SENALES_A_LA_VISTA = 6;
+
+const ZONA_NY = "America/New_York";
+
+/** Sin nada que hacer: cuándo cierra la vela en curso, para que se vea que la app sigue mirando. */
+function textoProximaVela(finMs: number | null | undefined, marco: string): string | null {
+  if (!finMs) return null;
+  const nombre = marco === "1D" ? "La vela de hoy" : marco === "1W" ? "La vela de esta semana" : `La vela de ${marco}`;
+  if (finMs <= Date.now()) return `${nombre} acaba de cerrar: las señales nuevas llegan en unos minutos.`;
+  const fin = new Date(finMs);
+  const diaDe = (d: Date) => d.toLocaleDateString("en-CA", { timeZone: ZONA_NY });
+  const dia = diaDe(fin) === diaDe(new Date()) ? "" : ` el ${fin.toLocaleDateString("es", { timeZone: ZONA_NY, weekday: "long" })}`;
+  const hora = fin.toLocaleTimeString("es", { timeZone: ZONA_NY, hour: "2-digit", minute: "2-digit" });
+  const vela = marco === "1D" || marco === "1W" ? nombre : `La vela actual de ${marco}`;
+  return `${vela} cierra${dia} a las ${hora} (hora de Nueva York); entonces se vuelven a revisar las señales.`;
+}
 const COLOR_LUZ: Record<Luz, string> = {
   verde: "teal",
   amarillo: "yellow",
@@ -1077,6 +1092,7 @@ export function QueHagoAhora({
   const aLaVista = verTodas ? libres : libres.slice(0, SENALES_A_LA_VISTA);
   const hayOperaciones = posicionesBasico.length > 0;
   const verdes = libres.filter((t) => t.luz === "verde" && !t.desacelerando).length;
+  const proximaVela = datos?.modo_replay ? null : textoProximaVela(datos?.proxima_vela_ms, marco);
   const tarjetaSenal = (t: Tarjeta) => (
     <TarjetaSenal key={t.ticker} t={t} conPlan={conPlan} onDetalles={setDetalle} acciones={accionesDe(t)} />
   );
@@ -1184,6 +1200,7 @@ export function QueHagoAhora({
           <Text size="sm" c="dimmed">
             Ahora mismo no hay ninguna oportunidad{hayOperaciones ? " nueva" : ""} clara (🟢). Esperar también
             es una decisión.
+            {proximaVela ? <> ⏱️ {proximaVela}</> : null}
           </Text>
         )
       ) : null}

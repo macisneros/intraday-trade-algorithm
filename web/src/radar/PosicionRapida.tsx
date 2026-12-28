@@ -17,7 +17,10 @@ import { avisarPosicionesCambiadas } from '../basico/recargaSenales';
 import { accionesTexto } from '../basico/semaforo';
 import { PlanEntradaLinea } from '../posiciones/PlanEntradaLinea';
 import { nivelesMal, seguirAlPrecio, textoNiveles } from '../posiciones/niveles';
-import { accionesDeMonto, ajustarPlanEntrada, senalEnContra } from '../posiciones/planEntrada';
+import { CampoComision } from '../posiciones/CampoComision';
+import { comisionEnviada } from '../posiciones/comision';
+import { accionesDeMonto, ajustarPlanEntrada, senalEnContra, accionesDeParte } from '../posiciones/planEntrada';
+import { NotaRiesgoParte } from '../posiciones/NotaRiesgoParte';
 import { CampoApalancamiento } from '../posiciones/CampoApalancamiento';
 import { CampoCantidad } from '../util/CampoCantidad';
 import { apalancamientoPorDefecto, campoPrecio, clasePar, enDolares, motivoCerrado, nombreTamano, ocupaUsd, redondearPrecio, textoPrecio } from '../util/pares';
@@ -122,6 +125,7 @@ export function PosicionRapida({
   const [captionMonto, setCaptionMonto] = useState<string | null>(null);
   const [errorMonto, setErrorMonto] = useState<string | null>(null);
   const [forzarRiesgo, setForzarRiesgo] = useState(false);
+  const [comisionCampo, setComision] = useState<number | string>(0);
   const [fueraMercado, setFueraMercado] = useState(false);
   const [forzarLimite, setForzarLimite] = useState(false);
   const [planEntrada, setPlanEntrada] = useState<{ ticker: string; direccion: string; plan: PlanEntradaRadar } | null>(null);
@@ -141,6 +145,9 @@ export function PosicionRapida({
   // Tamaño que había antes de marcar «Sumar a la que tengo», para devolverlo al desmarcarla.
   const antesDeSumarRef = useRef<{ acc: number; escrito: boolean } | null>(null);
   const sumandoRef = useRef(false);
+  // Al sumar: el Stop y el objetivo que escribiste (null: siguen a los de la posición).
+  const [slSuma, setSlSuma] = useState<number | string | null>(null);
+  const [tpSuma, setTpSuma] = useState<number | string | null>(null);
   // Activo y dirección en los que se marcó.
   const sumarARef = useRef('');
   const guardandoRef = useRef(false);
@@ -168,8 +175,17 @@ export function PosicionRapida({
   const destino = mismaDir.find((p) => p.siguiente) ?? mismaDir[mismaDir.length - 1] ?? null;
   const sumando = sumar && destino !== null;
   sumandoRef.current = sumando;
+  // Al sumar, el Stop y el objetivo parten de los de la posición y se mueven lo mismo que su precio medio, mientras no los
+  // cambies tú (`slSuma`/`tpSuma`); al registrar pasan a ser los de la posición.
+  const totalSuma = sumando ? Number(destino.cantidad) + cantidad : 0;
+  const medioSuma = sumando && totalSuma > 0 ? (Number(destino.cantidad) * Number(destino.precio_entrada) + cantidad * entrada) / totalSuma : 0;
+  const nivelSuma = (nivel: number | null | undefined) =>
+    sumando && nivel && nivel > 0 && medioSuma > 0 ? alPrecio(seguirAlPrecio(nivel, Number(destino.precio_entrada), medioSuma), ticker) : 0;
+  const slEf = sumando ? (slSuma !== null ? Number(slSuma) || 0 : nivelSuma(destino.sl)) : sl;
+  const tpEf = sumando ? (tpSuma !== null ? Number(tpSuma) || 0 : nivelSuma(destino.tp)) : tp;
+  const cambiaNiveles = sumando && (Math.abs(slEf - (Number(destino.sl) || 0)) > 1e-9 || Math.abs(tpEf - (Number(destino.tp) || 0)) > 1e-9);
   // Una nueva: el Stop y el objetivo al lado que toca de la entrada (al sumar, los revisa la app con el precio medio).
-  const niveles = sumando ? {} : nivelesMal({ venta: direccion === 'SHORT', entrada, sl, tp, ticker });
+  const niveles = nivelesMal({ venta: direccion === 'SHORT', entrada: sumando ? medioSuma : entrada, sl: slEf, tp: tpEf, apertura: !sumando, ticker });
 
   // El aviso de «Posición abierta» se va si esa posición ya no está (la cerraste o la borraste).
   const registradaRef = useRef<{ clave: string; vista: boolean } | null>(null);
@@ -280,7 +296,7 @@ export function PosicionRapida({
   // Al sumar a una entrada por partes a medias se propone la parte que toca, y si mientras tanto toca otra, esa.
   const parteQueToca = sumando && porPartes ? (destino.siguiente ?? null) : null;
   useEffect(() => {
-    if (parteQueToca && !tocadosRef.current.has('tamano')) usarAcciones(parteQueToca.acciones, entrada);
+    if (parteQueToca && !tocadosRef.current.has('tamano')) usarAcciones(accionesDeParte(parteQueToca), entrada);
   }, [parteQueToca?.parte, parteQueToca?.acciones, destino?.id, entrada]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ⚖️ Con otro apalancamiento caben otras acciones en tu capital libre: se vuelve a pedir el plan (sin pisar lo escrito).
@@ -338,9 +354,11 @@ export function PosicionRapida({
   const aFavor = veredicto === undefined || veredicto.toUpperCase().startsWith(direccion === 'LONG' ? 'COMPRA' : 'VENTA');
   const planVigente =
     porPartes && nuevaOperacion && aFavor && planEntrada?.ticker === ticker && planEntrada.direccion === direccion
-      ? ajustarPlanEntrada(planEntrada.plan, entrada, sl, direccion === 'LONG', ticker)
+      ? ajustarPlanEntrada(planEntrada.plan, entrada, slEf, direccion === 'LONG', ticker)
       : null;
   const cambiarSumar = (si: boolean) => {
+    setSlSuma(null);
+    setTpSuma(null);
     if (si) {
       setSumar(true);
       sumarARef.current = `${ticker}|${direccion}`;
@@ -348,7 +366,7 @@ export function PosicionRapida({
       // Las acciones de una posición nueva no son las de la parte que toca, ni aunque las hayas escrito tú.
       if (porPartes && destino?.siguiente) {
         tocadosRef.current.delete('tamano');
-        usarAcciones(destino.siguiente.acciones, entrada);
+        usarAcciones(accionesDeParte(destino.siguiente), entrada);
       }
       return;
     }
@@ -398,13 +416,15 @@ export function PosicionRapida({
         precio_entrada: entrada,
         cantidad,
         monto_usd: null,
-        sl: sl > 0 ? sl : null,
-        tp: tp > 0 ? tp : null,
+        sl: slEf > 0 ? slEf : null,
+        tp: tpEf > 0 ? tpEf : null,
+        cambia_niveles: cambiaNiveles,
         marco: marcoPlan,
         setup: setupPlan,
         entrada_ts: (esFicticiaReplay && replayTsIso) || entradaTs,
         ficticia: esFicticiaReplay,
         ignorar_limites_riesgo: forzarRiesgo,
+        comision: comisionEnviada(comisionCampo),
         permitir_fuera_mercado: fueraMercado,
         permitir_duplicado: false,
         plan_entrada: planVigente,
@@ -532,8 +552,9 @@ export function PosicionRapida({
           decimalScale={2}
           fixedDecimalScale
           {...campoPrecio(ticker, entrada)}
-          value={slCampo}
-          onChange={escribir('sl', setSl)}
+          value={sumando ? (slSuma ?? (slEf || '')) : slCampo}
+          onChange={sumando ? setSlSuma : escribir('sl', setSl)}
+          title={sumando ? 'El de la posición a la que sumas, movido con su precio medio' : undefined}
           allowNegative={false}
           error={Boolean(niveles.sl)}
         />
@@ -545,8 +566,9 @@ export function PosicionRapida({
           decimalScale={2}
           fixedDecimalScale
           {...campoPrecio(ticker, entrada)}
-          value={tpCampo}
-          onChange={escribir('tp', setTp)}
+          value={sumando ? (tpSuma ?? (tpEf || '')) : tpCampo}
+          onChange={sumando ? setTpSuma : escribir('tp', setTp)}
+          title={sumando ? 'El de la posición a la que sumas, movido con su precio medio' : undefined}
           allowNegative={false}
           error={Boolean(niveles.tp)}
         />
@@ -562,6 +584,7 @@ export function PosicionRapida({
             size="xs"
           />
         )}
+        <CampoComision valor={comisionCampo} onChange={setComision} />
       </SimpleGrid>
 
       {niveles.sl || niveles.tp ? (
@@ -569,7 +592,7 @@ export function PosicionRapida({
           {textoNiveles(niveles)}
         </Text>
       ) : null}
-      <PlanEntradaLinea ticker={ticker} plan={planVigente} cantidad={cantidad} contra={contra ? { ticker, senal: contra } : null} dinero={modoTamano === 'Monto ($)' ? (p, acc) => ocupa(p, acc) : undefined} sl={sl} cambio={deDivisa?.cambio} onUsar={(acc) => {
+      <PlanEntradaLinea ticker={ticker} plan={planVigente} cantidad={cantidad} contra={contra ? { ticker, senal: contra } : null} dinero={modoTamano === 'Monto ($)' ? (p, acc) => ocupa(p, acc) : undefined} sl={slEf} cambio={deDivisa?.cambio} onUsar={(acc) => {
           tocadosRef.current.add('tamano');
           usarAcciones(acc, entrada);
         }}
@@ -592,7 +615,7 @@ export function PosicionRapida({
             <Checkbox
               mt={6}
               size="xs"
-              label={`Sumar a la que tengo (${par ? accionesTexto(Number(destino.cantidad), ticker) : `${accionesTexto(Number(destino.cantidad))} acc.`} @ ${textoPrecio(Number(destino.precio_entrada), ticker)}): conserva su Stop y objetivo`}
+              label={`Sumar a la que tengo (${par ? accionesTexto(Number(destino.cantidad), ticker) : `${accionesTexto(Number(destino.cantidad))} acc.`} @ ${textoPrecio(Number(destino.precio_entrada), ticker)}): su Stop y su objetivo pasan a ser los de arriba`}
               checked={sumar}
               onChange={(e) => cambiarSumar(e.currentTarget.checked)}
             />
@@ -601,6 +624,7 @@ export function PosicionRapida({
             <Text size="xs" c="orange.4" mt={4}>
               🪜 Esta compra contará como la <b>parte {destino.siguiente.parte}</b> de esa operación, la que le falta. Si es una operación nueva, regístrala
               aparte (sin «Sumar a la que tengo») para que conserve sus propias partes.
+              {destino.siguiente.por_riesgo ? <NotaRiesgoParte sig={destino.siguiente} /> : null}
             </Text>
           ) : null}
         </Alert>

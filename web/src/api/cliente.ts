@@ -435,7 +435,7 @@ export async function reiniciarCuenta(capital: number, nota: string, desde?: str
 /** 📝 Deja escrito qué fue un cambio del capital sin explicar, sin tocar el capital. */
 export async function apuntarMovimientoCapital(
   desde: string,
-  tipo: 'deposito' | 'retiro' | 'ajuste',
+  tipo: 'deposito' | 'retiro' | 'ajuste' | 'nada',
   nota: string,
 ): Promise<MovimientosCapitalResponse> {
   return enviarJson('/api/capital/movimientos/apuntar', 'POST', { desde, tipo, nota });
@@ -804,6 +804,8 @@ export async function cerrarPosicionApi(
     cantidad_cerrar?: number | null;
     /** Las acciones que había en pantalla: evita cerrar dos veces la misma parte. */
     tenia?: number;
+    /** 💸 Lo que cobró el bróker por esta venta (USD). */
+    comision_cierre?: number | null;
   },
 ): Promise<RespuestaAccionPos> {
   return enviarJson<RespuestaAccionPos>(`/api/posiciones/${encodeURIComponent(posId)}/cerrar`, 'POST', payload);
@@ -841,6 +843,8 @@ export async function cerrarMasivoEodApi(payload: {
   nota?: string;
   solo_ficticias?: boolean | null;
   confirmar: boolean;
+  /** 💸 Lo que cobra el bróker por cada venta (USD). */
+  comision_cierre?: number | null;
 }): Promise<RespuestaAccionPos> {
   return enviarJson<RespuestaAccionPos>('/api/posiciones/cerrar-eod', 'POST', payload);
 }
@@ -850,6 +854,11 @@ export async function guardarPlantillaCondicionesApi(
   condiciones: CondicionesCierre,
 ): Promise<{ condiciones: CondicionesCierre; resumen: string; mensaje: string }> {
   return enviarJson('/api/posiciones/plantilla-condiciones', 'PUT', { condiciones });
+}
+
+/** 🔗 Une en una sola, con su precio medio, varias posiciones abiertas del mismo activo y dirección. */
+export async function unirPosicionesApi(ids: string[]): Promise<RespuestaAccionPos> {
+  return enviarJson<RespuestaAccionPos>('/api/posiciones/abiertas/unir', 'POST', { ids });
 }
 
 export async function eliminarPosicionesAbiertasApi(ids: string[], confirmar: boolean): Promise<RespuestaAccionPos> {
@@ -863,7 +872,7 @@ export async function deshacerBorradoApi(): Promise<RespuestaAccionPos> {
 
 export async function editarPosicionCerradaApi(
   posId: string,
-  payload: { motivo_cierre?: string; nota?: string; precio_entrada?: number; precio_salida?: number; capital_cierre?: number },
+  payload: { motivo_cierre?: string; nota?: string; precio_entrada?: number; precio_salida?: number; capital_cierre?: number; comision?: number; comision_cierre?: number; salida_ts?: string },
 ): Promise<RespuestaAccionPos> {
   return enviarJson<RespuestaAccionPos>(`/api/posiciones/cerradas/${encodeURIComponent(posId)}`, 'PATCH', payload);
 }

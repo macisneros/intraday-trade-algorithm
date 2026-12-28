@@ -29,7 +29,9 @@ import { TarjetaParteEntrada } from './TarjetaParteEntrada';
 import { publicarCondicionesVivas } from './condicionesVivas';
 import { SelectorPortafolio } from './SelectorPortafolio';
 import { noCabeEn } from './portafolioElegible';
-import { nivelesMal, textoNiveles } from './niveles';
+import { nivelesMal, seguirAlPrecio, textoNiveles } from './niveles';
+import { CampoComision } from './CampoComision';
+import { comisionEnviada } from './comision';
 import {
   CONDICIONES_CIERRE_DEFECTO,
   MOTIVOS_CIERRE_DEFECTO,
@@ -55,6 +57,7 @@ const valoresGuardados = (p: DetallePosAbierta) => ({
   cantidad: redondearCantidad(p.cantidad, p.ticker),
   nota: p.nota ?? '',
   portafolio: p.portafolio_id ?? '',
+  comision: Math.round((p.comision ?? 0) * 100) / 100,
   cond: JSON.stringify({ ...(p.condiciones_cierre ?? CONDICIONES_CIERRE_DEFECTO), marco_eval: '' }),
   // La entrada viene en hora de Nueva York («2026-12-26T12:57:57-05:00»).
   fecha: (p.entrada_ts ?? '').slice(0, 10),
@@ -122,6 +125,7 @@ export function GestionPosicionAbierta({
   const [qtyCerrarCampo, setQtyCerrar] = useState<number | string>(1);
   const qtyCerrar = Number(qtyCerrarCampo) || 0;
   const [motivoCerrar, setMotivoCerrar] = useState<string>('Manual');
+  const [comisionCerrar, setComisionCerrar] = useState<number | string>(0);
   const [notaCerrar, setNotaCerrar] = useState<string>('');
   const [confirmAtipico, setConfirmAtipico] = useState<boolean>(false);
 
@@ -136,6 +140,7 @@ export function GestionPosicionAbierta({
   const [qtyEditCampo, setQtyEdit] = useState<number | string>(1);
   const qtyEdit = Number(qtyEditCampo) || 0;
   const [notaEdit, setNotaEdit] = useState<string>('');
+  const [comisionEdit, setComisionEdit] = useState<number | string>(0);
   const [fechaEdit, setFechaEdit] = useState<string>('');
   const [horaEdit, setHoraEdit] = useState<string>('');
   const [portafolioEdit, setPortafolioEdit] = useState<string>('');
@@ -181,6 +186,7 @@ export function GestionPosicionAbierta({
     }
     if (cambio('tp')) setTpEdit(guardado.tp);
     if (cambio('nota')) setNotaEdit(guardado.nota);
+    if (cambio('comision')) setComisionEdit(guardado.comision);
     if (cambio('fecha')) setFechaEdit(guardado.fecha);
     if (cambio('hora')) setHoraEdit(guardado.hora);
     if (cambio('portafolio')) setPortafolioEdit(guardado.portafolio);
@@ -259,12 +265,28 @@ export function GestionPosicionAbierta({
         ticker: pos.ticker,
       })
     : {};
+  // Al corregir la entrada, el Stop y el objetivo que no hayas cambiado se mueven lo mismo (como al registrar): siguen a la
+  // entrada mientras valgan lo que daría moverlos desde lo guardado.
+  const sigue = (nivel: number, guardadoNivel: number | undefined, px: number) =>
+    Boolean(guardado && guardadoNivel && guardadoNivel > 0) && Math.abs(nivel - seguirAlPrecio(guardadoNivel ?? 0, guardado?.px ?? 0, px)) < 1e-9;
+  const cambiarEntrada = (v: number | string) => {
+    const antes = pxEdit || guardado?.px || 0;
+    const ahora = Number(v) || 0;
+    setPxEdit(v);
+    if (!guardado || ahora <= 0) return;
+    if (sigue(slEdit, guardado.sl, antes)) setSlEdit(Number(seguirAlPrecio(guardado.sl, guardado.px, ahora).toFixed(4)));
+    if (sigue(tpEdit, guardado.tp, antes)) setTpEdit(Number(seguirAlPrecio(guardado.tp, guardado.px, ahora).toFixed(4)));
+  };
+  // Si el Stop se movió con la entrada, la distancia de antes se conserva: el +1R se mide desde el nuevo.
+  const slSigueEntrada = Boolean(guardado && pxEdit !== guardado.px && slEdit !== guardado.sl && sigue(slEdit, guardado.sl, pxEdit));
   const slMasCerca = Boolean(guardado && guardado.sl > 0 && slEdit > 0 && (slEdit - guardado.sl) * lado > 1e-9 && (pxEdit - slEdit) * lado > 1e-9);
 
   const qtyTotal = pos ? redondearCantidad(pos.cantidad, pos.ticker) : 0;
   const esParcial = pos ? qtyCerrar > 0 && qtyCerrar < qtyTotal - (clasePar(pos.ticker) ? 1e-9 : 1e-6) : false;
   const pnlParcialEst = pos
-    ? (pos.direccion === 'LONG' ? precioSalida - pos.precio_entrada : pos.precio_entrada - precioSalida) * qtyCerrar * cambioUsd(pos.ticker, precioSalida, pos.cambio_usd)
+    ? (pos.direccion === 'LONG' ? precioSalida - pos.precio_entrada : pos.precio_entrada - precioSalida) * qtyCerrar * cambioUsd(pos.ticker, precioSalida, pos.cambio_usd) -
+      // 💸 Las comisiones: la parte de la de entrada que toca a lo que vendes y la de esta venta.
+      ((pos.comision ?? 0) * (qtyTotal > 0 ? qtyCerrar / qtyTotal : 0) + (Number(comisionCerrar) || 0))
     : 0;
   const cierreAtipico = Boolean(
     pos && precioSalida > 0 && pos.precio_actual && pos.precio_actual > 0 && Math.abs(precioSalida - pos.precio_actual) / pos.precio_actual > 0.25,
@@ -427,6 +449,11 @@ export function GestionPosicionAbierta({
                     allowDeselect={false}
                     size="xs"
                   />
+                  <CampoComision
+                    valor={comisionCerrar}
+                    onChange={setComisionCerrar}
+                    ayuda="Lo que te cobra el bróker por esta venta. Se resta de lo que ganes o pierdas con ella, además de la parte que le toque de la comisión de entrada."
+                  />
                 </SimpleGrid>
 
                 {qtyTotal > 0.01 || clasePar(pos.ticker) ? (
@@ -495,6 +522,7 @@ export function GestionPosicionAbierta({
                         nota: notaCerrar,
                         cantidad_cerrar: qtyCerrar,
                         tenia: pos.cantidad,
+                        comision_cierre: comisionEnviada(comisionCerrar),
                       }),
                     )
                   }
@@ -535,7 +563,7 @@ export function GestionPosicionAbierta({
                     decimalScale={4}
                     {...campoPrecio(pos.ticker, pxEdit || pos.precio_entrada)}
                     value={pxEditCampo}
-                    onChange={setPxEdit}
+                    onChange={cambiarEntrada}
                     size="xs"
                   />
                   <NumberInput
@@ -572,9 +600,20 @@ export function GestionPosicionAbierta({
                     onChange={setQtyEdit}
                     size="xs"
                   />
+                  <CampoComision
+                    valor={comisionEdit}
+                    onChange={setComisionEdit}
+                    ayuda="Lo que te cobró el bróker por las compras de esta posición y aún no se ha restado. Se resta de lo que ganes o pierdas al cerrarla (al vender una parte, la que le toca)."
+                  />
                 </SimpleGrid>
 
-                {slMasCerca ? (
+                {guardado && pxEdit !== guardado.px && (slSigueEntrada || (tpEdit !== guardado.tp && sigue(tpEdit, guardado.tp, pxEdit))) ? (
+                  <Text size="xs" c="dimmed">
+                    ↕️ Al corregir la entrada, el Stop y el objetivo que no habías cambiado se han movido lo mismo, y el +1R se medirá desde ese Stop. Puedes
+                    cambiarlos antes de actualizar.
+                  </Text>
+                ) : null}
+                {slMasCerca && !slSigueEntrada ? (
                   <Checkbox
                     size="xs"
                     label={`El Stop de ${fmtPrecio(pos.sl, pos.ticker)} estaba mal escrito: medir el +1R desde ${fmtPrecio(slEdit, pos.ticker)}`}
@@ -669,11 +708,12 @@ export function GestionPosicionAbierta({
                           tenia: pos.cantidad,
                           entrada_ts: fechaEdit !== guardado?.fecha || horaEdit !== guardado?.hora ? `${fechaEdit}T${horaEdit}` : undefined,
                           nota: notaEdit !== guardado?.nota ? notaEdit : undefined,
+                          comision: (Number(comisionEdit) || 0) !== guardado?.comision ? comisionEnviada(comisionEdit) ?? 0 : undefined,
                           condiciones_cierre:
                             JSON.stringify({ ...condEdit, marco_eval: '' }) !== guardado?.cond ? { ...condEdit, marco_eval: '' } : undefined,
                           portafolio_id: portafolioEdit !== guardado?.portafolio ? portafolioEdit || null : undefined,
                           precio_actual_ref: pos.precio_actual,
-                          corrige_sl_inicial: slMasCerca && corrigeSl,
+                          corrige_sl_inicial: (slMasCerca && corrigeSl) || slSigueEntrada,
                           ignorar_limites_riesgo: forzarRiesgo,
                           ts_referencia: pos.ultima_vela_ts || null,
                         }),

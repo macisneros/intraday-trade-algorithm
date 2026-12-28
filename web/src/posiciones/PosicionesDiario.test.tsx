@@ -715,6 +715,8 @@ describe('PosicionesDiario', () => {
     // Flat EOD con confirmación: sale al marcar todas las filas
     expect(screen.queryByRole('button', { name: /Cerrar todas las abiertas/ })).toBeNull();
     await user.click(screen.getByLabelText('Seleccionar todas en Posiciones abiertas'));
+    // 🔗 De activos distintos no se pueden unir.
+    expect(screen.getByRole('button', { name: /Unir en una \(2\)/ })).toBeDisabled();
     const btnEod = screen.getByRole('button', { name: /Cerrar todas las abiertas \(2\)/ });
     expect(btnEod).toBeDisabled();
     await user.click(screen.getByLabelText(/Confirmo cerrar 2 posición\(es\) abierta\(s\)/));

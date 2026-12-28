@@ -38,4 +38,29 @@ describe('🔄 Reiniciar cuenta', () => {
     expect(envios[0].cuerpo).toMatchObject({ tipo: 'reinicio', capital: 8000, desde: '2026-01-05T10:00:00', borrar_antes: true });
     expect(alTerminar.mock.calls[0][0]).toContain('🗑️ Borrado: 3 operación(es)');
   });
+
+  it('si ya escribiste el capital, elegir el momento no lo pisa', async () => {
+    const envios: Record<string, unknown>[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      if (init?.method === 'POST') envios.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify(respuesta({ capital_en: 22912.36 })), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    const alTerminar = vi.fn();
+    render(
+      <MantineProvider>
+        <ReiniciarCuenta capital={23023.23} alTerminar={alTerminar} />
+      </MantineProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Reiniciar cuenta' }));
+    const campo = await screen.findByLabelText('Capital inicial');
+    fireEvent.change(campo, { target: { value: '22094.58' } });
+    fireEvent.change(screen.getByLabelText('Fecha del reinicio (NY)'), { target: { value: '2026-12-01' } });
+    fireEvent.change(screen.getByLabelText('Hora del reinicio (NY)'), { target: { value: '10:00' } });
+    await waitFor(() => expect(screen.getByText(/El que escribiste/)).toBeInTheDocument());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByLabelText('Capital inicial')).toHaveValue('$22,094.58');
+    fireEvent.click(screen.getByRole('button', { name: 'Reiniciar' }));
+    await waitFor(() => expect(alTerminar).toHaveBeenCalled());
+    expect(envios[0]).toMatchObject({ tipo: 'reinicio', capital: 22094.58, desde: '2026-12-01T10:00:00' });
+  });
 });

@@ -196,9 +196,11 @@ def _descargar_diario_ref_yf_puro(ticker_norm: str) -> pd.DataFrame:
     try:
         import yfinance as yf
 
-        hist = yf.Ticker(pares.yahoo(ticker_norm)).history(
+        from nucleo import contado
+
+        hist = contado.ajustar(ticker_norm, yf.Ticker(pares.yahoo(ticker_norm)).history(
             period="5y", interval="1d", auto_adjust=True
-        )
+        ))
         if not isinstance(hist, pd.DataFrame) or hist.empty:
             return pd.DataFrame()
         cols = [c for c in ("Open", "High", "Low", "Close") if c in hist.columns]
@@ -456,6 +458,9 @@ class MarketDataService:
                 if isinstance(df_yf.columns, pd.MultiIndex):
                     df_yf.columns = df_yf.columns.get_level_values(0)
                 cols_ok = {"Open", "High", "Low", "Close", "Volume"}
+                from nucleo import contado
+
+                df_yf = contado.ajustar(tk, df_yf)
                 if cols_ok.issubset(df_yf.columns):
                     return df_yf[["Open", "High", "Low", "Close", "Volume"]].dropna(
                         how="all"

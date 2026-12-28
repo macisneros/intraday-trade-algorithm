@@ -78,7 +78,9 @@ def _bajar(ticker: str) -> pd.Series:
     """Cierres ajustados de 5 años. Con `Ticker.history` y no `yf.download`, que no admite dos descargas a la vez."""
     import yfinance as yf
 
-    df = yf.Ticker(pares.yahoo(ticker)).history(period="5y", interval="1d", auto_adjust=True)
+    from nucleo import contado
+
+    df = contado.ajustar(ticker, yf.Ticker(pares.yahoo(ticker)).history(period="5y", interval="1d", auto_adjust=True))
     return df["Close"] if isinstance(df, pd.DataFrame) and "Close" in df.columns else pd.Series(dtype=float)
 
 

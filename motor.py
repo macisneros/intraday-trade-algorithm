@@ -344,6 +344,10 @@ def main() -> int:
 
     # 🪙 Y las velas de las criptos de Coinbase.
     coinbase.habilitar()
+    from nucleo import contado
+
+    # 📐 Y los índices, al precio de contado.
+    contado.habilitar()
 
     lat = motor_estado.leer_latido()
     if not args.una_vez and motor_estado.motor_activo() and lat and int(lat.get("pid", 0)) != os.getpid():

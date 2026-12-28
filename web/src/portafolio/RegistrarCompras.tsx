@@ -9,6 +9,7 @@ import type { CompraPropuesta, Seguimiento } from './seguimiento';
 import { nivelesMal as reglaNiveles } from '../posiciones/niveles';
 import { ahoraNy, clasePar, motivoFueraDeMercado, redondearCantidad, redondearPrecio, textoPrecio } from '../util/pares';
 import type { DiasBolsa } from '../api/tipos';
+import { comisionEnviada } from '../posiciones/comision';
 
 type Suyo = Pick<Seguimiento, 'libre' | 'vender'> | null;
 
@@ -26,6 +27,7 @@ type Fila = Omit<CompraPropuesta, Campo> & {
   baseStop: { sl: number | null; tp: number | null; precio: number };
 } & Record<Campo, number | string>;
 type Columna = { id: Campo | 'ticker'; titulo: string; ayuda: string };
+const AYUDA_COMISION = 'Lo que te cobró el bróker por esta compra, en dólares (0 si nada). Se resta de lo que ganes o pierdas al cerrar la posición.';
 
 const COLUMNAS: Columna[] = [
   { id: 'ticker', titulo: 'Activo', ayuda: 'Símbolo del activo y, si entras por partes, cuál le toca. Cada activo va a su ritmo.' },
@@ -96,6 +98,8 @@ function PopUp({ id, compras, libre, suyo, conGestion, fraccionadas, bolsa, marc
         : // El mercado de cada activo marcado tenía que estar abierto entonces.
           ([...new Set(filas.filter((f) => f.marcada).map((f) => motivoFueraDeMercado(f.ticker, fecha, hora, bolsa)).filter(Boolean))].join(' ') || null);
   const conStop = conGestion && verStop;
+  // 💸 Lo que cobró el bróker por cada compra (por activo y dirección), 0 si nada.
+  const [comisiones, setComisiones] = useState<Record<string, number | string>>({});
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const cambiar = (i: number, p: Partial<Fila>) =>
@@ -143,6 +147,8 @@ function PopUp({ id, compras, libre, suyo, conGestion, fraccionadas, bolsa, marc
           sl: (conGestion && valor(f.sl)) || null,
           tp: (conGestion && valor(f.tp)) || null,
           cambia_stop: conGestion && f.suma && f.tocaStop,
+          // Solo si la hubo.
+          ...((com) => (com ? { comision: com } : {}))(comisionEnviada(comisiones[`${f.ticker}-${f.venta}`] ?? 0)),
         })),
         conFecha ? `${fecha}T${hora}` : null,
       );
@@ -203,13 +209,22 @@ function PopUp({ id, compras, libre, suyo, conGestion, fraccionadas, bolsa, marc
                 />
               </Table.Th>
               )}
-              {columnas.map((c) => (
+              {columnas.flatMap((c) => [
+                ...(c.id === calculada
+                  ? [
+                      <Table.Th key="comision">
+                        <Tooltip label={AYUDA_COMISION} multiline w={260} withArrow openDelay={250} events={{ hover: true, focus: true, touch: true }}>
+                          <span>Comisión</span>
+                        </Tooltip>
+                      </Table.Th>,
+                    ]
+                  : []),
                 <Table.Th key={c.id} ta={c.id === calculada ? 'right' : undefined}>
                   <Tooltip label={c.ayuda} multiline w={260} withArrow openDelay={250} events={{ hover: true, focus: true, touch: true }}>
                     <span>{c.titulo}</span>
                   </Tooltip>
-                </Table.Th>
-              ))}
+                </Table.Th>,
+              ])}
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
@@ -239,6 +254,23 @@ function PopUp({ id, compras, libre, suyo, conGestion, fraccionadas, bolsa, marc
                     </Table.Td>,
                   ],
                 )}
+                <Table.Td w={100} onClick={(e) => e.stopPropagation()}>
+                  {f.marcada ? (
+                    <NumberInput
+                      size="xs"
+                      hideControls
+                      min={0}
+                      decimalScale={2}
+                      prefix="$"
+                      allowNegative={false}
+                      aria-label={`Comisión de ${f.ticker}`}
+                      value={comisiones[`${f.ticker}-${f.venta}`] ?? 0}
+                      onChange={(v) => setComisiones((c) => ({ ...c, [`${f.ticker}-${f.venta}`]: v }))}
+                    />
+                  ) : (
+                    '-'
+                  )}
+                </Table.Td>
                 <Table.Td ta="right" style={{ whiteSpace: 'nowrap' }}>
                   {fraccionadas ? acciones(f) || '-' : dinero(f) ? fmtDinero(dinero(f)) : '-'}
                 </Table.Td>

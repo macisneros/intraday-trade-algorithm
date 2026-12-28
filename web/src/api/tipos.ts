@@ -194,6 +194,8 @@ export interface RadarResponse {
   capital_disponible?: number | null;
   en_horario_regular?: boolean;
   motivo_horario?: string;
+  /** Cuándo cierra la vela de acciones en curso del marco (ms); null con la bolsa cerrada o en Replay. */
+  proxima_vela_ms?: number | null;
   limite_diario_alcanzado?: boolean;
   limite_diario_motivos?: string[];
   pausa_activa?: boolean;
@@ -613,6 +615,8 @@ export interface CompraPortafolio {
   tenia: number;
   /** Sumada a una posición abierta: su Stop y su objetivo pasan a ser `sl` y `tp`. */
   cambia_stop?: boolean;
+  /** 💸 Lo que cobró el bróker por esta compra (USD): se resta del resultado al cerrar. */
+  comision?: number | null;
 }
 
 /** 📈 Cómo va un portafolio guardado, en %. `plan`: sus pesos desde ese día; `real`: tus posiciones, sobre el capital del
@@ -926,6 +930,8 @@ export interface GraficoResponse {
   cierre_vela_ms: number | null;
   votos?: PuntoVotosVela[];
   confluencia?: ConfluenciaVelaResponse | null;
+  /** El umbral del veredicto de ese marco. */
+  umbral_veredicto?: number | null;
   avisos?: AvisoGrafico[];
   sesiones_disponibles?: string[];
   horas_por_sesion?: Record<string, string[]>;
@@ -1095,6 +1101,8 @@ export interface DetallePosAbierta {
   /** 💾 Portafolio guardado del que es; vacío, de ninguno. */
   /** ⚖️ Apalancamiento con el que se abrió (1 = sin apalancar). */
   apalancamiento?: number;
+  /** 💸 La comisión de entrada que aún no se ha cobrado (USD). */
+  comision?: number;
   portafolio_id?: string;
 }
 
@@ -1117,11 +1125,16 @@ export interface DetallePosCerrada {
   motivo_cierre: string;
   nota: string;
   salida_ts: string;
+  /** Hora de entrada (NY), para no dejar poner la salida antes. */
+  entrada_ts?: string;
   pnl_usd_realizado: number | null;
   precio_entrada?: number | null;
   precio_salida?: number | null;
   /** 💰 Capital de la cuenta que había al cerrar (solo reales). */
   capital_cierre?: number | null;
+  /** 💸 Comisiones que se restaron: la parte de la de apertura y la de cierre (USD). */
+  comision?: number;
+  comision_cierre?: number;
   etiqueta_selector: string;
 }
 
@@ -1386,6 +1399,10 @@ export interface NuevaPosicionPayload {
   plan_entrada?: unknown;
   /** 🪜 Parte del plan que se confirma al promediar. */
   parte_plan?: number | null;
+  /** Al promediar: `sl` y `tp` pasan a ser los de la posición. */
+  cambia_niveles?: boolean;
+  /** 💸 Lo que cobró el bróker por esta compra (USD): se resta del resultado al cerrar. */
+  comision?: number | null;
   /** 🏁 «✅ Entré»: si el plan que se veía salía por partes; sin él, el servidor usa el ajuste de ahora. */
   salida_por_partes?: boolean;
   /** Al promediar, acciones que tenía la posición en pantalla: si ya no son esas, el servidor no la suma (409). */
@@ -1408,6 +1425,8 @@ export interface EditarPosicionAbiertaPayload {
   precio_actual_ref?: number | null;
   /** El Stop anterior estaba mal escrito: el +1R se mide desde el nuevo. */
   corrige_sl_inicial?: boolean;
+  /** 💸 La comisión de entrada que aún no se ha cobrado (USD; 0, ninguna). */
+  comision?: number;
   /** Fecha y hora de entrada corregidas, en hora de Nueva York («AAAA-MM-DDTHH:MM»). */
   entrada_ts?: string;
   /** Al cambiar la cantidad, las acciones que había en pantalla. */
@@ -1891,6 +1910,9 @@ export interface ParteEntradaPos {
   cuando: string;
   estado: 'entrada' | 'descartada' | 'lista' | 'esperando' | 'caducada';
   texto?: string;
+  /** Caben menos acciones de las del plan en tu riesgo máximo con el Stop de la posición (`del_plan`: las del plan). */
+  por_riesgo?: boolean;
+  del_plan?: number;
 }
 
 /** 🪜 Modo básico: posición abierta de un activo y su siguiente parte (si ya toca). */
@@ -2000,6 +2022,8 @@ export interface MovimientosCapitalResponse {
   reinicio?: MovimientoCapital | null;
   /** 🔄 Con `?en=`: el capital que había en ese momento. */
   capital_en?: number;
+  /** 🔄 Lo que cambió la cuenta desde ese momento (cierres y movimientos): con un reinicio desde ahí con X, el de ahora queda en X más esto. */
+  despues_de?: number;
   /** 🔄🗑️ Lo que se borró al reiniciar con «Borrar todo lo de antes»; `con_abiertas`, los portafolios que se quedaron. */
   borrado?: { operaciones: number; movimientos: number; portafolios: number; con_abiertas: string[] };
   sin_apuntar?: CapitalSinApuntar[];

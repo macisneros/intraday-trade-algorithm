@@ -10,14 +10,14 @@ const COLUMNAS: [string, string][] = [
   ['Fecha', 'Cuándo lo apuntaste (hora de Nueva York).'],
   [
     'Tipo',
-    'Depósito: dinero que metiste en la cuenta. Retiro: dinero que sacaste. Ajuste: corregiste el capital (✏️ Corregir o 🏁 Capital inicial), p. ej. para cuadrarlo con tu bróker. Reinicio: empezaste la cuenta de cero con un capital (🔄 Reiniciar cuenta); desde él cuentan la curva y la tarjeta «Capital» del Diario. Se hacen en 💼 Gestión de Riesgo.',
+    'Depósito: dinero que metiste en la cuenta. Retiro: dinero que sacaste. Ajuste: corregiste el capital (✏️ Corregir o 🏁 Capital inicial), p. ej. para cuadrarlo con tu bróker. Se hacen en 💼 Gestión de Riesgo. Un 🔄 reinicio de la cuenta no sale aquí: solo aplica sus cambios.',
   ],
   ['Monto', 'Cuánto subió o bajó el capital. No cuenta como ganancia ni como pérdida: el % de la tarjeta «Capital» y de la curva lo deja fuera.'],
   ['Capital', 'El capital de 💼 Gestión de Riesgo justo después.'],
   ['Nota', 'Para qué fue, si lo quieres recordar. Se guarda al salir del campo.'],
   [
     'Opciones',
-    '🗑️ Borrarlo: deshace lo que movió del capital (devuelve un retiro, quita un depósito o deshace un ajuste; borrar un reinicio devuelve el capital de antes y la curva vuelve a contar desde el principio, o desde el reinicio anterior). Uno apuntado después (📝) solo se quita de la lista: tu capital ya lo llevaba.',
+    '🗑️ Borrarlo: deshace lo que movió del capital (devuelve un retiro, quita un depósito o deshace un ajuste). Uno apuntado después (📝) solo se quita de la lista: tu capital ya lo llevaba.',
   ],
 ];
 
@@ -55,10 +55,12 @@ const fechaCorta = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
 /** 📝 Los cambios del capital que nadie apuntó: se dicen y se dejan escritos como depósito, retiro o corrección, sin tocar el capital. */
 function SinApuntar({
   huecos,
+  capitalAhora,
   desactivado,
   alApuntar,
 }: {
   huecos: CapitalSinApuntar[];
+  capitalAhora: number;
   desactivado: boolean;
   alApuntar: (r: MovimientosCapitalResponse) => void;
 }) {
@@ -66,7 +68,7 @@ function SinApuntar({
   const [enviando, setEnviando] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!huecos.length) return null;
-  const apuntar = async (h: CapitalSinApuntar, tipo: 'deposito' | 'retiro' | 'ajuste') => {
+  const apuntar = async (h: CapitalSinApuntar, tipo: 'deposito' | 'retiro' | 'ajuste' | 'nada') => {
     setError(null);
     setEnviando(h.desde);
     try {
@@ -87,7 +89,7 @@ function SinApuntar({
             <Stack key={h.desde} gap={4}>
               <Text size="xs">
                 📝 {cuando}, tu capital {sube ? 'subió' : 'bajó'} <b>{fmtDinero(Math.abs(h.monto))}</b> sin que lo explique ninguna operación ni
-                movimiento apuntado: es el «⚖️ Ajuste» de la curva. Dime qué fue y lo apunto, sin cambiar tu capital.
+                movimiento apuntado: es el «⚖️ Ajuste» de la curva. Dime qué fue y lo apunto, sin cambiar tu capital, o quítalo si no pasó nada.
               </Text>
               <Group gap="xs" wrap="wrap">
                 <TextInput
@@ -110,6 +112,20 @@ function SinApuntar({
                 <Tooltip label="El capital estaba mal apuntado: cuenta desde el principio, como ✏️ Corregir." withArrow multiline w={260}>
                   <Button size="compact-xs" variant="light" color="gray" disabled={desactivado} loading={enviando === h.desde} onClick={() => void apuntar(h, 'ajuste')}>
                     ✏️ Fue una corrección
+                  </Button>
+                </Tooltip>
+                <Tooltip
+                  label={
+                    h.hasta
+                      ? 'No pasó nada: el capital que guardaron tus cierres de después estaba mal. Lo quito de ellos sin cambiar tu capital de ahora (si había otro aviso igual al revés tras tu último cierre, desaparece también).'
+                      : `No pasó nada: deshago este cambio y tu capital vuelve a ${fmtDinero(capitalAhora - h.monto)}, lo que dejó tu último cierre.`
+                  }
+                  withArrow
+                  multiline
+                  w={300}
+                >
+                  <Button size="compact-xs" variant="light" color="red" disabled={desactivado} loading={enviando === h.desde} onClick={() => void apuntar(h, 'nada')}>
+                    🧹 No pasó nada
                   </Button>
                 </Tooltip>
               </Group>
@@ -139,10 +155,13 @@ export function MovimientosDiario({
 }) {
   const [lista, setLista] = useState<MovimientoCapital[] | null>(null);
   const [huecos, setHuecos] = useState<CapitalSinApuntar[]>([]);
+  const [capitalAhora, setCapitalAhora] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const recibir = (r: MovimientosCapitalResponse) => {
-    setLista(r.movimientos);
+    // 🔄 Los reinicios no dejan fila: solo aplican sus cambios.
+    setLista(r.movimientos.filter((m) => m.tipo !== 'reinicio'));
     setHuecos(r.sin_apuntar ?? []);
+    setCapitalAhora(r.capital ?? 0);
   };
 
   const cargar = useCallback(async () => {
@@ -185,7 +204,7 @@ export function MovimientosDiario({
     // La curva del Diario deja de enseñar el «⚖️ Ajuste».
     avisarPosicionesCambiadas();
   };
-  const avisoHuecos = <SinApuntar huecos={huecos} desactivado={desactivado} alApuntar={apuntados} />;
+  const avisoHuecos = <SinApuntar huecos={huecos} capitalAhora={capitalAhora} desactivado={desactivado} alApuntar={apuntados} />;
 
   if (enVista && lista && !lista.length) {
     return (
@@ -206,8 +225,8 @@ export function MovimientosDiario({
     ['Retiros', suma((m) => m.tipo === 'retiro'), 'Todo lo que sacaste de la cuenta.'],
     [
       'Correcciones',
-      suma((m) => m.tipo === 'ajuste' || m.tipo === 'reinicio'),
-      'Lo que subiste o bajaste el capital con ✏️ Corregir, 🏁 Capital inicial y 🔄 Reiniciar cuenta, en neto. En la curva del Diario las correcciones cuentan desde el principio, y un reinicio la empieza de nuevo.',
+      suma((m) => m.tipo === 'ajuste'),
+      'Lo que subiste o bajaste el capital con ✏️ Corregir y 🏁 Capital inicial, en neto. Una corrección mueve la curva del Diario en su fecha; la del capital inicial, desde el principio.',
     ],
     ['Neto', metido, 'Depósitos menos retiros, más correcciones. No es ganancia ni pérdida: no cuenta en el % de tu capital.'],
   ];

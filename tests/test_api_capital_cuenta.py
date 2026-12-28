@@ -14,6 +14,7 @@ import pandas as pd
 
 from api.main import app
 from nucleo import capital_cuenta, ciclo_vivo, config_escritura, config_persistencia, motor_estado
+from nucleo import movimientos_capital
 from positions_manager import PositionManager
 
 
@@ -387,6 +388,66 @@ class TestApiCapitalCuenta(unittest.TestCase):
         self.assertEqual([p["capital"] for p in f["curva"]], [40000.0, 40400.0])
         self.assertIn("PnL: +$400.00 (+40.00%)", f["curva"][1]["detalle"])
 
+    def test_borrar_un_movimiento_de_antes_de_un_cierre_no_deja_huecos(self):
+        self._guardar(_abierta("a"), _abierta("b", "MSFT"))
+        self._cerrar("a", 120.0)  # +200 → 20.200
+        time.sleep(1.05)
+        r = self.client.post("/api/capital/movimientos", json={"tipo": "ajuste", "capital": 19838.05})
+        self.assertEqual(r.status_code, 200, r.text)
+        mid = r.json()["movimiento"]["id"] if "movimiento" in r.json() else movimientos_capital.listar()[-1]["id"]
+        time.sleep(1.05)
+        self._cerrar("b", 90.0)  # −100 → 19.738,05
+        self.assertEqual(self._pos("b")["capital_cierre"]["antes"], 19838.05)
+        # Borrarlo lo deshace como si no hubiera pasado: el capital y el del cierre de después vuelven, sin huecos.
+        self.assertEqual(self.client.delete(f"/api/capital/movimientos/{mid}").status_code, 200)
+        self.assertEqual(self._capital(), 20100.0)
+        self.assertEqual(self._pos("b")["capital_cierre"]["antes"], 20200.0)
+        self.assertEqual(self.client.get("/api/capital/movimientos").json()["sin_apuntar"], [])
+        self.assertEqual([p["capital"] for p in self._diario()["curva"]], [20000.0, 20200.0, 20100.0])
+
+    def test_un_hueco_que_no_paso_se_quita_sin_tocar_el_capital(self):
+        # Como quedaba al borrar una corrección antes del arreglo: el cierre de después guardó el capital con ella.
+        self._guardar(_abierta("a"), _abierta("b", "MSFT"))
+        self._cerrar("a", 120.0)  # +200 → 20.200
+        time.sleep(1.05)
+        self._cerrar("b", 90.0)  # −100 → 20.100
+        pos = PositionManager.cargar_posiciones()
+        next(p for p in pos if p["id"] == "b")["capital_cierre"]["antes"] = 19838.05
+        PositionManager.guardar_posiciones(pos)
+        huecos = self.client.get("/api/capital/movimientos").json()["sin_apuntar"]
+        self.assertEqual([h["monto"] for h in huecos], [-361.95, 361.95])
+        r = self.client.post("/api/capital/movimientos/apuntar", json={"desde": huecos[0]["desde"], "tipo": "nada"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["sin_apuntar"], [])
+        self.assertEqual(self._pos("b")["capital_cierre"]["antes"], 20200.0)
+        self.assertEqual(self._capital(), 20100.0)
+        # Tras el último cierre, «no pasó» deshace el cambio del capital de ahora.
+        self.assertEqual(self.client.put("/api/ajustes", json={"compartidos": {"capital": 20095.32}}).status_code, 200)
+        huecos = self.client.get("/api/capital/movimientos").json()["sin_apuntar"]
+        self.assertEqual([(h["monto"], h["hasta"]) for h in huecos], [(-4.68, None)])
+        r = self.client.post("/api/capital/movimientos/apuntar", json={"desde": huecos[0]["desde"], "tipo": "nada"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual((r.json()["sin_apuntar"], self._capital()), ([], 20100.0))
+
+    def test_cambiar_la_hora_de_salida_reordena_el_capital(self):
+        self._guardar(_abierta("a"), _abierta("b", "MSFT"))
+        self._cerrar("a", 120.0)  # +200 → 20.200
+        time.sleep(1.05)
+        self._cerrar("b", 90.0)  # −100 → 20.100
+        r = self.client.post("/api/capital/movimientos", json={"tipo": "deposito", "monto": 500})
+        self.assertEqual(r.status_code, 200, r.text)
+        # Ni en el futuro, ni antes de su entrada, ni con la bolsa cerrada.
+        for ts in ("2027-06-01T11:00:00-04:00", "2026-12-17T11:00:00-05:00", "2026-12-19T11:00:00-05:00"):
+            self.assertEqual(self.client.patch("/api/posiciones/cerradas/b", json={"salida_ts": ts}).status_code, 422, ts)
+        r = self.client.patch("/api/posiciones/cerradas/b", json={"salida_ts": "2026-12-21T11:00:00-05:00"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["detalle"]["salida_ts"], "2026-12-21T11:00:00-05:00")
+        # Pasa a ser el primer cierre: parte del capital de partida y el otro va detrás; el de ahora no cambia.
+        self.assertEqual((self._pos("b")["capital_cierre"]["antes"], self._pos("a")["capital_cierre"]["antes"]), (20000.0, 19900.0))
+        self.assertEqual(self._capital(), 20600.0)
+        self.assertEqual(self.client.get("/api/capital/movimientos").json()["sin_apuntar"], [])
+        self.assertEqual([p["capital"] for p in self._diario()["curva"]], [20000.0, 19900.0, 20100.0, 20600.0])
+
     def test_lo_movido_despues_del_ultimo_cierre_sale_en_ahora(self):
         self._guardar(_abierta("a"))
         self._cerrar("a", 120.0)  # +200 → 20.200
@@ -406,14 +467,14 @@ class TestApiCapitalCuenta(unittest.TestCase):
         self.assertEqual([(p["etiqueta"], p["capital"]) for p in d["curva"]][2:], [("⚖️ Ajuste", 21000.0), ("💵 Depósito", 21500.0)])
         self.assertIn("nómina", d["curva"][3]["detalle"])
         self.assertEqual(d["curva"][3]["movimiento"], 500.0)
-        # ✏️ Una corrección cuenta desde el principio: sin punto ni salto, toda la curva baja lo corregido.
+        # ✏️ Una corrección mueve el capital en su fecha: su punto baja lo corregido y lo de antes no cambia.
         self.assertEqual(self.client.post("/api/capital/movimientos", json={"tipo": "ajuste", "capital": 21300}).status_code, 200)
         d = self._diario()
         self.assertEqual(
             [(p["etiqueta"], p["capital"]) for p in d["curva"]],
-            [("Inicio", 19800.0), ("#1 AAPL", 20000.0), ("⚖️ Ajuste", 20800.0), ("💵 Depósito", 21300.0)],
+            [("Inicio", 20000.0), ("#1 AAPL", 20200.0), ("⚖️ Ajuste", 21000.0), ("💵 Depósito", 21500.0), ("✏️ Corrección", 21300.0)],
         )
-        self.assertIn("Con tus correcciones del capital desde el principio (-$200.00)", d["curva"][0]["detalle"])
+        self.assertEqual(d["curva"][-1]["movimiento"], -200.0)
         self.assertEqual(d["curva"][1]["acumulado"], 200.0)
 
     def test_el_capital_inicial_se_cambia_y_mueve_toda_la_curva(self):
@@ -427,7 +488,7 @@ class TestApiCapitalCuenta(unittest.TestCase):
         self.assertEqual((r.json()["inicial"], r.json()["capital"]), (15000.0, 15200.0))
         self.assertEqual(r.json()["movimiento"]["nota"], "Capital inicial: $15,000.00")
         d = self._diario()
-        self.assertEqual([(p["etiqueta"], p["capital"]) for p in d["curva"]], [("Inicio", 15000.0), ("#1 AAPL", 15200.0)])
+        self.assertEqual([(p["etiqueta"], p["capital"]) for p in d["curva"]], [("Inicio", 15000.0), ("#1 AAPL", 15200.0), ("✏️ Corrección", 15200.0)])
         self.assertEqual(d["curva"][1]["acumulado"], 200.0)
         # Ya es ese, o dejaría la cuenta por debajo de $1: no cambia nada.
         self.assertEqual(self.client.post("/api/capital/movimientos", json={"tipo": "ajuste", "inicial": 15000}).status_code, 422)
@@ -451,15 +512,25 @@ class TestApiCapitalCuenta(unittest.TestCase):
         self.assertEqual([(p["etiqueta"], p["capital"]) for p in d["curva"]], [("Inicio", 10000.0), ("#1 MSFT", 10100.0)])
         self.assertIn("10,000.00", d["curva"][0]["detalle"])
         self.assertEqual(self.client.get("/api/capital/movimientos").json()["sin_apuntar"], [])
-        # Reiniciar con el mismo capital también vale; borrar el reinicio lo deshace.
+        # Reiniciar con el mismo capital también vale, y sustituye al reinicio de antes.
         m = self.client.post("/api/capital/movimientos", json={"tipo": "reinicio", "capital": 10100}).json()["movimiento"]
         self.assertEqual(m["monto"], 0.0)
-        self.assertEqual(self.client.delete(f"/api/capital/movimientos/{m['id']}").status_code, 200)
-        primero = self.client.get("/api/capital/movimientos").json()["reinicio"]
-        self.assertEqual(self.client.delete(f"/api/capital/movimientos/{primero['id']}").status_code, 200)
-        d = self._diario()
-        self.assertEqual(d["capital"]["valor"], "$20,300.00")
-        self.assertEqual(d["curva"][0]["capital"], 20000.0)
+        self.assertEqual([x["id"] for x in movimientos_capital.listar() if x["tipo"] == "reinicio"], [m["id"]])
+
+    def test_el_capital_de_un_reinicio_desde_el_pasado_es_el_inicio_de_la_curva(self):
+        self._guardar(_abierta("a"), _abierta("b", "MSFT"))
+        self._cerrar("a", 120.0)  # +200
+        time.sleep(1.05)
+        self._cerrar("b", 90.0)  # −100 → 20.100
+        # Un reinicio de ahora, y después otro desde antes de todo: manda el último, sin arrastrar lo del primero.
+        self.assertEqual(self.client.post("/api/capital/movimientos", json={"tipo": "reinicio", "capital": 19000}).status_code, 200)
+        self.assertEqual(self.client.get("/api/capital/movimientos", params={"en": "2026-12-01T00:00:00"}).json()["despues_de"], 100.0)
+        r = self.client.post("/api/capital/movimientos", json={"tipo": "reinicio", "capital": 22094.58, "desde": "2026-12-01T00:00:00"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual((r.json()["capital"], r.json()["inicial"]), (22194.58, 22094.58))
+        self.assertEqual(r.json()["sin_apuntar"], [])
+        self.assertEqual([p["capital"] for p in self._diario()["curva"]], [22094.58, 22294.58, 22194.58])
+        self.assertEqual(len([x for x in movimientos_capital.listar() if x["tipo"] == "reinicio"]), 1)
 
     def test_reiniciar_desde_un_momento_del_pasado(self):
         from datetime import datetime
@@ -479,7 +550,7 @@ class TestApiCapitalCuenta(unittest.TestCase):
         # Lo de entonces cambia igual el de ahora: 20.300 − 15.200.
         self.assertEqual((r.json()["capital"], r.json()["inicial"]), (5100.0, 5000.0))
         d = self._diario()
-        self.assertEqual([(p["etiqueta"], p["capital"]) for p in d["curva"]], [("Inicio", 5000.0), ("#1 MSFT", 5100.0)])
+        self.assertEqual([(p["etiqueta"], p["capital"]) for p in d["curva"]], [("Inicio", 5000.0), ("#1 MSFT", 5100.0)], "el reinicio no deja punto")
         self.assertEqual(d["capital"]["valor"], "$5,100.00")
         self.assertIn(punto[:10], d["curva"][0]["detalle"])
         # Un punto del futuro no vale.

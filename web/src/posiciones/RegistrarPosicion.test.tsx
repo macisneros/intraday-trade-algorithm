@@ -236,6 +236,32 @@ describe('RegistrarPosicion', () => {
     expect(await enviado(u)).toMatchObject({ promediar_pos_id: 'a', parte_plan: 2, cantidad: 3.651 });
   });
 
+  it('al promediar, el Stop y el objetivo de la posición se mueven con su precio medio, y lo que escribes se queda', async () => {
+    const u = userEvent.setup();
+    planes = () => ({ body: plan('PG', 175.15) });
+    render(ui({ abiertas: [{ ...abierta('a', 'PG', 4, 170), sl: 160, tp: 190 }] }));
+    await cargado('175.15');
+    await u.click(screen.getByLabelText('➕ Promediar con posición abierta'));
+    await escribir(u, 'Cantidad', '4');
+    // 4 a $170 + 4 a $180: el precio medio sube $5, y el Stop y el objetivo con él.
+    await escribir(u, 'Precio entrada ($)', '180');
+    expect(estado()).toEqual({ px: '180', sl: '165', tp: '195' });
+    await escribir(u, 'SL ($ · 0=sin SL)', '158');
+    await escribir(u, 'Precio entrada ($)', '182');
+    expect(estado()).toEqual({ px: '182', sl: '158', tp: '196' });
+    expect(await enviado(u)).toMatchObject({ promediar_pos_id: 'a', sl: 158, tp: 196, cambia_niveles: true });
+  });
+
+  it('la comisión empieza en 0 y se manda si la pones', async () => {
+    const u = userEvent.setup();
+    planes = () => ({ body: plan('PG', 175.15) });
+    render(ui());
+    await cargado('175.15');
+    expect(val('Comisión ($)')).toBe('$0');
+    await escribir(u, 'Comisión ($)', '1.5');
+    expect(await enviado(u)).toMatchObject({ ticker: 'PG', comision: 1.5 });
+  });
+
   it('en festivo o tras un cierre temprano ofrece la casilla de fuera de mercado', async () => {
     const u = userEvent.setup();
     planes = () => ({ body: plan('PG', 175.15) });

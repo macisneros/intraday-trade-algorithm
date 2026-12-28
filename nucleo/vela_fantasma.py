@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 
 from market_data import YFinanceMultiTimeframeHandler as _Velas
-from nucleo import coinbase, pares, sesion_bolsa
+from nucleo import coinbase, contado, pares, sesion_bolsa
 from nucleo.market_service import MarketDataService
 from sync_scheduler import TZ_NY, calcular_fin_vela_ny, filtrar_velas_cerradas_intradia
 
@@ -216,6 +216,7 @@ def leer_hoy(ticker: str, extendido: bool) -> tuple[pd.DataFrame, float]:
             crudo = yf.Ticker(pares.yahoo(ticker)).history(
                 period="5d" if clase else "1d", interval="5m", prepost=bool(extendido), auto_adjust=True, actions=False, timeout=8
             )
+            crudo = contado.mezclar(ticker, contado.ajustar(ticker, crudo), "5d" if clase else "1d")
         df = _Velas._preparar_intradia(crudo, usar_prepost=extendido, recortar=not clase)
         df = pares.con_volumen(df, clase)
     except Exception:
@@ -241,7 +242,7 @@ def _leer_dias(ticker: str) -> pd.DataFrame:
     try:
         crudo = coinbase.velas_dia(ticker, 31) if pares.clase(ticker) == pares.CRIPTO else None
         if crudo is None or crudo.empty:
-            crudo = yf.Ticker(pares.yahoo(ticker)).history(period="1mo", interval="1d", auto_adjust=True, actions=False, timeout=8)
+            crudo = contado.ajustar(ticker, yf.Ticker(pares.yahoo(ticker)).history(period="1mo", interval="1d", auto_adjust=True, actions=False, timeout=8))
         df = _Velas.con_diarias(ticker, crudo[_OHLCV].astype(float).dropna(), "1mo")
         df.index = pd.DatetimeIndex([pd.Timestamp(d.date()) for d in df.index]).tz_localize(TZ_NY)
         df = pares.con_volumen(df, pares.clase(ticker))
