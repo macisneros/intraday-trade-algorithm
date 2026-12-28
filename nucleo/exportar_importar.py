@@ -183,6 +183,51 @@ _UNIDADES = {
 }
 
 
+_DE_OPERACIONES = ("operaciones", "diario")
+
+
+def _portafolios_exportar(elegidas: set[str], ids: list[str]) -> list[dict]:
+    """💾 Cada portafolio con su historia si van operaciones suyas (`ids`, las que se exportan); sin ninguna, como nuevo: ni lo
+    que pasó con él ni tu dinero salen de aquí. 🏁 Uno cerrado va siempre entero: con copia de las operaciones que no se exportan."""
+    van = set(ids)
+    reales = [p for p in PositionManager.cargar_posiciones() if p.get("portafolio_id") and not p.get("ficticia")]
+    con_ellas = {p["portafolio_id"] for p in reales if p["id"] in van}
+    salida = []
+    for c in filter(None, map(capturas_portafolio.normalizar, reversed(capturas_portafolio.listar()))):
+        if c.get("cerrado"):
+            salida.append(capturas_portafolio.con_copia_de(c, [p for p in reales if p["portafolio_id"] == c["id"] and p["id"] not in van]))
+            continue
+        if "diario" not in elegidas:
+            # Lo que recuerda son operaciones cerradas: van con el Diario.
+            c.pop("memoria", None)
+        salida.append(c if c["id"] in con_ellas or c.get("memoria") else capturas_portafolio.como_nueva(c))
+    return salida
+
+
+def _portafolios_que_llegan(vienen: list[dict], cerradas: list[dict], con_diario: bool, capital: float, precios: dict[str, float]) -> list[dict]:
+    """💾 Cada portafolio del archivo busca aquí sus operaciones, ya importadas: con ellas cuenta desde la primera; sin ninguna,
+    se queda como recién abierto. `cerradas`: las del archivo; si no las quisiste (`con_diario`), uno en
+    marcha llega sin lo que recuerda de las suyas. 🏁 Uno cerrado llega cerrado y entero, con copia de las que no se traen."""
+    suyas: dict[str, list[dict]] = {}
+    for p in PositionManager.cargar_posiciones():
+        if p.get("portafolio_id") and not p.get("ficticia"):
+            suyas.setdefault(p["portafolio_id"], []).append(p)
+    salida = []
+    for c in vienen:
+        if c.get("cerrado"):
+            faltan = [] if con_diario else [p for p in cerradas if p.get("portafolio_id") == c["id"]]
+            salida.append(capturas_portafolio.con_copia_de(c, faltan))
+            continue
+        if cerradas and not con_diario:
+            c = {k: v for k, v in c.items() if k != "memoria"}
+        ops = suyas.get(c["id"]) or []
+        if ops or c.get("memoria"):
+            salida.append(capturas_portafolio.con_sus_operaciones(c, ops))
+        else:
+            salida.append(capturas_portafolio.como_nueva(c, capital, precios))
+    return salida
+
+
 def _filas_exportar(elegidas: set[str]) -> dict[str, list[tuple[str, str, str]]]:
     """Filas del CSV de cada parte pedida (sin las que están vacías)."""
     partes: dict[str, list[tuple[str, str, str]]] = {}
@@ -223,7 +268,9 @@ def _filas_exportar(elegidas: set[str]) -> dict[str, list[tuple[str, str, str]]]
                 ("senal", s["id"], _json({k: v for k, v in s.items() if v != ""})) for s in txt.to_dict(orient="records")
             ]
     if "portafolios" in elegidas:
-        partes["portafolios"] = [("portafolio", c["id"], _json(c)) for c in reversed(capturas_portafolio.listar())]
+        partes["portafolios"] = [
+            ("portafolio", c["id"], _json(c)) for c in _portafolios_exportar(elegidas, [f[1] for s in _DE_OPERACIONES for f in partes.get(s) or []])
+        ]
     if "notificaciones" in elegidas:
         partes["notificaciones"] = [
             ("notificacion", datetime.fromtimestamp(n["creada"], TZ_NY).isoformat(timespec="seconds"), _json(n))
@@ -261,7 +308,9 @@ def partes_exportables() -> list[dict]:
         return {"detalle": detalle, "bytes": len(_csv(filas, cabecera=False).encode("utf-8"))}
 
     salida, partes = [], _filas_exportar(set(SECCIONES))
-    guardados = {clave for _, clave, _ in partes.get("portafolios") or []}
+    portafolios = [json.loads(v) for _, _, v in partes.get("portafolios") or []]
+    # Los 🏁 cerrados van siempre enteros: no dependen de qué más se exporte.
+    guardados = {c["id"] for c in portafolios if not c.get("cerrado")}
     for sec, filas in partes.items():
         n, enlazadas = len(filas), 0
         if sec in ("operaciones", "diario"):
@@ -273,6 +322,8 @@ def partes_exportables() -> list[dict]:
         parte = {"id": sec, "etiqueta": SECCIONES[sec], **todo}
         if enlazadas:
             parte["enlazadas"] = enlazadas
+        if sec == "portafolios" and len(guardados) < n:
+            parte["cerrados"] = n - len(guardados)
         if sec in _CON_PERIODO:
             parte["periodos"] = {}
             for p in PERIODOS:
@@ -463,6 +514,9 @@ def _plan_operaciones(datos: dict, actuales: list[dict], capital: float) -> dict
     portafolios = {c["id"] for _, c in _objetos(datos, "portafolio") if capturas_portafolio.valida(c)}
     guardados = capturas_portafolio.ids_guardados()
     portafolios |= {p["portafolio_id"] for p in actuales if p.get("portafolio_id")} if guardados is None else guardados
+    # Si su portafolio ya la cuenta con su copia, enlazar además la que apuntaste a mano la contaría dos veces.
+    recordadas = {(c, i) for c, ids in capturas_portafolio.ids_en_memoria().items() for i in ids}
+    ya_la_cuenta = lambda g: any((p.get("portafolio_id"), i) in recordadas for i, p in g.items())  # noqa: E731
     for raiz, grupo in suyas.items():
         plan = planes["operaciones" if _abierta(grupo) else "diario"]
         plan["total"] += 1
@@ -471,7 +525,7 @@ def _plan_operaciones(datos: dict, actuales: list[dict], capital: float) -> dict
             if iguales := solo_aqui.get(_huella(grupo)):
                 mia = iguales.pop(0)
                 conocidas.update({i: capital_cuenta._usd(p) for i, p in mias[mia].items()})
-                if not _portafolio_de(mias[mia], portafolios) and (con_el := _enlazada(mias[mia], grupo, portafolios)):
+                if not ya_la_cuenta(grupo) and not _portafolio_de(mias[mia], portafolios) and (con_el := _enlazada(mias[mia], grupo, portafolios)):
                     plan["al_dia"][mia] = con_el
                 else:
                     plan["repetidas"].append(ticker)
@@ -809,6 +863,12 @@ def _planes(datos: dict, precios_de: PreciosDe | None = None, secciones: set[str
         planes["senales"] = _plan_senales(datos, SignalHistoryManager.cargar_historial(estricto=True))
     if pide("portafolios"):
         vienen = [c for _, c in _objetos(datos, "portafolio")]
+        # Lo que recuerdan de operaciones que aquí siguen en el Diario no hace falta.
+        aqui = {p["id"] for p in PositionManager.cargar_posiciones()}
+        vienen = [
+            {**c, "memoria": [m for m in c["memoria"] if not (isinstance(m, dict) and m.get("id") in aqui)]} if isinstance(c.get("memoria"), list) else c
+            for c in vienen
+        ]
         planes["portafolios"] = (len(vienen), capturas_portafolio.las_que_faltan(vienen))
         planes["portafolios_archivo"] = vienen
     if pide("notificaciones"):
@@ -897,7 +957,7 @@ def _resumen(planes: dict, datos: dict) -> list[dict]:
         suma(sec, total, len(p["nuevas"]), extra, p["distintas"], p["repetidas"], _avisos_capital(planes, p, suman))
         if suman:
             filas[-1]["suma"] = _resultado(planes, suman)
-        if enlazadas := _enlaces(p["con_portafolio"], {c["id"] for c in planes["portafolios"][1]}):
+        if enlazadas := _enlaces(p["con_portafolio"], {c["id"] for c in planes["portafolios"][1] if not c.get("cerrado")}):
             filas[-1]["enlazadas"] = enlazadas
     if planes["capital"] is not None:
         mio, suyo, n = float(planes["cfg"].get("capital") or 0.0), planes["capital"], planes["cierres_solo_aqui"]
@@ -936,6 +996,8 @@ def _resumen(planes: dict, datos: dict) -> list[dict]:
     recordadas = capturas_portafolio.memoria_que_falta(planes.get("portafolios_archivo") or [])
     suma("portafolios", planes["portafolios"][0], len(planes["portafolios"][1]),
          extra=f"{_plural(recordadas, 'operación borrada que recuerdan', 'operaciones borradas que recuerdan')} y aquí no" if recordadas else "")  # fmt: skip
+    if n := sum(bool(c.get("cerrado")) for c in planes["portafolios"][1]):
+        filas[-1]["cerrados"] = n
     suma("notificaciones", planes["notificaciones"][0], len(planes["notificaciones"][1]))
     orden = list(SECCIONES)
     return sorted(filas, key=lambda f: orden.index(f["id"]))
@@ -971,7 +1033,8 @@ def importar(
     sumar_capital: bool = False,
     modo_favoritos: str = "anadir",
 ) -> dict:
-    """Trae solo esas partes del archivo. `precios_de(tickers)` da los últimos precios (alertas de precio).
+    """Trae solo esas partes del archivo. `precios_de(tickers)` da los últimos precios (alertas de precio y portafolios
+    que llegan sin operaciones, que empiezan ahora).
     `modo_activos` y `modo_favoritos`: «anadir» los del archivo a los de aquí o «reemplazar» los de aquí.
     `sumar_capital`: sumar al de aquí lo que ganaron o perdieron las operaciones que entran (si no se trae el del archivo)."""
     elegidas = {s for s in secciones if s in SECCIONES}
@@ -981,6 +1044,10 @@ def importar(
     with _LOCK:
         # Se comprueba todo el archivo antes de escribir nada.
         planes = _planes(datos, precios_de, elegidas)
+        if "portafolios" in elegidas:
+            con_ellas = {p.get("portafolio_id") for _, p in _objetos(datos, "posicion")} if elegidas & set(_DE_OPERACIONES) else set()
+            nuevos = {f["Ticker"] for c in planes["portafolios"][1] if c["id"] not in con_ellas and not c.get("cerrado") for f in c["filas"]}
+            planes["precios_portafolios"] = precios_de(sorted(nuevos)) if precios_de and nuevos else {}
         if "activos" in planes:
             act = planes["activos"][modo_activos] if "activos" in elegidas else {}
             favoritos = act.get("favoritos") or {}
@@ -1015,11 +1082,8 @@ def importar(
                     SignalHistoryManager.guardar_historial(df if hist.empty else pd.concat([hist, df], ignore_index=True))
                 hecho["senales"] = [s["id"] for s in nuevas]
             if "portafolios" in elegidas:
-                hecho["portafolios"] = capturas_portafolio.importar(planes["portafolios"][1])
                 # Los que ya estaban aquí reciben lo que el archivo recuerda de ellos y aquí no.
                 hecho["memoria_traida"] = capturas_portafolio.juntar_memoria(planes.get("portafolios_archivo") or [])
-            # Uno cerrado no puede tener nada abierto.
-            capturas_portafolio.reabrir(*(p["portafolio_id"] for p in PositionManager.cargar_posiciones() if p.get("portafolio_id") and p["estado"] == "ABIERTA"))
             if "notificaciones" in elegidas:
                 hecho["notificaciones"] = historial_notificaciones.importar(planes["notificaciones"][1])
             if planes.get("chunckies"):
@@ -1028,6 +1092,14 @@ def importar(
                 hecho["chunckies"] = planes["chunckies"]
             claves = _importar_config(planes, hecho)
             capital = float(config_persistencia.cargar_configuracion().get("capital") or 0.0)
+            if "portafolios" in elegidas:
+                # Después de las operaciones y del capital: de ahí sale cómo empieza cada uno.
+                cerradas = [p for p in (_posicion_valida(o) for _, o in _objetos(datos, "posicion")) if p and p["estado"] == "CERRADA"]
+                hecho["portafolios"] = capturas_portafolio.importar(
+                    _portafolios_que_llegan(planes["portafolios"][1], cerradas, "diario" in elegidas, capital, planes["precios_portafolios"])
+                )
+            # Uno cerrado no puede tener nada abierto.
+            capturas_portafolio.reabrir(*(p["portafolio_id"] for p in PositionManager.cargar_posiciones() if p.get("portafolio_id") and p["estado"] == "ABIERTA"))
             ops = hecho["operaciones"].values()
             sumado = round(sum(x["sumado"] for x in ops), 2)
             vuelve = float(planes["cfg"].get("capital") or 0.0) - capital if reemplaza_capital else 0.0

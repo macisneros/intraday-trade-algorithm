@@ -155,8 +155,9 @@ class TestCerrarPortafolio(unittest.TestCase):
         self.assertFalse(any(c.get("cerrado") for c in self.lista()))
 
     def test_viaja_cerrado_y_se_reabre_si_llega_algo_abierto(self):
+        PositionManager.guardar_posiciones([_pos("v", portafolio_id=self.b, **_VENTA)])
         self.cerrar(self.b)
-        solo = exportar_importar.exportar(["portafolios"])
+        solo = exportar_importar.exportar(["diario", "portafolios"])
         capturas_portafolio.borrar(self.b)
         exportar_importar.importar(solo, ["portafolios"], precios_de=lambda t: {})
         self.assertTrue(next(c for c in capturas_portafolio.listar() if c["id"] == self.b).get("cerrado"))
@@ -165,6 +166,44 @@ class TestCerrarPortafolio(unittest.TestCase):
         PositionManager.guardar_posiciones([])
         exportar_importar.importar(con, ["operaciones"], precios_de=lambda t: {})
         self.assertFalse(any(c.get("cerrado") for c in capturas_portafolio.listar()))
+
+    def test_un_cerrado_viaja_entero_aunque_no_vayan_sus_operaciones(self):
+        PositionManager.guardar_posiciones([_pos("v", portafolio_id=self.b, **_VENTA)])
+        self.cerrar(self.b)
+        fila = lambda: self.client.get("/api/posiciones/vista").json()["diario"]["portafolios_cerrados"]  # noqa: E731
+        antes = fila()
+        self.assertIsNotNone(antes[0]["ganancia"])
+        parte = next(p for p in exportar_importar.partes_exportables() if p["id"] == "portafolios")
+        self.assertEqual(parte["cerrados"], 1)
+        solo, junto = exportar_importar.exportar(["portafolios"]), exportar_importar.exportar(["diario", "portafolios"])
+        # Aquí ya está, y sus operaciones siguen en el Diario: nada que traer.
+        self.assertFalse(next(s for s in exportar_importar.analizar(solo)["secciones"] if s["id"] == "portafolios")["cambia"])
+        guardado = next(c for c in capturas_portafolio.listar() if c["id"] == self.b)
+        for texto, partes in ((solo, ["portafolios"]), (junto, ["portafolios"]), (junto, ["diario", "portafolios"])):
+            capturas_portafolio.borrar(self.a, self.b)
+            PositionManager.guardar_posiciones([])
+            exportar_importar.importar(texto, partes, precios_de=lambda t: {})
+            llega = next(c for c in capturas_portafolio.listar() if c["id"] == self.b)
+            self.assertEqual({k: v for k, v in llega.items() if k != "memoria"}, guardado)
+            self.assertEqual(fila(), antes)
+            self.assertFalse(next(c for c in capturas_portafolio.listar() if c["id"] == self.a).get("cerrado"))
+
+    def test_reabrir_uno_importado_no_cuenta_dos_veces_sus_operaciones(self):
+        PositionManager.guardar_posiciones([_pos("v", portafolio_id=self.b, **_VENTA)])
+        self.cerrar(self.b)
+        solo, junto = exportar_importar.exportar(["portafolios"]), exportar_importar.exportar(["diario", "portafolios"])
+        ganado = lambda: sp.ganado(self.b, PositionManager.cargar_posiciones())  # noqa: E731
+        bien = ganado()
+        # Con el Diario vacío y con la misma operación ya apuntada aquí a mano; juntos, o el Diario más tarde.
+        for aqui in ([], [_pos("a_mano", **_VENTA)]):
+            for pasos in ([(junto, ["diario", "portafolios"])], [(solo, ["portafolios"]), (junto, ["diario"])]):
+                capturas_portafolio.borrar(self.b)
+                PositionManager.guardar_posiciones(aqui)
+                for texto, partes in pasos:
+                    exportar_importar.importar(texto, partes, precios_de=lambda t: {})
+                    self.assertEqual(ganado(), bien)
+                self.cerrar(self.b, False)
+                self.assertEqual((ganado(), len(PositionManager.cargar_posiciones())), (bien, 1))
 
     def borrar(self, *ids):
         r = self.client.post("/api/posiciones/cerradas/eliminar", json={"ids": list(ids), "confirmar": True})
@@ -182,7 +221,8 @@ class TestCerrarPortafolio(unittest.TestCase):
         PositionManager.guardar_posiciones([_pos("x", portafolio_id=self.b, **_VENTA)])
         sin = exportar_importar.exportar(["portafolios"])
         self.borrar("x")
-        con = exportar_importar.exportar(["portafolios"])
+        self.assertNotIn("memoria", exportar_importar.exportar(["portafolios"]))
+        con = exportar_importar.exportar(["diario", "portafolios"])
         capturas_portafolio.borrar(self.b)
         exportar_importar.importar(sin, ["portafolios"], precios_de=lambda t: {})
         self.assertEqual(capturas_portafolio.memoria(self.b), [])

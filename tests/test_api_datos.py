@@ -610,6 +610,37 @@ class TestApiDatos(unittest.TestCase):
             PositionManager.guardar_posiciones([_pos("de_a", ticker="ORCL")])
             self.assertNotIn("al día", self._analizar(solo)["operaciones"]["detalle"])
 
+    def test_un_portafolio_llega_con_sus_operaciones_o_como_recien_abierto(self):
+        with self.en("a"):
+            suyo = capturas_portafolio.guardar({**_CAPTURA, "nombre": "Mío"})["id"]
+            capturas_portafolio.cambiar_capital(suyo, 77777.0)
+            PositionManager.guardar_posiciones([_pos("p1", portafolio_id=suyo, marco="4h"), _cerrada("c1", portafolio_id=suyo)])
+            solo = exportar_importar.exportar(["portafolios"])
+            junto = exportar_importar.exportar(["operaciones", "diario", "portafolios"])
+            primera = min(pd.Timestamp(p["entrada_ts"]).timestamp() for p in PositionManager.cargar_posiciones())
+        # Sin sus operaciones no sale nada del dinero de quien lo tenía.
+        self.assertNotIn("77777", solo)
+        self.assertNotIn("capital_antes", solo)
+        # Sin elegirlas al importar es lo mismo que si no vinieran.
+        for nombre, texto in (("b", solo), ("c", junto)):
+            with self.en(nombre):
+                cfg = config_persistencia.cargar_configuracion()
+                cfg["capital"] = 5000.0
+                config_persistencia.guardar_configuracion(cfg)
+                capturas_portafolio.guardar({**_CAPTURA, "nombre": "mío"})
+                antes = datetime.now().timestamp()
+                self._importar(texto, ["portafolios"])
+                c = next(c for c in capturas_portafolio.listar() if c["id"] == suyo)
+                self.assertEqual((c["nombre"], c["capital"], c["filas"][0]["Precio"]), ("Mío 2", 5000.0, 150.0))
+                self.assertGreaterEqual(c["creada"], antes)
+                self.assertNotIn("capital_antes", c)
+                self.assertFalse(exportar_importar.analizar(texto)["secciones"][-1]["cambia"])
+        with self.en("d"):
+            self._importar(junto, ["operaciones", "diario", "portafolios"])
+            c = capturas_portafolio.listar()[0]
+            self.assertEqual((c["id"], c["capital"], c["creada"]), (suyo, 77777.0, primera))
+            self.assertEqual({p["portafolio_id"] for p in PositionManager.cargar_posiciones()}, {suyo})
+
     def test_dice_cuantas_operaciones_son_de_los_portafolios(self):
         """Para avisar si se dejan fuera al llevar o traer los portafolios."""
         with self.en("a"):

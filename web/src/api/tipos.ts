@@ -1488,6 +1488,8 @@ export interface ParteImportable {
   suma?: number;
   /** Solo operaciones: cuántas de las que llegarían son de los portafolios que trae el archivo. */
   enlazadas?: number;
+  /** 🏁 Cuántos de esos portafolios están cerrados: van siempre enteros. */
+  cerrados?: number;
 }
 
 export type ModoActivos = 'anadir' | 'reemplazar';
@@ -1505,6 +1507,8 @@ export interface ParteExportable {
   bytes: number;
   /** Solo operaciones: cuántas son de algún portafolio guardado. */
   enlazadas?: number;
+  /** 🏁 Cuántos de esos portafolios están cerrados: van siempre enteros. */
+  cerrados?: number;
   /** Señales y notificaciones: lo mismo según desde cuándo se exporten. */
   periodos?: Record<PeriodoExportar, { detalle: string; bytes: number }>;
 }

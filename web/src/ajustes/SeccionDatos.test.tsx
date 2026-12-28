@@ -223,20 +223,21 @@ describe('SeccionDatos', () => {
     const parte = (id: string, etiqueta: string, enlazadas?: number) => ({
       id, etiqueta, detalle: 'x', bytes: 10, cambia: true, propuesta: true, ...(enlazadas ? { enlazadas } : {}),
     });
-    const secciones = [parte('operaciones', '📌 Posiciones abiertas', 1), parte('diario', '📒 Diario', 2), parte('portafolios', '💾 Portafolios guardados')];
+    const secciones = [parte('operaciones', '📌 Posiciones abiertas', 1), parte('diario', '📒 Diario', 2), { ...parte('portafolios', '💾 Portafolios guardados'), cerrados: 2 }];
     montar({
       '/api/datos/partes': { cuerpo: { nombre: 'w', secciones } },
       '/api/datos/analizar': { cuerpo: { ...ANALISIS, secciones } },
     });
     const pulsar = (name: RegExp) => fireEvent.click(screen.getByRole('checkbox', { name }));
-    const aviso = () => screen.queryByText(/de estos portafolios/)?.textContent;
+    const aviso = () => screen.queryByText(/de estos portafolios|como nuevos/)?.textContent;
     const probar = () => {
       expect(aviso()).toBeUndefined();
       pulsar(/Posiciones/);
       expect(aviso()).toContain('1 operación de estos portafolios no va incluida');
       expect(aviso()).toContain('marca «📌 Posiciones abiertas».');
       pulsar(/Diario/);
-      expect(aviso()).toContain('3 operaciones de estos portafolios no van incluidas');
+      expect(aviso()).toContain('Irán como nuevos, sin operaciones, ganancias ni capital.');
+      expect(screen.getByText(/Los 2 cerrados van cerrados/)).toBeInTheDocument();
       expect(aviso()).toContain('«📌 Posiciones abiertas» y «📒 Diario»');
       // Sin los portafolios no hay nada que avisar.
       pulsar(/Portafolios/);

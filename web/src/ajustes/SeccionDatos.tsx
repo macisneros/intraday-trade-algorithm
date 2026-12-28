@@ -175,11 +175,16 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
       : [];
   const capitalActual = consulta?.tipo === 'importar' ? consulta.analisis.capital.actual : 0;
   const capitalFinal = capitalActual + conCierres.reduce((t, s) => t + (s.suma ?? 0), 0);
-  // Un portafolio sin sus operaciones sale como si no hubieras comprado nada.
-  const sinIr =
+  // Un portafolio va con sus operaciones y se recalcula con ellas; sin ninguna, va como recién abierto.
+  const conOperaciones =
     consulta && elegidas.includes('portafolios')
-      ? (consulta.tipo === 'exportar' ? consulta.partes : consulta.analisis.secciones).filter((s) => s.enlazadas && !elegidas.includes(s.id))
+      ? (consulta.tipo === 'exportar' ? consulta.partes : consulta.analisis.secciones).filter((s) => s.enlazadas)
       : [];
+  const sinIr = conOperaciones.filter((s) => !elegidas.includes(s.id));
+  const comoNuevos = sinIr.length === conOperaciones.length;
+  const partesArchivo: { id: string; cerrados?: number }[] = !consulta ? [] : consulta.tipo === 'exportar' ? consulta.partes : consulta.analisis.secciones;
+  // Los cerrados llevan dentro sus operaciones: se dice si el Diario, donde se verían, no va.
+  const nCerrados = elegidas.includes('portafolios') && !elegidas.includes('diario') ? (partesArchivo.find((s) => s.id === 'portafolios')?.cerrados ?? 0) : 0;
   const nSinIr = sinIr.reduce((t, s) => t + (s.enlazadas ?? 0), 0);
   const disponibles = opciones.filter((o) => o.disponible).map((o) => o.id);
   const total =
@@ -307,9 +312,16 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
                     />
                   )}
                   {o.id === 'portafolios' && nSinIr > 0 && (
-                    <Text size="xs" c="orange" mt={4} ml={32}>
-                      ⚠️ {nSinIr === 1 ? '1 operación de estos portafolios no va incluida' : `${nSinIr} operaciones de estos portafolios no van incluidas`}: «Qué hacer» te
-                      pedirá comprar otra vez. Para incluirlas, marca {sinIr.map((s) => `«${s.etiqueta}»`).join(' y ')}.
+                    <Text size="xs" c={comoNuevos ? 'dimmed' : 'orange'} mt={4} ml={32}>
+                      {comoNuevos
+                        ? 'Irán como nuevos, sin operaciones, ganancias ni capital. Para que vayan con su historia, marca '
+                        : `⚠️ ${nSinIr === 1 ? '1 operación de estos portafolios no va incluida' : `${nSinIr} operaciones de estos portafolios no van incluidas`}: sus cuentas quedarán a medias. Para incluirlas, marca `}
+                      {sinIr.map((s) => `«${s.etiqueta}»`).join(' y ')}.
+                    </Text>
+                  )}
+                  {o.id === 'portafolios' && nCerrados > 0 && (
+                    <Text size="xs" c="dimmed" mt={4} ml={32}>
+                      🏁 {nCerrados === 1 ? 'El cerrado va cerrado' : `Los ${nCerrados} cerrados van cerrados`}, con sus operaciones, su resultado y su capital.
                     </Text>
                   )}
                   {o.id === conCierres.at(-1)?.id && (

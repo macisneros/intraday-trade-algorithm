@@ -726,6 +726,10 @@ def valida(c: dict) -> bool:
     return _normalizar(c) is not None
 
 
+def normalizar(c: dict) -> dict | None:
+    return _normalizar(c)
+
+
 def las_que_faltan(capturas: list[dict]) -> list[dict]:
     """De estas capturas de otra instancia, las que no están aquí (y son válidas)."""
     vistas = {c["id"] for c in listar()}
@@ -736,13 +740,74 @@ def las_que_faltan(capturas: list[dict]) -> list[dict]:
     return list(nuevas.values())
 
 
+# Lo que un portafolio lleva apuntado de su historia o del dinero de quien lo tenía.
+_DE_SU_HISTORIA = ("capital_antes", "cerrado", "resultado", "memoria", "avisar")
+_DINERO_FILAS = ("Precio", "Acciones", "Inversión $", "SL", "TP", "Riesgo $")
+_DINERO_OPTIMO = ("Monto $", "Acciones")
+
+
+def como_nueva(c: dict, capital: float | None = None, precios: dict[str, float] | None = None) -> dict:
+    """La captura como recién abierta: sus activos, pesos, método, partes y estrategia de entrada, sin nada de lo que pasó con
+    ella ni del dinero de quien la tenía. Empieza ahora, con ese capital y esos precios."""
+    precios = precios or {}
+    sin = lambda d, claves: {k: v for k, v in d.items() if k not in claves}  # noqa: E731
+    n = {**sin(c, _DE_SU_HISTORIA), "creada": time.time(), "capital": _capital(capital), "gestion": None, "gestion_activa": False}
+    n["filas"] = [{**sin(f, _DINERO_FILAS), "Precio": _numero(precios.get(f["Ticker"]))} for f in c["filas"]]
+    if o := c.get("optimizacion"):
+        r = o["resultado"]
+        n["optimizacion"] = {
+            **sin(o, ("partes_desde", "vuelve_desde")),
+            "resultado": {
+                **r,
+                "columnas": [k for k in r["columnas"] if k not in _DINERO_OPTIMO],
+                "filas": [sin(f, _DINERO_OPTIMO) for f in r["filas"]],
+            },
+        }
+    if e := c.get("entrada"):
+        activos = {t: {**a, "cambios": []} for t, a in (e.get("activos") or {}).items()}
+        n["entrada"] = {**e, "cambios": [], **({"activos": activos} if "activos" in e else {})}
+    return n
+
+
+def _ts(p: dict) -> float | None:
+    try:
+        t = datetime.fromisoformat(str(p.get("entrada_ts")))
+        return (t if t.tzinfo else t.replace(tzinfo=_TZ_NY)).timestamp()
+    except ValueError:
+        return None
+
+
+def con_sus_operaciones(c: dict, suyas: list[dict]) -> dict:
+    """La captura que llega con operaciones: cuenta desde la primera de ellas (lo ganado sale siempre de sus operaciones)."""
+    primera = min((t for t in map(_ts, [*suyas, *(c.get("memoria") or [])]) if t is not None), default=c["creada"])
+    if primera == c["creada"]:
+        return c
+    # El precio apuntado era el del día en que se guardó: sin él vale el cierre del día en que empieza.
+    return {**c, "creada": primera, "filas": [{k: v for k, v in f.items() if k != "Precio"} for f in c["filas"]]}
+
+
+def con_copia_de(c: dict, suyas: list[dict]) -> dict:
+    """🏁 El portafolio cerrado con una copia de sus operaciones en su memoria, para que llegue entero aunque ellas no viajen."""
+    return {**c, **_memoria([*suyas, *(c.get("memoria") or [])])}
+
+
+def _sin_repetir(nombre: str, usados: set[str]) -> str:
+    libre, n = nombre, 2
+    while libre and libre.casefold() in usados:
+        libre, n = f"{nombre[: MAX_NOMBRE - len(str(n)) - 1].strip()} {n}", n + 1
+    return libre
+
+
 def importar(capturas: list[dict]) -> list[str]:
-    """Añade capturas de otra instancia y devuelve sus ids."""
+    """Añade capturas de otra instancia y devuelve sus ids. Si aquí hay otra con el mismo nombre, le pone un número."""
     if not capturas:
         return []
+    usados = {n.casefold() for c in listar() for n in (c.get("nombre") or "", nombre_defecto(c)) if n}
     try:
         with closing(_conectar()) as con, con:
             for c in capturas:
+                c = {**c, "nombre": _sin_repetir(c.get("nombre") or "", usados)}
+                usados.add(c["nombre"].casefold())
                 _insertar(con, c)
         return [c["id"] for c in capturas]
     except _ERRORES:
