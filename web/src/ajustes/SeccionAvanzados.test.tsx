@@ -203,4 +203,28 @@ describe('🔧 Ajustes Avanzados', () => {
     await waitFor(() => expect(puts).toHaveLength(1));
     expect(puts[0].avanzados).toEqual({ rvol_min_senal: 1.15 });
   });
+
+  it('«Ignorar saltos entre sesiones en indicadores» solo sale en 5m–1h, sigue al maestro y se guarda', async () => {
+    servidor['5m'].chasing_chop_activo = false;
+    servidor['5m'].ignorar_saltos_indicadores = false;
+    const { user, marcos } = await abrir();
+    const casilla = screen.getByLabelText('Ignorar saltos entre sesiones en indicadores');
+    expect(casilla).toBeDisabled();
+
+    await user.click(screen.getByLabelText('Activar mercado lateral, anti-chasing y saltos'));
+    expect(casilla).toBeEnabled();
+    await user.click(casilla);
+    await guardar(user);
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0].avanzados).toEqual({
+      chasing_chop_activo: true,
+      ignorar_saltos_indicadores: true,
+    });
+
+    await user.click(within(marcos).getByText('1h'));
+    await waitFor(() => expect(screen.getByLabelText('Ignorar saltos entre sesiones en indicadores')).toBeInTheDocument());
+
+    await user.click(within(marcos).getByText('4h'));
+    await waitFor(() => expect(screen.queryByLabelText('Ignorar saltos entre sesiones en indicadores')).toBeNull());
+  });
 });

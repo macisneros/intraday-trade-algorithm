@@ -674,6 +674,9 @@ class MarketDataService:
             etiqueta_neutral_lateral=params.get(
                 "etiqueta_neutral_lateral", getattr(config, "ETIQUETA_NEUTRAL_LATERAL", False)
             ),
+            ignorar_saltos_indicadores=params.get(
+                "ignorar_saltos_indicadores", getattr(config, "IGNORAR_SALTOS_INDICADORES", False)
+            ),
             desac_salida_personalizada_activa=params.get(
                 "desac_salida_personalizada_activa", False
             ),

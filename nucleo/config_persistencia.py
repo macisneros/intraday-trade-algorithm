@@ -308,13 +308,19 @@ def configuracion_desde_mapa(mapa: dict[str, str]) -> dict:
         cfg["filtro_regimen_chop"] = _parsear_bool(
             mapa["filtro_regimen_chop"], cfg["filtro_regimen_chop"]
         )
+    if "ignorar_saltos_indicadores" in mapa:
+        cfg["ignorar_saltos_indicadores"] = _parsear_bool(
+            mapa["ignorar_saltos_indicadores"], cfg["ignorar_saltos_indicadores"]
+        )
     if "chasing_chop_activo" in mapa:
         cfg["chasing_chop_activo"] = _parsear_bool(
             mapa["chasing_chop_activo"], cfg["chasing_chop_activo"]
         )
     else:
         cfg["chasing_chop_activo"] = bool(
-            cfg["filtro_anti_chasing"] or cfg["filtro_regimen_chop"]
+            cfg["filtro_anti_chasing"]
+            or cfg["filtro_regimen_chop"]
+            or cfg["ignorar_saltos_indicadores"]
         )
     if "mult_estructura_activo" in mapa:
         mult_est_leg = _parsear_bool(
@@ -1692,7 +1698,7 @@ def filas_configuracion(params: dict, efectos: bool = True, *, session_state=Non
                 "parametro": _k_conf,
                 "valor": str(bool(params.get(f"{_k_conf}_guardado", params.get(_k_conf, ss.get(f"chk_{_k_conf}", ss.get(f"mem_{_k_conf}", False)))))),
             }
-            for _k_conf in ("confirmacion_senales_activa", "confirmacion_entrada_activa", "confirmacion_quiebre_activa", "etiqueta_neutral_lateral", "histeresis_activa")
+            for _k_conf in ("confirmacion_senales_activa", "confirmacion_entrada_activa", "confirmacion_quiebre_activa", "etiqueta_neutral_lateral", "ignorar_saltos_indicadores", "histeresis_activa")
         ],
         {
             "parametro": "histeresis_umbral_mantener",

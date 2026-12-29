@@ -319,6 +319,9 @@ def _valores_por_defecto() -> dict:
         "etiqueta_neutral_lateral": bool(
             getattr(config, "ETIQUETA_NEUTRAL_LATERAL", False)
         ),
+        "ignorar_saltos_indicadores": bool(
+            getattr(config, "IGNORAR_SALTOS_INDICADORES", False)
+        ),
         "histeresis_activa": bool(getattr(config, "HISTERESIS_ACTIVA", False)),
         "histeresis_umbral_mantener": float(
             getattr(config, "HISTERESIS_UMBRAL_MANTENER", 4.0)
@@ -344,6 +347,7 @@ def _valores_por_defecto() -> dict:
         "chasing_chop_activo": bool(
             getattr(config, "FILTRO_ANTI_CHASING", True)
             or getattr(config, "FILTRO_REGIMEN_CHOP", True)
+            or getattr(config, "IGNORAR_SALTOS_INDICADORES", False)
         ),
         "filtro_anti_chasing": bool(getattr(config, "FILTRO_ANTI_CHASING", True)),
         "max_ext_vwap_atr": float(getattr(config, "MAX_EXT_VWAP_ATR", 2.50)),

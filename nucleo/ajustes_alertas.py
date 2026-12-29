@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-from nucleo import config_persistencia, motor_estado, ntfy_estado, pares
+from nucleo import config_persistencia, motor_estado, ntfy_estado, pares, saltos
 
 _TZ_NY = ZoneInfo("America/New_York")
 CONDICIONES_VALIDAS = (">=", "<=")
@@ -103,7 +103,7 @@ def _precio(precio: float, ticker: str) -> str:
 
 
 def obtener_niveles_rapidos(
-    paquete: dict | None, ticker: str, marco: str, precio_actual: float | None
+    paquete: dict | None, ticker: str, marco: str, precio_actual: float | None, cfg: dict | None = None
 ) -> list[dict]:
     """Niveles clave (Máx/Mín/Cierre ayer, PM, semanal) + VWAP/EMA9/EMA21 para alertas en 1 clic."""
     if precio_actual is None or not np.isfinite(precio_actual) or precio_actual <= 0.0:
@@ -137,6 +137,7 @@ def obtener_niveles_rapidos(
                 break
 
     if isinstance(df_m, pd.DataFrame) and not df_m.empty:
+        df_m = saltos.velas(df_m, saltos.activo(cfg, marco_str))
         etq_vwap = "Ref Vol (20)" if marco_str in ("4h", "1D", "1W") else "VWAP"
         for col, nombre in (("VWAP", etq_vwap), ("EMA_9", "EMA 9"), ("EMA_21", "EMA 21")):
             if col in df_m.columns:
@@ -180,7 +181,7 @@ def estado_alertas(cfg: dict, paquete: dict | None, *, ticker: str | None = None
         opciones.append(tk_sel)
 
     precio_sel = obtener_ultimo_precio(paquete, tk_sel)
-    niveles = obtener_niveles_rapidos(paquete, tk_sel, marco, precio_sel)
+    niveles = obtener_niveles_rapidos(paquete, tk_sel, marco, precio_sel, cfg)
     foto = motor_estado.leer_foto_config() or {}
     pausadas = [str(x) for x in (foto.get("alertas_pausadas_ids") or [])]
 

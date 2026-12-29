@@ -111,7 +111,9 @@ def texto_ajustes_avanzados(av_obj: dict) -> str:
         + (f" (máx. {av_obj.get('max_ext_vwap_atr')}× ATR)" if av_obj.get("filtro_anti_chasing") else "")
         + f"\n- **Bloquear lateral / Calidad vela:** "
         f"{'Sí' if av_obj.get('filtro_regimen_chop') else 'No'} / "
-        f"{'Sí' if av_obj.get('filtro_calidad_vela') else 'No'}\n"
+        f"{'Sí' if av_obj.get('filtro_calidad_vela') else 'No'}"
+        + (" · **Ignorar saltos:** Sí" if av_obj.get("ignorar_saltos_indicadores") else "")
+        + "\n"
         f"- **Moduladores Confluencia:** "
         f"Régimen={'Sí' if av_obj.get('mod_confluencia_regimen', av_obj.get('mult_estructura_activo', True)) else 'No'} · "
         f"Setup={'Sí' if av_obj.get('mod_confluencia_setup', av_obj.get('mult_estructura_activo', True)) else 'No'} · "

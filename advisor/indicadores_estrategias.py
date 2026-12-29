@@ -44,8 +44,7 @@ class IndicadoresEstrategiasMixin:
             return "TENDENCIA"
         return "TRANSICIÓN"
 
-    @staticmethod
-    def _asegurar_indicadores(df: pd.DataFrame) -> pd.DataFrame:
+    def _asegurar_indicadores(self, df: pd.DataFrame) -> pd.DataFrame:
         data = df.copy()
         close = data["Close"].astype(float)
         high = data["High"].astype(float)
@@ -263,6 +262,11 @@ class IndicadoresEstrategiasMixin:
             cambio_neto_10 = (close - close.shift(10)).abs()
             volatilidad_10 = close.diff().abs().rolling(10, min_periods=5).sum().replace(0, np.nan)
             data["ER_10"] = (cambio_neto_10 / volatilidad_10).clip(lower=0.0, upper=1.0).fillna(0.5)
+
+        if bool(getattr(self, "ignorar_saltos_indicadores", False)):
+            from market_data import YFinanceMultiTimeframeHandler
+
+            data = YFinanceMultiTimeframeHandler.aplicar_indicadores_sin_saltos(data)
 
         return data
 
@@ -541,7 +545,7 @@ class IndicadoresEstrategiasMixin:
             "Plus_DI": round(plus_di, 1),
             "Minus_DI": round(minus_di, 1),
             "CMF_Val": round(cmf, 3),
-            "ATR": round(atr_val, 12 if clase else 4),
+            "ATR": round(float(ultima.get("ATR", atr_val)), 12 if clase else 4),
             "Ext_ATR": round(ext_vwap_atr, 2),
             "Ext_Sigma": round(ext_vwap_sigma, 2),
             "VWAP_Std": round(vwap_std, 12 if clase else 4),

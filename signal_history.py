@@ -723,6 +723,7 @@ class SignalHistoryManager:
         conf_qb_on = bool(params.get("confirmacion_quiebre_activa", False))
         conf_qb_velas = int(params.get("confirmacion_quiebre_velas", 2))
         etq_lateral = bool(params.get("etiqueta_neutral_lateral", False))
+        ignorar_saltos = bool(params.get("ignorar_saltos_indicadores", False)) and marco_str in ("5m", "15m", "1h")
         histeresis_on = bool(params.get("histeresis_activa", False))
         histeresis_umb = round(float(params.get("histeresis_umbral_mantener", 4.0)), 2)
         desac_sal_on = bool(params.get("desac_salida_personalizada_activa", False))
@@ -751,6 +752,8 @@ class SignalHistoryManager:
             filtros_on.append(f"Chasing({max_ext:g})")
         if filtro_chop:
             filtros_on.append("Chop")
+        if ignorar_saltos:
+            filtros_on.append("SinSaltos")
         mods_conf: list[str] = []
         if mod_reg:
             mods_conf.append("Rég")
@@ -820,6 +823,9 @@ class SignalHistoryManager:
                 "filtro_anti_chasing": anti_chasing,
                 "max_ext_vwap_atr": max_ext,
                 "filtro_regimen_chop": filtro_chop,
+                # Solo se anota cuando está activo en intradía: las señales grabadas antes
+                # siguen coincidiendo con la configuración "desactivada".
+                **({"ignorar_saltos_indicadores": True} if ignorar_saltos else {}),
                 "mod_confluencia_regimen": mod_reg,
                 "mod_confluencia_setup": mod_setup,
                 "mod_confluencia_rvol": mod_rvol,

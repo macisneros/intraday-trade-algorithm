@@ -119,6 +119,7 @@ export function SeccionAvanzados({
   const confOn = b('confirmacion_senales_activa');
   const histOn = confOn && !desacOn;
   const es5m = marco === '5m';
+  const esIntradia = marco === '5m' || marco === '15m' || marco === '1h';
   const sumaPesos = num(v.peso_estrategias, 0.5) + num(v.peso_indicadores, 0.3) + num(v.peso_flujo, 0.2);
   const marcosMtf = (v.marcos_consenso_mtf as string[] | undefined) ?? [];
   const umbConf = num(v.desac_umbral_confluencia_salida, 2);
@@ -161,8 +162,8 @@ export function SeccionAvanzados({
       {numero('rvol_min_ruptura', 'RVOL Mínimo para Ruptura', 0.8, 4, 0.05, 1.25, !combOn)}
       {numero('rango_orb_min_pct', 'Rango ORB Mínimo (%)', 0.05, 1.5, 0.05, 0.25, !combOn)}
 
-      <Titulo>Mercado lateral y anti-chasing</Titulo>
-      {sw('chasing_chop_activo', 'Activar mercado lateral y anti-chasing', 'Habilita o deshabilita en bloque el bloqueo de rupturas en mercado lateral (CHOP) y el filtro anti-chasing (extensión VWAP).')}
+      <Titulo>Mercado lateral, anti-chasing y saltos</Titulo>
+      {sw('chasing_chop_activo', 'Activar mercado lateral, anti-chasing y saltos', 'Habilita o deshabilita en bloque el bloqueo de rupturas en mercado lateral (CHOP), el filtro anti-chasing (extensión VWAP) y la limpieza de saltos entre sesiones en indicadores.')}
       {chk('filtro_regimen_chop', 'Bloquear rupturas en mercado lateral', 'Evita falsas rupturas cuando el Choppiness Index indica mercado lateral (permite liberaciones reales de TTM Squeeze).', !chopOn)}
       {chk('filtro_anti_chasing', 'Activar filtro anti-chasing (extensión VWAP)', 'Evita entrar tarde marcando ESPERAR (EXTENDIDO) cuando el precio se aleja demasiado del VWAP.', !chopOn)}
       {numero('max_ext_vwap_atr', 'Máx. extensión sobre VWAP (× ATR)', 1, 5, 0.25, 2.5, !(chopOn && b('filtro_anti_chasing')))}
@@ -172,6 +173,14 @@ export function SeccionAvanzados({
         "Cuando no hay señal y el régimen es LATERAL (CHOP alto / ADX bajo), el veredicto muestra 'ESPERAR / NEUTRAL (LATERAL)': la falta de dirección viene del mercado. Cuenta como NEUTRAL en posiciones y alertas.",
         !chopOn,
       )}
+      {esIntradia
+        ? chk(
+            'ignorar_saltos_indicadores',
+            'Ignorar saltos entre sesiones en indicadores',
+            'Calcula las EMA, SuperTrend, RSI, ADX, Bollinger, Squeeze, CHOP, ER y la distancia al VWAP como si el precio no hubiera saltado con la bolsa cerrada, también en las líneas del Gráfico. El Stop, las acciones y la Prob. Éxito siguen midiéndose con el ATR de siempre. No toca el VWAP ni las criptos, y sin salto no cambia nada.',
+            !chopOn,
+          )
+        : null}
 
       <Titulo>Moduladores de Confluencia (y Sesgo)</Titulo>
       {sw('moduladores_confluencia_activos', 'Activar moduladores de Confluencia', 'Habilita o deshabilita en bloque los 4 moduladores que ajustan Confluencia y Sesgo.')}

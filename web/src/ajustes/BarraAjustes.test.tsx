@@ -40,6 +40,7 @@ const AVANZADOS = (marco: string) => ({
     filtro_anti_chasing: true,
     max_ext_vwap_atr: 2.5,
     etiqueta_neutral_lateral: false,
+    ignorar_saltos_indicadores: false,
     moduladores_confluencia_activos: true,
     mod_confluencia_regimen: true,
     mod_confluencia_setup: true,

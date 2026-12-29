@@ -482,6 +482,8 @@ def construir_tabla_ejecucion(
         if isinstance(cap_info_tab1, dict)
         else None
     )
+    from nucleo import saltos
+
     if cuadro_est.empty:
         return {
             "df_ejecucion": df_ejecucion,
@@ -588,7 +590,10 @@ def construir_tabla_ejecucion(
                 "acciones": acc_val,
                 "atr": atr_fila,
                 "vwap": ee.ultimo_valor(df_m_fila, "VWAP"),
-                "ema9": ee.ultimo_valor(df_m_fila, "EMA_9"),
+                "ema9": ee.ultimo_valor(
+                    saltos.velas(df_m_fila, marco_activo in saltos.MARCOS and bool(params.get("ignorar_saltos_indicadores"))),
+                    "EMA_9",
+                ),
             }
             tp_entrada[idx_fila] = calc_vivo.get("tp")
             df_ejecucion.at[idx_fila, "SL"] = pares.texto(calc_vivo['sl'], tk_fila)
@@ -719,6 +724,9 @@ def construir_tabla_ejecucion(
                 por_partes=bool(params.get("entrada_por_partes", True)),
                 mercado=macro_automatico.motivo_cautela(regimen_auto, direccion_e),
                 evento=eventos_macro.motivo_cautela(params, str(fila_c.get("Ticker", ""))),
+                salto=saltos.motivo_cautela(
+                    (datos_mtf or {}).get(str(fila_c.get("Ticker", "")).strip().upper()), marco_activo, str(fila_c.get("Ticker", ""))
+                ),
                 resultados=str(
                     (resultados_proximos or {}).get(str(fila_c.get("Ticker", "")).strip().upper(), {}).get("cuando", "")
                 ),
