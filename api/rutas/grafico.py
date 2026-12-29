@@ -277,6 +277,28 @@ def obtener_grafico(
             disponible=False, motivo=f"No hay datos disponibles para graficar {tk} en el marco {marco_norm}.", **base
         )
 
+    foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
+    params_cfg = (foto.get("params") if isinstance(foto, dict) else None) or {}
+    params_eff = dict(params_cfg) if isinstance(params_cfg, dict) else {}
+    estado_ui_eff: dict = {}
+    sel_marco = None
+    if isinstance(foto, dict) and isinstance(params_cfg, dict):
+        try:
+            sel_marco = _params_de_marco(dict(params_cfg), foto, marco_norm)
+            if sel_marco is not None:
+                params_m_pre, estado_ui_pre = sel_marco
+                estado_ui_eff = dict(estado_ui_pre or {})
+                if en_replay and replay_ts_iso:
+                    params_m_pre = {**params_m_pre, "modo_replay": True, "replay_ts_iso": replay_ts_iso}
+                params_eff = params_m_pre
+        except Exception:
+            sel_marco = None
+
+    if not es_swing and bool(params_eff.get("ignorar_saltos_indicadores", False)):
+        from market_data import YFinanceMultiTimeframeHandler
+
+        df = YFinanceMultiTimeframeHandler.aplicar_indicadores_sin_saltos(df)
+
     df = df.tail(MAX_VELAS)
 
     # Sesiones disponibles y horas por sesión (para selector Desde/Hasta sesión y hora).
@@ -381,24 +403,13 @@ def obtener_grafico(
     periodo = _PERIODO_SEG.get(marco_norm)
 
     # Paneles opcionales (votos por vela / confluencia EMA) y avisos cerrables.
-    foto = leer_con_reintento(motor_estado.leer_foto_config, por_defecto=None)
-    params_cfg = (foto.get("params") if isinstance(foto, dict) else None) or {}
-    params_eff = dict(params_cfg) if isinstance(params_cfg, dict) else {}
-    estado_ui_eff: dict = {}
     cuadro_est: pd.DataFrame | None = None
     advisor_activo = None
-    if isinstance(foto, dict) and isinstance(params_cfg, dict):
+    if isinstance(foto, dict) and sel_marco is not None:
         try:
-            sel = _params_de_marco(dict(params_cfg), foto, marco_norm)
-            if sel is not None:
-                params_m, estado_ui = sel
-                estado_ui_eff = dict(estado_ui or {})
-                if en_replay and replay_ts_iso:
-                    params_m = {**params_m, "modo_replay": True, "replay_ts_iso": replay_ts_iso}
-                params_eff = params_m
-                advisor_activo, _, cuadro_est, _ = _tableros_de_marco(
-                    paquete, foto, params_m, estado_ui, datos_mtf, marco_norm
-                )
+            advisor_activo, _, cuadro_est, _ = _tableros_de_marco(
+                paquete, foto, params_eff, estado_ui_eff, datos_mtf, marco_norm
+            )
         except Exception:
             cuadro_est = None
             advisor_activo = None
@@ -424,6 +435,7 @@ def obtener_grafico(
                     "rvol_min_ruptura": float(params_eff.get("rvol_min_ruptura", 1.25)),
                     "rango_orb_min_pct": float(params_eff.get("rango_orb_min_pct", 0.25)),
                     "filtro_calidad_vela": bool(params_eff.get("filtro_calidad_vela", True)),
+                    "ignorar_saltos_indicadores": bool(params_eff.get("ignorar_saltos_indicadores", False)),
                 }
                 if params_eff.get("umbral_veredicto") is not None:
                     adv_kwargs["umbral_veredicto"] = float(params_eff["umbral_veredicto"])

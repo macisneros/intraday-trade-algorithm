@@ -118,13 +118,14 @@ SECCIONES_PRESET: dict[str, dict] = {
         ),
     },
     "chasing_chop": {
-        "etiqueta": "🛡️ Mercado lateral y anti-chasing",
+        "etiqueta": "🛡️ Mercado lateral, anti-chasing y saltos",
         "claves": (
             "chasing_chop_activo",
             "filtro_anti_chasing",
             "max_ext_vwap_atr",
             "filtro_regimen_chop",
             "etiqueta_neutral_lateral",
+            "ignorar_saltos_indicadores",
         ),
     },
     "moduladores": {
@@ -307,7 +308,7 @@ SECCIONES_CHECKBOX_HABILITAR: dict[str, dict] = {
         "claves_params": ("chasing_chop_activo",),
         "claves_ss": ("chk_chasing_chop_activo",),
         "activar_parche": {"chasing_chop_activo": True},
-        "nombre_check": "Activar mercado lateral y anti-chasing",
+        "nombre_check": "Activar mercado lateral, anti-chasing y saltos",
     },
     "moduladores": {
         "claves_params": ("moduladores_confluencia_activos",),
@@ -538,6 +539,7 @@ class PresetManager:
                     )
                 elif clave in (
                     "etiqueta_neutral_lateral",
+                    "ignorar_saltos_indicadores",
                     "confirmacion_entrada_activa",
                     "confirmacion_quiebre_activa",
                     "histeresis_activa",

@@ -65,6 +65,7 @@ MAX_EXT_VWAP_ATR = 2.50          # Máxima distancia permitida |Close - VWAP| / 
 
 # Filtros de Régimen de Mercado y Calidad de Vela (Fase 2)
 FILTRO_REGIMEN_CHOP = True       # Bloquea rupturas en mercado lateral/chop (salvo liberación de Squeeze)
+IGNORAR_SALTOS_INDICADORES = False  # En 5m/15m/1h, descuenta saltos entre sesiones en ATR, SuperTrend, RSI, ADX, CHOP y ER
 FILTRO_CALIDAD_VELA = True       # Bloquea entradas contra velas con mecha de rechazo dominante
 
 # Moduladores seleccionables de Confluencia y Sesgo (además de MTF y Contexto Macro)

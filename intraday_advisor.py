@@ -150,6 +150,9 @@ class MultiTimeframeIntradayAdvisor(
         etiqueta_neutral_lateral: bool = getattr(
             config, "ETIQUETA_NEUTRAL_LATERAL", False
         ),
+        ignorar_saltos_indicadores: bool = getattr(
+            config, "IGNORAR_SALTOS_INDICADORES", False
+        ),
         histeresis_activa: bool = getattr(config, "HISTERESIS_ACTIVA", False),
         histeresis_umbral_mantener: float = getattr(
             config, "HISTERESIS_UMBRAL_MANTENER", 4.0
@@ -365,6 +368,7 @@ class MultiTimeframeIntradayAdvisor(
         self.confirmacion_quiebre_activa = bool(confirmacion_quiebre_activa)
         self.confirmacion_quiebre_velas = int(np.clip(int(confirmacion_quiebre_velas), 2, 5))
         self.etiqueta_neutral_lateral = bool(etiqueta_neutral_lateral)
+        self.ignorar_saltos_indicadores = bool(ignorar_saltos_indicadores)
         self.histeresis_activa = bool(histeresis_activa)
         self.histeresis_umbral_mantener = float(
             np.clip(float(histeresis_umbral_mantener), 1.0, 9.5)
@@ -794,6 +798,8 @@ class MultiTimeframeIntradayAdvisor(
         if clase == pares.DIVISA:  # Yahoo no da su volumen: no puede frenar la señal ni reforzarla.
             otro.filtros_combustible_activos = False
             otro.mod_confluencia_rvol = False
+        if clase == pares.CRIPTO:
+            otro.ignorar_saltos_indicadores = False
         # 🧮 Lo que su confluencia calcula de otra forma (`pares.confluencia`).
         cfg = pares.confluencia(clase)
         otro.ruptura_por_canal = cfg["ruptura_canal"]

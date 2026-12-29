@@ -27,12 +27,13 @@ CAMPOS: dict[str, tuple] = {
     "rvol_min_senal": ("float", 0.5, 3.0, 0.05),
     "rvol_min_ruptura": ("float", 0.8, 4.0, 0.05),
     "rango_orb_min_pct": ("float", 0.05, 1.5, 0.05),
-    # Mercado lateral y anti-chasing
+    # Mercado lateral, anti-chasing y saltos
     "chasing_chop_activo": ("bool",),
     "filtro_regimen_chop": ("bool",),
     "filtro_anti_chasing": ("bool",),
     "max_ext_vwap_atr": ("float", 1.0, 5.0, 0.25),
     "etiqueta_neutral_lateral": ("bool",),
+    "ignorar_saltos_indicadores": ("bool",),
     # Moduladores de Confluencia (y Sesgo)
     "moduladores_confluencia_activos": ("bool",),
     "mod_confluencia_regimen": ("bool",),
@@ -95,6 +96,7 @@ DEFECTOS: dict = {
     "filtro_anti_chasing": True,
     "max_ext_vwap_atr": 2.5,
     "etiqueta_neutral_lateral": False,
+    "ignorar_saltos_indicadores": False,
     "mod_confluencia_regimen": True,
     "mod_confluencia_setup": True,
     "mod_confluencia_rvol": True,
@@ -141,6 +143,7 @@ _CON_MAESTRO = {
     "filtro_regimen_chop": "chasing_chop_activo",
     "filtro_anti_chasing": "chasing_chop_activo",
     "etiqueta_neutral_lateral": "chasing_chop_activo",
+    "ignorar_saltos_indicadores": "chasing_chop_activo",
     "mod_confluencia_regimen": "moduladores_confluencia_activos",
     "mod_confluencia_setup": "moduladores_confluencia_activos",
     "mod_confluencia_rvol": "moduladores_confluencia_activos",
@@ -216,7 +219,10 @@ def validar(cambios: dict | None) -> dict:
 def _maestros_por_defecto(v: dict) -> dict:
     """Interruptores maestros sin valor guardado: encendidos si alguna de sus casillas lo está (como Streamlit)."""
     v = dict(v)
-    v.setdefault("chasing_chop_activo", bool(v["filtro_anti_chasing"] or v["filtro_regimen_chop"]))
+    v.setdefault(
+        "chasing_chop_activo",
+        bool(v["filtro_anti_chasing"] or v["filtro_regimen_chop"] or v.get("ignorar_saltos_indicadores")),
+    )
     v.setdefault(
         "moduladores_confluencia_activos",
         any(v[k] for k in ("mod_confluencia_regimen", "mod_confluencia_setup", "mod_confluencia_rvol", "mod_confluencia_ext_espacio")),
