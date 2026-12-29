@@ -36,6 +36,7 @@ CLAVES_IGNORAR_EVAL = frozenset({
     "tc_hist_senales",
     "tc_pos_abiertas",
     "tc_pos_cerradas",
+    "tc_portafolio",
     "tc_mapas_calor",
     "auto_refresh",
     "auto_guardar_config",

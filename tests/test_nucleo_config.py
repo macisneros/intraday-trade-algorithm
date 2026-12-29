@@ -147,13 +147,7 @@ class TestNucleoConfig(unittest.TestCase):
             {"ntfy_alcance": "Solo favoritos", "ntfy_alertar_senales": True},
         )
 
-    @unittest.expectedFailure
     def test_guardar_con_params_incompleto_no_vacia_otros_marcos(self) -> None:
-        # Bug real en nucleo/config_persistencia.py:963-974:
-        # `filas_configuracion` usa `params.get("config_por_marco") or {}`,
-        # `params.get("eval_por_marco") or {}` y `params.get("ntfy_por_marco") or {}`.
-        # Si se llama `guardar_configuracion` con un `params` al que le faltan esas claves,
-        # sobrescribe el CSV con `{}` y vacía los ajustes de los demás marcos ya guardados.
         cfg = cs._valores_por_defecto()
         cfg["config_por_marco"] = {
             "5m": {"umbral_veredicto": 7.0},
@@ -237,11 +231,51 @@ class TestNucleoConfig(unittest.TestCase):
         self.assertAlmostEqual(cs._a_porcentaje_riesgo_ui(25.0), 15.0)  # clip superior
         self.assertAlmostEqual(cs._a_porcentaje_riesgo_ui("invalido", default_pct=0.75), 0.75)
 
-    @unittest.expectedFailure
+    def test_un_fallo_de_lectura_o_un_valor_danado_no_borra_los_ajustes(self) -> None:
+        cfg = {**cs._valores_por_defecto(), "capital": 33000.0, "tickers": ["AAPL", "KO"], "ntfy_tema": "tema", "ratio_rr": 3.0}
+        ruta = Path(cp.guardar_configuracion(cfg))
+        bueno = ruta.read_text(encoding="utf-8")
+        leer = cp.pd.read_csv
+
+        def _falla(veces):
+            quedan = [veces]
+
+            def _leer(*a, **k):
+                quedan[0] -= 1
+                if quedan[0] >= 0:
+                    raise PermissionError("ocupado")
+                return leer(*a, **k)
+
+            return patch.object(cp.pd, "read_csv", side_effect=_leer)
+
+        def _olvidar():
+            cp._CFG_CACHE.update(clave=None, cfg=None)
+
+        with patch.object(cp.time, "sleep"):
+            # Ocupado un momento: se reintenta y al guardar no se pierde nada.
+            _olvidar()
+            with _falla(2):
+                cp.guardar_claves({"horario_extendido": True})
+            _olvidar()
+            final = cp.cargar_configuracion()
+            self.assertEqual((final["capital"], final["tickers"], final["ntfy_tema"], final["horario_extendido"]), (33000.0, ["AAPL", "KO"], "tema", True))
+            # Sin poder leerlo: lo último leído o, si no hay, un error; el archivo no se toca.
+            os.utime(ruta, (1, 1))
+            with _falla(99):
+                self.assertEqual(cp.cargar_configuracion()["capital"], 33000.0)
+            _olvidar()
+            antes = ruta.read_text(encoding="utf-8")
+            with _falla(99), self.assertRaises(OSError):
+                cp.guardar_claves({"horario_extendido": False})
+            self.assertEqual(ruta.read_text(encoding="utf-8"), antes)
+        # Un valor que no se entiende solo se pierde a sí mismo.
+        self.assertIn("\nratio_rr,3.0\n", bueno)
+        ruta.write_text(bueno.replace("\nratio_rr,3.0\n", "\nratio_rr,abc\n"), encoding="utf-8")
+        final = cp.cargar_configuracion()
+        self.assertEqual((final["capital"], final["tickers"], final["ntfy_tema"]), (33000.0, ["AAPL", "KO"], "tema"))
+        self.assertEqual(final["ratio_rr"], cs._valores_por_defecto()["ratio_rr"])
+
     def test_parsers_rechazan_infinito_en_float_e_int(self) -> None:
-        # Bug real en nucleo/config_schema.py:49-65:
-        # `_parsear_int("inf")` lanza OverflowError no capturado en `int(float(raw_val))`,
-        # y `_parsear_float("inf")` devuelve `float("inf")` porque `pd.isna(inf)` es False.
         self.assertEqual(cs._parsear_int("inf", 10), 10)
         self.assertEqual(cs._parsear_float("inf", 2.0), 2.0)
 

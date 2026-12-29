@@ -5,6 +5,7 @@ Este módulo NO importa streamlit.
 from __future__ import annotations
 
 import json
+import math
 import numpy as np
 import pandas as pd
 import config
@@ -51,7 +52,7 @@ def _parsear_float(raw_val, default: float = 0.0) -> float:
         return float(default)
     try:
         val = float(raw_val)
-        return float(default) if pd.isna(val) else val
+        return val if math.isfinite(val) else float(default)
     except (TypeError, ValueError):
         return float(default)
 
@@ -61,7 +62,7 @@ def _parsear_int(raw_val, default: int = 0) -> int:
         return int(default)
     try:
         val = float(raw_val)
-        return int(default) if pd.isna(val) else int(val)
+        return int(val) if math.isfinite(val) else int(default)
     except (TypeError, ValueError):
         return int(default)
 

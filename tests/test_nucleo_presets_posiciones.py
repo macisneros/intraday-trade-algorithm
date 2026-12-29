@@ -186,11 +186,7 @@ class TestNucleoPresetsPosiciones(unittest.TestCase):
         self.assertEqual(extraido_frac["riesgo_pct"], 1.5)
         self.assertFalse(extraido_frac["mult_estructura_activo"])
 
-    @unittest.expectedFailure
     def test_extraer_datos_secciones_riesgo_pct_ui_none_deberia_usar_fallback(self):
-        # Error real en nucleo/presets_manager.py:504-505:
-        # comprueba `"riesgo_pct_ui" in params` sin verificar `is not None`,
-        # por lo que `float(None)` lanza TypeError si la clave existe con valor None.
         extraido = PresetManager.extraer_datos_secciones(
             {"riesgo_pct_ui": None, "riesgo_pct": 0.02},
             ["riesgo"],
@@ -320,11 +316,7 @@ class TestNucleoPresetsPosiciones(unittest.TestCase):
             self.assertEqual(r_err["cantidad"], 0.0)
             self.assertIsNotNone(r_err["error"])
 
-    @unittest.expectedFailure
     def test_calcular_cantidad_desde_monto_rechaza_nan_e_inf(self):
-        # Error real en nucleo/posiciones_logica.py:111-137:
-        # no valida np.isfinite/math.isfinite, por lo que NaN/inf provocan
-        # ValueError/OverflowError en math.floor o devuelven cantidad=nan sin error.
         r_nan = pl.calcular_cantidad_desde_monto(
             float("nan"), 100.0, permitir_fraccionadas=True, gestion_riesgo_activa=True
         )

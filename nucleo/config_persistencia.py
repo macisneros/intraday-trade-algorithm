@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 from pathlib import Path
 import threading
+import time
 import numpy as np
 import pandas as pd
 import config
@@ -68,6 +70,7 @@ def ruta_csv() -> str:
     return str((base_dir / "user_config.csv").resolve())
 
 
+_LOGGER = logging.getLogger(__name__)
 _CFG_CACHE_LOCK = threading.Lock()
 _CFG_CACHE: dict[str, object] = {"clave": None, "cfg": None}
 
@@ -190,7 +193,7 @@ def configuracion_desde_mapa(mapa: dict[str, str]) -> dict:
             mapa["gestion_riesgo_activa"], cfg["gestion_riesgo_activa"]
         )
     if "capital" in mapa and mapa["capital"]:
-        cfg["capital"] = float(mapa["capital"])
+        cfg["capital"] = _parsear_float(mapa["capital"], cfg["capital"])
     if "riesgo_pct" in mapa and mapa["riesgo_pct"]:
         cfg["riesgo_pct"] = _a_porcentaje_riesgo_ui(mapa["riesgo_pct"], cfg["riesgo_pct"])
     if "ratio_rr" in mapa and mapa["ratio_rr"]:
@@ -692,11 +695,37 @@ def configuracion_desde_mapa(mapa: dict[str, str]) -> dict:
     return cfg
 
 
+def _leer_archivo(archivo_csv: str) -> pd.DataFrame:
+    """El archivo tal cual. Si está ocupado un momento (otro proceso lo está cambiando), lo vuelve a intentar."""
+    for intento in range(5):
+        try:
+            return pd.read_csv(archivo_csv, dtype=str, keep_default_na=False, encoding_errors="replace", on_bad_lines="skip")
+        except OSError:
+            if intento == 4:
+                raise
+            time.sleep(0.05)
+    raise AssertionError
+
+
+def _sin_valores_danados(mapa: dict[str, str]) -> dict[str, str]:
+    """Quita los valores que no se entienden, para que solo ellos vuelvan a su valor por defecto y no todos los ajustes."""
+    buenos = {}
+    for k, v in mapa.items():
+        try:
+            configuracion_desde_mapa({k: v})
+            buenos[k] = v
+        except Exception:
+            _LOGGER.warning("El ajuste «%s» guardado no se entiende; se usa su valor por defecto.", k)
+    return buenos
+
+
 def cargar_configuracion() -> dict:
+    """Los ajustes guardados. Sin archivo, los de por defecto; si existe y no se puede leer, los últimos leídos o, si no hay,
+    un OSError: nunca los de por defecto, que el siguiente guardado escribiría encima de los del usuario."""
     archivo_csv = ruta_csv()
     try:
         st = os.stat(archivo_csv)
-    except OSError:
+    except FileNotFoundError:
         return _valores_por_defecto()
     clave = (archivo_csv, st.st_ino, st.st_mtime_ns, st.st_size)
     with _CFG_CACHE_LOCK:
@@ -705,7 +734,7 @@ def cargar_configuracion() -> dict:
 
     cfg = _valores_por_defecto()
     try:
-        df = pd.read_csv(archivo_csv, dtype=str, keep_default_na=False)
+        df = _leer_archivo(archivo_csv)
         if df.empty or "parametro" not in df.columns or "valor" not in df.columns:
             return cfg
 
@@ -715,7 +744,16 @@ def cargar_configuracion() -> dict:
             if str(k).strip()
         }
 
-        cfg = configuracion_desde_mapa(mapa)
+        try:
+            cfg = configuracion_desde_mapa(mapa)
+        except Exception:
+            cfg = configuracion_desde_mapa(_sin_valores_danados(mapa))
+    except OSError:
+        with _CFG_CACHE_LOCK:
+            previa = _CFG_CACHE["clave"]
+            if isinstance(previa, tuple) and previa[0] == archivo_csv and isinstance(_CFG_CACHE["cfg"], dict):
+                return copy.deepcopy(_CFG_CACHE["cfg"])
+        raise
     except Exception:
         return _valores_por_defecto()
 
@@ -741,6 +779,11 @@ def guardar_claves(cambios: dict, *, session_state=None) -> str:
 def guardar_configuracion(params: dict, *, session_state=None) -> str:
     ruta = Path(ruta_csv())
     ruta.parent.mkdir(parents=True, exist_ok=True)
+    faltan = [k for k in ("config_por_marco", "eval_por_marco", "ntfy_por_marco") if k not in params]
+    if faltan:
+        # Sin los ajustes por marco, se conservan los guardados en vez de vaciarlos.
+        guardada = cargar_configuracion()
+        params = {**params, **{k: guardada[k] for k in faltan if k in guardada}}
     filas = filas_configuracion(params, session_state=session_state)
     escribir_texto_atomico(str(ruta), pd.DataFrame(filas).to_csv(index=False))
     return str(ruta)

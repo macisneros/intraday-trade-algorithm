@@ -117,11 +117,11 @@ def calcular_cantidad_desde_monto(
     monto = float(monto_usd or 0.0)
     px = float(precio_entrada or 0.0)
     solo_enteras = bool(gestion_riesgo_activa and not permitir_fraccionadas)
-    if monto <= 0.0 or px <= 0.0:
+    if not (math.isfinite(monto) and math.isfinite(px)) or monto <= 0.0 or px <= 0.0:
         return {
             "cantidad": 0.0,
             "inversion_real": 0.0,
-            "sobrante_usd": round(max(0.0, monto), 2),
+            "sobrante_usd": round(max(0.0, monto), 2) if math.isfinite(monto) else 0.0,
             "solo_enteras": solo_enteras,
             "error": "El monto de inversión y el precio de entrada deben ser mayores a 0.",
         }

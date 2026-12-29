@@ -219,11 +219,7 @@ class TestNucleoMotorHorario(unittest.TestCase):
         self.assertEqual(len(snap2["NVDA"]["5m"]), 2)
         self.assertEqual(len(snap2["AAPL"]["5m"]), 2)
 
-    @unittest.expectedFailure
     def test_claves_ignorar_eval_incluye_todas_las_tablas_con_menu(self) -> None:
-        # Bug real en nucleo/firmas_eval.py:30-34:
-        # `TABLAS_CON_MENU` incluye "portafolio" (clave_cfg="tc_portafolio"), pero
-        # `CLAVES_IGNORAR_EVAL` solo lista las otras 5 tablas y omite "tc_portafolio".
         for meta in TABLAS_CON_MENU.values():
             self.assertIn(meta["clave_cfg"], fe.CLAVES_IGNORAR_EVAL)
 

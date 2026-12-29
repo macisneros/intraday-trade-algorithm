@@ -502,7 +502,7 @@ class PresetManager:
         for sec in secs:
             for clave in SECCIONES_PRESET[sec]["claves"]:
                 if clave == "riesgo_pct":
-                    if "riesgo_pct_ui" in params:
+                    if params.get("riesgo_pct_ui") is not None:
                         val = float(params["riesgo_pct_ui"])
                     elif "slider_riesgo_pct" in ss:
                         val = float(ss["slider_riesgo_pct"])
