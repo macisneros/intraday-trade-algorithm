@@ -630,10 +630,13 @@ def usar_avanzado_en_basico(marco: str, activo: bool) -> dict:
 
 def _cargar_marco_en_cfg(cfg: dict, nuevo: str) -> None:
     """Pone `nuevo` como marco vigente en `cfg` y carga al primer nivel sus ajustes propios."""
-    from nucleo import ajustes_notificaciones
+    from nucleo import ajustes_avanzados, ajustes_notificaciones
 
     ajustes_notificaciones.fijar_marcos_vigilados(cfg)
     previo = str(cfg.get("marco", "") or "")
+    if previo in MARCOS:
+        # Los que aún no tienen ajustes propios se quedan con los que enseñaban, no con los del nuevo.
+        ajustes_avanzados.fijar_otros_marcos(cfg, previo)
     por_marco = config_por_marco.normalizar(cfg.get(config_por_marco.CLAVE_CFG))
     por_ntfy = config_por_marco.normalizar_ntfy(cfg.get(config_por_marco.CLAVE_NTFY))
     actuales = {k: copy.deepcopy(cfg[k]) for k in config_por_marco.CLAVES_POR_MARCO if k in cfg}

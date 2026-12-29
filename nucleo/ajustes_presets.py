@@ -11,6 +11,7 @@ Este módulo NO importa streamlit ni ui/.
 from __future__ import annotations
 
 import copy
+import json
 import threading
 
 from nucleo import (
@@ -21,6 +22,7 @@ from nucleo import (
     config_persistencia,
     config_por_marco,
     motor_estado,
+    perfiles_modo,
 )
 from nucleo.presets_manager import (
     SECCIONES_PRESET,
@@ -176,28 +178,13 @@ def aplicar_presets_a_config(
                 suf_cond = " · ⚠️ Plantilla desactivada"
 
         cfg = config_persistencia.cargar_configuracion()
-        _ULTIMO_BACKUP_PRESET = {
-            "etiqueta": ", ".join(lista),
-            "cfg": copy.deepcopy(cfg),
-        }
+        antes = copy.deepcopy(cfg)
         marco_vigente = str(cfg.get("marco", "5m"))
         # Si el Chunckie incluye un cambio de marco (`config`), cambiar marco vigente antes de aplicar.
         nuevo_marco_p = parche.get("marco")
         if isinstance(nuevo_marco_p, str) and nuevo_marco_p in MARCOS and nuevo_marco_p != marco_vigente:
-            por_m_tmp = config_por_marco.normalizar(cfg.get(config_por_marco.CLAVE_CFG))
-            por_n_tmp = config_por_marco.normalizar_ntfy(cfg.get(config_por_marco.CLAVE_NTFY))
-            actuales_m = {k: copy.deepcopy(cfg[k]) for k in config_por_marco.CLAVES_POR_MARCO if k in cfg}
-            actuales_n = {k: copy.deepcopy(cfg[k]) for k in config_por_marco.CLAVES_NTFY_MARCO if k in cfg}
-            if marco_vigente in MARCOS:
-                por_m_tmp.setdefault(marco_vigente, copy.deepcopy(actuales_m))
-                por_n_tmp.setdefault(marco_vigente, copy.deepcopy(actuales_n))
-            por_m_tmp.setdefault(nuevo_marco_p, copy.deepcopy(actuales_m))
-            por_n_tmp.setdefault(nuevo_marco_p, copy.deepcopy(actuales_n))
-            cfg.update(copy.deepcopy(por_m_tmp[nuevo_marco_p]))
-            cfg.update(copy.deepcopy(por_n_tmp[nuevo_marco_p]))
-            cfg[config_por_marco.CLAVE_CFG] = por_m_tmp
-            cfg[config_por_marco.CLAVE_NTFY] = por_n_tmp
-            cfg["marco"] = nuevo_marco_p
+            # Como el selector: el marco que se deja conserva sus ajustes y el motor lo sigue vigilando.
+            config_escritura._cargar_marco_en_cfg(cfg, nuevo_marco_p)
             marco_vigente = nuevo_marco_p
             marco_dest = nuevo_marco_p
         else:
@@ -251,6 +238,11 @@ def aplicar_presets_a_config(
             ajustes_notificaciones.recomputar_mov_marcos(cfg)
 
         config_persistencia.guardar_configuracion(cfg)
+        _ULTIMO_BACKUP_PRESET = {
+            "etiqueta": ", ".join(lista),
+            "cfg": antes,
+            "puesto": config_persistencia.cargar_configuracion(),
+        }
 
         foto_act = motor_estado.leer_foto_config()
         if isinstance(foto_act, dict) and isinstance(foto_act.get("params"), dict):
@@ -284,15 +276,107 @@ def hay_deshacer_disponible() -> dict:
         return {"disponible": True, "etiqueta": str(_ULTIMO_BACKUP_PRESET.get("etiqueta", ""))}
 
 
+# Listas en las que se quita y se repone cada elemento por separado.
+_POR_ELEMENTO = ("tickers", "favoritos_ejecucion", "alertas_precio_activas", "eventos_macro")
+# Tablas anidadas en las que se mira cada valor (y cuántos niveles tienen); lo demás se revierte o se respeta entero.
+_ANIDADAS = {config_por_marco.CLAVE_CFG: 2, config_por_marco.CLAVE_EVAL: 3, config_por_marco.CLAVE_NTFY: 2, "ntfy_mov_pct": 1}
+_FALTA = object()
+
+
+def _revertir(antes, puesto, actual, niveles: int = 0):
+    """Lo de antes del Chunckie donde sigue lo que él puso; lo de ahora donde se cambió después."""
+    if (actual is _FALTA) == (puesto is _FALTA) and (actual is _FALTA or config_por_marco._igual(actual, puesto)):
+        return antes
+    if niveles and isinstance(puesto, dict) and isinstance(actual, dict):
+        a = antes if isinstance(antes, dict) else {}
+        salida = {
+            k: _revertir(a.get(k, _FALTA), puesto.get(k, _FALTA), actual.get(k, _FALTA), niveles - 1)
+            for k in dict.fromkeys([*actual, *puesto, *a])
+        }
+        return {k: v for k, v in salida.items() if v is not _FALTA}
+    return actual
+
+
+def _revertir_lista(antes: list, puesto: list, actual: list) -> list:
+    """Quita de la lista de ahora lo que añadió el Chunckie y repone lo que quitó."""
+
+    def por_clave(lista: list) -> dict:
+        return {(str(x.get("id") or json.dumps(x, sort_keys=True, default=str)) if isinstance(x, dict) else x): x for x in lista}
+
+    a, p, n = por_clave(antes), por_clave(puesto), por_clave(actual)
+    quedan = {k: (a[k] if k in a and k in p and x == p[k] else x) for k, x in n.items() if k in a or k not in p}
+    vuelven = {k: x for k, x in a.items() if k not in p and k not in n}
+    return [*({**quedan, **vuelven}[k] for k in a if k in quedan or k in vuelven), *(x for k, x in quedan.items() if k not in a)]
+
+
+def _con_todos_los_marcos(cfg: dict) -> dict:
+    """Copia con ajustes propios en todos los marcos, los que enseña la pantalla: así se comparan uno a uno."""
+    cfg = copy.deepcopy(cfg)
+    vigente = str(cfg.get("marco", "5m") or "5m")
+    ajustes_avanzados.fijar_otros_marcos(cfg, vigente)
+    ajustes_avanzados.aplicar_a_config(cfg, vigente, {}, marco_vigente=vigente)
+    por_ntfy = config_por_marco.normalizar_ntfy(cfg.get(config_por_marco.CLAVE_NTFY))
+    faltan = {m: ajustes_notificaciones.valores_de_marco(cfg, m) for m in MARCOS if not por_ntfy.get(m)}
+    for m, v in faltan.items():
+        por_ntfy[m] = {k: copy.deepcopy(v[k]) for k in config_por_marco.CLAVES_NTFY_MARCO if k in v}
+    cfg[config_por_marco.CLAVE_NTFY] = por_ntfy
+    return cfg
+
+
+def _sin_el_preset(antes: dict, puesto: dict, actual: dict) -> dict:
+    """La configuración de ahora sin lo que cambió el Chunckie: lo creado o cambiado después (alertas, activos, ajustes…) se
+    queda, y una alerta que ya saltó no vuelve a activarse."""
+    aparte = ("capital", *_CLAVES_SECRETAS)
+    claves = [k for k in dict.fromkeys([*actual, *puesto]) if k not in aparte]
+    if all(k in actual and k in puesto and config_por_marco._igual(actual[k], puesto[k]) for k in claves):
+        return copy.deepcopy(antes)
+
+    actual = copy.deepcopy(actual)
+    modo, modo_puesto = (str(c.get("modo_interfaz", "Avanzado") or "Avanzado") for c in (actual, puesto))
+    if modo != modo_puesto:
+        # Los ajustes que cambió están guardados con el otro modo: se quitan en él y se vuelve a este.
+        perfiles_modo.cambiar_modo(actual, modo_puesto, None)
+    a, p, n = (_con_todos_los_marcos(c) for c in (antes, puesto, actual))
+    cfg = {}
+    for k in dict.fromkeys([*n, *p, *a]):
+        va, vp, vn = (c.get(k, _FALTA) for c in (a, p, n))
+        if k in _POR_ELEMENTO and all(isinstance(v, list) for v in (va, vp, vn)):
+            v = vn if config_por_marco._igual(va, vp) else _revertir_lista(va, vp, vn)
+        else:
+            v = _revertir(va, vp, vn, _ANIDADAS.get(k, 0))
+        if v is not _FALTA:
+            cfg[k] = copy.deepcopy(v)
+    if isinstance(cfg.get("favoritos_ejecucion"), list) and isinstance(cfg.get("tickers"), list):
+        cfg["favoritos_ejecucion"] = [t for t in cfg["favoritos_ejecucion"] if t in cfg["tickers"]]
+
+    # El primer nivel es siempre el del marco a la vista, y la evaluación de cada marco sale de sus ajustes.
+    vigente = str(cfg.get("marco", "5m") or "5m")
+    por_marco, por_ntfy = cfg[config_por_marco.CLAVE_CFG], cfg[config_por_marco.CLAVE_NTFY]
+    for v in por_ntfy.values():
+        if isinstance(v.get("ntfy_reglas_tickers"), dict):
+            v["ntfy_tickers_especificos"] = list(v["ntfy_reglas_tickers"])
+    cfg.update(copy.deepcopy(por_marco.get(vigente) or {}))
+    cfg.update(copy.deepcopy(por_ntfy.get(vigente) or {}))
+    cfg["ntfy_solo_favoritos"] = cfg.get("ntfy_alcance") == "Solo favoritos"
+    for m in MARCOS:
+        ajustes_avanzados.aplicar_a_config(cfg, m, {}, marco_vigente=vigente)
+        propios = cfg[config_por_marco.CLAVE_CFG][m]
+        cfg[config_por_marco.CLAVE_EVAL][m]["params"].update({k: copy.deepcopy(propios[k]) for k in config_por_marco.CLAVES_STOP if k in propios})
+    ajustes_notificaciones.recomputar_mov_marcos(cfg)
+    if modo != modo_puesto:
+        perfiles_modo.cambiar_modo(cfg, modo, None)
+    return cfg
+
+
 def deshacer_ultimo_preset() -> dict:
-    """Revierte la configuración al estado previo al último Chunckie aplicado."""
+    """Quita lo que cambió el último Chunckie aplicado, respetando lo que se haya cambiado después."""
     global _ULTIMO_BACKUP_PRESET
     with _LOCK, config_escritura._LOCK:
         if not isinstance(_ULTIMO_BACKUP_PRESET, dict) or not isinstance(_ULTIMO_BACKUP_PRESET.get("cfg"), dict):
             raise ValueError("No hay ningún Chunckie reciente para deshacer.")
         etiqueta = str(_ULTIMO_BACKUP_PRESET.get("etiqueta", ""))
-        cfg_prev = copy.deepcopy(_ULTIMO_BACKUP_PRESET["cfg"])
         actual = config_persistencia.cargar_configuracion()
+        cfg_prev = _sin_el_preset(_ULTIMO_BACKUP_PRESET["cfg"], _ULTIMO_BACKUP_PRESET["puesto"], actual)
         if actual.get("ntfy_tema"):
             cfg_prev["ntfy_tema"] = actual["ntfy_tema"]
         # Pudo cerrarse una operación desde entonces: el capital es el de ahora.

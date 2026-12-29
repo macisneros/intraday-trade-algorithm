@@ -204,6 +204,27 @@ def _normalizar_indice_ny(df: pd.DataFrame, marco: str) -> pd.DatetimeIndex | No
     return idx.tz_convert("America/New_York")
 
 
+def _cierre_vela_senal(ts_senal: pd.Timestamp, marco: str, ticker: str) -> pd.Timestamp:
+    """Cuándo cierra la vela de la señal (`ts_senal` es cuándo empieza): su precio es el de ese cierre."""
+    from sync_scheduler import calcular_fin_vela_ny
+
+    if marco == "1W":
+        return ts_senal.normalize() + pd.DateOffset(days=7 - ts_senal.weekday())
+    if marco == "1D":
+        return ts_senal.normalize() + pd.DateOffset(days=1)
+    # Con el horario extendido la última de 1h y 4h acaba más tarde; en el regular no hay velas en ese rato.
+    fin = calcular_fin_vela_ny(ts_senal, marco, incluir_extendido=True, clase=pares.clase(ticker))
+    return fin if fin is not None else ts_senal
+
+
+def _tras_la_senal(idx_ny: pd.DatetimeIndex, ts_senal: pd.Timestamp, marco: str, marco_velas: str, ticker: str):
+    """Qué velas de `marco_velas` empiezan cuando la señal ya existía. Las de 5m que forman su propia vela no cuentan:
+    son de antes de la señal."""
+    if marco_velas == marco:
+        return idx_ny > ts_senal
+    return idx_ny >= _cierre_vela_senal(ts_senal, marco, ticker)
+
+
 class SignalHistoryManager:
     """Gestiona la grabación explícita, persistencia en CSV y evaluación de precio de señales."""
 
@@ -1652,7 +1673,7 @@ class SignalHistoryManager:
 
                 post_df = pd.DataFrame()
                 if idx_ny is not None and ts_senal is not None:
-                    mask_post = idx_ny > ts_senal
+                    mask_post = _tras_la_senal(idx_ny, ts_senal, marco, marco_eval, ticker)
                     if mask_post.any():
                         post_df = df_eval.loc[mask_post]
 
@@ -1895,19 +1916,28 @@ class SignalHistoryManager:
             if df_eval is not None and ts_senal is not None:
                 idx_ny = _normalizar_indice_ny(df_eval, marco_eval)
                 if idx_ny is not None:
-                    mask_post = idx_ny > ts_senal
+                    mask_post = _tras_la_senal(idx_ny, ts_senal, marco, marco_eval, ticker)
                     if mask_post.any():
                         post_df = df_eval.loc[mask_post]
-                    mask_pre = idx_ny <= ts_senal
-                    if mask_pre.any():
-                        pre_df = df_eval.loc[mask_pre]
+                    if (~mask_post).any():
+                        pre_df = df_eval.loc[~mask_post]
+                # El Stop y el ATR se miden con las velas del marco de la señal, como cuando salió, no con las de 5m.
+                df_propio = info_tk.get(marco)
+                idx_propio = _normalizar_indice_ny(df_propio, marco) if marco_eval != marco else None
+                if idx_propio is not None and (idx_propio <= ts_senal).any():
+                    pre_df = df_propio.loc[idx_propio <= ts_senal]
                 if isinstance(df_5m_tk, pd.DataFrame) and not df_5m_tk.empty:
                     idx_5m = _normalizar_indice_ny(df_5m_tk, "5m")
                     if idx_5m is not None:
                         try:
                             dia_s = ts_senal.date()
+                            hasta_senal = (
+                                idx_5m <= ts_senal
+                                if marco in ("1D", "1W")
+                                else ~_tras_la_senal(idx_5m, ts_senal, marco, "5m", ticker)
+                            )
                             orb_df = df_5m_tk[
-                                (idx_5m.date == dia_s) & (idx_5m <= ts_senal)
+                                (idx_5m.date == dia_s) & hasta_senal
                             ].between_time("09:30", "09:44")
                             if not orb_df.empty:
                                 orb_h = float(orb_df["High"].max())
