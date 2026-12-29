@@ -168,6 +168,13 @@ def entre(rec: tuple[np.ndarray, float] | None, desde: float, hasta: float, prec
 # ⚠️ Desde qué tamaño, en ATR diario, el salto con el que abrió la sesión hace avisar, toda esa sesión, de que el barrido
 # es menos fiable.
 SALTO_AVISO_ATR_DIA = 0.75
+def inicio_sesion(df5: pd.DataFrame) -> pd.Timestamp | None:
+    """Hora de la primera vela de 5m tras la última pausa. None si no hay ninguna pausa."""
+    idx = df5.index[-400:]
+    pausas = np.flatnonzero(np.asarray(idx[1:] - idx[:-1]) >= PAUSA_MIN.to_timedelta64()) + 1
+    return idx[int(pausas[-1])] if len(pausas) else None
+
+
 def salto_sesion(df5: pd.DataFrame | None, df1d: pd.DataFrame | None) -> tuple[float, float] | None:
     """Salto con el que empezó la sesión en curso: (en %, en ATR diario del último día anterior). None sin datos.
 
@@ -177,10 +184,10 @@ def salto_sesion(df5: pd.DataFrame | None, df1d: pd.DataFrame | None) -> tuple[f
     if not isinstance(df1d, pd.DataFrame) or df1d.empty or "ATR" not in df1d.columns:
         return None
     d = df5.iloc[-400:]
-    pausas = np.flatnonzero(np.asarray(d.index[1:] - d.index[:-1]) >= PAUSA_MIN.to_timedelta64()) + 1
-    if not len(pausas):
+    inicio = inicio_sesion(d)
+    if inicio is None:
         return None
-    i = int(pausas[-1])
+    i = int(d.index.get_loc(inicio))
     abre, antes = float(d["Open"].iloc[i]), float(d["Close"].iloc[i - 1])
     dia = pd.Timestamp(d.index[i]).tz_convert(TZ_NY).date() if d.index.tz is not None else pd.Timestamp(d.index[i]).date()
     fechas = df1d.index.tz_convert(TZ_NY).date if df1d.index.tz is not None else df1d.index.date
@@ -191,12 +198,20 @@ def salto_sesion(df5: pd.DataFrame | None, df1d: pd.DataFrame | None) -> tuple[f
     return (abre / antes - 1) * 100, (abre - antes) / atr_dia
 
 
-def aviso_salto(df5: pd.DataFrame | None, df1d: pd.DataFrame | None) -> str:
-    """⚠️ Texto para el barrido si la sesión en curso empezó con un salto grande; dura toda la sesión. Vacío si no."""
+def aviso_salto(df5: pd.DataFrame | None, df1d: pd.DataFrame | None, ignorados: bool = False) -> str:
+    """⚠️ Texto para el barrido si la sesión en curso empezó con un salto grande; dura toda la sesión. Vacío si no.
+
+    `ignorados`: el marco tiene «Ignorar saltos entre sesiones en indicadores», así que sus indicadores no lo arrastran."""
     r = salto_sesion(df5, df1d)
     if r is None or abs(r[1]) < SALTO_AVISO_ATR_DIA:
         return ""
     pct, en_atr = r
+    if ignorados:
+        return (
+            f"⚠️ Esta sesión abrió con un salto de {pct:+.1f} % ({abs(en_atr):.2f} ATR diario) frente al cierre anterior. Los "
+            "indicadores no lo cuentan (tienes activado «Ignorar saltos entre sesiones»), pero al principio el precio suele "
+            "moverse más de lo normal: toma los veredictos con cautela."
+        )
     return (
         f"⚠️ Esta sesión abrió con un salto de {pct:+.1f} % ({abs(en_atr):.2f} ATR diario) frente al cierre anterior: los "
         "indicadores (EMA, RSI, ATR) arrastran la sesión anterior y pueden quedar desplazados, así que los veredictos del "

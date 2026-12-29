@@ -545,7 +545,7 @@ class IndicadoresEstrategiasMixin:
             "Plus_DI": round(plus_di, 1),
             "Minus_DI": round(minus_di, 1),
             "CMF_Val": round(cmf, 3),
-            "ATR": round(atr_val, 12 if clase else 4),
+            "ATR": round(float(ultima.get("ATR", atr_val)), 12 if clase else 4),
             "Ext_ATR": round(ext_vwap_atr, 2),
             "Ext_Sigma": round(ext_vwap_sigma, 2),
             "VWAP_Std": round(vwap_std, 12 if clase else 4),

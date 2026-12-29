@@ -21,7 +21,7 @@ from api.esquemas import PosicionesResponse
 from api.lectura_segura import leer_con_reintento
 from api.rutas.ajustes import _exigir_origen_local
 from api.seguridad import sanear_respuesta
-from nucleo import capital_cuenta, capturas_portafolio, config_persistencia, config_schema, eventos_macro, frente_al_mercado, motor_estado, movimientos_capital, pares, precio_en_vivo, posiciones_borradas, sesion_bolsa
+from nucleo import capital_cuenta, capturas_portafolio, config_persistencia, config_schema, eventos_macro, frente_al_mercado, motor_estado, movimientos_capital, pares, precio_en_vivo, posiciones_borradas, saltos, sesion_bolsa
 from nucleo.market_service import MarketDataService, _REGEX_TICKER_VALIDO
 from nucleo.posiciones_logica import (
     _estilo_estado_col,
@@ -554,7 +554,7 @@ def _fecha_hora_default_manual(params: dict) -> tuple[str, str, str]:
     return ultimo_habil.isoformat(), fecha_def.isoformat(), hora_def.strftime("%H:%M")
 
 
-def _detalle_abierta(ev: dict, etiqueta: str, datos_mtf: dict, marco_activo: str) -> dict:
+def _detalle_abierta(ev: dict, etiqueta: str, datos_mtf: dict, marco_activo: str, params: dict) -> dict:
     p_ent = float(ev["precio_entrada"])
     p_act = ev.get("precio_actual")
     dir_e = str(ev.get("direccion", "LONG")).upper()
@@ -602,7 +602,7 @@ def _detalle_abierta(ev: dict, etiqueta: str, datos_mtf: dict, marco_activo: str
             df_trail = df_alt
             marco_trail = marco_activo
     niveles_trail = PositionManager.calcular_niveles_trailing_sl(
-        ev, df_marco=df_trail, precio_actual=p_act
+        ev, df_marco=saltos.velas(df_trail, saltos.activo(params, marco_trail)), precio_actual=p_act
     )
     return {
         "id": ev["id"],
@@ -1028,7 +1028,7 @@ def vista_posiciones(
                 "fila": sanear_respuesta(f),
                 "estilos": _estilos(f, ("PnL $", "PnL %", "R")),
                 "detalle": {
-                    **_detalle_abierta(ev, mapa_etq_ab.get(ev["id"], ev["ticker"]), datos_ev, marco),
+                    **_detalle_abierta(ev, mapa_etq_ab.get(ev["id"], ev["ticker"]), datos_ev, marco, params),
                     "plan": plan_ev,
                     "portafolio_id": ev["portafolio_id"] if ev.get("portafolio_id") in portafolios else "",
                     # ⚖️ Con el que se abrió (las divisas, siempre; lo demás, solo si va apalancada).

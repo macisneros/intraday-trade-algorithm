@@ -294,10 +294,9 @@ def obtener_grafico(
         except Exception:
             sel_marco = None
 
-    if not es_swing and bool(params_eff.get("ignorar_saltos_indicadores", False)):
-        from market_data import YFinanceMultiTimeframeHandler
+    from nucleo import saltos
 
-        df = YFinanceMultiTimeframeHandler.aplicar_indicadores_sin_saltos(df)
+    df = saltos.velas(df, not es_swing and bool(params_eff.get("ignorar_saltos_indicadores", False)))
 
     df = df.tail(MAX_VELAS)
 
@@ -822,10 +821,13 @@ def _atr_5m(ctx: SimpleNamespace) -> float | None:
 
 
 def _aviso_salto(ctx: SimpleNamespace) -> str:
-    from nucleo import prob_cierre
+    from nucleo import prob_cierre, saltos
 
     try:
-        return prob_cierre.aviso_salto(ctx.datos_tk.get("5m"), ctx.datos_tk.get("1D"))
+        return prob_cierre.aviso_salto(
+            ctx.datos_tk.get("5m"), ctx.datos_tk.get("1D"),
+            ignorados=ctx.marco in saltos.MARCOS and bool(ctx.params_m.get("ignorar_saltos_indicadores")),
+        )
     except Exception:
         return ""
 

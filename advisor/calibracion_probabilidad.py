@@ -679,8 +679,8 @@ class CalibradorProbabilidad:
         Genera una muestra histórica de señales resueltas (+kR antes de -1R) sobre las velas
         descargadas usando el motor vectorizado real y el método de SL configurado para 1R.
         Con `solo_activo`, solo las de ese activo (cada uno es independiente: solo comparten SPY).
-        `preparadas` guarda las velas con sus indicadores entre llamadas con las mismas velas (no dependen de los
-        ajustes); quien la pasa la vacía al cambiar las velas.
+        `preparadas` guarda las velas con sus indicadores entre llamadas con las mismas velas (de los ajustes solo
+        dependen de «Ignorar saltos», que va en su clave); quien la pasa la vacía al cambiar las velas.
         """
         if advisor is None or not isinstance(datos_mtf, dict) or not datos_mtf:
             return pd.DataFrame(columns=["ticker", "marco", "confluencia", "exito_1r", "mfe_r_final", "mae_r_final"])
@@ -722,9 +722,10 @@ class CalibradorProbabilidad:
                         elif preparadas is None:
                             dfs_prep[m_k] = asegurar(df_k)
                         else:
-                            if (tk, m_k) not in preparadas:
-                                preparadas[(tk, m_k)] = asegurar(df_k)
-                            dfs_prep[m_k] = preparadas[(tk, m_k)]
+                            clave_p = (tk, m_k, bool(getattr(advisor, "ignorar_saltos_indicadores", False)))
+                            if clave_p not in preparadas:
+                                preparadas[clave_p] = asegurar(df_k)
+                            dfs_prep[m_k] = preparadas[clave_p]
                     df_m = dfs_prep[marco]
                 else:
                     df_m = df_raw

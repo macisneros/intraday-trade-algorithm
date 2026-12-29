@@ -67,11 +67,13 @@ def motivos_cautela(
     contar_probabilidad: bool = True,
     mercado: str = "",
     evento: str = "",
+    salto: str = "",
 ) -> list[str]:
     """Motivos (en lenguaje sencillo) para no entrar con todo de una vez.
 
     `mercado`: motivo del 🤖 Contexto Macro automático (volatilidad alta o señal contra el día), "" si no hay.
-    `evento`: dato o decisión importante de hoy que afecta al activo (`nucleo/eventos_macro.py`)."""
+    `evento`: dato o decisión importante de hoy que afecta al activo (`nucleo/eventos_macro.py`).
+    `salto`: la sesión acaba de abrir con un salto grande (`nucleo/saltos.py`)."""
     motivos: list[str] = []
     compra = direccion == "COMPRA"
     ext = _num(ext_atr)
@@ -92,6 +94,8 @@ def motivos_cautela(
         motivos.append(str(mercado))
     if evento:
         motivos.append(str(evento))
+    if salto:
+        motivos.append(str(salto))
     if not contar_probabilidad:
         pass
     elif prob_pct is None:
@@ -171,6 +175,7 @@ def sugerir_entrada(
     contar_probabilidad: bool = True,
     mercado: str = "",
     evento: str = "",
+    salto: str = "",
     atr: float | None = None,
     vwap: float | None = None,
     ema9: float | None = None,
@@ -191,7 +196,7 @@ def sugerir_entrada(
     motivos = motivos_cautela(
         direccion=direccion, veredicto=veredicto, ext_atr=ext_atr, espacio=espacio,
         regimen=regimen, impulso=impulso, prob_pct=prob_pct, resultados=resultados,
-        contar_probabilidad=contar_probabilidad, mercado=mercado, evento=evento,
+        contar_probabilidad=contar_probabilidad, mercado=mercado, evento=evento, salto=salto,
     )
     partes = 1 if not motivos or not por_partes else (2 if len(motivos) == 1 else 3)
     # Sin acciones suficientes para repartir (sin fraccionadas) se reduce el número de partes.
@@ -328,6 +333,8 @@ AYUDA_ENTRADA = (
     "- **Resultados (earnings)** hoy o el próximo día hábil.\n"
     "- **Mercado** (solo con la escena «Automático» de 🌐 Contexto Macro): volatilidad alta, o señal en contra "
     "de un día de tendencia de SPY/QQQ.\n"
+    "- **Salto grande al abrir** (solo en 5m, 15m y 1h, y durante la primera hora): la sesión abrió a 0.75 ATR diario o más "
+    "del cierre anterior.\n"
     f"- **Probabilidad modesta** (< {PROB_MODESTA_PCT:.0f}%) o sin calibrar (se puede desactivar en "
     "💼 Gestión de Riesgo → «Contar la probabilidad al escalonar»).\n\n"
     "**0 motivos** → todo ahora · **1** → 2 partes (50 % ahora y 50 % si retrocede al nivel de mejora) · "

@@ -177,7 +177,7 @@ export function SeccionAvanzados({
         ? chk(
             'ignorar_saltos_indicadores',
             'Ignorar saltos entre sesiones en indicadores',
-            'Descuenta el salto de apertura entre sesiones al calcular ATR, SuperTrend, RSI, ADX (+DI/-DI), CHOP y ER para evitar lecturas distorsionadas tras un gap grande. Si no hay salto no cambia nada. No toca EMA, VWAP, Bollinger, marcos 4h–1W ni criptos 24/7.',
+            'Calcula las EMA, SuperTrend, RSI, ADX, Bollinger, Squeeze, CHOP, ER y la distancia al VWAP como si el precio no hubiera saltado con la bolsa cerrada, también en las líneas del Gráfico. El Stop, las acciones y la Prob. Éxito siguen midiéndose con el ATR de siempre. No toca el VWAP ni las criptos, y sin salto no cambia nada.',
             !chopOn,
           )
         : null}

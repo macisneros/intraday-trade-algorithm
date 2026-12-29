@@ -582,19 +582,20 @@ class YFinanceMultiTimeframeHandler:
 
     @staticmethod
     def aplicar_indicadores_sin_saltos(df: pd.DataFrame) -> pd.DataFrame:
-        """Recalcula los indicadores diferenciales intradía (`5m`/`15m`/`1h`) descontando saltos entre sesiones.
+        """Recalcula los indicadores intradía (`5m`/`15m`/`1h`) como si el precio no hubiera saltado con la bolsa cerrada.
 
-        Afecta únicamente a `ATR_14`/`ATR`/`Ext_VWAP_ATR`, `RSI_14`/`RSI`, `Squeeze_On`, `Plus_DI`/`Minus_DI`/
-        `ADX_14`/`ADX`, `CHOP_14`, `ER_10` y `SuperTrend`/`SuperTrend_Dir`/`ST_Dir`.
-        No modifica `EMA_9`, `EMA_21`, `VWAP`, `BB_PctB`, `4h`/`1D`/`1W` ni criptos 24/7; si no hay saltos
-        entre sesiones (`gap == 0`), el resultado es idéntico al estándar.
+        Todos salen de la misma serie de precios, con los saltos descontados: `ATR_14`, `Ext_VWAP_ATR`, `RSI_14`,
+        `EMA_9`, `EMA_21`, Bollinger (`BB_PctB`, `BB_Width`), Squeeze, `Plus_DI`/`Minus_DI`/`ADX_14`, `CHOP_14`, `ER_10` y
+        SuperTrend; las medias y SuperTrend se devuelven a la altura del precio de cada vela, para poder dibujarlas.
+        `ATR` no cambia: con él se miden el Stop, las acciones, el Espacio y la Prob. Éxito, que así van siempre juntos y
+        no se acercan al precio justo los días que más se mueve.
+        No toca `VWAP`, `RVOL`, `CMF_20`, `4h`/`1D`/`1W` ni criptos; sin saltos, el resultado es el de siempre.
         """
         if (
             df is None
             or not isinstance(df, pd.DataFrame)
             or len(df) < 2
             or not isinstance(df.index, pd.DatetimeIndex)
-            or df.attrs.get("_sin_saltos")
             or df.attrs.get("clase") == pares.CRIPTO
             or not {"Open", "High", "Low", "Close"}.issubset(df.columns)
         ):
@@ -607,42 +608,30 @@ class YFinanceMultiTimeframeHandler:
 
         umbral_pausa = max(pd.Timedelta(minutes=55), 2 * paso_med)
         pausa = np.r_[False, (diffs >= umbral_pausa).to_numpy()]
-        if not pausa.any():
+        cierre_real = df["Close"].astype(float)
+        gaps = np.where(pausa, df["Open"].to_numpy(dtype=float) - cierre_real.shift(1).to_numpy(), 0.0)
+        gaps = np.nan_to_num(gaps, nan=0.0)
+        if not np.any(np.abs(gaps) > 1e-12):
             return df
 
         d = df.copy()
-        o_arr = d["Open"].to_numpy(dtype=float)
-        c_arr = d["Close"].to_numpy(dtype=float)
-        prev_c_arr = np.r_[np.nan, c_arr[:-1]]
-        gaps = np.where(pausa, o_arr - prev_c_arr, 0.0)
-        gaps = np.nan_to_num(gaps, nan=0.0)
-        if not np.any(np.abs(gaps) > 1e-12):
-            d.attrs["_sin_saltos"] = True
-            return d
+        salto = pd.Series(np.cumsum(gaps), index=d.index)
+        h_c = d["High"].astype(float) - salto
+        l_c = d["Low"].astype(float) - salto
+        c_c = cierre_real - salto
 
-        gap_acum = pd.Series(np.cumsum(gaps), index=d.index)
-        h_c = d["High"].astype(float) - gap_acum
-        l_c = d["Low"].astype(float) - gap_acum
-        c_c = d["Close"].astype(float) - gap_acum
-
-        prev_c_c = c_c.shift(1)
-        tr = pd.concat(
-            [h_c - l_c, (h_c - prev_c_c).abs(), (l_c - prev_c_c).abs()],
-            axis=1,
-        ).max(axis=1)
-        atr_serie = (
-            tr.ewm(alpha=1 / 14, min_periods=1, adjust=False)
-            .mean()
-            .bfill()
-            .ffill()
-        )
-        d["ATR_14"] = atr_serie
-        d["ATR"] = atr_serie
-        atr_safe = atr_serie.replace(0, np.nan)
+        prev_c = c_c.shift(1)
+        tr = pd.concat([h_c - l_c, (h_c - prev_c).abs(), (l_c - prev_c).abs()], axis=1).max(axis=1)
+        atr = tr.ewm(alpha=1 / 14, min_periods=1, adjust=False).mean().bfill().ffill()
+        if "ATR" not in d.columns and "ATR_14" in d.columns:
+            d["ATR"] = d["ATR_14"]
+        d["ATR_14"] = atr
+        atr_safe = atr.replace(0, np.nan)
         if "VWAP" in d.columns:
-            d["Ext_VWAP_ATR"] = (
-                (d["Close"].astype(float) - d["VWAP"].astype(float)) / atr_safe
-            ).fillna(0.0)
+            d["Ext_VWAP_ATR"] = ((cierre_real - d["VWAP"].astype(float)) / atr_safe).fillna(0.0)
+
+        d["EMA_9"] = c_c.ewm(span=9, adjust=False).mean() + salto
+        d["EMA_21"] = c_c.ewm(span=21, adjust=False).mean() + salto
 
         delta = c_c.diff()
         gain = delta.clip(lower=0.0).ewm(alpha=1 / 14, adjust=False).mean()
@@ -651,94 +640,68 @@ class YFinanceMultiTimeframeHandler:
         rsi_vals = np.where(
             (loss == 0.0) & (gain > 0.0),
             100.0,
-            np.where(
-                (loss == 0.0) & (gain == 0.0),
-                50.0,
-                100.0 - (100.0 / (1.0 + rs)),
-            ),
+            np.where((loss == 0.0) & (gain == 0.0), 50.0, 100.0 - (100.0 / (1.0 + rs))),
         )
         rsi_s = pd.Series(rsi_vals, index=d.index).fillna(50.0)
         d["RSI_14"] = rsi_s
         if "RSI" in d.columns:
             d["RSI"] = rsi_s
 
-        close_real = d["Close"].astype(float)
-        sma20 = close_real.rolling(20, min_periods=5).mean()
-        std20 = close_real.rolling(20, min_periods=5).std().replace(0, np.nan)
+        sma20 = c_c.rolling(20, min_periods=5).mean()
+        std20 = c_c.rolling(20, min_periods=5).std().replace(0, np.nan)
         bb_upper = sma20 + 2 * std20
         bb_lower = sma20 - 2 * std20
-        kc_mid = close_real.ewm(span=20, adjust=False).mean()
-        d["Squeeze_On"] = (bb_lower > (kc_mid - 1.5 * atr_serie)) & (
-            bb_upper < (kc_mid + 1.5 * atr_serie)
-        )
+        d["BB_PctB"] = ((c_c - bb_lower) / (bb_upper - bb_lower)).fillna(0.5)
+        if "BB_Width" in d.columns:
+            # Mismas velas mínimas que `_asegurar_indicadores`, y en proporción al precio de verdad.
+            ventana = c_c.rolling(20, min_periods=3)
+            d["BB_Width"] = (4.0 * ventana.std().fillna(0.0) / (ventana.mean() + salto).replace(0, np.nan)).fillna(0.0)
+        kc_mid = c_c.ewm(span=20, adjust=False).mean()
+        d["Squeeze_On"] = (bb_lower > (kc_mid - 1.5 * atr)) & (bb_upper < (kc_mid + 1.5 * atr))
+        donchian_mid = (h_c.rolling(20, min_periods=5).max() + l_c.rolling(20, min_periods=5).min()) / 2.0
+        d["Squeeze_Mom"] = (c_c - (donchian_mid + kc_mid) / 2.0).fillna(0.0)
 
         up_move = h_c.diff()
         down_move = -l_c.diff()
-        plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
-        minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
-        d["Plus_DI"] = (
-            100.0
-            * pd.Series(plus_dm, index=d.index)
-            .ewm(alpha=1 / 14, adjust=False)
-            .mean()
-            / atr_safe
-        ).fillna(0.0)
-        d["Minus_DI"] = (
-            100.0
-            * pd.Series(minus_dm, index=d.index)
-            .ewm(alpha=1 / 14, adjust=False)
-            .mean()
-            / atr_safe
-        ).fillna(0.0)
+        plus_dm = pd.Series(np.where((up_move > down_move) & (up_move > 0), up_move, 0.0), index=d.index)
+        minus_dm = pd.Series(np.where((down_move > up_move) & (down_move > 0), down_move, 0.0), index=d.index)
+        d["Plus_DI"] = (100.0 * plus_dm.ewm(alpha=1 / 14, adjust=False).mean() / atr_safe).fillna(0.0)
+        d["Minus_DI"] = (100.0 * minus_dm.ewm(alpha=1 / 14, adjust=False).mean() / atr_safe).fillna(0.0)
         dx = (
-            100.0
-            * (d["Plus_DI"] - d["Minus_DI"]).abs()
-            / (d["Plus_DI"] + d["Minus_DI"]).replace(0, np.nan)
+            100.0 * (d["Plus_DI"] - d["Minus_DI"]).abs() / (d["Plus_DI"] + d["Minus_DI"]).replace(0, np.nan)
         ).fillna(0.0)
         adx_s = dx.ewm(alpha=1 / 14, adjust=False).mean().fillna(20.0)
         d["ADX_14"] = adx_s
         if "ADX" in d.columns:
             d["ADX"] = adx_s
 
-        tr_sum14 = tr.rolling(14, min_periods=5).sum()
-        rango_14 = (
-            h_c.rolling(14, min_periods=5).max() - l_c.rolling(14, min_periods=5).min()
-        ).replace(0, np.nan)
-        ratio_chop = (tr_sum14 / rango_14).replace([np.inf, -np.inf], np.nan)
+        rango_14 = (h_c.rolling(14, min_periods=5).max() - l_c.rolling(14, min_periods=5).min()).replace(0, np.nan)
+        ratio_chop = (tr.rolling(14, min_periods=5).sum() / rango_14).replace([np.inf, -np.inf], np.nan)
         ratio_chop = ratio_chop.where(ratio_chop > 0, np.nan)
-        d["CHOP_14"] = (
-            (100.0 * np.log10(ratio_chop) / np.log10(14.0))
-            .clip(lower=0.0, upper=100.0)
-            .fillna(50.0)
-        )
+        d["CHOP_14"] = (100.0 * np.log10(ratio_chop) / np.log10(14.0)).clip(lower=0.0, upper=100.0).fillna(50.0)
 
-        cambio_neto_10 = (c_c - c_c.shift(10)).abs()
-        vol_10 = c_c.diff().abs().rolling(10, min_periods=5).sum().replace(0, np.nan)
-        d["ER_10"] = (cambio_neto_10 / vol_10).clip(lower=0.0, upper=1.0).fillna(0.5)
+        vol_10 = delta.abs().rolling(10, min_periods=5).sum().replace(0, np.nan)
+        d["ER_10"] = ((c_c - c_c.shift(10)).abs() / vol_10).clip(lower=0.0, upper=1.0).fillna(0.5)
 
-        hl2 = (d["High"].astype(float) + d["Low"].astype(float)) / 2.0
+        hl2 = (h_c + l_c) / 2.0
         atr10 = tr.ewm(alpha=1 / 10, adjust=False).mean().bfill()
-        ub_vals = (hl2 + 3.0 * atr10).to_numpy(copy=True)
-        lb_vals = (hl2 - 3.0 * atr10).to_numpy(copy=True)
-        st = np.zeros(len(d))
-        st_dir = np.ones(len(d), dtype=int)
-        st[0] = lb_vals[0]
-        for i in range(1, len(d)):
-            if lb_vals[i] < lb_vals[i - 1] and c_arr[i - 1] >= lb_vals[i - 1]:
-                lb_vals[i] = lb_vals[i - 1]
-            if ub_vals[i] > ub_vals[i - 1] and c_arr[i - 1] <= ub_vals[i - 1]:
-                ub_vals[i] = ub_vals[i - 1]
-            if st_dir[i - 1] == 1:
-                st_dir[i] = -1 if c_arr[i] < lb_vals[i] else 1
+        # Listas y no arrays: este bucle se repite en cada precio del 📏 barrido.
+        cierres, ub, lb = c_c.tolist(), (hl2 + 3.0 * atr10).tolist(), (hl2 - 3.0 * atr10).tolist()
+        st, st_dir = [lb[0]], [1]
+        for i in range(1, len(cierres)):
+            if lb[i] < lb[i - 1] and cierres[i - 1] >= lb[i - 1]:
+                lb[i] = lb[i - 1]
+            if ub[i] > ub[i - 1] and cierres[i - 1] <= ub[i - 1]:
+                ub[i] = ub[i - 1]
+            if st_dir[-1] == 1:
+                st_dir.append(-1 if cierres[i] < lb[i] else 1)
             else:
-                st_dir[i] = 1 if c_arr[i] > ub_vals[i] else -1
-            st[i] = lb_vals[i] if st_dir[i] == 1 else ub_vals[i]
-
-        d["SuperTrend"] = st
-        d["SuperTrend_Dir"] = st_dir
+                st_dir.append(1 if cierres[i] > ub[i] else -1)
+            st.append(lb[i] if st_dir[-1] == 1 else ub[i])
+        d["SuperTrend"] = np.asarray(st) + salto.to_numpy()
+        d["SuperTrend_Dir"] = np.asarray(st_dir, dtype=int)
         if "ST_Dir" in d.columns:
-            d["ST_Dir"] = st_dir
-        d.attrs["_sin_saltos"] = True
+            d["ST_Dir"] = d["SuperTrend_Dir"]
         return d
 
     @staticmethod
@@ -747,7 +710,6 @@ class YFinanceMultiTimeframeHandler:
         ventana_rvol: int = 20,
         reiniciar_vwap_diario: bool = True,
         clase: str = "",
-        ignorar_saltos: bool = False,
     ) -> pd.DataFrame:
         d = df.copy()
         d["Fecha"] = d.index.date
@@ -967,8 +929,5 @@ class YFinanceMultiTimeframeHandler:
 
         d["SuperTrend"] = st
         d["SuperTrend_Dir"] = st_dir
-
-        if ignorar_saltos and reiniciar_vwap_diario:
-            d = YFinanceMultiTimeframeHandler.aplicar_indicadores_sin_saltos(d)
 
         return d
