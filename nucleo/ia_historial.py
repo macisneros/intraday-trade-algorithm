@@ -1,0 +1,208 @@
+"""🤖 Historial de «Analizar con IA», su tope de gasto y cómo acabó cada análisis (`<carpeta del motor>/ia.db`).
+
+El gasto va en su propia tabla, por cuenta (`ia_clave.cuenta`): borrar un análisis no lo descuenta del mes. Los meses son los de Nueva York.
+"""
+from __future__ import annotations
+
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+import time
+
+import pandas as pd
+
+from nucleo import motor_estado
+from positions_manager import TZ_NY, _normalizar_ts_ny
+
+TOPE_POR_DEFECTO = 5.0
+TOPE_MAXIMO = 200.0
+MAX_ANALISIS = 1000
+_ESQUEMA = """
+CREATE TABLE IF NOT EXISTS analisis (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    creado REAL NOT NULL,
+    tipo TEXT NOT NULL,
+    ticker TEXT NOT NULL,
+    marco TEXT NOT NULL,
+    direccion TEXT NOT NULL,
+    motivo TEXT NOT NULL,
+    a_fondo INTEGER NOT NULL,
+    firma TEXT NOT NULL,
+    respuesta TEXT NOT NULL,
+    datos TEXT NOT NULL,
+    dialogo TEXT NOT NULL DEFAULT '[]',
+    seguimiento TEXT NOT NULL DEFAULT '{}',
+    modelo TEXT NOT NULL,
+    coste REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gastos (creado REAL NOT NULL, mes TEXT NOT NULL, coste REAL NOT NULL, cuenta TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ajustes (clave TEXT PRIMARY KEY, valor TEXT NOT NULL);
+"""
+
+
+def ruta_db() -> Path:
+    return motor_estado.carpeta_motor() / "ia.db"
+
+
+def _conectar() -> sqlite3.Connection:
+    ruta = ruta_db()
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(ruta, timeout=5.0)
+    con.row_factory = sqlite3.Row
+    con.executescript(_ESQUEMA)
+    return con
+
+
+def _mes(ahora: float | None = None) -> str:
+    return pd.Timestamp(time.time() if ahora is None else ahora, unit="s", tz=TZ_NY).strftime("%Y-%m")
+
+
+def ajustes() -> dict:
+    with closing(_conectar()) as con:
+        v = {f["clave"]: f["valor"] for f in con.execute("SELECT clave, valor FROM ajustes")}
+    try:
+        tope = min(TOPE_MAXIMO, max(0.0, float(v.get("tope", TOPE_POR_DEFECTO))))
+    except ValueError:
+        tope = TOPE_POR_DEFECTO
+    return {"activada": v.get("activada") == "1", "tope": tope}
+
+
+def guardar_ajustes(activada: bool | None = None, tope: float | None = None) -> dict:
+    cambios = {}
+    if activada is not None:
+        cambios["activada"] = "1" if activada else "0"
+    if tope is not None:
+        cambios["tope"] = str(float(tope))
+    with closing(_conectar()) as con, con:
+        con.executemany("INSERT OR REPLACE INTO ajustes (clave, valor) VALUES (?, ?)", list(cambios.items()))
+    return ajustes()
+
+
+def gastado_mes(cuenta: str, ahora: float | None = None) -> float:
+    with closing(_conectar()) as con:
+        return float(con.execute("SELECT COALESCE(SUM(coste), 0) FROM gastos WHERE mes = ? AND cuenta = ?", (_mes(ahora), cuenta)).fetchone()[0])
+
+
+def apuntar_gasto(coste: float, cuenta: str) -> None:
+    if coste > 0:
+        with closing(_conectar()) as con, con:
+            con.execute("INSERT INTO gastos (creado, mes, coste, cuenta) VALUES (?, ?, ?, ?)", (time.time(), _mes(), float(coste), cuenta))
+
+
+def _fila(f: sqlite3.Row) -> dict:
+    d = dict(f)
+    for k in ("respuesta", "datos", "dialogo", "seguimiento"):
+        d[k] = json.loads(d[k])
+    d["a_fondo"] = bool(d["a_fondo"])
+    return d
+
+
+def guardar(**campos) -> int:
+    fila = {"creado": time.time(), **campos}
+    for k in ("respuesta", "datos", "seguimiento"):
+        fila[k] = json.dumps(fila.get(k) or {}, ensure_ascii=False)
+    with closing(_conectar()) as con, con:
+        cur = con.execute(
+            f"INSERT INTO analisis ({', '.join(fila)}) VALUES ({', '.join('?' * len(fila))})", tuple(fila.values())
+        )
+        con.execute("DELETE FROM analisis WHERE id NOT IN (SELECT id FROM analisis ORDER BY id DESC LIMIT ?)", (MAX_ANALISIS,))
+        return int(cur.lastrowid)
+
+
+def leer(ident: int) -> dict | None:
+    with closing(_conectar()) as con:
+        f = con.execute("SELECT * FROM analisis WHERE id = ?", (ident,)).fetchone()
+    return _fila(f) if f else None
+
+
+def repetido(firma: str) -> dict | None:
+    """El último análisis idéntico: mismas velas, misma pregunta. No hace falta pagarlo otra vez."""
+    with closing(_conectar()) as con:
+        f = con.execute("SELECT * FROM analisis WHERE firma = ? ORDER BY id DESC LIMIT 1", (firma,)).fetchone()
+    return _fila(f) if f else None
+
+
+def listar(ticker: str = "", tipo: str = "", limite: int = 30, antes_de: int = 0) -> tuple[list[dict], int]:
+    """(los más nuevos primero, cuántos hay en total con ese filtro)."""
+    donde, args = ["1 = 1"], []
+    if ticker:
+        # Una comparación guarda sus activos juntos: «ORCL,SNDK».
+        donde.append("instr(',' || ticker || ',', ',' || ? || ',') > 0")
+        args.append(ticker.upper())
+    if tipo:
+        donde.append("tipo = ?")
+        args.append(tipo)
+    filtro = " AND ".join(donde)
+    with closing(_conectar()) as con:
+        total = int(con.execute(f"SELECT COUNT(*) FROM analisis WHERE {filtro}", args).fetchone()[0])
+        if antes_de:
+            filtro += " AND id < ?"
+            args.append(antes_de)
+        filas = con.execute(f"SELECT * FROM analisis WHERE {filtro} ORDER BY id DESC LIMIT ?", (*args, limite)).fetchall()
+    return [_fila(f) for f in filas], total
+
+
+def anadir_dialogo(ident: int, pregunta: str, respuesta: str, coste: float) -> None:
+    with closing(_conectar()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        f = con.execute("SELECT dialogo FROM analisis WHERE id = ?", (ident,)).fetchone()
+        if f is None:
+            return
+        dialogo = [*json.loads(f["dialogo"]), {"quien": "yo", "texto": pregunta}, {"quien": "ia", "texto": respuesta}]
+        con.execute(
+            "UPDATE analisis SET dialogo = ?, coste = coste + ? WHERE id = ?",
+            (json.dumps(dialogo, ensure_ascii=False), coste, ident),
+        )
+
+
+def guardar_seguimiento(ident: int, seguimiento: dict) -> None:
+    with closing(_conectar()) as con, con:
+        con.execute("UPDATE analisis SET seguimiento = ? WHERE id = ?", (json.dumps(seguimiento, ensure_ascii=False), ident))
+
+
+def borrar(ident: int) -> bool:
+    with closing(_conectar()) as con, con:
+        return con.execute("DELETE FROM analisis WHERE id = ?", (ident,)).rowcount > 0
+
+
+# ── Cómo acabó ─────────────────────────────────────────────────────────────────────────────────────────────
+def que_paso(seg: dict, direccion: str, velas: pd.DataFrame | None) -> dict:
+    """Pone al día `seg` ({precio, sl, tp, desde}) con las velas de 5m que empiezan después del análisis: cuánto se ha movido a
+    favor de esa dirección y qué tocó antes, el objetivo o el Stop que proponía la app. Tocar uno lo deja cerrado. Si una misma
+    vela toca los dos cuenta el Stop, como en el historial de señales."""
+    if seg.get("final") or not seg.get("precio") or not isinstance(velas, pd.DataFrame) or velas.empty:
+        return seg
+    desde = _normalizar_ts_ny(seg.get("desde"))
+    if desde is None:
+        return seg
+    indice = velas.index.tz_localize(TZ_NY) if velas.index.tz is None else velas.index.tz_convert(TZ_NY)
+    tras = velas[indice >= desde]
+    if tras.empty:
+        return seg
+    signo, precio = (-1 if direccion == "SHORT" else 1), float(seg["precio"])
+
+    def pct(v: float) -> float:
+        return round((v / precio - 1) * 100 * signo, 2)
+
+    salida = {**seg, "pct": pct(float(tras["Close"].iloc[-1])), "resultado": "abierto"}
+    sl, tp = seg.get("sl"), seg.get("tp")
+    if sl and tp:
+        a_favor, en_contra = (tras["High"], tras["Low"]) if signo > 0 else (tras["Low"], tras["High"])
+        for fav, con in zip(a_favor, en_contra):
+            if (con - sl) * signo <= 0:
+                return {**salida, "resultado": "stop", "pct": pct(float(sl)), "final": True}
+            if (fav - tp) * signo >= 0:
+                return {**salida, "resultado": "objetivo", "pct": pct(float(tp)), "final": True}
+    return salida
+
+
+def aciertos() -> dict:
+    """De los análisis de entrada ya resueltos: cuántos llegaron al objetivo, según lo que dijo la IA."""
+    cuenta = {c: {"objetivo": 0, "stop": 0} for c in ("a_favor", "dudosa", "en_contra")}
+    with closing(_conectar()) as con:
+        for f in con.execute("SELECT respuesta, seguimiento FROM analisis WHERE tipo = 'entrada'"):
+            c, r = json.loads(f["respuesta"]).get("conclusion"), json.loads(f["seguimiento"]).get("resultado")
+            if c in cuenta and r in cuenta[c]:
+                cuenta[c][r] += 1
+    return cuenta

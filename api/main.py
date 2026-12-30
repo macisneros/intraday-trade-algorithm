@@ -50,6 +50,7 @@ from api.rutas import capital as rutas_capital  # noqa: E402
 from api.rutas import config as rutas_config  # noqa: E402
 from api.rutas import datos as rutas_datos  # noqa: E402
 from api.rutas import grafico as rutas_grafico  # noqa: E402
+from api.rutas import ia as rutas_ia  # noqa: E402
 from api.rutas import mercado as rutas_mercado  # noqa: E402
 from api.rutas import notificaciones as rutas_notificaciones  # noqa: E402
 from api.rutas import portafolio as rutas_portafolio  # noqa: E402
@@ -109,6 +110,10 @@ def crear_app(precalcular_en_fondo: bool = False) -> FastAPI:
             from nucleo import precio_en_vivo
 
             precio_en_vivo.habilitar()
+            from nucleo import noticias
+
+            # 📰 Titulares para 🤖 Analizar con IA: solo se piden al pulsar «Analizar».
+            noticias.habilitar()
             from nucleo import calendario_macro
 
             calendario_macro.iniciar()
@@ -165,6 +170,7 @@ def crear_app(precalcular_en_fondo: bool = False) -> FastAPI:
     aplicacion.include_router(rutas_ajustes.router)
     aplicacion.include_router(rutas_datos.router)
     aplicacion.include_router(rutas_capital.router)
+    aplicacion.include_router(rutas_ia.router)
     aplicacion.include_router(rutas_ws.router)
 
     _SIN_CACHE = {"Cache-Control": "no-cache, no-store, must-revalidate"}
