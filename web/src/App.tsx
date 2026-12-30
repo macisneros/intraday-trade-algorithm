@@ -4,6 +4,7 @@ import { TickerCacheProvider } from './cache/TickerCache';
 import { EncabezadoGlobal } from './EncabezadoGlobal';
 import { ErrorBoundary } from './ErrorBoundary';
 import { SidebarEventos } from './eventos/SidebarEventos';
+import { SidebarIA } from './ia/SidebarIA';
 import { BotonesCanales } from './notificaciones/BotonesCanales';
 import { SidebarNotificaciones } from './notificaciones/SidebarNotificaciones';
 import { MarcoGlobalProvider, SelectorMarcoGlobal } from './marco/MarcoGlobal';
@@ -432,6 +433,7 @@ function AppContenido({
         {ajustesAbiertos ? '✕' : '⚙️'}
       </button>
       {basico ? null : <SidebarEventos onGuardado={marcarAjustesCambiados} />}
+      <SidebarIA sinEventos={basico} />
       <SidebarNotificaciones />
     </>
   );

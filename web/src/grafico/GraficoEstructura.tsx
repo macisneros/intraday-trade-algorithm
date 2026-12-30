@@ -40,7 +40,7 @@ import { usePrecargarCache } from '../cache/useTickerCache';
 import { TablaRadar } from '../radar/TablaRadar';
 import { SelectorSectores } from '../sectores/SelectorSectores';
 import { filtrarPorSector, POR_SECTOR, useSectores } from '../sectores/sectores';
-import { conFecha, cuentaAtras, esMarcoDias, filaConEspacio, horaDeVela, type GraficoInferior, type SenalGrafico, type VelaSupuesta } from './formato';
+import { conFecha, cuentaAtras, esMarcoDias, filaConEspacio, horaDeVela, sinCompararConSpy, textoRecorrido, type GraficoInferior, type SenalGrafico, type VelaSupuesta } from './formato';
 import { GraficoVelas, type CapasGrafico } from './GraficoVelas';
 import { PanelVelaFantasma, type ResultadoFantasma } from './PanelVelaFantasma';
 import { EVENTO_VER_ACTIVO, tomarPeticionActivo } from './pedirActivo';
@@ -48,7 +48,10 @@ import { EVENTO_VER_BARRIDO, tomarPeticionBarrido } from './pedirBarrido';
 import { usePrecioEnVivo } from './usePrecioEnVivo';
 import { clasePar, textoPrecio } from '../util/pares';
 import { useRecargaVisible } from '../util/pestanaActiva';
+import { resumenOperacion } from './operacion';
+import { resumenVale } from './vale';
 import { gananciaAbierta, tituloDeActivo, useTituloPestana } from './tituloPestana';
+import { BotonIA } from '../ia/BotonIA';
 
 const CLAVE_PREFS = 'warren.grafico';
 const REFRESCO_MS = 60_000;
@@ -72,6 +75,11 @@ const AYUDA_HTF =
   'Dibuja el máximo o mínimo del día anterior (1D), de la semana anterior (1W) o del mes anterior (1M) cuando ' +
   'el precio está a 3 ATR o menos. Por encima del precio es Resistencia; por debajo, Soporte. Es informativo: ' +
   'en las simulaciones el precio no rebota más en estos niveles que en otros sitios.';
+const AYUDA_RECORRIDO =
+  'Distancia entre el máximo y el mínimo de toda la sesión, comparada con lo que este activo suele moverse en un día (su ATR ' +
+  'diario de 14 días, sin contar el de hoy). Cerca del 100% ya hizo lo de un día normal y suele quedar menos espacio, ' +
+  'aunque algunos días lo supera de largo. No dice hacia dónde irá. El salto de apertura no cuenta en lo recorrido, ' +
+  'pero sí en el ATR.';
 const AYUDA_PERFIL =
   'Muestra a la derecha de las velas cuánto volumen se negoció en cada precio en las últimas 120 velas (en 5m–4h, ' +
   'solo horario normal 9:30–16:00, con velas de 5m). POC (amarillo) es el precio con más volumen; VAH–VAL (azul) ' +
@@ -116,7 +124,7 @@ const DEFECTO: Prefs = {
   hastaHora: '',
 };
 
-const INFERIORES_VALIDOS: readonly GraficoInferior[] = ['volumen', 'squeeze', 'votos', 'confluencia'];
+const INFERIORES_VALIDOS: readonly GraficoInferior[] = ['volumen', 'squeeze', 'votos', 'confluencia', 'atr', 'rvol', 'fuerza', 'operacion', 'vale'];
 
 function prefsIniciales(): Prefs {
   try {
@@ -754,6 +762,11 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
         : null,
     [enVivo, ultimaVela],
   );
+  // En 1D y 1W no sale: lo que se movió hoy dice poco de una operación de días o semanas.
+  const recorrido = useMemo(
+    () => (datos && !esMarcoDias(datos.marco) ? textoRecorrido(datos.recorrido, datos.ticker, datos.marco, velaViva) : null),
+    [datos, velaViva],
+  );
   const filaResumen = useMemo(() => {
     // Al cambiar de marco, el Radar anterior no vale: su veredicto es de otro marco.
     const base = (radarMarco?.resumen_filas ?? radarMarco?.filas ?? []).filter((f) => String(f.Ticker) === ticker);
@@ -875,6 +888,8 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
   // 🏷️ En la pestaña del navegador, como TradingView: el activo, el marco, su precio y ▲ ▼ – según su veredicto.
   const filaTitulo = filaResumen[0] ?? (radarMarco?.basico_filas ?? []).find((x) => String(x.Ticker ?? '') === ticker);
   const precioTitulo = velaViva?.close ?? datos?.ultimo_cierre;
+  const miOperacion = !basico && datos && prefs.inferior === 'operacion' ? resumenOperacion(datos, velaViva, precioTitulo) : null;
+  const miVale = !basico && datos && prefs.inferior === 'vale' ? resumenVale(datos, velaViva) : null;
   useTituloPestana(
     ticker && datosDeMarco
       ? tituloDeActivo(
@@ -926,6 +941,20 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
       </Button>
     ) : null;
 
+  // Con una operación abierta en ese activo se pregunta por ella; sin ninguna, por entrar, hacia donde apunta su señal.
+  const abiertaIA = (datos?.posiciones ?? []).find((p) => !p.ficticia);
+  const haciaIA = filaResumen[0] ? direccionDe(filaResumen[0]) : null;
+  const botonIA =
+    enReplay || !ticker || !datosDeMarco ? null : (
+      <BotonIA
+        peticion={
+          abiertaIA
+            ? { tipo: 'posicion', ticker, posId: abiertaIA.id }
+            : { tipo: 'entrada', ticker, direccion: haciaIA === 'VENTA' ? 'SHORT' : 'LONG', opciones: todos }
+        }
+      />
+    );
+
   return (
     <Stack gap="sm" ref={cajaRef}>
       {basico ? (
@@ -964,6 +993,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
                   </Group>
                 ) : null}
                 {botonVolver}
+        {botonIA}
                 {cargando ? <Loader size="xs" /> : null}
               </Group>
               {/* Botones que saltan de línea: se ven todos los activos, sean cuantos sean. */}
@@ -1038,6 +1068,7 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
         ) : null}
         {selectorEnOpciones ? null : selectorActivo}
         {botonVolver}
+        {botonIA}
         {verCasillaVivo ? (
           <Tooltip
             label="Mueve la última vela con el precio de Yahoo cada 13 segundos y calcula con ella la tabla de arriba, solo de este activo. El RVOL usa el volumen estimado al cierre. El Radar, los avisos y las señales siguen con velas cerradas."
@@ -1454,9 +1485,75 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
                 { value: 'squeeze', label: 'TTM Squeeze Momentum' },
                 { value: 'votos', label: 'Votos por vela' },
                 { value: 'confluencia', label: 'Confluencia (EMA)' },
+                { value: 'atr', label: 'ATR (14)' },
+                { value: 'rvol', label: 'RVOL (volumen relativo)' },
+                { value: 'fuerza', label: 'Fuerza frente al SPY' },
+                { value: 'operacion', label: 'Tu operación' },
+                { value: 'vale', label: '¿Vale la pena?' },
               ]}
             />
-            {prefs.inferior === 'votos' ? (
+            {prefs.inferior === 'vale' ? (
+              <Stack gap={2} mb={4}>
+                {miVale ? (
+                  <Text size="sm" fw={600} c={miVale.alerta ? 'orange.4' : undefined}>
+                    {miVale.texto}
+                  </Text>
+                ) : (
+                  <Text size="xs" c="dimmed">Aún no hay datos para calcularlo en este activo.</Text>
+                )}
+                {miVale?.sinStop ? (
+                  <Text size="xs" fw={600} c="orange.4">
+                    ⚠️ Tu operación no tiene Stop en la app: se mide con el que habría propuesto al entrar. Ponlo en la pestaña Posiciones, pulsando su fila.
+                  </Text>
+                ) : null}
+                <Text size="xs" c="dimmed">
+                  Línea = lo que queda hasta el próximo freno ÷ lo que hay hasta el Stop. Por encima de 1 (verde), queda más por ganar; por debajo (rojo), arriesgas más. Naranja, bajo cero = tu operación va perdiendo: cuánto lleva del camino de tu entrada a tu Stop (−100%, llegó). El freno es lo que esté más cerca: tu objetivo o un máximo o mínimo anterior (del día, la semana o el mes; en marcos grandes, sin el del día). Sin operación, se mide como si entraras en cada vela con el Stop y el objetivo de la app. Se corta si no hay ninguno delante. Solo mide distancias: no dice qué es más probable, y el precio puede pasar de largo el freno o darse la vuelta antes.
+                </Text>
+              </Stack>
+            ) : prefs.inferior === 'operacion' ? (
+              miOperacion ? (
+                <Stack gap={2} mb={4}>
+                  <Text size="sm" fw={600} c={miOperacion.alerta ? 'orange.4' : undefined}>
+                    {miOperacion.ahora}. {miOperacion.maximo}
+                  </Text>
+                  {miOperacion.sinStop ? (
+                    <Text size="xs" fw={600} c="orange.4">
+                      ⚠️ No tiene Stop en la app: ningún aviso te dirá cuándo cortar la pérdida. Se pone en la pestaña Posiciones, pulsando su fila.
+                    </Text>
+                  ) : null}
+                  <Text size="xs" c="dimmed">
+                    Línea = lo que ganabas (verde) o perdías (rojo) al cierre de cada vela, sin comisiones. Punto amarillo = lo máximo que llegaste a ganar dentro de una vela: si queda separado de la línea, la vela cerró peor · Azul = tus ventas{miOperacion.cerrada ? ' (la última, tu salida) · Punteada = tu entrada.' : ' parciales · Punteadas = tu entrada, tu Stop y tu objetivo.'}
+                    {miOperacion.porPartes ? ' Todo cuenta la operación entera: lo que ya cobraste más lo que queda abierto.' : ''}
+                    {miOperacion.otras ? ` Tienes ${miOperacion.otras} más abierta${miOperacion.otras === 1 ? '' : 's'} en ${datos.ticker}: aquí se ve la última en la que entraste.` : ''}
+                  </Text>
+                </Stack>
+              ) : (
+                <Text size="xs" c="dimmed" mb={8}>
+                  No tienes ninguna operación abierta en {datos.ticker}, ni cerrada dentro de las velas que se ven. Cuando registres una, aquí verás lo que ganas o pierdes vela a vela, tu máximo y cuánto has devuelto.
+                </Text>
+              )
+            ) : prefs.inferior === 'volumen' ? (
+              <Stack gap={2} mb={4}>
+                <Text size="xs" c="dimmed">
+                  {datos && clasePar(datos.ticker) === 'divisa'
+                    ? 'Las divisas no tienen volumen real en Yahoo: aquí estas barras no dicen nada.'
+                    : 'Barras = cuánto se negoció en cada vela. Alta = mucho interés; baja = poco. Un movimiento con barras altas es más fiable que uno con barras bajas.'}
+                </Text>
+                <Text size="xs" c="dimmed">
+                  Verde = la vela cerró por encima de donde abrió · Rojo = por debajo. El color es el de la vela: no dice si hubo más compradores o vendedores.
+                  {datos && ['5m', '15m', '1h'].includes(datos.marco) && !clasePar(datos.ticker) ? ' Al abrir y al cerrar la bolsa casi siempre es alto: para saber si es más de lo normal a esa hora, mira el RVOL.' : ''}
+                </Text>
+              </Stack>
+            ) : prefs.inferior === 'squeeze' ? (
+              <Stack gap={2} mb={4}>
+                <Text size="xs" c="dimmed">
+                  Barras = impulso: hacia dónde empuja el precio y con cuánta fuerza. Verde claro = sube y gana fuerza · Verde oscuro = sube, pero la pierde · Rojo claro = baja y gana fuerza · Rojo oscuro = baja, pero la pierde.
+                </Text>
+                <Text size="xs" c="dimmed">
+                  Puntos = compresión. Rojo = el precio está comprimido y puede venir un movimiento fuerte, sin decir hacia qué lado · Verde = sin comprimir. Al pasar de rojo a verde se libera: mira entonces el color de las barras.
+                </Text>
+              </Stack>
+            ) : prefs.inferior === 'votos' ? (
               <Text size="xs" c="dimmed" mb={8}>
                 Azul = estrategias (LONG arriba / SHORT abajo) · Verde = indicadores alcistas · Rojo = indicadores bajistas.
               </Text>
@@ -1464,6 +1561,50 @@ export function GraficoEstructura({ versionAjustes = 0 }: { versionAjustes?: num
               <Text size="xs" c="dimmed" mb={8}>
                 Línea fina = Confluencia por vela · Línea gruesa = EMA {datos?.confluencia?.periodo_ema ?? 9} (verde ≥ 0, roja &lt; 0) · Punteadas = umbral del veredicto.
               </Text>
+            ) : prefs.inferior === 'rvol' ? (
+              <Stack gap={2} mb={4}>
+                <Text size="xs" c="dimmed">
+                  {clasePar(datos.ticker) === 'divisa'
+                    ? 'Las divisas no tienen volumen real en Yahoo: aquí el RVOL no dice nada.'
+                    : `Volumen de cada vela frente a lo normal ${['5m', '15m', '1h'].includes(datos.marco) ? 'a esa misma hora' : `en las ${datos.marco === '1W' ? 12 : 20} velas anteriores`}. Punteada = 1x, lo normal.`}
+                </Text>
+                <Text size="xs" c="dimmed">
+                  Gris = menos de lo normal: los movimientos fallan más · Azul = normal · Ámbar = desde 1.5x, mucho interés. No dice la dirección.
+                </Text>
+              </Stack>
+            ) : prefs.inferior === 'fuerza' ? (
+              <Stack gap={2} mb={4}>
+                <Text size="xs" c="dimmed">
+                  {sinCompararConSpy(datos.ticker)
+                    ? `En ${datos.ticker} no se compara con el SPY: es solo lo que lleva ${datos.es_swing ? 'en cada vela' : 'desde que abrió su sesión'}.`
+                    : datos.es_swing
+                      ? 'Lo que hizo el activo en cada vela menos lo que hizo el SPY en la misma.'
+                      : 'Lo que lleva el activo desde la apertura menos lo que lleva el SPY. Cada día empieza de cero.'}
+                </Text>
+                {sinCompararConSpy(datos.ticker) ? null : (
+                  <Text size="xs" c="dimmed">
+                    Verde = va mejor que el mercado · Rojo = va peor. Puede estar en verde y bajando, si el SPY baja más.
+                  </Text>
+                )}
+              </Stack>
+            ) : prefs.inferior === 'atr' ? (
+              <Stack gap={2} mb={4}>
+                {recorrido ? (
+                  <Tooltip label={AYUDA_RECORRIDO} multiline w={340} withArrow openDelay={300}>
+                    <Text size="sm" fw={600} c={recorrido.pct >= 80 ? 'orange.4' : undefined} style={{ cursor: 'help', width: 'fit-content' }}>
+                      {recorrido.texto}
+                    </Text>
+                  </Tooltip>
+                ) : null}
+                <Text size="xs" c="dimmed">
+                  {esMarcoDias(datos.marco)
+                    ? `Línea roja = cuánto suele moverse en ${datos.marco === '1D' ? 'un día (media de 14 días' : 'una semana (media de 14 semanas'}, contando los saltos). Si sube, últimamente se mueve más; si baja, se está calmando.`
+                    : `Línea roja = tamaño medio de cada vela de ${datos.marco} (14 velas, contando los saltos). Alta = velas grandes, va rápido; baja = velas pequeñas, va despacio.${recorrido ? ' No es lo que queda del recorrido: puede estar abajo y haber hecho solo la mitad de un día normal.' : ''}`}
+                </Text>
+                <Text size="xs" c="dimmed">
+                  El ATR dice cuánto se mueve el precio, no hacia dónde. Para la dirección, mira el veredicto y la confluencia.
+                </Text>
+              </Stack>
             ) : null}
           </Group>
           )}

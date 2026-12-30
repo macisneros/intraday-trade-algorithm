@@ -28,6 +28,7 @@ import { MapasCalor } from './MapasCalor';
 import { PosicionRapida } from './PosicionRapida';
 import { filasPorPagina } from './paginacion';
 import { TablaRadar } from './TablaRadar';
+import { useCompararIA } from './useCompararIA';
 import { alternar, useVistaRadar, type SeccionRadar } from './vistaRadar';
 import { SeccionPreMarket } from '../volumen/SeccionPreMarket';
 import { useMarcoGlobal } from '../marco/useMarcoGlobal';
@@ -257,6 +258,9 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
   // El registro rápido elige entre todos los activos: sigue con los últimos completos mientras se calculan.
   const filasCompletasRef = useRef<FilaRadar[]>([]);
   if (datos && !parcial) filasCompletasRef.current = datos.filas;
+  /** Junto a 🎛️ Filtros y 👁️ Columnas, donde el Cuadro pone sus botones de barrer y de la IA. */
+  const [ranuraCuadro, setRanuraCuadro] = useState<HTMLElement | null>(null);
+  const comparar = useCompararIA(filasCompletasRef.current, Boolean(datos?.modo_replay));
   const sector = useSectorEnMenu(datos?.filas, (f) => f.Ticker);
   const valorCuadro = useCallback((f: FilaRadar, col: string) => (col === COL_SECTOR ? sector.de(f.Ticker) : f[col]), [sector]);
   const filasFiltradas = useMemo(() => {
@@ -385,6 +389,9 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
                   umbralEspacioPct={datos.umbral_espacio_pct}
                   umbralEspacioAtr={datos.umbral_espacio_atr}
                   barrido={barrido}
+                  junto={comparar.boton}
+                  encima={comparar.barra(filasFav)}
+                  accion={comparar.columna}
                   pieTabla={(vis) => (
                     <BarraGuardarCache
                       tickersVisibles={vis.map((f) => String(f.Ticker ?? '').toUpperCase()).filter(Boolean)}
@@ -429,7 +436,12 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
                 estado={menuCuadro}
                 onChange={setMenuCuadro}
                 tickersCacheFallback={tickersCacheFallback}
-                junto={botonColumnas}
+                junto={
+                  <>
+                    {botonColumnas}
+                    <div ref={setRanuraCuadro} />
+                  </>
+                }
               />
               {parcial && conReglas ? (
                 <Alert color="blue" variant="light">
@@ -452,6 +464,10 @@ export function RadarDecision({ versionAjustes = 0 }: { versionAjustes?: number 
                   paginar
                   deshabilitarOrdenCabecera
                   barrido={barrido}
+                  junto={comparar.boton}
+                  encima={comparar.barra(filasFiltradas)}
+                  ranura={ranuraCuadro}
+                  accion={comparar.columna}
                   pieTabla={(vis, ord) => (
                     <BarraGuardarCache
                       tickersVisibles={vis.map((f) => String(f.Ticker ?? '').toUpperCase()).filter(Boolean)}

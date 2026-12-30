@@ -326,6 +326,7 @@ El bloque **🌐 Contexto Macro y Eventos** modula el puntaje (`Mult_Macro`) y p
    * Panel 1: Velas, `VWAP` (o `Ref Vol (20)`), bandas **`VWAP +2σ / -2σ`** (intradía), `EMA 9`, `EMA 21`, `SuperTrend (+/-)`, líneas **`ORB High / Low`** (izquierda) y **niveles clave** (`Máx. ayer`, `Mín. ayer`, `Cierre ayer`, `Máx./Mín. Pre` o `Máx./Mín. semana`, derecha).
    * Panel 2: Volumen coloreado por vela.
    * Panel 3: **TTM Squeeze Momentum** + puntos de estado **`Squeeze On/Off`** sobre la línea cero (rojo = comprimido, verde = liberado).
+   * El panel inferior se elige en **`Gráfico inferior`**: Volumen, TTM Squeeze, Votos por vela, Confluencia (EMA), **`RVOL`**, **`Fuerza frente al SPY`** (el `Alpha_%` de cada vela), **`Tu operación`** (lo que ganas o pierdes desde que entraste, tu máximo y cuánto has devuelto), **`¿Vale la pena?`** (lo que queda hasta el próximo freno frente a lo que hay hasta tu Stop) o **`ATR (14)`** del marco (el mismo `ATR` del Stop), con cuánto de su ATR diario lleva recorrido la sesión (de 5m a 4h).
 5. **5️⃣ Historial de Señales:**
    * Muestra las señales grabadas cuando **`🔴 Grabar señales`** estuvo encendido (sin campos de gestión de capital: `Fecha`, `Hora NY`, `Ticker`, `Marco`, `Veredicto`, `Precio Señal`, `Confluencia`, `Setup`, `Régimen`, `Espacio`, `RVOL`, **`Contexto Macro`** y **`Ajustes Avanzados`**).
    * Guarda además un *snapshot* completo de la configuración avanzada y del contexto macro activo en cada señal (inspeccionable desde **`🔎 Detalle de configuración grabada por señal`** y exportable en el CSV).
@@ -353,6 +354,15 @@ El bloque **🌐 Contexto Macro y Eventos** modula el puntaje (`Mult_Macro`) y p
 * **Con el motor en segundo plano activo:** las notificaciones `ntfy` de **señales** las envía el motor (aunque cierres el navegador) usando la última configuración guardada por la interfaz y su propio historial anti-duplicados en `.motor/`. La interfaz sigue enviando las alertas de precio, las de posiciones y las notificaciones del navegador. Sin motor, todo lo envía la interfaz como siempre.
 
 > **Seguridad:** no subas `.streamlit/secrets.toml` a repositorios públicos (cualquier persona que conozca tu `NTFY_TOPIC` en `ntfy.sh` puede leer o publicar en ese canal).
+
+### 🤖 Analizar con IA (Claude Opus 5.6)
+
+La pestaña «IA» del borde derecho guarda los análisis de Claude y cómo acabó cada uno. Se piden con «🤖 Analizar con IA» en el Gráfico, en una posición abierta o en el Diario, o con «➕ Analizar una entrada» en esa pestaña; no compra, no vende ni cambia ajustes, y viene apagada.
+
+- **Cada persona gasta de su cuenta:** en ⚙️ Ajustes de ese panel pone su propia clave de la [Consola de Claude](https://platform.claude.com/) (cuenta aparte de claude.ai). Se guarda solo en ese equipo, no se vuelve a mostrar ni se exporta.
+- **Comparar varios activos:** «🤖 Analizar con IA», sobre Favoritos y el Cuadro del Radar, deja marcar los que quieras, de uno a todos, y dice qué entrada se sostiene mejor, o que ninguna.
+- **Gasto:** unos $0.03 por análisis y por comparación, según cuántos marques, unos $0.05 con 5 y $0.20 con 60, con un tope al mes ($5 por defecto) que se cuenta por cada clave.
+- **Qué se envía:** señales, niveles, velas, eventos, cómo van el mercado (SPY, QQQ, VIX) y su sector, los titulares de Yahoo de las últimas 24 horas, qué otras posiciones tienes abiertas (solo activo y dirección) y tus resultados en %. Nunca el capital, las acciones, el dinero ganado ni tu nombre.
 
 ---
 

@@ -1,4 +1,5 @@
 import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Button, Group, Pagination, Select, Table, Text, Tooltip, UnstyledButton } from '@mantine/core';
 import type { ColumnaRadar, FilaRadar } from '../api/tipos';
 import { verActivoEnGrafico } from '../grafico/pedirActivo';
@@ -27,6 +28,11 @@ interface Props {
   /** 📏 Botón de barrido propio de esta tabla: marco de las filas y clave que cambia con los ajustes. En ⏪ Replay
    * no se puede barrer: la vela ya no se mueve. */
   barrido?: { marco: string; clave: string; enReplay?: boolean };
+  /** Otro botón junto al de barrer, y lo que va debajo de los dos, encima de la tabla. */
+  junto?: ReactNode;
+  encima?: ReactNode;
+  /** Dónde van los botones de barrer y `junto`, si no es encima de la tabla (null: ese sitio aún no se ha pintado). */
+  ranura?: HTMLElement | null;
   /** Pie opcional que recibe las filas visibles en la página actual y todas las filas ordenadas. */
   pieTabla?: (visibles: FilaRadar[], ordenadas: FilaRadar[]) => ReactNode;
   /** Avisa de los activos de la página a la vista cada vez que cambian. */
@@ -74,6 +80,9 @@ export const TablaRadar = memo(function TablaRadar({
   deshabilitarOrdenCabecera = false,
   atenuarFila,
   barrido,
+  junto,
+  encima,
+  ranura,
   pieTabla,
   onVisibles,
   avisosTicker,
@@ -146,34 +155,38 @@ export const TablaRadar = memo(function TablaRadar({
     setPagina(1);
   };
 
+  const botones = conBarrido ? (
+    <Group gap="xs" mb={ranura === undefined ? 6 : 0} wrap="wrap">
+      <Tooltip
+        label={
+          enReplay
+            ? 'No disponible en ⏪ Replay: el barrido necesita una vela que aún se mueva.'
+            : 'Prueba, en cada activo a la vista de esta tabla, a qué precio tendría que cerrar la vela en curso para dar otra señal, y con qué probabilidad.'
+        }
+        multiline
+        w={280}
+        withArrow
+        openDelay={300}
+      >
+        <span style={{ display: 'flex' }}>
+          <Button size="compact-xs" variant="light" color="violet" disabled={enReplay} loading={bar.cargando && !enReplay} onClick={() => void bar.barrer(visibles.map(tickerDe).filter(Boolean))}>
+            📏 Barrer {visibles.length} {visibles.length === 1 ? 'activo' : 'activos'}
+          </Button>
+        </span>
+      </Tooltip>
+      {junto}
+      {enReplay ? null : (
+        <Text size="xs" c={bar.error ? 'orange' : 'dimmed'}>
+          {bar.error ?? (bar.cargando ? `Calculando… unos ${segundosBarrido(visibles.length)} s` : bar.info)}
+        </Text>
+      )}
+    </Group>
+  ) : null;
+
   return (
     <div>
-      {conBarrido ? (
-        <Group gap="xs" mb={6} wrap="wrap">
-          <Tooltip
-            label={
-              enReplay
-                ? 'No disponible en ⏪ Replay: el barrido necesita una vela que aún se mueva.'
-                : 'Prueba, en cada activo a la vista de esta tabla, a qué precio tendría que cerrar la vela en curso para dar otra señal, y con qué probabilidad.'
-            }
-            multiline
-            w={280}
-            withArrow
-            openDelay={300}
-          >
-            <span>
-              <Button size="compact-xs" variant="light" color="violet" disabled={enReplay} loading={bar.cargando && !enReplay} onClick={() => void bar.barrer(visibles.map(tickerDe).filter(Boolean))}>
-                📏 Barrer {visibles.length} {visibles.length === 1 ? 'activo' : 'activos'}
-              </Button>
-            </span>
-          </Tooltip>
-          {enReplay ? null : (
-            <Text size="xs" c={bar.error ? 'orange' : 'dimmed'}>
-              {bar.error ?? (bar.cargando ? `Calculando… unos ${segundosBarrido(visibles.length)} s` : bar.info)}
-            </Text>
-          )}
-        </Group>
-      ) : null}
+      {ranura === undefined ? botones : ranura ? createPortal(botones, ranura) : null}
+      {encima}
       <Table.ScrollContainer minWidth={900} type="native">
         <Table
           striped

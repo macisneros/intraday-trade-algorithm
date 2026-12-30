@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { GraficoResponse } from '../api/tipos';
-import { barrasSqueeze, barrasVolumen, cuentaAtras, lineasDePrecio, puntosSqueeze, sinVelasDesde } from './formato';
+import { barrasSqueeze, barrasVolumen, capasExtra, colorRvol, cuentaAtras, lineasDePrecio, puntosSqueeze, sinCompararConSpy, sinVelasDesde, textoAtr, textoFuerza, textoRecorrido, textoRvol } from './formato';
 
 function datos(extra: Partial<GraficoResponse> = {}): GraficoResponse {
   return {
@@ -55,6 +55,30 @@ describe('gráfico', () => {
       '#00e676', '#00e676', '#2e7d32', '#ff1744', '#8e2438',
     ]);
     expect(puntosSqueeze([{ time: 1, on: true }])[0]).toEqual({ time: 1, value: 0, color: '#ff1744' });
+  });
+
+  it('el ATR lleva un decimal más que el precio y la vela en curso sigue su línea', () => {
+    expect(textoAtr(0.0912, 26.97, 'SMCI')).toBe('$0.091 (0.34%)');
+    const d = datos({ series: { atr: [{ time: 1, value: 0.1 }, { time: 2, value: 0.2 }] } });
+    const vivo = { time: 3, open: 1, high: 1, low: 1, close: 1, abajo: { volumen: 0, volumen_estimado: 0, squeeze: null, squeeze_on: null, votos: null, conf: null, atr: 0.3 } };
+    expect(capasExtra('atr', d, vivo, null).map((c) => c.puntos)).toEqual([[{ time: 2, value: 0.2 }, { time: 3, value: 0.3 }], []]);
+  });
+
+  it('lo recorrido hoy frente al ATR diario cuenta la vela en curso, pero no la de otra sesión', () => {
+    const r = { dia: '2026-12-29', es_hoy: true, desde: 1000, hasta: 2000, maximo: 27, minimo: 26.5, atr_diario: 1 };
+    expect(textoRecorrido(r, 'SMCI', '5m', null)?.texto).toBe('Recorrido de hoy: $0.50, el 50% de lo que suele moverse en un día ($1.00)');
+    expect(textoRecorrido(r, 'SMCI', '5m', { time: 1500, high: 27.4, low: 26.9 })?.pct).toBe(90);
+    expect(textoRecorrido(r, 'SMCI', '5m', { time: 1000 + 86400, high: 30, low: 20 })?.texto).toContain('Recorrido del 29/12: $0.50, el 50%');
+    expect(textoRecorrido(null, 'SMCI', '5m', null)).toBeNull();
+  });
+
+  it('RVOL y fuerza frente al SPY: colores, textos y la vela en curso', () => {
+    expect([0.44, 1, 1.5].map(colorRvol)).toEqual(['#64748b', '#3b82f6', '#f59e0b']);
+    expect([textoRvol(0.444), textoFuerza(0.35), textoFuerza(-1.2)]).toEqual(['0.44x', '+0.35%', '-1.20%']);
+    expect(['SMCI', 'spy', 'BTC-USD'].map(sinCompararConSpy)).toEqual([false, true, true]);
+    const vivo = { time: 3, open: 1, high: 1, low: 1, close: 1, abajo: { volumen: 0, volumen_estimado: 0, squeeze: null, squeeze_on: null, votos: null, conf: null, rvol: 2, fuerza: -0.5 } };
+    expect(capasExtra('rvol', datos(), vivo, null)[0].puntos).toEqual([{ time: 3, value: 2, color: '#f59e0b' }]);
+    expect(capasExtra('fuerza', datos(), vivo, null)[0].puntos).toEqual([{ time: 3, value: -0.5, color: '#ef5350' }]);
   });
 
   it('cuenta atrás del cierre de la vela', () => {

@@ -134,9 +134,23 @@ body {
 .eventos-pestana-borde {
   top: auto;
   bottom: calc(58vh + 8px);
+  /* Alto fijo, también con «✕ Cerrar»: «IA» se coloca justo encima. */
+  box-sizing: border-box;
+  height: 86px;
+  padding: 0 0.4rem;
 }
 
-/* Con un panel derecho abierto se corren las dos pestañas y los avisos flotantes. */
+/* «IA», encima de «Eventos» (86px, con 8px de hueco) o en su sitio si no está. */
+.ia-pestana-borde {
+  top: auto;
+  bottom: calc(58vh + 102px);
+}
+
+.ia-pestana-borde.sin-eventos {
+  bottom: calc(58vh + 8px);
+}
+
+/* Con un panel derecho abierto se corren las pestañas y los avisos flotantes. */
 .notif-pestana-borde.abierta,
 body:has(.notif-sidebar-derecho) .notif-pestana-borde {
   right: min(370px, calc(100vw - 44px));

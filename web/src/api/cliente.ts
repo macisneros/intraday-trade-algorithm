@@ -1,6 +1,9 @@
 import { OTRO_DIA } from './tipos';
 import type {
+  EstadoIA,
   EstrategiaEntrada,
+  HistorialIA,
+  RespuestaAnalisisIA,
   MovimientosCapitalResponse,
   CondicionesCierre,
   AlertaPrecioItem,
@@ -59,6 +62,7 @@ import type {
   BarridoActivosResponse,
   BarridoResponse,
 } from './tipos';
+import type { PeticionAnalisis } from '../ia/pedirAnalisis';
 import { dineroPorRiesgo } from '../portafolio/ahora';
 import { peticionInicio } from '../replay/cargaReplay';
 import { iniciarBloqueoUi, terminarAlCalmarse } from '../util/bloqueoUi';
@@ -528,7 +532,7 @@ export async function obtenerGrafico(
     nivelesHtf: boolean;
     perfilVolumen: boolean;
     nVelas?: number;
-    inferior?: 'volumen' | 'squeeze' | 'votos' | 'confluencia';
+    inferior?: 'volumen' | 'squeeze' | 'votos' | 'confluencia' | 'atr' | 'rvol' | 'fuerza' | 'operacion' | 'vale';
     soloActivoAvisos?: boolean;
     activosAvisos?: string[];
     desdeFecha?: string;
@@ -1107,4 +1111,39 @@ export async function descartarResultadoRetroApi(idTrabajo?: string): Promise<{ 
   });
   if (!res.ok) throw new ErrorApi(`HTTP ${res.status}`, res.status);
   return (await res.json()) as { ok: boolean; consumido: boolean };
+}
+
+export async function obtenerEstadoIA(): Promise<EstadoIA> {
+  return fetchJson('/api/ia/estado');
+}
+
+export async function guardarAjustesIA(cambios: { activada?: boolean; tope?: number }): Promise<EstadoIA> {
+  return enviarJson('/api/ia/ajustes', 'PUT', cambios, false);
+}
+
+/** 🔑 La comprueba con Claude (gratis) y la guarda en este equipo. */
+export async function guardarClaveIA(clave: string): Promise<EstadoIA> {
+  return enviarJson('/api/ia/clave', 'PUT', { clave }, false);
+}
+
+export async function quitarClaveIA(): Promise<EstadoIA> {
+  return enviarJson('/api/ia/clave', 'DELETE', undefined, false);
+}
+
+export async function analizarConIA(p: PeticionAnalisis, motivo: string, aFondo: boolean): Promise<RespuestaAnalisisIA> {
+  const cuerpo = { tipo: p.tipo, ticker: p.ticker ?? '', direccion: p.direccion ?? 'LONG', pos_id: p.posId ?? '', activos: p.activos ?? [], motivo, a_fondo: aFondo };
+  return enviarJson('/api/ia/analizar', 'POST', cuerpo, false);
+}
+
+export async function preguntarIA(id: number, pregunta: string): Promise<RespuestaAnalisisIA> {
+  return enviarJson(`/api/ia/${id}/preguntar`, 'POST', { pregunta }, false);
+}
+
+export async function borrarAnalisisIA(id: number): Promise<EstadoIA> {
+  return enviarJson(`/api/ia/${id}`, 'DELETE', undefined, false);
+}
+
+export async function obtenerHistorialIA(f: { tipo: string; ticker: string; limite: number; antesDe: number }): Promise<HistorialIA> {
+  const qs = new URLSearchParams({ tipo: f.tipo, ticker: f.ticker, limite: String(f.limite), antes_de: String(f.antesDe) });
+  return fetchJson(`/api/ia/historial?${qs}`);
 }

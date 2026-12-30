@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BaselineSeries,
   CandlestickSeries,
   ColorType,
   CrosshairMode,
   HistogramSeries,
   LineSeries,
   createChart,
+  type AutoscaleInfo,
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
@@ -13,17 +15,27 @@ import {
   type UTCTimestamp,
 } from 'lightweight-charts';
 import type { GraficoResponse, VelaGrafico } from '../api/tipos';
+import { COLOR_PERDIENDO, colorVale, leyendaVale, puntosVale, textoVale, valeEnCurso } from './vale';
+import { COLOR_OPERACION, colorOperacion, marcasOperacion, operacionVisible, pctEnCurso, pctOperacion, puntosOperacion, textoConUsd, textoEje } from './operacion';
 import {
   COLORES,
+  COLOR_ATR,
   barrasSqueeze,
   barrasVolumen,
   capasExtra,
+  colorFuerza,
+  colorRvol,
   coloresPerfil,
   confluenciaExtra,
+  decimalesAtr,
   esMarcoDias,
   lineasDePrecio,
   puntosSqueeze,
+  sinCompararConSpy,
   sinVelasDesde,
+  textoAtr,
+  textoFuerza,
+  textoRvol,
   type GraficoInferior,
   type SenalGrafico,
   type VelaSupuesta,
@@ -55,7 +67,7 @@ interface Props {
   velasVisibles?: number;
 }
 
-type Serie = ISeriesApi<'Line'> | ISeriesApi<'Histogram'> | ISeriesApi<'Candlestick'>;
+type Serie = ISeriesApi<'Line'> | ISeriesApi<'Histogram'> | ISeriesApi<'Candlestick'> | ISeriesApi<'Baseline'>;
 
 const t = (s: number) => s as UTCTimestamp;
 
@@ -97,6 +109,11 @@ function montarInferior(
     'confRaw',
     'confEmaPos',
     'confEmaNeg',
+    'atr',
+    'rvol',
+    'fuerza',
+    'operacion',
+    'vale',
   ]) {
     if (s[clave]) {
       chart.removeSeries(s[clave]);
@@ -184,15 +201,120 @@ function montarInferior(
       s.confRaw.createPriceLine({ price: -conf.umbral, color: '#94a3b8', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: `-${conf.umbral}` });
     }
   }
+  // El eje, con el formato de cada panel (también las capas de las velas que aún no cierran).
+  const decAtr = decimalesAtr(datos.velas.at(-1)?.close ?? 0, datos.ticker);
+  const propio = (formatter: (v: number) => string) => ({ priceFormat: { type: 'custom' as const, minMove: 0.01, formatter } });
+  const formato =
+    inferior === 'atr'
+      ? { priceFormat: { type: 'price' as const, precision: decAtr, minMove: 10 ** -decAtr } }
+      : inferior === 'rvol'
+        ? propio(textoRvol)
+        : inferior === 'fuerza'
+          ? propio(textoFuerza)
+          : inferior === 'operacion'
+            ? propio((v) => textoEje(operacionVisible(datos), v, datos.ticker))
+            : inferior === 'vale'
+              ? propio(textoVale)
+              : {};
+  if (inferior === 'rvol' || inferior === 'fuerza') {
+    const color = inferior === 'rvol' ? colorRvol : colorFuerza;
+    const barras = chart.addSeries(HistogramSeries, { ...formato, priceLineVisible: false, lastValueVisible: true }, 1);
+    s[inferior] = barras;
+    barras.setData((datos.series[inferior] ?? []).map((p) => ({ time: t(p.time), value: p.value, color: color(p.value) })));
+    // Lo normal a esa hora (1x), o igual que el mercado (0).
+    barras.createPriceLine({ price: inferior === 'rvol' ? 1 : 0, color: '#94a3b8', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' });
+  }
+  if (inferior === 'operacion') {
+    const p = operacionVisible(datos);
+    const puntos = puntosOperacion(datos);
+    const niveles = p && p.cerrada_ts == null ? [p.sl, p.tp].map((v) => (typeof v === 'number' && v > 0 ? pctOperacion(p, v) : null)) : [null, null];
+    const linea = chart.addSeries(
+      BaselineSeries,
+      {
+        ...formato,
+        baseValue: { type: 'price', price: 0 },
+        topLineColor: COLOR_OPERACION.gana,
+        topFillColor1: 'rgba(38,166,154,0.30)',
+        topFillColor2: 'rgba(38,166,154,0.04)',
+        bottomLineColor: COLOR_OPERACION.pierde,
+        bottomFillColor1: 'rgba(239,83,80,0.04)',
+        bottomFillColor2: 'rgba(239,83,80,0.30)',
+        lineWidth: 2,
+        priceLineVisible: false,
+        lastValueVisible: true,
+        // Recién abierta aún no hay línea que trazar.
+        pointMarkersVisible: puntos.length < 3,
+        // Siempre a la vista el 0 (tu entrada), el Stop y el objetivo.
+        autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
+          const base = original();
+          const vistos = [0, ...niveles.filter((v): v is number => v !== null)];
+          if (base?.priceRange) vistos.push(base.priceRange.minValue, base.priceRange.maxValue);
+          return { ...base, priceRange: { minValue: Math.min(...vistos), maxValue: Math.max(...vistos) } };
+        },
+      },
+      1,
+    );
+    s.operacion = linea;
+    linea.setData(puntos.map((a) => ({ time: t(a.time), value: a.value })));
+    linea.createPriceLine({ price: 0, color: '#94a3b8', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' });
+    if (niveles[0] !== null) linea.createPriceLine({ price: niveles[0], color: '#ff5252', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Stop' });
+    if (niveles[1] !== null) linea.createPriceLine({ price: niveles[1], color: '#00e676', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Objetivo' });
+  }
+  if (inferior === 'vale') {
+    const puntos = puntosVale(datos);
+    const linea = chart.addSeries(
+      BaselineSeries,
+      {
+        ...formato,
+        baseValue: { type: 'price', price: 1 },
+        topLineColor: COLOR_OPERACION.gana,
+        topFillColor1: 'rgba(38,166,154,0.30)',
+        topFillColor2: 'rgba(38,166,154,0.04)',
+        bottomLineColor: COLOR_OPERACION.pierde,
+        bottomFillColor1: 'rgba(239,83,80,0.04)',
+        bottomFillColor2: 'rgba(239,83,80,0.30)',
+        lineWidth: 2,
+        priceLineVisible: false,
+        // Sin dato en la última vela, la etiqueta sería de otra anterior.
+        lastValueVisible: puntos.at(-1)?.value != null,
+        // Siempre a la vista el 1 (queda lo mismo por ganar que por perder).
+        autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
+          const base = original();
+          return { ...base, priceRange: { minValue: Math.min(0, (base?.priceRange?.minValue ?? 0) * 1.1), maxValue: Math.max(1.5, base?.priceRange?.maxValue ?? 0) } };
+        },
+      },
+      1,
+    );
+    s.vale = linea;
+    // Donde no hay dato la línea se corta: la librería uniría los puntos de los lados, y cada tramo lleva el color del
+    // punto del que sale.
+    const nada = 'rgba(0,0,0,0)';
+    const corte = { topLineColor: nada, topFillColor1: nada, topFillColor2: nada, bottomLineColor: nada, bottomFillColor1: nada, bottomFillColor2: nada };
+    const perdiendo = { bottomLineColor: COLOR_PERDIENDO, bottomFillColor1: 'rgba(251,146,60,0.04)', bottomFillColor2: 'rgba(251,146,60,0.30)' };
+    linea.setData(
+      puntos.map((a, i) => {
+        if (a.value === null) return { time: t(a.time) };
+        const sigue = i + 1 >= puntos.length || puntos[i + 1].value !== null;
+        return { time: t(a.time), value: a.value, ...(!sigue ? corte : a.value < 0 ? perdiendo : {}) };
+      }),
+    );
+    if (puntos.some((a) => a.value !== null && a.value < 0))
+      linea.createPriceLine({ price: -1, color: '#ff5252', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Stop' });
+    linea.createPriceLine({ price: 1, color: '#94a3b8', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' });
+  }
+  if (inferior === 'atr') {
+    s.atr = chart.addSeries(LineSeries, { color: COLOR_ATR, lineWidth: 2, priceLineVisible: false, lastValueVisible: true, ...formato }, 1);
+    s.atr.setData((datos.series.atr ?? []).map((p) => ({ time: t(p.time), value: p.value })));
+  }
   const comun = { priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false } as const;
   for (const capa of capasExtra(inferior, datos, null, null)) {
     if (capa.tipo === 'barra') {
-      s[capa.clave] = chart.addSeries(HistogramSeries, { color: capa.color, priceLineVisible: false, lastValueVisible: false }, 1);
+      s[capa.clave] = chart.addSeries(HistogramSeries, { ...formato, color: capa.color, priceLineVisible: false, lastValueVisible: false }, 1);
     } else if (capa.tipo === 'punto') {
-      s[capa.clave] = chart.addSeries(LineSeries, { ...comun, lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 2 }, 1);
+      s[capa.clave] = chart.addSeries(LineSeries, { ...comun, ...formato, lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: capa.clave.startsWith('xOper') ? 4 : 2 }, 1);
     } else {
-      const ancho: LineWidth = capa.clave.startsWith('xEma') ? 3 : 1;
-      s[capa.clave] = chart.addSeries(LineSeries, { ...comun, color: capa.color, lineWidth: ancho, lineStyle: capa.guiones ? 2 : 0 }, 1);
+      const ancho: LineWidth = capa.clave.startsWith('xEma') ? 3 : capa.clave.startsWith('xAtr') || capa.clave.startsWith('xOper') || capa.clave.startsWith('xVale') ? 2 : 1;
+      s[capa.clave] = chart.addSeries(LineSeries, { ...comun, ...formato, color: capa.color, lineWidth: ancho, lineStyle: capa.guiones ? 2 : 0 }, 1);
     }
   }
   pintarExtras(s, inferior, datos, vivo, fantasma);
@@ -495,6 +617,32 @@ export function GraficoVelas({ datos: publicados, capas, inferior, nivelesHtf, p
       ? (confluenciaExtra(datos, abierta) ?? (datos.confluencia?.puntos ?? []).find((p) => p.time === mostrada.time) ?? null)
       : null;
 
+  const valorDe = (clave: 'atr' | 'rvol' | 'fuerza') =>
+    inferior === clave && mostrada
+      ? ((abierta ? abierta.abajo?.[clave] : (datos.series[clave] ?? []).find((p) => p.time === mostrada.time)?.value) ?? null)
+      : null;
+  const atrMostrado = valorDe('atr');
+  const rvolMostrado = valorDe('rvol');
+  const fuerzaMostrada = valorDe('fuerza');
+
+  const operacion = inferior === 'operacion' ? operacionVisible(datos) : null;
+  const operMostrada =
+    !operacion || !mostrada
+      ? null
+      : abierta
+        ? pctEnCurso(operacion, abierta)
+        : (puntosOperacion(datos).find((p) => p.time === mostrada.time)?.value ?? null);
+
+  const valeMostrado =
+    inferior !== 'vale' || !mostrada
+      ? null
+      : abierta
+        ? valeEnCurso(datos, abierta.close)
+        : (puntosVale(datos).find((p) => p.time === mostrada.time)?.value ?? null);
+
+  // Sobre la vela del punto amarillo, también lo que valía.
+  const maximoMostrado = operacion && mostrada ? (marcasOperacion(datos, vivo ?? null).maximo.find((p) => p.time === mostrada.time)?.value ?? null) : null;
+
   const enPrecio = (v: number) => textoPrecio(v, datos.ticker).replace(/[$,]/g, '');
 
   return (
@@ -520,6 +668,41 @@ export function GraficoVelas({ datos: publicados, capas, inferior, nivelesHtf, p
               <span style={{ color: '#d9534f' }}>
                 ▼ {votoMostrado.bajistas} (Est: {votoMostrado.lst_est_short} | Ind: {votoMostrado.lst_ind_baj})
               </span>
+            </>
+          ) : null}
+          {atrMostrado !== null && mostrada ? (
+            <>
+              {' · '}
+              <span style={{ color: COLOR_ATR }}>ATR {textoAtr(atrMostrado, mostrada.close, datos.ticker)}</span>
+            </>
+          ) : null}
+          {rvolMostrado !== null ? (
+            <>
+              {' · '}
+              <span style={{ color: colorRvol(rvolMostrado) }}>RVOL {textoRvol(rvolMostrado)}</span>
+            </>
+          ) : null}
+          {fuerzaMostrada !== null ? (
+            <>
+              {' · '}
+              <span style={{ color: colorFuerza(fuerzaMostrada) }}>
+                {sinCompararConSpy(datos.ticker) ? 'Lleva' : 'Frente al SPY'} {textoFuerza(fuerzaMostrada)}
+              </span>
+            </>
+          ) : null}
+          {valeMostrado !== null ? (
+            <>
+              {' · '}
+              <span style={{ color: colorVale(valeMostrado) }}>{leyendaVale(valeMostrado)}</span>
+            </>
+          ) : null}
+          {operacion && operMostrada !== null ? (
+            <>
+              {' · '}
+              <span style={{ color: colorOperacion(operMostrada) }}>Tu operación {textoConUsd(operacion, operMostrada, datos.ticker)}</span>
+              {maximoMostrado !== null ? (
+                <span style={{ color: COLOR_OPERACION.maximo }}> · Máximo {textoConUsd(operacion, maximoMostrado, datos.ticker)}</span>
+              ) : null}
             </>
           ) : null}
           {confMostrada ? (

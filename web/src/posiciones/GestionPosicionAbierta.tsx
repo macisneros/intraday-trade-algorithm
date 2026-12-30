@@ -43,6 +43,7 @@ import {
 } from './formato';
 import { CampoCantidad } from '../util/CampoCantidad';
 import { ahoraNy, motivoFueraDeMercado, cabenPar, cambioUsd, campoPrecio, clasePar, redondearCantidad, redondearPrecio } from '../util/pares';
+import { BotonIA } from '../ia/BotonIA';
 
 /** Precio de salida sugerido: al centavo, o con 4 decimales si vale menos de $1. */
 const precioDeSalida = (p: number, tk: string) => (clasePar(tk) ? redondearPrecio(p, tk) : Math.max(0.0001, Number(p.toFixed(p >= 1 ? 2 : 4))));
@@ -389,6 +390,11 @@ export function GestionPosicionAbierta({
                 ? ` · ✅ Regla activa: ${pos.condicion_resumen}`
                 : ' · Sin cierre condicional'}
           </Text>
+          {modoReplay || pos.ficticia ? null : (
+            <Group>
+              <BotonIA peticion={{ tipo: 'posicion', ticker: pos.ticker, posId: pos.id }} />
+            </Group>
+          )}
 
           {/* 🪜🏁 Plan de entrada y salida: el mismo estado que en las tarjetas del modo básico */}
           {pos.plan?.total ? (

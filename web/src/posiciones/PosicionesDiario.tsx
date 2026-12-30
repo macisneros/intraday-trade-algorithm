@@ -93,6 +93,7 @@ import { usePersistente } from '../util/usePersistente';
 import { CampoCantidad } from '../util/CampoCantidad';
 import { campoPrecio, clasePar, nombreTamano, textoCantidadPar } from '../util/pares';
 import { usePestanaActiva, useRecargaVisible } from '../util/pestanaActiva';
+import { BotonIA } from '../ia/BotonIA';
 
 const CLAVE_PREFS = 'warren.posiciones';
 const CLAVE_TAM_CERRADAS = 'warren.pag.diario_cerradas';
@@ -1393,7 +1394,10 @@ export function PosicionesDiario({ versionAjustes = 0 }: { versionAjustes?: numb
             onError={alError}
           />
           </Modal>
-          <Title order={5}>📒 Diario de Operaciones Cerradas y Ganancia Neta</Title>
+          <Group gap="sm">
+            <Title order={5}>📒 Diario de Operaciones Cerradas y Ganancia Neta</Title>
+            {d?.n_filtradas && !datos.modo_replay ? <BotonIA peticion={{ tipo: 'diario' }} texto="🤖 Revisar con IA" /> : null}
+          </Group>
           {d ? (
             <>
               {/* En «Portafolios», las del elegido aunque no tuviera operaciones (a cero); en «Operaciones», si hay operaciones.

@@ -840,6 +840,26 @@ export interface VelaGrafico {
   volume: number;
 }
 
+export interface NivelVale {
+  nombre: string;
+  valor: number;
+}
+
+export interface ValeGrafico {
+  /** Hacia dónde se mide sin ninguna operación abierta. */
+  direccion: 'COMPRA' | 'VENTA';
+  /** Los máximos y mínimos anteriores que contaban desde cada vela en la que cambian. */
+  dias: { time: number; niveles: NivelVale[] }[];
+  /** Los de hoy, para la vela en curso. */
+  ahora: NivelVale[];
+  /** A qué distancia pondría la app el Stop en cada vela. */
+  stops: { time: number; compra: number | null; venta: number | null }[];
+  /** El Stop que habría propuesto al entrar, en las abiertas que no tienen (por su id). */
+  propuestos: Record<string, number>;
+  /** El objetivo que pondría, en veces la distancia al Stop. */
+  objetivo_r?: number | null;
+}
+
 export interface PosicionGrafico {
   direccion: string;
   ficticia: boolean;
@@ -855,6 +875,15 @@ export interface PosicionGrafico {
   entrada_ts?: string;
   /** Marco en el que se abrió la operación. */
   marco?: string;
+  /** Desde cuándo se mide: la entrada o, si añadiste acciones, la última compra. */
+  desde_ts?: number;
+  promediada?: boolean;
+  /** El mejor precio que hubo desde entonces en cada tramo entre ventas, con las velas ya cerradas. */
+  mejores?: { precio: number; time: number; solo_dia: boolean }[];
+  /** Lo que ya vendiste (en una cerrada, también el cierre). */
+  ventas?: { time: number; precio: number; cantidad: number }[];
+  /** Cuándo la cerraste. */
+  cerrada_ts?: number | null;
 }
 
 export interface PerfilVolumen {
@@ -891,6 +920,9 @@ export interface InferiorVela {
   squeeze_on: boolean | null;
   votos: PuntoVotosVela | null;
   conf: number | null;
+  atr?: number | null;
+  rvol?: number | null;
+  fuerza?: number | null;
 }
 
 export interface ConfluenciaVelaResponse {
@@ -910,6 +942,18 @@ export interface AvisoGrafico {
   texto: string;
 }
 
+/** Lo recorrido en la última sesión, frente al ATR diario con el que empezó. */
+export interface RecorridoDia {
+  dia: string;
+  es_hoy: boolean;
+  /** Primera vela y final de esa sesión, en la hora del gráfico. */
+  desde: number;
+  hasta: number;
+  maximo: number;
+  minimo: number;
+  atr_diario: number;
+}
+
 export interface GraficoResponse {
   disponible: boolean;
   motivo: string;
@@ -918,7 +962,7 @@ export interface GraficoResponse {
   es_swing: boolean;
   datos_id: string | null;
   velas: VelaGrafico[];
-  series: Partial<Record<'vwap' | 'vwap_sup' | 'vwap_inf' | 'ema9' | 'ema21' | 'supertrend_alcista' | 'supertrend_bajista' | 'squeeze_mom', PuntoSerie[]>>;
+  series: Partial<Record<'vwap' | 'vwap_sup' | 'vwap_inf' | 'ema9' | 'ema21' | 'supertrend_alcista' | 'supertrend_bajista' | 'squeeze_mom' | 'atr' | 'rvol' | 'fuerza', PuntoSerie[]>>;
   squeeze_on: { time: number; on: boolean }[];
   orb_high: number | null;
   orb_low: number | null;
@@ -927,9 +971,14 @@ export interface GraficoResponse {
   niveles_htf_disponible: boolean;
   perfil: PerfilVolumen | null;
   posiciones: PosicionGrafico[];
+  /** 📌 La última que cerraste en ese activo. */
+  operacion_cerrada?: PosicionGrafico | null;
+  /** ⚖️ Panel «¿Vale la pena?» (solo si se pide). */
+  vale?: ValeGrafico | null;
   ultimo_cierre: number | null;
   ultima_alcista: boolean;
   cierre_vela_ms: number | null;
+  recorrido?: RecorridoDia | null;
   votos?: PuntoVotosVela[];
   confluencia?: ConfluenciaVelaResponse | null;
   /** El umbral del veredicto de ese marco. */
@@ -2034,4 +2083,71 @@ export interface MovimientosCapitalResponse {
   borrado?: { operaciones: number; movimientos: number; portafolios: number; con_abiertas: string[] };
   sin_apuntar?: CapitalSinApuntar[];
   ok?: boolean;
+}
+
+export interface AciertosIA {
+  a_favor: { objetivo: number; stop: number };
+  dudosa: { objetivo: number; stop: number };
+  en_contra: { objetivo: number; stop: number };
+}
+
+/** 🤖 `cuenta`: de quién se gasta. La clave nunca llega a la web. */
+export interface EstadoIA {
+  activada: boolean;
+  tope: number;
+  gastado: number;
+  modelo: string;
+  cuenta: 'propia' | 'equipo' | 'ninguna' | 'danada';
+  aciertos: AciertosIA;
+}
+
+export interface AnalisisIA {
+  id: number;
+  creado: number;
+  tipo: 'entrada' | 'posicion' | 'diario' | 'comparar';
+  /** En una comparación, todos: «ORCL,SNDK». */
+  ticker: string;
+  marco: string;
+  direccion: string;
+  motivo: string;
+  a_fondo: boolean;
+  respuesta: {
+    resumen: string;
+    conclusion?: 'a_favor' | 'dudosa' | 'en_contra';
+    seguridad?: 'baja' | 'media' | 'alta';
+    razones?: string[];
+    en_contra?: string;
+    invalida?: string;
+    falta?: string[];
+    bien?: string[];
+    se_repite?: string[];
+    corregir?: string[];
+    /** De una comparación. */
+    mejor?: string;
+    orden?: { activo: string; direccion: 'LONG' | 'SHORT'; conclusion?: 'a_favor' | 'dudosa' | 'en_contra'; motivo: string }[];
+    aviso?: string;
+    /** Los que no entraron en «orden»: con más de 10 solo vienen los mejores. */
+    demas?: { activo: string; direccion: 'LONG' | 'SHORT' }[];
+    sin_datos?: string[];
+  };
+  /** Lo que se envió a Claude. */
+  datos: Record<string, unknown>;
+  dialogo: { quien: 'yo' | 'ia'; texto: string }[];
+  seguimiento: { precio?: number | null; pct?: number; resultado?: 'abierto' | 'objetivo' | 'stop' };
+  tu_operacion?: { estado: 'abierta' | 'cerrada'; pct: number | null } | null;
+  modelo: string;
+  coste: number;
+}
+
+export interface RespuestaAnalisisIA {
+  analisis: AnalisisIA;
+  /** Ya se había pagado el mismo análisis con las mismas velas. */
+  repetido: boolean;
+  estado: EstadoIA;
+}
+
+export interface HistorialIA {
+  analisis: AnalisisIA[];
+  total: number;
+  estado: EstadoIA;
 }

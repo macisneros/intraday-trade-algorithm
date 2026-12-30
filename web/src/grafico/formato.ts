@@ -1,5 +1,7 @@
-import type { FilaRadar, GraficoResponse, InferiorVela, PerfilVolumen, PuntoSerie, VelaGrafico } from '../api/tipos';
-import { pasoPrecio, textoPrecio } from '../util/pares';
+import type { FilaRadar, GraficoResponse, InferiorVela, PerfilVolumen, PuntoSerie, RecorridoDia, VelaGrafico } from '../api/tipos';
+import { COLOR_OPERACION, colorOperacion, marcasOperacion, operacionVisible, pctEnCurso, puntosOperacion } from './operacion';
+import { colorVale, puntosVale, sueltosVale, valeEnCurso } from './vale';
+import { clasePar, decimalesPrecio, enDolares, pasoPrecio, textoPrecio } from '../util/pares';
 
 /** Estilos de línea de lightweight-charts (LineStyle): 0 sólida, 1 punteada, 2 guiones, 3 guiones largos. */
 export const ESTILO = { solida: 0, punteada: 1, guiones: 2, guionesLargos: 3 } as const;
@@ -186,7 +188,51 @@ export function puntosSqueeze(on: { time: number; on: boolean }[]): { time: numb
   return on.map((p) => ({ time: p.time, value: 0, color: p.on ? '#ff1744' : '#00e676' }));
 }
 
-export type GraficoInferior = 'volumen' | 'squeeze' | 'votos' | 'confluencia';
+export type GraficoInferior = 'volumen' | 'squeeze' | 'votos' | 'confluencia' | 'atr' | 'rvol' | 'fuerza' | 'operacion' | 'vale';
+
+/** RVOL de cada vela: gris con menos volumen de lo normal a esa hora, azul normal y ámbar desde 1.5x. No dice la dirección. */
+export const colorRvol = (v: number) => (v >= 1.5 ? '#f59e0b' : v >= 1 ? '#3b82f6' : '#64748b');
+
+export const colorFuerza = (v: number) => (v >= 0 ? COLORES.volAlcista : COLORES.volBajista);
+
+export const textoRvol = (v: number) => `${v.toFixed(2)}x`;
+
+export const textoFuerza = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(2)}%`;
+
+/** El SPY no se compara consigo mismo, y criptos, divisas, índices y materias primas van por su cuenta, como en `Alpha %`. */
+export const sinCompararConSpy = (ticker: string) => ticker.trim().toUpperCase() === 'SPY' || Boolean(clasePar(ticker));
+
+export const COLOR_ATR = '#f23645';
+
+/** Decimales del ATR: uno más que el precio, porque en 5m suele ser de unos centavos. */
+export const decimalesAtr = (precio: number, ticker: string) => decimalesPrecio(precio, ticker) + 1;
+
+/** ATR de una vela y qué parte del precio es: «$0.091 (0.34%)». */
+export function textoAtr(atr: number, precio: number, ticker: string): string {
+  const pct = precio > 0 ? ` (${((atr / precio) * 100).toFixed(2)}%)` : '';
+  return `${enDolares(ticker) ? '$' : ''}${atr.toFixed(decimalesAtr(precio, ticker))}${pct}`;
+}
+
+/** «Recorrido de hoy: $0.88, el 73% de lo que suele moverse en un día ($1.21)», contando también la vela en curso si es de esa sesión. */
+export function textoRecorrido(
+  r: RecorridoDia | null | undefined,
+  ticker: string,
+  marco: string,
+  vivo: Pick<VelaSupuesta, 'time' | 'high' | 'low'> | null,
+): { texto: string; pct: number } | null {
+  if (!r || !(r.atr_diario > 0)) return null;
+  // En 1D y 1W la vela en curso lleva otra hora, y la de la semana no es solo de hoy.
+  const enSesion = vivo && !esMarcoDias(marco) && vivo.time >= r.desde && vivo.time < r.hasta;
+  const maximo = enSesion ? Math.max(r.maximo, vivo.high) : r.maximo;
+  const minimo = enSesion ? Math.min(r.minimo, vivo.low) : r.minimo;
+  const pct = Math.round(((maximo - minimo) / r.atr_diario) * 100);
+  // Ya se mueve la sesión siguiente, pero aún no ha cerrado ninguna vela suya.
+  const otraSesion = vivo && !esMarcoDias(marco) && vivo.time >= r.hasta && Math.floor(vivo.time / 86400) !== Math.floor(r.desde / 86400);
+  const [, mes, dia] = r.dia.split('-');
+  const cuando = r.es_hoy && !otraSesion ? 'Recorrido de hoy' : `Recorrido del ${dia}/${mes}`;
+  const usd = (v: number) => textoPrecio(v, ticker, maximo);
+  return { pct, texto: `${cuando}: ${usd(maximo - minimo)}, el ${pct}% de lo que suele moverse en un día (${usd(r.atr_diario)})` };
+}
 
 /** Vela que aún no cierra: la de «Precio en vivo» o la 👻 fantasma. */
 export interface VelaSupuesta {
@@ -295,6 +341,50 @@ export function capasExtra(inferior: GraficoInferior, datos: GraficoResponse, vi
       barra('xAlcistasF', fantasma, f?.votos?.alcistas, VIOLETA),
       barra('xBajistasF', fantasma, f?.votos ? -f.votos.bajistas : null, VIOLETA),
     ];
+  }
+  if (inferior === 'rvol') {
+    return [barra('xRvol', vivo, v?.rvol, colorRvol(v?.rvol ?? 0)), barra('xRvolF', fantasma, f?.rvol, VIOLETA)];
+  }
+  if (inferior === 'fuerza') {
+    return [barra('xFuerza', vivo, v?.fuerza, colorFuerza(v?.fuerza ?? 0)), barra('xFuerzaF', fantasma, f?.fuerza, VIOLETA)];
+  }
+  if (inferior === 'operacion') {
+    const p = operacionVisible(datos);
+    const previa = puntosOperacion(datos).slice(-1);
+    const valor = (x: VelaSupuesta | null) => (p && x ? pctEnCurso(p, x) : null);
+    const linea = (clave: string, x: VelaSupuesta | null, color: string, guiones: boolean): CapaExtra => {
+      const v = valor(x);
+      return { clave, tipo: 'linea', color, guiones, puntos: x && v !== null ? [...previa.filter((a) => a.time < x.time), { time: x.time, value: v }] : [] };
+    };
+    const marcas = marcasOperacion(datos, vivo);
+    const punto = (clave: string, color: string, puntos: { time: number; value: number }[]): CapaExtra => ({ clave, tipo: 'punto', color, puntos: puntos.map((a) => ({ ...a, color })) });
+    return [
+      linea('xOper', vivo, colorOperacion(valor(vivo) ?? 0), false),
+      linea('xOperF', p?.cerrada_ts != null ? null : fantasma, '#a78bfa', true),
+      punto('xOperMax', COLOR_OPERACION.maximo, marcas.maximo),
+      punto('xOperVentas', COLOR_OPERACION.venta, marcas.ventas),
+    ];
+  }
+  if (inferior === 'vale') {
+    const previa = puntosVale(datos).slice(-1);
+    const linea = (clave: string, x: VelaSupuesta | null, color: string | null, guiones: boolean): CapaExtra => {
+      const v = x ? valeEnCurso(datos, x.close) : null;
+      const antes = previa.flatMap((a) => (x && a.time < x.time && a.value !== null ? [{ time: a.time, value: a.value }] : []));
+      return { clave, tipo: 'linea', color: color ?? colorVale(v ?? 1), guiones, puntos: x && v !== null ? [...antes, { time: x.time, value: v }] : [] };
+    };
+    return [
+      linea('xVale', vivo, null, false),
+      linea('xValeF', fantasma, '#a78bfa', true),
+      { clave: 'xValeSueltos', tipo: 'punto', color: COLOR_OPERACION.gana, puntos: sueltosVale(datos).map((a) => ({ ...a, color: colorVale(a.value) })) },
+    ];
+  }
+  if (inferior === 'atr') {
+    const linea = (clave: string, x: VelaSupuesta | null, color: string, guiones: boolean): CapaExtra => {
+      const valor = x?.abajo?.atr;
+      const previa = x ? (datos.series.atr ?? []).filter((p) => p.time < x.time).slice(-1) : [];
+      return { clave, tipo: 'linea', color, guiones, puntos: x && typeof valor === 'number' ? [...previa, { time: x.time, value: valor }] : [] };
+    };
+    return [linea('xAtr', vivo, COLOR_ATR, false), linea('xAtrF', fantasma, '#a78bfa', true)];
   }
   const tramo = (sufijo: string, x: VelaSupuesta | null, violeta: boolean): CapaExtra[] => {
     const c = confluenciaExtra(datos, x);
