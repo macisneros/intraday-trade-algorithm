@@ -335,7 +335,7 @@ class VelaFantasmaResponse(BaseModel):
     tp: float | None = None
     veredicto_actual: str = ""
     confluencia_actual: float | None = None
-    # Lo que la vela dibuja en el gráfico inferior: volumen (llevado y estimado al cierre), squeeze, votos y confluencia.
+    # Lo que la vela dibuja en el gráfico inferior: volumen (llevado y estimado al cierre), squeeze, votos, ATR, RVOL, fuerza frente al SPY y confluencia.
     abajo: dict[str, Any] | None = None
     # Segundos desde que Yahoo dio el dato.
     antiguedad_seg: float | None = None
@@ -433,6 +433,10 @@ class GraficoResponse(BaseModel):
     niveles_htf_disponible: bool = False
     perfil: dict[str, Any] | None = None
     posiciones: list[dict[str, Any]] = Field(default_factory=list)
+    # 📌 La última que cerraste en ese activo, para el panel «Tu operación» sin ninguna abierta.
+    operacion_cerrada: dict[str, Any] | None = None
+    # ⚖️ Panel «¿Vale la pena?»: niveles y Stop propuesto en cada vela (solo si se pide).
+    vale: dict[str, Any] | None = None
     ultimo_cierre: float | None = None
     ultima_alcista: bool = True
     cierre_vela_ms: int | None = None
@@ -445,6 +449,8 @@ class GraficoResponse(BaseModel):
     horas_por_sesion: dict[str, list[str]] = Field(default_factory=dict)
     rango_desde_ts: int | None = None
     rango_hasta_ts: int | None = None
+    # Lo que lleva recorrido la última sesión (máximo, mínimo) y el ATR diario con el que empezó.
+    recorrido: dict[str, Any] | None = None
     aviso_rango: str = ""  # sin velas en la ventana Desde/Hasta: se envían las últimas
     espacio_usd: float | None = None
     r_espacio: float | None = None

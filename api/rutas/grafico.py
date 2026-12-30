@@ -13,6 +13,7 @@ Este módulo NO importa ui/ ni streamlit.
 """
 from __future__ import annotations
 
+import copy
 import math
 import threading
 from collections import OrderedDict
@@ -120,6 +121,28 @@ def _orb(datos_tk: dict) -> tuple[float | None, float | None]:
     return _num(orb_df["High"].max()), _num(orb_df["Low"].min())
 
 
+def _recorrido(datos_tk: dict, tk: str, en_replay: bool) -> dict | None:
+    """Lo recorrido en la última sesión frente al ATR diario; `es_hoy`, si esa sesión es la de hoy (en Replay, siempre)."""
+    clase = pares.clase(tk)
+    try:
+        r = grafico_calculos.recorrido_diario(datos_tk, clase)
+    except Exception:
+        return None
+    if r is None:
+        return None
+    ahora = pd.Timestamp.now(tz="America/New_York")
+    hoy = pares.dia_de(ahora, clase).date() if clase else ahora.date()
+    return {
+        "dia": r["dia"].isoformat(),
+        "es_hoy": bool(en_replay or r["dia"] == hoy),
+        "desde": _segundos_ny(r["inicio"]),
+        "hasta": _segundos_ny(r["fin"]),
+        "maximo": r["maximo"],
+        "minimo": r["minimo"],
+        "atr_diario": r["atr_diario"],
+    }
+
+
 def _perfil(datos_tk: dict, df_marco: pd.DataFrame, marco: str, n_velas: int, todo_el_dia: bool = False) -> dict | None:
     """Perfil de volumen de las últimas `n_velas` velas, con el mismo criterio que la pestaña de Streamlit."""
     from advisor.perfil_volumen import perfil_volumen_sesion
@@ -156,33 +179,148 @@ def _perfil(datos_tk: dict, df_marco: pd.DataFrame, marco: str, n_velas: int, to
         return None
 
 
-def _posiciones(ticker: str) -> list[dict]:
+def _evolucion(p: dict, todas: list, datos_tk: dict, limite: pd.Timestamp | None) -> dict:
+    """Lo que necesita el panel «Tu operación»: desde cuándo se mide, el mejor precio que hubo entre venta y venta, las
+    ventas (la última, el cierre, si ya la cerraste) y cuántas acciones quedan. Vacío si en ⏪ Replay aún no existía."""
+    from positions_manager import _normalizar_ts_ny, ultima_compra_ts
+
+    entrada = _normalizar_ts_ny(p.get("entrada_ts"))
+    if entrada is None:
+        return {}
+    # Tras añadir acciones, desde la última compra: antes, el precio medio era otro.
+    compra = ultima_compra_ts(p)
+    desde = max(entrada, compra) if compra is not None else entrada
+    cerrada = str(p.get("estado", "ABIERTA")).upper() == "CERRADA"
+    salida = _normalizar_ts_ny(p.get("salida_ts")) if cerrada else None
+    if (cerrada and salida is None) or (limite is not None and max(desde, salida or desde) > limite):
+        return {}
+    ventas = []
+    for v in todas:
+        if not isinstance(v, dict) or not p.get("id") or v.get("posicion_origen_id") != p.get("id"):
+            continue
+        ts = _normalizar_ts_ny(v.get("salida_ts"))
+        if ts is not None and ts >= desde and (limite is None or ts <= limite):
+            ventas.append((ts, _num(v.get("precio_salida")), _num(v.get("cantidad"))))
+    if cerrada:
+        ventas.append((salida, _num(p.get("precio_salida")), _num(p.get("cantidad"))))
+    ventas = sorted((v for v in ventas if v[1] is not None and v[2]), key=lambda v: v[0])
+    largo = str(p.get("direccion", "LONG")).upper() != "SHORT"
+    mejores = grafico_calculos.maximos_a_favor(datos_tk, desde, largo, [v[0] for v in ventas], salida)
+    return {
+        "desde_ts": _segundos_ny(desde),
+        "promediada": desde > entrada,
+        "mejores": [{"precio": m["precio"], "time": _segundos_ny(m["cuando"]), "solo_dia": m["solo_dia"]} for m in mejores],
+        "ventas": [{"time": _segundos_ny(ts), "precio": precio, "cantidad": cantidad} for ts, precio, cantidad in ventas],
+        "cerrada_ts": _segundos_ny(salida) if salida is not None else None,
+    }
+
+
+def _posiciones(ticker: str, datos_tk: dict, limite: pd.Timestamp | None = None) -> tuple[list[dict], dict | None]:
+    """Las posiciones abiertas de ese activo y la última que cerraste (antes las reales; en ⏪ Replay, las ficticias)."""
     from positions_manager import PositionManager
 
-    salida = []
-    for p in leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or []:
-        if not isinstance(p, dict) or str(p.get("estado", "ABIERTA")).upper() != "ABIERTA":
+    todas = leer_con_reintento(PositionManager.cargar_posiciones, por_defecto=[]) or []
+
+    def _fila(p: dict) -> dict:
+        try:
+            evolucion = _evolucion(p, todas, datos_tk, limite)
+        except Exception:
+            evolucion = {}
+        return {
+            **evolucion,
+            "direccion": str(p.get("direccion", "LONG")).upper(),
+            "ficticia": bool(p.get("ficticia", False)),
+            "entrada": _num(p.get("precio_entrada")),
+            "sl": _num(p.get("sl")),
+            # Lo que arriesgabas por acción al entrar: la R se mide con él aunque hayas movido el Stop.
+            "riesgo_unitario": PositionManager.calcular_riesgo_unitario_inicial(p),
+            "cambio_usd": pares.cambio(p.get("ticker"), p.get("precio_entrada")),
+            "tp": _num(p.get("tp")),
+            # Para el bloque «Tu operación» del modo básico.
+            "id": str(p.get("id", "") or ""),
+            "cantidad": _num(p.get("cantidad")),
+            "entrada_ts": str(p.get("entrada_ts", "") or ""),
+            "marco": str(p.get("marco", "") or ""),
+        }
+
+    abiertas, cerradas = [], []
+    for p in todas:
+        if not isinstance(p, dict) or str(p.get("ticker", "")).strip().upper() != ticker:
             continue
-        if str(p.get("ticker", "")).strip().upper() != ticker:
-            continue
-        salida.append(
-            {
-                "direccion": str(p.get("direccion", "LONG")).upper(),
-                "ficticia": bool(p.get("ficticia", False)),
-                "entrada": _num(p.get("precio_entrada")),
-                "sl": _num(p.get("sl")),
-                # Lo que arriesgabas por acción al entrar: la R se mide con él aunque hayas movido el Stop.
-                "riesgo_unitario": PositionManager.calcular_riesgo_unitario_inicial(p),
-                "cambio_usd": pares.cambio(p.get("ticker"), p.get("precio_entrada")),
-                "tp": _num(p.get("tp")),
-                # Para el bloque «Tu operación» del modo básico.
-                "id": str(p.get("id", "") or ""),
-                "cantidad": _num(p.get("cantidad")),
-                "entrada_ts": str(p.get("entrada_ts", "") or ""),
-                "marco": str(p.get("marco", "") or ""),
-            }
+        estado = str(p.get("estado", "ABIERTA")).upper()
+        if estado == "ABIERTA":
+            abiertas.append(_fila(p))
+        elif estado == "CERRADA" and not p.get("es_parcial"):
+            cerradas.append(p)
+    primero_ficticias = limite is not None
+    cerradas.sort(key=lambda p: (bool(p.get("ficticia", False)) == primero_ficticias, str(p.get("salida_ts") or "")), reverse=True)
+    for p in cerradas:
+        fila = _fila(p)
+        if fila.get("cerrada_ts") is not None:
+            # Ya no queda ninguna acción: todas están en `ventas`.
+            return abiertas, {**fila, "cantidad": 0.0}
+    return abiertas, None
+
+
+def _vale_la_pena(
+    asesor, df: pd.DataFrame, df_vis: pd.DataFrame, datos_tk: dict, marco: str, tk: str, orb: tuple, abiertas: list[dict], fila: dict, en_replay: bool
+) -> dict | None:
+    """Panel «¿Vale la pena?»: los niveles que pueden frenar el precio en cada vela y a qué distancia pondría la app el
+    Stop y el objetivo con tus ajustes de ese marco. La división la hace la web, con tu Stop y tu objetivo si tienes una abierta."""
+    if asesor is None or df_vis.empty:
+        return None
+    # Con 💼 Gestión de Riesgo apagada, «Espacio» usa el 1R de la calibración; aquí, siempre el Stop de tus ajustes.
+    asesor = copy.copy(asesor)
+    asesor.gestion_riesgo_activa = True
+    clase = pares.clase(tk)
+    ultimo = pares.dias_de(df.index[-1:], clase)[0]
+    hoy = ultimo
+    if not en_replay:
+        ahora = pd.Timestamp.now(tz="America/New_York")
+        hoy = max(ultimo, pares.dia_de(ahora, clase).date() if clase else ahora.date())
+    todos, de_ahora = grafico_calculos.niveles_por_dia(df, datos_tk.get("1D"), marco, clase, hoy)
+    dias = pares.dias_de(df.index, clase)
+    col_atr = "ATR" if "ATR" in df.columns else "ATR_14"
+    objetivo_r = 0.0
+
+    def _distancia(i: int, precio: float, direccion: str) -> float | None:
+        nonlocal objetivo_r
+        atr = _num(df[col_atr].iloc[i]) if col_atr in df.columns else None
+        orb_h, orb_l = orb if dias[i] == ultimo else (None, None)
+        dist, objetivo_r = asesor._calcular_1r_y_objetivo_espacio(
+            precio=precio, atr=atr or 0.0, direccion=direccion, df_marco=df.iloc[: i + 1], orb_high=orb_h, orb_low=orb_l
         )
-    return salida
+        return _num(dist) if dist and dist > 0 else None
+
+    stops = []
+    primera = len(df) - len(df[df.index >= df_vis.index[0]])
+    for i in range(primera, primera + len(df_vis)):
+        precio = _num(df["Close"].iloc[i])
+        if precio:
+            stops.append({"time": _segundos_ny(df.index[i]), "compra": _distancia(i, precio, "COMPRA"), "venta": _distancia(i, precio, "VENTA")})
+
+    # El que habría propuesto al entrar en las que no tienen Stop.
+    propuestos: dict[str, float] = {}
+    tiempos = [_segundos_ny(t) for t in df.index]
+    for p in abiertas:
+        if p.get("sl") or not p.get("entrada") or p.get("desde_ts") is None:
+            continue
+        i = max(0, sum(t <= p["desde_ts"] for t in tiempos) - 1)
+        corto = p["direccion"] == "SHORT"
+        dist = _distancia(i, p["entrada"], "VENTA" if corto else "COMPRA")
+        if dist:
+            propuestos[p["id"]] = p["entrada"] + dist if corto else p["entrada"] - dist
+
+    veredicto, conf = str(fila.get("Veredicto") or "").upper(), _num(fila.get("Confluencia"))
+    direccion = "VENTA" if veredicto.startswith("VENTA") or (not veredicto.startswith("COMPRA") and (conf or 0) < 0) else "COMPRA"
+    return {
+        "direccion": direccion,
+        "dias": [{"time": _segundos_ny(d["desde"]), "niveles": d["niveles"]} for d in todos],
+        "ahora": de_ahora,
+        "stops": stops,
+        "propuestos": propuestos,
+        "objetivo_r": _num(objetivo_r) or None,
+    }
 
 
 class CerrarAvisoBody(BaseModel):
@@ -235,7 +373,7 @@ def obtener_grafico(
     n_velas: int = Query(120, ge=5, le=MAX_VELAS, description="Velas visibles (para el perfil de volumen)."),
     niveles_htf: bool = Query(True, description="Máx./mín. 1D·1W·1M a ≤ 3 ATR (solo 5m, 15m y 1h)."),
     perfil_volumen: bool = Query(False),
-    inferior: str = Query("volumen", description="Panel inferior: volumen | squeeze | votos | confluencia."),
+    inferior: str = Query("volumen", description="Panel inferior: volumen | squeeze | votos | confluencia | atr | rvol | fuerza | operacion | vale."),
     solo_activo_avisos: bool = Query(False, description="Si True, solo devuelve avisos del activo en vista."),
     activos_avisos: str = Query("", description="Lista separada por comas de activos visibles para avisos."),
     desde_fecha: str = Query("", description="Fecha NY inicio (YYYY-MM-DD)."),
@@ -367,7 +505,15 @@ def obtener_grafico(
         "ema9": _serie(df_vis, "EMA_9", t_vis),
         "ema21": _serie(df_vis, "EMA_21", t_vis),
         "squeeze_mom": _serie(df_vis, "Squeeze_Mom", t_vis),
+        "atr": _serie(df_vis, "ATR", t_vis),
+        "rvol": _serie(df_vis, "RVOL", t_vis),
     }
+    try:
+        # Con todas las velas: la primera visible puede ser de mitad de su sesión.
+        fuerza = grafico_calculos.fuerza_vs_spy(datos_tk.get(marco_norm), (datos_mtf.get("SPY") or {}).get(marco_norm), es_swing, tk)
+        series["fuerza"] = _serie(fuerza.reindex(df_vis.index).to_frame("fuerza"), "fuerza", t_vis) if len(fuerza) else []
+    except Exception:
+        series["fuerza"] = []
     if not es_swing:
         series["vwap_sup"] = _serie(df_vis, "VWAP_Upper_2", t_vis)
         series["vwap_inf"] = _serie(df_vis, "VWAP_Lower_2", t_vis)
@@ -532,6 +678,24 @@ def obtener_grafico(
             if "R_Espacio" in m_row.columns:
                 r_espacio = _num(m_row.iloc[0]["R_Espacio"])
 
+    limite = None
+    if en_replay and replay_ts_iso:
+        from positions_manager import _normalizar_ts_ny
+
+        limite = _normalizar_ts_ny(replay_ts_iso)
+    abiertas, operacion_cerrada = _posiciones(tk, datos_tk, limite)
+
+    vale: dict | None = None
+    if inf_norm == "vale":
+        fila_tk: dict = {}
+        if cuadro_est is not None and "Ticker" in cuadro_est.columns:
+            m_vale = cuadro_est[cuadro_est["Ticker"].astype(str).str.upper() == tk]
+            fila_tk = m_vale.iloc[0].to_dict() if not m_vale.empty else {}
+        try:
+            vale = _vale_la_pena(advisor_activo, df, df_vis, datos_tk, marco_norm, tk, (orb_h, orb_l), abiertas, fila_tk, en_replay)
+        except Exception:
+            vale = None
+
     return GraficoResponse(
         disponible=True,
         datos_id=str(meta.get("id")) if meta.get("id") else None,
@@ -540,11 +704,14 @@ def obtener_grafico(
         squeeze_on=squeeze_on,
         orb_high=orb_h,
         orb_low=orb_l,
+        recorrido=_recorrido(datos_tk, tk, en_replay),
         niveles_clave=niveles_clave,
         niveles_htf=htf,
         niveles_htf_disponible=(not es_swing and marco_norm in NIVELES_HTF_MARCOS),
         perfil=_perfil(datos_tk, df_rango, marco_norm, n_velas_eff, bool(pares.clase(tk))) if perfil_volumen else None,
-        posiciones=_posiciones(tk),
+        posiciones=abiertas,
+        operacion_cerrada=operacion_cerrada,
+        vale=sanear_json(vale) if vale is not None else None,
         ultimo_cierre=_num(ult["Close"]),
         ultima_alcista=bool(_num(ult["Close"]) is not None and _num(ult["Close"]) >= (_num(ult["Open"]) or 0.0)),
         cierre_vela_ms=(
@@ -739,12 +906,21 @@ def obtener_vela_fantasma(
     except Exception:
         votos = []
     ult_vela = df_vela.iloc[-1]
+    try:
+        fuerza = grafico_calculos.fuerza_vs_spy(
+            df_vela, (referencia.get("SPY") or {}).get(marco_norm), estilo_activo(marco_norm) == "Swing Trading", tk
+        )
+    except Exception:
+        fuerza = pd.Series(dtype=float)
     abajo = {
         "volumen": real["volume"],
         "volumen_estimado": vela["volume"],
         "squeeze": _num(ult_vela.get("Squeeze_Mom")),
         "squeeze_on": bool(ult_vela["Squeeze_On"]) if "Squeeze_On" in df_vela.columns else None,
         "votos": votos[-1] if votos else None,
+        "atr": _num(ult_vela.get("ATR")),
+        "rvol": _num(ult_vela.get("RVOL")),
+        "fuerza": _num(fuerza.iloc[-1]) if len(fuerza) else None,
         "conf": _num(fila.get("Score_Total")),
     }
     # La misma tabla que el Radar, con el mismo modelo de Prob. Éxito y solo este activo.

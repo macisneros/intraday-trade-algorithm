@@ -109,6 +109,7 @@ AYUDA_COLUMNAS_TABLA: dict[str, str] = {
     "ATR": (
         "Movimiento promedio por vela en dólares (ATR_14 Wilder en el marco activo):\n"
         "- Mide cuánta volatilidad tiene cada vela (ej. $0.57 por vela).\n"
+        "- Dice **cuánto** se mueve, no **hacia dónde**: puede ser alto subiendo, bajando o yendo de lado. No es el impulso.\n"
         "- Sirve para dimensionar tu Stop Loss y evitar que el ruido normal te saque antes de tiempo."
     ),
     "Ext_ATR": (

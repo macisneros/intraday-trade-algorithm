@@ -28,6 +28,143 @@ _AVISOS_DIVERGENCIA_MEM: dict[str, dict] = {}
 _LOCK_AVISOS = threading.Lock()
 
 
+def recorrido_diario(datos_tk: dict, clase: str = "") -> dict | None:
+    """Cuánto lleva recorrido la última sesión (su máximo menos su mínimo, con las velas de 5m) frente al ATR diario con
+    el que empezó: el del último día anterior, para que lo de hoy no se compare consigo mismo. None si falta algo.
+
+    En las acciones, solo el horario regular, como sus velas diarias; en lo demás, el día de su vela diaria."""
+    df5, df1d = (datos_tk or {}).get("5m"), (datos_tk or {}).get("1D")
+    for df in (df5, df1d):
+        if not isinstance(df, pd.DataFrame) or df.empty or not isinstance(df.index, pd.DatetimeIndex) or not {"High", "Low"} <= set(df.columns):
+            return None
+    if "ATR" not in df1d.columns:
+        return None
+    if not clase:
+        df5 = df5.between_time("09:30", "15:59")
+        if df5.empty:
+            return None
+    dias = np.asarray(pares.dias_de(df5.index, clase))
+    dia = dias[-1]
+    antes = pd.to_numeric(df1d["ATR"], errors="coerce")[np.asarray(df1d.index.date) < dia].dropna()
+    sesion = df5[dias == dia]
+    maximo, minimo = float(sesion["High"].max()), float(sesion["Low"].min())
+    atr = float(antes.iloc[-1]) if len(antes) >= 14 else 0.0  # con menos días aún no es un ATR de 14
+    if not (atr > 0 and math.isfinite(atr) and math.isfinite(maximo) and math.isfinite(minimo)):
+        return None
+    inicio = sesion.index[0]
+    fin = pares.sesion_dia(pd.Timestamp(dia), clase)[1] if clase else inicio.normalize() + pd.Timedelta(hours=16)
+    return {"dia": dia, "inicio": inicio, "fin": fin, "maximo": maximo, "minimo": minimo, "atr_diario": atr}
+
+
+def maximos_a_favor(
+    datos_tk: dict,
+    desde: pd.Timestamp,
+    largo: bool,
+    ventas: list[pd.Timestamp] | None = None,
+    hasta: pd.Timestamp | None = None,
+) -> list[dict]:
+    """El mejor precio que hubo para una posición y cuándo, como el MFE de Posiciones: con las velas de 5m posteriores
+    a `desde` (la vela en la que entraste no cuenta: parte de ella fue antes). Si esas velas no llegan tan atrás, con
+    las diarias de los días siguientes (`solo_dia`).
+
+    Uno por cada tramo entre `ventas` parciales, porque tras cada una quedan menos acciones; la vela de una venta
+    cuenta ya como de después. Con `hasta` (la salida), solo las velas que terminaron antes."""
+    col = "High" if largo else "Low"
+
+    def _velas(marco: str) -> pd.DataFrame | None:
+        df = (datos_tk or {}).get(marco)
+        vale = isinstance(df, pd.DataFrame) and not df.empty and isinstance(df.index, pd.DatetimeIndex) and col in df.columns
+        return df if vale else None
+
+    df5, df1d = _velas("5m"), _velas("1D")
+    if df5 is not None and (df5.index[0] <= desde or df1d is None):
+        solo_dia, velas = False, df5[df5.index > desde]
+        antes_de = lambda ts: velas.index + pd.Timedelta(minutes=5) <= ts  # noqa: E731
+    elif df1d is not None:
+        solo_dia, velas = True, df1d[np.asarray(df1d.index.date) > desde.date()]
+        antes_de = lambda ts: np.asarray(velas.index.date) < ts.date()  # noqa: E731
+    else:
+        return []
+    precios = pd.to_numeric(velas[col], errors="coerce")
+    tramo = np.zeros(len(velas), dtype=int)
+    for ts in ventas or []:
+        tramo += ~np.asarray(antes_de(ts), dtype=bool)
+    vale = precios.notna().to_numpy()
+    if hasta is not None:
+        vale = vale & np.asarray(antes_de(hasta), dtype=bool)
+    salida = []
+    for n in np.unique(tramo[vale]):
+        p = precios[vale & (tramo == n)]
+        salida.append({"precio": float(p.max() if largo else p.min()), "cuando": p.idxmax() if largo else p.idxmin(), "solo_dia": solo_dia})
+    return salida
+
+
+def niveles_por_dia(df: pd.DataFrame, df_1d: pd.DataFrame | None, marco: str, clase: str, ahora) -> tuple[list[dict], list[dict]]:
+    """Los máximos y mínimos anteriores que podían frenar el precio en cada vela de `df`, sin mirar el futuro, y los de
+    `ahora` (una fecha). Hasta 1h, los del día, la semana y el mes anteriores; en 4h y 1D, los de la semana y el mes; en
+    1W, los de las 12 semanas anteriores. Solo una entrada cuando cambian (`desde`, la vela)."""
+    from advisor.niveles_htf import _NOMBRES, niveles_previos
+
+    dias = pares.dias_de(df.index, clase)
+    if marco == "1W":
+        def _semanas(previas: pd.DataFrame) -> list[dict]:
+            v = previas.tail(12)
+            limites = (("máx. de 12 semanas", v["High"].max()), ("mín. de 12 semanas", v["Low"].min())) if not v.empty else ()
+            return [{"nombre": n, "valor": float(x)} for n, x in limites if np.isfinite(x) and x > 0]
+
+        lunes = pd.Timestamp(ahora) - pd.Timedelta(days=pd.Timestamp(ahora).weekday())
+        antes = np.array([pd.Timestamp(d) < lunes for d in dias], dtype=bool)
+        return [{"desde": df.index[i], "niveles": _semanas(df.iloc[:i])} for i in range(len(df))], _semanas(df[antes])
+
+    if not isinstance(df_1d, pd.DataFrame) or df_1d.empty:
+        return [], []
+    fechas = np.asarray(df_1d.index.date)
+    sin_dia = marco in ("4h", "1D")
+
+    def _de(fecha) -> list[dict]:
+        # Con 70 días basta para el mes anterior.
+        cerca = df_1d[fechas >= (pd.Timestamp(fecha) - pd.Timedelta(days=70)).date()]
+        previos = niveles_previos(cerca, fecha)
+        return [{"nombre": _NOMBRES[k], "valor": v} for k, v in previos.items() if not (sin_dia and k[0] == "1D")]
+
+    salida: list[dict] = []
+    previa = None
+    for i, d in enumerate(dias):
+        clave = (tuple(d.isocalendar()[:2]), d.month) if sin_dia else d
+        if clave != previa:
+            salida.append({"desde": df.index[i], "niveles": _de(d)})
+            previa = clave
+    return salida, _de(ahora)
+
+
+def _retornos(df: pd.DataFrame, es_swing: bool) -> pd.Series:
+    """Lo que `_retorno_sesion_hoy` del asesor daría en cada vela: de la apertura de su día a su cierre o, en swing,
+    desde el cierre de la vela anterior."""
+    cierre = pd.to_numeric(df["Close"], errors="coerce").astype(float)
+    if es_swing:
+        base = cierre.shift(1)
+    else:
+        propio = "Dia_Propio" in df.columns and df["Dia_Propio"].notna().all()
+        dias = df["Dia_Propio"] if propio else (df["Fecha"] if "Fecha" in df.columns else pd.Series(df.index.date, index=df.index))
+        base = pd.to_numeric(df["Open"], errors="coerce").astype(float).groupby(dias.to_numpy()).transform("first")
+    return cierre / base.where(base > 0) - 1.0
+
+
+def fuerza_vs_spy(df: pd.DataFrame | None, df_spy: pd.DataFrame | None, es_swing: bool, ticker: str = "") -> pd.Series:
+    """`Alpha_%` de cada vela: cuánto lleva el activo menos cuánto lleva el SPY, en puntos de %. Vacía si falta alguno.
+
+    Como en el asesor, en el propio SPY y en criptos, divisas, índices y materias primas es solo lo que lleva el activo."""
+    solo = str(ticker).strip().upper() == "SPY" or bool(pares.clase(ticker))
+    for d in (df,) if solo else (df, df_spy):
+        if not isinstance(d, pd.DataFrame) or d.empty or not isinstance(d.index, pd.DatetimeIndex) or not {"Open", "Close"} <= set(d.columns):
+            return pd.Series(dtype=float)
+    if solo:
+        return _retornos(df, es_swing) * 100.0
+    spy = _retornos(df_spy, es_swing)
+    spy = spy[~spy.index.duplicated(keep="last")].sort_index().reindex(df.index, method="ffill")
+    return (_retornos(df, es_swing) - spy) * 100.0
+
+
 class _AvisosReplay:
     """⏪ Avisos de Replay, aparte de los de vivo: lo cerrado se olvida al volver a una vela anterior, así
     que el aviso reaparece al repetirla. Solo en memoria; al salir a vivo se vacía."""
