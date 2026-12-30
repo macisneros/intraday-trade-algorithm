@@ -2,7 +2,8 @@
 
 Una vez al día (hora NY), en un hilo y solo en la app real (`iniciar`, desde la API), se consultan:
 - **NYSE** (nyse.com): festivos y cierres tempranos.
-- **Reserva Federal** (federalreserve.gov): días de decisión de tasas (14:00 NY del último día de cada reunión).
+- **Reserva Federal** (federalreserve.gov): días de decisión de tasas (14:00 NY del último día de cada reunión)
+  y las actas de cada una, que publica tres semanas después de decidir, también a las 14:00.
 - **Yahoo Finance** (calendario económico de EE. UU.): inflación, empleo, PIB, ventas, ISM, confianza y petróleo.
 Se guardan en `<carpeta del motor>/calendario_macro.json`; si una fuente falla se sigue con lo último que dio y se
 reintenta a los 30 minutos.
@@ -42,6 +43,8 @@ _URL_FED = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
 _NAVEGADOR = {"User-Agent": "Mozilla/5.0 (compatible; calendar-reader/1.0)"}
 _ARCHIVO_TABLA = "calendario_macro_tabla.json"
 _ESPERA_REINTENTO_S = 30 * 60
+# La página de la Fed solo dice cuándo salieron las actas cuando ya se han publicado.
+_DIAS_ACTAS = 21
 _SEG_REVISION = 30
 HORIZONTE_DIAS = 45
 
@@ -74,6 +77,7 @@ _PETROLEO_ETF = {"DBC", "USO", "BNO", "UCO", "SCO", "XLE", "XOP", "OIH", "USOIL"
 # tipo: (nombre en la tabla, impacto, sectores afectados o None = todo el mercado, sectores más sensibles)
 TIPOS: dict[str, tuple[str, str, tuple[str, ...] | None, tuple[str, ...]]] = {
     "fed": ("Decisión de tasas de la Fed", "ALTO", None, ("Finanzas", "Tecnología", "Inmobiliario")),
+    "actas": ("Actas de la Fed", "MEDIO", None, ("Finanzas", "Tecnología", "Inmobiliario")),
     "ipc": ("Inflación (IPC)", "ALTO", None, ("Tecnología", "Finanzas", "Consumo discrecional")),
     "empleo": ("Empleo (nóminas y paro)", "ALTO", None, ("Finanzas", "Industria", "Consumo discrecional")),
     "pce": ("Inflación PCE", "ALTO", None, ("Tecnología", "Finanzas", "Consumo discrecional")),
@@ -206,10 +210,12 @@ def _bajar_nyse(_hoy: date) -> dict:
 
 
 def _bajar_fed(hoy: date) -> dict:
-    dias = [d for d in leer_fed(_pagina(_URL_FED)) if d >= hoy.isoformat()]
+    reuniones = leer_fed(_pagina(_URL_FED))
+    dias = [d for d in reuniones if d >= hoy.isoformat()]
     if not dias:
         raise ValueError("la página de la Fed no trae reuniones")
-    return {"fed": dias}
+    actas = [(date.fromisoformat(d) + timedelta(days=_DIAS_ACTAS)).isoformat() for d in reuniones]
+    return {"fed": dias, "actas": [d for d in actas if d >= hoy.isoformat()]}
 
 
 def _bajar_yahoo(hoy: date) -> dict:
@@ -241,12 +247,17 @@ def _hoy_ny() -> date:
     return pd.Timestamp.now(tz=_TZ_NY).date()
 
 
+def _leida(datos: dict, nombre: str, hoy: date) -> bool:
+    """Si esa fuente ya se leyó hoy. La de la Fed sin las actas es de una versión anterior: se vuelve a leer."""
+    return (datos.get("leidas") or {}).get(nombre) == hoy.isoformat() and (nombre != "fed" or "actas" in datos)
+
+
 def descargar(hoy: date) -> dict:
     """Actualiza el archivo con las fuentes que aún no se han leído hoy; la que falle conserva lo anterior."""
     datos = dict(sesion_bolsa.leer_archivo())
     leidas = dict(datos.get("leidas") or {})
     for nombre, bajar in _FUENTES.items():
-        if leidas.get(nombre) == hoy.isoformat():
+        if _leida(datos, nombre, hoy):
             continue
         try:
             datos.update(bajar(hoy))
@@ -261,8 +272,8 @@ def descargar(hoy: date) -> dict:
 
 
 def _al_dia(hoy: date) -> bool:
-    leidas = sesion_bolsa.leer_archivo().get("leidas") or {}
-    return all(leidas.get(n) == hoy.isoformat() for n in _FUENTES)
+    datos = sesion_bolsa.leer_archivo()
+    return all(_leida(datos, n, hoy) for n in _FUENTES)
 
 
 # ── De fechas a filas de la tabla ──────────────────────────────────────────────────────────────────────────
@@ -277,6 +288,7 @@ def filas_sugeridas(datos: dict, tickers: list[str], sectores: dict[str, str], h
     """Filas para la tabla de hoy a 45 días, con los activos afectados. Un dato de un sector que no está en tu
     Radar no se agrega."""
     crudos = [("fed", d, "14:00", "") for d in datos.get("fed") or []]
+    crudos += [("actas", d, "14:00", "") for d in datos.get("actas") or []]
     crudos += [(e["tipo"], e["fecha"], e["hora"], "") for e in datos.get("yahoo") or [] if e.get("tipo") in TIPOS]
     crudos += [("festivo", d, "09:30", str(n)) for d, n in (datos.get("festivos") or {}).items()]
     crudos += [("cierre", d, str(h), str(h)) for d, h in (datos.get("cierres") or {}).items()]

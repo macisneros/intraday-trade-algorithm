@@ -262,6 +262,19 @@ class TestMacroApi(unittest.TestCase):
         self.assertEqual(self._guardar(muchos[1:]).status_code, 200)
         self.assertEqual(self._guardar([*muchos, _ev("otro")]).status_code, 422)
 
+    def test_actas_de_la_fed_tres_semanas_despues(self):
+        from datetime import date
+
+        hoy = date(2026, 12, 30)
+        with patch.object(cal, "_pagina", return_value=""), patch.object(cal, "leer_fed", return_value=["2026-10-28", "2026-12-09", "2027-01-27"]):
+            datos = cal._bajar_fed(hoy)
+        self.assertEqual(datos, {"fed": ["2027-01-27"], "actas": ["2026-12-30", "2027-02-17"]})
+        filas = {f["auto_id"]: f for f in cal.filas_sugeridas(datos, [], {}, hoy)}
+        self.assertEqual((filas["actas|2026-12-30"]["hora_ny"], filas["actas|2026-12-30"]["impacto"]), ("14:00", "MEDIO"))
+        # Lo descargado hoy por una versión sin las actas se vuelve a leer.
+        self.assertFalse(cal._leida({"leidas": {"fed": "2026-12-30"}, "fed": []}, "fed", hoy))
+        self.assertTrue(cal._leida({"leidas": {"fed": "2026-12-30"}, **datos}, "fed", hoy))
+
     def test_sincronizar_quitar_recuperar(self):
         ruta = Path(self._tmp.name) / ".motor" / "calendario_macro.json"
         ruta.parent.mkdir(parents=True, exist_ok=True)
