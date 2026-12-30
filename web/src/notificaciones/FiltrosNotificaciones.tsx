@@ -93,6 +93,8 @@ export function FiltrosNotificaciones({
       <MultiSelect
         label="Activo:"
         placeholder="Todos"
+        // Por encima del panel (`.notif-sidebar-derecho`, 410); si no, la lista queda detrás.
+        comboboxProps={{ zIndex: 450 }}
         data={opcionesActivos}
         value={filtros.activos}
         onChange={(activos) => onChange({ ...filtros, activos })}
