@@ -6,7 +6,7 @@ uno por su lado, se elige si añadirlos o reemplazarlos. Con las operaciones se 
 capital del archivo es una parte más; si no se trae, la curva se recalcula con el de aquí. Todo se puede deshacer hasta la
 siguiente importación, aunque se reinicie la app, y lo que cambies después de importar se queda.
 
-No viajan el tema de ntfy (ni ningún otro secreto), el Modo Replay ni lo que la app descarga sola (velas, calendario
+No viajan el tema de ntfy ni la clave de la IA (ni ningún otro secreto), el Modo Replay ni lo que la app descarga sola (velas, calendario
 macro, sectores…). Este módulo NO importa streamlit.
 """
 from __future__ import annotations
@@ -36,6 +36,7 @@ from nucleo import (
     config_por_marco,
     eventos_macro,
     historial_notificaciones,
+    ia_historial,
     motor_estado,
     movimientos_capital,
     pares,
@@ -64,11 +65,12 @@ SECCIONES: dict[str, str] = {
     "senales": "📹 Señales grabadas",
     "portafolios": "💾 Portafolios guardados",
     "notificaciones": "🔔 Historial de notificaciones",
+    "ia": "🤖 Historial de la IA",
 }
 
 # Lo que más ocupa y no cuenta para nada más: al exportar se elige desde cuándo. El Diario va siempre entero, porque de él
 # salen el capital y su curva.
-_CON_PERIODO = ("senales", "notificaciones")
+_CON_PERIODO = ("senales", "notificaciones", "ia")
 PERIODOS: dict[str, pd.DateOffset | None] = {"todo": None, "1a": pd.DateOffset(years=1), "3m": pd.DateOffset(months=3)}
 
 _SECRETAS = frozenset({"ntfy_tema"})
@@ -180,6 +182,7 @@ _UNIDADES = {
     "senales": ("señal", "señales"),
     "portafolios": ("portafolio", "portafolios"),
     "notificaciones": ("notificación", "notificaciones"),
+    "ia": ("análisis", "análisis"),
 }
 
 
@@ -276,13 +279,17 @@ def _filas_exportar(elegidas: set[str]) -> dict[str, list[tuple[str, str, str]]]
             ("notificacion", datetime.fromtimestamp(n["creada"], TZ_NY).isoformat(timespec="seconds"), _json(n))
             for n in historial_notificaciones.exportar()
         ]
+    if "ia" in elegidas:
+        partes["ia"] = [
+            ("analisis_ia", datetime.fromtimestamp(a["creado"], TZ_NY).isoformat(timespec="seconds"), _json(a)) for a in ia_historial.exportar()
+        ]
     return {s: partes[s] for s in SECCIONES if s in elegidas and partes.get(s)}
 
 
 def _dia(fila: tuple[str, str, str]) -> str:
-    """Día (NY) de una señal o notificación, o vacío si no se sabe."""
+    """Día (NY) de una señal, notificación o análisis, o vacío si no se sabe."""
     tipo, clave, valor = fila
-    return clave[:10] if tipo == "notificacion" else str(json.loads(valor).get("fecha_ny") or "")[:10]
+    return clave[:10] if tipo in ("notificacion", "analisis_ia") else str(json.loads(valor).get("fecha_ny") or "")[:10]
 
 
 def _primer_dia(periodo: str) -> str:
@@ -334,8 +341,8 @@ def partes_exportables() -> list[dict]:
 
 
 def exportar(secciones: list[str] | None = None, periodo: str = "todo") -> str:
-    """CSV con esas partes de la información de la app (todas si no se dice cuáles). `periodo`: desde cuándo van las señales y
-    las notificaciones."""
+    """CSV con esas partes de la información de la app (todas si no se dice cuáles). `periodo`: desde cuándo van las señales,
+    las notificaciones y los análisis de la IA."""
     elegidas = set(SECCIONES if secciones is None else secciones) & set(SECCIONES)
     if not elegidas:
         raise ErrorImportacion("Elige al menos una parte para exportar.")
@@ -387,6 +394,7 @@ def _datos_danados(datos: dict) -> int:
     malas += sum(_posicion_valida(_leer_objeto(v) or {}) is None for _, v in datos.get("posicion") or [])
     malas += sum(not capturas_portafolio.valida(_leer_objeto(v) or {}) for _, v in datos.get("portafolio") or [])
     malas += sum(not movimientos_capital.valido(_leer_objeto(v)) for _, v in datos.get("movimiento") or [])
+    malas += sum(ia_historial.valido(_leer_objeto(v)) is None for _, v in datos.get("analisis_ia") or [])
     return malas + sum(not _senal_valida(_leer_objeto(v) or {}) for _, v in datos.get("senal") or [])
 
 
@@ -874,6 +882,9 @@ def _planes(datos: dict, precios_de: PreciosDe | None = None, secciones: set[str
     if pide("notificaciones"):
         vienen = [n for _, n in _objetos(datos, "notificacion")]
         planes["notificaciones"] = (len(vienen), historial_notificaciones.las_que_faltan(vienen))
+    if pide("ia"):
+        vienen = [a for _, a in _objetos(datos, "analisis_ia")]
+        planes["ia"] = (len(vienen), *ia_historial.las_que_faltan(vienen))
     return planes
 
 
@@ -928,7 +939,7 @@ def _resumen(planes: dict, datos: dict) -> list[dict]:
     def suma(sec: str, total: int, nuevas: int, extra: str = "", distintas=(), repetidas=(), avisos=()) -> None:
         if not total:
             return
-        g = "o" if sec in ("chunckies", "eventos") else "a"
+        g = "o" if sec in ("chunckies", "eventos", "ia") else "a"
         notas = [*avisos]
         if repetidas:
             notas.append(f"{_plural(len(repetidas), 'ya está apuntada', 'ya están apuntadas')} aquí ({cuales(repetidas)})")
@@ -999,6 +1010,7 @@ def _resumen(planes: dict, datos: dict) -> list[dict]:
     if n := sum(bool(c.get("cerrado")) for c in planes["portafolios"][1]):
         filas[-1]["cerrados"] = n
     suma("notificaciones", planes["notificaciones"][0], len(planes["notificaciones"][1]))
+    suma("ia", planes["ia"][0], len(planes["ia"][1]), distintas=planes["ia"][2])
     orden = list(SECCIONES)
     return sorted(filas, key=lambda f: orden.index(f["id"]))
 
@@ -1086,6 +1098,8 @@ def importar(
                 hecho["memoria_traida"] = capturas_portafolio.juntar_memoria(planes.get("portafolios_archivo") or [])
             if "notificaciones" in elegidas:
                 hecho["notificaciones"] = historial_notificaciones.importar(planes["notificaciones"][1])
+            if "ia" in elegidas:
+                hecho["ia"] = ia_historial.importar(planes["ia"][1])
             if planes.get("chunckies"):
                 with ajustes_presets._LOCK:
                     PresetManager._escribir_presets({**PresetManager.cargar_presets(), **planes["chunckies"]})
@@ -1333,6 +1347,7 @@ def deshacer() -> dict:
         capital_a_mano = _deshacer_operaciones(d)
         SignalHistoryManager.eliminar_senales_por_id(d["senales"])
         historial_notificaciones.borrar(*d["notificaciones"])
+        ia_historial.quitar_importados(d.get("ia") or {})
         capturas_portafolio.borrar(*d["portafolios"])
         capturas_portafolio.olvidar({i for v in (d.get("memoria_traida") or {}).values() for i in v}, salvo=d.get("memoria"))
         movimientos_capital.quitar(*(d.get("movimientos") or []))

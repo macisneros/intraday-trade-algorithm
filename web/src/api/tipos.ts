@@ -1558,7 +1558,7 @@ export interface ParteExportable {
   enlazadas?: number;
   /** 🏁 Cuántos de esos portafolios están cerrados: van siempre enteros. */
   cerrados?: number;
-  /** Señales y notificaciones: lo mismo según desde cuándo se exporten. */
+  /** Señales, notificaciones y análisis de la IA: lo mismo según desde cuándo se exporten. */
   periodos?: Record<PeriodoExportar, { detalle: string; bytes: number }>;
 }
 

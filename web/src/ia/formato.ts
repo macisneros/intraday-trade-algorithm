@@ -12,7 +12,8 @@ export const CONCLUSION = {
 
 export const NOMBRE_TIPO = { entrada: 'Antes de entrar', posicion: 'Posición abierta', diario: 'Diario', comparar: 'Comparación' } as const;
 
-/** Los filtros del historial; vacío, sin filtrar. `fecha`: hoy, ayer, 7d, 30d o un día «2026-12-30» de Nueva York. */
+/** Los filtros del historial; vacío, sin filtrar. `fecha`: hoy, ayer, 7d, 30d o `rango`,
+ * que va de `desde` a `hasta` («2026-12-30T09:30», hora de Nueva York, los dos incluidos). */
 export interface FiltrosIA {
   tipo: TipoAnalisis | '';
   ticker: string;
@@ -20,8 +21,10 @@ export interface FiltrosIA {
   direccion: 'LONG' | 'SHORT' | '';
   marco: string;
   fecha: string;
+  desde: string;
+  hasta: string;
 }
-export const SIN_FILTROS: FiltrosIA = { tipo: '', ticker: '', conclusion: '', direccion: '', marco: '', fecha: '' };
+export const SIN_FILTROS: FiltrosIA = { tipo: '', ticker: '', conclusion: '', direccion: '', marco: '', fecha: '', desde: '', hasta: '' };
 export const hayFiltros = (f: FiltrosIA) => Object.values(f).some(Boolean);
 
 /** Encendida y con una cuenta de la que gastar. */

@@ -1145,6 +1145,6 @@ export async function borrarAnalisisIA(id: number): Promise<EstadoIA> {
 }
 
 export async function obtenerHistorialIA(f: FiltrosIA, limite: number, antesDe: number): Promise<HistorialIA> {
-  const qs = new URLSearchParams({ ...f, limite: String(limite), antes_de: String(antesDe) });
+  const qs = new URLSearchParams({ ...f, fecha: f.fecha === 'rango' ? '' : f.fecha, limite: String(limite), antes_de: String(antesDe) });
   return fetchJson(`/api/ia/historial?${qs}`);
 }

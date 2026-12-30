@@ -54,8 +54,8 @@ def exportar(
     nombre: str = Query(default="", max_length=150),
     periodo: Literal["todo", "1a", "3m"] = "todo",
 ) -> Response:
-    """CSV con las partes elegidas de la información de la app, o con todas (nunca el tema de ntfy). `periodo`: solo las señales
-    y las notificaciones del último año o de los últimos 3 meses."""
+    """CSV con las partes elegidas de la información de la app, o con todas (nunca el tema de ntfy). `periodo`: solo las señales,
+    las notificaciones y los análisis de la IA del último año o de los últimos 3 meses."""
     try:
         contenido = exportar_importar.exportar(secciones, periodo)
     except exportar_importar.ErrorImportacion as exc:

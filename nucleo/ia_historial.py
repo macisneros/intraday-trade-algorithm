@@ -7,6 +7,7 @@ from __future__ import annotations
 from contextlib import closing
 from datetime import datetime
 import json
+import math
 from pathlib import Path
 import sqlite3
 import time
@@ -107,7 +108,7 @@ def guardar(**campos) -> int:
         cur = con.execute(
             f"INSERT INTO analisis ({', '.join(fila)}) VALUES ({', '.join('?' * len(fila))})", tuple(fila.values())
         )
-        con.execute("DELETE FROM analisis WHERE id NOT IN (SELECT id FROM analisis ORDER BY id DESC LIMIT ?)", (MAX_ANALISIS,))
+        con.execute("DELETE FROM analisis WHERE id NOT IN (SELECT id FROM analisis ORDER BY creado DESC, id DESC LIMIT ?)", (MAX_ANALISIS,))
         return int(cur.lastrowid)
 
 
@@ -138,25 +139,28 @@ def _activos_de(f: sqlite3.Row) -> dict[str, tuple[str, str]]:
     return de
 
 
+def _momento(texto: str) -> pd.Timestamp:
+    """«2026-12-30T09:30», hora de Nueva York (también en las horas que se saltan o se repiten al cambiar la hora)."""
+    return pd.Timestamp(datetime.strptime(texto, "%Y-%m-%dT%H:%M")).tz_localize(TZ_NY, ambiguous=True, nonexistent="shift_forward")
+
+
 def rango_fecha(fecha: str, ahora: float | None = None) -> tuple[float, float]:
-    """(desde, hasta) en segundos de «hoy», «ayer», «7d», «30d» (hoy incluido) o un día «2026-12-30», en días de Nueva York."""
+    """(desde, hasta) en segundos de «hoy», «ayer», «7d» o «30d» (hoy incluido), en días de Nueva York."""
     hoy = pd.Timestamp(time.time() if ahora is None else ahora, unit="s", tz=TZ_NY).normalize()
     dia = pd.DateOffset(days=1)
     if fecha in ("hoy", "ayer"):
         desde = hoy if fecha == "hoy" else hoy - dia
         return desde.timestamp(), (desde + dia).timestamp()
-    if fecha in ("7d", "30d"):
-        return (hoy - pd.DateOffset(days=int(fecha[:-1]) - 1)).timestamp(), (hoy + dia).timestamp()
-    desde = pd.Timestamp(datetime.strptime(fecha, "%Y-%m-%d"), tz=TZ_NY)
-    return desde.timestamp(), (desde + dia).timestamp()
+    return (hoy - pd.DateOffset(days=int(fecha[:-1]) - 1)).timestamp(), (hoy + dia).timestamp()
 
 
 def listar(
     ticker: str = "", tipo: str = "", limite: int = 30, antes_de: int = 0,
     conclusion: str = "", fecha: str = "", marco: str = "", direccion: str = "",
+    desde: str = "", hasta: str = "",
 ) -> tuple[list[dict], int]:
     """(los más nuevos primero, cuántos hay en total con esos filtros). El activo, la dirección y la conclusión tienen que ser del
-    mismo activo: con «SMCI» y «A favor», una comparación solo sale si lo que salió a favor fue SMCI."""
+    mismo activo: con «SMCI» y «A favor», una comparación solo sale si lo que salió a favor fue SMCI. `desde` y `hasta`: «2026-12-30T09:30» (NY), los dos incluidos."""
     donde, args = ["1 = 1"], []
     if tipo:
         donde.append("tipo = ?")
@@ -168,6 +172,12 @@ def listar(
     if fecha:
         donde.append("creado >= ? AND creado < ?")
         args.extend(rango_fecha(fecha))
+    if desde:
+        donde.append("creado >= ?")
+        args.append(_momento(desde).timestamp())
+    if hasta:
+        donde.append("creado < ?")
+        args.append(_momento(hasta).timestamp() + 60)
     ticker = ticker.upper()
 
     def vale(f: sqlite3.Row) -> bool:
@@ -178,12 +188,14 @@ def listar(
 
     with closing(_conectar()) as con:
         filas = con.execute(
-            f"SELECT id, tipo, ticker, direccion, respuesta FROM analisis WHERE {' AND '.join(donde)} ORDER BY id DESC", args
+            f"SELECT id, tipo, ticker, direccion, respuesta FROM analisis WHERE {' AND '.join(donde)} ORDER BY creado DESC, id DESC", args
         ).fetchall()
         ids = [f["id"] for f in filas if not (ticker or direccion or conclusion) or vale(f)]
-        pagina = [i for i in ids if not antes_de or i < antes_de][:limite]
+        # Por fecha y no por id: los importados pueden ser más viejos que los de aquí.
+        salta = ids.index(antes_de) + 1 if antes_de in ids else 0
+        pagina = ids[salta : salta + limite]
         completas = con.execute(
-            f"SELECT * FROM analisis WHERE id IN ({', '.join('?' * len(pagina))}) ORDER BY id DESC", pagina
+            f"SELECT * FROM analisis WHERE id IN ({', '.join('?' * len(pagina))}) ORDER BY creado DESC, id DESC", pagina
         ).fetchall()
     return [_fila(f) for f in completas], len(ids)
 
@@ -216,6 +228,84 @@ def guardar_seguimiento(ident: int, seguimiento: dict) -> None:
 def borrar(ident: int) -> bool:
     with closing(_conectar()) as con, con:
         return con.execute("DELETE FROM analisis WHERE id = ?", (ident,)).rowcount > 0
+
+
+# ── 📦 Exportar e importar ─────────────────────────────────────────────────────────────────────────────────
+_TEXTOS = ("tipo", "ticker", "marco", "direccion", "motivo", "firma", "modelo")
+_LISTAS = ("razones", "falta", "bien", "se_repite", "corregir", "sin_datos")
+_CONCLUSIONES = (None, "a_favor", "dudosa", "en_contra")
+
+
+def exportar() -> list[dict]:
+    """Todos, del más viejo al más nuevo (sin el id, que es de cada instancia). El gasto del mes, el tope y la clave no viajan:
+    son de cada cuenta."""
+    with closing(_conectar()) as con:
+        filas = [_fila(f) for f in con.execute("SELECT * FROM analisis ORDER BY creado, id")]
+    return [{k: v for k, v in f.items() if k != "id"} for f in filas]
+
+
+def valido(f) -> dict | None:
+    """El análisis de un archivo, si se puede enseñar entero; si no, None."""
+    try:
+        r, dialogo = f["respuesta"], f.get("dialogo") or []
+        limpio = {k: str(f.get(k) or "") for k in _TEXTOS}
+        limpio.update(creado=float(f["creado"]), coste=float(f.get("coste") or 0.0), a_fondo=int(bool(f.get("a_fondo"))))
+        datetime.fromtimestamp(limpio["creado"], TZ_NY)
+        bien = (
+            limpio["creado"] > 0
+            and math.isfinite(limpio["coste"])
+            and limpio["tipo"] in ("entrada", "posicion", "diario", "comparar")
+            and isinstance(r["resumen"], str)
+            and r.get("conclusion") in _CONCLUSIONES
+            and all(isinstance(r.get(k) or "", str) for k in ("seguridad", "en_contra", "invalida", "mejor", "aviso"))
+            and all(isinstance(x, str) for k in _LISTAS for x in r.get(k) or [])
+            and all(isinstance(p["activo"], str) and isinstance(p.get("direccion") or "", str) for k in ("orden", "demas") for p in r.get(k) or [])
+            and all(p.get("conclusion") in _CONCLUSIONES and isinstance(p.get("motivo") or "", str) for p in r.get("orden") or [])
+            and all(d["quien"] in ("yo", "ia") and isinstance(d["texto"], str) for d in dialogo)
+            and all(isinstance(f.get(k) or {}, dict) for k in ("datos", "seguimiento"))
+        )
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError, OSError):
+        return None
+    return {**limpio, "respuesta": r, "dialogo": dialogo, "datos": f.get("datos") or {}, "seguimiento": f.get("seguimiento") or {}} if bien else None
+
+
+def _clave(f: dict) -> tuple:
+    return round(f["creado"], 3), f["tipo"], f["ticker"], f["direccion"]
+
+
+def las_que_faltan(filas: list[dict]) -> tuple[list[dict], list[str]]:
+    """De estos análisis de otra instancia, (los que no están aquí, los que están con otras preguntas: se queda el de aquí)."""
+    mios = {_clave(f): len(f["dialogo"]) for f in exportar()}
+    nuevos, distintos = [], []
+    for f in filter(None, map(valido, filas)):
+        if _clave(f) not in mios:
+            mios[_clave(f)] = len(f["dialogo"])
+            nuevos.append(f)
+        elif len(f["dialogo"]) != mios[_clave(f)]:
+            distintos.append(f["ticker"].split(",")[0] or "Diario")
+    return nuevos, distintos
+
+
+def importar(filas: list[dict]) -> dict[str, int]:
+    """Añade esos análisis (los más nuevos que quepan), sin contar como gasto. Devuelve {id: cuántos mensajes traía}."""
+    hecho: dict[str, int] = {}
+    if not filas:
+        return hecho
+    with closing(_conectar()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        caben = max(0, MAX_ANALISIS - int(con.execute("SELECT COUNT(*) FROM analisis").fetchone()[0]))
+        for f in sorted(filas, key=lambda x: -x["creado"])[:caben]:
+            fila = {k: json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v for k, v in f.items()}
+            cur = con.execute(f"INSERT INTO analisis ({', '.join(fila)}) VALUES ({', '.join('?' * len(fila))})", tuple(fila.values()))
+            hecho[str(cur.lastrowid)] = len(f["dialogo"])
+    return hecho
+
+
+def quitar_importados(hecho: dict[str, int]) -> None:
+    """Deshace `importar`. Uno en el que preguntaste después se queda."""
+    if hecho:
+        with closing(_conectar()) as con, con:
+            con.executemany("DELETE FROM analisis WHERE id = ? AND json_array_length(dialogo) = ?", [(int(i), n) for i, n in hecho.items()])
 
 
 # ── Cómo acabó ─────────────────────────────────────────────────────────────────────────────────────────────

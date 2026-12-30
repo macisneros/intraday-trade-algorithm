@@ -4,8 +4,7 @@ import { MARCOS_ESTILO } from '../ajustes/estilos';
 import { claveDiaNy } from '../notificaciones/formato';
 import { CONCLUSION, NOMBRE_TIPO, SIN_FILTROS, Z_LISTAS, hayFiltros, type FiltrosIA } from './formato';
 
-const OTRO_DIA = 'otro';
-const esDia = (fecha: string) => /^\d{4}-/.test(fecha);
+const RANGO = 'rango';
 
 const TIPOS = Object.entries(NOMBRE_TIPO).map(([value, label]) => ({ value, label }));
 const CONCLUSIONES = Object.entries(CONCLUSION).map(([value, { texto }]) => ({ value, label: texto }));
@@ -14,7 +13,7 @@ const FECHAS = [
   { value: 'ayer', label: 'Ayer' },
   { value: '7d', label: 'Últimos 7 días' },
   { value: '30d', label: 'Últimos 30 días' },
-  { value: OTRO_DIA, label: 'Otro día…' },
+  { value: RANGO, label: 'Elegir fechas…' },
 ];
 const DIRECCIONES = [
   { value: 'LONG', label: 'Compra' },
@@ -38,22 +37,20 @@ function Lista({ label, todos = 'Todos', data, value, onChange }: { label: strin
   );
 }
 
-/** El día escrito: a medio teclear el año («0002») todavía no filtra. */
-function CampoDia({ dia, onDia }: { dia: string; onDia: (dia: string) => void }) {
-  const [texto, setTexto] = useState(dia);
+/** Un día y una hora. A medio teclear el año («0002») todavía no filtra; con la hora vacía cuenta `horaPorDefecto`. */
+function CampoMomento({ nombre, valor, horaPorDefecto, onValor }: { nombre: string; valor: string; horaPorDefecto: string; onValor: (v: string) => void }) {
+  const [dia, setDia] = useState(valor.slice(0, 10));
+  const [hora, setHora] = useState(valor.slice(11));
+  const poner = (d: string, h: string) => {
+    setDia(d);
+    setHora(h);
+    if (/^20\d\d-/.test(d)) onValor(`${d}T${h || horaPorDefecto}`);
+  };
   return (
-    <TextInput
-      type="date"
-      label="Día (NY)"
-      size="xs"
-      value={texto}
-      max={claveDiaNy(new Date())}
-      onChange={(e) => {
-        const v = e.currentTarget.value;
-        setTexto(v);
-        if (/^20\d\d-/.test(v)) onDia(v);
-      }}
-    />
+    <>
+      <TextInput type="date" label={nombre} size="xs" value={dia} max={claveDiaNy(new Date())} onChange={(e) => poner(e.currentTarget.value, hora)} />
+      <TextInput type="time" label="Hora (NY)" aria-label={`${nombre}: hora (NY)`} size="xs" value={hora} onChange={(e) => poner(dia, e.currentTarget.value)} />
+    </>
   );
 }
 
@@ -92,11 +89,24 @@ export function FiltrosHistorial({ filtros, onChange, activos, total }: Props) {
           label="Fecha"
           todos="Cualquiera"
           data={FECHAS}
-          value={esDia(filtros.fecha) ? OTRO_DIA : filtros.fecha}
-          onChange={(v) => poner({ fecha: v === OTRO_DIA ? claveDiaNy(new Date()) : v })}
+          value={filtros.fecha}
+          onChange={(fecha) => {
+            const hoy = claveDiaNy(new Date());
+            poner(fecha === RANGO ? { fecha, desde: `${hoy}T00:00`, hasta: `${hoy}T23:59` } : { fecha, desde: '', hasta: '' });
+          }}
         />
-        {esDia(filtros.fecha) ? <CampoDia dia={filtros.fecha} onDia={(fecha) => poner({ fecha })} /> : null}
+        {filtros.fecha === RANGO ? (
+          <>
+            <CampoMomento nombre="Desde" valor={filtros.desde} horaPorDefecto="00:00" onValor={(desde) => poner({ desde })} />
+            <CampoMomento nombre="Hasta" valor={filtros.hasta} horaPorDefecto="23:59" onValor={(hasta) => poner({ hasta })} />
+          </>
+        ) : null}
       </SimpleGrid>
+      {filtros.desde > filtros.hasta ? (
+        <Text size="xs" c="orange">
+          «Desde» va después de «Hasta»: así no sale ninguno.
+        </Text>
+      ) : null}
       {hayFiltros(filtros) ? (
         <Group justify="space-between" gap="xs">
           <Text size="xs" c="dimmed">

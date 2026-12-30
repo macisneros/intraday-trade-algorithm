@@ -24,6 +24,7 @@ from positions_manager import PositionManager, _normalizar_ts_ny
 router = APIRouter(prefix="/api/ia", tags=["ia"])
 
 MAX_PREGUNTAS = 10
+_MOMENTO = r"^(|20\d\d-\d\d-\d\dT\d\d:\d\d)$"
 # Uno a uno: dos pulsaciones seguidas no pagan dos veces, y el tope nunca se reparte entre dos a la vez.
 _TURNO = threading.Lock()
 
@@ -276,12 +277,14 @@ def historial(
     limite: int = Query(default=20, ge=1, le=100),
     antes_de: int = Query(default=0, ge=0),
     conclusion: Literal["", "a_favor", "dudosa", "en_contra"] = "",
-    fecha: str = Query(default="", pattern=r"^(|hoy|ayer|7d|30d|20\d\d-\d\d-\d\d)$"),
+    fecha: str = Query(default="", pattern=r"^(|hoy|ayer|7d|30d)$"),
+    desde: str = Query(default="", pattern=_MOMENTO),
+    hasta: str = Query(default="", pattern=_MOMENTO),
     marco: str = Query(default="", max_length=5),
     direccion: Literal["", "LONG", "SHORT"] = "",
 ) -> dict:
     try:
-        filas, total = ia_historial.listar(ticker.strip(), tipo.strip(), limite, antes_de, conclusion, fecha, marco, direccion)
+        filas, total = ia_historial.listar(ticker.strip(), tipo.strip(), limite, antes_de, conclusion, fecha, marco, direccion, desde, hasta)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Esa fecha no existe.") from exc
     if filas:

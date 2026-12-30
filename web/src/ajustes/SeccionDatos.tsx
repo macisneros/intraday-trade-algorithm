@@ -21,6 +21,15 @@ type Consulta =
 
 const ANADIR: Record<'activos' | 'favoritos', ModoActivos> = { activos: 'anadir', favoritos: 'anadir' };
 
+const CON_PERIODO: Record<string, string> = { senales: 'señales', notificaciones: 'notificaciones', ia: 'historial de la IA' };
+/** «Señales, notificaciones e historial de la IA». */
+const nombresDe = (ids: string[]) => {
+  const n = ids.map((id) => CON_PERIODO[id] ?? id);
+  const ultimo = n[n.length - 1];
+  const texto = n.length > 1 ? `${n.slice(0, -1).join(', ')} ${/^h?i/.test(ultimo) ? 'e' : 'y'} ${ultimo}` : ultimo;
+  return texto.charAt(0).toUpperCase() + texto.slice(1);
+};
+
 const usd = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 
 const cuando = (iso: string) =>
@@ -354,7 +363,7 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
             <Text size="sm">No hay nada nuevo que traer de este archivo.</Text>
           )}
           {conPeriodo.length > 0 && (
-            <Input.Wrapper size="xs" label={`${conPeriodo.length > 1 ? 'Señales y notificaciones' : conPeriodo[0].id === 'senales' ? 'Señales' : 'Notificaciones'}: ¿de cuándo?`}>
+            <Input.Wrapper size="xs" label={`${nombresDe(conPeriodo.map((p) => p.id))}: ¿de cuándo?`}>
               <SegmentedControl
                 fullWidth
                 size="xs"

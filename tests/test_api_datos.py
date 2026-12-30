@@ -18,11 +18,15 @@ from fastapi.testclient import TestClient
 
 from api.main import app
 from api.rutas import replay as rutas_replay
-from nucleo import capital_cuenta, capturas_portafolio, config_persistencia, exportar_importar, historial_notificaciones, motor_estado, ticker_cache_disco
+from nucleo import capital_cuenta, capturas_portafolio, config_persistencia, exportar_importar, historial_notificaciones, ia_historial, motor_estado, ticker_cache_disco
 from nucleo.presets_manager import PresetManager
 from positions_manager import PositionManager
 from signal_history import COLUMNAS_HISTORIAL, SignalHistoryManager
 
+_ANALISIS = {
+    "creado": 1798650000.5, "tipo": "entrada", "ticker": "NVDA", "marco": "5m", "direccion": "LONG", "motivo": "", "a_fondo": 0, "firma": "f",
+    "respuesta": {"conclusion": "a_favor", "resumen": "r", "razones": ["a"]}, "datos": {"x": 1}, "seguimiento": {"precio": 100.0}, "modelo": "m", "coste": 0.03,
+}  # fmt: skip
 _ORIGEN = {"Origin": "http://127.0.0.1:8600"}
 TEMA_A, TEMA_B = "tema-secreto-de-a", "tema-secreto-de-b"
 
@@ -121,6 +125,7 @@ class TestApiDatos(unittest.TestCase):
             )
             SignalHistoryManager.guardar_historial(pd.DataFrame([_senal("s1"), _senal("s2", "NVDA", operada=True)]))
             historial_notificaciones.registrar("Señales nuevas en 5m", "NVDA COMPRA", "movil")
+            ia_historial.guardar(**_ANALISIS)
             capturas_portafolio.guardar(_CAPTURA)
             ticker_cache_disco.guardar_lista_ui_en_disco("grafico", ["ORCL"], activo="ORCL")
             r = self.client.get("/api/datos/exportar")
@@ -155,6 +160,7 @@ class TestApiDatos(unittest.TestCase):
                 "chu": PresetManager.cargar_presets(),
                 "sen": SignalHistoryManager.cargar_historial()["id"].tolist(),
                 "avi": historial_notificaciones.exportar(),
+                "ia": ia_historial.exportar(),
                 "cap": capturas_portafolio.listar(),
                 "lis": ticker_cache_disco._leer_payload_cache_disco().get("listas_ui") or {},
             }
@@ -211,6 +217,30 @@ class TestApiDatos(unittest.TestCase):
             self.assertEqual(self.client.post("/api/datos/deshacer", headers=_ORIGEN).status_code, 200)
             self.assertEqual(self._estado(), antes)
             self.assertEqual(self.client.post("/api/datos/deshacer", headers=_ORIGEN).status_code, 422)
+
+    def test_historial_de_la_ia(self):
+        with self.en("a"):
+            ia_historial.guardar(**_ANALISIS)
+            texto = exportar_importar.exportar(["ia"])
+        danado = texto + 'analisis_ia,x,"{""tipo"": ""entrada"", ""creado"": 1}"\n'
+        with self.en("b"):
+            mio = ia_historial.guardar(**{**_ANALISIS, "ticker": "AAPL", "creado": _ANALISIS["creado"] + 60})
+            self.assertIn("1 dato", exportar_importar.analizar(danado)["aviso"])
+            self._importar(danado, ["ia"])
+            filas, total = ia_historial.listar()
+            # El importado es más viejo: va detrás aunque llegó después, y no cuenta como gasto.
+            self.assertEqual(([f["ticker"] for f in filas], total), (["AAPL", "NVDA"], 2))
+            self.assertEqual([f["ticker"] for f in ia_historial.listar(antes_de=mio)[0]], ["NVDA"])
+            self.assertEqual(ia_historial.gastado_mes(""), 0.0)
+            self.assertFalse(self._analizar(texto)["ia"]["cambia"])
+            exportar_importar.deshacer()
+            self.assertEqual([f["ticker"] for f in ia_historial.exportar()], ["AAPL"])
+            # Si preguntaste después en el importado, deshacer lo deja.
+            self._importar(texto, ["ia"])
+            ia_historial.anadir_dialogo(ia_historial.listar("NVDA")[0][0]["id"], "¿?", "r", 0.01)
+            self.assertIn("es distinto aquí (NVDA)", self._analizar(texto)["ia"]["detalle"])
+            exportar_importar.deshacer()
+            self.assertEqual(ia_historial.listar()[1], 2)
 
     def test_exporta_solo_las_partes_elegidas(self):
         entero = self._llenar_a()
