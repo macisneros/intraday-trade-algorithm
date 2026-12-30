@@ -5,6 +5,7 @@ El gasto va en su propia tabla, por cuenta (`ia_clave.cuenta`): borrar un análi
 from __future__ import annotations
 
 from contextlib import closing
+from datetime import datetime
 import json
 from pathlib import Path
 import sqlite3
@@ -123,24 +124,75 @@ def repetido(firma: str) -> dict | None:
     return _fila(f) if f else None
 
 
-def listar(ticker: str = "", tipo: str = "", limite: int = 30, antes_de: int = 0) -> tuple[list[dict], int]:
-    """(los más nuevos primero, cuántos hay en total con ese filtro)."""
+def _activos_de(f: sqlite3.Row) -> dict[str, tuple[str, str]]:
+    """Cada activo del análisis con su dirección y su conclusión. Una comparación tiene varios («ORCL,SNDK») y la dirección y la
+    conclusión de cada uno van en la respuesta; el Diario no tiene ninguno."""
+    if f["tipo"] == "diario":
+        return {}
+    r = json.loads(f["respuesta"])
+    if f["tipo"] != "comparar":
+        return {f["ticker"]: (f["direccion"], r.get("conclusion") or "")}
+    de = {t: ("", "") for t in f["ticker"].split(",") if t}
+    for p in [*(r.get("demas") or []), *(r.get("orden") or [])]:
+        de[p["activo"]] = (p.get("direccion") or "", p.get("conclusion") or "")
+    return de
+
+
+def rango_fecha(fecha: str, ahora: float | None = None) -> tuple[float, float]:
+    """(desde, hasta) en segundos de «hoy», «ayer», «7d», «30d» (hoy incluido) o un día «2026-12-30», en días de Nueva York."""
+    hoy = pd.Timestamp(time.time() if ahora is None else ahora, unit="s", tz=TZ_NY).normalize()
+    dia = pd.DateOffset(days=1)
+    if fecha in ("hoy", "ayer"):
+        desde = hoy if fecha == "hoy" else hoy - dia
+        return desde.timestamp(), (desde + dia).timestamp()
+    if fecha in ("7d", "30d"):
+        return (hoy - pd.DateOffset(days=int(fecha[:-1]) - 1)).timestamp(), (hoy + dia).timestamp()
+    desde = pd.Timestamp(datetime.strptime(fecha, "%Y-%m-%d"), tz=TZ_NY)
+    return desde.timestamp(), (desde + dia).timestamp()
+
+
+def listar(
+    ticker: str = "", tipo: str = "", limite: int = 30, antes_de: int = 0,
+    conclusion: str = "", fecha: str = "", marco: str = "", direccion: str = "",
+) -> tuple[list[dict], int]:
+    """(los más nuevos primero, cuántos hay en total con esos filtros). El activo, la dirección y la conclusión tienen que ser del
+    mismo activo: con «SMCI» y «A favor», una comparación solo sale si lo que salió a favor fue SMCI."""
     donde, args = ["1 = 1"], []
-    if ticker:
-        # Una comparación guarda sus activos juntos: «ORCL,SNDK».
-        donde.append("instr(',' || ticker || ',', ',' || ? || ',') > 0")
-        args.append(ticker.upper())
     if tipo:
         donde.append("tipo = ?")
         args.append(tipo)
-    filtro = " AND ".join(donde)
+    if marco:
+        # El Diario mezcla operaciones de todos los marcos.
+        donde.append("marco = ? AND tipo <> 'diario'")
+        args.append(marco)
+    if fecha:
+        donde.append("creado >= ? AND creado < ?")
+        args.extend(rango_fecha(fecha))
+    ticker = ticker.upper()
+
+    def vale(f: sqlite3.Row) -> bool:
+        return any(
+            (not ticker or t == ticker) and (not direccion or d == direccion) and (not conclusion or c == conclusion)
+            for t, (d, c) in _activos_de(f).items()
+        )
+
     with closing(_conectar()) as con:
-        total = int(con.execute(f"SELECT COUNT(*) FROM analisis WHERE {filtro}", args).fetchone()[0])
-        if antes_de:
-            filtro += " AND id < ?"
-            args.append(antes_de)
-        filas = con.execute(f"SELECT * FROM analisis WHERE {filtro} ORDER BY id DESC LIMIT ?", (*args, limite)).fetchall()
-    return [_fila(f) for f in filas], total
+        filas = con.execute(
+            f"SELECT id, tipo, ticker, direccion, respuesta FROM analisis WHERE {' AND '.join(donde)} ORDER BY id DESC", args
+        ).fetchall()
+        ids = [f["id"] for f in filas if not (ticker or direccion or conclusion) or vale(f)]
+        pagina = [i for i in ids if not antes_de or i < antes_de][:limite]
+        completas = con.execute(
+            f"SELECT * FROM analisis WHERE id IN ({', '.join('?' * len(pagina))}) ORDER BY id DESC", pagina
+        ).fetchall()
+    return [_fila(f) for f in completas], len(ids)
+
+
+def activos() -> list[str]:
+    """Los activos que hay en el historial, para elegir por cuál filtrar."""
+    with closing(_conectar()) as con:
+        filas = con.execute("SELECT DISTINCT ticker FROM analisis WHERE ticker <> ''").fetchall()
+    return sorted({t for f in filas for t in f["ticker"].split(",") if t})
 
 
 def anadir_dialogo(ident: int, pregunta: str, respuesta: str, coste: float) -> None:

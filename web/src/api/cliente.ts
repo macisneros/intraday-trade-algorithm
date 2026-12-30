@@ -1,3 +1,4 @@
+import type { FiltrosIA } from '../ia/formato';
 import { OTRO_DIA } from './tipos';
 import type {
   EstadoIA,
@@ -1143,7 +1144,7 @@ export async function borrarAnalisisIA(id: number): Promise<EstadoIA> {
   return enviarJson(`/api/ia/${id}`, 'DELETE', undefined, false);
 }
 
-export async function obtenerHistorialIA(f: { tipo: string; ticker: string; limite: number; antesDe: number }): Promise<HistorialIA> {
-  const qs = new URLSearchParams({ tipo: f.tipo, ticker: f.ticker, limite: String(f.limite), antes_de: String(f.antesDe) });
+export async function obtenerHistorialIA(f: FiltrosIA, limite: number, antesDe: number): Promise<HistorialIA> {
+  const qs = new URLSearchParams({ ...f, limite: String(limite), antes_de: String(antesDe) });
   return fetchJson(`/api/ia/historial?${qs}`);
 }

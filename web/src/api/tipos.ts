@@ -2149,5 +2149,7 @@ export interface RespuestaAnalisisIA {
 export interface HistorialIA {
   analisis: AnalisisIA[];
   total: number;
+  /** Todos los activos del historial, sea cual sea el filtro. */
+  activos: string[];
   estado: EstadoIA;
 }

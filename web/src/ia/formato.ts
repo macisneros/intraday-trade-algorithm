@@ -1,4 +1,8 @@
 import type { AciertosIA, AnalisisIA, EstadoIA } from '../api/tipos';
+import type { TipoAnalisis } from './pedirAnalisis';
+
+/** Las listas se abren por encima del panel (`.notif-sidebar-derecho`, 410); si no, quedan detrás y no se ven. */
+export const Z_LISTAS = 450;
 
 export const CONCLUSION = {
   a_favor: { texto: 'A favor', color: 'green' },
@@ -7,6 +11,18 @@ export const CONCLUSION = {
 } as const;
 
 export const NOMBRE_TIPO = { entrada: 'Antes de entrar', posicion: 'Posición abierta', diario: 'Diario', comparar: 'Comparación' } as const;
+
+/** Los filtros del historial; vacío, sin filtrar. `fecha`: hoy, ayer, 7d, 30d o un día «2026-12-30» de Nueva York. */
+export interface FiltrosIA {
+  tipo: TipoAnalisis | '';
+  ticker: string;
+  conclusion: keyof typeof CONCLUSION | '';
+  direccion: 'LONG' | 'SHORT' | '';
+  marco: string;
+  fecha: string;
+}
+export const SIN_FILTROS: FiltrosIA = { tipo: '', ticker: '', conclusion: '', direccion: '', marco: '', fecha: '' };
+export const hayFiltros = (f: FiltrosIA) => Object.values(f).some(Boolean);
 
 /** Encendida y con una cuenta de la que gastar. */
 export const estaLista = (e: EstadoIA | null) => Boolean(e?.activada && (e.cuenta === 'propia' || e.cuenta === 'equipo'));
@@ -37,10 +53,10 @@ export function comoAcabo(a: AnalisisIA): string[] {
   return lineas;
 }
 
-/** «Con «A favor»: 3 de 5 llegaron al objetivo», una línea por conclusión que ya tenga resultados. */
+/** «Cuando dijo «A favor», el precio llegó al objetivo antes que al Stop 3 de 5 veces», una línea por conclusión que ya tenga resultados. */
 export function resumenAciertos(x: AciertosIA): string[] {
   return (Object.keys(CONCLUSION) as (keyof typeof CONCLUSION)[])
     .map((c) => ({ c, n: x[c].objetivo + x[c].stop }))
     .filter((y) => y.n > 0)
-    .map(({ c, n }) => `«${CONCLUSION[c].texto}»: ${x[c].objetivo} de ${n} ${n === 1 ? 'llegó' : 'llegaron'} al objetivo antes que al Stop`);
+    .map(({ c, n }) => `Cuando dijo «${CONCLUSION[c].texto}», el precio llegó al objetivo antes que al Stop ${x[c].objetivo} de ${n} ${n === 1 ? 'vez' : 'veces'}.`);
 }

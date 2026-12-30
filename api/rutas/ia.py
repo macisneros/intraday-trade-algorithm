@@ -275,8 +275,15 @@ def historial(
     tipo: str = Query(default="", max_length=20),
     limite: int = Query(default=20, ge=1, le=100),
     antes_de: int = Query(default=0, ge=0),
+    conclusion: Literal["", "a_favor", "dudosa", "en_contra"] = "",
+    fecha: str = Query(default="", pattern=r"^(|hoy|ayer|7d|30d|20\d\d-\d\d-\d\d)$"),
+    marco: str = Query(default="", max_length=5),
+    direccion: Literal["", "LONG", "SHORT"] = "",
 ) -> dict:
-    filas, total = ia_historial.listar(ticker.strip(), tipo.strip(), limite, antes_de)
+    try:
+        filas, total = ia_historial.listar(ticker.strip(), tipo.strip(), limite, antes_de, conclusion, fecha, marco, direccion)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Esa fecha no existe.") from exc
     if filas:
         from api.rutas.posiciones import _velas_5m_publicadas
 
@@ -295,4 +302,4 @@ def historial(
                     ia_historial.guardar_seguimiento(a["id"], nuevo)
                     a["seguimiento"] = nuevo
             a["tu_operacion"] = _tu_operacion(a, posiciones)
-    return {"analisis": [_publico(a) for a in filas], "total": total, "estado": _estado()}
+    return {"analisis": [_publico(a) for a in filas], "total": total, "activos": ia_historial.activos(), "estado": _estado()}

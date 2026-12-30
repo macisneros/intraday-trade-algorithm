@@ -114,6 +114,29 @@ class CompararTests(_ConCarpeta):
         self.assertEqual((r["demas"], r["sin_datos"]), ([{"activo": "PG", "direccion": "LONG"}], ["X"]))
         h.guardar(tipo="comparar", ticker="PG,SNDK", marco="5m", direccion="", motivo="", a_fondo=0, firma="f", respuesta=bien, datos={}, seguimiento={}, modelo="m", coste=0.04)
         self.assertEqual([h.listar(t)[1] for t in ("PG", "sndk", "ND")], [1, 1, 0])
+        self.assertTrue({"PG", "SNDK"} <= set(h.activos()))
+
+    def test_filtros_del_historial(self):
+        from nucleo import ia_historial as h
+
+        base = {"motivo": "", "a_fondo": 0, "firma": "f", "datos": {}, "seguimiento": {}, "modelo": "m", "coste": 0.03}
+        ny = lambda t: pd.Timestamp(t, tz="America/New_York").timestamp()  # noqa: E731
+        orden = [{"activo": "PG", "direccion": "LONG", "conclusion": "a_favor"}, {"activo": "SMCI", "direccion": "SHORT", "conclusion": "en_contra"}]
+        una = h.guardar(tipo="entrada", ticker="SMCI", marco="1h", direccion="LONG", respuesta={"conclusion": "en_contra"}, creado=ny("2026-12-29 23:59"), **base)
+        dos = h.guardar(tipo="comparar", ticker="PG,SMCI,X", marco="5m", direccion="", respuesta={"orden": orden, "demas": [{"activo": "X", "direccion": "LONG"}]}, creado=ny("2026-12-30 00:01"), **base)
+        tres = h.guardar(tipo="diario", ticker="", marco="5m", direccion="LONG", respuesta={"resumen": "r"}, creado=ny("2026-12-30 10:00"), **base)
+        ids = lambda **f: [a["id"] for a in h.listar(**f)[0]]  # noqa: E731
+        self.assertEqual(ids(), [tres, dos, una])
+        self.assertEqual(ids(conclusion="en_contra"), [dos, una])
+        # Todo del mismo activo: lo que salió a favor fue PG, no SMCI.
+        self.assertEqual((ids(conclusion="a_favor"), ids(conclusion="a_favor", ticker="SMCI")), ([dos], []))
+        self.assertEqual((ids(direccion="SHORT"), ids(direccion="LONG")), ([dos], [dos, una]))
+        self.assertEqual((ids(marco="5m"), ids(marco="1h")), ([dos], [una]))
+        self.assertEqual((ids(fecha="2026-12-29"), ids(fecha="2026-12-30")), ([una], [tres, dos]))
+        self.assertEqual((ids(limite=1), ids(limite=1, antes_de=tres), h.listar(limite=1)[1]), ([tres], [dos], 3))
+        ahora = ny("2026-12-30 12:00")
+        self.assertEqual(h.rango_fecha("ayer", ahora), (ny("2026-12-29"), ny("2026-12-30")))
+        self.assertEqual(h.rango_fecha("7d", ahora), (ny("2026-12-24"), ny("2026-12-31")))
 
 
 class NoticiasTests(unittest.TestCase):

@@ -24,7 +24,7 @@ beforeEach(() => {
     if (metodo !== 'GET') peticiones.push({ url, metodo, cuerpo: JSON.parse(String(init?.body ?? '{}')) });
     if (url.endsWith('/clave')) estado = { ...estado, cuenta: 'propia' };
     const cuerpo = url.includes('/historial')
-      ? { analisis: [], total: 0, estado }
+      ? { analisis: [], total: 0, activos: [], estado }
       : url.endsWith('/analizar')
         ? { analisis: ANALISIS, repetido: false, estado }
         : estado;

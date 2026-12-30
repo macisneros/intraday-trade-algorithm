@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { analizarConIA, borrarAnalisisIA, obtenerEstadoIA, obtenerHistorialIA, preguntarIA } from '../api/cliente';
 import type { AnalisisIA, EstadoIA, RespuestaAnalisisIA } from '../api/tipos';
-import type { PeticionAnalisis, TipoAnalisis } from './pedirAnalisis';
+import { SIN_FILTROS, type FiltrosIA } from './formato';
+import type { PeticionAnalisis } from './pedirAnalisis';
 
 const POR_TANDA = 15;
 const mensaje = (e: unknown) => (e instanceof Error ? e.message : 'No se pudo completar.');
@@ -11,10 +12,10 @@ export function useIA(abierto: boolean) {
   const [estado, setEstado] = useState<EstadoIA | null>(null);
   const [lista, setLista] = useState<AnalisisIA[]>([]);
   const [total, setTotal] = useState(0);
+  const [activos, setActivos] = useState<string[]>([]);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState('');
-  const [filtroTipo, setFiltroTipo] = useState<TipoAnalisis | ''>('');
-  const [filtroActivo, setFiltroActivo] = useState('');
+  const [filtros, setFiltros] = useState<FiltrosIA>(SIN_FILTROS);
   const [peticion, setPeticion] = useState<PeticionAnalisis | null>(null);
   const [desplegado, setDesplegado] = useState<number | null>(null);
   /** Qué espera respuesta: 'nuevo' o el id del análisis sobre el que se pregunta. */
@@ -29,10 +30,11 @@ export function useIA(abierto: boolean) {
       const yo = ++lecturaRef.current;
       setCargando(true);
       try {
-        const r = await obtenerHistorialIA({ tipo: filtroTipo, ticker: filtroActivo, limite: POR_TANDA, antesDe });
+        const r = await obtenerHistorialIA(filtros, POR_TANDA, antesDe);
         if (yo !== lecturaRef.current) return;
         setEstado(r.estado);
         setTotal(r.total);
+        setActivos(r.activos ?? []);
         setLista((prev) => (antesDe ? [...prev, ...r.analisis] : r.analisis));
       } catch (e) {
         if (yo === lecturaRef.current) setError(mensaje(e));
@@ -40,7 +42,7 @@ export function useIA(abierto: boolean) {
         if (yo === lecturaRef.current) setCargando(false);
       }
     },
-    [filtroTipo, filtroActivo],
+    [filtros],
   );
 
   // Al abrirlo se vuelve a leer: así cada análisis enseña cómo va ahora.
@@ -56,6 +58,8 @@ export function useIA(abierto: boolean) {
       const i = prev.findIndex((x) => x.id === r.analisis.id);
       return i < 0 ? [r.analisis, ...prev] : prev.map((x) => (x.id === r.analisis.id ? { ...x, ...r.analisis } : x));
     });
+    const suyos = r.analisis.ticker.split(',').filter(Boolean);
+    setActivos((prev) => [...new Set([...prev, ...suyos])].sort());
     if (!abiertoRef.current) setSinVer(true);
   };
 
@@ -81,8 +85,7 @@ export function useIA(abierto: boolean) {
     const r = await hacer('nuevo', () => analizarConIA(p, motivo, aFondo));
     if (!r) return;
     // Lo nuevo tiene que verse aunque el filtro lo dejara fuera.
-    setFiltroTipo('');
-    setFiltroActivo('');
+    setFiltros(SIN_FILTROS);
     if (!r.repetido) setTotal((n) => n + 1);
     // Mientras tanto se pudo preparar otro desde otra pantalla: ese se queda.
     setPeticion((actual) => (actual === p ? null : actual));
@@ -103,7 +106,7 @@ export function useIA(abierto: boolean) {
   };
 
   return {
-    estado, setEstado, lista, total, cargando, error, setError, filtroTipo, setFiltroTipo, filtroActivo, setFiltroActivo,
+    estado, setEstado, lista, total, activos, cargando, error, setError, filtros, setFiltros,
     peticion, setPeticion, desplegado, setDesplegado, ocupado, sinVer, analizar, preguntar, borrar,
     verMas: () => void cargar(lista[lista.length - 1]?.id ?? 0),
   };

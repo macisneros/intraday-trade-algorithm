@@ -1,9 +1,10 @@
-import { Alert, Autocomplete, Button, Group, Loader, Paper, SegmentedControl, Select, Stack, Text, TextInput, Textarea, Title } from '@mantine/core';
-import { useEffect, useState } from 'react';
+import { Alert, Autocomplete, Button, Group, Loader, Paper, SegmentedControl, Stack, Text, Textarea, Title } from '@mantine/core';
+import { useState } from 'react';
 import { AjustesIA } from './AjustesIA';
+import { FiltrosHistorial } from './FiltrosHistorial';
 import { TarjetaAnalisis } from './TarjetaAnalisis';
-import { NOMBRE_TIPO, costeDe, dolares, estaLista, resumenAciertos } from './formato';
-import type { PeticionAnalisis, TipoAnalisis } from './pedirAnalisis';
+import { NOMBRE_TIPO, Z_LISTAS, costeDe, dolares, estaLista, hayFiltros, resumenAciertos } from './formato';
+import type { PeticionAnalisis } from './pedirAnalisis';
 import type { EstadoPanelIA } from './useIA';
 
 /** El análisis que se va a pedir: aquí se elige activo y dirección, y solo se paga al pulsar «Analizar». */
@@ -31,6 +32,7 @@ function NuevoAnalisis({ ia, peticion, listo }: { ia: EstadoPanelIA; peticion: P
             <Autocomplete
               label="Activo"
               placeholder="SMCI"
+              comboboxProps={{ zIndex: Z_LISTAS }}
               data={peticion.opciones ?? []}
               limit={12}
               value={peticion.ticker ?? ''}
@@ -92,8 +94,6 @@ export function PanelIA({ ia }: { ia: EstadoPanelIA }) {
   const { estado, peticion } = ia;
   const listo = estaLista(estado);
   const [verAjustes, setVerAjustes] = useState(false);
-  const [activo, setActivo] = useState(ia.filtroActivo);
-  useEffect(() => setActivo(ia.filtroActivo), [ia.filtroActivo]);
   const aciertos = estado ? resumenAciertos(estado.aciertos) : [];
   const sinClave = estado?.cuenta === 'ninguna' || estado?.cuenta === 'danada';
   const conAjustes = estado && (verAjustes || !listo);
@@ -141,27 +141,9 @@ export function PanelIA({ ia }: { ia: EstadoPanelIA }) {
               {l}
             </Text>
           ))}
-          <Group gap="xs" grow>
-            <Select
-              aria-label="Tipo de análisis"
-              size="xs"
-              data={[{ value: '', label: 'Todos' }, ...Object.entries(NOMBRE_TIPO).map(([value, label]) => ({ value, label }))]}
-              value={ia.filtroTipo}
-              allowDeselect={false}
-              onChange={(v) => ia.setFiltroTipo((v ?? '') as TipoAnalisis | '')}
-            />
-            <TextInput
-              aria-label="Activo del historial"
-              size="xs"
-              placeholder="Activo"
-              value={activo}
-              onChange={(e) => setActivo(e.currentTarget.value.toUpperCase())}
-              onBlur={() => ia.setFiltroActivo(activo.trim())}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') ia.setFiltroActivo(activo.trim());
-              }}
-            />
-          </Group>
+          {ia.lista.length || hayFiltros(ia.filtros) ? (
+            <FiltrosHistorial filtros={ia.filtros} onChange={ia.setFiltros} activos={ia.activos} total={ia.cargando ? null : ia.total} />
+          ) : null}
           {ia.lista.map((a) => (
             <TarjetaAnalisis
               key={a.id}
@@ -177,7 +159,7 @@ export function PanelIA({ ia }: { ia: EstadoPanelIA }) {
           {ia.cargando ? <Loader size="xs" /> : null}
           {!ia.cargando && !ia.lista.length ? (
             <Text size="sm" c="dimmed">
-              {ia.filtroTipo || ia.filtroActivo ? 'No hay análisis con ese filtro.' : 'Aún no hay análisis. Pulsa «🤖 Analizar con IA» en el Gráfico, en una posición abierta o en el Diario, o compara varios activos desde el Radar.'}
+              {hayFiltros(ia.filtros) ? 'No hay análisis con esos filtros.' : 'Aún no hay análisis. Pulsa «🤖 Analizar con IA» en el Gráfico, en una posición abierta o en el Diario, o compara varios activos desde el Radar.'}
             </Text>
           ) : null}
           {ia.lista.length > 0 && ia.lista.length < ia.total ? (
