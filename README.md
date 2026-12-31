@@ -361,8 +361,9 @@ La pestaña «IA» del borde derecho guarda los análisis de Claude y cómo acab
 
 - **Cada persona gasta de su cuenta:** en ⚙️ Ajustes de ese panel pone su propia clave de la [Consola de Claude](https://platform.claude.com/) (cuenta aparte de claude.ai). Se guarda solo en ese equipo, no se vuelve a mostrar ni se exporta.
 - **Comparar varios activos:** «🤖 Analizar con IA», sobre Favoritos y el Cuadro del Radar, deja marcar los que quieras, de uno a todos, y dice qué entrada se sostiene mejor, o que ninguna.
+- **Registrar una orden desde una imagen:** en «➕ Registrar Nueva Posición», «📷 Desde una imagen de tu orden» lee la captura de tu bróker con Claude Haiku 5.5 (menos de $0.01) y crea la posición directamente. Lo que falte y las restricciones de siempre (riesgo, límite diario, fuera de mercado, activo ya abierto) se preguntan en un pop-up. La imagen se envía entera, así que recorta tu número de cuenta; la app no la guarda.
 - **Gasto:** unos $0.03 por análisis y por comparación, según cuántos marques, unos $0.05 con 5 y $0.20 con 60, con un tope al mes ($5 por defecto) que se cuenta por cada clave.
-- **Qué se envía:** señales, niveles, velas, eventos, cómo van el mercado (SPY, QQQ, VIX) y su sector, los titulares de Yahoo de las últimas 24 horas, qué otras posiciones tienes abiertas (solo activo y dirección) y tus resultados en %. Nunca el capital, las acciones, el dinero ganado ni tu nombre.
+- **Qué se envía:** señales, niveles, velas, eventos, cómo van el mercado (SPY, QQQ, VIX) y su sector, los titulares de Yahoo de las últimas 24 horas, qué otras posiciones tienes abiertas (solo activo y dirección) y tus resultados en %. Nunca el capital, las acciones, el dinero ganado ni tu nombre, salvo lo que se vea en la imagen de una orden que mandes leer.
 
 ---
 

@@ -4,6 +4,7 @@ import type {
   EstadoIA,
   EstrategiaEntrada,
   HistorialIA,
+  OrdenLeida,
   RespuestaAnalisisIA,
   MovimientosCapitalResponse,
   CondicionesCierre,
@@ -73,11 +74,15 @@ export class ErrorApi extends Error {
   /** Mensajes por ajuste cuando la API rechaza valores (HTTP 422). */
   readonly errores: Record<string, string>;
 
-  constructor(message: string, status: number, errores: Record<string, string> = {}) {
+  /** Qué restricción lo frenó, si se puede confirmar y seguir: «riesgo» o «fuera_mercado». */
+  readonly motivo: string;
+
+  constructor(message: string, status: number, errores: Record<string, string> = {}, motivo = '') {
     super(message);
     this.name = 'ErrorApi';
     this.status = status;
     this.errores = errores;
+    this.motivo = motivo;
   }
 }
 
@@ -617,7 +622,7 @@ async function enviarJson<T>(
     } catch {
       // Respuesta no JSON: se conserva el código HTTP.
     }
-    throw new ErrorApi(detalle, respuesta.status, errores);
+    throw new ErrorApi(detalle, respuesta.status, errores, respuesta.headers.get('X-Motivo') ?? '');
   }
   const datos = (await respuesta.json()) as T;
   if (bloquearVeredictos) bloquearSiCambianVeredictos(datos);
@@ -1134,6 +1139,11 @@ export async function quitarClaveIA(): Promise<EstadoIA> {
 export async function analizarConIA(p: PeticionAnalisis, motivo: string, aFondo: boolean): Promise<RespuestaAnalisisIA> {
   const cuerpo = { tipo: p.tipo, ticker: p.ticker ?? '', direccion: p.direccion ?? 'LONG', pos_id: p.posId ?? '', activos: p.activos ?? [], motivo, a_fondo: aFondo };
   return enviarJson('/api/ia/analizar', 'POST', cuerpo, false);
+}
+
+/** 📷 Se paga cada vez. No registra nada. */
+export async function leerOrdenImagen(imagen: string, tipo: string): Promise<OrdenLeida[]> {
+  return (await enviarJson<{ ordenes: OrdenLeida[] }>('/api/ia/leer-orden', 'POST', { imagen, tipo }, false)).ordenes;
 }
 
 export async function preguntarIA(id: number, pregunta: string): Promise<RespuestaAnalisisIA> {

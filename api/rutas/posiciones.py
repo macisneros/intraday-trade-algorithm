@@ -52,6 +52,8 @@ from positions_manager import (
     MARCOS_EVAL_CONDICION,
     MOTIVOS_CIERRE_VALIDOS,
     TZ_NY,
+    FueraDeMercado,
+    LimiteDeRiesgo,
     PositionManager,
     normalizar_condiciones_cierre,
     resumir_condiciones_cierre,
@@ -2084,6 +2086,10 @@ def registrar_posicion(req: NuevaPosicionRequest, request: Request) -> dict:
                 ),
                 comision=req.comision,
             )
+    except (FueraDeMercado, LimiteDeRiesgo) as exc:
+        # `X-Motivo`: la web puede preguntar y repetirla con su permiso.
+        motivo = "riesgo" if isinstance(exc, LimiteDeRiesgo) else "fuera_mercado"
+        raise HTTPException(status_code=422, detail=str(exc), headers={"X-Motivo": motivo}) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if str(req.origen or "") == "basico":

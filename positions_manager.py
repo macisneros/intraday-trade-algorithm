@@ -295,6 +295,14 @@ def _reajustar_entrada(p: dict, precio_previo: float) -> None:
     p["plan_entrada"] = entrada_escalonada.reajustar_plan(plan, precio, p.get("sl"), compra, p.get("ticker") or "")
 
 
+class FueraDeMercado(ValueError):
+    """A esa hora el mercado estaba cerrado: se puede registrar con `permitir_fuera_mercado`."""
+
+
+class LimiteDeRiesgo(ValueError):
+    """No cabe en 💼 Gestión de Riesgo: se puede registrar con `ignorar_limites_riesgo`."""
+
+
 class PositionManager:
     """Gestiona posiciones reales (abiertas/cerradas) y barrido completo de velas post-entrada."""
 
@@ -1388,7 +1396,7 @@ class PositionManager:
                 "La fecha y hora de entrada no pueden estar en el futuro."
             )
         if not permitir_fuera_mercado and (motivo := cls.motivo_mercado_cerrado(tk, ts_obj, horario_extendido=horario_extendido)):
-            raise ValueError(motivo)
+            raise FueraDeMercado(motivo)
         ts_iso = ts_obj.isoformat()
         vigilar_desde = (ts_obj - pd.Timedelta(seconds=1)).isoformat() if contar_vela_de_entrada else ts_iso
 
@@ -1416,7 +1424,7 @@ class PositionManager:
                 apalancamiento=apalancamiento,
             )
             if errs_riesgo:
-                raise ValueError(" ".join(errs_riesgo))
+                raise LimiteDeRiesgo(" ".join(errs_riesgo))
         duplicada_exacta = cls.es_duplicada_abierta(
             # La misma compra para dos portafolios guardados son dos posiciones.
             [p for p in posiciones if not portafolio_id or p.get("portafolio_id") in (None, "", portafolio_id)],
@@ -1821,6 +1829,7 @@ class PositionManager:
                 es_apertura=False,
                 ticker=p["ticker"],
             )
+            solo_riesgo = not errores
             if (
                 not ignorar_limites_riesgo
                 and isinstance(params_riesgo, dict)
@@ -1860,7 +1869,7 @@ class PositionManager:
                     if e_r not in errores:
                         errores.append(e_r)
             if errores:
-                raise ValueError(" ".join(errores))
+                raise (LimiteDeRiesgo if solo_riesgo else ValueError)(" ".join(errores))
 
             p["cantidad"] = qty_nueva
             p["precio_entrada"] = px_prom

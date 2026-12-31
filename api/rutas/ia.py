@@ -2,10 +2,12 @@
 
 GET /api/ia/estado (activada, tope y gasto del mes), PUT /api/ia/ajustes, PUT y DELETE /api/ia/clave (🔑 la de
 cada persona: solo se escribe, nunca se devuelve), POST /api/ia/analizar ({tipo: entrada | posicion |
-diario | comparar, este con 2 o más `activos`}), GET /api/ia/historial (con cómo acabó cada uno), POST /api/ia/{id}/preguntar y DELETE /api/ia/{id}. No en ⏪ Replay.
+diario | comparar, este con 2 o más `activos`}), POST /api/ia/leer-orden (📷 los datos de la orden de una imagen, sin
+registrar ni guardar nada), GET /api/ia/historial (con cómo acabó cada uno), POST /api/ia/{id}/preguntar y DELETE /api/ia/{id}. No en ⏪ Replay.
 """
 from __future__ import annotations
 
+from datetime import datetime
 import hashlib
 import json
 import threading
@@ -18,7 +20,7 @@ from api import ia_contexto
 from api.lectura_segura import leer_con_reintento
 from api.rutas.ajustes import _exigir_origen_local
 from api.rutas.portafolio_seguimiento import _en_replay
-from nucleo import diario_metricas, ia_clave, ia_cliente, ia_historial
+from nucleo import diario_metricas, ia_clave, ia_cliente, ia_historial, ia_orden
 from positions_manager import PositionManager, _normalizar_ts_ny
 
 router = APIRouter(prefix="/api/ia", tags=["ia"])
@@ -51,6 +53,11 @@ class AnalizarBody(BaseModel):
     pos_id: str = Field(default="", max_length=80)
     motivo: str = Field(default="", max_length=600)
     a_fondo: bool = False
+
+
+class OrdenBody(BaseModel):
+    imagen: str = Field(min_length=20, max_length=ia_orden.MAX_LETRAS, pattern=r"^[A-Za-z0-9+/]+={0,2}$")
+    tipo: Literal[ia_orden.TIPOS]
 
 
 class PreguntaBody(BaseModel):
@@ -123,7 +130,7 @@ def _llamar(peticion: dict):
     if maximo > queda:
         raise HTTPException(
             status_code=402,
-            detail=f"No cabe en tu tope del mes: quedan ${max(0.0, queda):.2f} y este análisis podría costar hasta ${maximo:.2f}.",
+            detail=f"No cabe en tu tope del mes: quedan ${max(0.0, queda):.2f} y esto podría costar hasta ${maximo:.2f}.",
         )
     try:
         respuesta, coste, modelo = ia_cliente.llamar(peticion, clave)
@@ -194,6 +201,20 @@ def analizar(body: AnalizarBody, request: Request) -> dict:
             firma=firma, respuesta=respuesta, datos=datos, seguimiento=extra["seguimiento"], modelo=modelo, coste=coste,
         )
         return {"analisis": _publico(ia_historial.leer(ident)), "repetido": False, "estado": _estado()}
+    finally:
+        _TURNO.release()
+
+
+@router.post("/leer-orden")
+def leer_orden(body: OrdenBody, request: Request) -> dict:
+    """📷 Lo que se lee en la captura del bróker, para rellenar el formulario: lo registra la persona después de revisarlo."""
+    _exigir_origen_local(request)
+    _exigir_disponible()
+    _con_turno()
+    try:
+        hoy = datetime.now(ia_historial.TZ_NY).strftime("%Y-%m-%d")
+        respuesta, coste, _ = _llamar(ia_orden.preparar(body.imagen, body.tipo, hoy))
+        return {"ordenes": ia_orden.limpiar(respuesta), "coste": coste}
     finally:
         _TURNO.release()
 

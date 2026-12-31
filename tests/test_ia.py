@@ -266,5 +266,28 @@ class ApiTests(_ConCarpeta):
         self.assertAlmostEqual(self.api.delete(f"/api/ia/{a['analisis']['id']}").json()["gastado"], 0.02)
 
 
+    def test_leer_la_orden_de_una_imagen(self):
+        from nucleo import ia_cliente, ia_historial, ia_orden
+
+        vacia = {k: "" for k in ia_orden.ESQUEMA["properties"]["ordenes"]["items"]["properties"]}
+        leida = {
+            **vacia, "ticker": "nvda", "clase": "bolsa", "lado": "compra", "efecto": "no_se_ve", "estado": "ejecutada", "unidad": "unidades",
+            "precio": "1,234.50", "cantidad": "10", "comision": "-1.25", "fecha": "2026-12-30", "hora": "25:00", "zona": "+01:00",
+        }  # fmt: skip
+        self.assertTrue(ia_cliente._cumple({"ordenes": [leida]}, ia_orden.ESQUEMA))
+        cuerpo = {"imagen": "A" * 40, "tipo": "image/png"}
+        self.assertEqual(self.api.post("/api/ia/leer-orden", json=cuerpo).status_code, 409)
+        self.api.put("/api/ia/ajustes", json={"activada": True})
+        with mock.patch.object(ia_cliente, "llamar", return_value=({"ordenes": [leida, {**leida, "ticker": "", "precio": ""}]}, 0.02, "m")) as llamar:
+            r = self.api.post("/api/ia/leer-orden", json=cuerpo).json()["ordenes"]
+        self.assertEqual(llamar.call_args[0][0]["model"], "claude-haiku-5-5")
+        self.assertNotIn("fallbacks", llamar.call_args[0][0])
+        self.assertEqual([(o["ticker"], o["precio"], o["comision"], o["stop"], o["hora"], o["zona"]) for o in r], [("NVDA", 1234.5, 1.25, None, "", "+01:00")])
+        # Cuenta en el gasto del mes, pero no queda en el historial.
+        self.assertAlmostEqual(ia_historial.gastado_mes("equipo"), 0.02)
+        self.assertEqual(ia_historial.listar()[1], 0)
+        self.assertEqual(self.api.post("/api/ia/leer-orden", json={**cuerpo, "tipo": "image/gif"}).status_code, 422)
+
+
 if __name__ == "__main__":
     unittest.main()

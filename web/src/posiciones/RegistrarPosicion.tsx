@@ -23,6 +23,7 @@ import type {
   DetallePosAbierta,
   HorarioMercadoPos,
   LimiteDiarioPos,
+  OrdenLeida,
   ParamsRiesgoPos,
   PlanEntradaRadar,
   PlanRadarResponse,
@@ -35,6 +36,8 @@ import { accionesDeMonto, ajustarPlanEntrada, esEntradaDeAhora, senalEnContra, a
 import { NotaRiesgoParte } from './NotaRiesgoParte';
 import { PlantillaCierre } from './PlantillaCierre';
 import { limpiarCondicionesVivas, publicarCondicionesVivas } from './condicionesVivas';
+import { LectorOrden, type DecisionesOrden } from './LectorOrden';
+import { camposDeOrden } from './ordenImagen';
 import { SelectorPortafolio } from './SelectorPortafolio';
 import { CampoComision } from './CampoComision';
 import { comisionEnviada } from './comision';
@@ -104,6 +107,10 @@ export function RegistrarPosicion({
   const [origen, setOrigen] = useState<'radar' | 'manual'>(
     !bloquearRadarReplay && tickersRadar.length ? 'radar' : 'manual',
   );
+  // 📷 «Desde una imagen»: la registra `LectorOrden`, sin formulario.
+  const [deImagen, setConImagen] = useState(false);
+  const conImagen = deImagen && !modoReplay;
+  const [lector, setLector] = useState(0);
   const [modoTamano, setModoTamano] = useState<'Acciones' | 'Monto ($)'>('Acciones');
   const [modoTickerManual, setModoTickerManual] = useState<'manual' | 'cache'>('manual');
 
@@ -615,6 +622,54 @@ export function RegistrarPosicion({
     }
   };
 
+  /** 📷 Desde la imagen: la posición tal como sale en la orden, sin Stop ni objetivo si no los trae. Falla si la app no la admite. */
+  const registrarOrden = async (o: OrdenLeida, [dia, hora]: [string, string], d: DecisionesOrden) => {
+    const c = camposDeOrden(o);
+    const r = await registrarPosicion({
+      origen: 'manual',
+      ticker: c.ticker,
+      direccion: c.direccion,
+      precio_entrada: c.precio ?? 0,
+      cantidad: c.cantidad,
+      sl: c.sl,
+      tp: c.tp,
+      marco,
+      setup: '-',
+      entrada_ts: `${dia}T${hora}:00`,
+      nota: '',
+      ficticia,
+      condiciones_cierre: d.promediar ? null : { ...(d.condiciones ?? condiciones), marco_eval: '' },
+      promediar_pos_id: d.promediar?.id ?? null,
+      parte_plan: d.promediar?.plan?.siguiente?.parte ?? null,
+      tenia: d.promediar?.cantidad ?? null,
+      apalancamiento: d.promediar ? null : c.apalancamiento && c.apalancamiento > 1 ? c.apalancamiento : apalancamientoPorDefecto(c.ticker, apalancamiento),
+      comision: c.comision,
+      ignorar_limites_riesgo: d.forzarRiesgo,
+      permitir_fuera_mercado: d.fueraMercado,
+      permitir_duplicado: d.separada,
+      validar_ticker_mercado: true,
+    });
+    const hecho = {
+      titulo: d.promediar ? '✅ Acciones añadidas a tu posición' : '✅ Posición registrada desde la imagen',
+      mensaje: r.mensaje,
+      datos: [
+        d.promediar ? '' : `Marco: ${marco}`,
+        `Entrada: ${dia} ${hora} NY`,
+        c.comision ? `Comisión: ${fmtPrecio(c.comision)}` : '',
+        d.condiciones?.activa ? '⚡ Con cierre por condiciones' : '',
+        c.sl || d.promediar?.sl ? '' : '⚠️ Sin Stop: ponlo pulsando su fila',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    };
+    setLector((n) => n + 1);
+    if (onRegistrada) onRegistrada(hecho);
+    else {
+      setExito(hecho);
+      onExito('');
+    }
+  };
+
   // Al promediar, el objetivo se mide con el precio medio que quedará, y el Stop puede estar ya en ganancias.
   const niveles = nivelesMal({ venta: direccion === 'SHORT', entrada: esPromediar && pxProm > 0 ? pxProm : precioEntrada, sl: slEf, tp: tpEf, apertura: !esPromediar, ticker: tickerActivo });
   const botonDeshabilitado =
@@ -645,12 +700,16 @@ export function RegistrarPosicion({
       <Group justify="space-between" wrap="wrap" gap="sm">
         <Radio.Group
           label="Origen de la entrada:"
-          value={origen}
-          onChange={(v) => cambiarOrigen(v === 'radar' ? 'radar' : 'manual')}
+          value={conImagen ? 'imagen' : origen}
+          onChange={(v) => {
+            setConImagen(v === 'imagen');
+            cambiarOrigen(v === 'radar' ? 'radar' : 'manual');
+          }}
         >
           <Group mt={4} gap="md">
             <Radio value="radar" label="Desde señal / radar" disabled={bloquearRadarReplay || !tickersRadar.length} />
             <Radio value="manual" label="Entrada manual (ticker y fecha/hora)" />
+            <Radio value="imagen" label="📷 Desde una imagen de tu orden" disabled={modoReplay} />
           </Group>
         </Radio.Group>
 
@@ -677,6 +736,26 @@ export function RegistrarPosicion({
         </Alert>
       ) : null}
 
+      {conImagen ? (
+        <>
+          <LectorOrden
+            key={lector}
+            abiertas={abiertas}
+            ficticia={ficticia}
+            limiteDiario={limiteDiarioAlcanzado ? `${(limiteDiario?.motivos ?? []).join(' · ')}.` : ''}
+            condiciones={condiciones}
+            desaceleracionActiva={paramsRiesgo?.desaceleracion_activa ?? true}
+            onRegistrar={registrarOrden}
+          />
+          {exito ? (
+            <Alert color="green" variant="light" py={6} title={exito.titulo}>
+              <Text size="sm">{exito.mensaje}</Text>
+              {exito.datos ? <Text size="sm">{exito.datos}</Text> : null}
+            </Alert>
+          ) : null}
+        </>
+      ) : (
+        <>
       <Group gap="xl" wrap="wrap">
         <Radio.Group
           label="Definir tamaño por:"
@@ -1086,6 +1165,8 @@ export function RegistrarPosicion({
       <Button loading={enviando} disabled={botonDeshabilitado} onClick={() => void enviar()}>
         {labelBoton}
       </Button>
+        </>
+      )}
     </Stack>
   );
   if (enPopUp) return formulario;

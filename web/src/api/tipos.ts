@@ -2101,6 +2101,28 @@ export interface EstadoIA {
   aciertos: AciertosIA;
 }
 
+/** 📷 Una orden leída de la captura del bróker: null o vacío lo que no se ve. */
+export interface OrdenLeida {
+  ticker: string;
+  clase: 'bolsa' | 'cripto' | 'divisa' | 'indice' | 'materia' | 'opcion' | 'otro';
+  lado: 'compra' | 'venta' | 'no_se_ve';
+  efecto: 'abre' | 'cierra' | 'no_se_ve';
+  estado: 'ejecutada' | 'pendiente' | 'cancelada' | 'no_se_ve';
+  unidad: 'unidades' | 'lotes';
+  precio: number | null;
+  cantidad: number | null;
+  importe: number | null;
+  stop: number | null;
+  objetivo: number | null;
+  comision: number | null;
+  apalancamiento: number | null;
+  moneda: string;
+  fecha: string;
+  hora: string;
+  /** «NY», un desfase («+02:00») o vacía si la imagen no lo dice. */
+  zona: string;
+}
+
 export interface AnalisisIA {
   id: number;
   creado: number;

@@ -132,7 +132,7 @@ export function AjustesIA({ estado, onEstado }: { estado: EstadoIA; onEstado: (e
       <Text size="xs" c="dimmed">
         <b>Qué se envía a Claude, solo al pulsar «Analizar»:</b> el activo, sus señales, niveles, velas y eventos, cómo van el mercado y su sector, sus titulares de Yahoo, qué otras posiciones tienes abiertas (solo el activo y
         si es compra o venta), los niveles de tu operación, tus
-        resultados en % y lo que escribas. Nunca tu capital, tus acciones, lo ganado en dinero ni tu nombre. Anthropic guarda lo enviado 30 días.
+        resultados en % y lo que escribas. Nunca tu capital, tus acciones, lo ganado en dinero ni tu nombre, salvo lo que se vea en la imagen de una orden que mandes leer. Anthropic guarda lo enviado 30 días.
       </Text>
     </Stack>
   );

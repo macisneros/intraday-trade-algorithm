@@ -10,8 +10,12 @@ import json
 from typing import Any
 
 MODELO = "claude-opus-5-6"
+# Para leer la orden del bróker de una imagen (`ia_orden.py`) basta con este, mucho más barato.
+MODELO_IMAGEN = "claude-haiku-5-5"
 # $ por millón de tokens (entrada, salida) y el multiplicador de lo leído y lo escrito en la caché.
-PRECIO_ENTRADA, PRECIO_SALIDA = 4.0, 20.0
+PRECIOS = {MODELO: (4.0, 20.0), MODELO_IMAGEN: (0.1, 0.5)}
+# Lo más que ocupa una imagen: por encima, la API la reduce.
+MAX_TOKENS_IMAGEN = 4784
 # Si la petición la termina otro modelo (respaldo tras un rechazo), se cuenta con el precio más alto de los posibles.
 PRECIO_RESPALDO = (10.0, 50.0)
 # Lo que piensa el modelo cuenta como salida: el tope incluye las dos cosas.
@@ -146,7 +150,7 @@ SIN_SALDO = "No te queda saldo en la Consola de Claude. Se recarga allí, en «B
 
 def coste_de(usage: Any, modelo: str = MODELO) -> float:
     """$ de una respuesta, con lo que la API dice que ha usado."""
-    entrada, salida = (PRECIO_ENTRADA, PRECIO_SALIDA) if str(modelo or MODELO).startswith(MODELO) else PRECIO_RESPALDO
+    entrada, salida = next((p for m, p in PRECIOS.items() if str(modelo or MODELO).startswith(m)), PRECIO_RESPALDO)
 
     def n(campo: str) -> float:
         return float(getattr(usage, campo, 0) or 0)
@@ -187,8 +191,12 @@ def preparar(tipo: str, datos: dict, dialogo: list[tuple[str, str]] | None = Non
 
 def coste_maximo(peticion: dict) -> float:
     """Lo más que puede costar. Se cuenta 1 token cada 2 caracteres, más de lo que ocupa de verdad."""
-    letras = len(peticion["system"]) + sum(len(m["content"]) for m in peticion["messages"])
-    return (PRECIO_ENTRADA * letras / 2 + PRECIO_SALIDA * peticion["max_tokens"]) / 1e6
+    entrada, salida = PRECIOS[peticion["model"]]
+    tokens = len(peticion["system"]) / 2
+    for m in peticion["messages"]:
+        partes = [{"type": "text", "text": m["content"]}] if isinstance(m["content"], str) else m["content"]
+        tokens += sum(MAX_TOKENS_IMAGEN if p["type"] == "image" else len(p["text"]) / 2 for p in partes)
+    return (entrada * tokens + salida * peticion["max_tokens"]) / 1e6
 
 
 def _cliente(espera: float, clave: str | None):
@@ -215,7 +223,7 @@ def llamar(peticion: dict, clave: str | None = None) -> tuple[Any, float, str]:
         # TypeError: la librería no encontró ninguna credencial.
         raise ErrorIA(SIN_CUENTA, codigo="sin_cuenta") from exc
     except anthropic.PermissionDeniedError as exc:
-        raise ErrorIA(f"Tu cuenta de la Consola de Claude no tiene permiso para usar {MODELO}.") from exc
+        raise ErrorIA(f"Tu cuenta de la Consola de Claude no tiene permiso para usar {peticion['model']}.") from exc
     except anthropic.RateLimitError as exc:
         raise ErrorIA("Claude dice que hay demasiadas peticiones seguidas. Espera un minuto y prueba otra vez.") from exc
     except anthropic.BadRequestError as exc:
