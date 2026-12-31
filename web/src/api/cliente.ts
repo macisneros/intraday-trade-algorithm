@@ -1,3 +1,4 @@
+import type { CuentasResponse } from '../cuentas/cuentaActual';
 import type { FiltrosIA } from '../ia/formato';
 import { OTRO_DIA } from './tipos';
 import type {
@@ -1157,4 +1158,22 @@ export async function borrarAnalisisIA(id: number): Promise<EstadoIA> {
 export async function obtenerHistorialIA(f: FiltrosIA, limite: number, antesDe: number): Promise<HistorialIA> {
   const qs = new URLSearchParams({ ...f, fecha: f.fecha === 'rango' ? '' : f.fecha, limite: String(limite), antes_de: String(antesDe) });
   return fetchJson(`/api/ia/historial?${qs}`);
+}
+
+/** 💼 Las cuentas de la app. */
+export function obtenerCuentas(): Promise<CuentasResponse> {
+  return fetchJson<CuentasResponse>('/api/cuentas');
+}
+
+export function crearCuenta(nombre: string, capital: number, copiar: boolean): Promise<CuentasResponse> {
+  return enviarJson<CuentasResponse>('/api/cuentas', 'POST', { nombre, capital, copiar });
+}
+
+export function cambiarCuenta(id: string, cambios: { nombre?: string; archivada?: boolean }): Promise<CuentasResponse> {
+  return enviarJson<CuentasResponse>(`/api/cuentas/${id}`, 'PATCH', cambios);
+}
+
+/** La deja elegida: la app vuelve a arrancar con ella y durante unos segundos no responde. */
+export function activarCuenta(id: string): Promise<CuentasResponse> {
+  return enviarJson<CuentasResponse>(`/api/cuentas/${id}/activar`, 'POST', {});
 }

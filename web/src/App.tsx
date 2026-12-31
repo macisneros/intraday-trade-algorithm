@@ -1,6 +1,7 @@
 import { Container, Drawer, Group, Loader, Stack, Tabs, Text, Title } from '@mantine/core';
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { TickerCacheProvider } from './cache/TickerCache';
+import { SelectorCuenta } from './cuentas/SelectorCuenta';
 import { EncabezadoGlobal } from './EncabezadoGlobal';
 import { ErrorBoundary } from './ErrorBoundary';
 import { SidebarEventos } from './eventos/SidebarEventos';
@@ -276,6 +277,7 @@ function AppContenido({
           <Group justify="space-between" align="center">
             <Group gap="sm" align="center">
               <Title order={3}>🤖 Warren Strategy</Title>
+              <SelectorCuenta />
               <SelectorModoInterfaz />
             </Group>
             {/* Modo básico: el marco se elige en ⚙️ Ajustes → «Cómo operas». */}

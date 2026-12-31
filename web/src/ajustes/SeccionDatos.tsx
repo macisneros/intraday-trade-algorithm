@@ -13,6 +13,7 @@ import { avisarPosicionesCambiadas } from '../basico/recargaSenales';
 import { limpiarCondicionesVivas } from '../posiciones/condicionesVivas';
 import { useHayCapaBloqueo } from '../util/useHayCapaBloqueo';
 import { iniciarEsperaVelas } from '../velas/cargaVelas';
+import { cuentaActual } from '../cuentas/cuentaActual';
 
 /** Lo que se está eligiendo en el pop-up: qué exportar o qué traer de un archivo. */
 type Consulta =
@@ -404,7 +405,7 @@ export function SeccionDatos({ onImportado }: { onImportado: () => void }) {
                 <Button
                   size="xs"
                   component="a"
-                  href={`/api/datos/exportar?${new URLSearchParams([...elegidas.map((s) => ['secciones', s]), ...(conPeriodo.length && periodo !== 'todo' ? [['periodo', periodo]] : []), ['nombre', nombre.trim()]]).toString()}`}
+                  href={`/api/datos/exportar?${new URLSearchParams([...elegidas.map((s) => ['secciones', s]), ...(conPeriodo.length && periodo !== 'todo' ? [['periodo', periodo]] : []), ['nombre', nombre.trim()], ['cuenta', cuentaActual()]]).toString()}`}
                   download
                   onClick={cerrar}
                 >
