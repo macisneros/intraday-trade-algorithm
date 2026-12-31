@@ -19,7 +19,7 @@ _cache: tuple = (None, {})
 def ruta_archivo() -> Path:
     from nucleo import motor_estado
 
-    return motor_estado.carpeta_motor() / NOMBRE_ARCHIVO
+    return motor_estado.carpeta_comun() / NOMBRE_ARCHIVO
 
 
 def leer_archivo() -> dict:

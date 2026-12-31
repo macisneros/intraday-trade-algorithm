@@ -15,7 +15,7 @@ _SIN_DATOS = {"per": None, "dividendo": None, "tamano": None, "roe": None, "crec
 
 
 def ruta_archivo() -> Path:
-    return motor_estado.carpeta_motor() / "fundamentales.json"
+    return motor_estado.carpeta_comun() / "fundamentales.json"
 
 
 def _num(v) -> float | None:

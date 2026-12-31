@@ -125,7 +125,7 @@ fi
 
 if [ "$CON_MOTOR" = "1" ]; then
   mkdir -p "$DIR_MOTOR"
-  "$PY" motor.py >> "$DIR_MOTOR/motor.log" 2>&1 &
+  "$PY" lanzador.py motor >> "$DIR_MOTOR/motor.log" 2>&1 &
   MOTOR_PID=$!
   echo "Motor en segundo plano iniciado (pid $MOTOR_PID). Registro: $DIR_MOTOR/motor.log"
 fi
@@ -146,9 +146,9 @@ for a in "${ARGS_API[@]+"${ARGS_API[@]}"}"; do
 done
 
 if [ "$TIENE_PUERTO" = "1" ]; then
-  "$PY" -m uvicorn api.main:app --host "$HOST_API" "${ARGS_API[@]}" &
+  "$PY" lanzador.py api --host "$HOST_API" "${ARGS_API[@]}" &
 else
-  "$PY" -m uvicorn api.main:app --host "$HOST_API" --port "$PUERTO" "${ARGS_API[@]+"${ARGS_API[@]}"}" &
+  "$PY" lanzador.py api --host "$HOST_API" --port "$PUERTO" "${ARGS_API[@]+"${ARGS_API[@]}"}" &
 fi
 API_PID=$!
 

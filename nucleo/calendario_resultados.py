@@ -39,7 +39,7 @@ def habilitar_descarga(activa: bool = True) -> None:
 
 
 def ruta_archivo() -> Path:
-    return motor_estado.carpeta_motor() / _NOMBRE_ARCHIVO
+    return motor_estado.carpeta_comun() / _NOMBRE_ARCHIVO
 
 
 def _hoy_ny() -> date:

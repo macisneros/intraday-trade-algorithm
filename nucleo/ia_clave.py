@@ -19,7 +19,7 @@ CUENTA_DEL_EQUIPO = "equipo"
 
 
 def _ruta() -> Path:
-    return motor_estado.carpeta_motor() / "ia_clave.json"
+    return motor_estado.carpeta_comun() / "ia_clave.json"
 
 
 def valida(clave: str) -> bool:

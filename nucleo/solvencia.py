@@ -22,7 +22,7 @@ SEGURA, GRIS, PELIGRO = 2.99, 1.81, "🔴 Riesgo alto"
 
 
 def ruta_archivo() -> Path:
-    return motor_estado.carpeta_motor() / "solvencia.json"
+    return motor_estado.carpeta_comun() / "solvencia.json"
 
 
 def zona(z: float) -> str:

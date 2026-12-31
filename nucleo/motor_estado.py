@@ -36,6 +36,16 @@ def carpeta_motor() -> Path:
     return carpeta
 
 
+def carpeta_comun() -> Path:
+    """Lo que no es de una cuenta (`nucleo/cuentas.py`): datos de mercado y la clave de la IA. Con una sola, la del motor."""
+    env = os.environ.get("TRADING_COMUN_DIR", "").strip()
+    if not env:
+        return carpeta_motor()
+    carpeta = Path(env)
+    carpeta.mkdir(parents=True, exist_ok=True)
+    return carpeta
+
+
 def ruta_latido() -> Path:
     return carpeta_motor() / "latido.json"
 

@@ -447,7 +447,7 @@ def sin_montos_fijos(cfg: dict, ticker: str) -> dict:
 def _ruta_cambios():
     from nucleo import motor_estado
 
-    return motor_estado.carpeta_motor() / "cambio_monedas.json"
+    return motor_estado.carpeta_comun() / "cambio_monedas.json"
 
 
 _CAMBIOS: dict = {"firma": None, "valores": {}}

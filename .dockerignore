@@ -11,6 +11,7 @@ __pycache__/
 user_config.csv
 # Datos locales: viven en el volumen ./datos, no dentro de la imagen
 datos/
+/cuentas/
 .motor/
 senales_historial.csv
 senales_historial.csv.respaldo_migracion_*

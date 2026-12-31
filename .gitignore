@@ -17,6 +17,8 @@ senales_historial.db-shm
 senales_historial.db.lock
 senales_historial.csv.respaldo_migracion_*
 .motor/
+# Datos de las demás cuentas
+/cuentas/
 __pycache__/
 *.pyc
 datos/

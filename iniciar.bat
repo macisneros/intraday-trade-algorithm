@@ -89,7 +89,7 @@ if "%DIR_MOTOR%"=="" set "DIR_MOTOR=.motor"
 
 if "%CON_MOTOR%"=="1" (
   if not exist "%DIR_MOTOR%" mkdir "%DIR_MOTOR%"
-  start "Warren motor" /min cmd /c ""%PY%" motor.py >> "%DIR_MOTOR%\motor.log" 2>&1"
+  start "Warren motor" /min cmd /c ""%PY%" lanzador.py motor >> "%DIR_MOTOR%\motor.log" 2>&1"
   echo Motor en segundo plano iniciado. Registro: %DIR_MOTOR%\motor.log
 )
 
@@ -101,9 +101,9 @@ if "%ABRIR_NAV%"=="1" (
 )
 
 if "%TIENE_PUERTO%"=="1" (
-  "%PY%" -m uvicorn api.main:app --host 127.0.0.1 %ARGS_API%
+  "%PY%" lanzador.py api --host 127.0.0.1 %ARGS_API%
 ) else (
-  "%PY%" -m uvicorn api.main:app --host 127.0.0.1 --port %PUERTO% %ARGS_API%
+  "%PY%" lanzador.py api --host 127.0.0.1 --port %PUERTO% %ARGS_API%
 )
 set "ERR_API=%ERRORLEVEL%"
 

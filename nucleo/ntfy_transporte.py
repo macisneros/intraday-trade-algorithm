@@ -10,7 +10,7 @@ import threading
 import time
 import requests
 
-from nucleo import historial_notificaciones
+from nucleo import cuentas, historial_notificaciones
 
 
 _NTFY_RED_LOCK = threading.Lock()
@@ -115,7 +115,7 @@ class NtfyTransporteMixin:
 
         url = f"{self.base_url}/{self.tema}"
         headers = {
-            "Title": _codificar_header_ntfy(titulo),
+            "Title": _codificar_header_ntfy(cuentas.titulo_movil(titulo)),
             "Priority": prioridad,
         }
         if tags:
@@ -173,7 +173,7 @@ class NtfyTransporteMixin:
                 return False
             _NTFY_ENVIOS_EN_CURSO.add(token)
         url = f"{self.base_url}/{self.tema}"
-        headers = {"Title": _codificar_header_ntfy(titulo), "Priority": prioridad}
+        headers = {"Title": _codificar_header_ntfy(cuentas.titulo_movil(titulo)), "Priority": prioridad}
         if tags:
             headers["Tags"] = _codificar_header_ntfy(tags)
         payload = mensaje.encode("utf-8")
@@ -281,7 +281,7 @@ class NtfyTransporteMixin:
 
         url = f"{self.base_url}/{self.tema}"
         headers = {
-            "Title": _codificar_header_ntfy(titulo),
+            "Title": _codificar_header_ntfy(cuentas.titulo_movil(titulo)),
             "Priority": prioridad,
         }
         if tags:

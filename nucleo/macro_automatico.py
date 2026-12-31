@@ -65,7 +65,7 @@ def es_automatica(params: dict | None) -> bool:
 
 # ── VIX diario en caché ────────────────────────────────────────────────────────────────────────────────────
 def _ruta_vix():
-    return motor_estado.carpeta_motor() / _NOMBRE_ARCHIVO
+    return motor_estado.carpeta_comun() / _NOMBRE_ARCHIVO
 
 
 def _hoy_ny() -> str:

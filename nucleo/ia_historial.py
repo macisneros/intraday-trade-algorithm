@@ -47,8 +47,9 @@ def ruta_db() -> Path:
     return motor_estado.carpeta_motor() / "ia.db"
 
 
-def _conectar() -> sqlite3.Connection:
-    ruta = ruta_db()
+def _conectar(comun: bool = False) -> sqlite3.Connection:
+    """`comun`: la base de «Principal», donde van el gasto, el tope y si está activada, que son de todas las cuentas, como la clave."""
+    ruta = motor_estado.carpeta_comun() / "ia.db" if comun else ruta_db()
     ruta.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(ruta, timeout=5.0)
     con.row_factory = sqlite3.Row
@@ -61,7 +62,7 @@ def _mes(ahora: float | None = None) -> str:
 
 
 def ajustes() -> dict:
-    with closing(_conectar()) as con:
+    with closing(_conectar(comun=True)) as con:
         v = {f["clave"]: f["valor"] for f in con.execute("SELECT clave, valor FROM ajustes")}
     try:
         tope = min(TOPE_MAXIMO, max(0.0, float(v.get("tope", TOPE_POR_DEFECTO))))
@@ -76,19 +77,19 @@ def guardar_ajustes(activada: bool | None = None, tope: float | None = None) -> 
         cambios["activada"] = "1" if activada else "0"
     if tope is not None:
         cambios["tope"] = str(float(tope))
-    with closing(_conectar()) as con, con:
+    with closing(_conectar(comun=True)) as con, con:
         con.executemany("INSERT OR REPLACE INTO ajustes (clave, valor) VALUES (?, ?)", list(cambios.items()))
     return ajustes()
 
 
 def gastado_mes(cuenta: str, ahora: float | None = None) -> float:
-    with closing(_conectar()) as con:
+    with closing(_conectar(comun=True)) as con:
         return float(con.execute("SELECT COALESCE(SUM(coste), 0) FROM gastos WHERE mes = ? AND cuenta = ?", (_mes(ahora), cuenta)).fetchone()[0])
 
 
 def apuntar_gasto(coste: float, cuenta: str) -> None:
     if coste > 0:
-        with closing(_conectar()) as con, con:
+        with closing(_conectar(comun=True)) as con, con:
             con.execute("INSERT INTO gastos (creado, mes, coste, cuenta) VALUES (?, ?, ?, ?)", (time.time(), _mes(), float(coste), cuenta))
 
 

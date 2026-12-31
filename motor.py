@@ -340,6 +340,9 @@ def main() -> int:
 
     # El motor es la app real: puede descargar el VIX diario para el Contexto Macro automático.
     macro_automatico.habilitar_descarga()
+    from nucleo import cuentas
+
+    cuentas.asegurar_foto()
     from nucleo import coinbase
 
     # 🪙 Y las velas de las criptos de Coinbase.

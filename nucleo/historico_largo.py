@@ -30,7 +30,7 @@ _fallidos: dict[str, float] = {}
 
 
 def ruta_db() -> Path:
-    return motor_estado.carpeta_motor() / "historico_largo.db"
+    return motor_estado.carpeta_comun() / "historico_largo.db"
 
 
 def _conectar() -> sqlite3.Connection:

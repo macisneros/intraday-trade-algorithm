@@ -48,6 +48,7 @@ from api.seguridad import sanear_respuesta  # noqa: E402
 from api.rutas import ajustes as rutas_ajustes  # noqa: E402
 from api.rutas import capital as rutas_capital  # noqa: E402
 from api.rutas import config as rutas_config  # noqa: E402
+from api.rutas import cuentas as rutas_cuentas  # noqa: E402
 from api.rutas import datos as rutas_datos  # noqa: E402
 from api.rutas import grafico as rutas_grafico  # noqa: E402
 from api.rutas import ia as rutas_ia  # noqa: E402
@@ -94,6 +95,9 @@ def crear_app(precalcular_en_fondo: bool = False) -> FastAPI:
     @asynccontextmanager
     async def _ciclo_vida(_app: FastAPI):
         if precalcular_en_fondo:
+            from nucleo import cuentas
+
+            cuentas.asegurar_foto()
             from nucleo import calendario_resultados
 
             calendario_resultados.habilitar_descarga()
@@ -143,6 +147,8 @@ def crear_app(precalcular_en_fondo: bool = False) -> FastAPI:
     aplicacion.add_middleware(GZipMiddleware, minimum_size=1024)
     # Cuenta las peticiones en curso: el precálculo del Modo Replay solo trabaja cuando la interfaz no espera nada.
     aplicacion.add_middleware(replay_precalculo.ContadorPeticiones)
+    # 💼 Una pestaña abierta con otra cuenta no lee ni apunta nada en esta.
+    aplicacion.add_middleware(rutas_cuentas.GuardiaCuenta)
     # Solo se atiende a quien abre la app por su dirección local: una web ajena no puede leer los datos apuntando su
     # propio dominio a 127.0.0.1. («testserver» es el cliente de pruebas.)
     aplicacion.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
@@ -171,6 +177,7 @@ def crear_app(precalcular_en_fondo: bool = False) -> FastAPI:
     aplicacion.include_router(rutas_datos.router)
     aplicacion.include_router(rutas_capital.router)
     aplicacion.include_router(rutas_ia.router)
+    aplicacion.include_router(rutas_cuentas.router)
     aplicacion.include_router(rutas_ws.router)
 
     _SIN_CACHE = {"Cache-Control": "no-cache, no-store, must-revalidate"}
