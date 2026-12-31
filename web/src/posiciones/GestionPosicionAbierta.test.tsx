@@ -147,4 +147,36 @@ describe('Gestionar posición abierta', () => {
     expect(screen.getByText(/sin objetivo/)).toBeInTheDocument();
     expect(screen.queryByText(/Todo en el objetivo/)).toBeNull();
   });
+
+  it('sin Stop ni objetivo, al corregir la entrada propone los de la app, y se pueden quitar', async () => {
+    const plan = { precio_entrada: 58, sl: 55, tp: 64, marco: '4h' };
+    vi.stubGlobal('fetch', vi.fn(async (url: string, o?: RequestInit) => {
+      if (String(url).includes('plan-radar')) return new Response(JSON.stringify({ plan }), { status: 200 });
+      envios.push(JSON.parse(String(o?.body ?? '{}')));
+      return new Response(JSON.stringify({ mensaje: 'ok' }), { status: 200 });
+    }));
+    const u = userEvent.setup();
+    render(ui([pos({ sl: null, tp: null })]));
+    await elegir(u);
+    await escribir(u, 'Entrada ($)', '59');
+    await screen.findByTestId('niveles-propuestos');
+    expect(screen.getByLabelText(SL)).toHaveValue('56');
+    expect(screen.getByLabelText('TP ($ · 0=sin)')).toHaveValue('65');
+    await actualizar(u);
+    expect(envios[0]).toMatchObject({ precio_entrada: 59, sl: 56, tp: 65 });
+    // Con la entrada muy por encima del precio de ahora (58), ese Stop ya estaría pasado.
+    await escribir(u, 'Entrada ($)', '62');
+    expect(screen.getByLabelText(SL)).toHaveValue('0');
+    expect(screen.getByTestId('niveles-propuestos')).toHaveTextContent('No se propone el Stop');
+    // De vuelta en la entrada guardada, se quedan calculados para ella.
+    await escribir(u, 'Entrada ($)', '57.95');
+    expect(screen.getByLabelText(SL)).toHaveValue('54.95');
+    await u.click(screen.getByRole('button', { name: 'Quitarlos' }));
+    await escribir(u, 'Entrada ($)', '59');
+    expect(screen.getByLabelText('TP ($ · 0=sin)')).toHaveValue('0');
+    // Con la entrada guardada, el botón los trae igual.
+    await escribir(u, 'Entrada ($)', '57.95');
+    await u.click(screen.getByRole('button', { name: '💡 Proponer Stop y objetivo' }));
+    expect(screen.getByLabelText(SL)).toHaveValue('54.95');
+  });
 });

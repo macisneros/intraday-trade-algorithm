@@ -20,8 +20,9 @@ import {
   editarPosicionAbierta,
   eliminarPosicionesAbiertasApi,
   moverSlBreakevenApi,
+  obtenerPlanRadar,
 } from '../api/cliente';
-import type { AvisoParteEntrada, CondicionesCierre, DetallePosAbierta, ParamsRiesgoPos, PortafolioElegible } from '../api/tipos';
+import type { AvisoParteEntrada, CondicionesCierre, DetallePosAbierta, ParamsRiesgoPos, PlanRadarResponse, PortafolioElegible } from '../api/tipos';
 import { SalidaPosicion } from '../basico/SalidaPosicion';
 import { EditorCondicionesCierre } from './EditorCondicionesCierre';
 import { PlantillaCierre } from './PlantillaCierre';
@@ -137,6 +138,12 @@ export function GestionPosicionAbierta({
   const slEdit = Number(slEditCampo) || 0;
   const [tpEditCampo, setTpEdit] = useState<number | string>(0);
   const tpEdit = Number(tpEditCampo) || 0;
+  // Sin Stop u objetivo guardados, al corregir la entrada se proponen los de la app: `plan` se pide una vez por posición.
+  const planRef = useRef<{ id: string; plan: PlanRadarResponse['plan'] | null } | null>(null);
+  const proponerRef = useRef<() => void>(() => undefined);
+  const pxRef = useRef(0);
+  const tocadosRef = useRef({ sl: false, tp: false });
+  const [propuesta, setPropuesta] = useState<{ marco: string; sl: number; tp: number; pasados: string } | null>(null);
   const [corrigeSl, setCorrigeSl] = useState<boolean>(false);
   const [qtyEditCampo, setQtyEdit] = useState<number | string>(1);
   const qtyEdit = Number(qtyEditCampo) || 0;
@@ -180,7 +187,15 @@ export function GestionPosicionAbierta({
       setQtyCerrar(guardado.cantidad);
       setQtyEdit(guardado.cantidad);
     }
-    if (cambio('px')) setPxEdit(guardado.px);
+    if (cambio('px') || cambio('sl') || cambio('tp')) {
+      if (otra) planRef.current = null;
+      tocadosRef.current = { sl: false, tp: false };
+      setPropuesta(null);
+    }
+    if (cambio('px')) {
+      setPxEdit(guardado.px);
+      pxRef.current = guardado.px;
+    }
     if (cambio('sl')) {
       setSlEdit(guardado.sl);
       setCorrigeSl(false);
@@ -270,11 +285,65 @@ export function GestionPosicionAbierta({
   // entrada mientras valgan lo que daría moverlos desde lo guardado.
   const sigue = (nivel: number, guardadoNivel: number | undefined, px: number) =>
     Boolean(guardado && guardadoNivel && guardadoNivel > 0) && Math.abs(nivel - seguirAlPrecio(guardadoNivel ?? 0, guardado?.px ?? 0, px)) < 1e-9;
+  /** Los de la app para la entrada escrita, a la misma distancia; solo en los que no tenías ni has tocado. Uno que el precio ya
+   * pasó no se propone: el Stop no se admitiría y el objetivo avisaría al momento. */
+  const proponerNiveles = () => {
+    const plan = planRef.current?.plan;
+    if (!pos || !guardado || !plan || planRef.current?.id !== pos.id) return;
+    const px = pxRef.current;
+    const ahora = pos.precio_actual ?? 0;
+    const pasados: string[] = [];
+    const nivel = (cual: 'sl' | 'tp') => {
+      if (!(px > 0 && plan[cual] > 0)) return 0;
+      const v = seguirAlPrecio(plan[cual], plan.precio_entrada, px);
+      const n = clasePar(pos.ticker) ? redondearPrecio(v, pos.ticker) : Number(v.toFixed(v >= 1 ? 2 : 4));
+      if (ahora > 0 && (cual === 'sl' ? ahora - n : n - ahora) * lado <= 0) {
+        pasados.push(`${cual === 'sl' ? 'el Stop' : 'el objetivo'} (${fmtPrecio(n, pos.ticker)})`);
+        return 0;
+      }
+      return n;
+    };
+    const libre = { sl: !guardado.sl && !tocadosRef.current.sl, tp: !guardado.tp && !tocadosRef.current.tp };
+    const sl = libre.sl ? nivel('sl') : 0;
+    const tp = libre.tp ? nivel('tp') : 0;
+    if (libre.sl) setSlEdit(sl);
+    if (libre.tp) setTpEdit(tp);
+    setPropuesta(sl || tp || pasados.length ? { marco: plan.marco, sl, tp, pasados: pasados.join(' y ') } : null);
+  };
+  // La respuesta llega después: que use lo que haya entonces en pantalla.
+  proponerRef.current = proponerNiveles;
+  const pedirNiveles = () => {
+    if (!pos || !guardado || (guardado.sl && guardado.tp)) return;
+    if (planRef.current?.id === pos.id) {
+      proponerNiveles();
+      return;
+    }
+    const pedido: NonNullable<typeof planRef.current> = { id: pos.id, plan: null };
+    planRef.current = pedido;
+    obtenerPlanRadar(pos.ticker, pos.direccion, pos.ficticia)
+      .then((res) => {
+        if (planRef.current !== pedido) return;
+        pedido.plan = res.plan;
+        proponerRef.current();
+      })
+      .catch(() => {
+        // Sin propuesta se puede guardar igual; se vuelve a pedir con el siguiente cambio.
+        if (planRef.current === pedido) planRef.current = null;
+      });
+  };
+  const quitarPropuesta = () => {
+    if (propuesta?.sl) setSlEdit(0);
+    if (propuesta?.tp) setTpEdit(0);
+    tocadosRef.current = { sl: true, tp: true };
+    setPropuesta(null);
+  };
   const cambiarEntrada = (v: number | string) => {
     const antes = pxEdit || guardado?.px || 0;
     const ahora = Number(v) || 0;
     setPxEdit(v);
+    pxRef.current = ahora;
     if (!guardado || ahora <= 0) return;
+    if (ahora !== guardado.px || planRef.current) pedirNiveles();
     if (sigue(slEdit, guardado.sl, antes)) setSlEdit(Number(seguirAlPrecio(guardado.sl, guardado.px, ahora).toFixed(4)));
     if (sigue(tpEdit, guardado.tp, antes)) setTpEdit(Number(seguirAlPrecio(guardado.tp, guardado.px, ahora).toFixed(4)));
   };
@@ -579,7 +648,10 @@ export function GestionPosicionAbierta({
                     decimalScale={4}
                     {...campoPrecio(pos.ticker, pxEdit || pos.precio_entrada)}
                     value={slEditCampo}
-                    onChange={setSlEdit}
+                    onChange={(v) => {
+                      tocadosRef.current.sl = true;
+                      setSlEdit(v);
+                    }}
                     allowNegative={false}
                     error={Boolean(niveles.sl)}
                     size="xs"
@@ -591,7 +663,10 @@ export function GestionPosicionAbierta({
                     decimalScale={4}
                     {...campoPrecio(pos.ticker, pxEdit || pos.precio_entrada)}
                     value={tpEditCampo}
-                    onChange={setTpEdit}
+                    onChange={(v) => {
+                      tocadosRef.current.tp = true;
+                      setTpEdit(v);
+                    }}
                     allowNegative={false}
                     error={Boolean(niveles.tp)}
                     size="xs"
@@ -617,6 +692,34 @@ export function GestionPosicionAbierta({
                   <Text size="xs" c="dimmed">
                     ↕️ Al corregir la entrada, el Stop y el objetivo que no habías cambiado se han movido lo mismo, y el +1R se medirá desde ese Stop. Puedes
                     cambiarlos antes de actualizar.
+                  </Text>
+                ) : null}
+                {!propuesta && !slEdit && !tpEdit && pxEdit > 0 ? (
+                  <Group>
+                    <Button
+                      size="compact-xs"
+                      variant="light"
+                      onClick={() => {
+                        tocadosRef.current = { sl: false, tp: false };
+                        pedirNiveles();
+                      }}
+                    >
+                      💡 Proponer Stop y objetivo
+                    </Button>
+                  </Group>
+                ) : null}
+                {propuesta ? (
+                  <Text size="xs" c="dimmed" data-testid="niveles-propuestos">
+                    {propuesta.sl || propuesta.tp ? (
+                      <>
+                        💡 {[propuesta.sl ? 'Stop' : '', propuesta.tp ? 'Objetivo' : ''].filter(Boolean).join(' y ')} propuestos por la app para esa entrada, con tus
+                        ajustes de {propuesta.marco} y el mercado de ahora. Se guardan al pulsar 💾 Actualizar.{' '}
+                        <Button size="compact-xs" variant="subtle" onClick={quitarPropuesta}>
+                          Quitarlos
+                        </Button>
+                      </>
+                    ) : null}
+                    {propuesta.pasados ? ` No se propone ${propuesta.pasados}: el precio de ahora ya lo ha pasado.` : ''}
                   </Text>
                 ) : null}
                 {slMasCerca && !slSigueEntrada ? (
