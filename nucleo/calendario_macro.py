@@ -24,6 +24,7 @@ import csv
 import html
 import io
 import json
+import os
 import re
 import threading
 import time
@@ -503,13 +504,13 @@ def cargando() -> bool:
     return _hilo is not None and not _primer_ciclo_hecho
 
 
-def _ciclo() -> None:
+def _ciclo(bajar: bool = True) -> None:
     global _ultimo_intento, _sincronizado
     from nucleo import config_persistencia
     from nucleo import riesgo_correlacionado as rc
 
     hoy = _hoy_ny()
-    if not _al_dia(hoy) and (not _ultimo_intento or time.time() - _ultimo_intento >= _ESPERA_REINTENTO_S):
+    if bajar and not _al_dia(hoy) and (not _ultimo_intento or time.time() - _ultimo_intento >= _ESPERA_REINTENTO_S):
         _ultimo_intento = time.time()
         descargar(hoy)
 
@@ -539,6 +540,35 @@ def _bucle() -> None:
             pass
         _primer_ciclo_hecho = True
         time.sleep(_SEG_REVISION)
+
+
+def _revisar_sin_abrir(seguidas: int) -> int:
+    """Una revisión desde el motor: pone al día la tabla si esta cuenta no es la que está abierta, cuyos ajustes solo los escribe la
+    app. Espera a verla cerrada dos veces seguidas: al cambiar de cuenta, la app tarda unos segundos en soltar la anterior."""
+    from nucleo import cuentas
+
+    if cuentas.activa() == cuentas.actual():
+        return 0
+    if seguidas >= 1:
+        _ciclo(bajar=False)  # las fechas las descarga la app, y son comunes a todas las cuentas
+    return seguidas + 1
+
+
+def iniciar_en_motor() -> None:
+    """💼 Eventos de las cuentas que no tienes abiertas. Solo con el lanzador, que es quien arranca un motor por cuenta."""
+    if os.environ.get("WARREN_LANZADOR") != "1":
+        return
+
+    def bucle() -> None:
+        seguidas = 0
+        while True:
+            try:
+                seguidas = _revisar_sin_abrir(seguidas)
+            except Exception:
+                pass
+            time.sleep(_SEG_REVISION)
+
+    threading.Thread(target=bucle, name="eventos-sin-abrir", daemon=True).start()
 
 
 def iniciar() -> None:

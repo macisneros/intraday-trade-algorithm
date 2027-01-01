@@ -1,6 +1,7 @@
 """💼 Cuentas: cada una con su carpeta, sin tocar los datos de «Principal»."""
 from __future__ import annotations
 
+from datetime import timedelta
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from api.main import crear_app
-from nucleo import config_persistencia, cuentas, ia_historial, motor_estado
+from nucleo import calendario_macro, config_persistencia, cuentas, ia_historial, motor_estado
 from positions_manager import PositionManager
 
 
@@ -121,6 +122,33 @@ class TestCuentas(unittest.TestCase):
         cuentas.crear("Swing", 5000, False)
         cuentas._NOMBRE_MOVIL["hasta"] = 0.0
         self.assertEqual(cuentas.titulo_movil("COMPRA"), "💼 Principal · COMPRA")
+
+    def test_los_eventos_se_ponen_al_dia_sin_abrir_la_cuenta(self):
+        hoy = calendario_macro._hoy_ny()
+        manana = (hoy + timedelta(days=1)).isoformat()
+        calendario = self.base / "motor" / "calendario_macro.json"
+        calendario.parent.mkdir(parents=True, exist_ok=True)
+        calendario.write_text(json.dumps({"festivos": {manana: "Festivo de prueba"}}), encoding="utf-8")
+        ident = cuentas.crear("Swing", 5000, True)
+        principal = Path(os.environ["TRADING_CONFIG_CSV"])
+
+        def fechas():
+            return [e["fecha"] for e in config_persistencia.cargar_configuracion()["eventos_macro"] if e.get("auto_id")]
+
+        with self._en(ident), patch.object(calendario_macro, "_sincronizado", ()), patch.object(calendario_macro, "descargar") as bajar:
+            cuentas.asegurar_foto()
+            self.assertEqual(calendario_macro._revisar_sin_abrir(0), 1)  # la app puede estar soltándola todavía
+            self.assertEqual(fechas(), [])
+            calendario_macro._revisar_sin_abrir(1)
+            self.assertEqual(fechas(), [manana])
+            self.assertIn(manana, [e.get("fecha") for e in motor_estado.leer_foto_config()["params"]["eventos_macro"]])
+            bajar.assert_not_called()
+            # Con la cuenta abierta, sus ajustes son cosa de la app.
+            cuentas.activar(ident)
+            with patch.object(calendario_macro, "_ciclo") as ciclo:
+                self.assertEqual(calendario_macro._revisar_sin_abrir(5), 0)
+                ciclo.assert_not_called()
+        self.assertFalse(principal.exists())
 
     def test_api(self):
         r = self.api.post("/api/cuentas", json={"nombre": "Swing", "capital": 5000, "copiar": True})

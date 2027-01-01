@@ -380,6 +380,10 @@ def main() -> int:
     # El latido va primero: la interfaz solo encarga trabajos si ve al motor vivo.
     threading.Thread(target=_hilo_cola_trabajos, args=(detener, estado), daemon=True,
                      name="motor-cola-trabajos").start()
+    from nucleo import calendario_macro
+
+    # 💼 Si esta cuenta no es la que está abierta, sus eventos los pone al día su motor.
+    calendario_macro.iniciar_en_motor()
     intervalo = int(getattr(config, "SYNC_INTERVALO_SEG", 300))
     log.info("Motor iniciado (pid %s). Ctrl+C para detener.", os.getpid())
 
