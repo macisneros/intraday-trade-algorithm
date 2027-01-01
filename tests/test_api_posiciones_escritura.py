@@ -13,7 +13,7 @@ import pandas as pd
 from fastapi.testclient import TestClient
 
 from api.main import app
-from nucleo import motor_estado, pares, salida_escalonada
+from nucleo import ia_orden, motor_estado, pares, salida_escalonada
 from positions_manager import TZ_NY, PositionManager
 
 
@@ -257,6 +257,41 @@ class TestApiPosicionesEscritura(unittest.TestCase):
         self.assertNotIn("apalancamiento", self._ab1())
         r = self.client.post("/api/posiciones", json={**alta, "ticker": "TSLA", "cantidad": 1, "apalancamiento": 2, "portafolio_id": "x", "permitir_duplicado": True})
         self.assertEqual((r.status_code, "sin apalancamiento" in r.text), (422, True), r.text)
+
+    def test_el_apalancamiento_de_la_imagen_se_entiende_como_venga(self):
+        for texto, n in (("20", 20.0), ("x20", 20.0), ("20:1", 20.0), ("1:20", 20.0), ("1:1", 1.0), ("", None), ("5%", None), ("0", None)):
+            self.assertEqual(ia_orden._apalancamiento(texto), n, texto)
+
+    def test_el_apalancamiento_se_corrige_en_abiertas_y_cerradas(self):
+        pos = PositionManager.cargar_posiciones()
+        abierta = next(p for p in pos if p["id"] == "ab1")
+        # Una parte ya vendida de la misma posición, y otra operación que no tiene que ver.
+        parte = {**abierta, "id": "v1", "es_parcial": True, "posicion_origen_id": "ab1", "estado": "CERRADA", "cantidad": 4.0, "precio_salida": 105.0,
+                 "salida_ts": abierta["entrada_ts"], "pnl_usd_realizado": 20.0}
+        PositionManager.guardar_posiciones([*pos, parte, {**parte, "id": "v2", "es_parcial": False, "posicion_origen_id": None}])
+
+        def lev():
+            return {p["id"]: p.get("apalancamiento") for p in PositionManager.cargar_posiciones() if p["id"] in ("ab1", "v1", "v2")}
+
+        r = self.client.patch("/api/posiciones/cerradas/v1", json={"apalancamiento": 20})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["detalle"]["apalancamiento"], 20.0)
+        self.assertEqual(lev(), {"ab1": 20.0, "v1": 20.0, "v2": None})
+        v1 = next(p for p in PositionManager.cargar_posiciones() if p["id"] == "v1")
+        self.assertEqual((v1["pnl_usd_realizado"], pares.ocupa_posicion(v1)), (20.0, 20.0))
+
+        self.assertEqual(self.client.patch("/api/posiciones/ab1", json={"apalancamiento": 1}).status_code, 200)
+        self.assertEqual(lev(), {"ab1": None, "v1": None, "v2": None})
+        for malo in (0.5, 1001):
+            self.assertEqual(self.client.patch("/api/posiciones/ab1", json={"apalancamiento": malo}).status_code, 422)
+        # Si lo demás no vale, no se queda a medias.
+        self.assertEqual(self.client.patch("/api/posiciones/ab1", json={"apalancamiento": 5, "sl": 120.0, "precio_actual_ref": 100.0}).status_code, 422)
+        self.assertIsNone(lev()["ab1"])
+        PositionManager.enlazar_portafolio("ab1", "pf1")
+        self.assertEqual(self.client.patch("/api/posiciones/ab1", json={"apalancamiento": 5}).status_code, 422)
+        self.assertIsNone(lev()["ab1"])
+        self.assertEqual(self.client.patch("/api/posiciones/ab1", json={"apalancamiento": 5, "portafolio_id": None}).status_code, 200)
+        self.assertEqual(lev()["ab1"], 5.0)
 
     def test_registrar_real_y_ficticia_con_calculo_desde_monto_y_promediar(self):
         r_calc = self.client.get("/api/posiciones/calcular-tamano", params={"monto_usd": 1050, "precio_entrada": 100})

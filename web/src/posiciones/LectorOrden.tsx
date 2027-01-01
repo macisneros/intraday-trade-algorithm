@@ -2,7 +2,8 @@ import { Alert, Button, FileButton, Group, Image, Modal, NumberInput, Stack, Tex
 import { useEffect, useRef, useState } from 'react';
 import { ErrorApi, guardarAjustesIA, leerOrdenImagen, obtenerEstadoIA } from '../api/cliente';
 import type { CondicionesCierre, DetallePosAbierta, EstadoIA, OrdenLeida } from '../api/tipos';
-import { ahoraNy } from '../util/pares';
+import { ahoraNy, apalancamientoPorDefecto } from '../util/pares';
+import { CampoApalancamiento } from './CampoApalancamiento';
 import { EditorCondicionesCierre } from './EditorCondicionesCierre';
 import { validarCondicionesCierre } from './formato';
 import { camposDeOrden, detalleOrden, dudasDeOrden, esLaMisma, faltaEn, horaDudosa, momentoNy, prepararImagen, resumenOrden } from './ordenImagen';
@@ -16,6 +17,8 @@ export interface DecisionesOrden {
   fueraMercado?: boolean;
   /** ⚡ Las de cierre, en una posición nueva. */
   condiciones?: CondicionesCierre;
+  /** ⚖️ El de una posición nueva, leído en la imagen o puesto por ti. */
+  apalancamiento?: number;
 }
 
 interface Pregunta {
@@ -25,30 +28,42 @@ interface Pregunta {
   /** Pide aquí los datos que no se ven en la imagen. */
   faltan?: OrdenLeida;
   sinCancelar?: boolean;
-  /** ⚡ Pregunta por el cierre por condiciones, en esa dirección. */
-  condicionesDe?: 'LONG' | 'SHORT';
+  /** ⚖️ ⚡ Pregunta por el apalancamiento y el cierre por condiciones de esa orden. */
+  condicionesDe?: OrdenLeida;
 }
 
-type Respuesta = string | OrdenLeida | CondicionesCierre | null;
+interface Ultima {
+  condiciones: CondicionesCierre;
+  apalancamiento: number;
+}
+type Respuesta = string | OrdenLeida | Ultima | null;
 
-/** ⚡ El mismo editor del formulario: apagado, la posición se registra sin condiciones. */
-function PreguntaCondiciones({ inicial, direccion, desaceleracionActiva, onListo, onCancelar }: {
+/** ⚖️ El apalancamiento, que muchos brókers no ponen en la orden, y ⚡ el mismo editor del formulario: apagado, la posición se
+ * registra sin condiciones. */
+function PreguntaCondiciones({ inicial, orden, valorUsd, desaceleracionActiva, onListo, onCancelar }: {
   inicial: CondicionesCierre;
-  direccion: 'LONG' | 'SHORT';
+  orden: OrdenLeida;
+  valorUsd: number;
   desaceleracionActiva: boolean;
-  onListo: (c: CondicionesCierre) => void;
+  onListo: (r: Ultima) => void;
   onCancelar: () => void;
 }) {
   const [c, setC] = useState(inicial);
   const errores = validarCondicionesCierre(c);
+  const { ticker, direccion, precio, sl, apalancamiento: leido } = camposDeOrden(orden);
+  const [apalancamiento, setApalancamiento] = useState(leido ?? apalancamientoPorDefecto(ticker));
   return (
     <Stack gap="sm">
+      <CampoApalancamiento valor={apalancamiento} onChange={setApalancamiento} ticker={ticker} precio={precio ?? 0} sl={sl ?? 0} direccion={direccion} valorUsd={valorUsd} />
+      <Text size="xs" c={leido ? 'dimmed' : 'orange'}>
+        {leido ? 'Leído en la imagen.' : '⚠️ No sale en la imagen: si operaste con apalancamiento, ponlo aquí (20:1 es ×20).'}
+      </Text>
       <EditorCondicionesCierre valor={c} onChange={setC} direccion={direccion} desaceleracionActiva={desaceleracionActiva} />
       <Group justify="flex-end" gap="xs">
         <Button variant="default" onClick={onCancelar}>
           Cancelar
         </Button>
-        <Button disabled={errores.length > 0} onClick={() => onListo(c)}>
+        <Button disabled={errores.length > 0} onClick={() => onListo({ condiciones: c, apalancamiento })}>
           {c.activa ? 'Registrar con condiciones' : 'Registrar sin condiciones'}
         </Button>
       </Group>
@@ -82,7 +97,7 @@ function DatosQueFaltan({ orden, onListo, onCancelar }: { orden: OrdenLeida; onL
 
 /** 📷 La captura de la orden del bróker: la IA la lee al pulsar el botón y la posición se crea sin formulario. Lo que falte, lo
  * dudoso y las restricciones de siempre salen de una en una en un pop-up; al cancelar cualquiera no se registra nada. */
-export function LectorOrden({ abiertas, ficticia, limiteDiario = '', condiciones, desaceleracionActiva, onRegistrar }: {
+export function LectorOrden({ abiertas, ficticia, limiteDiario = '', condiciones, desaceleracionActiva, valorOrden, onRegistrar }: {
   abiertas: DetallePosAbierta[];
   ficticia: boolean;
   /** Por qué se alcanzó el límite diario; '' si no. */
@@ -90,6 +105,8 @@ export function LectorOrden({ abiertas, ficticia, limiteDiario = '', condiciones
   /** Con las que se abre la pregunta: tu plantilla por defecto. */
   condiciones: CondicionesCierre;
   desaceleracionActiva: boolean;
+  /** Lo que vale la orden entera, en dólares. */
+  valorOrden: (o: OrdenLeida) => number;
   /** Falla con el motivo si la app no la admite. */
   onRegistrar: (o: OrdenLeida, momento: [string, string], d: DecisionesOrden) => Promise<void>;
 }) {
@@ -225,9 +242,9 @@ export function LectorOrden({ abiertas, ficticia, limiteDiario = '', condiciones
       d.separada = suyas.length > 0 && !d.promediar;
       if (limiteDiario && !ficticia && (!(await confirmar('🛑 Alcanzaste tu límite diario', [resumen, limiteDiario])) || !vale())) return;
       if (!d.promediar) {
-        const r = await preguntar({ titulo: 'Comprueba los datos y elige si se cierra por condiciones', textos: [resumen, detalleOrden(o)], opciones: [], condicionesDe: camposDeOrden(o).direccion });
+        const r = await preguntar({ titulo: 'Comprueba los datos, el apalancamiento y si se cierra por condiciones', textos: [resumen, detalleOrden(o)], opciones: [], condicionesDe: o });
         if (r === null || !vale()) return;
-        d.condiciones = r as CondicionesCierre;
+        Object.assign(d, r as Ultima);
       }
 
       // Las que comprueba la app al registrar: se confirma cada una y se vuelve a intentar.
@@ -337,9 +354,10 @@ export function LectorOrden({ abiertas, ficticia, limiteDiario = '', condiciones
             ) : pregunta.condicionesDe ? (
               <PreguntaCondiciones
                 inicial={condiciones}
-                direccion={pregunta.condicionesDe}
+                orden={pregunta.condicionesDe}
+                valorUsd={valorOrden(pregunta.condicionesDe)}
                 desaceleracionActiva={desaceleracionActiva}
-                onListo={(c) => responder.current(c)}
+                onListo={(r) => responder.current(r)}
                 onCancelar={() => responder.current(null)}
               />
             ) : (

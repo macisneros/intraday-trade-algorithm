@@ -1186,6 +1186,10 @@ export interface DetallePosCerrada {
   /** 💸 Comisiones que se restaron: la parte de la de apertura y la de cierre (USD). */
   comision?: number;
   comision_cierre?: number;
+  /** ⚖️ ×N con el que se abrió (1, sin apalancar). */
+  apalancamiento?: number;
+  /** Con portafolio guardado no se puede apalancar. */
+  portafolio_id?: string | null;
   etiqueta_selector: string;
 }
 
@@ -1478,6 +1482,8 @@ export interface EditarPosicionAbiertaPayload {
   corrige_sl_inicial?: boolean;
   /** 💸 La comisión de entrada que aún no se ha cobrado (USD; 0, ninguna). */
   comision?: number;
+  /** ⚖️ Corregido: solo cambia el capital que retiene. */
+  apalancamiento?: number;
   /** Fecha y hora de entrada corregidas, en hora de Nueva York («AAAA-MM-DDTHH:MM»). */
   entrada_ts?: string;
   /** Al cambiar la cantidad, las acciones que había en pantalla. */

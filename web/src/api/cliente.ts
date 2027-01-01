@@ -884,7 +884,7 @@ export async function deshacerBorradoApi(): Promise<RespuestaAccionPos> {
 
 export async function editarPosicionCerradaApi(
   posId: string,
-  payload: { motivo_cierre?: string; nota?: string; precio_entrada?: number; precio_salida?: number; capital_cierre?: number; comision?: number; comision_cierre?: number; salida_ts?: string },
+  payload: { motivo_cierre?: string; nota?: string; precio_entrada?: number; precio_salida?: number; capital_cierre?: number; comision?: number; comision_cierre?: number; apalancamiento?: number; salida_ts?: string },
 ): Promise<RespuestaAccionPos> {
   return enviarJson<RespuestaAccionPos>(`/api/posiciones/cerradas/${encodeURIComponent(posId)}`, 'PATCH', payload);
 }

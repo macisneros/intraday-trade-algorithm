@@ -78,9 +78,7 @@ export function resumenOrden(o: OrdenLeida, momento?: [string, string]): string 
 
 /** El resto de lo leído, para comprobarlo: «Stop: 25 · Objetivo: no sale · Comisión: 0.15». */
 export const detalleOrden = (o: OrdenLeida): string =>
-  [`Stop: ${o.stop ?? 'no sale'}`, `Objetivo: ${o.objetivo ?? 'no sale'}`, `Comisión: ${o.comision ?? 'no sale'}`, o.apalancamiento && o.apalancamiento > 1 ? `Apalancamiento: ×${o.apalancamiento}` : '']
-    .filter(Boolean)
-    .join(' · ');
+  [`Stop: ${o.stop ?? 'no sale'}`, `Objetivo: ${o.objetivo ?? 'no sale'}`, `Comisión: ${o.comision ?? 'no sale'}`].join(' · ');
 
 /** Si esa posición abierta puede ser esta misma orden, ya registrada. */
 export function esLaMisma(o: OrdenLeida, a: Abierta): boolean {

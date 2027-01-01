@@ -43,7 +43,7 @@ lo dice, «no_se_ve».
 - «cantidad»: la ejecutada; si no se ha ejecutado, la pedida. «unidad»: «lotes» solo si la imagen dice lotes (lots) o es de una \
 plataforma que los usa, como MetaTrader. «importe»: el total pagado o recibido.
 - «stop» y «objetivo»: el precio del stop loss y del take profit de esa operación.
-- «comision»: lo cobrado en total por comisiones y tasas. «apalancamiento»: solo el número (x5 es 5). «moneda»: el código, como USD.
+- «comision»: lo cobrado en total por comisiones y tasas. «apalancamiento»: solo el número (x5 es 5; 20:1 o 1:20 es 20). «moneda»: el código, como USD.
 - Números con punto decimal, sin separador de miles, símbolos ni signo: «1.234,50 €» es 1234.50.
 - «fecha» como AAAA-MM-DD y «hora» como HH:MM de 24 horas, las de la ejecución, tal como salen, sin convertirlas. Si falta el año, el que deje \
 la fecha más cerca de hoy sin pasarse. «zona»: NY si pone ET, EST, EDT o New York; si pone otra, su desfase como +02:00 o -06:00 \
@@ -79,6 +79,14 @@ def _numero(texto: str) -> float | None:
     return n if math.isfinite(n) and n > 0 else None
 
 
+def _apalancamiento(texto: str) -> float | None:
+    """×N, aunque venga como «x20», «20:1» o «1:20»."""
+    if "%" in texto:
+        return None
+    n = max((float(x) for x in re.findall(r"\d+(?:\.\d+)?", texto.replace(",", ""))), default=0.0)
+    return n if 1.0 <= n <= 1000.0 else None
+
+
 def _con_formato(texto: str, formato: str) -> str:
     try:
         return datetime.strptime(texto.strip(), formato).strftime(formato)
@@ -94,7 +102,8 @@ def limpiar(respuesta: dict) -> list[dict]:
         limpia = {
             **{k: o[k] for k in ("clase", "lado", "efecto", "estado", "unidad")},
             "ticker": re.sub(r"[^A-Z0-9.^=/&-]", "", o["ticker"].upper())[:15],
-            **{k: _numero(o[k]) for k in ("precio", "cantidad", "importe", "stop", "objetivo", "comision", "apalancamiento")},
+            **{k: _numero(o[k]) for k in ("precio", "cantidad", "importe", "stop", "objetivo", "comision")},
+            "apalancamiento": _apalancamiento(o["apalancamiento"]),
             "moneda": re.sub(r"[^A-Z]", "", o["moneda"].upper())[:5],
             "fecha": _con_formato(o["fecha"], "%Y-%m-%d"),
             "hora": _con_formato(o["hora"], "%H:%M"),

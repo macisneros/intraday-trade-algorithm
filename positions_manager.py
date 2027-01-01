@@ -1697,6 +1697,31 @@ class PositionManager:
 
     @classmethod
     @_con_bloqueo_pos
+    def cambiar_apalancamiento(cls, pos_id: str, valor: float) -> int:
+        """⚖️ Corrige el apalancamiento de una posición, abierta o cerrada: en todas sus partes, porque una operación tiene uno solo.
+        Solo cambia el capital que retiene, no lo que gana o pierde. Devuelve en cuántas se corrigió."""
+        nuevo = float(valor)
+        if not 1.0 <= nuevo <= 1000.0:
+            raise ValueError("El apalancamiento va de ×1 a ×1000.")
+        posiciones = cls.cargar_posiciones()
+        pos = next((p for p in posiciones if p["id"] == pos_id), None)
+        if pos is None:
+            return 0
+        raiz = pos.get("posicion_origen_id") or pos_id
+        suyas = [p for p in posiciones if p["id"] == raiz or p.get("posicion_origen_id") == raiz]
+        if nuevo > 1.0 and any(p.get("portafolio_id") for p in suyas):
+            raise ValueError("Las posiciones de un portafolio guardado van sin apalancamiento.")
+        for p in suyas:
+            # Como al abrirla: una divisa lleva siempre el suyo; lo demás, solo si se apalancó.
+            if nuevo > 1.0 or pares.clase(p["ticker"]) == pares.DIVISA:
+                p["apalancamiento"] = nuevo
+            else:
+                p.pop("apalancamiento", None)
+        cls.guardar_posiciones(posiciones)
+        return len(suyas)
+
+    @classmethod
+    @_con_bloqueo_pos
     def cambiar_salida_ts(cls, pos_id: str, salida_ts: str | pd.Timestamp, *, horario_extendido: bool = False) -> dict | None:
         """Corrige la fecha y hora de salida de una operación cerrada (hora de Nueva York): con el mercado abierto, nunca en el
         futuro ni antes de su entrada. No toca el capital (lo reordena `capital_cuenta.al_mover_cierre`). Devuelve la

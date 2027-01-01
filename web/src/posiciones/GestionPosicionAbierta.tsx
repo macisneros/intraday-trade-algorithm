@@ -31,6 +31,7 @@ import { publicarCondicionesVivas } from './condicionesVivas';
 import { SelectorPortafolio } from './SelectorPortafolio';
 import { noCabeEn } from './portafolioElegible';
 import { nivelesMal, seguirAlPrecio, textoNiveles } from './niveles';
+import { CampoApalancamiento } from './CampoApalancamiento';
 import { CampoComision } from './CampoComision';
 import { comisionEnviada } from './comision';
 import {
@@ -43,7 +44,7 @@ import {
   validarCondicionesCierre,
 } from './formato';
 import { CampoCantidad } from '../util/CampoCantidad';
-import { ahoraNy, motivoFueraDeMercado, cabenPar, cambioUsd, campoPrecio, clasePar, redondearCantidad, redondearPrecio } from '../util/pares';
+import { ahoraNy, motivoFueraDeMercado, cabenPar, cambioUsd, campoPrecio, clasePar, monedas, redondearCantidad, redondearPrecio } from '../util/pares';
 import { BotonIA } from '../ia/BotonIA';
 
 /** Precio de salida sugerido: al centavo, o con 4 decimales si vale menos de $1. */
@@ -60,6 +61,7 @@ const valoresGuardados = (p: DetallePosAbierta) => ({
   nota: p.nota ?? '',
   portafolio: p.portafolio_id ?? '',
   comision: Math.round((p.comision ?? 0) * 100) / 100,
+  apal: p.apalancamiento ?? 1,
   cond: JSON.stringify({ ...(p.condiciones_cierre ?? CONDICIONES_CIERRE_DEFECTO), marco_eval: '' }),
   // La entrada viene en hora de Nueva York («2026-12-26T12:57:57-05:00»).
   fecha: (p.entrada_ts ?? '').slice(0, 10),
@@ -149,6 +151,7 @@ export function GestionPosicionAbierta({
   const qtyEdit = Number(qtyEditCampo) || 0;
   const [notaEdit, setNotaEdit] = useState<string>('');
   const [comisionEdit, setComisionEdit] = useState<number | string>(0);
+  const [apalEdit, setApalEdit] = useState(1);
   const [fechaEdit, setFechaEdit] = useState<string>('');
   const [horaEdit, setHoraEdit] = useState<string>('');
   const [portafolioEdit, setPortafolioEdit] = useState<string>('');
@@ -203,6 +206,7 @@ export function GestionPosicionAbierta({
     if (cambio('tp')) setTpEdit(guardado.tp);
     if (cambio('nota')) setNotaEdit(guardado.nota);
     if (cambio('comision')) setComisionEdit(guardado.comision);
+    if (cambio('apal')) setApalEdit(guardado.apal);
     if (cambio('fecha')) setFechaEdit(guardado.fecha);
     if (cambio('hora')) setHoraEdit(guardado.hora);
     if (cambio('portafolio')) setPortafolioEdit(guardado.portafolio);
@@ -686,6 +690,17 @@ export function GestionPosicionAbierta({
                     onChange={setComisionEdit}
                     ayuda="Lo que te cobró el bróker por las compras de esta posición y aún no se ha restado. Se resta de lo que ganes o pierdas al cerrarla (al vender una parte, la que le toca)."
                   />
+                  <CampoApalancamiento
+                    valor={apalEdit}
+                    onChange={setApalEdit}
+                    ticker={pos.ticker}
+                    precio={pxEdit}
+                    sl={slEdit}
+                    direccion={pos.direccion === 'SHORT' ? 'SHORT' : 'LONG'}
+                    valorUsd={pxEdit * qtyEdit * cambioUsd(pos.ticker, pxEdit, paramsRiesgo?.cambios_usd?.[monedas(pos.ticker)[1]])}
+                    bloqueado={portafolioEdit ? 'Las posiciones de un portafolio guardado van sin apalancamiento.' : null}
+                    size="xs"
+                  />
                 </SimpleGrid>
 
                 {guardado && pxEdit !== guardado.px && (slSigueEntrada || (tpEdit !== guardado.tp && sigue(tpEdit, guardado.tp, pxEdit))) ? (
@@ -739,7 +754,7 @@ export function GestionPosicionAbierta({
                 />
 
                 {/* ⚖️ Una apalancada no puede ser de un portafolio guardado (son sin apalancar). */}
-                {pos.ficticia || (pos.apalancamiento ?? 1) > 1 ? null : (
+                {pos.ficticia || apalEdit > 1 ? null : (
                   <SelectorPortafolio
                     portafolios={portafolios}
                     ticker={pos.ticker}
@@ -818,6 +833,7 @@ export function GestionPosicionAbierta({
                           entrada_ts: fechaEdit !== guardado?.fecha || horaEdit !== guardado?.hora ? `${fechaEdit}T${horaEdit}` : undefined,
                           nota: notaEdit !== guardado?.nota ? notaEdit : undefined,
                           comision: (Number(comisionEdit) || 0) !== guardado?.comision ? comisionEnviada(comisionEdit) ?? 0 : undefined,
+                          apalancamiento: apalEdit !== guardado?.apal ? apalEdit : undefined,
                           condiciones_cierre:
                             JSON.stringify({ ...condEdit, marco_eval: '' }) !== guardado?.cond ? { ...condEdit, marco_eval: '' } : undefined,
                           portafolio_id: portafolioEdit !== guardado?.portafolio ? portafolioEdit || null : undefined,

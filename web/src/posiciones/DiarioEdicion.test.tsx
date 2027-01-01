@@ -119,6 +119,16 @@ describe('DiarioEdicion', { timeout: 60000 }, () => {
     expect(envios[0].cuerpo).toEqual({ motivo_cierre: 'Manual', nota: '', comision_cierre: 0.15 });
   });
 
+  it('el apalancamiento se corrige, y solo se envía si lo cambiaste', async () => {
+    await abrir([op('1')]);
+    const campo = screen.getByLabelText<HTMLInputElement>('⚖️ Apalancamiento');
+    expect(campo.value).toBe('×1');
+    await u.clear(campo);
+    await u.type(campo, '20');
+    await u.click(guardar());
+    expect(envios[0].cuerpo).toEqual({ motivo_cierre: 'Manual', nota: '', apalancamiento: 20 });
+  });
+
   it('la fecha y hora de salida se corrigen, sin dejarla antes de la entrada', async () => {
     await abrir([op('1', { salida_ts: '2026-12-27T21:35:39-05:00', entrada_ts: '2026-12-21T09:44:00-05:00' })]);
     const fecha = screen.getByLabelText<HTMLInputElement>('Fecha de salida (NY)');

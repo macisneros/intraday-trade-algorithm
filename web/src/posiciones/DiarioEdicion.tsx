@@ -61,6 +61,24 @@ function PreguntaCapital({
   );
 }
 
+/** ⚖️ Con cuánto apalancamiento se abrió. */
+function CampoApal({ valor, onChange, bloqueado, vacio }: { valor: number | string; onChange: (v: number | string) => void; bloqueado: boolean; vacio?: string }) {
+  return (
+    <Tooltip
+      label={
+        bloqueado
+          ? 'Las posiciones de un portafolio guardado van sin apalancamiento.'
+          : 'Con 20:1 escribe 20; sin apalancar, 1. Solo cambia lo que retuvo de tu capital («Monto $»), en todas las ventas de esa posición. Tu ganancia, el % y el R quedan igual.'
+      }
+      multiline
+      w={300}
+      withArrow
+    >
+      <NumberInput label="⚖️ Apalancamiento" prefix="×" min={1} max={1000} allowNegative={false} placeholder={vacio} value={valor} onChange={onChange} disabled={bloqueado} size="xs" />
+    </Tooltip>
+  );
+}
+
 export function DiarioEdicion({
   detalles,
   enTabla = detalles,
@@ -95,6 +113,7 @@ export function DiarioEdicion({
   const [motivoLote, setMotivoLote] = useState<string | null>(null);
   const [cambiarNotaLote, setCambiarNotaLote] = useState(false);
   const [notaLote, setNotaLote] = useState('');
+  const [apalLote, setApalLote] = useState<number | string>('');
   const [motivo, setMotivo] = useState<string>('Manual');
   const [nota, setNota] = useState<string>('');
   // Lo que se ve en cada campo: si se borra queda vacío y no deja guardar, en vez de contar como 0.
@@ -107,6 +126,8 @@ export function DiarioEdicion({
   const [fechaSal, setFechaSal] = useState('');
   const [horaSal, setHoraSal] = useState('');
   const [comCerrar, setComCerrar] = useState<number | string>(0);
+  const [apalCampo, setApal] = useState<number | string>(1);
+  const apal = Math.max(1, Number(apalCampo) || 1);
   const capital = Number(capitalCampo) || 0;
   const [confirmarUna, setConfirmarUna] = useState<boolean>(false);
 
@@ -140,7 +161,7 @@ export function DiarioEdicion({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detalles, selId, guardada, desdeTabla]);
 
-  const sigSel = sel ? `${sel.id}|${sel.motivo_cierre ?? ''}|${sel.nota ?? ''}|${sel.precio_entrada ?? ''}|${sel.precio_salida ?? ''}|${sel.capital_cierre ?? ''}|${sel.comision ?? 0}|${sel.comision_cierre ?? 0}|${sel.salida_ts ?? ''}` : '';
+  const sigSel = sel ? `${sel.id}|${sel.motivo_cierre ?? ''}|${sel.nota ?? ''}|${sel.precio_entrada ?? ''}|${sel.precio_salida ?? ''}|${sel.capital_cierre ?? ''}|${sel.comision ?? 0}|${sel.comision_cierre ?? 0}|${sel.salida_ts ?? ''}|${sel.apalancamiento ?? 1}` : '';
   useEffect(() => {
     if (!sel) return;
     setMotivo(sel.motivo_cierre || 'Manual');
@@ -152,6 +173,7 @@ export function DiarioEdicion({
     setFechaSal((sel.salida_ts ?? '').slice(0, 10));
     setHoraSal((sel.salida_ts ?? '').slice(11, 16));
     setComCerrar(sel.comision_cierre ?? 0);
+    setApal(sel.apalancamiento ?? 1);
     setConfirmarUna(false);
     setRestarUna(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -313,6 +335,13 @@ export function DiarioEdicion({
             />
           </>
         ),
+        apalancamiento: (
+          <CampoApal
+            valor={apalCampo}
+            onChange={setApal}
+            bloqueado={Boolean(sel.portafolio_id)}
+          />
+        ),
         nota:
                 <TextInput
                   label="Nota"
@@ -338,6 +367,7 @@ export function DiarioEdicion({
                           // 💸 Solo si las cambiaste: recalculan la ganancia y el capital.
                           ...((Number(comAbrir) || 0) !== (sel.comision ?? 0) ? { comision: comisionEnviada(comAbrir) ?? 0 } : {}),
                           ...((Number(comCerrar) || 0) !== (sel.comision_cierre ?? 0) ? { comision_cierre: comisionEnviada(comCerrar) ?? 0 } : {}),
+                          ...(apal !== (sel.apalancamiento ?? 1) ? { apalancamiento: apal } : {}),
                         });
                         setSelId(sel.id);
                         setGuardada(r.detalle ?? null);
@@ -402,6 +432,7 @@ export function DiarioEdicion({
               {campos.capital}
               {campos.salidaTs}
               {campos.comisiones}
+              {campos.apalancamiento}
             </SimpleGrid>
             <Group gap="xs" align="flex-end" wrap="wrap">
               <div style={{ flex: '1 1 260px' }}>{campos.nota}</div>
@@ -422,6 +453,7 @@ export function DiarioEdicion({
             <Group grow gap="xs" align="flex-start">
               {campos.comisiones}
             </Group>
+            {campos.apalancamiento}
             {campos.nota}
             <Group grow gap="xs">
               {campos.botones}
@@ -528,6 +560,7 @@ export function DiarioEdicion({
               </Stack>
             </Paper>
   );
+  const marcadaEnPortafolio = detalles.some((d) => d.portafolio_id && idsBorrar.includes(d.id));
   const panelMarcadas = (
     <Paper withBorder p="sm" radius="md">
       <Stack gap="xs">
@@ -560,6 +593,7 @@ export function DiarioEdicion({
               clearable
               size="xs"
             />
+            <CampoApal valor={apalLote} onChange={setApalLote} bloqueado={marcadaEnPortafolio} vacio="Sin cambiar" />
             <Checkbox
               size="xs"
               label="Cambiar también la nota"
@@ -572,7 +606,7 @@ export function DiarioEdicion({
             <Button
               size="xs"
               loading={ocupado}
-              disabled={!idsBorrar.length || (!motivoLote && !cambiarNotaLote)}
+              disabled={!idsBorrar.length || (!motivoLote && !cambiarNotaLote && !(Number(apalLote) >= 1 && !marcadaEnPortafolio))}
               onClick={() =>
                 void ejecutar('lote', async () => {
                   // De una en una, con el mismo PATCH que al editar una sola.
@@ -580,11 +614,13 @@ export function DiarioEdicion({
                     await editarPosicionCerradaApi(id, {
                       ...(motivoLote ? { motivo_cierre: motivoLote } : {}),
                       ...(cambiarNotaLote ? { nota: notaLote } : {}),
+                      ...(Number(apalLote) >= 1 && !marcadaEnPortafolio ? { apalancamiento: Number(apalLote) } : {}),
                     });
                   }
                   setMotivoLote(null);
                   setCambiarNotaLote(false);
                   setNotaLote('');
+                  setApalLote('');
                   return {
                     mensaje: `✏️ Cambiaste ${idsBorrar.length} operación(es) cerrada(s).`,
                   };

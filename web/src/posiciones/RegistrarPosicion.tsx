@@ -642,7 +642,7 @@ export function RegistrarPosicion({
       promediar_pos_id: d.promediar?.id ?? null,
       parte_plan: d.promediar?.plan?.siguiente?.parte ?? null,
       tenia: d.promediar?.cantidad ?? null,
-      apalancamiento: d.promediar ? null : c.apalancamiento && c.apalancamiento > 1 ? c.apalancamiento : apalancamientoPorDefecto(c.ticker, apalancamiento),
+      apalancamiento: d.promediar ? null : (d.apalancamiento ?? apalancamientoPorDefecto(c.ticker, apalancamiento)),
       comision: c.comision,
       ignorar_limites_riesgo: d.forzarRiesgo,
       permitir_fuera_mercado: d.fueraMercado,
@@ -656,6 +656,7 @@ export function RegistrarPosicion({
         d.promediar ? '' : `Marco: ${marco}`,
         `Entrada: ${dia} ${hora} NY`,
         c.comision ? `Comisión: ${fmtPrecio(c.comision)}` : '',
+        d.apalancamiento && d.apalancamiento > 1 ? `Apalancamiento: ×${d.apalancamiento}` : '',
         d.condiciones?.activa ? '⚡ Con cierre por condiciones' : '',
         c.sl || d.promediar?.sl ? '' : '⚠️ Sin Stop: ponlo pulsando su fila',
       ]
@@ -745,6 +746,10 @@ export function RegistrarPosicion({
             limiteDiario={limiteDiarioAlcanzado ? `${(limiteDiario?.motivos ?? []).join(' · ')}.` : ''}
             condiciones={condiciones}
             desaceleracionActiva={paramsRiesgo?.desaceleracion_activa ?? true}
+            valorOrden={(o) => {
+              const c = camposDeOrden(o);
+              return ocupaUsd(c.ticker, c.precio ?? 0, c.cantidad ?? 0, undefined, paramsRiesgo?.cambios_usd?.[monedas(c.ticker)[1]], 1);
+            }}
             onRegistrar={registrarOrden}
           />
           {exito ? (

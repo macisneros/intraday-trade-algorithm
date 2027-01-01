@@ -97,6 +97,17 @@ describe('Registrar desde una imagen', () => {
     expect(posts[1].cuerpo).toMatchObject({ promediar_pos_id: 'a', tenia: 5 });
   });
 
+  it('el apalancamiento sale siempre: el de la imagen o, si no se ve, el que pongas', async () => {
+    const { u, registrada } = await abrir();
+    expect(await screen.findByText(/No sale en la imagen/)).toBeTruthy();
+    const campo = screen.getByLabelText('⚖️ Apalancamiento');
+    await u.clear(campo);
+    await u.type(campo, '{End}20');
+    await pulsar(u, 'Registrar sin condiciones');
+    await waitFor(() => expect(registrada).toHaveBeenCalledOnce());
+    expect(Number(posts[1].cuerpo.apalancamiento)).toBeGreaterThanOrEqual(20);
+  });
+
   it('pide solo lo que no se ve', async () => {
     leida = { ...ORDEN, cantidad: null };
     const { u, registrada } = await abrir();

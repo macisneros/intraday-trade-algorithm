@@ -163,6 +163,8 @@ class EditarPosicionAbiertaRequest(BaseModel):
     comision: float | None = Field(default=None, ge=0, le=1e7)
     # Al cambiar la cantidad, las acciones que había en pantalla.
     tenia: float | None = Field(default=None, ge=0)
+    # ⚖️ Corregido: cambia el capital que retiene, también en las partes ya vendidas.
+    apalancamiento: float | None = Field(default=None, ge=1.0, le=1000.0)
     # Fecha y hora de entrada corregidas (hora de Nueva York, «AAAA-MM-DDTHH:MM»).
     entrada_ts: str | None = Field(default=None, max_length=40)
 
@@ -207,6 +209,8 @@ class EditarPosicionCerradaRequest(BaseModel):
     # 💸 Comisiones de apertura (la parte que le tocó) y de cierre (USD; 0, ninguna).
     comision: float | None = Field(default=None, ge=0, le=1e7)
     comision_cierre: float | None = Field(default=None, ge=0, le=1e7)
+    # ⚖️ Corregido: cambia lo que retuvo («Monto $»), en todas las partes de esa posición. El resultado es el mismo.
+    apalancamiento: float | None = Field(default=None, ge=1.0, le=1000.0)
 
 
 class RellenarCapitalRequest(BaseModel):
@@ -342,6 +346,8 @@ def _detalle_cerrada(p: dict, etiquetas: dict[str, str]) -> dict:
         # 💸 Comisiones de apertura (la parte que le tocó) y de cierre que se restaron.
         "comision": float(p.get("comision") or 0.0),
         "comision_cierre": float(p.get("comision_cierre") or 0.0),
+        "apalancamiento": pares.apalancamiento_de(p["ticker"], p.get("apalancamiento")),
+        "portafolio_id": p.get("portafolio_id") or None,
         "etiqueta_selector": etiquetas.get(p["id"], p["ticker"]),
     }
 
@@ -2272,7 +2278,7 @@ def editar_posicion_cerrada(pos_id: str, req: EditarPosicionCerradaRequest, requ
     La entrada se corrige también en las demás ventas de la misma posición que llevaban el mismo precio."""
     _exigir_origen_local(request)
     comisiones = req.comision is not None or req.comision_cierre is not None
-    if all(v is None for v in (req.motivo_cierre, req.nota, req.precio_entrada, req.precio_salida, req.capital_cierre, req.salida_ts)) and not comisiones:
+    if all(v is None for v in (req.motivo_cierre, req.nota, req.precio_entrada, req.precio_salida, req.capital_cierre, req.salida_ts, req.apalancamiento)) and not comisiones:
         raise HTTPException(status_code=422, detail="Nada que actualizar.")
     _exigir_valores_razonables(nota=req.nota)
     capital_nuevo, tambien = None, []
@@ -2302,6 +2308,8 @@ def editar_posicion_cerrada(pos_id: str, req: EditarPosicionCerradaRequest, requ
                 movida = PositionManager.cambiar_salida_ts(pos_id, req.salida_ts, horario_extendido=bool(params.get("horario_extendido", False)))
                 if movida is not None:
                     capital_cuenta.al_mover_cierre(pos_id, movida["salida_ts"])
+            if req.apalancamiento is not None:
+                PositionManager.cambiar_apalancamiento(pos_id, req.apalancamiento)
             if req.capital_cierre is not None:
                 capital_nuevo = capital_cuenta.corregir_capital(pos_id, req.capital_cierre)
             upd = PositionManager.actualizar_posicion_cerrada(
@@ -2407,12 +2415,12 @@ def editar_posicion_abierta(pos_id: str, req: EditarPosicionAbiertaRequest, requ
             enlazar = "portafolio_id" in campos and (req.portafolio_id or None) != obj.get("portafolio_id")
             portafolio, marco_eff = "", str(obj.get("marco") or "5m")
             if enlazar and req.portafolio_id:
-                if float(obj.get("apalancamiento") or 1.0) > 1.0:
+                if float(req.apalancamiento or obj.get("apalancamiento") or 1.0) > 1.0:
                     raise HTTPException(status_code=422, detail="Las posiciones de un portafolio guardado van sin apalancamiento.")
                 # Antes de tocar nada: si no puede ser de ese portafolio, tampoco se cambia lo demás.
                 from api.rutas.portafolio_seguimiento import exigir_enlazable
 
-                coste = pares.ocupa_posicion({**obj, **{k: kwargs[k] for k in ("precio_entrada", "cantidad") if k in kwargs}})
+                coste = pares.ocupa_posicion({**obj, "apalancamiento": req.apalancamiento or obj.get("apalancamiento"), **{k: kwargs[k] for k in ("precio_entrada", "cantidad") if k in kwargs}})
                 cual, marco_eff = exigir_enlazable(
                     req.portafolio_id, obj["ticker"], obj["direccion"], bool(obj.get("ficticia")), marco_eff, coste
                 )
@@ -2455,9 +2463,14 @@ def editar_posicion_abierta(pos_id: str, req: EditarPosicionAbiertaRequest, requ
             if "entrada_ts" in campos and req.entrada_ts:
                 PositionManager.cambiar_entrada_ts(pos_id, req.entrada_ts, horario_extendido=bool(params.get("horario_extendido", False)))
             try:
+                if req.apalancamiento is not None:
+                    # Antes que lo demás: los límites de riesgo se miden con el margen corregido.
+                    if enlazar and not req.portafolio_id:
+                        PositionManager.enlazar_portafolio(pos_id, None, marco=marco_eff)
+                    PositionManager.cambiar_apalancamiento(pos_id, req.apalancamiento)
                 upd = PositionManager.actualizar_posicion(pos_id, **kwargs)
             except ValueError:
-                # Si lo demás no vale, la hora tampoco se queda cambiada.
+                # Si lo demás no vale, ni la hora ni el apalancamiento se quedan cambiados.
                 PositionManager.guardar_posiciones(existentes)
                 raise
             previo = float(obj["precio_entrada"])
