@@ -44,6 +44,7 @@ from nucleo.posiciones_vista import (
     extraer_plan_ticker_desde_tablero,
     fila_abierta,
     fila_cerrada,
+    pct_sobre_puesto,
     setup_con_portafolio,
     texto_plan,
 )
@@ -1529,7 +1530,7 @@ def _diario_contra_spy(crec: dict, curva: list[dict], datos_mtf: dict) -> dict |
 def _pnl_con_pct(p: dict) -> str:
     """«+$203.76 (+1.84%)»: el resultado del cierre, con el mismo % que la columna «PnL %» de la tabla."""
     usd = _fmt_signed_usd(p.get("pnl_usd_realizado") or 0.0)
-    pct = p.get("pnl_pct_realizado")
+    pct = pct_sobre_puesto(p.get("pnl_pct_realizado"), p, p.get("precio_salida"))
     return f"{usd} ({_fmt_signed_pct(pct)})" if pct is not None else usd
 
 

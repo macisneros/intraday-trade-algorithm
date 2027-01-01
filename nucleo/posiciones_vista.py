@@ -77,10 +77,24 @@ def texto_apalancamiento(p: dict) -> str:
     return f"×{lev:g}" if lev > 1.0 else ""
 
 
+def pct_sobre_puesto(pct, p: dict, precio=None) -> float | None:
+    """⚖️ Ese % de movimiento del precio, sobre el dinero que pusiste: con ×20, veinte veces más. Sin apalancar, el mismo.
+    Con `precio` (el de salida o el de ahora) se calcula de nuevo, para no multiplicar el redondeo del guardado."""
+    if pct is None:
+        return None
+    lev = pares.apalancamiento_de(p["ticker"], p.get("apalancamiento"))
+    if lev <= 1.0:
+        return pct
+    entrada = float(p.get("precio_entrada") or 0.0)
+    if precio and entrada > 0.0:
+        pct = (float(precio) - entrada) / entrada * 100.0 * (1.0 if str(p.get("direccion", "LONG")).upper() == "LONG" else -1.0)
+    return float(pct) * lev
+
+
 def fila_abierta(ev: dict, plan: str | None = "-") -> dict:
     """Fila de la tabla «📌 Posiciones Abiertas». Con `plan` None no lleva la columna «Plan»."""
-    mfe_txt = _fmt_signed_pct(ev.get("mfe_pct")) if ev.get("mfe_pct") is not None else "-"
-    mae_txt = f"-{float(ev['mae_pct']):.2f}%" if ev.get("mae_pct") is not None else "-"
+    mfe_txt = _fmt_signed_pct(pct_sobre_puesto(ev["mfe_pct"], ev)) if ev.get("mfe_pct") is not None else "-"
+    mae_txt = f"-{float(pct_sobre_puesto(ev['mae_pct'], ev)):.2f}%" if ev.get("mae_pct") is not None else "-"
     fila = {
         "Ticker": ev["ticker"],
         "Tipo": "🧪 Ficticia" if ev.get("ficticia") else "Real",
@@ -94,7 +108,7 @@ def fila_abierta(ev: dict, plan: str | None = "-") -> dict:
         "TP": _fmt_precio(ev.get("tp"), ev["ticker"]),
         "Plan": plan,
         "PnL $": _fmt_signed_usd(ev.get("pnl_usd")),
-        "PnL %": _fmt_signed_pct(ev.get("pnl_pct")),
+        "PnL %": _fmt_signed_pct(pct_sobre_puesto(ev.get("pnl_pct"), ev, ev.get("precio_actual"))),
         "R": _fmt_r(ev.get("r_actual")),
         "Riesgo $": _fmt_precio(ev.get("riesgo_abierto_usd")),
         "MFE / MAE": f"{mfe_txt} / {mae_txt}" if ev.get("velas_barridas", 0) > 0 else "Reciente",
@@ -125,7 +139,7 @@ def fila_cerrada(p: dict) -> dict:
         "Monto $": _fmt_precio(pares.ocupa_posicion(p)),
         "Motivo": mot_ui_d,
         "PnL $": _fmt_signed_usd(p.get("pnl_usd_realizado")),
-        "PnL %": _fmt_signed_pct(p.get("pnl_pct_realizado")),
+        "PnL %": _fmt_signed_pct(pct_sobre_puesto(p.get("pnl_pct_realizado"), p, p.get("precio_salida"))),
         "R": _fmt_r(p.get("r_realizado")),
         "Nota": p.get("nota", ""),
     }

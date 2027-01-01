@@ -81,6 +81,21 @@ class TestApiPosicionesVista(unittest.TestCase):
         nada = self.client.get("/api/posiciones/vista", params={"tickers": "ZZZ"}).json()["diario"]["metricas"][0]
         self.assertIsNone(nada["pct"])
 
+    def test_pnl_pct_cuenta_el_apalancamiento(self):
+        from nucleo.posiciones_vista import fila_abierta, fila_cerrada, pct_sobre_puesto
+
+        btc = {"ticker": "BTC-USD", "direccion": "LONG", "precio_entrada": 49278.29, "precio_salida": 49362.08, "cantidad": 3.0,
+               "pnl_usd_realizado": 251.37, "pnl_pct_realizado": 0.17}
+        self.assertEqual(fila_cerrada(btc)["PnL %"], "+0.17%")
+        # Lo mismo que «PnL $» entre «Monto $»: 251.37 / 7,391.74; no el 0.17 redondeado por 20.
+        self.assertEqual(fila_cerrada({**btc, "apalancamiento": 20.0})["PnL %"], "+3.40%")
+        self.assertAlmostEqual(pct_sobre_puesto(-0.17, {**btc, "direccion": "SHORT", "apalancamiento": 20.0}, 49362.08), -3.40, places=2)
+        abierta = {**btc, "precio_actual": 49278.29 * 0.99, "pnl_usd": -1478.35, "pnl_pct": -1.0, "mfe_pct": 0.5, "mae_pct": 1.0,
+                   "velas_barridas": 3, "estado": "ABIERTA"}
+        self.assertEqual((fila_abierta(abierta)["PnL %"], fila_abierta(abierta)["MFE / MAE"]), ("-1.00%", "+0.50% / -1.00%"))
+        f = fila_abierta({**abierta, "apalancamiento": 20.0})
+        self.assertEqual((f["PnL %"], f["MFE / MAE"]), ("-20.00%", "+10.00% / -20.00%"))
+
     def test_pnl_pct_total_pesa_por_dinero_invertido(self):
         from nucleo.diario_metricas import pct_ganancias_y_perdidas, pnl_pct_invertido
 
